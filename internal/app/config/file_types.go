@@ -356,7 +356,7 @@ type fileModels struct {
 	Overrides map[string]routing.ModelOverride `toml:"overrides"`
 	// Presets is the legacy model table. It is still read (and hoisted) so an
 	// unmigrated file loads, and it is only written while it is non-empty.
-	Presets map[string]routing.ModelPreset `toml:"presets"`
+	Presets map[string]routing.ModelSpec `toml:"presets"`
 }
 
 type fileAgentEntry struct {

@@ -365,26 +365,15 @@ func studioConfig(baseURL string) config.Config {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"scripted": {Type: "openai_compatible", BaseURL: baseURL, APIKey: "test-key", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		// An explicit window: a local preset otherwise resolves the 8K local
-		// default, and this session's prompt alone would put the runner into
-		// compaction on its first step instead of calling the tool.
-		"scripted-coder": {
-			Name: "scripted-coder", Provider: "scripted", Model: "test-model",
-			ToolCalling: "native", LocalOnly: true,
-			ContextWindow: 200_000, MaxOutputTokens: 8_192,
-		},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		cfg.Profile.Default: {
-			Name: cfg.Profile.Default,
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "scripted-coder"},
-				routing.RolePlanner:     {Preset: "scripted-coder"},
-				routing.RoleRepoScout:   {Preset: "scripted-coder"},
-				routing.RoleTester:      {Preset: "scripted-coder"},
-				routing.RoleReviewer:    {Preset: "scripted-coder"},
-			},
+	cfg.Models.Default = "scripted/test-model"
+	// An explicit window: a local provider otherwise resolves the 8K local
+	// default, and this session's prompt alone would put the runner into
+	// compaction on its first step instead of calling the tool.
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"scripted/test-model": {
+			ToolCalling:     "native",
+			ContextWindow:   200_000,
+			MaxOutputTokens: 8_192,
 		},
 	}
 	return cfg

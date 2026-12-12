@@ -10,7 +10,6 @@ import (
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/db"
-	"marshal/internal/llm/routing"
 	"marshal/internal/rollover"
 )
 
@@ -386,26 +385,7 @@ func rolloverTestConfig() config.Config {
 			ToolCalling: true,
 		},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"test-preset": {
-			Name:      "test-preset",
-			Provider:  "test-provider",
-			Model:     "test-model",
-			LocalOnly: true,
-		},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		cfg.Profile.Default: {
-			Name: cfg.Profile.Default,
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "test-preset"},
-				routing.RolePlanner:     {Preset: "test-preset"},
-				routing.RoleRepoScout:   {Preset: "test-preset"},
-				routing.RoleTester:      {Preset: "test-preset"},
-				routing.RoleReviewer:    {Preset: "test-preset"},
-			},
-		},
-	}
+	cfg.Models.Default = "test-provider/test-model"
 	return cfg
 }
 

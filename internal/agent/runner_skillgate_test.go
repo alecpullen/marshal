@@ -154,7 +154,7 @@ func TestSkillGatePromptsBelowThreshold(t *testing.T) {
 	state.Config.Skills.LoadGateThresholdTokens = 131072
 	r, p := newSkillGateTestRunner(t, state)
 	r.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "small", Model: "small-32k", ContextWindow: 32000, MaxOutputTokens: 2048},
+		Preset: routing.ModelSpec{Model: "small-32k", ContextWindow: 32000, MaxOutputTokens: 2048},
 	}}
 	prompts := answerPendingSkillGate(state, 1, session.SkillGateAllowOnce)
 
@@ -190,7 +190,7 @@ func TestSkillGateSkipsAboveThreshold(t *testing.T) {
 	// overwrites any window set via SetTurnContextWindow, so the
 	// above-threshold window must arrive through a resolved route.
 	r.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "large", Model: "large-262k", ContextWindow: 262144, MaxOutputTokens: 4096},
+		Preset: routing.ModelSpec{Model: "large-262k", ContextWindow: 262144, MaxOutputTokens: 4096},
 	}}
 
 	if _, err := runSkillGateTurn(t, r, p, "test-skill"); err != nil {

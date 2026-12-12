@@ -30,12 +30,7 @@ void main() {
     models: slots,
     overrides: overrides,
     discovered: discovered,
-    presets: const {},
-    profiles: const {},
     customAgents: const [],
-    defaultProfile: '',
-    activePreset: '',
-    roles: const [],
     budgets: budgets,
   );
 

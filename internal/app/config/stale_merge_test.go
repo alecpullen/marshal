@@ -29,7 +29,11 @@ func loadUserProvidersAt(t *testing.T, path string) map[string]ProviderConfig {
 	return file.Providers
 }
 
-func loadUserPresetsAt(t *testing.T, path string) map[string]routing.ModelPreset {
+// loadUserOverridesAt reads the [models.overrides] table back from the user
+// file. It is the surviving user-global [models] map: presets were removed
+// with the direct-models migration, so the disk-only-entry contract is pinned
+// against the sparse override table instead.
+func loadUserOverridesAt(t *testing.T, path string) map[string]routing.ModelOverride {
 	t.Helper()
 	file, err := loadFile(path)
 	if err != nil {
@@ -38,7 +42,21 @@ func loadUserPresetsAt(t *testing.T, path string) map[string]routing.ModelPreset
 	if file.Models == nil {
 		return nil
 	}
-	return file.Models.Presets
+	return file.Models.Overrides
+}
+
+// loadUserEmbeddingModelAt reads [indexing] embedding_model back from the
+// user file.
+func loadUserEmbeddingModelAt(t *testing.T, path string) string {
+	t.Helper()
+	file, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if file.Indexing == nil || file.Indexing.EmbeddingModel == nil {
+		return ""
+	}
+	return *file.Indexing.EmbeddingModel
 }
 
 // TestSaveUserConfigProvidersPreservesDiskOnlyEntry pins the cross-process
@@ -80,38 +98,6 @@ func TestSaveUserConfigProvidersPreservesDiskOnlyEntry(t *testing.T) {
 	}
 }
 
-func TestSaveUserConfigPresetsPreservesDiskOnlyEntry(t *testing.T) {
-	path := staleMergeUserPath(t)
-
-	baseline := map[string]routing.ModelPreset{
-		"ollama-cloud/deepseek-v4-flash": {Provider: "ollama-cloud", Model: "deepseek-v4-flash", ContextWindow: 0},
-	}
-	disk := map[string]routing.ModelPreset{
-		"ollama-cloud/deepseek-v4-flash": baseline["ollama-cloud/deepseek-v4-flash"],
-		"ollama/nomic-embed-text":        {Provider: "ollama", Model: "nomic-embed-text", LocalOnly: true},
-	}
-	if err := SaveUserConfigPresets(path, disk, nil); err != nil {
-		t.Fatalf("seed disk: %v", err)
-	}
-
-	// Another process raised the flash preset's limits — absent from this
-	// process's snapshot, so a naive save would revert them.
-	next := map[string]routing.ModelPreset{
-		"ollama-cloud/deepseek-v4-flash": {Provider: "ollama-cloud", Model: "deepseek-v4-flash", ContextWindow: 1000000, MaxOutputTokens: 128000},
-	}
-	if err := SaveUserConfigPresets(path, next, baseline); err != nil {
-		t.Fatalf("SaveUserConfigPresets: %v", err)
-	}
-
-	got := loadUserPresetsAt(t, path)
-	if _, ok := got["ollama/nomic-embed-text"]; !ok {
-		t.Fatalf("disk-only preset 'ollama/nomic-embed-text' was erased; got presets %v", got)
-	}
-	if got["ollama-cloud/deepseek-v4-flash"].ContextWindow != 1000000 {
-		t.Fatalf("caller's edit must win; ContextWindow = %d", got["ollama-cloud/deepseek-v4-flash"].ContextWindow)
-	}
-}
-
 // TestSaveUserConfigProvidersRemovesIntentionallyDeletedKey pins the other
 // side of the contract: an entry present in the caller's baseline but absent
 // from next is an intentional deletion (config.providers.delete tool, a
@@ -140,33 +126,6 @@ func TestSaveUserConfigProvidersRemovesIntentionallyDeletedKey(t *testing.T) {
 	}
 	if _, ok := got["work"]; !ok {
 		t.Fatal("kept provider 'work' must survive")
-	}
-}
-
-func TestSaveUserConfigPresetsRemovesIntentionallyDeletedKey(t *testing.T) {
-	path := staleMergeUserPath(t)
-
-	baseline := map[string]routing.ModelPreset{
-		"a/one":  {Provider: "a", Model: "one"},
-		"a/gone": {Provider: "a", Model: "gone"},
-	}
-	if err := SaveUserConfigPresets(path, baseline, nil); err != nil {
-		t.Fatalf("seed disk: %v", err)
-	}
-
-	next := map[string]routing.ModelPreset{
-		"a/one": {Provider: "a", Model: "one"},
-	}
-	if err := SaveUserConfigPresets(path, next, baseline); err != nil {
-		t.Fatalf("SaveUserConfigPresets: %v", err)
-	}
-
-	got := loadUserPresetsAt(t, path)
-	if _, ok := got["a/gone"]; ok {
-		t.Fatalf("intentionally deleted preset 'a/gone' survived the merge; got %v", got)
-	}
-	if _, ok := got["a/one"]; !ok {
-		t.Fatal("kept preset 'a/one' must survive")
 	}
 }
 
@@ -201,35 +160,10 @@ func TestSaveUserConfigProvidersNilBaselinePreservesDiskOnly(t *testing.T) {
 	}
 }
 
-func TestSaveUserConfigPresetsNilBaselinePreservesDiskOnly(t *testing.T) {
-	path := staleMergeUserPath(t)
-	disk := map[string]routing.ModelPreset{
-		"ollama/nomic-embed-text": {Provider: "ollama", Model: "nomic-embed-text", LocalOnly: true},
-	}
-	if err := SaveUserConfigPresets(path, disk); err != nil {
-		t.Fatalf("seed disk: %v", err)
-	}
-
-	next := map[string]routing.ModelPreset{
-		"work/model-a": {Provider: "work", Model: "model-a"},
-	}
-	if err := SaveUserConfigPresets(path, next, nil); err != nil {
-		t.Fatalf("SaveUserConfigPresets: %v", err)
-	}
-
-	got := loadUserPresetsAt(t, path)
-	if _, ok := got["ollama/nomic-embed-text"]; !ok {
-		t.Fatalf("disk-only preset erased despite nil baseline; got %v", got)
-	}
-	if _, ok := got["work/model-a"]; !ok {
-		t.Fatal("caller's own preset must be written")
-	}
-}
-
 // TestSaveUserConfigSectionNilBaselineMapsPreserveDiskOnly pins the same
 // edge through the section saver used by the config.* tools: a tool process
-// whose snapshot carried no providers/presets must not erase foreign disk
-// entries when it writes its own first provider.
+// whose snapshot carried no providers or model overrides must not erase
+// foreign disk entries when it writes its own first provider.
 func TestSaveUserConfigSectionNilBaselineMapsPreserveDiskOnly(t *testing.T) {
 	path := staleMergeUserPath(t)
 
@@ -238,14 +172,15 @@ func TestSaveUserConfigSectionNilBaselineMapsPreserveDiskOnly(t *testing.T) {
 	seed.Providers = map[string]ProviderConfig{
 		"ollama": {Type: "ollama", BaseURL: "http://localhost:11434"},
 	}
-	seed.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/nomic-embed-text": {Provider: "ollama", Model: "nomic-embed-text", LocalOnly: true},
+	seed.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/nomic-embed-text": {ContextWindow: 8192},
 	}
+	seed.Indexing.EmbeddingModel = "ollama/nomic-embed-text"
 	if err := SaveUserConfigSection(path, seed); err != nil {
 		t.Fatalf("seed disk: %v", err)
 	}
 
-	// The fresh process's snapshot: no providers or presets at all.
+	// The fresh process's snapshot: no providers or overrides at all.
 	snapshot := Default()
 	next := deepCopyConfig(snapshot)
 	next.Providers = map[string]ProviderConfig{
@@ -258,14 +193,17 @@ func TestSaveUserConfigSectionNilBaselineMapsPreserveDiskOnly(t *testing.T) {
 	if _, ok := loadUserProvidersAt(t, path)["ollama"]; !ok {
 		t.Fatal("disk-only provider erased despite nil baseline maps")
 	}
-	if _, ok := loadUserPresetsAt(t, path)["ollama/nomic-embed-text"]; !ok {
-		t.Fatal("disk-only preset erased despite nil baseline maps")
+	if _, ok := loadUserOverridesAt(t, path)["ollama/nomic-embed-text"]; !ok {
+		t.Fatal("disk-only model override erased despite nil baseline maps")
+	}
+	if got := loadUserEmbeddingModelAt(t, path); got != "ollama/nomic-embed-text" {
+		t.Fatalf("disk-only embedding_model = %q, want it preserved", got)
 	}
 }
 
 // TestSaveUserConfigSectionPreservesDiskOnlyGlobals pins the agent config.*
 // tool path (W1): section writes through SaveUserConfigSection must not
-// drop providers/presets that exist on disk but are absent from the tool's
+// drop providers/overrides that exist on disk but are absent from the tool's
 // in-memory config snapshot.
 func TestSaveUserConfigSectionPreservesDiskOnlyGlobals(t *testing.T) {
 	path := staleMergeUserPath(t)
@@ -275,9 +213,7 @@ func TestSaveUserConfigSectionPreservesDiskOnlyGlobals(t *testing.T) {
 	snapshot.Providers = map[string]ProviderConfig{
 		"ollama-cloud": {Type: "openai_compatible", BaseURL: "https://api.ollama-cloud.example/v1"},
 	}
-	snapshot.Models.Presets = map[string]routing.ModelPreset{
-		"ollama-cloud/deepseek-v4-flash": {Provider: "ollama-cloud", Model: "deepseek-v4-flash"},
-	}
+	snapshot.Models.Default = "ollama-cloud/deepseek-v4-flash"
 	if err := SaveUserConfigSection(path, snapshot); err != nil {
 		t.Fatalf("seed snapshot: %v", err)
 	}
@@ -287,8 +223,8 @@ func TestSaveUserConfigSectionPreservesDiskOnlyGlobals(t *testing.T) {
 	foreign.Providers = map[string]ProviderConfig{
 		"ollama": {Type: "ollama", BaseURL: "http://localhost:11434"},
 	}
-	foreign.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/nomic-embed-text": {Provider: "ollama", Model: "nomic-embed-text", LocalOnly: true},
+	foreign.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/nomic-embed-text": {ContextWindow: 8192},
 	}
 	if err := SaveUserConfigSection(path, foreign); err != nil {
 		t.Fatalf("seed foreign: %v", err)
@@ -306,8 +242,8 @@ func TestSaveUserConfigSectionPreservesDiskOnlyGlobals(t *testing.T) {
 	if _, ok := got["ollama"]; !ok {
 		t.Fatalf("disk-only provider 'ollama' erased by section write; got %v", got)
 	}
-	gotPresets := loadUserPresetsAt(t, path)
-	if _, ok := gotPresets["ollama/nomic-embed-text"]; !ok {
-		t.Fatalf("disk-only preset erased by section write; got %v", gotPresets)
+	gotOverrides := loadUserOverridesAt(t, path)
+	if _, ok := gotOverrides["ollama/nomic-embed-text"]; !ok {
+		t.Fatalf("disk-only model override erased by section write; got %v", gotOverrides)
 	}
 }

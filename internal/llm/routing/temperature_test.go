@@ -34,21 +34,11 @@ func TestRoleDefaultTemperature(t *testing.T) {
 }
 
 func TestResolveRoleAppliesDefaultTemperature(t *testing.T) {
-	cfg := Config{
-		DefaultProfile:   "p",
+	r := NewStaticRouter(Config{
 		ProviderBaseURLs: map[string]string{"ollama": "http://localhost:11434"},
 		RemoteAllowed:    false,
-		Presets: map[string]ModelPreset{
-			"ollama/qwen": {Provider: "ollama", Model: "qwen", LocalOnly: true},
-		},
-		Profiles: map[string]AgentProfile{
-			"p": {Name: "p", Roles: map[AgentRole]RoleBinding{
-				RoleImplementer: {Preset: "ollama/qwen"},
-				RolePlanner:     {Preset: "ollama/qwen"},
-			}},
-		},
-	}
-	r := NewStaticRouter(cfg)
+		DefaultModel:     "ollama/qwen",
+	})
 
 	impl, err := r.ResolveRole(RoleImplementer)
 	if err != nil {
@@ -67,26 +57,20 @@ func TestResolveRoleAppliesDefaultTemperature(t *testing.T) {
 	}
 }
 
-func TestResolveRolePreservesPresetTemperature(t *testing.T) {
+func TestResolveRolePreservesOverrideTemperature(t *testing.T) {
 	custom := 0.55
-	cfg := Config{
-		DefaultProfile:   "p",
+	r := NewStaticRouter(Config{
 		ProviderBaseURLs: map[string]string{"ollama": "http://localhost:11434"},
-		Presets: map[string]ModelPreset{
-			"ollama/qwen": {Provider: "ollama", Model: "qwen", LocalOnly: true, Temperature: &custom},
+		DefaultModel:     "ollama/qwen",
+		Overrides: map[string]ModelOverride{
+			"ollama/qwen": {Temperature: &custom},
 		},
-		Profiles: map[string]AgentProfile{
-			"p": {Name: "p", Roles: map[AgentRole]RoleBinding{
-				RoleImplementer: {Preset: "ollama/qwen"},
-			}},
-		},
-	}
-	r := NewStaticRouter(cfg)
+	})
 	route, err := r.ResolveRole(RoleImplementer)
 	if err != nil {
 		t.Fatalf("ResolveRole: %v", err)
 	}
 	if route.Preset.Temperature == nil || *route.Preset.Temperature != 0.55 {
-		t.Fatalf("temperature = %v, want preset's 0.55 (default must not override)", route.Preset.Temperature)
+		t.Fatalf("temperature = %v, want the override's 0.55 (the role default must not replace it)", route.Preset.Temperature)
 	}
 }

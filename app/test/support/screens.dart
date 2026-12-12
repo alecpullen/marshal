@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
 import 'package:marshal_app/src/client/contract.g.dart'
     show
-        Binding,
         Budgets,
         Credential,
         DaemonInfo,
@@ -28,7 +27,6 @@ import 'package:marshal_app/src/client/contract.g.dart'
         ModelSlots,
         ModelsConfig,
         NetHostRow,
-        Preset,
         ProviderView,
         PullCheck,
         PullOrigin,
@@ -1998,20 +1996,7 @@ const _settingsModels = ModelsConfig(
       ),
     ],
   },
-  presets: {
-    'local/qwen': Preset(
-      provider: 'local',
-      model: 'qwen3-coder',
-      contextWindow: 131072,
-    ),
-  },
-  profiles: {
-    'default': {'implementer': Binding(preset: 'local/qwen')},
-  },
   customAgents: [],
-  defaultProfile: 'default',
-  activePreset: 'local/qwen',
-  roles: ['implementer', 'reviewer'],
   budgets: Budgets(
     dailyUSD: 5,
     perAgentUSD: 2,

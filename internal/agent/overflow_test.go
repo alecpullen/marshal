@@ -34,7 +34,7 @@ func newOverflowRunner(t *testing.T, p *agenttest.ScriptedProvider, reg *registr
 	t.Helper()
 	r := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), newTestState(t), "test-model")
 	r.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "test-model", ContextWindow: 65536, MaxOutputTokens: 8192},
+		Preset: routing.ModelSpec{Model: "test-model", ContextWindow: 65536, MaxOutputTokens: 8192},
 	}}
 	r.NativeTools = true
 	r.SetForceClass(string(ClassEdit))
@@ -243,7 +243,7 @@ func TestRunnerOverflowSalvagesEarlierPartial(t *testing.T) {
 	p := &partialThenOverflowProvider{}
 	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), newTestState(t), "test-model")
 	r.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "test-model", ContextWindow: 65536, MaxOutputTokens: 8192},
+		Preset: routing.ModelSpec{Model: "test-model", ContextWindow: 65536, MaxOutputTokens: 8192},
 	}}
 	r.NativeTools = true
 	r.MaxRetries = 1

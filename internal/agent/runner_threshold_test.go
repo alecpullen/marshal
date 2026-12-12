@@ -54,12 +54,12 @@ func TestThresholdNotStickyAcrossTurns(t *testing.T) {
 	r.MaxTurnContextTokens = 0 // no user ceiling — derive every time
 
 	r.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "small", Model: "small-32k", ContextWindow: 32000, MaxOutputTokens: 2048},
+		Preset: routing.ModelSpec{Model: "small-32k", ContextWindow: 32000, MaxOutputTokens: 2048},
 	}}
 	_, _, routeSmall := r.resolveRoute(context.Background(), &Task{Class: ClassQuestion})
 	small, _, _ := r.effectiveTurnThreshold(routeSmall.Window, routeSmall.MaxOutput, r.MaxTurnContextTokens)
 	r.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "large", Model: "large-200k", ContextWindow: 200000, MaxOutputTokens: 4096},
+		Preset: routing.ModelSpec{Model: "large-200k", ContextWindow: 200000, MaxOutputTokens: 4096},
 	}}
 	_, _, routeLarge := r.resolveRoute(context.Background(), &Task{Class: ClassQuestion})
 	large, _, _ := r.effectiveTurnThreshold(routeLarge.Window, routeLarge.MaxOutput, r.MaxTurnContextTokens)
@@ -160,8 +160,8 @@ func TestThresholdSource(t *testing.T) {
 // Local routes get a bounded tool ceiling when the user has not configured
 // one; remote routes keep the unlimited default; explicit config always wins.
 func TestEffectiveMaxToolIterations(t *testing.T) {
-	localRoute := routing.Route{Preset: routing.ModelPreset{Name: "local", Model: "m", LocalOnly: true}}
-	remoteRoute := routing.Route{Preset: routing.ModelPreset{Name: "remote", Model: "m"}}
+	localRoute := routing.Route{Preset: routing.ModelSpec{Model: "m", LocalOnly: true}}
+	remoteRoute := routing.Route{Preset: routing.ModelSpec{Model: "m"}}
 
 	r := NewRunner(nil, nil, nil, newTestState(t), "m")
 	if got := r.effectiveMaxToolIterations(localRoute); got != LocalDefaultMaxToolIterations {

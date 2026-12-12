@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"marshal/internal/app/config"
-	"marshal/internal/llm/routing"
 )
 
 func TestRegistryKeysUniqueAndPopulated(t *testing.T) {
@@ -75,13 +74,7 @@ func TestRegistryApplyUnknownAgentSetting(t *testing.T) {
 
 func TestRegistryApplyAgentToggleWithActivePreset(t *testing.T) {
 	cfg := config.Default()
-	cfg.Profile.Default = "default"
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"default": {
-			Roles: map[routing.AgentRole]routing.RoleBinding{routing.RoleImplementer: {Preset: "ollama/local"}},
-		},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{"ollama/local": {}}
+	cfg.Models.Default = "ollama/local"
 	registry := BuildRegistry(cfg)
 
 	change, err := registry.Apply("agent.plan_first", "on")

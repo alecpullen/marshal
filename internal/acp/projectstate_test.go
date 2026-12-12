@@ -174,12 +174,8 @@ func TestTheConfigManagerReportsItsWrites(t *testing.T) {
 			_, err := m.SetProviderKey(ctx, json.RawMessage(`{"name":"local","key":"sk-test"}`))
 			return err
 		}},
-		{"config/set_presets", func() error {
-			_, err := m.SetPresets(ctx, json.RawMessage(`{"presets":{"local":{"provider":"local","model":"model"}}}`))
-			return err
-		}},
 		{"config/set_routing", func() error {
-			_, err := m.SetRouting(ctx, json.RawMessage(`{"activePreset":"local"}`))
+			_, err := m.SetRouting(ctx, json.RawMessage(`{"default":"local/model"}`))
 			return err
 		}},
 		{"config/set_budgets", func() error {

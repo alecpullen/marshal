@@ -110,7 +110,7 @@ func (r *Runner) beginTurnVision(route routing.Route) {
 // the same record the router applied when it took images off the route, with
 // the same TTL and config-hash rules, so the refusal names the cause the
 // route actually has rather than guessing at the preset.
-func (r *Runner) visionRejectedSince(preset routing.ModelPreset) (time.Time, bool) {
+func (r *Runner) visionRejectedSince(preset routing.ModelSpec) (time.Time, bool) {
 	if r.VisionOverrides == nil {
 		return time.Time{}, false
 	}

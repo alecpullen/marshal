@@ -14669,128 +14669,6 @@ class ProvidersUpdate {
   }
 }
 
-/// Preset is one model preset: a provider and a model with the limits it is
-/// run with.
-class Preset {
-  const Preset({
-    required this.provider,
-    required this.model,
-    this.contextWindow,
-    this.maxOutputTokens,
-    this.toolCalling,
-    this.localOnly,
-    this.thinking,
-    this.temperature,
-    this.verificationGate,
-  });
-
-  final String provider;
-  final String model;
-  final int? contextWindow;
-  final int? maxOutputTokens;
-  final String? toolCalling;
-  final bool? localOnly;
-  final String? thinking;
-  final double? temperature;
-  /// VerificationGate turns the gate off for a preset that cannot reach it.
-  final bool? verificationGate;
-
-  factory Preset.fromJson(Map<String, dynamic> json) {
-    return Preset(
-      provider: json['provider'] as String,
-      model: json['model'] as String,
-      contextWindow: (json['contextWindow'] as num?)?.toInt(),
-      maxOutputTokens: (json['maxOutputTokens'] as num?)?.toInt(),
-      toolCalling: json['toolCalling'] as String?,
-      localOnly: json['localOnly'] as bool?,
-      thinking: json['thinking'] as String?,
-      temperature: (json['temperature'] as num?)?.toDouble(),
-      verificationGate: json['verificationGate'] as bool?,
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    final json = <String, dynamic>{};
-    json['provider'] = provider;
-    json['model'] = model;
-    if (contextWindow != null) {
-      json['contextWindow'] = contextWindow;
-    }
-    if (maxOutputTokens != null) {
-      json['maxOutputTokens'] = maxOutputTokens;
-    }
-    if (toolCalling != null) {
-      json['toolCalling'] = toolCalling;
-    }
-    if (localOnly != null) {
-      json['localOnly'] = localOnly;
-    }
-    if (thinking != null) {
-      json['thinking'] = thinking;
-    }
-    if (temperature != null) {
-      json['temperature'] = temperature;
-    }
-    if (verificationGate != null) {
-      json['verificationGate'] = verificationGate;
-    }
-    return json;
-  }
-}
-
-/// PresetsUpdate is PUT /api/models/presets' body. A null preset is removed.
-class PresetsUpdate {
-  const PresetsUpdate({
-    required this.presets,
-  });
-
-  final Map<String, Preset?> presets;
-
-  factory PresetsUpdate.fromJson(Map<String, dynamic> json) {
-    return PresetsUpdate(
-      presets: _map(
-        json['presets'],
-        (value) => _objectOrNull(value, Preset.fromJson),
-      ),
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    final json = <String, dynamic>{};
-    json['presets'] = {for (final entry in presets.entries) entry.key: entry.value?.toJson()};
-    return json;
-  }
-}
-
-/// Binding is what one role runs: a preset, or a custom agent.
-class Binding {
-  const Binding({
-    this.preset,
-    this.customAgent,
-  });
-
-  final String? preset;
-  final String? customAgent;
-
-  factory Binding.fromJson(Map<String, dynamic> json) {
-    return Binding(
-      preset: json['preset'] as String?,
-      customAgent: json['customAgent'] as String?,
-    );
-  }
-
-  Map<String, dynamic> toJson() {
-    final json = <String, dynamic>{};
-    if (preset != null) {
-      json['preset'] = preset;
-    }
-    if (customAgent != null) {
-      json['customAgent'] = customAgent;
-    }
-    return json;
-  }
-}
-
 /// ModelOverride is one sparse per-model tuning, keyed by the model's
 /// "&lt;provider&gt;/&lt;model&gt;" reference. Every field is optional: an absent one
 /// means "use the provider probe, the model catalogue or the locality
@@ -14979,9 +14857,6 @@ class RoutingUpdate {
     this.fast,
     this.reviewer,
     this.embedding,
-    this.profiles,
-    this.defaultProfile,
-    this.activePreset,
   });
 
   /// The direct-model slots. A null leaves the slot as it was; an empty
@@ -14990,10 +14865,6 @@ class RoutingUpdate {
   final String? fast;
   final String? reviewer;
   final String? embedding;
-  /// Deprecated: the preset-era fields, accepted until M6.
-  final Map<String, Map<String, Binding>>? profiles;
-  final String? defaultProfile;
-  final String? activePreset;
 
   factory RoutingUpdate.fromJson(Map<String, dynamic> json) {
     return RoutingUpdate(
@@ -15001,12 +14872,6 @@ class RoutingUpdate {
       fast: json['fast'] as String?,
       reviewer: json['reviewer'] as String?,
       embedding: json['embedding'] as String?,
-      profiles: _mapOrNull(
-        json['profiles'],
-        (value) => _map(value, (value) => _object(value, Binding.fromJson)),
-      ),
-      defaultProfile: json['defaultProfile'] as String?,
-      activePreset: json['activePreset'] as String?,
     );
   }
 
@@ -15023,15 +14888,6 @@ class RoutingUpdate {
     }
     if (embedding != null) {
       json['embedding'] = embedding;
-    }
-    if (profiles != null) {
-      json['profiles'] = {for (final entry in profiles!.entries) entry.key: {for (final entry in entry.value.entries) entry.key: entry.value.toJson()}};
-    }
-    if (defaultProfile != null) {
-      json['defaultProfile'] = defaultProfile;
-    }
-    if (activePreset != null) {
-      json['activePreset'] = activePreset;
     }
     return json;
   }
@@ -15148,12 +15004,7 @@ class ModelsConfig {
     required this.models,
     required this.overrides,
     required this.discovered,
-    required this.presets,
-    required this.profiles,
     required this.customAgents,
-    required this.defaultProfile,
-    required this.activePreset,
-    required this.roles,
     required this.budgets,
   });
 
@@ -15166,14 +15017,7 @@ class ModelsConfig {
   /// provider name. An entry outlives its discovery TTL: a picker shows a
   /// stale list rather than none.
   final Map<String, List<DiscoveredModel>> discovered;
-  /// Deprecated: the preset-era fields, served until M6.
-  final Map<String, Preset> presets;
-  /// Profiles maps a profile name to its roles, and a role to its binding.
-  final Map<String, Map<String, Binding>> profiles;
   final List<String> customAgents;
-  final String defaultProfile;
-  final String activePreset;
-  final List<String> roles;
   final Budgets budgets;
 
   factory ModelsConfig.fromJson(Map<String, dynamic> json) {
@@ -15194,22 +15038,8 @@ class ModelsConfig {
         json['discovered'],
         (value) => _list(value, (value) => _object(value, DiscoveredModel.fromJson)),
       ),
-      presets: _map(
-        json['presets'],
-        (value) => _object(value, Preset.fromJson),
-      ),
-      profiles: _map(
-        json['profiles'],
-        (value) => _map(value, (value) => _object(value, Binding.fromJson)),
-      ),
       customAgents: _list(
         json['customAgents'],
-        (value) => value as String,
-      ),
-      defaultProfile: json['defaultProfile'] as String,
-      activePreset: json['activePreset'] as String,
-      roles: _list(
-        json['roles'],
         (value) => value as String,
       ),
       budgets: _object(
@@ -15225,12 +15055,7 @@ class ModelsConfig {
     json['models'] = models.toJson();
     json['overrides'] = {for (final entry in overrides.entries) entry.key: entry.value.toJson()};
     json['discovered'] = {for (final entry in discovered.entries) entry.key: [for (final value in entry.value) value.toJson()]};
-    json['presets'] = {for (final entry in presets.entries) entry.key: entry.value.toJson()};
-    json['profiles'] = {for (final entry in profiles.entries) entry.key: {for (final entry in entry.value.entries) entry.key: entry.value.toJson()}};
     json['customAgents'] = customAgents;
-    json['defaultProfile'] = defaultProfile;
-    json['activePreset'] = activePreset;
-    json['roles'] = roles;
     json['budgets'] = budgets.toJson();
     return json;
   }
@@ -19997,20 +19822,16 @@ class Roster {
 class RosterRole {
   const RosterRole({
     required this.role,
-    required this.profile,
     this.provider,
     this.model,
-    this.presetName,
     this.customAgent,
     required this.localOnly,
     this.error,
   });
 
   final String role;
-  final String profile;
   final String? provider;
   final String? model;
-  final String? presetName;
   final String? customAgent;
   final bool localOnly;
   final String? error;
@@ -20018,10 +19839,8 @@ class RosterRole {
   factory RosterRole.fromJson(Map<String, dynamic> json) {
     return RosterRole(
       role: json['role'] as String,
-      profile: json['profile'] as String,
       provider: json['provider'] as String?,
       model: json['model'] as String?,
-      presetName: json['presetName'] as String?,
       customAgent: json['customAgent'] as String?,
       localOnly: json['localOnly'] as bool,
       error: json['error'] as String?,
@@ -20031,15 +19850,11 @@ class RosterRole {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['role'] = role;
-    json['profile'] = profile;
     if (provider != null) {
       json['provider'] = provider;
     }
     if (model != null) {
       json['model'] = model;
-    }
-    if (presetName != null) {
-      json['presetName'] = presetName;
     }
     if (customAgent != null) {
       json['customAgent'] = customAgent;

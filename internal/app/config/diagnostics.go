@@ -75,47 +75,6 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		}
 	}
 
-	// 4: preset Provider not in cfg.Providers
-	for name, preset := range cfg.Models.Presets {
-		path := "models.presets." + name + ".provider"
-		if _, ok := cfg.Providers[preset.Provider]; !ok {
-			ds = append(ds, Diagnostic{
-				Severity: SeverityError,
-				Path:     path,
-				Message:  "preset " + name + " references provider " + preset.Provider + " which is not configured",
-				Source:   layers.ProvenanceOf(path).SetBy.String(),
-			})
-		}
-	}
-
-	// 5: profile role bound to a Preset or CustomAgent not in config
-	for profName, profile := range cfg.AgentProfiles {
-		for role, binding := range profile.Roles {
-			if binding.Preset != "" {
-				path := "agent_profiles." + profName + "." + string(role) + ".preset"
-				if _, ok := cfg.Models.Presets[binding.Preset]; !ok {
-					ds = append(ds, Diagnostic{
-						Severity: SeverityError,
-						Path:     path,
-						Message:  "profile " + profName + " role " + string(role) + " references preset " + binding.Preset + " which is not configured",
-						Source:   layers.ProvenanceOf(path).SetBy.String(),
-					})
-				}
-			}
-			if binding.CustomAgent != "" {
-				path := "agent_profiles." + profName + "." + string(role) + ".custom_agent"
-				if _, ok := cfg.CustomAgents[binding.CustomAgent]; !ok {
-					ds = append(ds, Diagnostic{
-						Severity: SeverityError,
-						Path:     path,
-						Message:  "profile " + profName + " role " + string(role) + " references custom_agent " + binding.CustomAgent + " which is not configured",
-						Source:   layers.ProvenanceOf(path).SetBy.String(),
-					})
-				}
-			}
-		}
-	}
-
 	// 6: literal APIKey in project config warns
 	for name, pc := range cfg.Providers {
 		if pc.APIKey == "" {
@@ -421,29 +380,6 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		})
 	}
 
-	// 16: preset pointing at a local endpoint without local_only and without
-	// an explicit window. Limits default off preset.LocalOnly, which config
-	// loading never derives from the provider's base_url, so a hand-written
-	// local preset silently resolves the remote 1M/128K pair: compaction then
-	// effectively never fires on a model that serves 8k. Materialize and the
-	// TUI set LocalOnly correctly, so this only catches configs written by
-	// hand or by an older version.
-	for name, preset := range cfg.Models.Presets {
-		pc, ok := cfg.Providers[preset.Provider]
-		if !ok || preset.ContextWindow != 0 || preset.LocalOnly {
-			continue
-		}
-		if pc.BaseURL != "" && routing.IsLocalProvider(pc.BaseURL) {
-			path := "models.presets." + name + ".local_only"
-			ds = append(ds, Diagnostic{
-				Severity: SeverityWarning,
-				Path:     path,
-				Message:  "preset " + name + " targets the local endpoint " + pc.BaseURL + " but does not set local_only or context_window, so it resolves the remote 1M-token default; set local_only = true or an explicit context_window",
-				Source:   layers.ProvenanceOf(path).SetBy.String(),
-			})
-		}
-	}
-
 	// 17: direct model references ([models] slots, [indexing] embedding_model,
 	// custom agents' model, and every [models.overrides] key) must parse as
 	// canonical "<provider>/<model>" and name a configured provider. They need
@@ -483,61 +419,6 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		// directly so the diagnostic names the layer that set it.
 		ds = append(ds, directModelDiagnostic("models.overrides."+ref, ref, cfg,
 			layers.ProvenanceOfModelOverride(ref).SetBy.String())...)
-	}
-
-	// 18: the flat slots bypass the profile chain, so a role the default
-	// profile bound to a custom agent stops using that agent once
-	// models.default/fast/reviewer are set — and load-time migration sets
-	// models.default for essentially every legacy config. The binding is not
-	// wrong, it is simply no longer consulted, so report it instead of
-	// letting the agent quietly fall out of use.
-	if cfg.Models.Default != "" || cfg.Models.Fast != "" || cfg.Models.Reviewer != "" {
-		if profile, ok := cfg.AgentProfiles[cfg.Profile.Default]; ok {
-			var roles []string
-			for role, binding := range profile.Roles {
-				if binding.CustomAgent != "" {
-					roles = append(roles, string(role))
-				}
-			}
-			if len(roles) > 0 {
-				sort.Strings(roles)
-				path := "agent_profiles." + cfg.Profile.Default
-				ds = append(ds, Diagnostic{
-					Severity: SeverityWarning,
-					Path:     path,
-					Message: "profile " + cfg.Profile.Default + " binds " + strings.Join(roles, ", ") +
-						" to a custom_agent, but models.default/fast/reviewer select the model directly, so the binding is not used; set the agent's model on the slot, or run the agent by name",
-					Source: layers.ProvenanceOf(path).SetBy.String(),
-				})
-			}
-		}
-	}
-
-	// 19: a legacy [models.presets] entry and a [models.overrides] entry for
-	// the same model. The override is authoritative (buildModelPreset), so
-	// tuning the preset sets and the override leaves automatic is not used —
-	// it is the price of "unset in the override means automatic", which is
-	// what makes a reset in the override editor take effect. Migration derives
-	// each override from its preset, so a migrated config never trips this; it
-	// fires for a hand-written pair, and again when a field is reset in the
-	// override while the preset still carries it.
-	for _, ref := range overrideRefs {
-		preset, ok := cfg.Models.Presets[ref]
-		if !ok {
-			continue
-		}
-		shadowed := shadowedPresetFields(&cfg, ref, preset, cfg.Models.Overrides[ref])
-		if len(shadowed) == 0 {
-			continue
-		}
-		ds = append(ds, Diagnostic{
-			Severity: SeverityWarning,
-			Path:     "models.presets." + ref,
-			Message: "models.overrides." + ref + " is authoritative, so the preset's " +
-				strings.Join(shadowed, ", ") +
-				" is not used; set the value on the override entry or delete the override",
-			Source: layers.ProvenanceOfModelOverride(ref).SetBy.String(),
-		})
 	}
 
 	// Sort: errors before warnings, then by Path within each group.
@@ -582,36 +463,4 @@ func directModelDiagnostic(path, ref string, cfg Config, source string) []Diagno
 		}}
 	}
 	return nil
-}
-
-// shadowedPresetFields names the tuning a legacy [models.presets] entry sets
-// that the model's (authoritative) [models.overrides] entry leaves automatic,
-// and which resolution therefore ignores.
-//
-// It compares against presetOverride, the same projection the load-time
-// migration writes into [models.overrides], so a config migration produced
-// reports nothing: every field the preset really differs by is already on the
-// override.
-func shadowedPresetFields(cfg *Config, ref string, preset routing.ModelPreset, override routing.ModelOverride) []string {
-	fromPreset, differs := presetOverride(cfg, ref, preset)
-	if !differs {
-		return nil
-	}
-	var out []string
-	add := func(name string, presetSets, overrideSets bool) {
-		if presetSets && !overrideSets {
-			out = append(out, name)
-		}
-	}
-	add("context_window", fromPreset.ContextWindow > 0, override.ContextWindow > 0)
-	add("max_output_tokens", fromPreset.MaxOutputTokens > 0, override.MaxOutputTokens > 0)
-	add("tool_calling", fromPreset.ToolCalling != "", override.ToolCalling != "")
-	add("vision", fromPreset.Vision != "", override.Vision != "")
-	add("thinking", fromPreset.Thinking != "", override.Thinking != "")
-	add("thinking_options", fromPreset.ThinkingOptions != nil, override.ThinkingOptions != nil)
-	add("reasoning_history", fromPreset.ReasoningHistory != "", override.ReasoningHistory != "")
-	add("temperature", fromPreset.Temperature != nil, override.Temperature != nil)
-	add("verification_gate", fromPreset.VerificationGate != nil, override.VerificationGate != nil)
-	add("pricing", fromPreset.Pricing != nil, override.Pricing != nil)
-	return out
 }

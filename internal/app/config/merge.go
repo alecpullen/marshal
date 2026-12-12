@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"marshal/internal/llm/routing"
@@ -55,10 +54,6 @@ func merge(cfg *Config, file configFile) error {
 		set(&cfg.Commands.Test, file.Commands.Test)
 		set(&cfg.Commands.Format, file.Commands.Format)
 		set(&cfg.Commands.Vet, file.Commands.Vet)
-	}
-	if file.Profile != nil {
-		set(&cfg.Profile.Default, file.Profile.Default)
-		set(&cfg.Profile.ActivePreset, file.Profile.ActivePreset)
 	}
 	if file.Agent != nil {
 		set(&cfg.Agent.MaxToolIterations, file.Agent.MaxToolIterations)
@@ -133,7 +128,6 @@ func merge(cfg *Config, file configFile) error {
 		}
 		set(&cfg.Indexing.WatchDebounceMs, file.Indexing.WatchDebounceMs)
 		set(&cfg.Indexing.EmbeddingModel, file.Indexing.EmbeddingModel)
-		set(&cfg.Indexing.EmbeddingPreset, file.Indexing.EmbeddingPreset)
 	}
 	if file.Budgets != nil {
 		set(&cfg.Budgets.DailyUSD, file.Budgets.DailyUSD)
@@ -163,10 +157,6 @@ func merge(cfg *Config, file configFile) error {
 			cfg.Providers[name] = pc
 		}
 	}
-	// legacyRenames maps old non-canonical preset keys to their canonical
-	// "<provider>/<model>" form so references in profiles and custom
-	// agents can be rewritten in the same merge pass.
-	legacyRenames := map[string]string{}
 	if file.Models != nil {
 		set(&cfg.Models.Default, file.Models.Default)
 		set(&cfg.Models.Fast, file.Models.Fast)
@@ -185,59 +175,6 @@ func merge(cfg *Config, file configFile) error {
 			}
 		}
 	}
-	if file.Models != nil && file.Models.Presets != nil {
-		if cfg.Models.Presets == nil {
-			cfg.Models.Presets = map[string]routing.ModelPreset{}
-		}
-		for name, preset := range file.Models.Presets {
-			preset.Name = name
-			if !routing.IsCanonicalPresetName(name) && preset.Provider != "" && preset.Model != "" {
-				// Migrate a legacy non-canonical key (e.g. "fast") to the
-				// canonical "<provider>/<model>" form. The provider and model
-				// fields come from the TOML [models.presets.fast] section.
-				canonName := preset.Provider + "/" + preset.Model
-				legacyRenames[name] = canonName
-				preset.Name = canonName
-				if _, exists := cfg.Models.Presets[canonName]; !exists {
-					cfg.Models.Presets[canonName] = preset
-					continue
-				}
-				// Canonical key already exists (e.g. from a higher-priority
-				// layer); skip the legacy entry rather than overwriting it.
-				continue
-			}
-			// For canonical keys, derive provider/model from the key when the
-			// TOML section omits them (the common pair-only case).
-			if routing.IsCanonicalPresetName(name) && preset.Provider == "" && preset.Model == "" {
-				preset.Provider, preset.Model, _ = strings.Cut(name, "/")
-			}
-			cfg.Models.Presets[name] = preset
-		}
-	}
-	if file.AgentProfilesRaw != nil {
-		if cfg.AgentProfiles == nil {
-			cfg.AgentProfiles = map[string]routing.AgentProfile{}
-		}
-		for name, rawRoles := range file.AgentProfilesRaw {
-			roles := map[routing.AgentRole]routing.RoleBinding{}
-			for roleKey, roleVal := range rawRoles {
-				role := routing.AgentRole(roleKey)
-				var rb routing.RoleBinding
-				if s, ok := roleVal.(string); ok {
-					rb.Preset = s
-				} else if m, ok := roleVal.(map[string]any); ok {
-					if ca, ok := m["custom_agent"].(string); ok {
-						rb.CustomAgent = ca
-					}
-					if p, ok := m["preset"].(string); ok {
-						rb.Preset = p
-					}
-				}
-				roles[role] = rb
-			}
-			cfg.AgentProfiles[name] = routing.AgentProfile{Name: name, Roles: roles}
-		}
-	}
 	if file.CustomAgents != nil {
 		if cfg.CustomAgents == nil {
 			cfg.CustomAgents = map[string]routing.CustomAgent{}
@@ -253,12 +190,6 @@ func merge(cfg *Config, file configFile) error {
 		for name, a := range file.ExternalAgents {
 			cfg.ExternalAgents[name] = a
 		}
-	}
-	// Rewrite references to renamed presets in agent profiles and custom
-	// agents so they point at the canonical key. This must run after both
-	// the presets and profiles/custom agents have been merged.
-	if len(legacyRenames) > 0 {
-		rewritePresetReferences(cfg, legacyRenames)
 	}
 	if file.Agents != nil {
 		if cfg.Agents == nil {
@@ -640,68 +571,4 @@ func merge(cfg *Config, file configFile) error {
 	}
 	cfg.Images = cfg.Images.Normalize()
 	return nil
-}
-
-// rewritePresetReferences rewrites preset references in the flat model slots,
-// the embedding model, agent profiles and custom agents using the
-// old→canonical rename map. This ensures that migrating a legacy key like
-// "fast" to "ollama/qwen3" also updates every place that pointed at "fast",
-// so routes resolve correctly after load.
-func rewritePresetReferences(cfg *Config, renames map[string]string) {
-	rewrite := func(ref string) string {
-		if ref == "" {
-			return ""
-		}
-		if canon, ok := renames[ref]; ok {
-			return canon
-		}
-		return ref
-	}
-	cfg.Models.Default = rewrite(cfg.Models.Default)
-	cfg.Models.Fast = rewrite(cfg.Models.Fast)
-	cfg.Models.Reviewer = rewrite(cfg.Models.Reviewer)
-	cfg.Indexing.EmbeddingModel = rewrite(cfg.Indexing.EmbeddingModel)
-	// The legacy preset pointers are rewritten in the same pass so the
-	// migration below (which copies them into the flat slots) cannot pick up
-	// a name whose preset entry was just rekeyed away.
-	cfg.Profile.ActivePreset = rewrite(cfg.Profile.ActivePreset)
-	cfg.Indexing.EmbeddingPreset = rewrite(cfg.Indexing.EmbeddingPreset)
-
-	for name, profile := range cfg.AgentProfiles {
-		changed := false
-		for role, rb := range profile.Roles {
-			if rb.Preset != "" {
-				if canon, ok := renames[rb.Preset]; ok {
-					rb.Preset = canon
-					profile.Roles[role] = rb
-					changed = true
-				}
-			}
-		}
-		if changed {
-			cfg.AgentProfiles[name] = profile
-		}
-	}
-	for name, agent := range cfg.CustomAgents {
-		changed := false
-		if agent.Preset != "" {
-			if canon, ok := renames[agent.Preset]; ok {
-				agent.Preset = canon
-				changed = true
-			}
-		}
-		// A custom agent's model is the new-schema key (plan Task 2 step 3):
-		// a hand-written model = "fast" has to become the canonical
-		// provider/model reference the same way its legacy preset does, or the
-		// name is left dangling once the preset entry is rekeyed.
-		if agent.Model != "" {
-			if canon, ok := renames[agent.Model]; ok {
-				agent.Model = canon
-				changed = true
-			}
-		}
-		if changed {
-			cfg.CustomAgents[name] = agent
-		}
-	}
 }

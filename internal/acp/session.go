@@ -216,14 +216,11 @@ type RoutingParams struct {
 	// picked a model outright sends. Empty Model leaves the session on
 	// models.default.
 	//
-	// Model and Thinking are the direct-model pair; Profile, Overrides and
-	// Role are the preset-era fields kept until M6.
 	Model    string `json:"model,omitempty"`
 	Thinking string `json:"thinking,omitempty"`
-	// Deprecated: transitional preset fields, accepted until M6.
-	Profile   string            `json:"profile,omitempty"`
-	Overrides map[string]string `json:"overrides,omitempty"`
-	Role      string            `json:"role,omitempty"`
+	// Role names the role the session was started as, for the routing log and
+	// the stored session record.
+	Role string `json:"role,omitempty"`
 }
 
 // NewSessionManager constructs a SessionManager.
@@ -475,13 +472,6 @@ func routingOptions(r *RoutingParams) []app.Option {
 		// place a configured models.default resolves, so an unknown provider
 		// or a malformed thinking token is refused as invalid params.
 		opts = append(opts, app.WithSessionModelRouting(r.Model, r.Thinking))
-	}
-	if r.Profile != "" || len(r.Overrides) > 0 {
-		overrides := make(map[routing.AgentRole]string, len(r.Overrides))
-		for role, preset := range r.Overrides {
-			overrides[routing.AgentRole(role)] = preset
-		}
-		opts = append(opts, app.WithSessionRouting(r.Profile, overrides))
 	}
 	if r.Role != "" {
 		opts = append(opts, app.WithSessionRole(routing.AgentRole(r.Role)))

@@ -36,11 +36,11 @@ func TestInteractionSaveEmitsCanonicalOnly(t *testing.T) {
 func TestInteractionCustomAgentSaveRetainsAbsentAndFalse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".marshal", "config.toml")
 	cfg := Default()
-	cfg.CustomAgents["inherit"] = routing.CustomAgent{Name: "inherit", Preset: "p"}
+	cfg.CustomAgents["inherit"] = routing.CustomAgent{Name: "inherit", Model: "ollama/inherit"}
 	cfg.CustomAgents["narrow"] = routing.CustomAgent{
-		Name:   "narrow",
-		Preset: "p",
-		Mode:   interactionModePtr(interaction.ModeAct),
+		Name:  "narrow",
+		Model: "ollama/narrow",
+		Mode:  interactionModePtr(interaction.ModeAct),
 		Auto:   interactionBoolPtr(false),
 	}
 	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
@@ -139,15 +139,15 @@ func TestInteractionSaveDoesNotPersistSessionGrants(t *testing.T) {
 
 func TestCloneConfigDoesNotAliasInteractionOrPermissionMaps(t *testing.T) {
 	cfg := Default()
-	cfg.CustomAgents["a"] = routing.CustomAgent{Name: "a", Preset: "p"}
+	cfg.CustomAgents["a"] = routing.CustomAgent{Name: "a", Model: "ollama/a"}
 	cfg.Permissions.Rules = []PermissionRule{{Permission: "shell.run", Pattern: "x", Action: "allow"}}
 
 	clone := Clone(cfg)
-	clone.CustomAgents["a"] = routing.CustomAgent{Name: "a", Preset: "changed"}
+	clone.CustomAgents["a"] = routing.CustomAgent{Name: "a", Model: "ollama/changed"}
 	clone.Permissions.Rules[0].Action = "deny"
 
-	if got := cfg.CustomAgents["a"].Preset; got != "p" {
-		t.Fatalf("original custom agent mutated: Preset = %q", got)
+	if got := cfg.CustomAgents["a"].Model; got != "ollama/a" {
+		t.Fatalf("original custom agent mutated: Model = %q", got)
 	}
 	if got := cfg.Permissions.Rules[0].Action; got != "allow" {
 		t.Fatalf("original permission rule mutated: Action = %q", got)

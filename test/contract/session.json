@@ -56,7 +56,6 @@
     "roles": [
       {
         "role": "implementer",
-        "profile": "balanced",
         "provider": "local",
         "model": "qwen3-coder",
         "localOnly": true
@@ -73,10 +72,8 @@
   },
   "RosterRole": {
     "role": "implementer",
-    "profile": "balanced",
     "provider": "local",
     "model": "qwen3-coder",
-    "presetName": "coder",
     "customAgent": "reviewer",
     "localOnly": true
   },

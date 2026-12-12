@@ -83,7 +83,7 @@ func TestIntelligenceChecksEmbeddings(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	database, projectID := intelligenceTestDB(t)
 	cfg := config.Config{}
-	cfg.Indexing.EmbeddingPreset = "ollama/nomic-embed-text"
+	cfg.Indexing.EmbeddingModel = "ollama/nomic-embed-text"
 
 	// Configured but nothing embedded yet: warn.
 	checks := intelligenceChecks(cfg, database, projectID)

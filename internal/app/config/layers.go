@@ -145,6 +145,12 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	if err := merge(&cfg, userNorm); err != nil {
 		return Layers{}, fmt.Errorf("merge config %s: %w", userPath, err)
 	}
+	// The legacy sections ([profile], [agent_profiles], [models.presets],
+	// [indexing] embedding_preset) are decoded into their own accumulator and
+	// folded onto the flat slots after every layer has merged. Config itself
+	// never carries them.
+	var legacy legacyRouting
+	mergeLegacy(&legacy, userNorm)
 	if err := validateInteractionTuple(cfg.Agent); err != nil {
 		return Layers{}, fmt.Errorf("config %s: %w", userPath, err)
 	}
@@ -249,6 +255,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		if err := merge(&cfg, projectNorm); err != nil {
 			return Layers{}, fmt.Errorf("merge config %s: %w", projectPath, err)
 		}
+		mergeLegacy(&legacy, projectNorm)
 		if err := validateInteractionTuple(cfg.Agent); err != nil {
 			return Layers{}, fmt.Errorf("config %s: %w", projectPath, err)
 		}
@@ -292,13 +299,11 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		cfg.Agent.SubtaskIterations = 0
 		subtaskSet = false
 	}
-	migrated := MigrateLegacyAgentModel(&cfg, legacyProvider, legacyModel)
-	migrated = MigrateEmbeddingRoleBinding(&cfg) || migrated
+	migrated := MigrateLegacyAgentModel(&cfg, &legacy, legacyProvider, legacyModel)
+	migrated = MigrateEmbeddingRoleBinding(&legacy) || migrated
 	// MigrateLegacyRouting reads the two migrations above, so it runs after
-	// them and after the raw file's presets have been merged.
-	migrated = MigrateLegacyRouting(&cfg) || migrated
-	coercePresetPricing(&cfg)
-	coerceModelOverridePricing(&cfg)
+	// them and after the raw file's legacy sections have been decoded.
+	migrated = MigrateLegacyRouting(&cfg, &legacy) || migrated
 	budgetFixes := normalizeBudgets(&cfg.Budgets)
 	if err := normalizeCredentials(&cfg.Credentials); err != nil {
 		return Layers{}, err

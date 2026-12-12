@@ -39,15 +39,11 @@ default = "single"
 active_preset = "cloud/default-model"
 `
 
-// The routes the bridge sends for a factory worker: the approved route with
-// the worker's role named.
+// The routes the bridge sends for a factory worker: the approved route's
+// model reference, with the worker's role named.
 const (
-	implementerRoute = `{"profile":"single","overrides":{"implementer":"cloud/default-model:pinned"},"role":"implementer"}`
-	reviewerRoute    = `{"profile":"single","overrides":{"reviewer":"cloud/reviewer-model"},"role":"reviewer"}`
-	// legacyReviewerRoute is a reviewer route approved before the role was
-	// named: both keys, because an operator believed a session's own turns
-	// resolve the implementer role.
-	legacyReviewerRoute = `{"profile":"single","overrides":{"reviewer":"cloud/reviewer-model","implementer":"cloud/reviewer-model"}}`
+	implementerRoute = `{"model":"cloud/default-model:pinned","role":"implementer"}`
+	reviewerRoute    = `{"model":"cloud/reviewer-model","role":"reviewer"}`
 )
 
 // turnClasses are the task classes a turn can fall in: a mode forces one, and

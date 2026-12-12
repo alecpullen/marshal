@@ -918,8 +918,8 @@ class BridgeClient {
     ),
   );
 
-  /// GET /api/models: the user-global config's providers, presets, roles and
-  /// caps. Providers and presets are user-global only.
+  /// GET /api/models: the user-global config's providers, model slots, custom
+  /// agents and caps. Providers are user-global only.
   Future<ModelsConfig> models() =>
       _objectOf('/api/models', ModelsConfig.fromJson);
 
@@ -935,13 +935,8 @@ class BridgeClient {
     ProviderKey(key: key),
   );
 
-  /// PUT /api/models/presets: sends the named presets; a null one is removed.
-  Future<void> setPresets(PresetsUpdate update) =>
-      _put('/api/models/presets', update);
-
-  /// PUT /api/models/routing: the slots (default, fast, reviewer, embedding),
-  /// the profiles, the default profile and the active preset, in the user's
-  /// global config.
+  /// PUT /api/models/routing: the slots (default, fast, reviewer, embedding)
+  /// in the user's global config.
   Future<void> setRouting(RoutingUpdate update) =>
       _put('/api/models/routing', update);
 

@@ -325,31 +325,8 @@ func (h *Host) SaveUserProviders(ctx context.Context, providers, baseline map[st
 	return h.conn.Call(ctx, acpwire.MethodSaveProviders, params, nil)
 }
 
-// SaveUserPresets writes the user config's [models.presets] section, merged
-// against baseline as SaveUserProviders is.
-func (h *Host) SaveUserPresets(ctx context.Context, presets, baseline map[string]routing.ModelPreset) error {
-	sessionID, err := h.currentID()
-	if err != nil {
-		return err
-	}
-	raw, err := json.Marshal(presets)
-	if err != nil {
-		return err
-	}
-	// A missing baseline sends nothing, which the agent reads as the nil map
-	// that keeps every preset on disk.
-	var baselineRaw json.RawMessage
-	if baseline != nil {
-		if baselineRaw, err = json.Marshal(baseline); err != nil {
-			return err
-		}
-	}
-	params := acpwire.SavePresetsParams{SessionID: sessionID, Presets: raw, Baseline: baselineRaw}
-	return h.conn.Call(ctx, acpwire.MethodSavePresets, params, nil)
-}
-
 // SaveUserModelOverrides writes the user config's sparse [models.overrides]
-// table, merged against baseline as SaveUserPresets is.
+// table, merged against baseline as SaveUserProviders is.
 func (h *Host) SaveUserModelOverrides(ctx context.Context, overrides, baseline map[string]routing.ModelOverride) error {
 	sessionID, err := h.currentID()
 	if err != nil {
@@ -412,56 +389,6 @@ func (h *Host) SaveProviderKey(ctx context.Context, name, key string) error {
 	}
 	params := acpwire.ProviderKeyParams{SessionID: sessionID, Name: name, Key: key}
 	return h.conn.Call(ctx, acpwire.MethodSetProviderKey, params, nil)
-}
-
-// PreparePresets proposes presets for the models a connected provider
-// reported, and returns them with the provenance sidecar they came with.
-func (h *Host) PreparePresets(ctx context.Context, cfg config.Config, provider, baseURL string, models []schema.ModelInfo) (map[string]routing.ModelPreset, acpwire.PresetSetup, error) {
-	sessionID, err := h.currentID()
-	if err != nil {
-		return nil, acpwire.PresetSetup{}, err
-	}
-	cfgRaw, err := json.Marshal(cfg)
-	if err != nil {
-		return nil, acpwire.PresetSetup{}, err
-	}
-	var modelsRaw json.RawMessage
-	if models != nil {
-		if modelsRaw, err = json.Marshal(models); err != nil {
-			return nil, acpwire.PresetSetup{}, err
-		}
-	}
-	params := acpwire.PreparePresetsParams{
-		SessionID: sessionID,
-		Config:    cfgRaw,
-		Provider:  provider,
-		BaseURL:   baseURL,
-		Models:    modelsRaw,
-	}
-	var result acpwire.PreparedPresets
-	if err := h.conn.Call(ctx, acpwire.MethodPreparePresets, params, &result); err != nil {
-		return nil, acpwire.PresetSetup{}, err
-	}
-	if len(result.Presets) == 0 {
-		return nil, result.Setup, nil
-	}
-	// UnmarshalPresetsJSON restores each preset's Pricing to a
-	// *pricing.ModelPricing, which a JSON decode into `any` cannot.
-	presets := map[string]routing.ModelPreset{}
-	if err := config.UnmarshalPresetsJSON(result.Presets, &presets); err != nil {
-		return nil, result.Setup, err
-	}
-	return presets, result.Setup, nil
-}
-
-// SaveProvenance writes the provenance sidecar PreparePresets returned.
-func (h *Host) SaveProvenance(ctx context.Context, provenance json.RawMessage) error {
-	sessionID, err := h.currentID()
-	if err != nil {
-		return err
-	}
-	params := acpwire.ProvenanceParams{SessionID: sessionID, Provenance: provenance}
-	return h.conn.Call(ctx, acpwire.MethodSaveProvenance, params, nil)
 }
 
 // providerParams is the params of a probe for pc. The entry may carry a

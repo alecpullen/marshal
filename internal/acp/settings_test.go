@@ -863,9 +863,6 @@ func TestTheHostCallsRefuseBadParams(t *testing.T) {
 		acpwire.MethodSetValue:          `{"path":"project.name","value":"x"}`,
 		acpwire.MethodSaveProviders:     `{"providers":{}}`,
 		acpwire.MethodSetProviderKey:    `{"name":"p","key":"k"}`,
-		acpwire.MethodSavePresets:       `{"presets":{}}`,
-		acpwire.MethodPreparePresets:    `{"config":{}}`,
-		acpwire.MethodSaveProvenance:    `{}`,
 	}
 	for method, params := range calls {
 		t.Run(method, func(t *testing.T) {
@@ -996,18 +993,17 @@ func TestAHostWriteReturnsAfterItsConfigUpdate(t *testing.T) {
 }
 
 // TestApplyConfigInstallsTheDecodedConfig pins the decode path: a config with a
-// priced preset, applied over the wire, is the state's config and its Pricing
-// is the typed pricing rather than the map a JSON decode into `any` produces.
+// priced override entry, applied over the wire, is the state's config and its
+// Pricing is the typed pricing rather than the map a JSON decode into `any`
+// produces.
 func TestApplyConfigInstallsTheDecodedConfig(t *testing.T) {
 	s := newSettingsSession(t, "s1", nil)
 	a := startSettingsAgent(t, true, []*settingsSession{s}, nil)
 
 	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"priced": {
-			Provider: "testprov",
-			Model:    "priced-model",
-			Pricing:  &pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"testprov/priced-model": {
+			Pricing: &pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
 		},
 	}
 	raw, err := json.Marshal(cfg)
@@ -1018,16 +1014,15 @@ func TestApplyConfigInstallsTheDecodedConfig(t *testing.T) {
 	a.mustCall(acpwire.MethodApplyConfig, acpwire.ConfigParams{SessionID: "s1", Config: raw}, nil)
 
 	installed := s.state.ConfigSnapshot()
-	preset, ok := installed.Models.Presets["priced"]
+	override, ok := installed.Models.Overrides["testprov/priced-model"]
 	if !ok {
-		t.Fatal("the applied config is not the state's config: the priced preset is absent")
+		t.Fatal("the applied config is not the state's config: the priced override is absent")
 	}
-	priced, ok := preset.Pricing.(*pricing.ModelPricing)
-	if !ok {
-		t.Fatalf("Pricing = %T, want a *pricing.ModelPricing", preset.Pricing)
+	if override.Pricing == nil {
+		t.Fatalf("Pricing = nil, want the applied rates")
 	}
-	if priced.InputPerMTokCents != 250 || priced.OutputPerMTokCents != 1000 {
-		t.Fatalf("Pricing = %+v, want the applied rates", priced)
+	if override.Pricing.InputPerMTokCents != 250 || override.Pricing.OutputPerMTokCents != 1000 {
+		t.Fatalf("Pricing = %+v, want the applied rates", override.Pricing)
 	}
 }
 

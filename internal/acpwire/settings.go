@@ -15,11 +15,8 @@ const (
 	MethodSetValue           = "config/set_value"
 	MethodSaveProviders      = "config/save_providers"
 	MethodSetProviderKey     = "config/set_provider_key"
-	MethodSavePresets        = "config/save_presets"
 	MethodSaveModelOverrides = "config/save_model_overrides"
 	MethodSaveModels         = "config/save_models"
-	MethodPreparePresets     = "config/prepare_presets"
-	MethodSaveProvenance     = "config/save_provenance"
 	MethodTrustPrompt        = "trust/prompt"
 	MethodTrustDecide        = "trust/decide"
 	MethodSessionConfig      = "session/config"
@@ -235,14 +232,6 @@ type ProviderKeyParams struct {
 	Key       string `json:"key"`
 }
 
-// SavePresetsParams is config/save_presets' params. Presets and Baseline are
-// map[string]routing.ModelPreset.
-type SavePresetsParams struct {
-	SessionID string          `json:"sessionId"`
-	Presets   json.RawMessage `json:"presets"`
-	Baseline  json.RawMessage `json:"baseline,omitempty"`
-}
-
 // SaveModelOverridesParams is config/save_model_overrides' params. Overrides
 // and Baseline are map[string]routing.ModelOverride.
 type SaveModelOverridesParams struct {
@@ -262,29 +251,6 @@ type SaveModelsParams struct {
 	EmbeddingModel string          `json:"embeddingModel,omitempty"`
 	Overrides      json.RawMessage `json:"overrides,omitempty"`
 	Baseline       json.RawMessage `json:"baseline,omitempty"`
-}
-
-// PreparePresetsParams is config/prepare_presets' params. Config is a
-// config.Config and Models a []schema.ModelInfo.
-type PreparePresetsParams struct {
-	SessionID string          `json:"sessionId"`
-	Config    json.RawMessage `json:"config"`
-	Provider  string          `json:"provider"`
-	BaseURL   string          `json:"baseUrl,omitempty"`
-	Models    json.RawMessage `json:"models,omitempty"`
-}
-
-// PreparedPresets is config/prepare_presets' result. Presets is a
-// map[string]routing.ModelPreset.
-type PreparedPresets struct {
-	Presets json.RawMessage `json:"presets,omitempty"`
-	Setup   PresetSetup     `json:"setup"`
-}
-
-// ProvenanceParams is config/save_provenance's params.
-type ProvenanceParams struct {
-	SessionID  string          `json:"sessionId"`
-	Provenance json.RawMessage `json:"provenance,omitempty"`
 }
 
 // TrustPromptResult is trust/prompt's result: the directory whose trust

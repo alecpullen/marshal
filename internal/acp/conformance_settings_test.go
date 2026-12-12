@@ -163,8 +163,6 @@ func TestSettingsConformance(t *testing.T) {
 		{name: "a reload reports its own path", run: reloadConfigReportsTheReloadPath},
 		{name: "an apply installs without saving", run: applyConfigInstallsWithoutSaving},
 		{name: "a reconnect clears the notices first", run: reconnectMCPClearsNoticesBeforeTheReload},
-		{name: "prepare presets runs preset setup", run: preparePresetsRunsPresetSetup},
-		{name: "a provenance save writes the sidecar", run: saveProvenanceWritesTheSidecar},
 		{name: "the provider templates are the catalog", run: providerTemplatesListTheCatalog},
 		{name: "a probe lists the models", run: probeProviderListsModels},
 		{name: "a failed probe reports it", run: probeProviderReportsFailures},
@@ -324,9 +322,9 @@ func saveVerifyCommandsRefreshesOnlyLayers(t *testing.T, open openSettings) {
 	}
 }
 
-// userWritesUseTheUserConfigPathAndRefreshLayers pins the four user-config
-// writes: each lands in Deps.UserConfigPath, keeps what another process wrote,
-// and refreshes the session's layers.
+// userWritesUseTheUserConfigPathAndRefreshLayers pins the user-config writes:
+// each lands in Deps.UserConfigPath, keeps what another process wrote, and
+// refreshes the session's layers.
 func userWritesUseTheUserConfigPathAndRefreshLayers(t *testing.T, open openSettings) {
 	t.Setenv("MARSHAL_CONFIG_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -378,16 +376,6 @@ func userWritesUseTheUserConfigPathAndRefreshLayers(t *testing.T, open openSetti
 		t.Errorf("providers = %v, want the written entry alpha", got.Providers)
 	}
 
-	preset := routing.ModelPreset{Provider: "alpha", Model: "m1"}
-	err := host.SaveUserPresets(ctx, map[string]routing.ModelPreset{"alpha/m1": preset}, map[string]routing.ModelPreset{})
-	if err != nil {
-		t.Fatalf("SaveUserPresets: %v", err)
-	}
-	got = loadUserConfig(t, home, dir)
-	if _, ok := got.Models.Presets["alpha/m1"]; !ok {
-		t.Errorf("presets = %v, want the written %q", got.Models.Presets, "alpha/m1")
-	}
-
 	if err := host.SaveProviderKey(ctx, "alpha", "sk-test"); err != nil {
 		t.Fatalf("SaveProviderKey: %v", err)
 	}
@@ -399,8 +387,8 @@ func userWritesUseTheUserConfigPathAndRefreshLayers(t *testing.T, open openSetti
 		t.Errorf("alpha API key = %q, want %q", entry.APIKey, "sk-test")
 	}
 
-	if refreshes != 4 {
-		t.Errorf("layer reloads = %d, want one per successful write (4)", refreshes)
+	if refreshes != 3 {
+		t.Errorf("layer reloads = %d, want one per successful write (3)", refreshes)
 	}
 	if got := state.Layers().Merged.Project.Name; got != "marked" {
 		t.Errorf("session layers = %q, want the reloaded %q", got, "marked")
@@ -530,61 +518,6 @@ func reconnectMCPClearsNoticesBeforeTheReload(t *testing.T, open openSettings) {
 	}
 	if got, ok := state.Notice(); !ok || got.Category != session.NoticeProvider {
 		t.Errorf("notice = (%+v, %v) after a refused reconnect, want the provider notice kept", got, ok)
-	}
-}
-
-// preparePresetsRunsPresetSetup pins the compatibility stub: presets were
-// replaced by the flat [models] slots, so the method reports an empty setup and
-// returns the caller's preset map untouched.
-func preparePresetsRunsPresetSetup(t *testing.T, open openSettings) {
-	ctx := context.Background()
-	state := newConfigState(t, "s1", config.Default(), t.TempDir())
-	models := []schema.ModelInfo{{ID: "qwen2.5-coder:7b"}, {ID: "llama3"}}
-
-	host, _ := open(t, service.Deps{State: state, ModelCacheDir: t.TempDir()})
-	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{"keep/me": {Provider: "keep", Model: "me"}}
-
-	presets, setup, err := host.PreparePresets(ctx, cfg, "ollama", "http://127.0.0.1:11434", models)
-	if err != nil {
-		t.Fatalf("PreparePresets: %v", err)
-	}
-	if len(presets) != 1 {
-		t.Errorf("presets = %v, want the caller's single entry returned unchanged", presets)
-	}
-	if len(cfg.Models.Presets) != 1 {
-		t.Errorf("the caller's preset map holds %d entries, want the one it passed", len(cfg.Models.Presets))
-	}
-	if setup.Prepared != 0 || setup.Matched != 0 || setup.Fallback != 0 {
-		t.Errorf("setup = %+v, want the empty setup the stub reports", setup)
-	}
-	if setup.Provenance != nil || len(setup.Managed) != 0 {
-		t.Errorf("setup carries provenance %s / managed %v, want neither", setup.Provenance, setup.Managed)
-	}
-}
-
-// saveProvenanceWritesTheSidecar pins the compatibility stub: without
-// bulk-prepared presets there is no provenance sidecar, so the call accepts any
-// payload and writes nothing.
-func saveProvenanceWritesTheSidecar(t *testing.T, open openSettings) {
-	ctx := context.Background()
-	state := newConfigState(t, "s1", config.Default(), t.TempDir())
-	dir := t.TempDir()
-	host, _ := open(t, service.Deps{State: state, ModelCacheDir: dir})
-
-	raw := json.RawMessage(`{"version":1,"presets":{"ollama/m":{"catalog_provider":"ollama","catalog_model":"m"}}}`)
-	if err := host.SaveProvenance(ctx, raw); err != nil {
-		t.Fatalf("SaveProvenance: %v", err)
-	}
-	if err := host.SaveProvenance(ctx, nil); err != nil {
-		t.Fatalf("SaveProvenance(nil): %v", err)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read the cache dir: %v", err)
-	}
-	if len(entries) != 0 {
-		t.Errorf("cache dir holds %d entries after SaveProvenance, want none: nothing writes a sidecar any more", len(entries))
 	}
 }
 
@@ -1963,10 +1896,10 @@ func TestSaveUserModelOverridesRoundTrip(t *testing.T) {
 			}
 			if ov := got["alpha/priced"]; ov.Thinking != "high" {
 				t.Errorf("alpha/priced = %+v, want the written thinking", ov)
-			} else if p, ok := ov.Pricing.(*pricing.ModelPricing); !ok {
-				t.Errorf("alpha/priced Pricing = %T, want the *pricing.ModelPricing preserved", ov.Pricing)
-			} else if p.InputPerMTokCents != 250 {
-				t.Errorf("alpha/priced Pricing = %+v, want the sent rates", p)
+			} else if ov.Pricing == nil {
+				t.Errorf("alpha/priced Pricing = nil, want the sent rates preserved")
+			} else if ov.Pricing.InputPerMTokCents != 250 {
+				t.Errorf("alpha/priced Pricing = %+v, want the sent rates", ov.Pricing)
 			}
 
 			// A zero entry is pruned, so resetting leaves no key behind.

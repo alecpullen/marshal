@@ -63,7 +63,7 @@ issues, and so does a route the client issues that has no row.
 | DELETE | `/api/clients/X` | deleteClient |  |
 | GET | `/api/clients/X/factory-grants/X` | factoryGrant |  |
 | PUT | `/api/clients/X/factory-grants/X` | putFactoryGrant |  |
-| GET | `/api/config` | — | dropped: the app reads providers and presets through /api/models; General is this window only until the config route is mapped |
+| GET | `/api/config` | — | dropped: the app reads providers and models through /api/models; General is this window only until the config route is mapped |
 | GET | `/api/credentials` | credentials |  |
 | POST | `/api/credentials` | putCredential |  |
 | DELETE | `/api/credentials/X` | deleteCredential |  |
@@ -139,7 +139,6 @@ issues, and so does a route the client issues that has no row.
 | PUT | `/api/marshal/access/selection` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
 | GET | `/api/models` | models |  |
 | PUT | `/api/models/overrides` | setModelOverrides |  |
-| PUT | `/api/models/presets` | setPresets |  |
 | POST | `/api/models/probe` | probeProvider |  |
 | PUT | `/api/models/providers` | setProviders |  |
 | PUT | `/api/models/providers/X/key` | setProviderKey |  |

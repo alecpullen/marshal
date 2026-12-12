@@ -346,10 +346,8 @@ func (m *MemoryManager) MemorySetConfidence(ctx context.Context, params json.Raw
 // result.
 type RosterRole struct {
 	Role        string `json:"role"`
-	Profile     string `json:"profile"`
 	Provider    string `json:"provider,omitempty"`
 	Model       string `json:"model,omitempty"`
-	PresetName  string `json:"presetName,omitempty"`
 	CustomAgent string `json:"customAgent,omitempty"`
 	LocalOnly   bool   `json:"localOnly"`
 	Error       string `json:"error,omitempty"`
@@ -396,12 +394,10 @@ func (m *MemoryManager) AgentsRoster(ctx context.Context, params json.RawMessage
 	roles := make([]RosterRole, len(cast))
 	for i, ce := range cast {
 		r := RosterRole{
-			Role:       string(ce.Role),
-			Profile:    ce.Route.Profile,
-			Provider:   ce.Route.Preset.Provider,
-			Model:      ce.Route.Preset.Model,
-			PresetName: ce.Route.Preset.Name,
-			LocalOnly:  ce.Route.Preset.LocalOnly,
+			Role:      string(ce.Role),
+			Provider:  ce.Route.Preset.Provider,
+			Model:     ce.Route.Preset.Model,
+			LocalOnly: ce.Route.Preset.LocalOnly,
 		}
 		if ce.Route.CustomAgent != nil {
 			r.CustomAgent = ce.Route.CustomAgent.Name

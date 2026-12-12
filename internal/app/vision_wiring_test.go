@@ -67,9 +67,7 @@ func visionTestConfig() config.Config {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Name: "m", Provider: "local", Model: "m"},
-	}
+	cfg.Models.Default = "local/m"
 	return cfg
 }
 
@@ -119,17 +117,12 @@ func TestVisionWiringWithoutStoreLeavesImageSourceNil(t *testing.T) {
 func TestRoleRunnerCarriesImageSource(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleSDDImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true, ToolCalling: "native"},
+	cfg.Models.Default = "ollama/gpt-4o-mini"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/gpt-4o-mini": {ToolCalling: "native"},
 	}
 	resolver := newRoutedProviderResolver(cfg, "")
 	resolver.vision = visionTestWiring(t)
@@ -202,17 +195,12 @@ func TestBuildAgentRunnerWiresVisionIntoChildren(t *testing.T) {
 func TestPlanAuthorRunnerCarriesImageSource(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleSDDPlanAuthor: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true, ToolCalling: "native"},
+	cfg.Models.Default = "ollama/gpt-4o-mini"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/gpt-4o-mini": {ToolCalling: "native"},
 	}
 	idx := skills.NewIndex()
 	idx.Set("marshal-sdd-plan-authoring", skills.Skill{Name: "marshal-sdd-plan-authoring", Description: "d", Body: "b"})

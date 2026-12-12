@@ -6361,25 +6361,6 @@ func TestApplyConnectDonePreservesForeignDiskEntries(t *testing.T) {
 	}
 }
 
-func TestApplyConnectDonePreservesExistingProfiles(t *testing.T) {
-	m, _, _ := newModelForConfigTest(t)
-	stateOf(m).Config.AgentProfiles = map[string]routing.AgentProfile{
-		"handcrafted": {Name: "handcrafted", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "mine"},
-		}},
-	}
-
-	applyConnectDoneSettled(t, &m, connect.DoneMsg{
-		Provider:    "openai",
-		Model:       "gpt-4o",
-		ProviderCfg: config.ProviderConfig{Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
-	})
-
-	if _, ok := stateOf(m).Config.AgentProfiles["handcrafted"]; !ok {
-		t.Error("connecting a model destroyed a user's existing profile")
-	}
-}
-
 func TestApplyConnectDoneKeepsAPIKeyOutOfProjectConfig(t *testing.T) {
 	m, workDir, homeDir := newModelForConfigTest(t)
 
@@ -7042,9 +7023,7 @@ func TestSwitchModelPresetInvalidatesSetRegistry(t *testing.T) {
 	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"] = routing.ModelPreset{
-		Name: "ollama/qwen2.5-coder:7b", Provider: "ollama", Model: "qwen2.5-coder:7b",
-	}
+	stateOf(m).Config.Models.Default = "ollama/qwen2.5-coder:7b"
 	m.settingsRegistry()
 
 	m.switchModel("ollama/qwen2.5-coder:7b")
@@ -7067,9 +7046,7 @@ func TestModelPresetReloadCleanupFailureInvalidatesSetRegistry(t *testing.T) {
 	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"] = routing.ModelPreset{
-		Name: "ollama/qwen2.5-coder:7b", Provider: "ollama", Model: "qwen2.5-coder:7b",
-	}
+	stateOf(m).Config.Models.Default = "ollama/qwen2.5-coder:7b"
 	m.settingsRegistry()
 
 	m.switchModel("ollama/qwen2.5-coder:7b")
@@ -7091,9 +7068,7 @@ func TestSwitchModelPresetSaveFailureKeepsSessionConfigAndPendingFlag(t *testing
 	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"] = routing.ModelPreset{
-		Name: "ollama/qwen2.5-coder:7b", Provider: "ollama", Model: "qwen2.5-coder:7b",
-	}
+	stateOf(m).Config.Models.Default = "ollama/qwen2.5-coder:7b"
 	blockingPath := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(blockingPath, nil, 0o644); err != nil {
 		t.Fatalf("create blocking file: %v", err)
@@ -7129,9 +7104,7 @@ func TestSwitchModelSuccessReceiptHasCheckGlyph(t *testing.T) {
 	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"] = routing.ModelPreset{
-		Name: "ollama/qwen2.5-coder:7b", Provider: "ollama", Model: "qwen2.5-coder:7b",
-	}
+	stateOf(m).Config.Models.Default = "ollama/qwen2.5-coder:7b"
 	stateOf(m).WorkingDir = t.TempDir()
 
 	m.switchModel("ollama/qwen2.5-coder:7b")
@@ -7150,9 +7123,7 @@ func TestSwitchModelPresetReloadFailureReceiptHasCrossGlyph(t *testing.T) {
 	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"] = routing.ModelPreset{
-		Name: "ollama/qwen2.5-coder:7b", Provider: "ollama", Model: "qwen2.5-coder:7b",
-	}
+	stateOf(m).Config.Models.Default = "ollama/qwen2.5-coder:7b"
 	stateOf(m).WorkingDir = t.TempDir()
 
 	m.switchModel("ollama/qwen2.5-coder:7b")
@@ -7175,28 +7146,6 @@ func TestSwitchModelSetsModelsDefault(t *testing.T) {
 
 	if stateOf(m).Config.Models.Default != "openai/gpt-4o" {
 		t.Fatalf("models.default = %q, want openai/gpt-4o", stateOf(m).Config.Models.Default)
-	}
-}
-
-func TestSwitchModelPresetPreservesOtherProfiles(t *testing.T) {
-	m, _, _ := newModelForConfigTest(t)
-	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
-		"openai": {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
-	}
-	stateOf(m).Config.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o": {Name: "openai/gpt-4o", Provider: "openai", Model: "gpt-4o"},
-	}
-	stateOf(m).Config.AgentProfiles = map[string]routing.AgentProfile{
-		"handcrafted": {Name: "handcrafted", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "openai/gpt-4o"},
-		}},
-	}
-
-	m.switchModel("openai/gpt-4o")
-	m = settleCalls(t, m)
-
-	if _, ok := stateOf(m).Config.AgentProfiles["handcrafted"]; !ok {
-		t.Error("switching models destroyed a user's existing profile")
 	}
 }
 
@@ -12283,7 +12232,7 @@ func TestManagementPanelPasteAndEscapeThroughModel(t *testing.T) {
 					open: func(t *testing.T) Model {
 						m := newTestModel(t)
 						stateOf(m).Config.CustomAgents = map[string]routing.CustomAgent{
-							"scout": {Name: "scout", Preset: "fast"},
+							"scout": {Name: "scout", Model: "ollama/fast"},
 						}
 						m.dispatchCommand("/agents")
 						return m
@@ -12356,7 +12305,7 @@ func TestManagementPanelPasteAndEscapeThroughModel(t *testing.T) {
 	t.Run("agent picker keeps question marks from the legend", func(t *testing.T) {
 		m := newTestModel(t)
 		stateOf(m).Config.CustomAgents = map[string]routing.CustomAgent{
-			"scout": {Name: "scout", Preset: "fast"},
+			"scout": {Name: "scout", Model: "ollama/fast"},
 		}
 		m.dispatchCommand("/agents")
 		walkToCustomAgent(t, &m, 100, 30)

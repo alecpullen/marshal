@@ -12,7 +12,6 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"marshal/internal/interaction"
-	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/routing"
 	"marshal/internal/strutil"
 )
@@ -58,34 +57,18 @@ func TestSaveProjectConfigRoundTrip(t *testing.T) {
 	path := filepath.Join(tmp, ".marshal", "config.toml")
 
 	cfg := Default()
-	cfg.Profile.Default = "local_balanced"
 	cfg.Privacy.RemoteProvidersAllowed = false
 	cfg.Privacy.RedactSecrets = false
 	cfg.Privacy.IncludeGitignoredFiles = true
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"local_balanced": {
-			Name: "local_balanced",
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "ollama/qwen2.5-coder:14b"},
-			},
-		},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen2.5-coder:14b": {
-			Name:      "ollama/qwen2.5-coder:14b",
-			Provider:  "ollama",
-			Model:     "qwen2.5-coder:14b",
-			LocalOnly: true,
-		},
-	}
+	cfg.Models.Default = "ollama/qwen2.5-coder:14b"
 
 	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
 		t.Fatalf("SaveProjectConfig failed: %v", err)
 	}
-	// [models.presets] is user-global only: project saves skip it, so the
-	// preset half of the round trip goes through the user config writer.
-	if err := SaveUserConfigPresets(UserConfigPath(tmp), cfg.Models.Presets); err != nil {
-		t.Fatalf("SaveUserConfigPresets failed: %v", err)
+	// [models] is user-global only: a project save never emits it, so the
+	// model half of the round trip goes through the user config writer.
+	if err := SaveUserConfigModels(UserConfigPath(tmp), cfg.Models, ""); err != nil {
+		t.Fatalf("SaveUserConfigModels failed: %v", err)
 	}
 
 	loaded, err := Load(LoadOptions{HomeDir: tmp, WorkingDir: tmp})
@@ -93,8 +76,8 @@ func TestSaveProjectConfigRoundTrip(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	if loaded.Profile.Default != "local_balanced" {
-		t.Fatalf("profile default = %q, want local_balanced", loaded.Profile.Default)
+	if loaded.Models.Default != "ollama/qwen2.5-coder:14b" {
+		t.Fatalf("models.default = %q, want ollama/qwen2.5-coder:14b", loaded.Models.Default)
 	}
 	if loaded.Privacy.RemoteProvidersAllowed {
 		t.Fatal("remote_providers_allowed = true, want false")
@@ -105,10 +88,7 @@ func TestSaveProjectConfigRoundTrip(t *testing.T) {
 	if !loaded.Privacy.IncludeGitignoredFiles {
 		t.Fatal("include_gitignored_files = false, want true")
 	}
-	preset := loaded.Models.Presets["ollama/qwen2.5-coder:14b"]
-	if preset.Provider != "ollama" || preset.Model != "qwen2.5-coder:14b" || !preset.LocalOnly {
-		t.Fatalf("preset ollama/qwen2.5-coder:14b = %+v", preset)
-	}
+
 }
 
 func TestLoadMigratesLegacyAgentPair(t *testing.T) {
@@ -130,17 +110,9 @@ func TestLoadMigratesLegacyAgentPair(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	// Migration creates a single-model profile and preset.
-	if loaded.Profile.Default != "single" {
-		t.Fatalf("expected default profile 'single', got %q", loaded.Profile.Default)
-	}
-	profile, ok := loaded.AgentProfiles["single"]
-	if !ok {
-		t.Fatal("expected 'single' profile after migration")
-	}
-	presetName := profile.Roles[routing.RoleImplementer].Preset
-	if presetName != "anthropic/claude-sonnet-4" {
-		t.Fatalf("expected preset 'anthropic/claude-sonnet-4', got %q", presetName)
+	// Migration folds the legacy pair onto the default model slot.
+	if got := loaded.Models.Default; got != "anthropic/claude-sonnet-4" {
+		t.Fatalf("models.default = %q, want anthropic/claude-sonnet-4", got)
 	}
 }
 
@@ -149,7 +121,6 @@ func TestSaveProjectConfigRoundTripsAgentAndToolSettings(t *testing.T) {
 	path := filepath.Join(tmp, ".marshal", "config.toml")
 
 	cfg := Default()
-	cfg.Profile.Default = "local_balanced"
 	cfg.Agent.MaxToolIterations = 8
 	cfg.Agent.MaxRetries = 2
 	cfg.Agent.ReconnectMaxWaitSeconds = 300
@@ -167,17 +138,7 @@ func TestSaveProjectConfigRoundTripsAgentAndToolSettings(t *testing.T) {
 	cfg.Tools.Shell.Sandbox.EnvAllowlist = []string{"PATH", "HOME", "GOPATH"}
 	cfg.Tools.Shell.Sandbox.EnvDenylist = []string{"SECRET"}
 	cfg.Tools.Shell.FloorCommands = []string{"git push", "npm publish"}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"local_balanced": {
-			Name: "local_balanced",
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "coder"},
-			},
-		},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"coder": {Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:14b"},
-	}
+	cfg.Models.Default = "ollama/qwen2.5-coder:14b"
 
 	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
 		t.Fatalf("SaveProjectConfig failed: %v", err)
@@ -384,23 +345,8 @@ func TestSaveProjectConfigRoundTripsAgentScalars(t *testing.T) {
 	path := filepath.Join(tmp, ".marshal", "config.toml")
 
 	cfg := Default()
-	cfg.Profile.Default = "local_balanced"
 	cfg.Agent.MaxToolIterations = 8
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"local_balanced": {
-			Name: "local_balanced",
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "ollama/qwen2.5-coder:14b"},
-			},
-		},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen2.5-coder:14b": {
-			Name:     "ollama/qwen2.5-coder:14b",
-			Provider: "ollama",
-			Model:    "qwen2.5-coder:14b",
-		},
-	}
+	cfg.Models.Default = "ollama/qwen2.5-coder:14b"
 
 	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
 		t.Fatalf("SaveProjectConfig failed: %v", err)
@@ -487,8 +433,6 @@ func TestSaveProjectConfigRoundTripsPlanFirst(t *testing.T) {
 	path := filepath.Join(tmp, ".marshal", "config.toml")
 
 	cfg := Default()
-	cfg.Profile.Default = ""
-	cfg.AgentProfiles = nil
 	cfg.Agent.PlanFirst = true
 
 	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
@@ -509,8 +453,6 @@ func TestSaveProjectConfigRoundTripsParseRepairFeedback(t *testing.T) {
 	path := filepath.Join(tmp, ".marshal", "config.toml")
 
 	cfg := Default()
-	cfg.Profile.Default = ""
-	cfg.AgentProfiles = nil
 	cfg.Agent.ParseRepairFeedback = strutil.Ptr(false)
 
 	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
@@ -532,8 +474,6 @@ func TestSaveProjectConfigRoundTripsVerificationGate(t *testing.T) {
 
 	// true persists (the load default is nil/off).
 	cfg := Default()
-	cfg.Profile.Default = ""
-	cfg.AgentProfiles = nil
 	cfg.Agent.VerificationGate = strutil.Ptr(true)
 
 	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
@@ -549,8 +489,6 @@ func TestSaveProjectConfigRoundTripsVerificationGate(t *testing.T) {
 
 	// Explicit false persists too (tri-state: false != absent).
 	cfg2 := Default()
-	cfg2.Profile.Default = ""
-	cfg2.AgentProfiles = nil
 	cfg2.Agent.VerificationGate = strutil.Ptr(false)
 	if err := SaveProjectConfig(path, cfg2, Layers{}); err != nil {
 		t.Fatalf("SaveProjectConfig (false) failed: %v", err)
@@ -626,7 +564,6 @@ use_treesitter = true
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	cfg.Profile.Default = "local_balanced"
 	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
 		t.Fatalf("SaveProjectConfig failed: %v", err)
 	}
@@ -643,7 +580,7 @@ use_treesitter = true
 	}
 }
 
-func TestSaveProjectConfigEmbeddingPresetRoundTrip(t *testing.T) {
+func TestSaveProjectConfigEmbeddingModelRoundTrip(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, ".marshal", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
@@ -669,7 +606,7 @@ func TestSaveProjectConfigEmbeddingPresetRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	cfg.Indexing.EmbeddingPreset = "ollama/nomic-embed-text"
+	cfg.Indexing.EmbeddingModel = "ollama/nomic-embed-text"
 	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
 		t.Fatalf("SaveProjectConfig failed: %v", err)
 	}
@@ -678,8 +615,8 @@ func TestSaveProjectConfigEmbeddingPresetRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if loaded.Indexing.EmbeddingPreset != "ollama/nomic-embed-text" {
-		t.Fatalf("embedding_preset = %q, want %q", loaded.Indexing.EmbeddingPreset, "ollama/nomic-embed-text")
+	if loaded.Indexing.EmbeddingModel != "ollama/nomic-embed-text" {
+		t.Fatalf("embedding_model = %q, want %q", loaded.Indexing.EmbeddingModel, "ollama/nomic-embed-text")
 	}
 }
 
@@ -716,8 +653,9 @@ func fullEditedConfig() Config {
 	cfg.Diagnostics.Commands = map[string]string{"go": "go vet ./...", "py": "ruff check"}
 	cfg.Hooks = HooksConfig{FailClosed: true, Entries: []HookConfig{{Event: "pre_tool", Matcher: "shell.*", Command: "echo hi", TimeoutMS: 500}}}
 	cfg.Providers = map[string]ProviderConfig{"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "real-key", APIKeyEnv: "OLLAMA_KEY", ToolCalling: true}}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen3": {Name: "ollama/qwen3", Provider: "ollama", Model: "qwen3", ContextWindow: 32768, MaxOutputTokens: 4096, ToolCalling: "native", LocalOnly: true},
+	cfg.Models.Default = "ollama/qwen3"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/qwen3": {ContextWindow: 32768, MaxOutputTokens: 4096, ToolCalling: "native"},
 	}
 	return cfg
 }
@@ -790,8 +728,10 @@ func TestSaveProjectConfigFullSurfaceRoundTrip(t *testing.T) {
 	if err := SaveUserConfigProviders(userPath, cfg.Providers); err != nil {
 		t.Fatalf("SaveUserConfigProviders: %v", err)
 	}
-	if err := SaveUserConfigPresets(userPath, cfg.Models.Presets); err != nil {
-		t.Fatalf("SaveUserConfigPresets: %v", err)
+	// [models] is user-global only too, so its half of the round trip goes
+	// through the models writer.
+	if err := SaveUserConfigModels(userPath, cfg.Models, cfg.Indexing.EmbeddingModel); err != nil {
+		t.Fatalf("SaveUserConfigModels: %v", err)
 	}
 	loaded, err = Load(LoadOptions{HomeDir: filepath.Join(dir, "no-home"), WorkingDir: dir})
 	if err != nil {
@@ -800,8 +740,11 @@ func TestSaveProjectConfigFullSurfaceRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(loaded.Providers, cfg.Providers) {
 		t.Errorf("providers: got %+v want %+v", loaded.Providers, cfg.Providers)
 	}
-	if !reflect.DeepEqual(loaded.Models.Presets["ollama/qwen3"], cfg.Models.Presets["ollama/qwen3"]) {
-		t.Errorf("preset ollama/qwen3: got %+v want %+v", loaded.Models.Presets["ollama/qwen3"], cfg.Models.Presets["ollama/qwen3"])
+	if loaded.Models.Default != cfg.Models.Default {
+		t.Errorf("models.default: got %q want %q", loaded.Models.Default, cfg.Models.Default)
+	}
+	if !reflect.DeepEqual(loaded.Models.Overrides["ollama/qwen3"], cfg.Models.Overrides["ollama/qwen3"]) {
+		t.Errorf("override ollama/qwen3: got %+v want %+v", loaded.Models.Overrides["ollama/qwen3"], cfg.Models.Overrides["ollama/qwen3"])
 	}
 }
 
@@ -874,10 +817,10 @@ func TestSaveProjectConfigOmitsDefaultNewSections(t *testing.T) {
 			t.Errorf("default-valued section %s should be omitted from a pristine file:\n%s", section, data)
 		}
 	}
-	// Positive lower bound: the always-written profile/agent/privacy/shell/sandbox
+	// Positive lower bound: the always-written agent/privacy/shell/sandbox
 	// sections must be present on a pristine file. A regression that drops any of
 	// them from SaveProjectConfig would silently disable user config.
-	for _, section := range []string{"[profile]", "[agent]", "[privacy]", "[tools.shell]", "[tools.shell.sandbox]"} {
+	for _, section := range []string{"[agent]", "[privacy]", "[tools.shell]", "[tools.shell.sandbox]"} {
 		if !strings.Contains(string(data), section) {
 			t.Errorf("always-written section %s missing from a pristine file:\n%s", section, data)
 		}
@@ -955,73 +898,6 @@ func TestSaveProjectConfigPreservesAgentProfiles(t *testing.T) {
 	}
 	if s, ok := implVal.(string); !ok || s != "fast" {
 		t.Errorf("agent_profiles.local_balanced.implementer = %v (%T), want string(fast)", implVal, implVal)
-	}
-}
-
-func TestSaveProjectConfigWritesAgentProfiles(t *testing.T) {
-	tmp := t.TempDir()
-	path := filepath.Join(tmp, ".marshal", "config.toml")
-
-	cfg := Default()
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"fast": {
-			Name: "fast",
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "small"},
-				routing.RoleSDDReviewer: {CustomAgent: "large"},
-			},
-		},
-	}
-
-	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
-		t.Fatalf("SaveProjectConfig failed: %v", err)
-	}
-
-	file, err := loadFile(path)
-	if err != nil {
-		t.Fatalf("loadFile failed: %v", err)
-	}
-
-	if file.AgentProfilesRaw == nil {
-		t.Fatal("agent_profiles not written to file")
-	}
-	if file.AgentProfilesRaw["fast"] == nil {
-		t.Fatal("agent_profiles.fast not written")
-	}
-	implVal := file.AgentProfilesRaw["fast"][string(routing.RoleImplementer)]
-	if s, ok := implVal.(string); !ok || s != "small" {
-		t.Errorf("agent_profiles.fast[implementer] = %v (%T), want string(small)", implVal, implVal)
-	}
-	reviewerVal := file.AgentProfilesRaw["fast"][string(routing.RoleSDDReviewer)]
-	reviewerMap, ok := reviewerVal.(map[string]any)
-	if !ok || reviewerMap["custom_agent"] != "large" {
-		t.Errorf("agent_profiles.fast[sdd_reviewer] = %v (%T), want {custom_agent: large}", reviewerVal, reviewerVal)
-	}
-}
-
-func TestLoadBareStringRoleBinding(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, ".marshal", "config.toml")
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(`
-[agent_profiles.mine]
-planner = "reasoning"
-implementer = "coder"
-`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := Load(LoadOptions{HomeDir: dir, WorkingDir: dir})
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	p := loaded.AgentProfiles["mine"]
-	if p.Roles[routing.RolePlanner].Preset != "reasoning" {
-		t.Fatalf("planner = %+v, want Preset=reasoning", p.Roles[routing.RolePlanner])
-	}
-	if p.Roles[routing.RoleImplementer].Preset != "coder" {
-		t.Fatalf("implementer = %+v, want Preset=coder", p.Roles[routing.RoleImplementer])
 	}
 }
 
@@ -1143,9 +1019,6 @@ func TestSaveUserConfigSectionMigratesLegacyAgentPair(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if cfg.Profile.Default != "single" {
-		t.Fatalf("profile default = %q, want single", cfg.Profile.Default)
-	}
 
 	if err := SaveUserConfigSection(path, cfg); err != nil {
 		t.Fatalf("save: %v", err)
@@ -1155,14 +1028,14 @@ func TestSaveUserConfigSectionMigratesLegacyAgentPair(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 	s := string(raw)
+	// The legacy [agent] provider/model pair is migrated onto the flat slot:
+	// it must not survive verbatim, and the model it named has to be written
+	// as models.default or the save would silently drop the user's model.
 	if strings.Contains(s, "provider = \"anthropic\"") || strings.Contains(s, "model = \"claude-sonnet-4\"") {
 		t.Errorf("legacy provider/model pair persisted:\n%s", s)
 	}
-	if !strings.Contains(s, "[models.presets]") {
-		t.Errorf("migration preset not written:\n%s", s)
-	}
-	if !strings.Contains(s, "[agent_profiles.single]") {
-		t.Errorf("migration profile not written:\n%s", s)
+	if !strings.Contains(s, "[models]") || !strings.Contains(s, "anthropic/claude-sonnet-4") {
+		t.Errorf("migrated model not written as models.default:\n%s", s)
 	}
 }
 
@@ -1245,118 +1118,6 @@ func TestSaveSidePanelRoundTrip(t *testing.T) {
 	}
 	if len(loaded.TUI.SidePanel.Hidden) != 2 {
 		t.Errorf("Hidden = %v, want 2 entries", loaded.TUI.SidePanel.Hidden)
-	}
-}
-
-func TestPresetThinkingRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	// [models.presets] is user-global only, so the round trip goes through
-	// the user config writer.
-	path := UserConfigPath(dir)
-	cfg := Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen3": {Name: "ollama/qwen3", Provider: "ollama", Model: "qwen3", Thinking: "medium"},
-	}
-	if err := SaveUserConfigPresets(path, cfg.Models.Presets); err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	loaded, err := Load(LoadOptions{HomeDir: dir, WorkingDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if got := loaded.Models.Presets["ollama/qwen3"].Thinking; got != "medium" {
-		t.Fatalf("preset thinking = %q, want medium", got)
-	}
-
-	// Empty thinking must be omitted from the saved TOML (omitempty).
-	p := cfg.Models.Presets["ollama/qwen3"]
-	p.Thinking = ""
-	cfg.Models.Presets["ollama/qwen3"] = p
-	if err := SaveUserConfigPresets(path, cfg.Models.Presets); err != nil {
-		t.Fatalf("save (empty): %v", err)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read saved config: %v", err)
-	}
-	if bytes.Contains(raw, []byte("thinking")) {
-		t.Fatalf("saved TOML contains thinking for empty value:\n%s", raw)
-	}
-}
-
-func TestPresetVerificationGateRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	// [models.presets] is user-global only, so the round trip goes through
-	// the user config writer.
-	path := UserConfigPath(dir)
-	gate := true
-	cfg := Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen3": {Name: "ollama/qwen3", Provider: "ollama", Model: "qwen3", VerificationGate: &gate},
-	}
-	if err := SaveUserConfigPresets(path, cfg.Models.Presets); err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	loaded, err := Load(LoadOptions{HomeDir: dir, WorkingDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if got := loaded.Models.Presets["ollama/qwen3"].VerificationGate; got == nil || !*got {
-		t.Fatalf("preset verification_gate = %v, want pointer to true (persisted)", got)
-	}
-
-	// Nil must be omitted from the saved TOML (omitempty) so the global
-	// fallback applies after a save of an override-free preset.
-	p := cfg.Models.Presets["ollama/qwen3"]
-	p.VerificationGate = nil
-	cfg.Models.Presets["ollama/qwen3"] = p
-	if err := SaveUserConfigPresets(path, cfg.Models.Presets); err != nil {
-		t.Fatalf("save (nil): %v", err)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read saved config: %v", err)
-	}
-	if bytes.Contains(raw, []byte("verification_gate")) {
-		t.Fatalf("saved TOML contains verification_gate for nil value:\n%s", raw)
-	}
-}
-
-func TestPresetPricingRoundTrip(t *testing.T) {
-	tmp := t.TempDir()
-	path := UserConfigPath(tmp)
-	cfg := Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"hosted": {
-			Name:     "hosted",
-			Provider: "openai",
-			Model:    "gpt-4o",
-			Pricing: &pricing.ModelPricing{
-				InputPerMTokCents:  250,
-				OutputPerMTokCents: 1000,
-			},
-		},
-	}
-	if err := SaveUserConfigPresets(path, cfg.Models.Presets); err != nil {
-		t.Fatalf("SaveUserConfigPresets: %v", err)
-	}
-	loaded, err := Load(LoadOptions{HomeDir: tmp, WorkingDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	got, ok := loaded.Models.Presets["hosted"]
-	if !ok {
-		t.Fatal("preset 'hosted' not found after round-trip")
-	}
-	if got.Pricing == nil {
-		t.Fatal("Pricing is nil after round-trip")
-	}
-	priced, ok := got.Pricing.(*pricing.ModelPricing)
-	if !ok {
-		t.Fatalf("Pricing has type %T, want *pricing.ModelPricing", got.Pricing)
-	}
-	if priced.InputPerMTokCents != 250 || priced.OutputPerMTokCents != 1000 {
-		t.Errorf("Pricing = %+v, want Input=250 Output=1000", priced)
 	}
 }
 
@@ -1689,27 +1450,6 @@ func TestSaveUserConfigProvidersEmptyMapRemovesSection(t *testing.T) {
 	}
 }
 
-func TestSaveUserConfigPresetsEmptyMapRemovesSection(t *testing.T) {
-	dir := t.TempDir()
-	path := UserConfigPath(dir)
-	presets := map[string]routing.ModelPreset{
-		"ollama/qwen3": {Provider: "ollama", Model: "qwen3"},
-	}
-	if err := SaveUserConfigPresets(path, presets); err != nil {
-		t.Fatalf("SaveUserConfigPresets: %v", err)
-	}
-	if err := SaveUserConfigPresets(path, nil); err != nil {
-		t.Fatalf("SaveUserConfigPresets(nil): %v", err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if strings.Contains(string(data), "models") {
-		t.Fatalf("[models] not removed:\n%s", data)
-	}
-}
-
 // Deleting the last MCP server must remove it from disk. Without the
 // baseline clause in writeSections, cfg.MCP equals the default and the
 // section is not written at all, so the on-disk entry survives.
@@ -1749,7 +1489,9 @@ func TestSaveUserConfigSectionDeletePreservesOtherSections(t *testing.T) {
 	withServer.MCP.Servers = map[string]MCPServerConfig{
 		"runpod": {URL: "https://mcp.getrunpod.io/", Type: "http", Trust: "unrestricted"},
 	}
-	withServer.Profile.Default = "kept-profile"
+	// An unrelated, user-global setting: deleting an MCP server must leave it
+	// alone.
+	withServer.Budgets.DailyUSD = 12
 	if err := SaveUserConfigSection(path, withServer); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1773,7 +1515,7 @@ func TestSaveUserConfigSectionDeletePreservesOtherSections(t *testing.T) {
 	if !strings.Contains(s, "other") {
 		t.Errorf("added server missing:\n%s", s)
 	}
-	if !strings.Contains(s, "kept-profile") {
+	if !strings.Contains(s, "daily_usd") {
 		t.Errorf("unrelated section was disturbed:\n%s", s)
 	}
 }

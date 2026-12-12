@@ -22,7 +22,7 @@ func turnPresets(t *testing.T, m *SessionManager, id string) map[string]string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out[class] = route.Preset.Name
+		out[class] = route.Preset.Ref()
 	}
 	return out
 }
@@ -42,7 +42,7 @@ func forcedTurnPreset(t *testing.T, m *SessionManager, id string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return route.Preset.Name
+	return route.Preset.Ref()
 }
 
 func requireEveryClassOn(t *testing.T, got map[string]string, want string) {
@@ -85,16 +85,6 @@ func TestReviewerWorkerRunsOnItsApprovedRoute(t *testing.T) {
 	if got := forcedTurnPreset(t, m, id); got != "cloud/reviewer-model" {
 		t.Fatalf("turn preset = %q, want cloud/reviewer-model", got)
 	}
-	requireEveryClassOn(t, turnPresets(t, m, id), "cloud/reviewer-model")
-}
-
-// TestLegacyReviewerRouteStillFollowsItsReviewerKey: an item approved before
-// the role was named carries both keys; with the role the bridge now adds it
-// runs on the reviewer binding, and the implementer key is inert.
-func TestLegacyReviewerRouteStillFollowsItsReviewerKey(t *testing.T) {
-	m, work := newWorkerRoutingManager(t)
-	withRole := legacyReviewerRoute[:len(legacyReviewerRoute)-1] + `,"role":"reviewer"}`
-	id := newWorkerSession(t, m, work, "ask", withRole)
 	requireEveryClassOn(t, turnPresets(t, m, id), "cloud/reviewer-model")
 }
 
@@ -195,11 +185,13 @@ func TestLoadWithRoutingBringsALegacySessionOntoItsRoute(t *testing.T) {
 }
 
 // TestLoadRefusesARouteTheConfigDoesNotHave: a route named on a load is
-// validated as one named on a start is.
+// validated as one named on a start is. With direct models the refusal is an
+// unknown provider: any "<provider>/<model>" under a configured provider
+// resolves without being pre-registered.
 func TestLoadRefusesARouteTheConfigDoesNotHave(t *testing.T) {
 	m, work := newWorkerRoutingManager(t)
 	id := newWorkerSession(t, m, work, "ask", reviewerRoute)
-	load := `{"cwd":` + jsonString(work) + `,"sessionId":` + jsonString(id) + `,"mcpServers":[],"routing":{"overrides":{"reviewer":"cloud/gone"}}}`
+	load := `{"cwd":` + jsonString(work) + `,"sessionId":` + jsonString(id) + `,"mcpServers":[],"routing":{"model":"nope-provider/gone"}}`
 	_, err := m.Load(context.Background(), json.RawMessage(load))
 	rpc, ok := err.(*jsonRPCError)
 	if !ok || rpc.Code != invalidParams {

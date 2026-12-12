@@ -218,7 +218,7 @@ TUI (rendering only)
                            the loop dials its session again
   internal/app/tui/{dock,sessionsheet,inspector,docpanel,listpanel,chrome,layout,picker,fuzzy,glyph,theme,help}
                            shared panel host, session sheet, browse inspector, list engine, dressing
-  internal/app/tui/{settings,connect,agents,memory,skills,plugins,mcpauth,modeloptions,presetflow,probe,doctorpanel}
+  internal/app/tui/{settings,connect,agents,memory,skills,plugins,mcpauth,modeloptions,probe,doctorpanel}
                            interactive surfaces for config, providers, roles, MCP, models
   internal/app/tui/fleet/   the fleet screen: the agents list, needs you, events,
                            an agent's Activity, Diff or Info and its actions —
@@ -229,7 +229,8 @@ TUI (rendering only)
 Models
   internal/llm/            provider abstraction (OpenAI-compatible, Anthropic, Ollama-native, Codex)
   internal/llm/provider/{modelcache,oauthworker}   model-list cache, token refresh
-  internal/llm/routing/    route resolver, model presets, role profiles, default limits
+  internal/llm/routing/    route resolver: direct model slots, sparse overrides,
+                           role defaults, default limits
   internal/llm/{schema,streaming,embedding,pricing}
 
 Repo intelligence
@@ -379,10 +380,13 @@ Merged in order, later wins:
 2. `~/.config/marshal/config.toml`
 3. `.marshal/config.toml` (project-local)
 
-`[providers]` and `[models.presets]` are **user-global only**. Project configs
-never carry them; every editing surface saves them to the user config, and a
-trusted project file that still has them is hoisted on load (a conflicting
-entry stays project-local with a deprecation diagnostic). `[external_agents]` is
+`[providers]` and `[models]` (the flat slots and `[models.overrides]`) are
+**user-global only**. Project configs never carry them; every editing surface
+saves them to the user config, and a trusted project file that still has them
+is hoisted on load (a conflicting entry stays project-local with a deprecation
+diagnostic). A config file written before direct models still carries
+`[profile]`, `[agent_profiles]` and `[models.presets]`; those are read-only
+migration sources, folded onto the slots at load and never written back. `[external_agents]` is
 user-global only too: a project file's table is ignored, not hoisted — it stays
 on disk, with a diagnostic, because a repository must not choose a program that
 runs on the user's machine (`docs/external-agents/`).

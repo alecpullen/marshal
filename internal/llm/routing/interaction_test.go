@@ -15,7 +15,7 @@ import (
 func TestCustomAgentInteractionPresenceRoundTrip(t *testing.T) {
 	t.Run("absent fields stay nil", func(t *testing.T) {
 		var a CustomAgent
-		if err := toml.Unmarshal([]byte("name = \"x\"\npreset = \"p\"\n"), &a); err != nil {
+		if err := toml.Unmarshal([]byte("name = \"x\"\nmodel = \"ollama/x\"\n"), &a); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
 		if a.Mode != nil {
@@ -28,7 +28,7 @@ func TestCustomAgentInteractionPresenceRoundTrip(t *testing.T) {
 
 	t.Run("explicit false is preserved", func(t *testing.T) {
 		var a CustomAgent
-		if err := toml.Unmarshal([]byte("name = \"x\"\npreset = \"p\"\nmode = \"ask\"\nauto = false\n"), &a); err != nil {
+		if err := toml.Unmarshal([]byte("name = \"x\"\nmodel = \"ollama/x\"\nmode = \"ask\"\nauto = false\n"), &a); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
 		if a.Mode == nil || *a.Mode != interaction.ModeAsk {
@@ -46,7 +46,7 @@ func TestCustomAgentInteractionPresenceRoundTrip(t *testing.T) {
 		temp := 0.7
 		in := CustomAgent{
 			Name:        "x",
-			Preset:      "p",
+			Model:       "ollama/x",
 			Mode:        modePtr(interaction.ModeAct),
 			Auto:        boolPtr(false),
 			Context:     ContextBudget{MaxRepoContextTokens: 1234},

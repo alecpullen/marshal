@@ -13,7 +13,6 @@ import (
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/llm/provider/modelcache"
-	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 )
 
@@ -147,10 +146,7 @@ func TestProviderRenameCascadesToPresetsAndDiscovered(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen": {Name: "ollama/qwen", Provider: "ollama", Model: "qwen2.5-coder:7b"},
-		"other/gpt":   {Name: "other/gpt", Provider: "other", Model: "gpt-4o"},
-	}
+	cfg.Models.Default = "ollama/qwen2.5-coder:7b"
 	st := newState(cfg)
 	st.discovered["ollama"] = []schema.ModelInfo{{ID: "qwen2.5-coder:7b"}}
 
@@ -176,11 +172,8 @@ func TestProviderRenameCascadesToPresetsAndDiscovered(t *testing.T) {
 	if _, ok := st.cfg.Providers["my-ollama"]; !ok {
 		t.Fatal("new provider key should exist")
 	}
-	if st.cfg.Models.Presets["my-ollama/qwen"].Provider != "my-ollama" {
-		t.Fatalf("preset provider not updated: %+v", st.cfg.Models.Presets["my-ollama/qwen"])
-	}
-	if _, ok := st.cfg.Models.Presets["ollama/qwen"]; ok {
-		t.Fatal("old pair-keyed preset should be renamed")
+	if st.cfg.Models.Default != "my-ollama/qwen2.5-coder:7b" {
+		t.Fatalf("models.default = %q, want the renamed reference", st.cfg.Models.Default)
 	}
 	if models, ok := st.discovered["my-ollama"]; !ok || len(models) != 1 {
 		t.Fatal("discovered map should be renamed")

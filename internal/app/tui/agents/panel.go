@@ -148,9 +148,6 @@ func (p *Panel) matchedFields() []*settings.Field {
 		ca := cfg.CustomAgents[name]
 		caField := settings.NewField("roster.custom_agent."+name, name, settings.KindDrill)
 		model := ca.Model
-		if model == "" {
-			model = ca.Preset
-		}
 		settings.SetFieldDesc(caField, "custom agent: "+model+" · "+string(settings.FieldID(caField)))
 		settings.SetFieldSummary(caField, func() string {
 			if model == "" {
@@ -265,11 +262,7 @@ func (p *Panel) customAgentFrame(name string) *settings.Frame {
 		modelField := settings.NewField("roster.ca."+name+".model", "Model", settings.KindPicker)
 		settings.SetFieldDesc(modelField, "model for this custom agent · <provider>/<model>")
 		settings.SetFieldGetStr(modelField, func() string {
-			cur := cfg.CustomAgents[name]
-			if cur.Model != "" {
-				return cur.Model
-			}
-			return cur.Preset
+			return cfg.CustomAgents[name].Model
 		})
 		settings.SetFieldPickOptions(modelField, func() []picker.Item {
 			return settings.ModelPickerItems(p.state, true)
@@ -280,8 +273,6 @@ func (p *Panel) customAgentFrame(name string) *settings.Frame {
 				settings.UpdateStateCfg(p.state, func(c *config.Config) {
 					ca2 := c.CustomAgents[name]
 					ca2.Model = ref
-					// A legacy preset reference would fight the new model.
-					ca2.Preset = ""
 					c.CustomAgents[name] = ca2
 				})
 			}, v)

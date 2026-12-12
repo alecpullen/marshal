@@ -33,7 +33,7 @@ func TestChatOnceDropsTemperatureOnLockedProvider(t *testing.T) {
 	state := session.New(config.Default(), t.TempDir(), time.Unix(100, 0), session.Persistence{Logger: logger})
 	runner := NewRunner(p, reg, pol, state, "test-model")
 	runner.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "locked", Temperature: &temp},
+		Preset: routing.ModelSpec{Model: "locked", Temperature: &temp},
 	}}
 
 	if err := runner.Run(context.Background(), "do the thing"); err != nil {
@@ -67,7 +67,7 @@ func TestChatOnceDropsTemperatureOverrideOnLockedProvider(t *testing.T) {
 	runner := NewRunner(p, reg, pol, newTestState(t), "test-model")
 	runner.TemperatureOverride = &temp
 	runner.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "locked"},
+		Preset: routing.ModelSpec{Model: "locked"},
 	}}
 
 	if err := runner.Run(context.Background(), "do the thing"); err != nil {
@@ -95,7 +95,7 @@ func TestChatOnceKeepsTemperatureOnUnlockedProvider(t *testing.T) {
 	state := session.New(config.Default(), t.TempDir(), time.Unix(100, 0), session.Persistence{Logger: logger})
 	runner := NewRunner(p, reg, pol, state, "test-model")
 	runner.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "m", Temperature: &temp},
+		Preset: routing.ModelSpec{Model: "m", Temperature: &temp},
 	}}
 
 	if err := runner.Run(context.Background(), "do the thing"); err != nil {
@@ -127,7 +127,7 @@ func TestChatOnceWarnsTemperatureLockedOncePerProvider(t *testing.T) {
 	state := session.New(config.Default(), t.TempDir(), time.Unix(100, 0), session.Persistence{Logger: logger})
 	runner := NewRunner(p, reg, pol, state, "test-model")
 	runner.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "locked", Temperature: &temp},
+		Preset: routing.ModelSpec{Model: "locked", Temperature: &temp},
 	}}
 
 	for i := 0; i < 2; i++ {

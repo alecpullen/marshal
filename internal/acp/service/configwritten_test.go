@@ -10,7 +10,6 @@ import (
 
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
-	"marshal/internal/llm/routing"
 )
 
 // writeFixture is one session's host and service over temporary config files,
@@ -137,22 +136,6 @@ func TestEveryConfigWriteReportsItself(t *testing.T) {
 				providers := map[string]config.ProviderConfig{"local": {Type: "openai"}}
 				if err := f.host.SaveUserProviders(ctx, providers, nil, nil); err == nil {
 					t.Fatal("SaveUserProviders on an unwritable config reported no error")
-				}
-			},
-		},
-		{
-			name: "Host.SaveUserPresets",
-			write: func(t *testing.T, f *writeFixture) string {
-				presets := map[string]routing.ModelPreset{"local": {Provider: "local", Model: "model"}}
-				if err := f.host.SaveUserPresets(ctx, presets, nil); err != nil {
-					t.Fatalf("SaveUserPresets: %v", err)
-				}
-				return f.userConfigPathOf(t)
-			},
-			fail: func(t *testing.T, f *writeFixture) {
-				presets := map[string]routing.ModelPreset{"local": {Provider: "local", Model: "model"}}
-				if err := f.host.SaveUserPresets(ctx, presets, nil); err == nil {
-					t.Fatal("SaveUserPresets on an unwritable config reported no error")
 				}
 			},
 		},

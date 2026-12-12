@@ -22,7 +22,7 @@ func embeddingConfigFor(baseURL string) config.Config {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "ollama", BaseURL: baseURL},
 	}
-	cfg.Indexing.EmbeddingPreset = "ollama/nomic-embed-text"
+	cfg.Indexing.EmbeddingModel = "ollama/nomic-embed-text"
 	return cfg
 }
 

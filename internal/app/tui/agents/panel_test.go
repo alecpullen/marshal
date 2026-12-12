@@ -172,7 +172,7 @@ func TestCustomAgentDrillEditsModel(t *testing.T) {
 
 func TestToolDenylistValidation(t *testing.T) {
 	cfg := config.Default()
-	cfg.CustomAgents = map[string]routing.CustomAgent{"x": {Name: "x", Preset: "p"}}
+	cfg.CustomAgents = map[string]routing.CustomAgent{"x": {Name: "x", Model: "ollama/x"}}
 	p := NewRosterPanel(cfg, nil, "", nil)
 	// ValidateToolDenylist checks names against the session's tools. With no
 	// session, no tools are known, so no name can be verified.
@@ -250,16 +250,7 @@ func TestRosterPersistViaDirectPickedMsg(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"fast": {Provider: "ollama", Model: "tiny"},
-		"slow": {Provider: "ollama", Model: "big"},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"default": {Name: "default", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "fast"},
-		}},
-	}
-	cfg.Profile.Default = "default"
+	cfg.Models.Default = "ollama/tiny"
 
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0755); err != nil {
 		t.Fatal(err)
@@ -271,11 +262,12 @@ func TestRosterPersistViaDirectPickedMsg(t *testing.T) {
 	p := NewRosterPanel(cfg, testSession(t, dir), "", nil)
 
 	// Set up pendingPick to mutate the state's config (the one persistNow reads).
+	// UpdateStateCfg is the real writer: StateCfg returns a copy, so assigning
+	// into it would never reach the state.
 	p.pendingPick = func(v string) error {
-		stateCfg := settings.StateCfg(p.state)
-		profile := stateCfg.AgentProfiles["default"]
-		profile.Roles[routing.RoleImplementer] = routing.RoleBinding{Preset: v}
-		stateCfg.AgentProfiles["default"] = profile
+		settings.UpdateStateCfg(p.state, func(c *config.Config) {
+			c.Models.Default = v
+		})
 		return nil
 	}
 
@@ -292,16 +284,8 @@ func TestRosterPersistViaDirectPickedMsg(t *testing.T) {
 	if changed.SaveErr != nil {
 		t.Fatalf("ChangedMsg.SaveErr = %v", changed.SaveErr)
 	}
-	profile, ok := changed.Cfg.AgentProfiles["default"]
-	if !ok {
-		t.Fatal("ChangedMsg.Cfg missing default profile")
-	}
-	binding, ok := profile.Roles[routing.RoleImplementer]
-	if !ok {
-		t.Fatal("ChangedMsg.Cfg missing implementer role")
-	}
-	if binding.Preset != "slow" {
-		t.Fatalf("implementer preset = %q, want %q", binding.Preset, "slow")
+	if got := changed.Cfg.Models.Default; got != "slow" {
+		t.Fatalf("models.default = %q, want slow", got)
 	}
 }
 
@@ -390,7 +374,7 @@ func TestRosterModelSlotPickerOpensOverlay(t *testing.T) {
 func TestRosterDrillOpensCustomAgentFrame(t *testing.T) {
 	cfg := config.Default()
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"reviewer-x": {Name: "reviewer-x", Preset: ""},
+		"reviewer-x": {Name: "reviewer-x"},
 	}
 	p := NewRosterPanel(cfg, nil, "", nil)
 
@@ -482,7 +466,7 @@ func TestRosterCreatesCustomAgent(t *testing.T) {
 func TestRosterDeletesCustomAgentWithConfirm(t *testing.T) {
 	cfg := config.Default()
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"doomed": {Name: "doomed", Preset: ""},
+		"doomed": {Name: "doomed"},
 	}
 	p := NewRosterPanel(cfg, nil, "", nil)
 	drillToRow(t, p, "doomed")
@@ -605,7 +589,7 @@ func TestRosterCreateErrorKeepsPickerOpen(t *testing.T) {
 func TestDrilledFrameRendersHeader(t *testing.T) {
 	cfg := config.Default()
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"reviewer-x": {Name: "reviewer-x", Preset: ""},
+		"reviewer-x": {Name: "reviewer-x"},
 	}
 	p := NewRosterPanel(cfg, nil, "", nil)
 
@@ -1026,8 +1010,8 @@ func TestAgentQuestionMarkAndEscapeRespectEditor(t *testing.T) {
 		if p.pickerActive || p.pickerModel != nil {
 			t.Fatal("escape did not close the picker")
 		}
-		if got := settings.StateCfg(p.state).AgentProfiles["default"].Roles[routing.RolePlanner].Preset; got != "" {
-			t.Fatalf("the cancelled picker still wrote planner preset %q", got)
+		if got := settings.StateCfg(p.state).Models.Fast; got != "" {
+			t.Fatalf("the cancelled picker still wrote models.fast %q", got)
 		}
 	})
 

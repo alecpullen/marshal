@@ -58,26 +58,9 @@ func nativeToolAgentConfig(providerName string) config.Config {
 			ToolCalling: true,
 		},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"native-coder": {
-			Name:        "native-coder",
-			Provider:    providerName,
-			Model:       "test-model",
-			ToolCalling: "native",
-			LocalOnly:   true,
-		},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		cfg.Profile.Default: {
-			Name: cfg.Profile.Default,
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "native-coder"},
-				routing.RolePlanner:     {Preset: "native-coder"},
-				routing.RoleRepoScout:   {Preset: "native-coder"},
-				routing.RoleTester:      {Preset: "native-coder"},
-				routing.RoleReviewer:    {Preset: "native-coder"},
-			},
-		},
+	cfg.Models.Default = providerName + "/test-model"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		providerName + "/test-model": {ToolCalling: "native"},
 	}
 	return cfg
 }
@@ -92,29 +75,8 @@ func knowledgeEnabledConfig(baseURL, providerName string) config.Config {
 			APIKey:  "test-key",
 		},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"implementer": {
-			Name:      "implementer",
-			Provider:  providerName,
-			Model:     "impl-model",
-			LocalOnly: true,
-		},
-		"knowledge": {
-			Name:      "knowledge",
-			Provider:  providerName,
-			Model:     "knowledge-model",
-			LocalOnly: true,
-		},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		cfg.Profile.Default: {
-			Name: cfg.Profile.Default,
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "implementer"},
-				routing.RoleKnowledge:   {Preset: "knowledge"},
-			},
-		},
-	}
+	cfg.Models.Default = providerName + "/impl-model"
+
 	return cfg
 }
 
@@ -507,18 +469,7 @@ func TestRunDisplaysActiveLegacyRouteWhenAgentConfigured(t *testing.T) {
 	defer os.Chdir(origWd)
 
 	cfg := config.Default()
-	cfg.Profile.Default = "single"
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen2.5-coder:14b": {
-			Name:      "ollama/qwen2.5-coder:14b",
-			Provider:  "ollama",
-			Model:     "qwen2.5-coder:14b",
-			LocalOnly: true,
-		},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"single": routing.SingleModelProfile("single", "ollama/qwen2.5-coder:14b"),
-	}
+	cfg.Models.Default = "ollama/qwen2.5-coder:14b"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "local"},
 	}
@@ -615,18 +566,7 @@ func TestRunWiresSharedWorkService(t *testing.T) {
 	defer os.Chdir(origWd)
 
 	cfg := config.Default()
-	cfg.Profile.Default = "single"
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen2.5-coder:14b": {
-			Name:      "ollama/qwen2.5-coder:14b",
-			Provider:  "ollama",
-			Model:     "qwen2.5-coder:14b",
-			LocalOnly: true,
-		},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"single": routing.SingleModelProfile("single", "ollama/qwen2.5-coder:14b"),
-	}
+	cfg.Models.Default = "ollama/qwen2.5-coder:14b"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "local"},
 	}

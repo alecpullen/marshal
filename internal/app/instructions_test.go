@@ -12,6 +12,7 @@ import (
 	"marshal/internal/agent/swarm"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/routing"
 	"marshal/internal/tools/policy"
 	"marshal/internal/tools/registry"
@@ -102,17 +103,12 @@ func TestRoleRunnerLoadsRepoInstructionsFromWorkingDir(t *testing.T) {
 	}
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "fast"},
-		}},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"fast": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true, ToolCalling: "native"},
+	cfg.Models.Default = "ollama/fast"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/fast": {ToolCalling: "native"},
 	}
 	resolver := newRoutedProviderResolver(cfg, "")
 	reg := registry.New()
@@ -157,54 +153,46 @@ func TestMainRunnerLoadsRepoInstructionsFromWorkingDir(t *testing.T) {
 	}
 }
 
-func TestRoleRunnerComposesRepoInstructionsWithCustomAgent(t *testing.T) {
+// Custom agents are reached by name through agent.run, not bound to a role,
+// so their addendum composes with the repository instructions at the subagent
+// factory — the call site that still carries one.
+func TestSubagentFactoryComposesRepoInstructionsWithCustomAgent(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("# repo rules"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleReviewer: {CustomAgent: "strict"},
-		}},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"fast": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true, ToolCalling: "native"},
+	cfg.Models.Default = "ollama/gpt-4o-mini"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/gpt-4o-mini": {ToolCalling: "native"},
 	}
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"strict": {Name: "strict", Preset: "fast", SystemPrompt: "be strict"},
+		"strict": {Name: "strict", Model: "ollama/gpt-4o-mini", SystemPrompt: "be strict"},
 	}
-	resolver := newRoutedProviderResolver(cfg, "")
 	reg := registry.New()
 	_ = reg.Register(registry.Tool{Name: "file.read", Risk: registry.RiskReadOnly})
 	pol := policy.NewEngine(&cfg, nil)
-	spec := roleRunnerSpec{
-		cfg:         cfg,
-		resolver:    resolver,
-		reg:         reg,
-		readOnlyReg: registry.ReadOnlyView(reg),
-		pol:         pol,
-		state:       session.New(cfg, dir, time.Now(), session.Persistence{}),
-	}
-	runner, err := spec.newRunner(agent.RoleReviewer, swarm.ScopeReadOnly)
+	router := routing.NewStaticRouter(cfg.RoutingConfig())
+	parentState := session.New(cfg, dir, time.Now(), session.Persistence{})
+	factory, _ := buildSubagentFactory(cfg, parentState, nil, reg, pol, "fallback", router, nil, nil, 1, pricing.ModelPricing{})
+	child, _, err := factory(agent.SubagentRequest{Agent: "strict"})
 	if err != nil {
-		t.Fatalf("newRunner: %v", err)
+		t.Fatalf("factory: %v", err)
 	}
-	if !strings.Contains(runner.SystemPromptAddendum, "# repo rules") {
-		t.Fatalf("SystemPromptAddendum = %q, want repo instructions present", runner.SystemPromptAddendum)
+	if !strings.Contains(child.SystemPromptAddendum, "# repo rules") {
+		t.Fatalf("SystemPromptAddendum = %q, want repo instructions present", child.SystemPromptAddendum)
 	}
-	if !strings.Contains(runner.SystemPromptAddendum, "be strict") {
-		t.Fatalf("SystemPromptAddendum = %q, want custom agent addendum present", runner.SystemPromptAddendum)
+	if !strings.Contains(child.SystemPromptAddendum, "be strict") {
+		t.Fatalf("SystemPromptAddendum = %q, want custom agent addendum present", child.SystemPromptAddendum)
 	}
-	if !strings.Contains(runner.SystemPromptAddendum, "## Repository Instructions") {
-		t.Fatalf("SystemPromptAddendum = %q, want section header", runner.SystemPromptAddendum)
+	if !strings.Contains(child.SystemPromptAddendum, "## Repository Instructions") {
+		t.Fatalf("SystemPromptAddendum = %q, want section header", child.SystemPromptAddendum)
 	}
-	if !strings.Contains(runner.SystemPromptAddendum, "## Agent Instructions") {
-		t.Fatalf("SystemPromptAddendum = %q, want agent instructions header", runner.SystemPromptAddendum)
+	if !strings.Contains(child.SystemPromptAddendum, "## Agent Instructions") {
+		t.Fatalf("SystemPromptAddendum = %q, want agent instructions header", child.SystemPromptAddendum)
 	}
 }

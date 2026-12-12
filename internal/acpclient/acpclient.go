@@ -19,7 +19,6 @@ package acpclient
 
 import (
 	"context"
-	"encoding/json"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
@@ -184,12 +183,6 @@ type Host interface {
 	// ACP: config/save_providers (exists).
 	SaveUserProviders(ctx context.Context, providers, baseline map[string]config.ProviderConfig, renamed map[string]string) error
 
-	// SaveUserPresets writes the user config's [models.presets] section,
-	// merged against baseline as SaveUserProviders is.
-	//
-	// ACP: config/save_presets (exists).
-	SaveUserPresets(ctx context.Context, presets, baseline map[string]routing.ModelPreset) error
-
 	// SaveUserModelOverrides writes the user config's sparse
 	// [models.overrides] table, merged against baseline as SaveUserProviders
 	// is. Zero-value entries are pruned, so a reset removes the key.
@@ -211,20 +204,6 @@ type Host interface {
 	// by the session's service. Its handler writes the provider's full entry;
 	// this call writes only the credential.
 	SaveProviderKey(ctx context.Context, name, key string) error
-
-	// PreparePresets proposes presets for the models a connected provider
-	// reported: cfg's presets with every reported model's preset created or
-	// refreshed from the models.dev catalog (read only when cfg's consent
-	// allows) and the provenance sidecar. cfg is not changed.
-	//
-	// ACP: config/prepare_presets (exists).
-	PreparePresets(ctx context.Context, cfg config.Config, provider, baseURL string, models []schema.ModelInfo) (map[string]routing.ModelPreset, acpwire.PresetSetup, error)
-
-	// SaveProvenance writes the provenance sidecar PreparePresets returned.
-	// A nil or empty provenance writes nothing.
-	//
-	// ACP: config/save_provenance (exists).
-	SaveProvenance(ctx context.Context, provenance json.RawMessage) error
 }
 
 // Session is one conversation the TUI drives. It gains its groups' methods

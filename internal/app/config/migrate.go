@@ -6,83 +6,43 @@ import (
 	"marshal/internal/llm/routing"
 )
 
-// MigrateLegacyAgentModel rewrites a legacy [agent] provider+model pair into
-// a single-model profile and preset. It returns true when it made changes.
+// MigrateLegacyAgentModel folds a legacy [agent] provider+model pair onto the
+// default model slot. It returns true when it made a change.
 //
 // The provider and model are passed as explicit arguments (read from the raw
-// file mirror in LoadLayers) because the fields no longer exist on AgentConfig.
-// The migration creates a preset named "<provider>/<model>", sets
-// Profile.Default = "single" and Profile.ActivePreset to the preset name,
-// and inserts a single-model profile into AgentProfiles so the router can
-// resolve every role through it.
+// file mirror in LoadLayers) because the fields no longer exist on
+// AgentConfig. The pair only decides the slot when nothing more specific
+// already has: an explicit models.default, an active preset, or a stored
+// default profile all win, and the legacy pair is left alone.
 //
-// "No usable default profile" means the name in cfg.Profile.Default does not
-// resolve to an entry in cfg.AgentProfiles — not merely that the string is
-// empty. Default() supplies Profile.Default = "local_balanced", so a config
-// that omits [profile] entirely still arrives here naming a profile nothing
-// defines.
-//
-// Existing presets and profiles are never disturbed.
-func MigrateLegacyAgentModel(cfg *Config, provider, model string) bool {
+// "A stored default profile" means the name in legacy.profileDefault resolves
+// to an entry in legacy.profiles — not merely that the string is empty.
+func MigrateLegacyAgentModel(cfg *Config, legacy *legacyRouting, provider, model string) bool {
 	if provider == "" || model == "" {
 		return false
 	}
-	if _, ok := cfg.AgentProfiles[cfg.Profile.Default]; ok {
+	if cfg.Models.Default != "" {
 		return false
 	}
-	// If the config already names an active preset (e.g. from a project config
-	// that has moved to the new [profile] active_preset format), don't let the
-	// legacy [agent] provider/model pair override it. The active preset wins.
-	if cfg.Profile.ActivePreset != "" {
-		return false
-	}
-
-	presetName := provider + "/" + model
-
-	// Insert preset, preserving existing entries.
-	if cfg.Models.Presets == nil {
-		cfg.Models.Presets = make(map[string]routing.ModelPreset)
-	}
-	if _, exists := cfg.Models.Presets[presetName]; !exists {
-		// Carry local-ness onto the preset. The deleted legacyRoute gated on
-		// !RemoteAllowed && !isLocalProvider(LegacyProvider); presets gate on
-		// preset.LocalOnly instead. Without this a local-only user — the
-		// default, since remote_providers_allowed is false — migrates into a
-		// preset the remote gate immediately blocks.
-		//
-		// The base URL is the real signal, so a provider with no configured
-		// entry is never assumed local: guessing wrong here would let a
-		// remote endpoint past a privacy gate the user did not open.
-		localOnly := false
-		if pc, ok := cfg.Providers[provider]; ok && pc.BaseURL != "" {
-			localOnly = routing.IsLocalProvider(pc.BaseURL)
+	if legacy != nil {
+		if _, ok := legacy.profiles[legacy.defaultProfileName()]; ok {
+			return false
 		}
-		cfg.Models.Presets[presetName] = routing.ModelPreset{
-			Name:      presetName,
-			Provider:  provider,
-			Model:     model,
-			LocalOnly: localOnly,
+		// If the config already names an active preset (e.g. from a project
+		// config that has moved to the [profile] active_preset format), don't
+		// let the legacy [agent] provider/model pair override it.
+		if legacy.activePreset != "" {
+			return false
 		}
 	}
-
-	// Insert single-model profile, preserving existing entries.
-	if cfg.AgentProfiles == nil {
-		cfg.AgentProfiles = make(map[string]routing.AgentProfile)
-	}
-	if _, exists := cfg.AgentProfiles["single"]; !exists {
-		cfg.AgentProfiles["single"] = routing.SingleModelProfile("single", presetName)
-	}
-
-	cfg.Profile.Default = "single"
-	cfg.Profile.ActivePreset = presetName
-
+	cfg.Models.Default = provider + "/" + model
 	return true
 }
 
 // MigrateLegacyRouting moves a config written against the old preset and
 // profile schema onto the flat model slots. It runs after
 // MigrateLegacyAgentModel and MigrateEmbeddingRoleBinding, so those have
-// already populated the legacy fields it reads.
+// already populated the legacy state it reads.
 //
 // It fills [models] default/fast/reviewer, [indexing] embedding_model, each
 // custom agent's model, and — for every [models.presets] entry carrying real
@@ -93,50 +53,53 @@ func MigrateLegacyAgentModel(cfg *Config, provider, model string) bool {
 //
 // Existing values always win: the migration only fills what is empty, so a
 // file that has already been migrated is untouched.
-func MigrateLegacyRouting(cfg *Config) bool {
+func MigrateLegacyRouting(cfg *Config, legacy *legacyRouting) bool {
+	if legacy == nil {
+		return false
+	}
 	changed := false
 
-	defaultProfile := cfg.AgentProfiles[cfg.Profile.Default]
+	// Rekey any reference that still names a legacy preset key before the
+	// slots are filled, so a hand-written models.default = "big" or a custom
+	// agent's model = "big" points at the canonical entry rather than at a
+	// name mergeLegacy just rekeyed away.
+	legacy.rewriteReferences(cfg)
+
+	defaultProfile := legacy.profiles[legacy.defaultProfileName()]
 	// boundPreset reads the default profile's binding for role *explicitly*.
 	//
-	// It must not go through EffectiveBinding: that resolves the inheritance
-	// chain, and every chat role falls back to RoleImplementer there. An
-	// unbound fast or reviewer slot would then look exactly like one bound to
-	// the implementer preset, and migration would copy the implementer model
-	// into [models] fast/reviewer. That state is reachable in practice —
-	// MigrateLegacyAgentModel persists a profile bound to the old model, a
-	// later /models or /connect switch changes active_preset, and the stale
-	// bindings remain — so copying the fallback would silently pin background
-	// (title/router/summarizer/repo_scout) and reviewer work to the model the
-	// user just moved away from, because the filled slots bypass the profile
-	// chain that used to keep them current.
+	// It must not walk an inheritance chain: an unbound fast or reviewer slot
+	// would then look exactly like one bound to the implementer's preset, and
+	// migration would copy the implementer model into [models] fast/reviewer.
+	// That state is reachable in practice — a later /models or /connect switch
+	// changes active_preset and the stale bindings remain — so copying the
+	// fallback would silently pin background (title/router/summarizer/
+	// repo_scout) and reviewer work to the model the user just moved away from.
 	//
 	// A CustomAgent binding contributes nothing here: a flat slot can only
 	// name a model reference, and Diagnose reports the binding it shadows.
 	boundPreset := func(role routing.AgentRole) string {
-		binding, ok := defaultProfile.Roles[role]
+		b, ok := defaultProfile.roles[role]
 		if !ok {
 			return ""
 		}
-		return binding.Preset
+		return b.preset
 	}
 
 	// [models] default: the active preset, else the default profile's
 	// implementer binding, else the sole preset when there is exactly one.
 	// Every candidate is canonicalized first: a pre-canonical file names its
-	// presets "fast"/"coder", and copying such a name into the slot would
-	// seed a reference the router cannot resolve — and would switch the
-	// config into direct-model mode, bypassing the profile chain that used
-	// to handle it.
+	// presets "fast"/"coder", and copying such a name into the slot would seed
+	// a reference the router cannot resolve.
 	if cfg.Models.Default == "" {
 		switch {
-		case cfg.Profile.ActivePreset != "":
-			cfg.Models.Default = canonicalModelRef(cfg, cfg.Profile.ActivePreset)
+		case legacy.activePreset != "":
+			cfg.Models.Default = canonicalModelRef(legacy, legacy.activePreset)
 		case boundPreset(routing.RoleImplementer) != "":
-			cfg.Models.Default = canonicalModelRef(cfg, boundPreset(routing.RoleImplementer))
-		case len(cfg.Models.Presets) == 1:
-			for name := range cfg.Models.Presets {
-				cfg.Models.Default = canonicalModelRef(cfg, name)
+			cfg.Models.Default = canonicalModelRef(legacy, boundPreset(routing.RoleImplementer))
+		case len(legacy.presets) == 1:
+			for name := range legacy.presets {
+				cfg.Models.Default = canonicalModelRef(legacy, name)
 			}
 		}
 		if cfg.Models.Default != "" {
@@ -150,12 +113,9 @@ func MigrateLegacyRouting(cfg *Config) bool {
 	// spelled the fast split out by binding the FastRoles members
 	// individually carries the same information, so that is the fallback.
 	if cfg.Models.Fast == "" {
-		fast := canonicalModelRef(cfg, boundPreset(routing.RoleFast))
+		fast := canonicalModelRef(legacy, boundPreset(routing.RoleFast))
 		if fast == "" || fast == cfg.Models.Default {
-			// No explicit "fast" binding, or one that only restates the
-			// default: a uniform FastRoles binding is the other way a
-			// profile can express the same split.
-			if u := canonicalModelRef(cfg, uniformFastPreset(defaultProfile)); u != "" {
+			if u := canonicalModelRef(legacy, uniformFastPreset(defaultProfile)); u != "" {
 				fast = u
 			}
 		}
@@ -165,40 +125,41 @@ func MigrateLegacyRouting(cfg *Config) bool {
 		}
 	}
 	if cfg.Models.Reviewer == "" {
-		if p := canonicalModelRef(cfg, boundPreset(routing.RoleReviewer)); p != "" && p != cfg.Models.Default {
+		if p := canonicalModelRef(legacy, boundPreset(routing.RoleReviewer)); p != "" && p != cfg.Models.Default {
 			cfg.Models.Reviewer = p
 			changed = true
 		}
 	}
 
 	// [indexing] embedding_model: the legacy embedding preset. The
-	// profile-binding form was already moved into EmbeddingPreset by
-	// MigrateEmbeddingRoleBinding.
-	if cfg.Indexing.EmbeddingModel == "" && cfg.Indexing.EmbeddingPreset != "" {
-		if ref := canonicalModelRef(cfg, cfg.Indexing.EmbeddingPreset); ref != "" {
+	// profile-binding form was already folded in by MigrateEmbeddingRoleBinding.
+	if cfg.Indexing.EmbeddingModel == "" && legacy.embeddingPreset != "" {
+		if ref := canonicalModelRef(legacy, legacy.embeddingPreset); ref != "" {
 			cfg.Indexing.EmbeddingModel = ref
 			changed = true
 		}
 	}
 
 	// [custom_agents.*] model: the legacy preset reference.
-	for name, ca := range cfg.CustomAgents {
-		if ca.Model == "" && ca.Preset != "" {
-			if ref := canonicalModelRef(cfg, ca.Preset); ref != "" {
-				ca.Model = ref
-				cfg.CustomAgents[name] = ca
-				changed = true
-			}
+	for name, ref := range legacy.customAgentPresets {
+		agent, ok := cfg.CustomAgents[name]
+		if !ok || agent.Model != "" {
+			continue
+		}
+		if canonical := canonicalModelRef(legacy, ref); canonical != "" {
+			agent.Model = canonical
+			cfg.CustomAgents[name] = agent
+			changed = true
 		}
 	}
 
 	// [models.overrides]: only the fields that differ from what resolution
 	// would synthesize anyway. A preset that only restates the defaults is
 	// boilerplate and contributes nothing.
-	if cfg.Models.Overrides == nil {
+	if len(legacy.presets) > 0 && cfg.Models.Overrides == nil {
 		cfg.Models.Overrides = map[string]routing.ModelOverride{}
 	}
-	for ref, preset := range cfg.Models.Presets {
+	for ref, preset := range legacy.presets {
 		ov, differs := presetOverride(cfg, ref, preset)
 		if !differs {
 			continue
@@ -217,39 +178,41 @@ func MigrateLegacyRouting(cfg *Config) bool {
 // "<provider>/<model>" reference migration writes into a flat slot. A
 // reference that is already canonical is returned unchanged; a preset still
 // keyed by its legacy name contributes its provider/model pair. A name that
-// resolves to neither yields "": an unset slot leaves the legacy profile
-// chain in charge, whereas an unresolvable slot would switch the config into
-// direct-model mode and break every role.
-func canonicalModelRef(cfg *Config, ref string) string {
+// resolves to neither yields "": an unset slot leaves the model unconfigured,
+// whereas an unresolvable slot would fail every resolution.
+func canonicalModelRef(legacy *legacyRouting, ref string) string {
 	if ref == "" {
 		return ""
 	}
 	if _, _, ok := routing.ParseModelRef(ref); ok {
 		return ref
 	}
-	if preset, ok := cfg.Models.Presets[ref]; ok && preset.Provider != "" && preset.Model != "" {
+	if legacy == nil {
+		return ""
+	}
+	if preset, ok := legacy.presets[ref]; ok && preset.Provider != "" && preset.Model != "" {
 		return preset.Provider + "/" + preset.Model
 	}
 	return ""
 }
 
-// uniformFastPreset returns the preset every explicitly-bound FastRoles
-// member names, when they agree on one. A legacy profile sometimes spelled
-// the fast split out by binding title/router/repo_scout/summarizer
-// individually instead of binding the "fast" rung, and that split is the same
-// information [models] fast carries. Returns "" when nothing is bound or the
-// bindings disagree.
-func uniformFastPreset(profile routing.AgentProfile) string {
+// uniformFastPreset returns the preset every explicitly-bound FastRoles member
+// names, when they agree on one. A legacy profile sometimes spelled the fast
+// split out by binding title/router/repo_scout/summarizer individually instead
+// of binding the "fast" rung, and that split is the same information
+// [models] fast carries. Returns "" when nothing is bound or the bindings
+// disagree.
+func uniformFastPreset(profile legacyProfile) string {
 	found := ""
 	for role := range routing.FastRoles {
-		binding, ok := profile.Roles[role]
-		if !ok || binding.Preset == "" {
+		b, ok := profile.roles[role]
+		if !ok || b.preset == "" {
 			continue
 		}
-		if found != "" && binding.Preset != found {
+		if found != "" && b.preset != found {
 			return ""
 		}
-		found = binding.Preset
+		found = b.preset
 	}
 	return found
 }
@@ -262,12 +225,9 @@ func uniformFastPreset(profile routing.AgentProfile) string {
 // value came from, so a preset that /connect materialized from a provider
 // probe keeps the probed limits, tool calling and pricing as an override
 // entry: they genuinely differ from DefaultModelLimits, and dropping them
-// would make the next resolution re-guess them. Such an entry is not
-// boilerplate, but it is also not user intent — spec §3.5 step 5 asks for
-// exactly this comparison, and the file converges on minimal once presets
-// themselves are gone (M6), because a model with no entry falls back to the
-// probe and the catalog anyway.
-func presetOverride(cfg *Config, ref string, preset routing.ModelPreset) (ov routing.ModelOverride, differs bool) {
+// would make the next resolution re-guess them. A model with no entry falls
+// back to the probe and the catalogue anyway.
+func presetOverride(cfg *Config, ref string, preset routing.ModelSpec) (ov routing.ModelOverride, differs bool) {
 	provider := preset.Provider
 	if provider == "" {
 		provider, _, _ = strings.Cut(ref, "/")
@@ -293,37 +253,40 @@ func presetOverride(cfg *Config, ref string, preset routing.ModelPreset) (ov rou
 }
 
 // MigrateEmbeddingRoleBinding moves the legacy per-profile embedding role
-// binding ([agent_profiles.<name>.roles] embedding = "<preset>") to the
-// structural [indexing] embedding_preset field. The role binding sat on the
-// active profile, so profile synthesis, /models and /connect (which force
-// Profile.Default = "single"), and the config.agent_profiles.set tool could
-// all silently drop it. Returns true when it changed anything.
+// binding ([agent_profiles.<name>.roles] embedding = "<preset>") onto the
+// structural [indexing] embedding_model slot. The role binding sat on the
+// active profile, so profile synthesis, /models and /connect (which used to
+// force a "single" profile), and the config.agent_profiles.set tool could all
+// silently drop it. Returns true when it changed anything.
 //
 // Like MigrateLegacyAgentModel this runs in memory at load; the legacy key
-// disappears from the file on the next config save. When several profiles
-// bind embedding, the active profile's binding wins (it was the one actually
-// in effect); an existing embedding_preset always wins over any binding. A
-// binding that names a CustomAgent (rather than a Preset) is stripped but
-// does not set EmbeddingPreset — a custom agent cannot embed.
-func MigrateEmbeddingRoleBinding(cfg *Config) bool {
+// disappears from the file on the next config save. When several profiles bind
+// embedding, the active profile's binding wins (it was the one actually in
+// effect); an existing embedding_preset always wins over any binding. A
+// binding that names a CustomAgent (rather than a preset) is stripped but does
+// not set the embedding preset — a custom agent cannot embed.
+func MigrateEmbeddingRoleBinding(legacy *legacyRouting) bool {
+	if legacy == nil {
+		return false
+	}
 	var active string
 	changed := false
-	for name, profile := range cfg.AgentProfiles {
-		b, ok := profile.Roles[routing.RoleEmbedding]
+	for name, profile := range legacy.profiles {
+		b, ok := profile.roles[routing.RoleEmbedding]
 		if !ok {
 			continue
 		}
-		if name == cfg.Profile.Default {
-			active = b.Preset
+		if name == legacy.defaultProfileName() {
+			active = b.preset
 		} else if active == "" {
-			active = b.Preset
+			active = b.preset
 		}
-		delete(profile.Roles, routing.RoleEmbedding)
-		cfg.AgentProfiles[name] = profile
+		delete(profile.roles, routing.RoleEmbedding)
+		legacy.profiles[name] = profile
 		changed = true
 	}
-	if cfg.Indexing.EmbeddingPreset == "" && active != "" {
-		cfg.Indexing.EmbeddingPreset = active
+	if legacy.embeddingPreset == "" && active != "" {
+		legacy.embeddingPreset = active
 	}
 	return changed
 }

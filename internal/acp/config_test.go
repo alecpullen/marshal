@@ -52,46 +52,18 @@ func cfgGet(t *testing.T, m *ConfigManager) ConfigGetResult {
 	return cfgCall(t, m.Get, `{}`).(ConfigGetResult)
 }
 
-func seedProviderAndPreset(t *testing.T, m *ConfigManager) {
+func seedProvider(t *testing.T, m *ConfigManager) {
 	t.Helper()
 	cfgCall(t, m.SetProviders, `{"providers":{"local":{"type":"ollama","baseUrl":"http://localhost:11434","toolCalling":true}}}`)
-	cfgCall(t, m.SetPresets, `{"presets":{"local/qwen":{"provider":"local","model":"qwen","contextWindow":32000}}}`)
-}
-
-// TestSetPresetsKeepsExplicitLimitsWhenWireOmitsThem pins the web-UI save
-// path: limits are omitempty on the wire, so a client that leaves a limit
-// blank sends 0, and that must not zero-fill an explicit preset value.
-func TestSetPresetsKeepsExplicitLimitsWhenWireOmitsThem(t *testing.T) {
-	m := newConfigTestManager(t)
-	seedProviderAndPreset(t, m)
-	cfgCall(t, m.SetPresets, `{"presets":{"local/qwen":{"provider":"local","model":"qwen","contextWindow":1000000,"maxOutputTokens":128000}}}`)
-
-	// Re-save with the limit fields omitted (wire value 0).
-	cfgCall(t, m.SetPresets, `{"presets":{"local/qwen":{"provider":"local","model":"qwen"}}}`)
-	if pr := cfgGet(t, m).Presets["local/qwen"]; pr.ContextWindow != 1000000 || pr.MaxOutputTokens != 128000 {
-		t.Fatalf("omitted wire limits zero-filled the preset: %+v", pr)
-	}
-
-	// An explicit non-zero wire value still applies.
-	cfgCall(t, m.SetPresets, `{"presets":{"local/qwen":{"provider":"local","model":"qwen","contextWindow":2000000}}}`)
-	if pr := cfgGet(t, m).Presets["local/qwen"]; pr.ContextWindow != 2000000 || pr.MaxOutputTokens != 128000 {
-		t.Fatalf("explicit wire limit not applied: %+v", pr)
-	}
 }
 
 func TestConfigGetSetRoundTrip(t *testing.T) {
 	m := newConfigTestManager(t)
-	seedProviderAndPreset(t, m)
+	seedProvider(t, m)
 	res := cfgGet(t, m)
 	pv, ok := res.Providers["local"]
 	if !ok || pv.BaseURL != "http://localhost:11434" || !pv.ToolCalling || pv.KeySource != "none" || pv.HasKey {
 		t.Fatalf("provider = %+v", pv)
-	}
-	if pr := res.Presets["local/qwen"]; pr.Model != "qwen" || pr.ContextWindow != 32000 {
-		t.Fatalf("preset = %+v", pr)
-	}
-	if len(res.Roles) == 0 || res.Roles[0] != "router" {
-		t.Fatalf("roles = %v", res.Roles)
 	}
 
 	// A partial entry keeps the fields it leaves out.
@@ -109,7 +81,7 @@ func TestConfigGetSetRoundTrip(t *testing.T) {
 
 func TestConfigAPIKeyNeverReturnedOrAccepted(t *testing.T) {
 	m := newConfigTestManager(t)
-	seedProviderAndPreset(t, m)
+	seedProvider(t, m)
 	err := cfgErr(t, m.SetProviders, `{"providers":{"local":{"apiKey":"sk-secret"}}}`)
 	var rpc *jsonRPCError
 	if !errors.As(err, &rpc) || rpc.Code != invalidParams {
@@ -147,26 +119,19 @@ func TestConfigKeySourceEnv(t *testing.T) {
 	}
 }
 
-func TestConfigPresetNeedsProvider(t *testing.T) {
+func TestConfigRoutingSlots(t *testing.T) {
 	m := newConfigTestManager(t)
-	cfgErr(t, m.SetPresets, `{"presets":{"x/y":{"provider":"x","model":"y"}}}`)
-}
-
-func TestConfigRouting(t *testing.T) {
-	m := newConfigTestManager(t)
-	seedProviderAndPreset(t, m)
-	cfgErr(t, m.SetRouting, `{"profiles":{"p":{"implementer":{"preset":"nope"}}}}`)
-	cfgErr(t, m.SetRouting, `{"profiles":{"p":{"bogus":{"preset":"local/qwen"}}}}`)
-	cfgErr(t, m.SetRouting, `{"profiles":{"p":{"implementer":{"preset":"local/qwen"}}},"defaultProfile":"other"}`)
-
-	cfgCall(t, m.SetRouting, `{"profiles":{"p":{"implementer":{"preset":"local/qwen"},"reviewer":{"preset":"local/qwen"}}},"defaultProfile":"p","activePreset":"local/qwen"}`)
-	res := cfgGet(t, m)
-	if res.DefaultProfile != "p" || res.ActivePreset != "local/qwen" || res.Profiles["p"]["reviewer"].Preset != "local/qwen" {
-		t.Fatalf("routing = %+v", res)
+	seedProvider(t, m)
+	cfgErr(t, m.SetRouting, `{"default":"ghost/model"}`)
+	cfgCall(t, m.SetRouting, `{"default":"local/qwen","fast":"local/qwen","reviewer":"local/qwen","embedding":"local/nomic"}`)
+	slots := cfgGet(t, m).Models
+	if slots.Default != "local/qwen" || slots.Fast != "local/qwen" ||
+		slots.Reviewer != "local/qwen" || slots.Embedding != "local/nomic" {
+		t.Fatalf("slots = %+v", slots)
 	}
-	// Providers and presets survive a routing save.
-	if _, ok := res.Providers["local"]; !ok || res.Presets["local/qwen"].Model != "qwen" {
-		t.Fatalf("lost data: %+v", res)
+	// Providers survive a routing save.
+	if _, ok := cfgGet(t, m).Providers["local"]; !ok {
+		t.Fatal("lost the provider across a routing save")
 	}
 }
 
@@ -183,7 +148,7 @@ func TestConfigBudgets(t *testing.T) {
 
 func TestConfigProbeProvider(t *testing.T) {
 	m := newConfigTestManager(t)
-	seedProviderAndPreset(t, m)
+	seedProvider(t, m)
 	var gotName string
 	m.probe = func(ctx context.Context, name string, pc config.ProviderConfig) ([]schema.ModelInfo, error) {
 		gotName = name
@@ -213,7 +178,7 @@ func TestConfigProbeProvider(t *testing.T) {
 func TestConfigGetIncludesSlotsOverridesAndDiscoveredCache(t *testing.T) {
 	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
 	m := newConfigTestManager(t)
-	seedProviderAndPreset(t, m)
+	seedProvider(t, m)
 
 	cfgCall(t, m.SetRouting, `{"default":"local/qwen","fast":"local/qwen"}`)
 	cfgCall(t, m.SetOverrides, `{"overrides":{"local/qwen":{"thinking":"high","contextWindow":64000}}}`)
@@ -258,7 +223,7 @@ func TestConfigGetIncludesSlotsOverridesAndDiscoveredCache(t *testing.T) {
 func TestConfigSetOverridesAddUpdateDelete(t *testing.T) {
 	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
 	m := newConfigTestManager(t)
-	seedProviderAndPreset(t, m)
+	seedProvider(t, m)
 
 	// Unknown providers and malformed references are refused before any write.
 	cfgErr(t, m.SetOverrides, `{"overrides":{"missing/model":{"thinking":"high"}}}`)
@@ -302,7 +267,7 @@ func TestConfigSetOverridesAddUpdateDelete(t *testing.T) {
 func TestConfigSetRoutingDirectSlots(t *testing.T) {
 	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
 	m := newConfigTestManager(t)
-	seedProviderAndPreset(t, m)
+	seedProvider(t, m)
 
 	cfgErr(t, m.SetRouting, `{"default":"missing/model"}`)
 	cfgErr(t, m.SetRouting, `{"fast":"noslash"}`)
@@ -315,7 +280,7 @@ func TestConfigSetRoutingDirectSlots(t *testing.T) {
 	}
 	// The general section save must not have dropped providers or presets.
 	res := cfgGet(t, m)
-	if _, ok := res.Providers["local"]; !ok || res.Presets["local/qwen"].Model != "qwen" {
+	if _, ok := res.Providers["local"]; !ok {
 		t.Fatalf("lost data: %+v", res)
 	}
 
@@ -333,7 +298,7 @@ func TestConfigSetRoutingDirectSlots(t *testing.T) {
 func TestConfigProbeProviderPopulatesModelCache(t *testing.T) {
 	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
 	m := newConfigTestManager(t)
-	seedProviderAndPreset(t, m)
+	seedProvider(t, m)
 	if found := cfgGet(t, m).Discovered["local"]; len(found) != 0 {
 		t.Fatalf("discovered before the probe = %+v", found)
 	}

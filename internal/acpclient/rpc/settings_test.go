@@ -10,7 +10,6 @@ import (
 	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
-	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 )
@@ -114,14 +113,7 @@ func TestAHostCallBeforeAnAttachFails(t *testing.T) {
 	wantNoSession("LoginProvider", host.LoginProvider(ctx, "probe", func(string) {}))
 	wantNoSession("SaveUserValue", host.SaveUserValue(ctx, "web.search_key", "k"))
 	wantNoSession("SaveUserProviders", host.SaveUserProviders(ctx, nil, nil, nil))
-	wantNoSession("SaveUserPresets", host.SaveUserPresets(ctx, nil, nil))
 	wantNoSession("SaveProviderKey", host.SaveProviderKey(ctx, "probe", "sk-1"))
-	presets, setup, err := host.PreparePresets(ctx, config.Config{}, "probe", "", nil)
-	if presets != nil || !isZeroSetup(setup) {
-		t.Fatalf("PreparePresets before an attach returned %+v, %+v", presets, setup)
-	}
-	wantNoSession("PreparePresets", err)
-	wantNoSession("SaveProvenance", host.SaveProvenance(ctx, json.RawMessage(`{}`)))
 
 	// Nothing went out: every call above refused before it sent a frame.
 	select {
@@ -396,30 +388,6 @@ func TestHostCallsNameTheCurrentSession(t *testing.T) {
 		t.Fatalf("config/save_providers' renamed = %+v, want probe to old", saveProviders.Renamed)
 	}
 
-	// config/save_presets.
-	presets := map[string]routing.ModelPreset{"fast": {Provider: "probe", Model: "m1"}}
-	presetBaseline := map[string]routing.ModelPreset{"fast": {Provider: "probe", Model: "m0"}}
-	params, err = callHost(t, a, acpwire.MethodSavePresets, "s1", struct{}{}, func() error {
-		return host.SaveUserPresets(ctx, presets, presetBaseline)
-	})
-	if err != nil {
-		t.Fatalf("SaveUserPresets: %v", err)
-	}
-	var savePresets acpwire.SavePresetsParams
-	if err := json.Unmarshal(params, &savePresets); err != nil {
-		t.Fatalf("decode config/save_presets params: %v", err)
-	}
-	var sentPresets, sentPresetBaseline map[string]routing.ModelPreset
-	if err := config.UnmarshalPresetsJSON(savePresets.Presets, &sentPresets); err != nil {
-		t.Fatalf("decode config/save_presets' presets: %v", err)
-	}
-	if err := config.UnmarshalPresetsJSON(savePresets.Baseline, &sentPresetBaseline); err != nil {
-		t.Fatalf("decode config/save_presets' baseline: %v", err)
-	}
-	if sentPresets["fast"].Model != "m1" || sentPresetBaseline["fast"].Model != "m0" {
-		t.Fatalf("config/save_presets = %+v against %+v, want m1 against m0", sentPresets, sentPresetBaseline)
-	}
-
 	// config/set_provider_key.
 	params, err = callHost(t, a, acpwire.MethodSetProviderKey, "s1", struct{}{}, func() error {
 		return host.SaveProviderKey(ctx, "probe", "sk-typed")
@@ -435,87 +403,12 @@ func TestHostCallsNameTheCurrentSession(t *testing.T) {
 		t.Fatalf("config/set_provider_key params = %+v, want the typed key for probe", key)
 	}
 
-	// config/prepare_presets.
-	var prepared map[string]routing.ModelPreset
-	var setup acpwire.PresetSetup
-	params, err = callHost(t, a, acpwire.MethodPreparePresets, "s1",
-		acpwire.PreparedPresets{
-			Presets: json.RawMessage(`{"fast":{"provider":"probe","model":"m1"}}`),
-			Setup:   acpwire.PresetSetup{Managed: []string{"fast"}, Prepared: 1},
-		}, func() error {
-			var err error
-			prepared, setup, err = host.PreparePresets(ctx, config.Config{}, "probe", "http://127.0.0.1:1", nil)
-			return err
-		})
-	if err != nil {
-		t.Fatalf("PreparePresets: %v", err)
-	}
-	var prepareParams acpwire.PreparePresetsParams
-	if err := json.Unmarshal(params, &prepareParams); err != nil {
-		t.Fatalf("decode config/prepare_presets params: %v", err)
-	}
-	if prepareParams.Provider != "probe" || prepareParams.BaseURL != "http://127.0.0.1:1" {
-		t.Fatalf("config/prepare_presets params = %+v, want the probe provider", prepareParams)
-	}
-	if len(prepareParams.Config) == 0 {
-		t.Fatal("config/prepare_presets params carry no config")
-	}
-	if prepared["fast"].Model != "m1" {
-		t.Fatalf("PreparePresets = %+v, want the scripted preset", prepared)
-	}
-	if setup.Prepared != 1 || len(setup.Managed) != 1 || setup.Managed[0] != "fast" {
-		t.Fatalf("PreparePresets setup = %+v, want one prepared preset", setup)
-	}
-
-	// config/save_provenance.
-	provenance := json.RawMessage(`{"models":{}}`)
-	params, err = callHost(t, a, acpwire.MethodSaveProvenance, "s1", struct{}{}, func() error {
-		return host.SaveProvenance(ctx, provenance)
-	})
-	if err != nil {
-		t.Fatalf("SaveProvenance: %v", err)
-	}
-	var saved acpwire.ProvenanceParams
-	if err := json.Unmarshal(params, &saved); err != nil {
-		t.Fatalf("decode config/save_provenance params: %v", err)
-	}
-	if string(saved.Provenance) != string(provenance) {
-		t.Fatalf("config/save_provenance params = %+v, want the sidecar", saved)
-	}
-}
-
-// TestSaveUserValueRefusesNilAndPointers pins decision 5's client half: the two
-// values SaveUserConfigValue refuses in process are refused here, unsent.
-func TestSaveUserValueRefusesNilAndPointers(t *testing.T) {
-	host, a := dialScripted(t, DialOptions{})
-	attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B"})
-	ctx := context.Background()
-
-	enabled := true
-	cases := []struct {
-		name  string
-		value any
-		want  string
-	}{
-		{name: "nil", value: nil, want: "rpc: config/set_value cannot write a <nil> value"},
-		{name: "pointer", value: &enabled, want: "rpc: config/set_value cannot write a *bool value"},
-	}
-	for _, tc := range cases {
-		err := host.SaveUserValue(ctx, "tools.shell.allow_network", tc.value)
-		if err == nil || err.Error() != tc.want {
-			t.Fatalf("SaveUserValue with a %s = %v, want %q", tc.name, err, tc.want)
-		}
-	}
-
-	select {
-	case req := <-a.reqs:
-		t.Fatalf("a refused save sent %q", req.Method)
-	case <-time.After(100 * time.Millisecond):
-	}
 }
 
 // TestTheHostReadsAreFetchedOnce pins decision 2: the two reads ask once and
-// keep the answer, and a failed read asks again on the next one.
+// keep the answer, and a failed read asks again on the next one. It dials its
+// own host: a successful read earlier on a connection fills the cache this
+// exercises, so it cannot share one with TestHostCallsNameTheCurrentSession.
 func TestTheHostReadsAreFetchedOnce(t *testing.T) {
 	host, a := dialScripted(t, DialOptions{})
 	attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B"})
@@ -606,23 +499,6 @@ func TestTheHostReadsAreFetchedOnce(t *testing.T) {
 	expectNoFrame(t, a, "the second successful TrustPrompt")
 }
 
-// isZeroSetup reports whether setup is the zero value, which a struct holding
-// a json.RawMessage cannot compare for itself.
-func isZeroSetup(setup acpwire.PresetSetup) bool {
-	return len(setup.Provenance) == 0 && len(setup.Managed) == 0 &&
-		setup.Prepared == 0 && setup.Matched == 0 && setup.Fallback == 0
-}
-
-// expectNoFrame fails the test when the client sends anything.
-func expectNoFrame(t *testing.T, a *scriptedAgent, what string) {
-	t.Helper()
-	select {
-	case req := <-a.reqs:
-		t.Fatalf("%s sent %q", what, req.Method)
-	case <-time.After(100 * time.Millisecond):
-	}
-}
-
 // TestLoginProviderHandsTheURLToShow pins the sign-in's progress: the URL
 // arrives on the read goroutine before the response does, and show sees it
 // once.
@@ -669,42 +545,6 @@ func TestLoginProviderHandsTheURLToShow(t *testing.T) {
 	}
 }
 
-// TestPreparePresetsRestoresThePricing pins Task 1's helper on the way back: a
-// priced preset decodes into a *pricing.ModelPricing, not a map.
-func TestPreparePresetsRestoresThePricing(t *testing.T) {
-	host, a := dialScripted(t, DialOptions{})
-	attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B"})
-	ctx := context.Background()
-
-	var presets map[string]routing.ModelPreset
-	params, err := callHost(t, a, acpwire.MethodPreparePresets, "s1", acpwire.PreparedPresets{
-		Presets: json.RawMessage(`{"priced":{"provider":"probe","model":"m1","pricing":{"InputPerMTokCents":250}}}`),
-	}, func() error {
-		var err error
-		presets, _, err = host.PreparePresets(ctx, config.Config{}, "probe", "", nil)
-		return err
-	})
-	if err != nil {
-		t.Fatalf("PreparePresets: %v", err)
-	}
-	var sent acpwire.PreparePresetsParams
-	if err := json.Unmarshal(params, &sent); err != nil {
-		t.Fatalf("decode config/prepare_presets params: %v", err)
-	}
-
-	priced, ok := presets["priced"]
-	if !ok {
-		t.Fatalf("PreparePresets = %+v, want the priced preset", presets)
-	}
-	pricingValue, ok := priced.Pricing.(*pricing.ModelPricing)
-	if !ok {
-		t.Fatalf("the priced preset's Pricing = %T, want *pricing.ModelPricing", priced.Pricing)
-	}
-	if pricingValue.InputPerMTokCents != 250 {
-		t.Fatalf("the priced preset's input rate = %d, want 250", pricingValue.InputPerMTokCents)
-	}
-}
-
 // TestTheHostCallsReturnCodedErrors pins that the agent's coded errors reach
 // the caller with their code intact.
 func TestTheHostCallsReturnCodedErrors(t *testing.T) {
@@ -728,16 +568,12 @@ func TestTheHostCallsReturnCodedErrors(t *testing.T) {
 	}
 
 	// A call with a result reports the code as well as the zero result.
-	var presets map[string]routing.ModelPreset
-	var setup acpwire.PresetSetup
 	go func() {
-		var err error
-		presets, setup, err = host.PreparePresets(ctx, config.Config{}, "probe", "", nil)
-		out <- err
+		out <- host.SaveModels(ctx, "probe", []schema.ModelInfo{{ID: "m1"}})
 	}()
 	req = a.next(t)
-	if got := string(req.Method); got != acpwire.MethodPreparePresets {
-		t.Fatalf("PreparePresets sent %q, want %q", got, acpwire.MethodPreparePresets)
+	if got := string(req.Method); got != acpwire.MethodModelsSave {
+		t.Fatalf("SaveModels sent %q, want %q", got, acpwire.MethodModelsSave)
 	}
 	a.send(t, codedErrorFrame(t, string(req.ID), acpwire.Error{
 		Code:    acpwire.CodeSessionClosed,
@@ -745,10 +581,7 @@ func TestTheHostCallsReturnCodedErrors(t *testing.T) {
 	}))
 	err = awaitCall(t, out)
 	if !acpclient.IsCode(err, acpwire.CodeSessionClosed) {
-		t.Fatalf("PreparePresets error = %v, want code %q", err, acpwire.CodeSessionClosed)
-	}
-	if presets != nil || !isZeroSetup(setup) {
-		t.Fatalf("PreparePresets returned %+v, %+v alongside its error", presets, setup)
+		t.Fatalf("SaveModels error = %v, want code %q", err, acpwire.CodeSessionClosed)
 	}
 }
 
@@ -781,6 +614,16 @@ func mirrorValue(t *testing.T, provider string, tools ...string) acpwire.Session
 		t.Fatalf("marshal layers: %v", err)
 	}
 	return acpwire.SessionConfig{Config: raw, Layers: layers, Tools: tools, ToolsReady: true}
+}
+
+// expectNoFrame fails the test when the client sends anything.
+func expectNoFrame(t *testing.T, a *scriptedAgent, what string) {
+	t.Helper()
+	select {
+	case req := <-a.reqs:
+		t.Fatalf("%s sent %q", what, req.Method)
+	case <-time.After(100 * time.Millisecond):
+	}
 }
 
 // providerName is the one provider cfg names, and "" when it names none or

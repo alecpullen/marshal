@@ -593,6 +593,12 @@ func (g *factoryGit) descends(ctx context.Context, dir, expectedRemote, head str
 	return err == nil
 }
 
+// factoryRestackNotOnBase is the refusal Restack answers, before it changes
+// anything, when the checkout does not descend from the base the restack
+// replays from. Recovery reads the journalled text of that refusal back
+// (factoryRestackRefusedOnBase), so the one constant is what both sides name.
+const factoryRestackNotOnBase = "the checkout does not stand on"
+
 // Restack replays the item's own commits — everything after oldBase — onto
 // newBase in the implementer's checkout, and publishes nothing: the controller
 // journales the new base and the item's next step publishes it (spec §4.3).
@@ -637,7 +643,7 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 	// Only the commits after the base the item stands on are its own: a
 	// checkout that does not descend from oldBase would replay someone else's.
 	if _, err := g.git(ctx, a.Project, "merge-base", "--is-ancestor", oldBase, "HEAD"); err != nil {
-		return "", "", nil, fmt.Errorf("factory: the checkout does not stand on %s", factorySeedShortSHA(oldBase))
+		return "", "", nil, fmt.Errorf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(oldBase))
 	}
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
 		// NUL-separated, so a path that holds a space or a non-ASCII byte is

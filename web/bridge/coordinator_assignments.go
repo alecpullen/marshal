@@ -193,7 +193,7 @@ func (s *Server) coordinatorAuthorizeSteering(task contract.CoordinatorTask, tar
 		// The receipt covers exactly this task's steering of exactly this thread.
 		operation := strings.Join([]string{"coordinator.steer", task.ID, target.ProjectID, target.ThreadID}, "\x00")
 		if _, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(
-			binding, "", factoryCapabilityApproveAndQueue, receiptID, operation, requestID,
+			binding, "", factoryCapabilityApproveAndQueue, receiptID, operation, requestID, "",
 			func(factoryPrincipal) (FactoryItem, error) { return FactoryItem{}, nil },
 		); err != nil {
 			return err

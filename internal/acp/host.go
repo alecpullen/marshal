@@ -840,6 +840,23 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	// screen.
 	cfgMgr.registerAgentRegistry(srv, viewer)
 
+	// host/synthesize_report turns a factory worker's finished turn into the
+	// canonical report (factory report synthesis, plan 1). It is stateless: it
+	// resolves a provider from the user-global config and calls one model, so it
+	// needs no session, never mutates a worker's transcript or cache-stable
+	// prefix, and never wakes a parked worker. A viewer is refused it, exactly
+	// as it is refused the lifecycle and config calls above, and the method is
+	// deliberately absent from contract.ContainerViewerMethods so a
+	// containerized agent's viewer socket cannot carry it either (D4).
+	synth := NewSynthesizeReporter(cfgMgr)
+	if viewer {
+		srv.Handle(acpwire.MethodHostSynthesizeReport, func(context.Context, json.RawMessage) (any, error) {
+			return nil, viewerLifecycleRefusal()
+		})
+	} else {
+		srv.Handle(acpwire.MethodHostSynthesizeReport, synth.SynthesizeReport)
+	}
+
 	// A marshal client's config/probe_provider and config/set_provider_key
 	// reach the session's service; every other client keeps ConfigManager's
 	// handlers unchanged (P3 R9).

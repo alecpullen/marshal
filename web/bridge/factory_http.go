@@ -860,6 +860,20 @@ func factoryWriteError(w http.ResponseWriter, err error, id string, expected uin
 	if id != "" {
 		body["itemId"] = id
 	}
+	// A refusal says why, and about which field. The reason is the bridge's own
+	// sentence and the error member is the refusal's text, so a cause that
+	// carries a path, a remote's output or a credential name never reaches the
+	// body — the 400 and 422 answers used to pass err.Error() through, which
+	// for a normalisation error was the inner error's words.
+	if refusal, ok := factoryRefusalOf(err); ok {
+		body["error"] = refusal.Error()
+		if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+			body["reason"] = refusal.Reason
+			if refusal.Field != "" {
+				body["field"] = refusal.Field
+			}
+		}
+	}
 	if status == 409 {
 		// Every refusal says why, beside the version the item is at now: a
 		// client that sent a stale version reads the item again and says what

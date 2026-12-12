@@ -103,6 +103,11 @@ var (
 // factoryToolFailure is the domain failure an MCP factory tool reports inside
 // its result. It is a value, not an error string, so a caller can branch on it.
 //
+// Field is the request's own JSON path the refusal is about, when the bridge
+// knows one: it is what lets a client put the reason under the control it
+// rendered. Every failure that names no field omits it, so those results
+// marshal exactly as they always did.
+//
 // Receipt and ReceiptExpiresAt are present only on a user_direction_required
 // failure: the opaque receipt this bridge minted for exactly the refused
 // operation, and when it lapses. Every other failure carries neither, so those
@@ -110,6 +115,7 @@ var (
 type factoryToolFailure struct {
 	Code             string `json:"code"`
 	Message          string `json:"message"`
+	Field            string `json:"field,omitempty"`
 	Receipt          string `json:"receipt,omitempty"`
 	ReceiptExpiresAt string `json:"receiptExpiresAt,omitempty"`
 }
@@ -118,6 +124,19 @@ type factoryToolFailure struct {
 // client sees. Unauthorised access and a nonexistent indirect id are the same
 // answer on purpose: no failure may be used to learn which ids exist.
 func factoryFailureOf(err error) factoryToolFailure {
+	// A refusal says why, in the bridge's own words, and names the field it is
+	// about. This is the whole point of the type: the reason travels, and the
+	// cause behind it does not.
+	if refusal, ok := factoryRefusalOf(err); ok {
+		code, message := factoryCodeInvalidInput, "invalid request"
+		if errors.Is(refusal.sentinel, errFactoryConfig) || errors.Is(refusal.sentinel, ErrFactoryForgeUnsupported) {
+			code, message = factoryCodeUnsupported, "configuration unsupported"
+		}
+		if refusal.Reason != "" {
+			message += ": " + refusal.Reason
+		}
+		return factoryToolFailure{Code: code, Message: message, Field: refusal.Field}
+	}
 	switch {
 	case errors.Is(err, errMarshalUserDirectionRequired):
 		failure := factoryToolFailure{

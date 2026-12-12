@@ -13,6 +13,13 @@ import (
 
 type execRunner struct{}
 
+// commandWaitDelay bounds how long cmd.Wait keeps waiting for the captured
+// stdout/stderr pipes after the process itself has exited. A grandchild that
+// escaped the process group (setsid, a daemonizing program) inherits those
+// write ends and can hold them open indefinitely, which used to hang Wait — and
+// with it the whole tool call — long after the command was gone.
+const commandWaitDelay = 2 * time.Second
+
 // LinkedWorktreeRunner is a CommandRunner that can execute commands inside a
 // linked git worktree. A linked worktree's .git is a file pointing into the
 // repository's common git directory, which lives outside the worktree root, so
@@ -106,6 +113,7 @@ func runCmd(ctx context.Context, cmd *exec.Cmd, req CommandRequest) (CommandResu
 	}
 
 	setProcessGroup(cmd)
+	cmd.WaitDelay = commandWaitDelay
 
 	if err := cmd.Start(); err != nil {
 		return CommandResult{}, err
@@ -136,6 +144,13 @@ func runCmd(ctx context.Context, cmd *exec.Cmd, req CommandRequest) (CommandResu
 			meta.KilledReason = "timeout"
 		} else {
 			meta.KilledReason = "cancelled"
+		}
+		// The killed tree may leave a grandchild outside the process group
+		// holding the capture pipes; WaitDelay closed them once the tree was
+		// gone. That is a cleanup detail of the cancellation, not a second
+		// failure to report.
+		if errors.Is(waitErr, exec.ErrWaitDelay) {
+			waitErr = nil
 		}
 	}
 	result := CommandResult{

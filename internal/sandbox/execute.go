@@ -16,6 +16,13 @@ import (
 // cancellation. Windows bypasses the grace and kills immediately.
 const terminationGrace = 2 * time.Second
 
+// commandWaitDelay bounds how long cmd.Wait may keep waiting for the captured
+// stdout/stderr pipes after the process itself has exited. A grandchild that
+// escaped the process group (setsid, a daemonizing program) inherits those
+// write ends and can hold them open indefinitely, which used to hang Wait —
+// and therefore the tool call — even though the command was long gone.
+const commandWaitDelay = 2 * time.Second
+
 // executeCommand owns the full execution lifecycle for a prepared
 // *exec.Cmd:
 //
@@ -40,6 +47,7 @@ func executeCommand(ctx context.Context, cmd *exec.Cmd, req native.CommandReques
 	cmd.Stderr = stderr
 
 	configureProcessGroup(cmd)
+	cmd.WaitDelay = commandWaitDelay
 
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
@@ -71,6 +79,13 @@ func executeCommand(ctx context.Context, cmd *exec.Cmd, req native.CommandReques
 			meta.KilledReason = "timeout"
 		} else {
 			meta.KilledReason = "cancelled"
+		}
+		// A grandchild that escaped the process group and still holds the
+		// captured pipes is an expected cleanup outcome here: WaitDelay closed
+		// them once the tree was killed. The cancellation is the outcome to
+		// report, not the fact that Wait stopped draining a dead pipe.
+		if errors.Is(waitErr, exec.ErrWaitDelay) {
+			waitErr = nil
 		}
 	}
 	meta.DurationMS = time.Since(start).Milliseconds()

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,9 +45,9 @@ done
 # image name, then exec the remaining positional args as argv.
 while [ $# -gt 0 ]; do
     case "$1" in
-        --network|--memory|-v|-w|--user|--security-opt|-e)
+        --network|--memory|-v|-w|--user|--security-opt|-e|--cidfile|--mount)
             shift 2 ;;
-        --cap-drop=*|--read-only|--rm)
+        --cap-drop=*|--read-only|--rm|--init)
             shift ;;
         -*)
             shift ;;
@@ -771,7 +772,7 @@ func TestContainerCaptureSeparatesShellAndLauncher(t *testing.T) {
 	// later ambient change must not swap the value the command was prepared
 	// with.
 	t.Setenv("PATH", "/ambient/bin")
-	args, err := c.buildArgsWithEnv("echo hi", "alpine:latest", "/workspace", env)
+	args, err := c.buildArgsWithEnv("echo hi", "alpine:latest", "/workspace", env, "")
 	if err != nil {
 		t.Fatalf("buildArgsWithEnv: %v", err)
 	}
@@ -825,4 +826,135 @@ type noCapabilityRunner struct{}
 
 func (noCapabilityRunner) Run(context.Context, native.CommandRequest) (native.CommandResult, error) {
 	return native.CommandResult{}, nil
+}
+
+// writeCleanupRuntime writes a fake container runtime that records the
+// container ID it was asked to run into the --cidfile, logs every `rm`
+// invocation to logPath, and otherwise executes the command like the shared
+// fake runtime.
+func writeCleanupRuntime(t *testing.T, logPath string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fake-runtime-cleanup")
+	content := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "rm" ]; then
+    printf '%%s\n' "$*" >> %q
+    exit 0
+fi
+cid=
+prev=
+for arg; do
+    if [ "$prev" = "--cidfile" ]; then
+        cid="$arg"
+    fi
+    prev="$arg"
+done
+if [ -n "$cid" ]; then
+    printf 'fakecid123\n' > "$cid"
+fi
+prev=
+for arg; do
+    if [ "$prev" = "-lc" ]; then
+        exec /bin/sh -c "$arg"
+    fi
+    prev="$arg"
+done
+exit 1
+`, logPath)
+	if err := os.WriteFile(path, []byte(content), 0755); err != nil {
+		t.Fatalf("writeCleanupRuntime: %v", err)
+	}
+	return path
+}
+
+// TestContainerRunCleansUpContainerOnCancel is the regression test for an
+// orphaned container: killing the `docker run` client on cancel only detaches
+// from the container, which keeps running and keeps writing to the :rw
+// workspace mount. Run must instead force-remove it by the ID the cidfile
+// recorded.
+func TestContainerRunCleansUpContainerOnCancel(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.log")
+	runtimePath := writeCleanupRuntime(t, logPath)
+
+	c := &Container{
+		cfg:         Config{},
+		runtime:     "fake",
+		runtimePath: runtimePath,
+		envDenySet:  make(map[string]bool),
+	}
+
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = c.Run(ctx, native.CommandRequest{Command: "sleep 30", Dir: dir})
+	}()
+
+	// Let the runtime write the cidfile and start the command before cancelling.
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Container.Run did not return after cancellation")
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("cancelled run left the container behind (no rm invocation recorded): %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "rm -f fakecid123" {
+		t.Fatalf("cleanup invocation = %q, want %q", got, "rm -f fakecid123")
+	}
+}
+
+// TestContainerBuildArgsHandlesColonInWorkdir pins the mount form: -v splits
+// its argument on ':', so a workspace path containing a colon was mounted
+// somewhere else (or rejected). --mount takes the path verbatim.
+func TestContainerBuildArgsHandlesColonInWorkdir(t *testing.T) {
+	c := &Container{
+		cfg:         Config{},
+		runtime:     "fake",
+		runtimePath: "/usr/bin/fake",
+		envDenySet:  make(map[string]bool),
+	}
+	const workdir = "/tmp/odd:dir/ws"
+	const cidFile = "/tmp/sbx/cid"
+
+	args, err := c.buildArgsWithEnv("echo hi", "alpine:latest", workdir, nil, cidFile)
+	if err != nil {
+		t.Fatalf("buildArgsWithEnv: %v", err)
+	}
+
+	var hasInit, hasCid bool
+	mount := ""
+	for i, a := range args {
+		switch a {
+		case "-v":
+			t.Fatalf("legacy -v mount used for a path containing ':': %v", args)
+		case "--init":
+			hasInit = true
+		case "--cidfile":
+			if i+1 >= len(args) || args[i+1] != cidFile {
+				t.Fatalf("--cidfile not followed by the cid path: %v", args)
+			}
+			hasCid = true
+		case "--mount":
+			if i+1 >= len(args) {
+				t.Fatalf("--mount with no value: %v", args)
+			}
+			mount = args[i+1]
+		}
+	}
+	if !hasInit {
+		t.Fatalf("--init missing from %v", args)
+	}
+	if !hasCid {
+		t.Fatalf("--cidfile %s missing from %v", cidFile, args)
+	}
+	want := "type=bind,src=" + mountSource(workdir) + ",dst=" + workdir
+	if mount != want {
+		t.Fatalf("mount = %q, want %q", mount, want)
+	}
 }

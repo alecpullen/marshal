@@ -328,3 +328,47 @@ func TestShellParseWrappedPayloadKeepsSingleStatementForms(t *testing.T) {
 		}
 	}
 }
+
+func TestShellParseNullRedirectsDoNotAddWriteEffect(t *testing.T) {
+	readOnly := []string{
+		"ls -la 2>/dev/null | head -5",
+		"git cat-file -e HEAD:go.mod 2>/dev/null",
+		"cat file >/dev/null 2>&1",
+		"ls &>/dev/null",
+		`ls 2>'/dev/null'`,
+		`ls 2>"/dev/null"`,
+	}
+	for _, cmd := range readOnly {
+		a := analyze(t, cmd)
+		if len(a.Operations) == 0 {
+			t.Fatalf("%q: no operations", cmd)
+		}
+		for _, op := range a.Operations {
+			if op.Effects != ShellRead {
+				t.Fatalf("%q: operation %q effects = %b, want ShellRead only", cmd, op.Executable.Value, op.Effects)
+			}
+		}
+	}
+
+	writes := []string{
+		"ls 2>/tmp/out",
+		"ls >/dev/null/foo",
+		"ls 2>$OUT",
+		"ls >&out.txt",
+		"ls >| out.txt",
+		"ls 2>/dev/null > out.txt",
+		"rm x 2>/dev/null",
+	}
+	for _, cmd := range writes {
+		a := analyze(t, cmd)
+		if !hasEffect(a, ShellWrite) {
+			t.Fatalf("%q: expected ShellWrite in %+v", cmd, a.Operations)
+		}
+	}
+
+	// Redirect-only >/dev/null still leaves zero operations (fail-closed in Ask).
+	a := analyze(t, "> /dev/null")
+	if len(a.Operations) != 0 || a.NoStatements {
+		t.Fatalf("> /dev/null: ops=%+v NoStatements=%v, want 0 ops and NoStatements=false", a.Operations, a.NoStatements)
+	}
+}

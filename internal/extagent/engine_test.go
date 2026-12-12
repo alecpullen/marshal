@@ -1175,3 +1175,64 @@ func TestAPermissionStoreErrorIsNamed(t *testing.T) {
 		t.Errorf("%d processes were started, want none", got)
 	}
 }
+
+// TestEngineCloseCancelsInFlightDial: a Close that lands while the program is
+// being dialed cancels the dial. Without that, a dial with a slow start-up
+// would keep running after the engine was closed, and the program it started
+// would have no owner until the dial's own bound expired.
+func TestEngineCloseCancelsInFlightDial(t *testing.T) {
+	dir := t.TempDir()
+	state := session.New(config.Default(), dir, time.Unix(1000, 0), session.Persistence{})
+
+	dialed := make(chan struct{})
+	cancelled := make(chan error, 1)
+	dial := func(ctx context.Context, _ extagent.Spec, _ string) (rpc.Transport, func() string, error) {
+		close(dialed)
+		<-ctx.Done()
+		cancelled <- ctx.Err()
+		return nil, nil, ctx.Err()
+	}
+
+	engine := extagent.New(extagent.Deps{
+		Name:  "claude-code",
+		State: state,
+		Resolve: func() (config.ExternalAgentConfig, error) {
+			return config.ExternalAgentConfig{Label: "Claude Code", Command: "claude"}, nil
+		},
+		Dial:    dial,
+		Now:     func() time.Time { return time.Unix(1000, 0) },
+		Allowed: func() (bool, error) { return true, nil },
+	})
+	t.Cleanup(func() { _ = engine.Close() })
+
+	done := make(chan error, 1)
+	go func() { done <- engine.Run(context.Background(), "go") }()
+
+	select {
+	case <-dialed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the engine never dialed")
+	}
+
+	if err := engine.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run = nil, want the closed engine's error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after Close: the dial in flight was not cancelled")
+	}
+
+	select {
+	case err := <-cancelled:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the dial was cancelled with %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the dial was not cancelled by Close")
+	}
+}

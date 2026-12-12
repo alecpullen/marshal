@@ -519,7 +519,8 @@ func TestMCPAuthCommandOpensTheURL(t *testing.T) {
 	disp := mcpauth.NewDisplay()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan mcpauth.AuthDoneMsg, 1)
-	cmd := authorizeMCPCmd(ctx, sess, "linear", disp, m.openBrowser, cancel)
+	panel := mcpauth.NewPanel("linear", disp)
+	cmd := authorizeMCPCmd(ctx, sess, "linear", disp, panel, m.openBrowser, cancel)
 	go func() { done <- cmd().(mcpauth.AuthDoneMsg) }()
 
 	// Wait for the flow to reach the browser-open step, then cancel it through

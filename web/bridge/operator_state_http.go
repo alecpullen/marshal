@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -78,6 +79,16 @@ func operatorDecode(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if err := dec.Decode(dst); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": fmt.Sprintf("malformed JSON: %v", err),
+			"code":  "invalid_input",
+		})
+		return false
+	}
+	// The doc comment above promises this; without it a second JSON value was
+	// accepted and dropped, which is exactly the silent loss it describes.
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "body must contain a single JSON value",
 			"code":  "invalid_input",
 		})
 		return false

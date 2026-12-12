@@ -87,7 +87,7 @@ type decodedAnthropicMessage struct {
 
 func decodedAnthropicMessages(t *testing.T, req schema.ChatRequest) []decodedAnthropicMessage {
 	t.Helper()
-	raw, err := buildAnthropicRequestBody(t.Context(), req, 0, 0)
+	raw, err := buildAnthropicRequestBody(t.Context(), "", req, 0, 0)
 	if err != nil {
 		t.Fatalf("buildAnthropicRequestBody: %v", err)
 	}
@@ -417,7 +417,7 @@ func TestNilImageSourceFailsLoudly(t *testing.T) {
 		run  func(t *testing.T) error
 	}{
 		{"anthropic", func(t *testing.T) error {
-			_, err := buildAnthropicRequestBody(t.Context(), userImageChatRequest(nil), 0, 0)
+			_, err := buildAnthropicRequestBody(t.Context(), "", userImageChatRequest(nil), 0, 0)
 			return err
 		}},
 		{"openai-compatible", func(t *testing.T) error {
@@ -451,7 +451,7 @@ func TestImageSourceErrorPropagates(t *testing.T) {
 		run  func(t *testing.T) error
 	}{
 		{"anthropic", func(t *testing.T) error {
-			_, err := buildAnthropicRequestBody(t.Context(), toolImageChatRequest(missing), 0, 0)
+			_, err := buildAnthropicRequestBody(t.Context(), "", toolImageChatRequest(missing), 0, 0)
 			return err
 		}},
 		{"openai-compatible", func(t *testing.T) error {

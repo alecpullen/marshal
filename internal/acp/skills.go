@@ -2,6 +2,8 @@ package acp
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -12,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/skills"
 )
@@ -21,6 +24,11 @@ type SkillsRuntime struct {
 	HomeDir    string
 	WorkingDir string
 	State      *session.State
+	// Trusted reports whether the session's project is trusted. A
+	// project-scope install or removal writes into the working tree, so it is
+	// refused on an untrusted project, as PluginsManager and
+	// service.Session.InstallSkill already refuse it.
+	Trusted bool
 }
 
 // SkillsLookup returns the runtime registered for an ACP session id.
@@ -60,6 +68,32 @@ func NewSkillsManager(cfg SkillsManagerConfig) *SkillsManager {
 
 func validScope(scope string) bool {
 	return scope == "global" || scope == "project"
+}
+
+// skillsScopeDir is the store a scope names: the project's .marshal/skills, or
+// the user's skills directory under the config directory Marshal actually
+// reads. config.UserDir honours MARSHAL_CONFIG_DIR and XDG_CONFIG_HOME, which
+// skills.ScopeDir's hardcoded ~/.config/marshal does not, so a user who moved
+// the config directory would install into a store nothing reads.
+func skillsScopeDir(home, workingDir string, project bool) string {
+	if project {
+		return filepath.Join(workingDir, ".marshal", "skills")
+	}
+	return filepath.Join(config.UserDir(home), "skills")
+}
+
+// newStagingToken names one staged install. It is random rather than a
+// timestamp: two previews in the same nanosecond would otherwise share a
+// token, and the second would replace the first's staged content.
+func newStagingToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// A token only has to be unique within one session's staging map, so a
+		// failing entropy source falls back to the clock rather than failing
+		// the preview.
+		return fmt.Sprintf("stg_%d", time.Now().UnixNano())
+	}
+	return "stg_" + hex.EncodeToString(b[:])
 }
 
 // validSkillName reports whether name is safe to join onto a scope
@@ -111,8 +145,8 @@ func (m *SkillsManager) SkillsList(ctx context.Context, params json.RawMessage) 
 		return nil, fmt.Errorf("acp: unknown session: %s", p.SessionID)
 	}
 	scoped, err := skills.ListScopes(
-		skills.ScopeDir(rt.HomeDir, rt.WorkingDir, false),
-		skills.ScopeDir(rt.HomeDir, rt.WorkingDir, true),
+		skillsScopeDir(rt.HomeDir, rt.WorkingDir, false),
+		skillsScopeDir(rt.HomeDir, rt.WorkingDir, true),
 	)
 	if err != nil {
 		return nil, &jsonRPCError{Code: internalError, Message: fmt.Sprintf("list skills: %v", err)}
@@ -156,7 +190,10 @@ func (m *SkillsManager) SkillsRemove(ctx context.Context, params json.RawMessage
 	if !ok {
 		return nil, fmt.Errorf("acp: unknown session: %s", p.SessionID)
 	}
-	dir := skills.ScopeDir(rt.HomeDir, rt.WorkingDir, p.Scope == "project")
+	dir := skillsScopeDir(rt.HomeDir, rt.WorkingDir, p.Scope == "project")
+	if p.Scope == "project" && !rt.Trusted {
+		return nil, serverErrorf("project scope requires a trusted session")
+	}
 
 	// A skill is stored either as a bundle directory or as a flat <name>.md
 	// file (see skills/loader.go, and Install, which writes the flat form for
@@ -246,7 +283,7 @@ func (m *SkillsManager) SkillsInstallPreview(ctx context.Context, params json.Ra
 		return nil, invalidParamsError("staged skill %q not found after install", name)
 	}
 
-	token := fmt.Sprintf("stg_%d", time.Now().UnixNano())
+	token := newStagingToken()
 	m.stagingMu.Lock()
 	if m.staging[p.SessionID] == nil {
 		m.staging[p.SessionID] = map[string]*stagedSkill{}
@@ -318,7 +355,16 @@ func (m *SkillsManager) SkillsInstallConfirm(ctx context.Context, params json.Ra
 	}
 	defer os.RemoveAll(staged.tempDir)
 
-	targetDir := skills.ScopeDir(rt.HomeDir, rt.WorkingDir, p.Scope == "project")
+	targetDir := skillsScopeDir(rt.HomeDir, rt.WorkingDir, p.Scope == "project")
+	if p.Scope == "project" && !rt.Trusted {
+		return nil, serverErrorf("project scope requires a trusted session")
+	}
+	// The staged name is what the install is copied to inside the scope
+	// directory. Validating it here means a staging path that somehow names a
+	// traversal cannot be installed into one, whatever produced the token.
+	if !skills.ValidName(filepath.Base(staged.stagedPath)) {
+		return nil, invalidParamsError("staged skill has an invalid name %q", filepath.Base(staged.stagedPath))
+	}
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return nil, &jsonRPCError{Code: internalError, Message: fmt.Sprintf("create target dir: %v", err)}
 	}
@@ -388,8 +434,8 @@ func (m *SkillsManager) SkillsLoad(ctx context.Context, params json.RawMessage) 
 		return nil, &jsonRPCError{Code: internalError, Message: "session has no state"}
 	}
 	idx, err := skills.LoadSkills(
-		skills.ScopeDir(rt.HomeDir, rt.WorkingDir, false),
-		skills.ScopeDir(rt.HomeDir, rt.WorkingDir, true),
+		skillsScopeDir(rt.HomeDir, rt.WorkingDir, false),
+		skillsScopeDir(rt.HomeDir, rt.WorkingDir, true),
 	)
 	if err != nil {
 		return nil, &jsonRPCError{Code: internalError, Message: fmt.Sprintf("load skills index: %v", err)}

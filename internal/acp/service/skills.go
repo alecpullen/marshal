@@ -59,9 +59,12 @@ func (s *Session) projectSkillsDir() string {
 }
 
 // sharedSkillsDir is the shared skill store under the session's home: the
-// root other agents install into, and the one Marshal only reads.
+// root other agents install into, and the one Marshal only reads. It goes
+// through pluginHome so a session built without a home falls back to the
+// process user's rather than resolving a relative .agents/skills in the
+// working directory.
 func (s *Session) sharedSkillsDir() string {
-	return filepath.Join(s.homeDir, ".agents", "skills")
+	return filepath.Join(s.pluginHome(), ".agents", "skills")
 }
 
 // stores is the four sources a listing, a load and a preference read from.

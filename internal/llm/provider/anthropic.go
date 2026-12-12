@@ -104,6 +104,8 @@ type anthropicContentBlock struct {
 	ToolUseID    string                 `json:"tool_use_id,omitempty"`
 	Content      string                 `json:"content,omitempty"`
 	Thinking     string                 `json:"thinking,omitempty"`
+	Signature    string                 `json:"signature,omitempty"`
+	Data         string                 `json:"data,omitempty"`
 	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 	Source       *anthropicImageSource  `json:"source,omitempty"`
 }
@@ -179,6 +181,69 @@ type anthropicResponse struct {
 	Usage      anthropicUsage          `json:"usage"`
 }
 
+// anthropicThinkingReplay says whether — and for which route — an assistant
+// turn's opaque thinking blocks are replayed onto the wire. provider is the
+// provider name the request is going to; "" matches any, which is what the
+// package-level body builders fall back to.
+type anthropicThinkingReplay struct {
+	provider string
+	model    string
+	enabled  bool
+}
+
+// anthropicReasoningItem captures one thinking or redacted_thinking block as
+// an opaque, replayable reasoning item. A thinking block without its
+// signature is not replayable — the API rejects it — so it is dropped.
+func anthropicReasoningItem(block anthropicContentBlock) (schema.ReasoningItem, bool) {
+	switch block.Type {
+	case "thinking":
+		if block.Signature == "" {
+			return schema.ReasoningItem{}, false
+		}
+	case "redacted_thinking":
+		if block.Data == "" {
+			return schema.ReasoningItem{}, false
+		}
+	default:
+		return schema.ReasoningItem{}, false
+	}
+	data, err := json.Marshal(block)
+	if err != nil {
+		return schema.ReasoningItem{}, false
+	}
+	return schema.ReasoningItem{Kind: schema.ReasoningKindAnthropic, Data: data}, true
+}
+
+// anthropicReplayBlocks decodes r's stored thinking blocks for replay, in
+// order. Items from another provider or model are skipped: their signatures
+// only verify against the route that issued them.
+func anthropicReplayBlocks(r *schema.Reasoning, replay anthropicThinkingReplay) []anthropicContentBlock {
+	if r == nil {
+		return nil
+	}
+	var blocks []anthropicContentBlock
+	for _, it := range r.Items {
+		if it.Kind != schema.ReasoningKindAnthropic {
+			continue
+		}
+		if replay.provider != "" && it.Provider != "" && it.Provider != replay.provider {
+			continue
+		}
+		if replay.model != "" && it.Model != "" && it.Model != replay.model {
+			continue
+		}
+		var block anthropicContentBlock
+		if err := json.Unmarshal(it.Data, &block); err != nil {
+			continue
+		}
+		if _, ok := anthropicReasoningItem(block); !ok {
+			continue
+		}
+		blocks = append(blocks, block)
+	}
+	return blocks
+}
+
 // --- message conversion ---
 
 // anthropicBlockRef locates one content block in a converted message list.
@@ -208,7 +273,7 @@ type anthropicBlockRef struct {
 // tool_result, whose content becomes a block array. Resolution goes through
 // src, so a request that carries images with no ImageSource fails instead of
 // sending text alone.
-func toAnthropicMessages(ctx context.Context, src schema.ImageSource, msgs []schema.ChatMessage) (system []anthropicContentBlock, out []anthropicMessage, lastStable, anchor anthropicBlockRef, err error) {
+func toAnthropicMessages(ctx context.Context, src schema.ImageSource, msgs []schema.ChatMessage, replay anthropicThinkingReplay) (system []anthropicContentBlock, out []anthropicMessage, lastStable, anchor anthropicBlockRef, err error) {
 	leading := true
 	for _, m := range msgs {
 		if m.Role != schema.RoleSystem {
@@ -292,6 +357,22 @@ func toAnthropicMessages(ctx context.Context, src schema.ImageSource, msgs []sch
 			}
 			if len(blocks) == 0 {
 				continue
+			}
+			// Extended thinking is signed: an assistant turn that replays
+			// tool_use must repeat the thinking block that produced it,
+			// ahead of the text and tool_use blocks, or the API answers a
+			// 400 ("Expected thinking or redacted_thinking, but found
+			// tool_use"). The blocks are replayed verbatim from the opaque
+			// items the provider emitted, and only for the route that
+			// produced them.
+			if replay.enabled {
+				if thinking := anthropicReplayBlocks(m.Reasoning, replay); len(thinking) > 0 {
+					head := make([]any, 0, len(thinking)+len(blocks))
+					for _, block := range thinking {
+						head = append(head, block)
+					}
+					blocks = append(head, blocks...)
+				}
 			}
 			out = append(out, anthropicMessage{Role: "assistant", Content: blocks})
 		default:
@@ -388,7 +469,7 @@ func (p *Anthropic) buildChatRequestBody(ctx context.Context, req schema.ChatReq
 		req.ThinkingOptions = p.modelThinking[req.Model]
 		p.thinkingMu.RUnlock()
 	}
-	return buildAnthropicRequestBody(ctx, req, p.thinkingBudget, p.thinkingBudgetMargin)
+	return buildAnthropicRequestBody(ctx, p.name, req, p.thinkingBudget, p.thinkingBudgetMargin)
 }
 
 // buildAnthropicRequestBody is the package-level Messages body
@@ -397,48 +478,13 @@ func (p *Anthropic) buildChatRequestBody(ctx context.Context, req schema.ChatReq
 // thinkingBudgetMargin are the provider-level knobs; 0/0 gives the Go
 // path no provider-level thinking (the request's Thinking field still
 // maps through to budget_tokens).
-func buildAnthropicRequestBody(ctx context.Context, req schema.ChatRequest, thinkingBudget, thinkingBudgetMargin int) ([]byte, error) {
+func buildAnthropicRequestBody(ctx context.Context, providerName string, req schema.ChatRequest, thinkingBudget, thinkingBudgetMargin int) ([]byte, error) {
 	if req.Model == "" {
 		return nil, errors.New("chat request: model is required")
 	}
 	if len(req.Messages) == 0 {
 		return nil, errors.New("chat request: at least one message is required")
 	}
-	system, messages, lastStable, anchor, err := toAnthropicMessages(ctx, req.ImageSource, req.Messages)
-	if err != nil {
-		return nil, err
-	}
-
-	// Prompt caching breakpoints. The API allows four, and this uses all four:
-	//   - the tool definitions and the system prompt, the large and stable
-	//     head of the prefix;
-	//   - the cache anchor, the end of the cross-turn stable region (stable
-	//     pack, skill bodies, replayed history). The next turn's anchor
-	//     sits a few blocks later, within the API's ~20-block lookback, so
-	//     each turn's first request reads the previous turn's history;
-	//   - a rolling breakpoint on the last block of the stable transcript.
-	//     Each request reads the entry the previous request wrote (the API
-	//     looks back about 20 blocks from a breakpoint) and writes a longer
-	//     one, so a tool loop pays full price only for what is new. The
-	//     Volatile working-state tail sits after it: it changes every
-	//     request and would make the entry unreadable.
-	if len(system) > 0 {
-		system[len(system)-1].CacheControl = anthropicEphemeralCache
-	}
-	setAnthropicCacheControl(messages, anchor)
-	setAnthropicCacheControl(messages, lastStable)
-	var tools []anthropicTool
-	for _, tool := range req.Tools {
-		tools = append(tools, anthropicTool{
-			Name:        tool.Name,
-			Description: tool.Description,
-			InputSchema: tool.Parameters,
-		})
-	}
-	if len(tools) > 0 {
-		tools[len(tools)-1].CacheControl = anthropicEphemeralCache
-	}
-
 	maxTokens := anthropicDefaultMaxTokens
 	if req.MaxTokens != nil {
 		maxTokens = *req.MaxTokens
@@ -495,6 +541,49 @@ func buildAnthropicRequestBody(ctx context.Context, req schema.ChatRequest, thin
 			}
 		}
 	}
+	// Extended thinking is signed, so a tool loop's later request has to
+	// replay the thinking blocks that produced the earlier tool_use. The
+	// replay is on exactly when this request asks for thinking.
+	replay := anthropicThinkingReplay{
+		provider: providerName,
+		model:    req.Model,
+		enabled:  (thinking != nil && thinking.Type != "disabled") || (adaptive && req.Thinking != "off"),
+	}
+	system, messages, lastStable, anchor, err := toAnthropicMessages(ctx, req.ImageSource, req.Messages, replay)
+	if err != nil {
+		return nil, err
+	}
+
+	// Prompt caching breakpoints. The API allows four, and this uses all four:
+	//   - the tool definitions and the system prompt, the large and stable
+	//     head of the prefix;
+	//   - the cache anchor, the end of the cross-turn stable region (stable
+	//     pack, skill bodies, replayed history). The next turn's anchor
+	//     sits a few blocks later, within the API's ~20-block lookback, so
+	//     each turn's first request reads the previous turn's history;
+	//   - a rolling breakpoint on the last block of the stable transcript.
+	//     Each request reads the entry the previous request wrote (the API
+	//     looks back about 20 blocks from a breakpoint) and writes a longer
+	//     one, so a tool loop pays full price only for what is new. The
+	//     Volatile working-state tail sits after it: it changes every
+	//     request and would make the entry unreadable.
+	if len(system) > 0 {
+		system[len(system)-1].CacheControl = anthropicEphemeralCache
+	}
+	setAnthropicCacheControl(messages, anchor)
+	setAnthropicCacheControl(messages, lastStable)
+	var tools []anthropicTool
+	for _, tool := range req.Tools {
+		tools = append(tools, anthropicTool{
+			Name:        tool.Name,
+			Description: tool.Description,
+			InputSchema: tool.Parameters,
+		})
+	}
+	if len(tools) > 0 {
+		tools[len(tools)-1].CacheControl = anthropicEphemeralCache
+	}
+
 	var toolChoice *anthropicToolChoice
 	switch req.ToolChoice {
 	case "auto":
@@ -578,11 +667,17 @@ func readAnthropicChatResponse(body io.ReadCloser, events chan<- schema.ChatEven
 		return
 	}
 	var hasContent bool
+	var reasoningItems []schema.ReasoningItem
 	for _, block := range parsed.Content {
 		switch block.Type {
-		case "thinking":
-			events <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: block.Thinking}
-			hasContent = true
+		case "thinking", "redacted_thinking":
+			if item, ok := anthropicReasoningItem(block); ok {
+				reasoningItems = append(reasoningItems, item)
+			}
+			if block.Type == "thinking" {
+				events <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: block.Thinking}
+				hasContent = true
+			}
 		case "text":
 			events <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: block.Text}
 			if block.Text != "" {
@@ -600,10 +695,11 @@ func readAnthropicChatResponse(body io.ReadCloser, events chan<- schema.ChatEven
 		return
 	}
 	events <- schema.ChatEvent{
-		Type:         schema.ChatEventDone,
-		FinishReason: anthropicFinishReason(parsed.StopReason),
-		Usage:        anthropicUsageFrom(parsed.Usage),
-		ToolCalls:    toolCalls,
+		Type:           schema.ChatEventDone,
+		FinishReason:   anthropicFinishReason(parsed.StopReason),
+		Usage:          anthropicUsageFrom(parsed.Usage),
+		ToolCalls:      toolCalls,
+		ReasoningItems: reasoningItems,
 	}
 }
 
@@ -621,19 +717,42 @@ type anthropicStreamEvent struct {
 }
 
 type anthropicStreamDelta struct {
-	Type        string `json:"type"` // text_delta, thinking_delta, input_json_delta
+	Type        string `json:"type"` // text_delta, thinking_delta, signature_delta, input_json_delta
 	Text        string `json:"text"`
 	Thinking    string `json:"thinking"`
+	Signature   string `json:"signature"`
 	PartialJSON string `json:"partial_json"`
 	StopReason  string `json:"stop_reason"`
 }
 
 // anthropicBlockBuffer accumulates one content block's streamed state.
+// The zero kind is a block this adapter does not assemble (a text block,
+// whose deltas are forwarded as they arrive).
 type anthropicBlockBuffer struct {
-	isToolUse bool
+	kind      string // "tool_use", "thinking", "redacted_thinking"
 	id        string
 	name      string
+	thinking  strings.Builder
+	signature strings.Builder
+	data      string
 	args      strings.Builder
+}
+
+// reasoningItem captures the finished block for replay. A thinking block
+// whose signature never arrived, or a redacted block with no data, cannot be
+// replayed: the API rejects both, so it is dropped rather than sent.
+func (b *anthropicBlockBuffer) reasoningItem() (schema.ReasoningItem, bool) {
+	block := anthropicContentBlock{Type: b.kind}
+	switch b.kind {
+	case "thinking":
+		block.Thinking = b.thinking.String()
+		block.Signature = b.signature.String()
+	case "redacted_thinking":
+		block.Data = b.data
+	default:
+		return schema.ReasoningItem{}, false
+	}
+	return anthropicReasoningItem(block)
 }
 
 // streamAnthropicChatEvents consumes the Messages API SSE stream: typed
@@ -650,6 +769,7 @@ func streamAnthropicChatEvents(body io.ReadCloser, capture *wireCapture, events 
 	var haveUsage bool
 	var finishReason string
 	var hasContent bool
+	var reasoningItems []schema.ReasoningItem
 	var completion streamCompletion
 
 	for dec.Next() {
@@ -669,12 +789,25 @@ func streamAnthropicChatEvents(body io.ReadCloser, capture *wireCapture, events 
 				haveUsage = true
 			}
 		case "content_block_start":
-			if ev.ContentBlock != nil && ev.ContentBlock.Type == "tool_use" {
+			if ev.ContentBlock == nil {
+				continue
+			}
+			switch ev.ContentBlock.Type {
+			case "tool_use":
 				blocks[ev.Index] = &anthropicBlockBuffer{
-					isToolUse: true,
-					id:        ev.ContentBlock.ID,
-					name:      ev.ContentBlock.Name,
+					kind: "tool_use",
+					id:   ev.ContentBlock.ID,
+					name: ev.ContentBlock.Name,
 				}
+				hasContent = true
+			case "thinking", "redacted_thinking":
+				buf := &anthropicBlockBuffer{
+					kind: ev.ContentBlock.Type,
+					data: ev.ContentBlock.Data,
+				}
+				buf.thinking.WriteString(ev.ContentBlock.Thinking)
+				buf.signature.WriteString(ev.ContentBlock.Signature)
+				blocks[ev.Index] = buf
 				hasContent = true
 			}
 		case "content_block_delta":
@@ -688,8 +821,18 @@ func streamAnthropicChatEvents(body io.ReadCloser, capture *wireCapture, events 
 					hasContent = true
 				}
 			case "thinking_delta":
+				if buf := blocks[ev.Index]; buf != nil && buf.kind == "thinking" {
+					buf.thinking.WriteString(ev.Delta.Thinking)
+				}
 				events <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: ev.Delta.Thinking}
 				hasContent = true
+			case "signature_delta":
+				// The signature over the thinking text, arriving after it.
+				// It is opaque to marshal and only meaningful to the API
+				// when the block is replayed.
+				if buf := blocks[ev.Index]; buf != nil && buf.kind == "thinking" {
+					buf.signature.WriteString(ev.Delta.Signature)
+				}
 			case "input_json_delta":
 				if buf := blocks[ev.Index]; buf != nil {
 					buf.args.WriteString(ev.Delta.PartialJSON)
@@ -715,8 +858,17 @@ func streamAnthropicChatEvents(body io.ReadCloser, capture *wireCapture, events 
 			// The Messages API's terminal event. It marks EOF clean even
 			// when no stop_reason was reported (older gateways omit it).
 			completion.mark()
-		case "content_block_stop", "ping":
-			// Known no-op events: nothing to do, nothing to flag.
+		case "content_block_stop":
+			// A thinking or redacted_thinking block is complete here: its
+			// text and signature (or its opaque data) are exactly what the
+			// API needs replayed on the next request of the tool loop.
+			if buf := blocks[ev.Index]; buf != nil {
+				if item, ok := buf.reasoningItem(); ok {
+					reasoningItems = append(reasoningItems, item)
+				}
+			}
+		case "ping":
+			// Known no-op event: nothing to do, nothing to flag.
 		default:
 			capture.annotate("[unrecognized-chunk]", data)
 		}
@@ -752,6 +904,9 @@ func streamAnthropicChatEvents(body io.ReadCloser, capture *wireCapture, events 
 	toolCalls := make([]schema.ToolCall, 0, len(indexes))
 	for _, index := range indexes {
 		buf := blocks[index]
+		if buf.kind != "tool_use" {
+			continue
+		}
 		toolCalls = append(toolCalls, schema.ToolCall{
 			ID:   buf.id,
 			Name: buf.name,
@@ -761,10 +916,11 @@ func streamAnthropicChatEvents(body io.ReadCloser, capture *wireCapture, events 
 	toolCalls, _ = repairToolCalls(toolCalls)
 
 	events <- schema.ChatEvent{
-		Type:         schema.ChatEventDone,
-		FinishReason: finishReason,
-		Usage:        usageOut,
-		ToolCalls:    toolCalls,
+		Type:           schema.ChatEventDone,
+		FinishReason:   finishReason,
+		Usage:          usageOut,
+		ToolCalls:      toolCalls,
+		ReasoningItems: reasoningItems,
 	}
 }
 

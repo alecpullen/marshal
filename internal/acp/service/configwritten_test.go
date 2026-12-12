@@ -200,7 +200,7 @@ func TestEveryConfigWriteReportsItself(t *testing.T) {
 		{
 			name: "Session.alwaysRule",
 			write: func(t *testing.T, f *writeFixture) string {
-				dir := userConfigDir()
+				dir := f.sess.userConfigDir()
 				if dir == "" {
 					t.Fatal("the test has no user config directory")
 				}
@@ -211,20 +211,15 @@ func TestEveryConfigWriteReportsItself(t *testing.T) {
 				return filepath.Join(dir, "config.toml")
 			},
 			fail: func(t *testing.T, f *writeFixture) {
-				// The always rule writes under the home directory, whatever
-				// Deps says, so its failure is the home's.
-				blocker := filepath.Join(t.TempDir(), "home")
-				if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
-					t.Fatalf("write the home blocker: %v", err)
-				}
-				t.Setenv("HOME", blocker)
+				// The always rule saves to the runtime's own user config path,
+				// so the fixture whose path cannot be written is the failure.
 				apply := f.sess.alwaysRule(&session.PendingToolCall{Name: "shell.run", Command: "go test ./..."})
 				// A failed save keeps the rule on the session, so the call
 				// itself still succeeds.
 				if err := apply(); err != nil {
 					t.Fatalf("alwaysRule fell back with an error: %v", err)
 				}
-				if _, err := os.Stat(filepath.Join(userConfigDir(), "config.toml")); err == nil {
+				if _, err := os.Stat(f.userConfigPathOf(t)); err == nil {
 					t.Fatal("the always rule wrote its config after the save was supposed to fail")
 				}
 			},

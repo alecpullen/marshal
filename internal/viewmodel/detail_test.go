@@ -388,3 +388,17 @@ func TestCallDetailCarriesItsSummary(t *testing.T) {
 		t.Fatalf("an empty edit carries output %q and diff %q, want neither", c.Output, c.Diff)
 	}
 }
+
+// TestStepDiffsSkipsNilNodes: the tree a projection hands the walk can hold a
+// nil turn or a nil child, and StepDiffs must walk past it rather than panic
+// dereferencing it.
+func TestStepDiffsSkipsNilNodes(t *testing.T) {
+	turn := &Node{Kind: KindTurn, Children: []*Node{nil, {Kind: KindStep}}}
+	turns := []*Node{nil, turn}
+
+	// Neither the nil turn nor the nil child may be dereferenced, and a step
+	// that made no diff-tool call contributes nothing.
+	if got := StepDiffs(turns); len(got) != 0 {
+		t.Errorf("StepDiffs = %+v, want no diffs: no step made a diff-tool call", got)
+	}
+}

@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -89,9 +88,11 @@ func (s *Server) fixPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req contract.PullFixRequest
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid fix request: " + err.Error()})
+	// The body is optional — a fix names no note unless the caller has one —
+	// but when there is one it is a single JSON value of bounded size. The
+	// previous read had no size limit and accepted a second value silently.
+	if r.ContentLength != 0 && r.Body != nil && r.Body != http.NoBody {
+		if !decodeJSON(w, r, &req) {
 			return
 		}
 	}

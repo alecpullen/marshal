@@ -859,7 +859,7 @@ func TestOAuthDoneFailureStaysOnLoginStep(t *testing.T) {
 	updated, _ := m.Update(pickerPicked("openai-codex"))
 	name := updated.providerName
 
-	updated, _ = updated.Update(OAuthDoneMsg{Provider: name, Err: errors.New("user cancelled")})
+	updated, _ = updated.Update(OAuthDoneMsg{Provider: name, Gen: updated.oauthGen, Err: errors.New("user cancelled")})
 	if updated.step != stepOAuthLogin {
 		t.Fatalf("step = %v, want stepOAuthLogin after a failed sign-in", updated.step)
 	}
@@ -908,7 +908,7 @@ func TestOAuthDoneSuccessAdvancesToProbing(t *testing.T) {
 	updated, _ := m.Update(pickerPicked("openai-codex"))
 	name := updated.providerName
 
-	updated, _ = updated.Update(OAuthDoneMsg{Provider: name})
+	updated, _ = updated.Update(OAuthDoneMsg{Provider: name, Gen: updated.oauthGen})
 	if updated.step != stepProbing {
 		t.Fatalf("step = %v, want stepProbing after a successful sign-in", updated.step)
 	}
@@ -922,7 +922,7 @@ func TestOAuthDoneStaleResultIgnored(t *testing.T) {
 	m := newTestWizard(t, Opts{Cfg: cfg, Host: testHost(t, newMemAuth()), OpenBrowser: func(string) error { return nil }})
 	updated, _ := m.Update(pickerPicked("openai-codex"))
 
-	updated, _ = updated.Update(OAuthDoneMsg{Provider: "some-other-provider"})
+	updated, _ = updated.Update(OAuthDoneMsg{Provider: "some-other-provider", Gen: updated.oauthGen})
 	if updated.step != stepOAuthLogin {
 		t.Fatalf("step = %v, want stepOAuthLogin (stale result must be ignored)", updated.step)
 	}
@@ -1573,12 +1573,22 @@ func (failingPrepareHost) ProbeModel(context.Context, string, config.ProviderCon
 // the wizard wires Open on the engine it receives, and a caller that asks
 // again must get that same engine for the wiring to be meaningful.
 type memAuth struct {
+	// mu guards engines: the wizard asks for an engine from its login
+	// command, which runs on its own goroutine while a test watches.
+	mu    sync.Mutex
 	store *credentials.MemStore
 	// engineErr, when set, is returned instead of building an engine.
 	engineErr error
 	// engines records the provider names the wizard asked an engine for.
 	engines []string
 	cache   map[string]*oauth.Engine
+}
+
+// engineCalls snapshots the provider names an engine was requested for.
+func (a *memAuth) engineCalls() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.engines...)
 }
 
 func newMemAuth() *memAuth {
@@ -1593,7 +1603,9 @@ func (a *memAuth) OpenStore(string) (credentials.Store, error) {
 }
 
 func (a *memAuth) CodexOAuthEngine(name string) (*oauth.Engine, error) {
+	a.mu.Lock()
 	a.engines = append(a.engines, name)
+	a.mu.Unlock()
 	if a.engineErr != nil {
 		return nil, a.engineErr
 	}
@@ -1675,14 +1687,42 @@ func TestNewKeepsTheHostAndOpener(t *testing.T) {
 // TestEnterOAuthLoginUsesInjectedResolver: picking the codex template must
 // build the sign-in engine from the supplied resolver. Reaching the
 // process-wide engine instead would touch the developer's real keychain.
+//
+// The engine is built by the login command rather than by the Update
+// goroutine, so the test watches the command's progress and then cancels it.
 func TestEnterOAuthLoginUsesInjectedResolver(t *testing.T) {
 	auth := newMemAuth()
 	m, _ := oauthTestModel(t, auth)
-	if len(auth.engines) != 1 {
-		t.Fatalf("engine requests = %v, want exactly one for the picked provider", auth.engines)
+
+	// The login step's command is the one that prepares the engine. oauthTestModel
+	// enters the step; re-enter through enterOAuthLogin to get its command.
+	m.stopOAuth()
+	_, cmd := m.enterOAuthLogin()
+	if cmd == nil {
+		t.Fatal("the login step dispatched no command")
 	}
-	if auth.engines[0] != m.providerName {
-		t.Fatalf("engine requested for %q, want %q", auth.engines[0], m.providerName)
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for len(auth.engineCalls()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	m.stopOAuth() // release the loopback listener the login is holding
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the login command did not return after cancellation")
+	}
+
+	calls := auth.engineCalls()
+	if len(calls) == 0 {
+		t.Fatal("no engine was requested: the sign-in never used the injected resolver")
+	}
+	for _, name := range calls {
+		if name != m.providerName {
+			t.Fatalf("engine requested for %q, want %q", name, m.providerName)
+		}
 	}
 	if m.err != "" {
 		t.Fatalf("injected resolver should succeed, got err %q", m.err)
@@ -1697,14 +1737,27 @@ func TestEnterOAuthLoginSurfacesResolverError(t *testing.T) {
 	auth.engineErr = fmt.Errorf("OS keychain unavailable — OAuth tokens cannot be stored: %w", credentials.ErrKeyringUnavailable)
 	m, opener := oauthTestModel(t, auth)
 
-	if m.step != stepOAuthLogin {
-		t.Fatalf("step = %v, want stepOAuthLogin", m.step)
+	m.stopOAuth()
+	_, cmd := m.enterOAuthLogin()
+	if cmd == nil {
+		t.Fatal("the login step dispatched no command")
 	}
-	if !strings.Contains(m.err, "keychain unavailable") {
-		t.Fatalf("err = %q, want the resolver failure surfaced", m.err)
+	// The failure comes back as the command's result, which is where the
+	// Update path handles it.
+	msg, ok := cmd().(OAuthDoneMsg)
+	if !ok || msg.Err == nil {
+		t.Fatalf("cmd returned %T, want the resolver's failure", cmd())
 	}
-	if len(auth.engines) != 1 {
-		t.Fatalf("engine requests = %v, want the failing resolver to be the only source", auth.engines)
+	updated, _ := m.Update(msg)
+
+	if updated.step != stepOAuthLogin {
+		t.Fatalf("step = %v, want stepOAuthLogin", updated.step)
+	}
+	if !strings.Contains(updated.err, "keychain unavailable") {
+		t.Fatalf("err = %q, want the resolver failure surfaced", updated.err)
+	}
+	if calls := auth.engineCalls(); len(calls) != 1 {
+		t.Fatalf("engine requests = %v, want the failing resolver to be the only source", calls)
 	}
 	if got := opener.snapshot(); len(got) != 0 {
 		t.Fatalf("no browser should open when the engine is unavailable, got %v", got)
@@ -1719,10 +1772,17 @@ func TestOAuthLoginWithUnavailableStoreFailsClosed(t *testing.T) {
 	m := newTestWizard(t, Opts{Cfg: config.Default(), Host: testHost(t, auth), OpenBrowser: func(string) error { return nil }})
 	m.providerName = "codex-nil-store"
 	updated, cmd := m.enterOAuthLogin()
-
-	if cmd != nil {
-		t.Fatal("no login command should start when the store is unavailable")
+	if cmd == nil {
+		t.Fatal("the login step always dispatches its command")
 	}
+
+	// The command fails when it prepares: no browser is opened, no loopback
+	// port is bound, and the failure surfaces on the panel.
+	msg, ok := cmd().(OAuthDoneMsg)
+	if !ok || msg.Err == nil {
+		t.Fatalf("cmd returned %T, want the store failure", cmd())
+	}
+	updated, _ = updated.Update(msg)
 	if updated.err == "" {
 		t.Fatal("a failed engine build must surface an error")
 	}
@@ -1759,7 +1819,7 @@ func TestOAuthLoginOpensTheURL(t *testing.T) {
 
 	opener := &stubOpener{}
 	display := &oauthDisplay{}
-	cmd := oauthLogin(testHost(t, auth), "codex-test", display, opener.open)
+	cmd := oauthLogin(context.Background(), testHost(t, auth), "codex-test", 1, display, opener.open)
 	if cmd == nil {
 		t.Fatal("oauthLogin should return a command")
 	}
@@ -1835,7 +1895,7 @@ func TestOAuthLoginOpensTheURL(t *testing.T) {
 // so the shape of that fallback is covered by reading the code, as the old
 // test's comment noted.
 func TestOAuthLoginNilOpenerReturnsACommand(t *testing.T) {
-	cmd := oauthLogin(testHost(t, newMemAuth()), "codex", &oauthDisplay{}, nil)
+	cmd := oauthLogin(context.Background(), testHost(t, newMemAuth()), "codex", 1, &oauthDisplay{}, nil)
 	if cmd == nil {
 		t.Fatal("oauthLogin should return a command")
 	}
@@ -2294,5 +2354,120 @@ func TestAllProviderResultDoesNotReopenLaterWizardStep(t *testing.T) {
 	}
 	if _, ok := m.probeErrs["openai"]; ok {
 		t.Fatal("a discovery failure must not be recorded as a setup probe failure")
+	}
+}
+
+// blockingLoginHost is a client host whose browser login blocks until its
+// context is cancelled, which is what lets a test observe cancellation
+// rather than a flow that finished on its own.
+type blockingLoginHost struct {
+	acpclient.Host
+	started chan struct{}
+	ended   chan error
+	once    sync.Once
+}
+
+func (h *blockingLoginHost) PrepareProviderLogin(context.Context, string) error { return nil }
+
+func (h *blockingLoginHost) LoginProvider(ctx context.Context, _ string, _ func(url string)) error {
+	h.once.Do(func() { close(h.started) })
+	<-ctx.Done()
+	err := ctx.Err()
+	h.ended <- err
+	return err
+}
+
+// TestOAuthCancelAndOnCloseCancelsLoginContext: leaving the sign-in step —
+// with Esc or by the dock releasing the panel — must cancel the login's
+// context at once, which is what frees the loopback port, and the abandoned
+// flow's result must not advance the wizard afterwards.
+func TestOAuthCancelAndOnCloseCancelsLoginContext(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop func(*Model)
+	}{
+		{"esc", func(m *Model) { m.Update(tea.KeyPressMsg{Code: tea.KeyEsc}) }},
+		{"panel close", func(m *Model) { Panel{Model: m}.OnClose() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Privacy.RemoteProvidersAllowed = true
+			host := &blockingLoginHost{
+				Host:    testHost(t, newMemAuth()),
+				started: make(chan struct{}),
+				ended:   make(chan error, 1),
+			}
+			m := newTestWizard(t, Opts{Cfg: cfg, Host: host, OpenBrowser: func(string) error { return nil }})
+			m, cmd := m.Update(pickerPicked("openai-codex"))
+			if m.step != stepOAuthLogin {
+				t.Fatalf("step = %v, want stepOAuthLogin", m.step)
+			}
+			if cmd == nil {
+				t.Fatal("the login step dispatched no command")
+			}
+
+			done := make(chan tea.Msg, 1)
+			go func() { done <- cmd() }()
+
+			select {
+			case <-host.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the browser login never started")
+			}
+			gen := m.oauthGen
+
+			tc.stop(m)
+
+			select {
+			case err := <-host.ended:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("login ended with %v, want context.Canceled", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("leaving the sign-in step did not cancel the login's context")
+			}
+
+			// The abandoned flow reports back anyway. It must not move the
+			// wizard: the attempt's generation is stale by now.
+			var msg tea.Msg
+			select {
+			case msg = <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the login command never returned")
+			}
+			updated, _ := m.Update(msg)
+			if updated.step == stepProbing || updated.step == stepPickModel {
+				t.Fatalf("a cancelled login's result advanced the wizard to %v", updated.step)
+			}
+			if updated.oauthGen == gen {
+				t.Errorf("cancelling did not advance the attempt generation (%d)", gen)
+			}
+		})
+	}
+}
+
+// TestRefreshCmdIncludesFailedProviders: Ctrl+R is the picker's only way to
+// retry a provider whose probe failed, and a failed provider has no catalog
+// models. It must still be named in the refresh.
+func TestRefreshCmdIncludesFailedProviders(t *testing.T) {
+	m := newTestWizard(t, Opts{Cfg: config.Config{}, AllProviders: true})
+	m.providerName = "alpha"
+	m.discovered = map[string][]schema.ModelInfo{}
+	m.probeErrs = map[string]error{"beta": errors.New("no models from provider")}
+
+	cmd := m.refreshCmd()
+	if cmd == nil {
+		t.Fatal("refreshCmd returned no command")
+	}
+	msg, ok := cmd().(RefreshMsg)
+	if !ok {
+		t.Fatalf("refreshCmd emitted %T, want RefreshMsg", cmd())
+	}
+	got := strings.Join(msg.Providers, ",")
+	if !strings.Contains(got, "beta") {
+		t.Fatalf("refresh providers = %v, want the failed provider named", msg.Providers)
+	}
+	if !strings.Contains(got, "alpha") {
+		t.Fatalf("refresh providers = %v, want the scoped provider named", msg.Providers)
 	}
 }

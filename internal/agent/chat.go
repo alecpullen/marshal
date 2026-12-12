@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"marshal/internal/app/session"
+	"marshal/internal/interaction"
 	"marshal/internal/llm/provider"
 	"marshal/internal/llm/schema"
+	"marshal/internal/tools/policy"
 )
 
 // defaultReconnectMaxWait bounds the total time the wait-for-connectivity
@@ -1246,6 +1248,7 @@ func (r *Runner) buildToolDefinitions() []schema.ToolDefinition {
 			loaded[name] = true
 		}
 	}
+	askMode := r.State != nil && r.State.InteractionState().Mode == interaction.ModeAsk
 	defs := make([]schema.ToolDefinition, 0, len(tools))
 	for _, tool := range tools {
 		if tool.Internal {
@@ -1256,6 +1259,9 @@ func (r *Runner) buildToolDefinitions() []schema.ToolDefinition {
 		// hidden from the agent's prompt by default and only revealed once
 		// the agent explicitly opts in via tools.select.
 		if deferred[tool.Name] && !loaded[tool.Name] {
+			continue
+		}
+		if askMode && !policy.ToolAvailableInAsk(tool) {
 			continue
 		}
 		parameters := tool.Schema

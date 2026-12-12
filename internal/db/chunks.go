@@ -103,6 +103,11 @@ func (db *DB) ReplaceFileChunks(projectID int64, filePath, fileHash string, chun
 			chunkID, c.Model, c.Dim, encodeVector(c.Vector)); err != nil {
 			return fmt.Errorf("insert embedding: %w", err)
 		}
+		if _, err := tx.Exec(
+			`INSERT INTO chunk_fts(rowid, search_text) VALUES (?, ?)`,
+			chunkID, deriveSearchText(c.Content)); err != nil {
+			return fmt.Errorf("insert chunk_fts row: %w", err)
+		}
 	}
 	return tx.Commit()
 }

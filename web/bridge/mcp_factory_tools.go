@@ -385,6 +385,14 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// A dry run stops here: the capability, the configuration's resolution,
+	// normalisation and preflight, the edges just checked, the backlog entry
+	// and the answer — and nothing is written, so the request id can be sent
+	// again for real (spec 2 D3).
+	if a.DryRun {
+		s.factoryToolDryRunDraft(w, id, c, a.ProjectID, factoryCapabilityCreateDraft, req, a.RequestID, a.BacklogEntryID, "", 0)
+		return
+	}
 	// A create that starts a backlog entry checks the entry before the draft is
 	// made, so a started, deleted or missing entry refuses the request and
 	// leaves nothing behind. The start is not a backlog capability: the plan's
@@ -916,6 +924,14 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 	}
 	if err := s.factoryToolCheckEdges(FactoryItem{ID: a.ItemID, RepoID: req.Config.RepoID}, req.Needs, req.NotAlongside); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	// A dry run stops here: the capability, the item's ownership, the edges
+	// just checked, the backlog entry, the store's own state and version
+	// checks, and the resolved answer — and nothing is written, so the request
+	// id can be sent again for real (spec 2 D3).
+	if a.DryRun {
+		s.factoryToolDryRunDraft(w, id, c, a.ProjectID, factoryCapabilityEditDraft, req, a.RequestID, a.BacklogEntryID, a.ItemID, a.ExpectedVersion)
 		return
 	}
 	// A replacement that starts a backlog entry checks the entry before the
@@ -2071,6 +2087,115 @@ func (s *Server) factoryToolCheckEdges(self FactoryItem, needs, notAlongside []s
 	return nil
 }
 
+// factoryToolDryRunDraft answers a dry run of one create or replacement: the
+// capability it would be admitted under, the backlog entry it would start, the
+// resolved configuration with each field's source, the edges, and — for a
+// replacement — the state and version checks the store makes. It writes
+// nothing, so the request id can be sent again for real.
+//
+// itemID names the draft a replacement edits and is "" for a create;
+// expectedVersion is that replacement's version.
+func (s *Server) factoryToolDryRunDraft(w http.ResponseWriter, id json.RawMessage, c MCPClient, projectID, capability string, req FactoryCreate, requestID, backlogEntryID, itemID string, expectedVersion uint64) {
+	// A dry run needs the same capability the real call does: it can reveal
+	// whether a repository, workspace or model is usable, and that is the same
+	// information the real call reveals (spec 2 D3).
+	if err := s.factoryToolDryRunCapability(c, projectID, req.Config.RepoID, capability); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	if itemID != "" {
+		// Only this project's items are reachable, exactly as the real
+		// replacement checks before it prepares anything.
+		if err := s.factoryToolOwned(itemID, req.Config.ProjectRoot); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+	}
+	if err := s.factoryToolDryRunBacklog(req.Config.ProjectRoot, backlogEntryID, itemID); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	dry, ok := s.factory.(factoryDryRunAPI)
+	if !ok {
+		writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+		return
+	}
+	journal, err := s.factoryToolJournalRequestID(c, projectID, requestID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	var replace *factoryDryRunReplace
+	if itemID != "" {
+		replace = &factoryDryRunReplace{ItemID: itemID, ExpectedVersion: expectedVersion}
+	}
+	result, err := dry.DryRunDraft(req, journal, replace)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	writeFactoryToolResult(w, id, result)
+}
+
+// factoryToolDryRunCapability checks the capability a create or replacement is
+// admitted under, for whichever principal this client is, without the policy
+// lock and without writing anything. It is the read-only half of
+// withAuthorizedToolMutation: a dry run holds no lock because it appends
+// nothing, and it must not be a weaker check than the real call.
+func (s *Server) factoryToolDryRunCapability(c MCPClient, projectID, repoID, capability string) error {
+	if binding, ok := s.marshalBindingFor(c.ID); ok {
+		if projectID != binding.ProjectID {
+			return errFactoryDenied
+		}
+		return s.factoryAuth.AuthorizeMarshalCapability(binding, repoID, capability)
+	}
+	return s.factoryAuth.AuthorizeCapability(c.ID, projectID, repoID, capability)
+}
+
+// factoryToolDryRunBacklog checks the backlog entry a create or replacement
+// would start, without starting it: the same read the real call makes before
+// anything is written, so a dry run refuses an entry the real call would.
+//
+// A replacement may already have started the entry it names — that is a repeat
+// of the replacement, which the real call replays — so an entry started by this
+// very item is not a refusal.
+func (s *Server) factoryToolDryRunBacklog(root, entryID, itemID string) error {
+	entryID = strings.TrimSpace(entryID)
+	if entryID == "" {
+		return nil
+	}
+	if s.fleet == nil {
+		return ErrFactoryUnavailable
+	}
+	store := s.fleet.backlogStore()
+	if store == nil {
+		return ErrFactoryUnavailable
+	}
+	_, err := s.factoryToolStartBacklog(store, root, entryID)
+	if err == nil || itemID == "" {
+		return err
+	}
+	current, getErr := store.Get(entryID)
+	if getErr != nil || current.ProjectRoot != root || current.Started == nil || current.Started.ItemID != itemID {
+		return err
+	}
+	return nil
+}
+
+// factoryToolJournalRequestID answers the journal request identity a create or
+// replacement by this client would take, so a dry run asks about exactly the
+// request the real call would make: the principal-scoped id that
+// CreateDraftAuthorized and ReplaceDraftAuthorized hash.
+func (s *Server) factoryToolJournalRequestID(c MCPClient, projectID, requestID string) (string, error) {
+	if binding, ok := s.marshalBindingFor(c.ID); ok {
+		if projectID != binding.ProjectID {
+			return "", errFactoryDenied
+		}
+		return marshalScopedRequestID(binding.InstanceID, binding.ProjectID, binding.SessionID, binding.WorkerID, requestID), nil
+	}
+	return factoryScopedRequestID(c.ID, requestID), nil
+}
+
 // factoryToolRead resolves one item the calling client may read.
 func (s *Server) factoryToolRead(clientID, projectID, root, itemID string) (FactoryItem, error) {
 	if strings.TrimSpace(itemID) == "" {
@@ -2327,6 +2452,10 @@ type factoryToolStoredItem struct {
 	Version   uint64               `json:"version"`
 	Draft     factoryToolDraftView `json:"draft"`
 	Link      string               `json:"link"`
+	// The four digest members are flattened beside the item, not nested under
+	// it: the answer says what was stored about the text without repeating it,
+	// so a client checks the plan and spec it meant to send (spec 2 D4).
+	FactoryContentDigest
 }
 
 // factoryToolSummary renders the list view of one item.
@@ -2440,8 +2569,9 @@ func factoryToolStored(projectID, link string, item FactoryItem) factoryToolStor
 	return factoryToolStoredItem{
 		ProjectID: projectID, ItemID: item.ID, Title: item.Title, State: item.State,
 		Stage: item.Stage, Version: item.Version,
-		Draft: factoryToolDraftView{Title: item.Draft.Title, Plan: item.Draft.Plan, Spec: item.Draft.Spec, Config: factoryToolConfigView(item.Draft.Config)},
-		Link:  link,
+		Draft:                factoryToolDraftView{Title: item.Draft.Title, Plan: item.Draft.Plan, Spec: item.Draft.Spec, Config: factoryToolConfigView(item.Draft.Config)},
+		Link:                 link,
+		FactoryContentDigest: factoryDigestOf(item.Draft.Plan, item.Draft.Spec),
 	}
 }
 
@@ -2674,6 +2804,11 @@ type factoryToolCreateArgs struct {
 	// exactly as it did, and a create that names one starts it in the same
 	// request (plan 4, decision 2).
 	BacklogEntryID string `json:"backlogEntryId"`
+	// DryRun asks what this call would store without storing it: resolution's
+	// result with each field's source, the digests, and the edges. It is a
+	// request option, never part of the draft, so it does not reach the replay
+	// identity (factory-authoring 2 D5).
+	DryRun bool `json:"dryRun"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -2692,6 +2827,10 @@ type factoryToolUpdateArgs struct {
 	// entry is checked first, and the start rides the same admission as the
 	// draft it describes (spec §7.2).
 	BacklogEntryID string `json:"backlogEntryId"`
+	// DryRun asks what this replacement would store without storing it. It is
+	// a request option, never part of the candidate, so it does not reach the
+	// replay identity (factory-authoring 2 D5).
+	DryRun bool `json:"dryRun"`
 }
 
 type factoryToolRankArgs struct {
@@ -2999,6 +3138,14 @@ func factoryMCPToolDefinitions() []map[string]any {
 	itemID := map[string]any{"type": "string", "description": "Opaque work item id"}
 	requestID := map[string]any{"type": "string", "description": "Caller-generated nonempty request id; a replay of the same request returns the original result"}
 	expectedVersion := map[string]any{"type": "integer", "minimum": 1, "description": "The item version this request was made against"}
+	// dryRun is a request option, never part of the stored draft: a dry run
+	// checks the whole call and answers what it would store, so it can reveal
+	// whether a repository, workspace or model is usable without writing
+	// anything (factory-authoring 2 D3, D5).
+	dryRunArg := map[string]any{
+		"type":        "boolean",
+		"description": "Check this call without writing anything: answer what would be stored, with each field's source and the plan and spec digests, and record nothing. The request id can then be sent again for real",
+	}
 	// routing is the canonical {model, thinking} route both passes carry, so a
 	// client that validates against this schema is told which model it must
 	// name and that the effort is optional. additionalProperties stays open:
@@ -3135,7 +3282,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolCreateDraft,
-			"description": "Create a draft work item from a plan and spec, optionally naming the items it needs and the items it never runs beside. Requires the createDraft capability. Returns the stored draft, its id and version, and a Studio link. With backlogEntryId, the draft starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request.",
+			"description": "Create a draft work item from a plan and spec, optionally naming the items it needs and the items it never runs beside. Requires the createDraft capability. Returns the stored draft, its id and version, and a Studio link, with the plan and spec byte counts and digests. With backlogEntryId, the draft starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request. With dryRun, checks the whole call and answers what it would store — the resolved configuration with each field's source, the digests and the edges — without writing anything, so the request id can be sent again for real.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -3144,6 +3291,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"needs": draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
+					"dryRun":         dryRunArg,
 				},
 				"required":             []string{"projectId", "requestId", "title", "plan", "spec", "config"},
 				"additionalProperties": false,
@@ -3175,7 +3323,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolUpdateDraft,
-			"description": "Replace an unapproved draft's content, edges included, after normal validation. Requires the editDraft capability. The item's identity, project and repository cannot move, and a queued item cannot be edited. With backlogEntryId, the replacement starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request.",
+			"description": "Replace an unapproved draft's content, edges included, after normal validation. Requires the editDraft capability. The item's identity, project and repository cannot move, and a queued item cannot be edited. Returns the stored draft with the plan and spec byte counts and digests. With backlogEntryId, the replacement starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request. With dryRun, checks the whole call and answers what it would store, without writing anything.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -3185,6 +3333,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"needs": draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
+					"dryRun":         dryRunArg,
 				},
 				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion", "title", "plan", "spec", "config"},
 				"additionalProperties": false,

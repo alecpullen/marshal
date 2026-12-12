@@ -64,6 +64,9 @@ type (
 	// FactoryHealth is contract.FactoryHealth: how the factory's own machinery
 	// is doing, served beside the journal routes.
 	FactoryHealth = contract.FactoryHealth
+	// FactoryProviderPause is contract.FactoryProviderPause: one model
+	// provider the factory has paused for a limit.
+	FactoryProviderPause = contract.FactoryProviderPause
 	// FactoryProvenance is contract.FactoryProvenance.
 	FactoryProvenance = contract.FactoryProvenance
 	// FactoryEvent is contract.FactoryEvent.

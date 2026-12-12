@@ -3121,6 +3121,49 @@ func (c *FactoryController) parkWaiting(ctx context.Context, i FactoryItem, obs 
 	return true, c.dispatch(ctx, saved, *e)
 }
 
+// factoryWorkerObserver is the part of an effects adapter that reads an item's
+// workers from the fleet alone, with no forge API call. An adapter that
+// offers none (a test double) leaves a skipped observation as it always was.
+type factoryWorkerObserver interface {
+	ObserveWorkers(context.Context, FactoryItem) (FactoryObservation, error)
+}
+
+// parkWaitingWithoutForge parks the worker of an item stopped for the person
+// when its forge observation was skipped this pass: the forge is rate limited
+// or backing off, and without this a decision raised during that time would
+// keep its live worker's lane and agent slot until the forge answers again.
+// The workers' own observation is what parkWaiting reads (runtime, turn and
+// work idle, a runtime a restart took), so the rule is the same one; a worker
+// step a restart refused is settled first, as the full pass settles it.
+func (c *FactoryController) parkWaitingWithoutForge(ctx context.Context, i FactoryItem) error {
+	if i.Decision == nil || factoryEffectInFlight(i) {
+		return nil
+	}
+	live := false
+	for _, w := range i.Workers {
+		if !w.Parked {
+			live = true
+			break
+		}
+	}
+	if !live {
+		return nil
+	}
+	wo, ok := c.effects.(factoryWorkerObserver)
+	if !ok {
+		return nil
+	}
+	obs, err := wo.ObserveWorkers(ctx, i)
+	if err != nil {
+		return nil
+	}
+	if _, settled, err := c.settleRestartRefusal(i, obs); err != nil || settled {
+		return err
+	}
+	_, err = c.parkWaiting(ctx, i, obs)
+	return err
+}
+
 // factoryWorkerAbsent reports whether the observation proved worker has no
 // runtime because a restart took it, and nothing settles the item's last effect
 // still: every effect is completed and the last is not an operator's attestation
@@ -3230,7 +3273,25 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	if len(i.Effects) > 0 {
 		e := i.Effects[len(i.Effects)-1]
 		if e.Status == "prepared" && i.State != "stopping" {
+			if (e.Kind == "implement" || e.Kind == "review") && i.Decision == nil {
+				if _, _, waiting := c.providerWait(i); waiting {
+					// The provider this item's turn runs on is paused: the turn
+					// is sent when the pause lifts (factory_provider_limits.go).
+					return nil
+				}
+			}
 			return c.dispatchIfLaneFree(ctx, i, e)
+		}
+	}
+	if i.State != "stopping" && i.Decision == nil {
+		if _, _, waiting := c.providerWait(i); waiting {
+			// The item waits on a paused model provider: its worker is parked,
+			// or it has not started, and nothing it would derive now — a resume
+			// or a spawn, each of which takes a lane — could run before the
+			// pause lifts. It holds no lane and asks for none, so the lanes go
+			// to work on other providers (factory_lanes.go).
+			c.clearLaneWant(i.ID)
+			return nil
 		}
 	}
 	if i.State == "stopping" {
@@ -3283,7 +3344,12 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// Nothing was read for this item this pass: the forge is rate
 		// limited, its reads are backing off after a failure, or it waits on
 		// a person and was looked at recently. It is revisited next tick.
-		return nil
+		//
+		// An item stopped for the person still gives back its slot and lane
+		// while the forge cannot be read: whether its worker is idle is the
+		// fleet's to say, not the forge's, so it is asked of the workers alone
+		// and the item is parked as the full observation would park it.
+		return c.parkWaitingWithoutForge(ctx, i)
 	}
 	obs, err := r.obs, r.err
 	if err != nil && obs.PR != nil && (obs.PR.State == "closed" || obs.PR.State == "merged") {
@@ -3617,6 +3683,11 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 			// belongs to is spent, and every other item is still visited.
 			dispatched = dispatched || started
 		case factoryDelegatedPrepared:
+			if _, _, waiting := c.providerWait(item); waiting {
+				// The continuation's provider is paused; it is sent when the
+				// pause lifts.
+				continue
+			}
 			started, err := c.startContinuation(ctx, item, e)
 			if err != nil {
 				return dispatched, err
@@ -3922,6 +3993,13 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// started, so there is no outcome to be unsure of and nothing for a
 			// person to decide.
 			return c.settleNotStarted(dispatched, e, runErr)
+		}
+		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "review") {
+			// The worker's model provider refused the turn with a rate, usage
+			// or quota limit. The turn ended, so its outcome is not uncertain,
+			// and every item on that provider would stop the same way: the
+			// provider is paused, not the item (factory_provider_limits.go).
+			return c.settleProviderLimited(dispatched, e, limited)
 		}
 		if lost, ok := factoryWorkerRestarted(runErr); ok {
 			// The item's own worker lost its runtime to a daemon restart and its

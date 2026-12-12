@@ -349,6 +349,39 @@ String departureWords(String code, FactoryItem? item) {
       : '$code is closed. It left the floor';
 }
 
+/// The Floor header's attention line (factory-legibility D10): counts that
+/// are not zero, joined with " · ", or "Nothing on the floor" when all are.
+///
+/// It answers "what needs me?" rather than "how many are there?": an order
+/// that needs the person, one waiting on checks, one running and one queued
+/// are each counted once, and a running order whose item is `checking` is
+/// counted as waiting on checks (its turn is over until the checks answer).
+String attentionLine(List<FloorOrderSummary> orders) {
+  var needsYou = 0;
+  var waiting = 0;
+  var running = 0;
+  var queued = 0;
+  for (final order in orders) {
+    final checking = order.item.state == 'checking';
+    if (order.status == ThreadStatus.needsYou) {
+      needsYou++;
+    } else if (checking) {
+      waiting++;
+    }
+    if (order.status == ThreadStatus.running && !checking) {
+      running++;
+    }
+    if (order.item.state == 'queued') queued++;
+  }
+  final parts = <String>[
+    if (needsYou > 0) '$needsYou need you',
+    if (waiting > 0) '$waiting waiting on checks',
+    if (running > 0) '$running running',
+    if (queued > 0) '$queued queued',
+  ];
+  return parts.isEmpty ? 'Nothing on the floor' : parts.join(' · ');
+}
+
 /// Projects active factory items, independent agents, host capacities,
 /// selection state and the host's queue into a [FloorModel].
 ///

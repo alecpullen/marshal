@@ -504,17 +504,6 @@ class _FloorScreenState extends State<FloorScreen> {
     };
   }
 
-  int _runningCount(FloorModel model) {
-    // A parked worker is resting, not running: a rack of nothing else says
-    // nothing about the orders, so they are counted instead.
-    if (model.rack.any((s) => !s.parked)) {
-      return model.rack.where((s) => s.status == ThreadStatus.running).length;
-    }
-    return model.allOrders
-        .where((o) => o.status == ThreadStatus.running)
-        .length;
-  }
-
   /// The factory's own troubles, drawn under the telemetry bar (legibility spec
   /// D8): nothing at all when there are no rows, because a healthy factory has
   /// nothing to say and a bridge that does not report health is not shown as
@@ -557,7 +546,6 @@ class _FloorScreenState extends State<FloorScreen> {
     FloorModel model, {
     required bool showPrimaryAction,
   }) {
-    final count = model.allOrders.length;
     final spend = model.spend;
     final spendLabel = spend != null
         ? '\$${spend.spentUSD.toStringAsFixed(2)}'
@@ -574,8 +562,7 @@ class _FloorScreenState extends State<FloorScreen> {
 
     return TelemetryBar(
       title: 'Factory floor',
-      subtitle: '$count active ${count == 1 ? 'work item' : 'work items'}',
-      runningCount: _runningCount(model),
+      subtitle: attentionLine(model.allOrders),
       hosts: [
         for (final h in model.hosts)
           HostChip(
@@ -735,8 +722,6 @@ class _FloorScreenState extends State<FloorScreen> {
     required bool showPrimaryAction,
   }) {
     final e = Ember.of(context);
-    final count = model.allOrders.length;
-    final runningCount = _runningCount(model);
     final filterMenu = _filterMenu(model);
     final hostMenu = _hostMenu(model);
     final summary = Row(
@@ -744,25 +729,12 @@ class _FloorScreenState extends State<FloorScreen> {
       children: [
         Flexible(
           child: Text(
-            '$count active ${count == 1 ? 'work item' : 'work items'}',
+            attentionLine(model.allOrders),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: e.monoSmall.tint(e.muted),
           ),
         ),
-        if (runningCount > 0) ...[
-          const SizedBox(width: Space.s8),
-          Dot(Status.running, tooltip: '$runningCount running'),
-          const SizedBox(width: Space.s6),
-          Flexible(
-            child: Text(
-              '$runningCount running',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: e.monoSmall.tint(e.active),
-            ),
-          ),
-        ],
       ],
     );
     // The controls the wide bar keeps in its row: the host whose orders show

@@ -694,4 +694,36 @@ void main() {
       expect(model.lanes.single.status, ThreadStatus.idle);
     });
   });
+
+  group('the attention line', () {
+    FloorModel floorOf(List<FactoryItem> items) => buildFloorModel(
+      items: [for (final item in items) (host: 'local', item: item)],
+      independentAgents: const [],
+      hosts: [_host('local')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+    );
+
+    test('leaves out zeros', () {
+      final model = floorOf([
+        factoryItem(id: 'ask-1', state: 'draft'),
+        factoryItem(id: 'ask-2', state: 'needs_input'),
+        factoryItem(id: 'run-1', state: 'implementing'),
+      ]);
+
+      expect(attentionLine(model.allOrders), '2 need you · 1 running');
+    });
+
+    test('counts a checking item once, as waiting on checks', () {
+      final model = floorOf([factoryItem(id: 'ci-1', state: 'checking')]);
+
+      // The item's own status is running: the wait is what the count is for.
+      expect(model.allOrders.single.status, ThreadStatus.running);
+      expect(attentionLine(model.allOrders), '1 waiting on checks');
+    });
+
+    test('an empty floor says so', () {
+      expect(attentionLine(const []), 'Nothing on the floor');
+    });
+  });
 }

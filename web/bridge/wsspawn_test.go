@@ -242,6 +242,38 @@ func TestSpawnWorkspaceRefusesBadMountTargets(t *testing.T) {
 	}
 }
 
+func TestWorkspaceFilesRejectsDotSource(t *testing.T) {
+	// "." is the files/ store itself: mounting it would hand a template
+	// every file any workspace of the store declares.
+	f := &Fleet{stateDir: t.TempDir()}
+	doc := WSDoc{Files: map[string]WSFile{".": {Target: "/opt/store"}}}
+	if _, err := f.workspaceMounts(context.Background(), doc, "svc"); !errors.Is(err, ErrWorkspaceMountTarget) {
+		t.Fatalf("workspaceMounts with src %q = %v, want ErrWorkspaceMountTarget", ".", err)
+	}
+}
+
+func TestValidateMountTargetRejectsReservedAncestors(t *testing.T) {
+	// An ancestor of a reserved path replaces the reserved path wholesale:
+	// /run would shadow /run/marshal, /var /var/run/docker.sock, and /usr
+	// the marshal binary a derived image copies into /usr/local/bin.
+	for _, target := range []string{
+		"/run", "/var", "/var/run",
+		"/usr", "/usr/local", "/usr/local/bin", "/usr/local/bin/marshal",
+		"/work", "/marshal", "/run/marshal/sub", "/var/run/docker.sock",
+	} {
+		if err := validateMountTarget(target); !errors.Is(err, ErrWorkspaceMountTarget) {
+			t.Errorf("validateMountTarget(%q) = %v, want a refusal", target, err)
+		}
+	}
+	// A mount beside a reserved path, or deeper inside an ancestor, shadows
+	// nothing the bridge owns.
+	for _, target := range []string{"/run/app", "/var/lib/app", "/usr/local/share/data", "/home/dev", "/opt/data"} {
+		if err := validateMountTarget(target); err != nil {
+			t.Errorf("validateMountTarget(%q) = %v, want acceptance", target, err)
+		}
+	}
+}
+
 func TestSpawnWorkspaceMountsARepoMirrorReadOnly(t *testing.T) {
 	bare := newBareRepoFixture(t)
 	e := newWSSpawnEnv(t)

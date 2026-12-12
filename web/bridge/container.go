@@ -233,6 +233,13 @@ func (c *containerTransport) buildRunArgs() []string {
 // setupContainerPrefix names the one-shot setup container.
 const setupContainerPrefix = "marshal-setup-"
 
+// setupContainerName is the one-shot setup container's name for cfg: the
+// agent's name under the setup prefix, so a cancelled spawn can remove the
+// exact container it started.
+func setupContainerName(cfg ContainerConfig) string {
+	return setupContainerPrefix + strings.TrimPrefix(cfg.Name, containerNamePrefix)
+}
+
 // buildSetupArgs assembles the one-shot container that runs a workspace's
 // setup command with the same image, mounts, resources and env as the
 // agent. The image's entrypoint is marshal, so the shell is named
@@ -240,7 +247,7 @@ const setupContainerPrefix = "marshal-setup-"
 func (c *containerTransport) buildSetupArgs(cmd string) []string {
 	args := []string{
 		"run", "--rm",
-		"--name", setupContainerPrefix + strings.TrimPrefix(c.cfg.Name, containerNamePrefix),
+		"--name", setupContainerName(c.cfg),
 		"-w", containerWorkDir,
 	}
 	args = append(args, c.commonRunArgs(nil)...)

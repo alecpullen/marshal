@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -101,6 +102,47 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	f.fleet.newRuntime = func(a Agent) (*Child, error) {
 		return &Child{Transport: child}, nil
 	}
+	// The control agent the daemon's own config routes go to. It answers a
+	// complete provider — the client's view requires baseUrl and toolCalling —
+	// and keeps the budgets a write states, so a save is a real round trip
+	// rather than a route that accepts one.
+	var cfgMu sync.Mutex
+	// A complete budgets record: the client's view requires both amounts, so
+	// an empty object would fail to decode before a save ever reached it.
+	budgets := map[string]any{
+		"dailyUsd": 0, "perAgentUsd": 0, "onDailyCap": "", "onAgentCap": "",
+	}
+	config := func() map[string]any {
+		cfgMu.Lock()
+		defer cfgMu.Unlock()
+		return map[string]any{
+			"providers": map[string]any{"test": map[string]any{
+				"type":        "openai_compatible",
+				"baseUrl":     "http://example.invalid/v1",
+				"toolCalling": true,
+				"hasKey":      true,
+				"keySource":   "config",
+			}},
+			"models":  map[string]any{"default": "test/model", "fast": "test/model", "reviewer": "test/model"},
+			"budgets": budgets,
+		}
+	}
+	f.agent.handler = func(method string, params json.RawMessage) (any, *rpcError, bool) {
+		switch method {
+		case "config/get":
+			return config(), nil, true
+		case "config/set_budgets":
+			var req struct {
+				Budgets map[string]any `json:"budgets"`
+			}
+			_ = json.Unmarshal(params, &req)
+			cfgMu.Lock()
+			budgets = req.Budgets
+			cfgMu.Unlock()
+			return config(), nil, true
+		}
+		return nil, nil, false
+	}
 	agent, err := f.fleet.Spawn(context.Background(), f.root, SpawnOptions{Name: "studio-live"})
 	if err != nil {
 		t.Fatalf("spawn the live fixture's agent: %v", err)
@@ -147,15 +189,33 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 
 	writeStudioSeeds(t, filepath.Join(dir, studioSeedsName), seeds)
 
+	// A local secrets backend, so a secret write is a real round trip rather
+	// than a route that accepts one: the key is 32 bytes at 0600 and lives
+	// outside the state directory, which is what the provider requires.
+	keyFile := filepath.Join(dir, "secrets.key")
+	if err := os.WriteFile(keyFile, bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatalf("write the live fixture's secrets key: %v", err)
+	}
+	secrets, err := NewLocalProvider(filepath.Join(dir, "state"), keyFile)
+	if err != nil {
+		t.Fatalf("open the live fixture's secrets backend: %v", err)
+	}
+	f.fleet.SetSecrets(secrets)
+
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatalf("listen on %s: %v", socket, err)
 	}
 	// The fixture's own mux in front of the bridge: one read of what the
-	// scripted agent received, for the tests that assert a write landed.
+	// scripted agents received, for the tests that assert a write landed.
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+studioAgentCallsPath, func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"calls": studioAgentCalls(child)})
+		// Two agents are scripted: the project child the fleet and the thread
+		// run on, and the control agent the daemon's config routes go to.
+		writeJSON(w, http.StatusOK, studioAgentCallsAnswer{
+			Calls:   studioAgentCalls(child),
+			Control: studioAgentCalls(f.agent),
+		})
 	})
 	mux.Handle("/", f.srv)
 	server := &http.Server{Handler: mux}
@@ -203,6 +263,14 @@ func studioLiveAccess() map[string]any {
 type studioAgentCall struct {
 	Method string `json:"method"`
 	Params string `json:"params"`
+}
+
+// studioAgentCallsAnswer is the fixture's read of both scripted agents: the
+// project child the fleet and the thread run on, and the control agent the
+// daemon's own config routes go to.
+type studioAgentCallsAnswer struct {
+	Calls   []studioAgentCall `json:"calls"`
+	Control []studioAgentCall `json:"control"`
 }
 
 // studioAgentCalls reads what the scripted agent received, in arrival order.

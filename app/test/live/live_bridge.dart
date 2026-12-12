@@ -95,14 +95,18 @@ class LiveBridge {
 
   /// What the scripted agent has received, in arrival order. Served by the
   /// fixture's own mux, never by the bridge a person reaches.
-  Future<List<Map<String, dynamic>>> agentCalls() async {
+  Future<List<Map<String, dynamic>>> agentCalls({bool control = false}) async {
     final response = await transport.send(
       const Request(path: '/test/agent-calls'),
     );
     if (!response.ok) throw bridgeFailure(response.status, response.body);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
+    // Two agents are scripted: the project child the fleet and the thread run
+    // on (`calls`), and the control agent the daemon's config routes go to
+    // (`control`).
+    final key = control ? 'control' : 'calls';
     return [
-      for (final call in json['calls'] as List)
+      for (final call in (json[key] as List? ?? const []))
         (call as Map).cast<String, dynamic>(),
     ];
   }
@@ -112,16 +116,19 @@ class LiveBridge {
   /// status the bridge answered with.
   Future<String> waitForCall(
     String method, {
+    bool control = false,
     Duration timeout = const Duration(seconds: 5),
   }) async {
     final deadline = DateTime.now().add(timeout);
     while (DateTime.now().isBefore(deadline)) {
-      for (final call in await agentCalls()) {
+      for (final call in await agentCalls(control: control)) {
         if (call['method'] == method) return call['params'] as String;
       }
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }
-    final seen = [for (final call in await agentCalls()) call['method']];
+    final seen = [
+      for (final call in await agentCalls(control: control)) call['method'],
+    ];
     throw StateError('the scripted agent never received $method; it saw $seen');
   }
 }

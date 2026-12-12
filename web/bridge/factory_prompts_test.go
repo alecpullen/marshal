@@ -1381,3 +1381,107 @@ func TestParseFactoryReportAcceptsRawAndBareFencedJSON(t *testing.T) {
 		}
 	})
 }
+
+func TestFactoryRepairReviewPostCleanDeltaGuidance(t *testing.T) {
+	t.Run("prior clean review with no findings gets delta-only guidance", func(t *testing.T) {
+		i := loopItem()
+		i.Rounds = []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{
+				Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Findings: nil,
+			}},
+			{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
+		}
+		e := factoryNext(&i, "review", "reviewer", 2, time.Now())
+		prompt, err := BuildFactoryPrompt(i, *e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"The prior review of head-1 passed with no blocking or should-fix findings",
+			"Focus strictly on the delta head-1..head-2 for regressions or defects introduced by that repair rather than re-auditing unchanged code",
+			"No earlier review of this approval reported a finding.",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("post-clean review prompt missing %q:\n%s", want, prompt)
+			}
+		}
+	})
+
+	t.Run("prior review with only nits is still clean and gets delta-only guidance", func(t *testing.T) {
+		i := loopItem()
+		i.Rounds = []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{
+				Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true,
+				Findings: []ReviewFinding{{Severity: "nit", Title: "minor naming", Path: "a.go"}},
+			}},
+			{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
+		}
+		e := factoryNext(&i, "review", "reviewer", 2, time.Now())
+		prompt, err := BuildFactoryPrompt(i, *e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"The prior review of head-1 passed with no blocking or should-fix findings",
+			"Focus strictly on the delta head-1..head-2",
+			"- round 1 [nit] minor naming (a.go)",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("post-nit-only review prompt missing %q:\n%s", want, prompt)
+			}
+		}
+	})
+
+	t.Run("round 1 blocking then round 2 clean triggers delta-only guidance on round 3", func(t *testing.T) {
+		i := loopItem()
+		i.Rounds = []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{
+				Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true,
+				Findings: []ReviewFinding{{Severity: "blocking", Title: "missing check", Path: "a.go"}},
+			}},
+			{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2", Review: &FactoryReport{
+				Outcome: "complete", BaseSHA: "base", HeadSHA: "head-2", InputsAccessible: true, Findings: nil,
+			}},
+			{Number: 3, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-3"},
+		}
+		e := factoryNext(&i, "review", "reviewer", 3, time.Now())
+		prompt, err := BuildFactoryPrompt(i, *e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"The prior review of head-2 passed with no blocking or should-fix findings",
+			"Focus strictly on the delta head-2..head-3",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("round 3 post-clean prompt missing %q:\n%s", want, prompt)
+			}
+		}
+	})
+
+	t.Run("prior review with blocking or should-fix findings keeps normal repair review guidance", func(t *testing.T) {
+		for _, sev := range []string{"blocking", "should-fix"} {
+			t.Run(sev, func(t *testing.T) {
+				i := loopItem()
+				i.Rounds = []FactoryRound{
+					{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{
+						Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true,
+						Findings: []ReviewFinding{{Severity: sev, Title: "defect", Path: "a.go"}},
+					}},
+					{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
+				}
+				e := factoryNext(&i, "review", "reviewer", 2, time.Now())
+				prompt, err := BuildFactoryPrompt(i, *e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(prompt, "passed with no blocking or should-fix findings") {
+					t.Fatalf("non-clean prior review unexpectedly got post-clean guidance:\n%s", prompt)
+				}
+				if !strings.Contains(prompt, "Review the repair's own range head-1..head-2 first") {
+					t.Fatalf("non-clean prior review missing normal repair guidance:\n%s", prompt)
+				}
+			})
+		}
+	})
+}

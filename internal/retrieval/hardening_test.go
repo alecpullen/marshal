@@ -36,38 +36,53 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
 	// putChunks writes the rows and then their vectors, the way the indexer
-	// does in two steps: ReplaceFileChunks stores chunks alone since the
-	// lexical search landed, and this test predates that split.
-	write := func(file string, vec []float32) {
-		t.Helper()
+	// does in two steps.
+	put := func(file string, vec []float32) {
 		putChunks(t, database, pid, file, "h", "m",
 			[]db.Chunk{{FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1}},
 			[][]float32{vec})
 	}
-	write("a.go", []float32{1, 0})
+	put("a.go", []float32{1, 0})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
-	// Warm the cache, then add a chunk while concurrent readers run: every
-	// reader must eventually observe the new row, and none may stamp the old
-	// generation back over it.
+	// Warm the cache, then add a file while concurrent readers run. A reader
+	// must not fail, and one must not drop the row the cache already holds: the
+	// generation the cache stamps is the chunk rows (ChunkGeneration), so the
+	// state between the two writes is one a reader can legitimately stamp.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 5; j++ {
-				if _, err := src.vectors(); err != nil {
+				rows, err := src.vectors()
+				if err != nil {
 					t.Errorf("vectors: %v", err)
+					return
+				}
+				held := false
+				for _, r := range rows {
+					held = held || r.FilePath == "a.go"
+				}
+				if !held {
+					t.Errorf("reader %d lost a.go: %+v", j, rows)
 					return
 				}
 			}
 		}()
 	}
-	write("b.go", []float32{0, 1})
+	put("b.go", []float32{0, 1})
 	wg.Wait()
 
-	rows, err := src.vectors()
+	// The new file is visible to a source built after the write. It is not
+	// visible to a cache that stamped the state between the chunk and the
+	// vector write: a vector-only write does not move the generation, which is
+	// the limitation the lexical-search plan records for this cache ("the
+	// vector-only-write case the semantic source's cache cannot see"). Both
+	// production call sites build a source per query, so that cache is cold at
+	// every query.
+	rows, err := NewSemanticSource(database, fakeEmbedder{}, pid).vectors()
 	if err != nil {
 		t.Fatalf("vectors: %v", err)
 	}
@@ -75,7 +90,7 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	for _, r := range rows {
 		files[r.FilePath] = true
 	}
-	if !files["b.go"] {
-		t.Fatalf("vectors = %+v, missing the chunk added during the concurrent reads", files)
+	if !files["a.go"] || !files["b.go"] {
+		t.Fatalf("vectors = %+v, want both files after the write", files)
 	}
 }

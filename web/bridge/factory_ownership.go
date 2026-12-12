@@ -119,7 +119,12 @@ func (f *Fleet) factoryRestoreRoute(a Agent) json.RawMessage {
 	if err != nil || len(item.Approvals) == 0 {
 		return nil
 	}
-	return factoryWorkerRoute(factoryApprovedRoute(item.Approvals[len(item.Approvals)-1].Config, a.FactoryRole), a.FactoryRole)
+	approval := item.Approvals[len(item.Approvals)-1]
+	route := factoryApprovedRoute(approval.Config, a.FactoryRole)
+	if a.FactoryRole == "reviewer" {
+		route = factoryReviewerRouteFor(item, approval.Revision, 0, approval.Config)
+	}
+	return factoryWorkerRoute(route, a.FactoryRole)
 }
 
 // reattachFactoryWorker brings an exact persisted, unparked factory worker back
@@ -380,10 +385,10 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	if err != nil {
 		return FactoryWorker{}, err
 	}
-	conf := item.Approvals[len(item.Approvals)-1].Config
+	conf := approval.Config
 	mode, auto, route := "act", conf.ImplementerAuto, conf.ImplementerRouting
 	if previous.Role == "reviewer" {
-		mode, auto, route = "ask", false, conf.ReviewerRouting
+		mode, auto, route = "ask", false, factoryReviewerRouteFor(item, approval.Revision, 0, conf)
 	}
 	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": map[string]any{"mode": mode, "auto": auto}}
 	if route = factoryWorkerRoute(route, previous.Role); len(route) > 0 {

@@ -14,6 +14,7 @@ import (
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/skills"
+	"marshal/internal/tools/policy"
 	"marshal/internal/tools/registry"
 )
 
@@ -613,7 +614,7 @@ func interactionDirective(access interaction.State) string {
 	var b strings.Builder
 	switch access.Mode {
 	case interaction.ModeAsk:
-		b.WriteString("You are in Ask mode. You can investigate, explain, compare approaches, and discuss or outline designs and plans, but you cannot save those documents or implement them. New actions are limited to read-only tools, read-only shell operations, read-only network access, explicitly read-only MCP tools, read-only delegation, and session bookkeeping or instruction loading. Tests, builds, dependency installs, scripts, interpreter runs, unknown shell effects, file writes, config writes, and other mutations require Act. Use mode.request to ask the user to grant Act. An allow rule or an ordinary approval cannot widen Ask. Ask does not force a numbered plan, a short Q&A response, or a special role.")
+		b.WriteString(`You are in Ask mode. You can investigate, explain, compare approaches, and discuss or outline designs and plans, but you cannot save those documents or implement them. New actions are limited to read-only tools, read-only shell operations, explicitly read-only MCP tools, read-only delegation (agent.run with "workspace": "shared"), and session bookkeeping or instruction loading. Network requests, tests, builds, dependency installs, scripts, interpreter runs, unknown shell effects, file writes, config writes, and other mutations require Act. Use mode.request to ask the user to grant Act. An allow rule or an ordinary approval cannot widen Ask. Ask does not force a numbered plan, a short Q&A response, or a special role.`)
 	case interaction.ModeAct:
 		b.WriteString("You are in Act mode. Run requested edits, builds, tests, installs, shell and Git operations without permission prompts. Routine file changes need no per-change approval. Honor explicit rules and access limits. Ask only material clarification questions the repository cannot settle; otherwise proceed.")
 	}
@@ -762,6 +763,9 @@ func buildSystemPrompt(opts SystemPromptOptions) schema.ChatMessage {
 			if tool.Internal {
 				continue
 			}
+			if access.Mode == interaction.ModeAsk && !policy.ToolAvailableInAsk(tool) {
+				continue
+			}
 			// Deferred tools the agent hasn't loaded are announced compactly via
 			// writeDeferredAnnouncement; listing them in full here would
 			// double-pay the prompt cost deferral exists to save. Loaded
@@ -782,9 +786,13 @@ func buildSystemPrompt(opts SystemPromptOptions) schema.ChatMessage {
 	// loaded" — that would tell the model a tool it now has is unavailable.
 	var notLoaded []registry.Tool
 	for _, tool := range deferredTools {
-		if !tool.Internal && !loaded[tool.Name] {
-			notLoaded = append(notLoaded, tool)
+		if tool.Internal || loaded[tool.Name] {
+			continue
 		}
+		if access.Mode == interaction.ModeAsk && !policy.ToolAvailableInAsk(tool) {
+			continue
+		}
+		notLoaded = append(notLoaded, tool)
 	}
 	writeDeferredAnnouncement(&b, notLoaded)
 	activeMap := make(map[string]bool, len(activeSkills))

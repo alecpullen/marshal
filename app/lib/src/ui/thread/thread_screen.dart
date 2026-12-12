@@ -16,6 +16,7 @@ import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
 import 'review_head.dart';
+import 'thread_composer.dart';
 import 'thread_header.dart';
 import 'transcript.dart';
 
@@ -455,6 +456,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
           environment: widget.environment,
           onShare: widget.onShare,
           onStop: widget.onStop,
+          // A live child can be cancelled from the same menu (agent control,
+          // decision 2): after the acknowledgement it is stopping, and the
+          // item is gone because there is nothing left to cancel.
+          onCancelSubagent: widget.child == null || !widget.child!.canSteer
+              ? null
+              : () => unawaited(widget.child!.requestCancel()),
           // Only a planning thread hands a plan off, and the header draws no
           // control for any other (external agents plan 5, task 7).
           onHandToFactory: widget.onHandToFactory,
@@ -758,7 +765,11 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// side padding stays outside that cap, so a wide window does not push the
   /// field wider than the conversation above it.
   Widget _composer() {
-    final composer = widget.composer;
+    // A child is steered, not replied to: its own composer is bound to the
+    // child's steer route, and the parent's composer is not borrowed for it
+    // (agent control, decision 3).
+    final child = widget.child;
+    final composer = child == null ? widget.composer : ChildComposer(child: child);
     if (composer == null) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(

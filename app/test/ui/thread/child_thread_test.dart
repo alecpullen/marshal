@@ -94,14 +94,20 @@ void main() {
     await tester.pump();
   }
 
-  ChildThreadModel childModel({WireCompletion? done}) => ChildThreadModel(
+  ChildThreadModel childModel({
+    WireCompletion? done,
+    Future<SubagentSteerResult> Function(String, String)? steer,
+    Future<SubagentCancelResult> Function()? cancel,
+  }) => ChildThreadModel(
     sessionId: 's-1',
     subagentId: 7,
     parent: StackStore.seeded(parentSnapshot(done: done)),
     store: StackStore.seeded(childSnapshot()),
-    steer: (message, requestId) async =>
-        SubagentSteerResult(requestID: requestId, status: 'accepted'),
-    cancel: () async => const SubagentCancelResult(cancelled: true),
+    steer:
+        steer ??
+        (message, requestId) async =>
+            SubagentSteerResult(requestID: requestId, status: 'accepted'),
+    cancel: cancel ?? () async => const SubagentCancelResult(cancelled: true),
   );
 
   testWidgets('a row that started a subagent opens it', (tester) async {
@@ -183,5 +189,111 @@ void main() {
 
     expect(find.text('Finished'), findsOneWidget);
     expect(find.text('Running'), findsNothing);
+  });
+
+  testWidgets('the composer steers the subagent, and says it was queued', (
+    tester,
+  ) async {
+    final steered = <String>[];
+    await pump(
+      tester,
+      ThreadScreen(
+        thread: thread(),
+        store: StackStore.seeded(childSnapshot()),
+        view: ThreadViewState(),
+        child: childModel(
+          steer: (message, requestId) async {
+            steered.add(message);
+            return SubagentSteerResult(
+              requestID: requestId,
+              status: 'accepted',
+            );
+          },
+        ),
+        parentTitle: 'Clean up the fixtures',
+        onBack: () {},
+        onOpenSubagent: (_) {},
+      ),
+    );
+
+    // The field is labelled with what it does to whom.
+    expect(find.text('Steer Subagent…'), findsOneWidget);
+
+    await tester.enterText(
+      find.byType(EditableText),
+      'check the callers test first',
+    );
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(steered, ['check the callers test first']);
+    // An acceptance is a queue, not a completion.
+    expect(find.text('Queued for the subagent'), findsOneWidget);
+  });
+
+  testWidgets('a finished subagent’s composer says why it cannot be steered', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      ThreadScreen(
+        thread: thread(),
+        store: StackStore.seeded(childSnapshot()),
+        view: ThreadViewState(),
+        child: childModel(
+          done: const WireCompletion(
+            source: 'subagent',
+            id: 'sub-7',
+            subagentID: 7,
+            label: 'Subagent',
+            outcome: 'completed',
+          ),
+        ),
+        parentTitle: 'Clean up the fixtures',
+        onBack: () {},
+        onOpenSubagent: (_) {},
+      ),
+    );
+
+    expect(find.text('The subagent has finished.'), findsWidgets);
+    expect(find.byType(EditableText), findsNothing);
+  });
+
+  testWidgets('cancel is offered while running, and stopping takes it away', (
+    tester,
+  ) async {
+    var cancels = 0;
+    await pump(
+      tester,
+      ThreadScreen(
+        thread: thread(),
+        store: StackStore.seeded(childSnapshot()),
+        view: ThreadViewState(),
+        child: childModel(
+          cancel: () async {
+            cancels++;
+            return const SubagentCancelResult(cancelled: true);
+          },
+        ),
+        parentTitle: 'Clean up the fixtures',
+        onBack: () {},
+        onOpenSubagent: (_) {},
+      ),
+    );
+
+    await tester.tap(find.byTooltip('More actions'));
+    // The transcript's live row animates, so the tree never settles: fixed
+    // pumps let the menu open and the choice be taken.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Cancel subagent'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(cancels, 1);
+    // The acknowledgement is not the end: the child is stopping until its own
+    // completion names it.
+    expect(find.text('Stopping'), findsOneWidget);
   });
 }

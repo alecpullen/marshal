@@ -731,6 +731,14 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "needs_input" {
 				kind = "implement"
 				role = "implementer"
+			} else if last.Outcome != nil && last.Outcome.Error != "" && factoryRestackRepairPending(i) != nil {
+				// The turn that was to resolve a restack's conflict failed (it
+				// was refused, or its worker was gone) and published nothing:
+				// the conflict is still the next work, so the same repair is
+				// derived again rather than a publish of a branch the turn
+				// never touched.
+				kind = "implement"
+				role = "implementer"
 			} else {
 				kind = "publish"
 				role = "implementer"
@@ -757,6 +765,15 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 						// owed after the round, not instead of it: the round
 						// goes on with the answer it was given, and the restack
 						// follows once it has published.
+						kind = "implement"
+						role = "implementer"
+						break
+					}
+					if factoryRestackRepairBefore(i, len(i.Effects)-1) != nil {
+						// A restack that refused before it changed anything
+						// (recovery settled it) while an earlier restack's
+						// conflict is still owed its repair: the repair is the
+						// next work, as it was before the refused restack.
 						kind = "implement"
 						role = "implementer"
 						break
@@ -1039,6 +1056,11 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 		}
 	}
 	if kind == "implement" {
+		if factoryRestackRepairPending(i) != nil {
+			// An attempt of the repair that failed before it published left a
+			// round that never ran; this turn is that round again.
+			factoryDropFailedRound(&i)
+		}
 		round = len(i.Rounds) + 1
 		if len(i.Rounds) > 0 {
 			prev := i.Rounds[len(i.Rounds)-1]
@@ -1048,6 +1070,9 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			repairing := false
 			if last != nil {
 				_, repairing = factoryConflictResume(i, *last)
+			}
+			if factoryRestackRepairPending(i) != nil {
+				repairing = true
 			}
 			if !repairing && prev.Review != nil && prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && prev.Review.Outcome == "complete" && factoryRoundReviewClears(i, prev) && factoryRoundCIState(i, prev) == "passed" {
 				kind = "set_ready"
@@ -1072,7 +1097,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				return i, nil, nil
 			}
 		}
-		if kind == "implement" && round > factoryAllowance(i) && !factoryRestackRepair(last) {
+		if kind == "implement" && round > factoryAllowance(i) && !factoryRestackRepair(last) && factoryRestackRepairPending(i) == nil {
 			reason := "implementation round allowance exhausted"
 			if last != nil {
 				if _, repairing := factoryConflictResume(i, *last); repairing {
@@ -1091,6 +1116,11 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			}
 			if factoryRestackRepair(last) {
 				base = last.Outcome.BaseSHA
+			} else if repair := factoryRestackRepairPending(i); repair != nil {
+				// The turn follows a park, a resume or a failed attempt of the
+				// repair, not the restack itself: it still stands on the base
+				// that restack moved the item to.
+				base = repair.Outcome.BaseSHA
 			}
 		}
 	}
@@ -1173,6 +1203,27 @@ func factoryConflictTarget(i FactoryItem, o FactoryObservation) string {
 		return ""
 	}
 	return strings.TrimSpace(o.TargetHead)
+}
+
+// factoryDropFailedRound removes the newest round when the implement turn that
+// opened it failed before it published anything: it has no head and its effect
+// ended in an error, so it never ran. The turn derived for the same work takes
+// that round's number again instead of leaving an empty round behind each
+// attempt, and standing the next effect on that round's base would otherwise
+// carry the base of a branch that was never rebased into every later derivation.
+func factoryDropFailedRound(i *FactoryItem) {
+	n := len(i.Rounds)
+	if n == 0 || i.Rounds[n-1].HeadSHA != "" || i.Rounds[n-1].ImplementEffectID == "" {
+		return
+	}
+	for _, e := range i.Effects {
+		if e.ID == i.Rounds[n-1].ImplementEffectID {
+			if e.Kind == "implement" && e.Status == "completed" && e.Outcome != nil && e.Outcome.Error != "" {
+				i.Rounds = i.Rounds[:n-1]
+			}
+			return
+		}
+	}
 }
 
 // factoryConflictResume reports whether e is the resume of a conflict repair

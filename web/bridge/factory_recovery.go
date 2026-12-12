@@ -147,6 +147,62 @@ func factoryRestackDidNotRun(item FactoryItem, o FactoryObservation) bool {
 	return item.Branch != "" && o.Branch == item.Branch && !o.InProgress
 }
 
+// factoryRestackRefusedOnBase reports whether the uncertain restack e is the
+// refusal Restack makes before it changes anything because the checkout does not
+// stand on the base the restack replays from, while the conflict of an earlier
+// restack is still owed its repair round. That earlier restack moved the item's
+// recorded base onto the new one without rebasing the branch, so a restack
+// derived from the record names a base the checkout cannot descend from.
+//
+// The refusal was journalled as an uncertain outcome with a recovery event
+// carrying its text, which is all the record there is, so that text is matched on
+// a recovery event no older than the effect. A restack that failed any other way
+// stays uncertain, and so does one with no repair owed before it: nothing else
+// says the checkout was the thing that was wrong.
+func factoryRestackRefusedOnBase(item FactoryItem, e FactoryEffect) bool {
+	if e.Kind != "restack" || e.Status != "uncertain" || e.Outcome != nil || len(item.Effects) == 0 || item.Effects[len(item.Effects)-1].ID != e.ID {
+		return false
+	}
+	if factoryRestackRepairBefore(item, len(item.Effects)-1) == nil {
+		return false
+	}
+	for _, h := range item.History {
+		if h.Kind == "recovery" && !h.At.Before(e.CreatedAt) && strings.Contains(h.Message, "restack: factory: "+factoryRestackNotOnBase) {
+			return true
+		}
+	}
+	return false
+}
+
+// settleRestackRefusedOnBase records that the restack refused and rewrote
+// nothing, and gives the item back to the repair of the conflict it still owes.
+// The recovery decision that named the refusal is cleared, the item goes back to
+// the state its step runs in, and no round is used and no attestation is needed
+// or recorded: the next derivation is the repair turn on the base the conflicting
+// restack named (the failed restack is passed over, factoryRestackRepairBefore).
+func (c *FactoryController) settleRestackRefusedOnBase(item FactoryItem, e FactoryEffect) (FactoryItem, error) {
+	return c.internalUpdate(item, "restack_refused_cleared", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "uncertain" {
+			return ErrFactoryConflict
+		}
+		const msg = "the restack refused before it changed anything: the checkout does not stand on the base it replays from, because the conflict of the earlier restack has not been repaired yet"
+		last.Status = "completed"
+		last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: msg, Confirmed: true}
+		if dst.Decision != nil && dst.Decision.Kind == "recovery" {
+			dst.Decision = nil
+		}
+		if dst.Stack != nil && dst.Stack.State == factoryStackRestacking {
+			dst.Stack.State = factoryStackStacked
+		}
+		if dst.State == "needs_input" || dst.State == "recovering" {
+			dst.State = factoryStateAfterRecovery(*last)
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_refused_cleared", EffectID: e.ID, Message: msg})
+		return nil
+	})
+}
+
 // executing reports whether an execution of the effect id is in flight in this
 // controller.
 // factoryPublishDidNotLand reports whether an unconfirmed publish is known to
@@ -539,6 +595,9 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				if err == nil {
 					return c.internalUpdate(item, "seed_not_run", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 				}
+			}
+			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackRefusedOnBase(item, e) {
+				return c.settleRestackRefusedOnBase(item, e)
 			}
 			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackDidNotRun(item, obs) {
 				// The checkout still stands at the head the journal recorded, on

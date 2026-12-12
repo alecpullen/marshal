@@ -888,14 +888,15 @@ func factoryConflictRepairTarget(item FactoryItem, effect FactoryEffect) (string
 // restack's conflict became, with the base the item stands on, the base its
 // commits are replayed from, and the reason the restack named — which carries
 // the conflicting paths. Such a round follows the restack effect directly
-// (spec §4.3).
+// (spec §4.3), or follows the attempts of it that failed before publishing
+// anything, with a park and a resume between them.
 func factoryRestackConflict(item FactoryItem, effect FactoryEffect) (oldBase, newBase, reason string, ok bool) {
 	for n := 1; n < len(item.Effects); n++ {
 		if item.Effects[n].ID != effect.ID {
 			continue
 		}
-		prev := item.Effects[n-1]
-		if !factoryRestackRepair(&prev) {
+		prev := factoryRestackRepairBefore(item, n)
+		if prev == nil {
 			return "", "", "", false
 		}
 		return prev.ExpectedBase, prev.Outcome.BaseSHA, prev.Outcome.Error, true

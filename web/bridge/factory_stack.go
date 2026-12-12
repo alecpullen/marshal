@@ -288,6 +288,15 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 	if i.Stack == nil {
 		return false
 	}
+	if factoryRestackRepairPending(i) != nil {
+		// A rebase git could not apply is answered by the implementer's repair
+		// round, and the journal moved the item onto the new base for that round
+		// to stand on although the branch itself was not rebased. Until a publish
+		// records the repaired branch, a restack would replay the branch from a
+		// base it does not descend from, so none is owed however the turn between
+		// them ended (a refused turn, a park, a retry).
+		return false
+	}
 	if i.Stack.State == factoryStackRestacking {
 		return true
 	}
@@ -321,6 +330,43 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 	// record of each need's head is what says the need moved, and a need that
 	// merged since is the same news (spec §4.3).
 	return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+}
+
+// factoryRestackRepairBefore returns the restack whose conflict the effects
+// before index n still owe a repair: the newest restack in them, when git could
+// not apply its rebase and no publish has completed since, so no round has
+// recorded that the branch stands on the base that restack moved the item to. A
+// restack that was refused before it touched anything (no base, an error) is
+// passed over, since it changed nothing. Anything else between — a refused or
+// failed repair turn, a park, a resume — leaves the repair owed.
+func factoryRestackRepairBefore(i FactoryItem, n int) *FactoryEffect {
+	if n > len(i.Effects) {
+		n = len(i.Effects)
+	}
+	for k := n - 1; k >= 0; k-- {
+		e := i.Effects[k]
+		switch e.Kind {
+		case "publish":
+			if e.Status == "completed" && (e.Outcome == nil || e.Outcome.Error == "") {
+				return nil
+			}
+		case "restack":
+			if factoryRestackRepair(&e) {
+				return &e
+			}
+			if e.Outcome != nil && e.Outcome.Error != "" && e.Outcome.BaseSHA == "" {
+				continue
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+// factoryRestackRepairPending is factoryRestackRepairBefore over the whole
+// journal: the restack whose conflict the item's next work is the repair of.
+func factoryRestackRepairPending(i FactoryItem) *FactoryEffect {
+	return factoryRestackRepairBefore(i, len(i.Effects))
 }
 
 // factoryRoundAwaitsAnswer reports whether the newest round is one whose

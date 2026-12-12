@@ -1014,3 +1014,61 @@ func TestFactoryRestackReportsPathWithASpace(t *testing.T) {
 		t.Fatalf("conflicts are %q, want the one path %q", conflicts, "with space.txt")
 	}
 }
+
+// TestFactoryRestackSucceedsWithoutLocalGitIdentity proves Restack replays
+// commits even when the worker checkout has no local user.name or user.email
+// in .git/config and gitEnv isolates the subprocess from global/system config.
+func TestFactoryRestackSucceedsWithoutLocalGitIdentity(t *testing.T) {
+	ctx := context.Background()
+	f := newRestackFixture(t)
+	g := newFactoryGit(f.fleet)
+	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+
+	// Production worker clones have no local user.name or user.email in
+	// .git/config, and gitEnv isolates the subprocess from system/global config.
+	for _, key := range []string{"user.name", "user.email"} {
+		_ = exec.Command("git", "-C", f.depWork, "config", "--local", "--unset-all", key).Run()
+		if out, err := exec.Command("git", "-C", f.depWork, "config", "--local", "--get", key).CombinedOutput(); err == nil {
+			t.Fatalf("expected %s to be unset in %s, got %q", key, f.depWork, out)
+		}
+	}
+
+	newBase := f.onNeedBranch(func() {
+		setLine(t, f.work, "line 2", "line 2 need")
+	})
+
+	head, tree, conflicts, err := g.Restack(ctx, f.dep, worker, f.needAt, newBase)
+	if err != nil {
+		t.Fatalf("Restack failed without local git identity: %v", err)
+	}
+	if len(conflicts) != 0 {
+		t.Fatalf("unexpected conflicts: %v", conflicts)
+	}
+	if head == "" || tree == "" || head == f.depAt {
+		t.Fatalf("Restack returned head=%q tree=%q (old=%q), want new rebased commit", head, tree, f.depAt)
+	}
+	if got := gitText(t, f.depWork, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("checkout HEAD is %q, want %q", got, head)
+	}
+	if got := gitText(t, f.depWork, "rev-parse", "HEAD^{tree}"); got != tree {
+		t.Fatalf("checkout tree is %q, want %q", got, tree)
+	}
+	if status := gitText(t, f.depWork, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("checkout is not clean after Restack: %q", status)
+	}
+	if _, err := exec.Command("git", "-C", f.depWork, "merge-base", "--is-ancestor", newBase, head).CombinedOutput(); err != nil {
+		t.Fatalf("rebased head %s does not descend from newBase %s: %v", head, newBase, err)
+	}
+	if count := gitText(t, f.depWork, "rev-list", "--count", newBase+".."+head); count != "1" {
+		t.Fatalf("rebased commit count on top of newBase is %s, want 1", count)
+	}
+	if subject := gitText(t, f.depWork, "log", "-1", "--format=%s", head); subject != "the dependent's work" {
+		t.Fatalf("rebased commit subject is %q, want %q", subject, "the dependent's work")
+	}
+	if body := gitText(t, f.depWork, "show", head+":f.txt"); !strings.Contains(body, "line 2 need") || !strings.Contains(body, "line 10 dependent") {
+		t.Fatalf("rebased tree missing expected lines:\n%s", body)
+	}
+	if committer := gitText(t, f.depWork, "log", "-1", "--format=%cn <%ce>", head); committer != "Marshal Factory <factory@marshal.invalid>" {
+		t.Fatalf("committer is %q, want Marshal Factory <factory@marshal.invalid>", committer)
+	}
+}

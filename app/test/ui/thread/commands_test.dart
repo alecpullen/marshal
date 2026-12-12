@@ -14,7 +14,11 @@ import 'support.dart';
 ComposerModel _model(
   ThreadViewState view, {
   List<CommandInfo> commands = const [
-    CommandInfo(name: 'help', description: 'Show the commands', kind: 'headless'),
+    CommandInfo(
+      name: 'help',
+      description: 'Show the commands',
+      kind: 'headless',
+    ),
     CommandInfo(
       name: 'review',
       description: 'Review the working diff',
@@ -103,7 +107,11 @@ void main() {
           rows: [
             WireRow(header: 'Chat'),
             WireRow(text: '/help', detail: 'Show the commands'),
-            WireRow(text: '/review', detail: 'Review the diff', actionLabel: 'run'),
+            WireRow(
+              text: '/review',
+              detail: 'Review the diff',
+              actionLabel: 'run',
+            ),
           ],
         ),
       ),
@@ -157,6 +165,49 @@ void main() {
 
     expect(find.text('Wait for the turn to finish.'), findsOneWidget);
     expect(find.byType(CommandResultView), findsNothing);
+
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('Enter with nothing to choose sends the line', (tester) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final prompts = <String>[];
+    final composer = ComposerModel(
+      prompt: (text) async => prompts.add(text),
+      steer: (_) async {},
+      cancel: () async {},
+      setMode: (_) async {},
+      access: () async => const AccessState(
+        mode: 'act',
+        auto: false,
+        system: false,
+        revision: 1,
+      ),
+      files: () => const ['lib/main.dart'],
+      view: view,
+    );
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+
+    // A mention that matches nothing: the menu is open and has no rows.
+    await tester.enterText(find.byType(EditableText), 'look at @zzz');
+    await tester.pumpAndSettle();
+    expect(find.text('No matches'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    // Enter is the person asking for the line they typed, so an empty menu
+    // must not swallow it.
+    expect(prompts, ['look at @zzz']);
+    expect(find.text('No matches'), findsNothing);
 
     store.dispose();
     view.dispose();

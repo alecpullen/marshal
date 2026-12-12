@@ -28,6 +28,14 @@ import (
 // their per-document limits.
 const maxBodyBytes = 2 << 20
 
+// maxPromptBodyBytes bounds a prompt body. A prompt may carry attached text
+// files, which the client bounds at 1 MiB of decoded text in all. JSON
+// escaping can enlarge that text several times over — a control byte becomes
+// `\u0000` — so the prompt route's bound has to be well above both the
+// attachment limit and maxBodyBytes: a payload the client was told was valid
+// must not be refused here for the size the wire gave it.
+const maxPromptBodyBytes = 8 << 20
+
 // maxAuditTail caps how many audit records a single feed request may
 // return. The UI polls every few seconds; a bounded tail keeps the
 // response small and the log readable.
@@ -1632,7 +1640,9 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	// The body is read once, before the busy answer is decided: a caller that
 	// names a request ID may be retrying a send the bridge already holds, and
 	// that is answered from its receipt rather than refused as a second turn.
-	raw, readErr := readBoundedBody(r)
+	// A prompt carries attachments, so it is read with the prompt route's own
+	// larger bound rather than the bridge's default one.
+	raw, readErr := readBoundedBodyLimit(r, maxPromptBodyBytes)
 	var body contract.PromptRequest
 	var decodeErr error
 	if readErr == nil {

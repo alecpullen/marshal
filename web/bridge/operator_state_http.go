@@ -139,8 +139,11 @@ func (s *Server) operatorDraftSave(w http.ResponseWriter, r *http.Request, store
 		// receipt is matched by its fingerprint as well: only the exact text
 		// the agent already has is kept out of the store. A draft the operator
 		// edited after sending is new unsent text, and it is stored.
-		want := sendFingerprint(contract.SendOperationPrompt, body.Text)
-		wantSteer := sendFingerprint(contract.SendOperationSteer, body.Text)
+		// The draft store knows only the text, so it can only prove the send
+		// matched when that send carried nothing else: a prompt with mentions
+		// or attachments hashes differently and its text stays stored.
+		want := sendFingerprint(contract.SendOperationPrompt, contract.PromptRequest{Text: body.Text})
+		wantSteer := sendFingerprint(contract.SendOperationSteer, contract.PromptRequest{Text: body.Text})
 		for _, op := range []contract.SendOperation{
 			contract.SendOperationPrompt,
 			contract.SendOperationSteer,

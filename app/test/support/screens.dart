@@ -2807,7 +2807,10 @@ final screens = <ScreenCase>[
           rows: [
             CommandOutputRow(header: 'Chat'),
             CommandOutputRow(text: '/help', detail: 'Show the commands'),
-            CommandOutputRow(text: '/review', detail: 'Review the working diff'),
+            CommandOutputRow(
+              text: '/review',
+              detail: 'Review the working diff',
+            ),
           ],
         ),
       ),

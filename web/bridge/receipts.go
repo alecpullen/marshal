@@ -38,6 +38,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -457,13 +458,37 @@ func sendReceiptsDir(fleet *Fleet) string {
 }
 
 // sendFingerprint is the digest of what one send names. It is what tells a
-// retry of the same text from a different text reusing the ID, without the
-// record having to keep the text itself.
-func sendFingerprint(op contract.SendOperation, text string) string {
+// retry of the same payload from a different payload reusing the ID, without
+// the record having to keep the payload itself.
+//
+// It covers the whole prompt, not just its text: a send that mentions files or
+// carries attachments is a different send from one with the same words and no
+// files, so a request ID reused with unchanged text and a different payload
+// must conflict rather than replay the earlier send and silently drop the new
+// mentions (receipts_test.go's same-text/different-payload case).
+//
+// Every field is length-prefixed, so two payloads cannot hash alike by one
+// field's end running into the next field's start.
+func sendFingerprint(op contract.SendOperation, req contract.PromptRequest) string {
 	h := sha256.New()
-	h.Write([]byte(op))
+	write := func(s string) {
+		var size [8]byte
+		binary.BigEndian.PutUint64(size[:], uint64(len(s)))
+		h.Write(size[:])
+		h.Write([]byte(s))
+	}
+	write(string(op))
+	write(req.Text)
+	for _, link := range req.Links {
+		write(link.Path)
+	}
+	// A separator keeps a link named like an attachment out of the position
+	// the attachment would hash to.
 	h.Write([]byte{0})
-	h.Write([]byte(text))
+	for _, file := range req.Attachments {
+		write(file.Name)
+		write(file.Text)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -537,7 +562,7 @@ func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.Prom
 		}
 	}
 
-	fingerprint := sendFingerprint(contract.SendOperationPrompt, body.Text)
+	fingerprint := sendFingerprint(contract.SendOperationPrompt, body)
 	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationPrompt, body.RequestID, fingerprint)
 	if err != nil {
 		if errors.Is(err, errSendRequestConflict) {
@@ -574,7 +599,7 @@ func (s *Server) admitSteer(reg *Registry, sessionID string, body contract.Steer
 	release := s.receipts.lockSession(sessionID)
 	defer release()
 
-	fingerprint := sendFingerprint(contract.SendOperationSteer, body.Text)
+	fingerprint := sendFingerprint(contract.SendOperationSteer, contract.PromptRequest{Text: body.Text})
 	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationSteer, body.RequestID, fingerprint)
 	if err != nil {
 		if errors.Is(err, errSendRequestConflict) {
@@ -899,12 +924,18 @@ func writeSendRefusal(w http.ResponseWriter, err error, rec contract.SendReceipt
 // body is not the bridge's to buffer twice: every handler that uses this reads
 // it once and decodes from the bytes.
 func readBoundedBody(r *http.Request) ([]byte, error) {
+	return readBoundedBodyLimit(r, maxBodyBytes)
+}
+
+// readBoundedBodyLimit reads the body within one route's own bound. A prompt
+// carries attachments and so has a larger one than the rest.
+func readBoundedBodyLimit(r *http.Request, limit int64) ([]byte, error) {
 	defer r.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > maxBodyBytes {
+	if int64(len(raw)) > limit {
 		return nil, errors.New("body exceeds the bridge's limit")
 	}
 	return raw, nil

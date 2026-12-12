@@ -243,6 +243,8 @@ class PendingSend {
     required this.requestID,
     required this.text,
     required this.steer,
+    this.links = const [],
+    this.attachments = const [],
     this.standing = SendStanding.sending,
   });
 
@@ -258,14 +260,30 @@ class PendingSend {
   /// neither receipt answers for the other.
   final bool steer;
 
+  /// The files the text mentioned, so a retry sends them too. Empty for a
+  /// steer, which carries text alone.
+  final List<PromptLink> links;
+
+  /// The text files the send carried, so a retry sends them too. Empty for a
+  /// steer.
+  final List<PromptFile> attachments;
+
   /// How the bridge last answered.
   final SendStanding standing;
+
+  /// This send's whole request: its text, the files it mentioned and the text
+  /// files it attached. A retry posts this, so the payload the ID was first
+  /// admitted with is the payload the retry resolves.
+  PromptRequest get request =>
+      PromptRequest(text: text, links: links, attachments: attachments);
 
   /// This send as a later answer left it.
   PendingSend withStanding(SendStanding standing) => PendingSend(
     requestID: requestID,
     text: text,
     steer: steer,
+    links: links,
+    attachments: attachments,
     standing: standing,
   );
 

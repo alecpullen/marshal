@@ -1472,7 +1472,7 @@ func TestARestartBetweenAdmissionAndDispatchResumesOnce(t *testing.T) {
 		SessionID:   "s-1",
 		Operation:   contract.SendOperationPrompt,
 		RequestID:   "req-restart",
-		Fingerprint: sendFingerprint(contract.SendOperationPrompt, text),
+		Fingerprint: sendFingerprint(contract.SendOperationPrompt, contract.PromptRequest{Text: text}),
 		State:       contract.SendAccepted,
 	})
 
@@ -1506,7 +1506,7 @@ func TestARestartAfterDispatchIsUnknown(t *testing.T) {
 		SessionID:   "s-1",
 		Operation:   contract.SendOperationPrompt,
 		RequestID:   "req-unproved",
-		Fingerprint: sendFingerprint(contract.SendOperationPrompt, text),
+		Fingerprint: sendFingerprint(contract.SendOperationPrompt, contract.PromptRequest{Text: text}),
 		State:       contract.SendDispatched,
 	})
 

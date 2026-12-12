@@ -21,13 +21,14 @@ class Suggestion {
 ///
 /// The keyboard drives it: the selected row is `selected`, arrows report a
 /// move through [onMove], Enter chooses through [onChoose], and Escape closes
-/// through [onCancel]. A pointer chooses the same row. The list itself holds no
-/// state, so the field that owns the text owns the selection too.
+/// through [onCancel]. A pointer chooses the same row. The list holds no state
+/// of its own beyond the scroll that keeps the selected row visible, so the
+/// field that owns the text owns the selection too.
 ///
 /// The panel takes focus when it opens: it appears where the person is already
 /// typing, and a menu they have to click into would lose the keystroke that
 /// opened it.
-class SuggestionMenu extends StatelessWidget {
+class SuggestionMenu extends StatefulWidget {
   const SuggestionMenu({
     super.key,
     required this.items,
@@ -36,6 +37,8 @@ class SuggestionMenu extends StatelessWidget {
     this.onMove,
     this.onCancel,
     this.empty = 'No matches',
+    this.loading = false,
+    this.loadingWords = 'Loading…',
   });
 
   final List<Suggestion> items;
@@ -56,8 +59,74 @@ class SuggestionMenu extends StatelessWidget {
   /// What an empty list says in words.
   final String empty;
 
+  /// Whether the list is still being read. An empty list then says
+  /// [loadingWords] rather than [empty]: "no matches" is a fact about a list
+  /// that was read, and one still being read has not answered yet.
+  final bool loading;
+
+  /// What a list still being read says in words.
+  final String loadingWords;
+
   /// The most rows drawn before the list scrolls: eight of the kit's rows.
   static const double maxHeight = Sizes.row * 8;
+
+  @override
+  State<SuggestionMenu> createState() => _SuggestionMenuState();
+}
+
+/// Which way a move went, so the list scrolls the least it can to reveal the
+/// newly selected row.
+enum _Reveal { down, up }
+
+class _SuggestionMenuState extends State<SuggestionMenu> {
+  /// One key per row, so the row the keyboard selected can be scrolled into
+  /// view: a list taller than [SuggestionMenu.maxHeight] otherwise hides its
+  /// own selection, and Enter would choose a row the person cannot see.
+  List<GlobalKey> _keys = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _syncKeys();
+  }
+
+  @override
+  void didUpdateWidget(SuggestionMenu old) {
+    super.didUpdateWidget(old);
+    _syncKeys();
+    if (widget.selected != old.selected) {
+      _reveal(widget.selected > old.selected ? _Reveal.down : _Reveal.up);
+    } else if (widget.items.length != old.items.length) {
+      _reveal(_Reveal.down);
+    }
+  }
+
+  void _syncKeys() {
+    if (_keys.length == widget.items.length) return;
+    _keys = [
+      for (var index = 0; index < widget.items.length; index++) GlobalKey(),
+    ];
+  }
+
+  /// Scrolls the selected row into view after the frame that selected it, so
+  /// the row it reveals is the one that was laid out.
+  void _reveal(_Reveal direction) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.selected >= _keys.length) return;
+      final row = _keys[widget.selected].currentContext;
+      if (row == null) return;
+      Scrollable.ensureVisible(
+        row,
+        duration: Duration.zero,
+        // The least scroll that reveals it: a row below the fold is brought to
+        // the bottom, one above it to the top, and a row already visible does
+        // not move the list at all.
+        alignmentPolicy: direction == _Reveal.down
+            ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+            : ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      );
+    });
+  }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
@@ -65,24 +134,25 @@ class SuggestionMenu extends StatelessWidget {
     }
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.escape) {
-      onCancel?.call();
+      widget.onCancel?.call();
       return KeyEventResult.handled;
     }
-    if (items.isEmpty) {
+    if (widget.items.isEmpty) {
       return KeyEventResult.ignored;
     }
-    if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
-      final move = onMove;
+    if (key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.arrowUp) {
+      final move = widget.onMove;
       if (move == null) {
         return KeyEventResult.ignored;
       }
       final step = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
-      move((selected + step) % items.length);
+      move((widget.selected + step) % widget.items.length);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter) {
-      onChoose(selected.clamp(0, items.length - 1));
+      widget.onChoose(widget.selected.clamp(0, widget.items.length - 1));
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -102,26 +172,32 @@ class SuggestionMenu extends StatelessWidget {
         ),
         child: Padding(
           padding: const EdgeInsets.all(Space.s4),
-          child: items.isEmpty
+          child: widget.items.isEmpty
               ? Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: Space.s8,
                     vertical: Space.s6,
                   ),
-                  child: Text(empty, style: e.small.tint(e.muted)),
+                  child: Text(
+                    widget.loading ? widget.loadingWords : widget.empty,
+                    style: e.small.tint(e.muted),
+                  ),
                 )
               : ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: maxHeight),
+                  constraints: const BoxConstraints(
+                    maxHeight: SuggestionMenu.maxHeight,
+                  ),
                   child: SingleChildScrollView(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        for (final (index, item) in items.indexed)
+                        for (final (index, item) in widget.items.indexed)
                           _Row(
                             item,
-                            selected: index == selected,
-                            onTap: () => onChoose(index),
+                            key: _keys[index],
+                            selected: index == widget.selected,
+                            onTap: () => widget.onChoose(index),
                           ),
                       ],
                     ),
@@ -134,7 +210,12 @@ class SuggestionMenu extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row(this.item, {required this.selected, required this.onTap});
+  const _Row(
+    this.item, {
+    super.key,
+    required this.selected,
+    required this.onTap,
+  });
 
   final Suggestion item;
   final bool selected;

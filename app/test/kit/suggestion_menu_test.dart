@@ -81,6 +81,64 @@ void main() {
     expect(find.text('/help'), findsNothing);
   });
 
+  testWidgets('a list still being read says it is loading', (tester) async {
+    await pumpKit(
+      tester,
+      SuggestionMenu(
+        items: const [],
+        selected: 0,
+        loading: true,
+        onChoose: (_) {},
+      ),
+    );
+    // "No matches" is a fact about a list that was read; a list still being
+    // read has not answered yet.
+    expect(find.text('Loading…'), findsOneWidget);
+    expect(find.text('No matches'), findsNothing);
+  });
+
+  testWidgets('the selected row stays visible when the list scrolls', (
+    tester,
+  ) async {
+    final items = [
+      for (var index = 0; index < 14; index++)
+        Suggestion(title: '/cmd$index', detail: 'Command $index'),
+    ];
+    var selected = 0;
+    await pumpKit(
+      tester,
+      StatefulBuilder(
+        builder: (context, setState) => SuggestionMenu(
+          items: items,
+          selected: selected,
+          onChoose: (_) {},
+          onMove: (index) => setState(() => selected = index),
+        ),
+      ),
+    );
+
+    // Thirteen arrow-downs select the last row, which starts below the fold.
+    for (var index = 0; index < 13; index++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(selected, 13);
+
+    final viewport = tester.getRect(find.byType(SingleChildScrollView));
+    final row = tester.getRect(find.text('/cmd13'));
+    expect(
+      row.top,
+      greaterThanOrEqualTo(viewport.top - 0.5),
+      reason: 'the selected row scrolled out of the top of the list',
+    );
+    expect(
+      row.bottom,
+      lessThanOrEqualTo(viewport.bottom + 0.5),
+      reason: 'the selected row scrolled out of the bottom of the list',
+    );
+  });
+
   testWidgets('the selected row takes the selection fill', (tester) async {
     await pumpKit(tester, menu());
     final decorations = decorationsUnder(tester, find.byType(SuggestionMenu));

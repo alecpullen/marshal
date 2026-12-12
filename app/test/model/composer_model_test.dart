@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -272,16 +273,17 @@ void main() {
       await pumpEventQueue();
       expect(model.suggestions, isNotNull);
       expect(model.suggestions!.source, SuggestionSource.command);
-      expect([for (final item in model.suggestions!.items) item.title], [
-        '/help',
-        '/review',
-      ]);
+      expect(
+        [for (final item in model.suggestions!.items) item.title],
+        ['/help', '/review'],
+      );
 
       // Typing after the slash filters the list.
       model.draftChanged('/re');
-      expect([for (final item in model.suggestions!.items) item.title], [
-        '/review',
-      ]);
+      expect(
+        [for (final item in model.suggestions!.items) item.title],
+        ['/review'],
+      );
 
       // A slash that is not at the start of the field is part of the
       // sentence, not the beginning of a command.
@@ -360,7 +362,10 @@ void main() {
         commands: const [
           CommandInfo(name: 'help', description: 'Show them', kind: 'headless'),
         ],
-        failWith: BridgeFailure(409, '{"error":"Wait for the turn to finish."}'),
+        failWith: BridgeFailure(
+          409,
+          '{"error":"Wait for the turn to finish."}',
+        ),
       );
       final view = ThreadViewState();
       final model = routes.model(view);
@@ -385,16 +390,139 @@ void main() {
       expect(model.suggestions!.items, isEmpty);
       expect(model.suggestions!.error, contains('the agent did not answer'));
     });
+
+    test('a typed prompt command is sent as a turn, not run', () async {
+      final routes = _CommandRoutes(
+        commands: const [
+          CommandInfo(
+            name: 'review',
+            description: 'Review',
+            kind: 'prompt',
+            promptBody: 'Review the working diff against main.',
+          ),
+        ],
+      );
+      final view = ThreadViewState()..draft = '/review main';
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      await model.send('/review main');
+
+      // session/command refuses a prompt command, so the body is the turn's
+      // text and what followed the name is appended as the terminal appends
+      // it; the line that asked is what clears.
+      expect(routes.ran, isEmpty);
+      expect(routes.prompts, ['Review the working diff against main.\n\nmain']);
+      expect(view.draft, isEmpty);
+    });
+
+    test(
+      'a filtered command keeps the arguments typed after the name',
+      () async {
+        final routes = _CommandRoutes(
+          commands: const [
+            CommandInfo(
+              name: 'help',
+              description: 'Show them',
+              kind: 'headless',
+            ),
+          ],
+        );
+        final view = ThreadViewState()..draft = '/h models';
+        final model = routes.model(view);
+        addTearDown(model.dispose);
+
+        model.draftChanged('/h models');
+        await pumpEventQueue();
+        expect(model.suggestions!.items.single.value, 'help');
+        await model.chooseSuggestion(0);
+
+        // "h" narrowed to /help, and "models" is still help's argument.
+        expect(routes.ran, ['help models']);
+      },
+    );
+
+    test('a command list still being read says it is loading', () async {
+      final gate = Completer<CommandList>();
+      final view = ThreadViewState();
+      final model = ComposerModel(
+        prompt: (_) async {},
+        steer: (_) async {},
+        cancel: () async {},
+        setMode: (_) async {},
+        access: () async => const AccessState(
+          mode: 'act',
+          auto: false,
+          system: false,
+          revision: 1,
+        ),
+        commands: () => gate.future,
+        runCommand: (name, args) async => CommandResult(text: 'ran $name'),
+        view: view,
+      );
+      addTearDown(model.dispose);
+
+      model.draftChanged('/');
+      expect(model.suggestions!.loading, isTrue);
+      expect(model.suggestions!.items, isEmpty);
+
+      gate.complete(const CommandList(commands: []));
+      await pumpEventQueue();
+      expect(model.suggestions!.loading, isFalse);
+    });
+
+    test('a command clears only the line that ran it', () async {
+      final gate = Completer<CommandResult>();
+      final view = ThreadViewState()..draft = '/help';
+      final model = ComposerModel(
+        prompt: (_) async {},
+        steer: (_) async {},
+        cancel: () async {},
+        setMode: (_) async {},
+        access: () async => const AccessState(
+          mode: 'act',
+          auto: false,
+          system: false,
+          revision: 1,
+        ),
+        commands: () async => const CommandList(
+          commands: [
+            CommandInfo(
+              name: 'help',
+              description: 'Show them',
+              kind: 'headless',
+            ),
+          ],
+        ),
+        runCommand: (name, args) => gate.future,
+        view: view,
+      );
+      addTearDown(model.dispose);
+      model.attach('notes.txt', Uint8List.fromList(utf8.encode('kept')));
+
+      final running = model.send('/help');
+      // A further sentence typed while the command is running.
+      view.draft = '/help and then some';
+      gate.complete(const CommandResult(text: 'the commands'));
+      await running;
+
+      expect(
+        view.draft,
+        '/help and then some',
+        reason: 'the command erased words typed after it started',
+      );
+      expect(
+        model.attachments,
+        hasLength(1),
+        reason: 'a headless command transmits no attachments',
+      );
+    });
   });
 
   group('mentions', () {
     test('@ lists the thread’s files', () async {
       final routes = _MentionRoutes(
-        files: const [
-          'lib/main.dart',
-          'lib/src/theme.dart',
-          'docs/notes.md',
-        ],
+        files: const ['lib/main.dart', 'lib/src/theme.dart', 'docs/notes.md'],
       );
       final view = ThreadViewState();
       final model = routes.model(view);
@@ -404,15 +532,16 @@ void main() {
       // base name that merely contains it.
       model.draftChanged('look at @th');
       expect(model.suggestions?.source, SuggestionSource.file);
-      expect([for (final item in model.suggestions!.items) item.title], [
-        'lib/src/theme.dart',
-      ]);
+      expect(
+        [for (final item in model.suggestions!.items) item.title],
+        ['lib/src/theme.dart'],
+      );
 
       model.draftChanged('look at @.dart');
-      expect([for (final item in model.suggestions!.items) item.title], [
-        'lib/main.dart',
-        'lib/src/theme.dart',
-      ]);
+      expect(
+        [for (final item in model.suggestions!.items) item.title],
+        ['lib/main.dart', 'lib/src/theme.dart'],
+      );
     });
 
     test('a chosen file is sent as a link', () async {
@@ -462,6 +591,41 @@ void main() {
       model.draftChanged('@');
       expect(model.suggestions, isNull);
     });
+
+    test('a chip added while a prompt is in flight is kept', () async {
+      final gate = Completer<void>();
+      final sent = <PromptRequest>[];
+      final view = ThreadViewState()..draft = 'send this';
+      final model = ComposerModel(
+        prompt: (_) async {},
+        steer: (_) async {},
+        cancel: () async {},
+        setMode: (_) async {},
+        access: () async => const AccessState(
+          mode: 'act',
+          auto: false,
+          system: false,
+          revision: 1,
+        ),
+        promptRequest: (request) {
+          sent.add(request);
+          return gate.future;
+        },
+        view: view,
+      );
+      addTearDown(model.dispose);
+
+      model.attach('first.txt', Uint8List.fromList(utf8.encode('sent')));
+      final sending = model.send('send this');
+      // A second file attached while the first request is still out: it was
+      // not in the payload, so it is not the send's to consume.
+      model.attach('second.txt', Uint8List.fromList(utf8.encode('kept')));
+      gate.complete();
+      await sending;
+
+      expect(sent.single.attachments!.map((file) => file.name), ['first.txt']);
+      expect(model.attachments.map((file) => file.name), ['second.txt']);
+    });
   });
 
   group('attachments', () {
@@ -493,7 +657,10 @@ void main() {
       expect(model.attachments, isEmpty);
       expect(model.failure, ComposerModel.notTextWords);
 
-      expect(model.attach('latin1.txt', Uint8List.fromList([0xff, 0xfe])), isFalse);
+      expect(
+        model.attach('latin1.txt', Uint8List.fromList([0xff, 0xfe])),
+        isFalse,
+      );
       expect(model.failure, ComposerModel.notTextWords);
     });
 
@@ -541,6 +708,60 @@ void main() {
       // A send takes what it carried, so the next one starts with none.
       expect(model.attachments, isEmpty);
     });
+
+    test('a size is counted in bytes, and never rounded down to a limit', () {
+      // 'é' is two UTF-8 bytes but one UTF-16 code unit, so the chip must not
+      // size it as one byte.
+      const file = PromptFile(name: 'accented.txt', text: 'é');
+      expect(ComposerModel.attachmentBytes(file), 2);
+      expect(
+        ComposerModel.sizeWords(ComposerModel.attachmentBytes(file)),
+        '2 B',
+      );
+
+      // A byte past a limit reads as the next unit, never as the limit itself.
+      expect(ComposerModel.sizeWords(ComposerModel.attachmentLimit), '256 KiB');
+      expect(
+        ComposerModel.sizeWords(ComposerModel.attachmentLimit + 1),
+        '257 KiB',
+      );
+      expect(ComposerModel.sizeWords(ComposerModel.attachmentsLimit), '1 MiB');
+      expect(
+        ComposerModel.sizeWords(ComposerModel.attachmentsLimit + 1),
+        '2 MiB',
+      );
+    });
+
+    test('a steer leaves the attachments for the next send', () async {
+      final sent = <PromptRequest>[];
+      final steers = <String>[];
+      final view = ThreadViewState()..draft = 'also check the cache';
+      final model = ComposerModel(
+        prompt: (_) async {},
+        steer: (text) async => steers.add(text),
+        cancel: () async {},
+        setMode: (_) async {},
+        access: () async => const AccessState(
+          mode: 'act',
+          auto: false,
+          system: false,
+          revision: 1,
+        ),
+        promptRequest: (request) async => sent.add(request),
+        view: view,
+        running: true,
+      );
+      addTearDown(model.dispose);
+      model.attach('notes.txt', Uint8List.fromList(utf8.encode('cold starts')));
+
+      await model.send('also check the cache');
+
+      // A steer carries text alone, so it transmits no chips and consumes
+      // none: they wait for a prompt that will.
+      expect(steers, ['also check the cache']);
+      expect(sent, isEmpty);
+      expect(model.attachments, hasLength(1));
+    });
   });
 }
 
@@ -562,12 +783,8 @@ class _MentionRoutes {
     steer: (_) async {},
     cancel: () async {},
     setMode: (_) async {},
-    access: () async => const AccessState(
-      mode: 'act',
-      auto: false,
-      system: false,
-      revision: 1,
-    ),
+    access: () async =>
+        const AccessState(mode: 'act', auto: false, system: false, revision: 1),
     promptRequest: (request) async => sent.add(request),
     files: none ? null : () => files,
     view: view,
@@ -609,12 +826,8 @@ class _CommandRoutes {
     steer: (_) async {},
     cancel: () async {},
     setMode: (_) async {},
-    access: () async => const AccessState(
-      mode: 'act',
-      auto: false,
-      system: false,
-      revision: 1,
-    ),
+    access: () async =>
+        const AccessState(mode: 'act', auto: false, system: false, revision: 1),
     commands: list,
     runCommand: run,
     view: view,

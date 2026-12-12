@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
@@ -66,6 +67,34 @@ class _Ledger {
         held['${operation.wire}/$requestID'];
   }
 
+  /// The whole prompts the bridge was asked to record, as (request, ID).
+  final recordedRequests = <(PromptRequest, String)>[];
+
+  /// The whole prompts sent through the plain route.
+  final sentRequests = <PromptRequest>[];
+
+  Future<void> promptRequest(PromptRequest request) async {
+    sentRequests.add(request);
+    // The older daemon's plain route answers this one, so its text is what a
+    // test watching the plain log sees.
+    plainPrompts.add(request.text);
+  }
+
+  Future<SendReply> recordPromptRequest(
+    PromptRequest request,
+    String requestID,
+  ) async {
+    recordedRequests.add((request, requestID));
+    // The same log a text-only record fills, so a test that only watches what
+    // the bridge was asked to record sees either route.
+    prompts.add([request.text, requestID]);
+    if (failure != null) throw failure!;
+    if (answer != null) return answer!(request.text, requestID);
+    return SendReply(
+      receipt: _receipt(SendOperation.sendOperationPrompt, requestID),
+    );
+  }
+
   /// How many times the bridge was asked what became of a send.
   int lookups = 0;
 
@@ -94,6 +123,7 @@ class _Ledger {
     bool withReceipts = true,
     String Function()? newRequestID,
     String host = '',
+    Iterable<String> Function()? files,
   }) {
     var seq = 0;
     return ComposerModel(
@@ -106,11 +136,14 @@ class _Ledger {
       view: view,
       running: running,
       host: host,
+      promptRequest: promptRequest,
       recordPrompt: withReceipts ? recordPrompt : null,
+      recordPromptRequest: withReceipts ? recordPromptRequest : null,
       recordSteer: withReceipts ? recordSteer : null,
       receipt: withReceipts ? lookup : null,
       recordsSends: withReceipts ? recordsSends : null,
       newRequestID: newRequestID ?? () => 'req-${++seq}',
+      files: files,
     );
   }
 }
@@ -360,6 +393,43 @@ void main() {
     expect(ledger.prompts.map((p) => p[1]), ['req-1', 'req-1']);
     expect(view.pendingSend?.standing, SendStanding.replayed);
     expect(view.draft, isEmpty);
+    model.dispose();
+  });
+
+  test('a retry posts the whole request the ID was admitted with', () async {
+    final model = ledger.model(view, files: () => const ['lib/main.dart']);
+    model.attach(
+      'notes.txt',
+      Uint8List.fromList(utf8.encode('cold starts only')),
+    );
+    view.draft = 'tidy @';
+    model.draftChanged('tidy @');
+    await model.chooseSuggestion(0);
+    expect(model.mentions, ['lib/main.dart']);
+
+    // The first attempt loses its answer, so the send stays pending with the
+    // payload it named.
+    ledger.failure = BridgeFailure(502, 'connection lost');
+    view.draft = 'tidy this';
+    await model.send('tidy this');
+    expect(view.pendingSend?.standing, SendStanding.unknown);
+    expect(model.attachments, hasLength(1));
+
+    ledger.failure = null;
+    await model.retry();
+
+    // The retry posts the same payload, not the text alone: a retry that
+    // dropped the mention and the attachment would start a turn without them
+    // and then clear their chips as though they had been sent.
+    final (request, _) = ledger.recordedRequests.last;
+    expect(request.text, 'tidy this');
+    expect(
+      [for (final link in request.links ?? const []) link.path],
+      ['lib/main.dart'],
+    );
+    expect(request.attachments!.single.name, 'notes.txt');
+    expect(model.mentions, isEmpty);
+    expect(model.attachments, isEmpty);
     model.dispose();
   });
 

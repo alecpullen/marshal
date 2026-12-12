@@ -236,3 +236,150 @@ func TestPromptSendsAttachmentsAsText(t *testing.T) {
 		}
 	}
 }
+
+// promptBlocksOf one prompt's content blocks, decoded from the frame the agent
+// received.
+func promptBlocksOf(t *testing.T, tr *captureTransport) []map[string]string {
+	t.Helper()
+	params := seenParams(tr, "session/prompt")
+	if len(params) != 1 {
+		t.Fatalf("session/prompt frames = %d, want 1", len(params))
+	}
+	var sent struct {
+		Prompt []map[string]string `json:"prompt"`
+	}
+	if err := json.Unmarshal([]byte(params[0]), &sent); err != nil {
+		t.Fatalf("decode params: %v", err)
+	}
+	return sent.Prompt
+}
+
+// TestPromptEscapesReservedNamesInALink pins that an ordinary file name keeps
+// its meaning in the link's URI: a space, "#", "?" and "%" are percent-encoded
+// rather than left to change what the URI addresses.
+func TestPromptEscapesReservedNamesInALink(t *testing.T) {
+	tr := &captureTransport{results: map[string]json.RawMessage{
+		"session/prompt": json.RawMessage(`{"stopReason":"end_turn"}`),
+	}}
+	r := newStackTestRegistry(t, tr) // tracks s-1 at /tmp/work
+
+	if _, err := r.PromptRequest(context.Background(), "s-1", contract.PromptRequest{
+		Text:  "look at this",
+		Links: []contract.PromptLink{{Path: "docs/a b#1?.txt%"}},
+	}); err != nil {
+		t.Fatalf("PromptRequest: %v", err)
+	}
+
+	blocks := promptBlocksOf(t, tr)
+	if len(blocks) != 2 {
+		t.Fatalf("blocks = %d, want the text and one link", len(blocks))
+	}
+	if want := "file:///tmp/work/docs/a%20b%231%3F.txt%25"; blocks[1]["uri"] != want {
+		t.Errorf("uri = %q, want %q", blocks[1]["uri"], want)
+	}
+	if blocks[1]["name"] != "a b#1?.txt%" {
+		t.Errorf("name = %q, want the base name unchanged", blocks[1]["name"])
+	}
+}
+
+// TestPromptRefusesADotDotSegmentBeforeCleaning pins decision 3's rule at the
+// place it can be broken: "a/../b" cleans to "b", so validating after the clean
+// would accept a path that climbs out and back in.
+func TestPromptRefusesADotDotSegmentBeforeCleaning(t *testing.T) {
+	tr := &captureTransport{results: map[string]json.RawMessage{
+		"session/prompt": json.RawMessage(`{"stopReason":"end_turn"}`),
+	}}
+	s := newCommandsTestServer(t, tr)
+
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt", contract.PromptRequest{
+		Text:  "read this",
+		Links: []contract.PromptLink{{Path: "a/../b"}},
+	}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if frames := seenParams(tr, "session/prompt"); len(frames) != 0 {
+		t.Fatalf("the bridge sent %d prompt frames for a climbing link, want none", len(frames))
+	}
+}
+
+// TestPromptAcceptsANameThatMerelyContainsDots: refusing ".." segments must not
+// refuse an ordinary file whose name holds two dots.
+func TestPromptAcceptsANameThatMerelyContainsDots(t *testing.T) {
+	tr := &captureTransport{results: map[string]json.RawMessage{
+		"session/prompt": json.RawMessage(`{"stopReason":"end_turn"}`),
+	}}
+	r := newStackTestRegistry(t, tr)
+
+	if _, err := r.PromptRequest(context.Background(), "s-1", contract.PromptRequest{
+		Text:  "read this",
+		Links: []contract.PromptLink{{Path: "file..txt"}},
+	}); err != nil {
+		t.Fatalf("PromptRequest refused an ordinary name: %v", err)
+	}
+	blocks := promptBlocksOf(t, tr)
+	if want := "file:///tmp/work/file..txt"; blocks[1]["uri"] != want {
+		t.Errorf("uri = %q, want %q", blocks[1]["uri"], want)
+	}
+}
+
+// TestPromptAcceptsAFullAttachmentWithinTheClientLimit pins that the prompt
+// route's body bound fits the attachment limit the client advertises. One
+// mebibyte of newlines is valid text at the client's total limit, and JSON
+// escaping doubles it on the wire, so the body is over the bridge's default
+// bound but must still be read.
+func TestPromptAcceptsAFullAttachmentWithinTheClientLimit(t *testing.T) {
+	tr := &captureTransport{results: map[string]json.RawMessage{
+		"session/prompt": json.RawMessage(`{"stopReason":"end_turn"}`),
+	}}
+	s := newCommandsTestServer(t, tr)
+
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt", contract.PromptRequest{
+		Text:        "summarise this",
+		Attachments: []contract.PromptFile{{Name: "big.txt", Text: strings.Repeat("\n", 1024*1024)}},
+	}, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestARequestIDNamesItsWholePayload pins that a receipt's fingerprint covers
+// the prompt's links and attachments, not its text alone: reusing an ID with
+// the same words and a different mention is a conflict, not a replay that
+// silently drops the new file.
+func TestARequestIDNamesItsWholePayload(t *testing.T) {
+	dir := t.TempDir()
+	tr := &captureTransport{results: map[string]json.RawMessage{
+		"session/prompt": json.RawMessage(`{"stopReason":"end_turn"}`),
+	}}
+	s, r, _, _ := newTestServer(t, tr)
+	s.receipts = newSendReceipts(dir)
+	r.track("s-1", AgentPath("/tmp/work"))
+
+	first := map[string]any{
+		"text":      "explain this",
+		"requestId": "req-payload",
+		"links":     []map[string]string{{"path": "a.go"}},
+	}
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt", first, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("first send: status = %d, want 202 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	second := map[string]any{
+		"text":      "explain this",
+		"requestId": "req-payload",
+		"links":     []map[string]string{{"path": "b.go"}},
+	}
+	again := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt", second, nil)
+	if again.Code != http.StatusConflict {
+		t.Fatalf("second send: status = %d, want 409 (body %s)", again.Code, again.Body.String())
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	decodeBody(t, again, &body)
+	if body.Code != sendCodeConflict {
+		t.Errorf("code = %q, want %q", body.Code, sendCodeConflict)
+	}
+}

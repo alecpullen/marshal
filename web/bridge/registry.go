@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"path"
 	"sort"
 	"strings"
@@ -712,8 +713,11 @@ func promptBlocks(cwd AgentPath, req contract.PromptRequest) ([]map[string]any, 
 			"type": "resource_link",
 			"name": path.Base(rel),
 			// The session's own directory anchors the URI, so a containerized
-			// agent is given a path inside the filesystem it can see.
-			"uri": "file://" + path.Join(string(cwd), rel),
+			// agent is given a path inside the filesystem it can see. The URL
+			// is built rather than concatenated: an ordinary file name may hold
+			// a space, a "#", a "?" or a "%", and each would otherwise change
+			// the URI's meaning (registry_test.go's reserved-name case).
+			"uri": fileURI(string(cwd), rel),
 		})
 	}
 	return blocks, nil
@@ -733,15 +737,33 @@ func (r *Registry) CheckPrompt(id string, req contract.PromptRequest) error {
 
 // sessionRelative cleans one mentioned path and refuses the ones with no
 // representation inside the session's directory.
+//
+// A ".." segment is refused before the path is cleaned, not after: "a/../b"
+// cleans to "b", which would let a client name a file by a path that climbs
+// out and back in and still be sent, while the contract (and the person's
+// intent) says a path containing ".." is refused. A name that merely contains
+// two dots — "file..txt" — is an ordinary file and is kept.
 func sessionRelative(p string) (string, error) {
 	if p == "" || strings.HasPrefix(p, "/") {
 		return "", ErrPromptLink
+	}
+	for _, segment := range strings.Split(p, "/") {
+		if segment == ".." {
+			return "", ErrPromptLink
+		}
 	}
 	clean := path.Clean(p)
 	if clean == ".." || strings.HasPrefix(clean, "../") || clean == "." {
 		return "", ErrPromptLink
 	}
 	return clean, nil
+}
+
+// fileURI is one mentioned file's URI: its path inside the session's directory,
+// percent-encoded so a name with a space, "#", "?" or "%" keeps its meaning.
+func fileURI(cwd, rel string) string {
+	u := url.URL{Scheme: "file", Path: path.Join(cwd, rel)}
+	return u.String()
 }
 
 // attachmentText is one attached file as the text block that carries it: the

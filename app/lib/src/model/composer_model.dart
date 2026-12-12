@@ -167,11 +167,7 @@ enum SuggestionSource {
 /// the line that says what it is.
 @immutable
 class SuggestionItem {
-  const SuggestionItem({
-    required this.title,
-    required this.value,
-    this.detail,
-  });
+  const SuggestionItem({required this.title, required this.value, this.detail});
 
   /// What the row shows, in mono: "/help", "lib/src/main.dart".
   final String title;
@@ -197,6 +193,7 @@ class Suggestions {
     required this.query,
     this.selected = 0,
     this.error,
+    this.loading = false,
   });
 
   final SuggestionSource source;
@@ -212,6 +209,10 @@ class Suggestions {
   /// where its rows would be, rather than opening an empty menu.
   final String? error;
 
+  /// Whether a list is still being read. The menu says so rather than calling
+  /// a list it does not hold yet "no matches".
+  final bool loading;
+
   bool get isEmpty => items.isEmpty;
 
   /// The same list with another row selected, or this one when [index] is not
@@ -224,6 +225,7 @@ class Suggestions {
           query: query,
           selected: index,
           error: error,
+          loading: loading,
         );
 }
 
@@ -477,7 +479,7 @@ class ComposerModel extends ChangeNotifier {
   /// The commands this session offers. Asked once per thread, the first time
   /// the command menu opens.
   List<CommandInfo> _commands = const [];
-  bool _commandsAsked = false;
+  Future<void>? _commandsLoad;
   bool _commandsLoading = false;
   String? _commandsError;
 
@@ -658,9 +660,12 @@ class ComposerModel extends ChangeNotifier {
     if (pick == null || _readOnly) return;
     try {
       final chosen = await pick();
-      if (chosen == null) return;
+      // The dialog outlives the thread: a composer closed while it was open
+      // must not attach into a model that is gone.
+      if (_disposed || chosen == null) return;
       attach(chosen.name, chosen.bytes);
     } catch (error) {
+      if (_disposed) return;
       _failure = _words(error);
       notifyListeners();
     }
@@ -679,11 +684,22 @@ class ComposerModel extends ChangeNotifier {
   /// A size in the words a person reads: KiB under a mebibyte, MiB above it.
   static String sizeWords(int bytes) => _size(bytes);
 
+  /// The bytes one attached file holds.
+  ///
+  /// It is the size the file was attached at: the text was decoded from exactly
+  /// those bytes, and UTF-8 re-encodes to the same count. It is not
+  /// [String.length], which counts UTF-16 code units and so understates any
+  /// non-ASCII file beside the attachment limit that actually applies.
+  static int attachmentBytes(PromptFile file) => utf8.encode(file.text).length;
+
   static String _size(int bytes) {
+    // Rounded up, never to the nearest unit: a file one byte past a limit must
+    // not read as exactly that limit in the words that refuse it, and a
+    // person's only question about a refusal is which bound it crossed.
     if (bytes >= 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MiB';
+      return '${(bytes / (1024 * 1024)).ceil()} MiB';
     }
-    if (bytes >= 1024) return '${(bytes / 1024).round()} KiB';
+    if (bytes >= 1024) return '${(bytes / 1024).ceil()} KiB';
     // A file smaller than a kibibyte is counted in bytes: "0 KiB" would be a
     // size nobody can act on.
     return '$bytes B';
@@ -694,18 +710,29 @@ class ComposerModel extends ChangeNotifier {
   /// It runs when the command menu first opens rather than when the thread
   /// opens: a person who never types "/" never pays for the list, and the
   /// agent is not asked the question it would have to answer at every attach.
-  Future<void> loadCommands() async {
-    if (_commandsAsked) return;
+  ///
+  /// It is one future, kept, so a caller that needs the list — the menu opening
+  /// and a typed command both — waits for the same read instead of starting a
+  /// second one.
+  Future<void> loadCommands() {
+    return _commandsLoad ??= _readCommands();
+  }
+
+  Future<void> _readCommands() async {
     final route = _commandsRoute;
-    _commandsAsked = true;
     if (route == null) return;
     _commandsLoading = true;
     _commandsError = null;
+    // The menu says it is loading from this moment: rebuilding it here is what
+    // replaces "No matches" with the loading words before the read returns.
+    _refreshMenu();
     notifyListeners();
     try {
       final list = await route();
+      if (_disposed) return;
       _commands = list.commands;
     } catch (error) {
+      if (_disposed) return;
       _commandsError = _words(error);
     }
     _commandsLoading = false;
@@ -726,7 +753,8 @@ class ComposerModel extends ChangeNotifier {
     if (after != null &&
         before != null &&
         after.source == before.source &&
-        after.query == before.query) {
+        after.query == before.query &&
+        after.loading == before.loading) {
       return;
     }
     _suggestions = after;
@@ -734,7 +762,7 @@ class ComposerModel extends ChangeNotifier {
     // the first moment it is needed.
     if (after != null &&
         after.source == SuggestionSource.command &&
-        !_commandsAsked) {
+        _commandsLoad == null) {
       unawaited(loadCommands());
     }
     notifyListeners();
@@ -762,6 +790,10 @@ class ComposerModel extends ChangeNotifier {
         items: items,
         query: query,
         error: _commandsError,
+        // A list still being read is not one that matched nothing: the menu
+        // says it is loading rather than "No matches", and Enter falls back to
+        // running the line the person typed.
+        loading: _commandsLoading,
       );
     }
     return _fileMenu(text);
@@ -819,7 +851,8 @@ class ComposerModel extends ChangeNotifier {
     // A list that was reloaded keeps the row the keyboard had, unless the list
     // it now shows is shorter than that.
     final selected = _suggestions!.selected;
-    if (selected >= _suggestions!.items.length && _suggestions!.items.isNotEmpty) {
+    if (selected >= _suggestions!.items.length &&
+        _suggestions!.items.isNotEmpty) {
       _suggestions = _suggestions!.withSelected(0);
     }
   }
@@ -847,6 +880,10 @@ class ComposerModel extends ChangeNotifier {
   /// and nothing is run: they read it, change it if they want, and send it. A
   /// headless command runs, with the words that followed its name as
   /// arguments, and its output is drawn under the field.
+  ///
+  /// The words that follow a *partial* name still belong to the command they
+  /// narrowed to: typing "/h models" and choosing /help runs help with
+  /// "models", not help with nothing.
   Future<void> chooseSuggestion(int index) async {
     final menu = _suggestions;
     if (menu == null || menu.items.isEmpty) return;
@@ -856,12 +893,19 @@ class ComposerModel extends ChangeNotifier {
       case SuggestionSource.command:
         final command = _commandNamed(item.value);
         final body = command?.promptBody;
-        if (command?.kind == 'prompt' && body != null && body.isNotEmpty) {
-          view.draft = body;
+        if (body != null && body.isNotEmpty) {
+          // The body is the turn, with the words typed after the name
+          // appended as the terminal appends them.
+          final tail = _argumentTail(_menuText);
+          view.draft = tail.isEmpty ? body : '$body\n\n$tail';
           notifyListeners();
           return;
         }
-        await runCommand(item.value, _argumentsAfter(_menuText, item.value));
+        await runCommand(
+          item.value,
+          _argumentsAfter(_menuText, item.value),
+          line: _menuText,
+        );
       case SuggestionSource.file:
         // A chip is the reference: the "@query" that asked for the file is
         // removed from the text — the path itself is carried in the request,
@@ -904,21 +948,37 @@ class ComposerModel extends ChangeNotifier {
   /// A command refused because a turn is running is not a failure of the
   /// command: the bridge's own words say to wait, and they are drawn as the
   /// composer's failure line, which is where the person is looking.
-  Future<void> runCommand(String name, List<String> args) async {
+  ///
+  /// [line] is the text that asked for it, captured before the round trip: a
+  /// command clears that line and only that line, so a sentence typed while it
+  /// was running is not the command's to erase.
+  Future<void> runCommand(
+    String name,
+    List<String> args, {
+    String? line,
+  }) async {
     final route = _runCommandRoute;
     if (route == null || _readOnly) return;
+    // Captured before the await: the field may have moved on by the answer.
+    final asked = line ?? view.draft;
     _failure = null;
     _lastResult = null;
     _lastResultCommand = null;
     _suggestions = null;
     notifyListeners();
     try {
-      _lastResult = _outputOf(await route(name, args));
+      final result = await route(name, args);
+      // The thread may have closed while the command ran: nothing is left to
+      // draw its answer on.
+      if (_disposed) return;
+      _lastResult = _outputOf(result);
       _lastResultCommand = name;
       // Running a command clears the line that asked for it, so the field is
-      // ready for what comes next.
-      _clearDraft(view.draft);
+      // ready for what comes next. A command transmits no chips, so none are
+      // consumed.
+      _clearDraft(asked);
     } catch (error) {
+      if (_disposed) return;
       _failure = _words(error);
     }
     notifyListeners();
@@ -933,10 +993,24 @@ class ComposerModel extends ChangeNotifier {
   }
 
   /// The words that followed a command's name on the line that ran it.
+  ///
+  /// The name as typed may be a prefix of the command it narrowed to ("/h
+  /// models" choosing /help), and the arguments still belong to that command.
   static List<String> _argumentsAfter(String text, String name) {
     final rest = parseCommandLine(text);
-    if (rest == null || rest.name != name) return const [];
+    if (rest == null || !name.startsWith(rest.name)) return const [];
     return rest.args;
+  }
+
+  /// The words after the command's name as typed: whitespace and quoting kept,
+  /// which is how the terminal appends them to a prompt command's body.
+  static String _argumentTail(String text) {
+    final trimmed = text.trim();
+    if (!trimmed.startsWith('/')) return '';
+    final body = trimmed.substring(1);
+    final name = body.split(RegExp(r'\s+')).first;
+    if (name.length >= body.length) return '';
+    return body.substring(name.length).trim();
   }
 
   /// Takes the running flag from what the session reports, so a screen that
@@ -969,12 +1043,35 @@ class ComposerModel extends ChangeNotifier {
     if (message.isEmpty || _readOnly) return;
     // "/name args" is a command, not a turn: pressing Enter on it runs the
     // command, with the words after its name as its arguments, as the terminal
-    // does.
+    // does. Which method runs it depends on its kind: a prompt command is a
+    // turn the agent would refuse through session/command, so its body is the
+    // turn's text and what followed its name is appended to it.
     final line = parseCommandLine(message);
     if (line != null && offersCommands) {
-      await runCommand(line.name, line.args);
+      // The list is asked for if the menu has not loaded it yet: dispatching
+      // by kind is only possible once the command is known.
+      await loadCommands();
+      final command = _commandNamed(line.name);
+      final body = command?.promptBody;
+      if (body != null && body.isNotEmpty) {
+        final tail = _argumentTail(message);
+        final goal = tail.isEmpty ? body : '$body\n\n$tail';
+        await _sendMessage(goal, clearLine: message);
+        return;
+      }
+      await runCommand(line.name, line.args, line: message);
       return;
     }
+    await _sendMessage(message, clearLine: message);
+  }
+
+  /// Posts [message] as a turn or a steer, clearing [clearLine] once the bridge
+  /// holds it.
+  ///
+  /// [clearLine] is what the person typed, which is not always what was sent: a
+  /// prompt command's body is the turn, but the line that asked for it is what
+  /// the field drew and what may be cleared.
+  Future<void> _sendMessage(String message, {required String clearLine}) async {
     _failure = null;
     // A new send supersedes the last receipt: what a previous send became is
     // not what this one did, and a stale "Queued on …" must not outlive the
@@ -982,11 +1079,12 @@ class ComposerModel extends ChangeNotifier {
     _draftReceipt = null;
     final request = _requestFor(message);
     if (await _records()) {
-      await _sendRecorded(request);
+      await _sendRecorded(request, clearLine: clearLine);
       return;
     }
+    final steer = _running;
     try {
-      if (_running) {
+      if (steer) {
         await _steer(message);
       } else {
         // A prompt that mentions files or carries attachments goes through the
@@ -1002,7 +1100,9 @@ class ComposerModel extends ChangeNotifier {
         // A new turn is not the cancelled one: no request is pending on it.
         _cancellationRequested = false;
       }
-      _clearDraft(message);
+      // Only a prompt transmits the chips: a steer carries text alone, so its
+      // chips stay for the send that will carry them.
+      _clearDraft(clearLine, sent: steer ? null : request);
     } catch (error) {
       _failure = _words(error);
     }
@@ -1019,17 +1119,25 @@ class ComposerModel extends ChangeNotifier {
   /// Only the text the daemon acknowledged is cleared. A person who typed a
   /// further sentence while the request was in flight has already moved past
   /// that revision, and their newer words are not the bridge's to take.
-  void _clearDraft(String acknowledged) {
+  ///
+  /// [sent] is the payload a prompt actually transmitted. Only the mentions and
+  /// attachments in that snapshot are consumed: a chip added while the request
+  /// was in flight was not sent, and a chip on a line that never transmitted it
+  /// — a steer, a headless command — is not the send's either.
+  void _clearDraft(String acknowledged, {PromptRequest? sent}) {
     // Compared without surrounding whitespace: a send trims what it posts, so
     // a draft that differs only by a trailing space is still the text the
     // daemon just acknowledged.
-    if (view.draft.trim() != acknowledged.trim()) return;
-    view.draft = '';
-    // The mentions and attachments travelled with the send, so the composer
-    // starts the next one with none of them.
-    _mentions.clear();
-    _attachments.clear();
-    unawaited(view.clearSharedDraft());
+    if (view.draft.trim() == acknowledged.trim()) {
+      view.draft = '';
+      unawaited(view.clearSharedDraft());
+    }
+    for (final link in sent?.links ?? const <PromptLink>[]) {
+      _mentions.remove(link.path);
+    }
+    for (final file in sent?.attachments ?? const <PromptFile>[]) {
+      _attachments.remove(file);
+    }
   }
 
   /// Sends the draft under a request ID the bridge admits it under.
@@ -1038,7 +1146,10 @@ class ComposerModel extends ChangeNotifier {
   /// is what makes the record survive an answer that never arrives: a retry
   /// reuses the ID, so it resolves the send already made instead of making a
   /// second one.
-  Future<void> _sendRecorded(PromptRequest request) async {
+  Future<void> _sendRecorded(
+    PromptRequest request, {
+    required String clearLine,
+  }) async {
     final steer = _running;
     final record = steer ? _recordSteer : _recordPrompt;
     // A prompt that mentions files or carries attachments is recorded through
@@ -1053,10 +1164,16 @@ class ComposerModel extends ChangeNotifier {
       return;
     }
     final message = request.text;
+    // The whole request is kept with the ID: a retry posts what the ID was
+    // admitted with, mentions and attachments included, rather than the text
+    // alone with the chips already cleared.
     final pending = PendingSend(
       requestID: _newRequestID(),
       text: message,
       steer: steer,
+      // A steer carries text alone, so its pending send names no chips.
+      links: steer ? const [] : request.links ?? const [],
+      attachments: steer ? const [] : request.attachments ?? const [],
     );
     view.pendingSend = pending;
     notifyListeners();
@@ -1064,7 +1181,7 @@ class ComposerModel extends ChangeNotifier {
       final reply = recordRequest != null
           ? await recordRequest(request, pending.requestID)
           : await record!(message, pending.requestID);
-      _takeReply(pending, reply);
+      _takeReply(pending, reply, clearLine: clearLine);
     } catch (error) {
       // The answer never arrived. Whether the bridge admitted the send is
       // exactly what cannot be told from here, so the ID stays with the draft
@@ -1084,7 +1201,11 @@ class ComposerModel extends ChangeNotifier {
   );
 
   /// Records what the bridge's answer to one send means for the draft.
-  void _takeReply(PendingSend pending, SendReply reply) {
+  void _takeReply(
+    PendingSend pending,
+    SendReply reply, {
+    required String clearLine,
+  }) {
     final receipt = reply.receipt;
     // Every answer supersedes the last receipt: what a previous send became is
     // not what this one did.
@@ -1100,7 +1221,7 @@ class ComposerModel extends ChangeNotifier {
         drainID: reply.drainID,
       );
       view.pendingSend = null;
-      _clearDraft(pending.text);
+      _clearDraft(clearLine, sent: pending.request);
       return;
     }
     if (reply.draining) {
@@ -1163,7 +1284,7 @@ class ComposerModel extends ChangeNotifier {
     view.pendingSend = pending.withStanding(
       reply.replayed ? SendStanding.replayed : SendStanding.accepted,
     );
-    _clearDraft(pending.text);
+    _clearDraft(clearLine, sent: pending.request);
     if (!pending.steer) {
       _running = true;
       _cancellationRequested = false;
@@ -1188,7 +1309,12 @@ class ComposerModel extends ChangeNotifier {
     final pending = view.pendingSend;
     if (pending == null || _readOnly) return;
     final record = pending.steer ? _recordSteer : _recordPrompt;
-    if (record == null) return;
+    // A retry posts the whole request the ID was admitted with, through the
+    // same route the first attempt used: retrying a prompt with its text alone
+    // would start a turn without the mentions and attachments, then clear
+    // their chips as though they had been sent.
+    final recordRequest = pending.steer ? null : _recordPromptRequestRoute;
+    if (record == null && recordRequest == null) return;
     _failure = null;
     // A retry is a fresh attempt at the send: the last receipt described the
     // answer that made this retry necessary, and is superseded by this one.
@@ -1209,8 +1335,10 @@ class ComposerModel extends ChangeNotifier {
     view.pendingSend = pending.withStanding(SendStanding.sending);
     notifyListeners();
     try {
-      final reply = await record(pending.text, pending.requestID);
-      _takeReply(pending, reply);
+      final reply = recordRequest != null
+          ? await recordRequest(pending.request, pending.requestID)
+          : await record!(pending.text, pending.requestID);
+      _takeReply(pending, reply, clearLine: pending.text);
     } catch (error) {
       _failure = _words(error);
       view.pendingSend = pending.withStanding(SendStanding.unknown);

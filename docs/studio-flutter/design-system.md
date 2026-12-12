@@ -228,7 +228,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
 | `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`) |
 | `Menu` | A popover of choices | Each item is a name and one line of explanation |
-| `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Empty says `No matches`. Not a menu of commands to run from a page — that is `Menu` |
+| `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most |
 | `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
@@ -651,15 +651,19 @@ typing — a command after `/`, a file after `@` — with the selected row fille
 in `selected`, a mono title and one muted line under it.
 
 When to use it: a field that offers completions as it is typed, so far only a
-thread's `Composer`. It is stateless: the caller owns the text and the
-selection, and the component reports a move, a choice and a dismissal.
+thread's `Composer`. The caller owns the text and the selection, and the
+component reports a move, a choice and a dismissal. It holds one piece of state
+of its own: the scroll that keeps the selected row visible.
 
 Its behaviour: the panel takes focus when it opens, so the keystroke that
 opened it and the arrows after it reach the list and not the field. Arrow down
-and arrow up move the selection and wrap at the ends; Enter chooses the
-selected row; Escape closes it. A pointer may choose any row, so the list is
-never keyboard-only. An empty list is the words `No matches` in `small`
-`muted`, never an empty bordered box.
+and arrow up move the selection and wrap at the ends; when the list is taller
+than eight rows it scrolls the least it can so the selected row stays visible,
+so Enter never chooses a row the person cannot see. Enter chooses the selected
+row; Escape closes it. A pointer may choose any row, so the list is never
+keyboard-only. An empty list is the words `No matches` in `small` `muted`,
+never an empty bordered box; a list still being read says `Loading…` instead,
+because "no matches" is a fact about a list that was read.
 
 What it must not be used for:
 

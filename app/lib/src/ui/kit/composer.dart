@@ -238,7 +238,9 @@ class Composer extends StatelessWidget {
                 bindings: suggestions == null
                     ? const <ShortcutActivator, VoidCallback>{}
                     : <ShortcutActivator, VoidCallback>{
-                        const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+                        const SingleActivator(
+                          LogicalKeyboardKey.arrowDown,
+                        ): () =>
                             onSuggestionMove?.call(1),
                         const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
                             onSuggestionMove?.call(-1),

@@ -105,10 +105,7 @@ class _Row extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (text != null && text.isNotEmpty)
-            Expanded(
-              flex: 2,
-              child: Text(text, style: e.mono, maxLines: 2),
-            ),
+            Expanded(flex: 2, child: Text(text, style: e.mono, maxLines: 2)),
           if (detail != null && detail.isNotEmpty) ...[
             if (text != null && text.isNotEmpty)
               const SizedBox(width: Space.s12),

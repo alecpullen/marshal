@@ -176,7 +176,15 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 },
                 onSuggestionChoose: () {
                   final menu = model.suggestions;
-                  if (menu == null || menu.items.isEmpty) return;
+                  if (menu == null || menu.items.isEmpty) {
+                    // Nothing to choose — a list that failed, or one still
+                    // being read. Enter is the person asking for the line they
+                    // typed, so it runs it rather than being swallowed by a
+                    // menu with no rows.
+                    model.dismissSuggestions();
+                    if (!model.readOnly) unawaited(model.send(_text.text));
+                    return;
+                  }
                   unawaited(model.chooseSuggestion(menu.selected));
                 },
                 onSuggestionDismiss: model.dismissSuggestions,
@@ -192,7 +200,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
                     ComposerChip(
                       label:
                           '${file.name} · '
-                          '${ComposerModel.sizeWords(file.text.length)}',
+                          '${ComposerModel.sizeWords(ComposerModel.attachmentBytes(file))}',
                       tooltip: 'Attached text file',
                       onRemove: () => model.removeAttachment(index),
                     ),
@@ -353,6 +361,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
             Suggestion(title: item.title, detail: item.detail),
         ],
         selected: menu.selected,
+        loading: menu.loading,
         onChoose: (index) => unawaited(model.chooseSuggestion(index)),
         onMove: model.moveSuggestion,
         onCancel: model.dismissSuggestions,

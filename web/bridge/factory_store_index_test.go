@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -275,5 +277,87 @@ func TestCorruptRecordAtAnIndexedOffsetIsReported(t *testing.T) {
 	// one request's record being unreadable does not take the journal away.
 	if got, e := s.Get(a.ID); e != nil || got.Version != a.Version {
 		t.Fatalf("the live item went away with the record: %v %+v", e, got)
+	}
+}
+
+// TestReplayMemoryTracksLiveItemsNotTheJournal checks what a store costs in
+// memory after open: the items it holds and one small index entry per request,
+// not a copy of every record the journal has ever held.
+//
+// The item is one whose history grows with each record — one history event
+// whose message grows by one step per record — so every record carries a longer
+// item than the record before it and the journal grows with the square of the
+// record count. That is the shape strix's journal had (7,656 records, the last
+// 1.3 MB); the step keeps it to a few tens of megabytes here rather than the
+// 170 MB a new history event per record would take.
+func TestReplayMemoryTracksLiveItemsNotTheJournal(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a generated journal of 2,000 records")
+	}
+	const records = 2000
+	const step = 8
+	dir := t.TempDir()
+	s, e := OpenFactoryStore(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	now := time.Now().UTC()
+	item, e := s.Create(factoryReqNamed("create", "one"), now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	growth := strings.Repeat("m", step)
+	for n := 1; n < records; n++ {
+		command := json.RawMessage(`{"kind":"note","n":` + strconv.Itoa(n) + `}`)
+		if _, e := s.Update(item.ID, "u"+strconv.Itoa(n), uint64(n), command, func(i *FactoryItem) error {
+			if len(i.History) == 0 {
+				i.History = append(i.History, FactoryEvent{Sequence: 1, At: now, Kind: "note"})
+			}
+			i.History[0].Message += growth
+			return nil
+		}, now); e != nil {
+			t.Fatalf("record %d: %v", n, e)
+		}
+	}
+	if e := s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	s = nil
+	journal, e := os.Stat(filepath.Join(dir, "journal.jsonl"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	// A journal this size held every version of one growing item.
+	if journal.Size() < 12<<20 {
+		t.Fatalf("the journal is %d bytes, too small to tell the index from the records", journal.Size())
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	replayed, e := OpenFactoryStore(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer replayed.Close()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	held := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	live, e := replayed.Get(item.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	liveBytes, e := json.Marshal(live)
+	if e != nil {
+		t.Fatal(e)
+	}
+	// The budget: the one item the store holds, four times over for the copies
+	// replay makes on the way, plus a generous kilobyte per index entry.
+	budget := 4*int64(len(liveBytes)) + int64(records)*1024
+	t.Logf("journal %d bytes, live item %d bytes, %d requests, heap after replay %d bytes", journal.Size(), len(liveBytes), len(replayed.requests), held)
+	if held > budget {
+		t.Fatalf("replay kept %d bytes: more than %d, which is the live item plus the index", held, budget)
+	}
+	if held > journal.Size()/4 {
+		t.Fatalf("replay kept %d bytes of a %d byte journal: memory follows the journal, not the items", held, journal.Size())
 	}
 }

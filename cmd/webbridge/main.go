@@ -1512,6 +1512,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if webSrv != nil {
 			_ = webSrv.Close()
 		}
+		if previewSrv != nil {
+			// The preview listener is a third listener on the same
+			// process: left open it keeps the port bound and this
+			// function returning with the proxy still answering.
+			_ = previewSrv.Close()
+		}
 		shutdownFactory()
 		fleet.Close()
 		return err

@@ -755,6 +755,55 @@ func TestService_RestoreLeavesExtraFilesAndRefusesSymlinkDestination(t *testing.
 	}
 }
 
+// TestRestoreSnapshotPreValidatesBeforeMutatingWorktree pins that a restore
+// validates the whole tree before writing anything. The symlink sits at the last
+// path the tree restores, so a loop that validated as it went would already have
+// rewritten a.txt before discovering it.
+func TestRestoreSnapshotPreValidatesBeforeMutatingWorktree(t *testing.T) {
+	requireServiceGit(t)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a-snapshot"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b-snapshot"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(t.TempDir(), dir, 2_000_000, nil, testLogger())
+	hash, err := svc.Track(context.Background())
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+
+	// Diverge both files, then replace the second with a symlink out of the
+	// workspace.
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a-live"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "victim.txt")
+	if err := os.WriteFile(outside, []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "b.txt")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	err = svc.Restore(context.Background(), hash)
+	if !errors.Is(err, ErrSymlinkEscape) {
+		t.Fatalf("Restore = %v, want ErrSymlinkEscape", err)
+	}
+	// The refusal came before any write: a.txt still holds its live bytes.
+	if data, _ := os.ReadFile(filepath.Join(dir, "a.txt")); string(data) != "a-live" {
+		t.Fatalf("a.txt = %q, want the pre-restore bytes; the restore mutated the worktree before validating", data)
+	}
+	if data, _ := os.ReadFile(outside); string(data) != "untouched" {
+		t.Fatalf("restore wrote through a symlink: victim is %q", data)
+	}
+}
+
 // Rooted must keep working: it is what the runtime actually wires up, and it
 // resolves a service per active root.
 func TestRootedTrackDiffRestoreThroughNewPath(t *testing.T) {

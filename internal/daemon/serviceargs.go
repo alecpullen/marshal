@@ -103,3 +103,71 @@ func serviceArgsFromUnit(path string, argv []string, inst Instance, dir string) 
 	}
 	return entry.Args, nil
 }
+
+// restartOwned are the service flags a restart writes itself, so a unit and a
+// running daemon are expected to differ in them: --marshal-bin is rewritten to
+// the verified pair's host marshal, and --studio-dir is pinned to the Studio
+// the retiring daemon resolved. Reporting them would make every managed daemon
+// look permanently out of date.
+var restartOwned = map[string]bool{"--marshal-bin": true, "--studio-dir": true}
+
+// PendingServiceArgs compares the arguments an instance's installed unit runs
+// webbridge with against the ones the running daemon was started with, and
+// answers the flags whose values differ: what the next restart applies
+// (fast-restart R9, decision 4).
+//
+// Both lists are flags only, without the program: a managed daemon runs the
+// staged pair's copy of webbridge rather than the installed one, so the two
+// name different files by design and the program is not a flag to compare.
+func PendingServiceArgs(installed, running []string) []PendingArg {
+	unitOrder, unit := serviceFlags(installed)
+	runOrder, run := serviceFlags(running)
+	var pending []PendingArg
+	seen := make(map[string]bool, len(unitOrder))
+	for _, flag := range unitOrder {
+		seen[flag] = true
+		if restartOwned[flag] {
+			continue
+		}
+		have, want := strings.Join(run[flag], " "), strings.Join(unit[flag], " ")
+		if have != want {
+			pending = append(pending, PendingArg{Flag: flag, Running: have, Installed: want})
+		}
+	}
+	// A flag the unit dropped applies too: the next restart runs without it.
+	for _, flag := range runOrder {
+		if seen[flag] || restartOwned[flag] {
+			continue
+		}
+		pending = append(pending, PendingArg{Flag: flag, Running: strings.Join(run[flag], " ")})
+	}
+	return pending
+}
+
+// serviceFlags parses a service argument list into the flags it names, in the
+// order each first appears, with every value it carries. A flag is a token
+// beginning with "--"; "--flag=value" carries its own value, and a following
+// token that is not itself a flag is the value. webbridge takes no positional
+// arguments, so that reading is exact.
+func serviceFlags(args []string) (order []string, values map[string][]string) {
+	values = make(map[string][]string, len(args)/2)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "--") {
+			continue
+		}
+		name, value, inline := arg, "", false
+		if key, v, ok := strings.Cut(arg, "="); ok {
+			name, value, inline = key, v, true
+		}
+		if _, seen := values[name]; !seen {
+			order = append(order, name)
+		}
+		if !inline && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+			value = args[i+1]
+			i++
+		}
+		values[name] = append(values[name], value)
+	}
+	return order, values
+}

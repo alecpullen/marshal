@@ -4858,6 +4858,7 @@ class DaemonInfo {
     this.studioDir,
     this.recovery,
     this.checks,
+    this.serviceArgs,
   });
 
   final String version;
@@ -4922,6 +4923,12 @@ class DaemonInfo {
   /// client shows the surface only where the daemon fills it, and it holds
   /// no secret of any kind.
   final List<DaemonCheck>? checks;
+  /// ServiceArgs are the arguments this process was started with, its program
+  /// omitted: what `marshal daemon status` compares the installed unit's own
+  /// against, so a flag an operator changed in the unit is reported as what
+  /// the next restart applies rather than staying silent (fast-restart R9).
+  /// It is absent on a daemon older than the field.
+  final List<String>? serviceArgs;
 
   factory DaemonInfo.fromJson(Map<String, dynamic> json) {
     return DaemonInfo(
@@ -4975,6 +4982,10 @@ class DaemonInfo {
         json['checks'],
         (value) => _object(value, DaemonCheck.fromJson),
       ),
+      serviceArgs: _listOrNull(
+        json['serviceArgs'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -5027,6 +5038,9 @@ class DaemonInfo {
       json['checks'] = [
         for (final value in checks!) value.toJson(),
       ];
+    }
+    if (serviceArgs != null) {
+      json['serviceArgs'] = serviceArgs!;
     }
     return json;
   }

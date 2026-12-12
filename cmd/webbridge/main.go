@@ -1386,6 +1386,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Socket:    cfg.socket,
 		WebListen: webListen,
 		WebError:  webErr,
+		// The arguments this process was started with, so `marshal daemon
+		// status` can say which of them the installed unit now asks for
+		// differently (fast-restart R9, decision 4).
+		ServiceArgs: append([]string(nil), args...),
 	})
 	// The Studio's durable-restart actions answer only where this destination's
 	// own config opted in ([daemon] studio_drain_control). The setting is read

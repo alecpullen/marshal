@@ -57,6 +57,12 @@ type DaemonInfo struct {
 	// client shows the surface only where the daemon fills it, and it holds
 	// no secret of any kind.
 	Checks []DaemonCheck `json:"checks,omitempty"`
+	// ServiceArgs are the arguments this process was started with, its program
+	// omitted: what `marshal daemon status` compares the installed unit's own
+	// against, so a flag an operator changed in the unit is reported as what
+	// the next restart applies rather than staying silent (fast-restart R9).
+	// It is absent on a daemon older than the field.
+	ServiceArgs []string `json:"serviceArgs,omitempty"`
 }
 
 // DaemonCheck is one server setup check as GET /api/daemon reports it. The

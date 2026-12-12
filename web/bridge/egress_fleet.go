@@ -53,10 +53,13 @@ func (f *Fleet) egressRuntimeName() (string, bool) {
 var egressSecretRefresh = time.Minute
 
 func (f *Fleet) StartEgress(ctx context.Context) (err error) {
+	f.egressMu.Lock()
 	if f.egress != nil {
+		// Read under the mutex: a concurrent Start has already published a
+		// proxy, and returning here must not race with that write.
+		f.egressMu.Unlock()
 		return nil
 	}
-	f.egressMu.Lock()
 	f.egressWanted = true
 	f.egressMu.Unlock()
 	defer func() {
@@ -153,6 +156,12 @@ func (f *Fleet) ensureSidecar(ctx context.Context, h *egressHost, rt string) err
 		outside = "podman"
 	}
 	if out, err := f.runRuntime(rt, "network", "connect", outside, egressContainer); err != nil {
+		// The sidecar was started but cannot reach outside, so it can
+		// serve nothing. Remove it rather than leave a `marshal-egress`
+		// container behind under a name every later setup will refuse to
+		// reuse, which would also make the next start fail with a name
+		// conflict.
+		_, _ = f.runRuntime(rt, "rm", "-f", egressContainer)
 		return fmt.Errorf("connect %s to %s: %w (%s)", egressContainer, outside, err, out)
 	}
 	if !f.readPreviewPort(h, rt) {
@@ -293,17 +302,23 @@ func (f *Fleet) monitorSidecar(h *egressHost, rt string, interval time.Duration)
 func (f *Fleet) egressPrepare(ctx context.Context, a Agent) (egressWiring, bool, error) {
 	h := f.egress
 	if h == nil {
-		// Egress was asked for but the proxy is not running. A workspace
-		// that restricts the network or injects credentials must not get
-		// an unrestricted agent instead, so refuse; open workspaces keep
-		// working as they did before the proxy existed.
-		if err := f.egressDown(); err != nil && f.workspaceEgress != nil {
+		// The proxy is not running. A workspace that restricts the network
+		// or injects credentials must not get an unrestricted agent instead,
+		// so refuse; open workspaces keep working as they did before the
+		// proxy existed. This is checked whichever way the bridge was
+		// started: --egress=off is not a licence to run a workspace outside
+		// the policy that workspace declares.
+		if f.workspaceEgress != nil {
 			_, spec, werr := f.workspaceEgress(ctx, a)
 			if werr != nil {
 				return egressWiring{}, false, werr
 			}
 			if spec.Mode == EgressModeAllowlist || spec.Mode == EgressModeOff || len(spec.Inject) > 0 {
-				return egressWiring{}, false, fmt.Errorf("agent %s needs the egress proxy (network policy %q) but it is not running: %w", a.ID, spec.Mode, err)
+				err := f.egressDown()
+				if err == nil {
+					err = errors.New("egress proxy is not running")
+				}
+				return egressWiring{}, false, fmt.Errorf("agent %s needs the egress proxy (network policy %q, %d injected hosts) but it is not running; start the bridge with --egress: %w", a.ID, spec.Mode, len(spec.Inject), err)
 			}
 		}
 		return egressWiring{}, false, nil
@@ -330,6 +345,23 @@ func (f *Fleet) egressPrepare(ctx context.Context, a Agent) (egressWiring, bool,
 	return w, true, nil
 }
 
+// egressSetupWiring prepares the proxy for a workspace's one-shot [setup].run
+// container, so the setup command reaches the network under the same policy as
+// the agent it is preparing. ok is false when there is no proxy; the returned
+// cleanup removes the registration again, so the agent's own wiring starts from
+// a clean entry rather than from a policy the setup step left behind.
+func (f *Fleet) egressSetupWiring(ctx context.Context, a Agent) (egressWiring, func(), bool, error) {
+	w, ok, err := f.egressPrepare(ctx, a)
+	if err != nil || !ok {
+		return egressWiring{}, func() {}, ok, err
+	}
+	return w, func() {
+		if h := f.egress; h != nil {
+			h.remove(a.ID)
+		}
+	}, true, nil
+}
+
 // egressWire registers id with the proxy and returns the env, network
 // and mounts that make a container use it. pin names the CA generation to
 // keep when one is recorded (a reattached agent, an adopted pool
@@ -345,8 +377,15 @@ func (f *Fleet) egressWire(ctx context.Context, a Agent, ws string, spec EgressS
 	}
 	w := egressWiring{Env: h.proxyEnv(id, token)}
 	h.mu.Lock()
-	injecting := len(h.agents[id].policy.Inject) > 0
+	ag, registered := h.agents[id]
+	injecting := registered && len(ag.policy.Inject) > 0
 	h.mu.Unlock()
+	if !registered {
+		// The agent was removed between registering it and reading what it
+		// was registered with — a concurrent stop, or the sidecar's own
+		// teardown. There is no policy to build wiring from.
+		return egressWiring{}, fmt.Errorf("agent %s was removed from the egress proxy while it was being wired", id)
+	}
 	if injecting {
 		ca, err := f.caFor(ctx, ws)
 		if err != nil {

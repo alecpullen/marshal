@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,7 +113,7 @@ func (m *Manager) ReclaimForAdmission(ctx context.Context, cat *Catalog, needed 
 		return nil, err
 	}
 
-	state := &reclaimState{attempted: make(map[string]bool)}
+	state := &reclaimState{attempted: make(map[string]bool), sealed: make(map[string]bool)}
 
 	// Phase A: workspace pressure, searched in this workspace only.
 	workspace := m.reclaimUntil(ctx, reclaimScope{
@@ -137,6 +139,13 @@ func (m *Manager) ReclaimForAdmission(ctx context.Context, cat *Catalog, needed 
 
 	// Phase B: global and free-space pressure, searched across every managed
 	// workspace and ordered by last publication.
+	//
+	// This phase may also SEAL another workspace's unprotected active
+	// generation. An active generation is never reclaimable, so a store left
+	// behind by an ephemeral worktree — which nothing will ever seal — would
+	// otherwise pin global storage forever and turn a global shortfall into a
+	// permanent budget_exhausted. `currentWorkspace` is what keeps the caller's
+	// own capture target out of reach.
 	global := m.reclaimUntil(ctx, reclaimScope{
 		storeOK: func(usage *StoreUsage) bool {
 			if usage.GlobalAllocated+needed > limits.GlobalMaxBytes {
@@ -144,8 +153,10 @@ func (m *Manager) ReclaimForAdmission(ctx context.Context, cat *Catalog, needed 
 			}
 			return freeSpaceFits(m, needed)
 		},
-		exclude: excludeGenerationID,
-		cause:   "global pressure",
+		exclude:          excludeGenerationID,
+		cause:            "global pressure",
+		currentWorkspace: cat.Workspace(),
+		sealInactive:     true,
 	}, state)
 	if global == nil {
 		return nil, m.storeErrorf(ReasonUnreadableFile, m.Root(),
@@ -167,6 +178,17 @@ type reclaimScope struct {
 	workspaceOK func(wsAllocated int64) bool
 	// storeOK reports whether the store-level pressures are still unmet.
 	storeOK func(usage *StoreUsage) bool
+	// currentWorkspace is the workspace whose capture is asking for room. Its
+	// active generation and its store directory are never touched by this
+	// scope's sealing step, because another capture may be about to write into
+	// them.
+	currentWorkspace string
+	// sealInactive allows this scope to seal another workspace's unprotected
+	// active generation when nothing already sealed is eligible. Only global
+	// pressure sets it: an active generation is never reclaimable, and an
+	// ephemeral worktree store is left active forever, so without this step
+	// those stores can never relieve a global shortfall.
+	sealInactive bool
 }
 
 // reclaimState carries what one reclamation pass has learned across its phases,
@@ -175,6 +197,10 @@ type reclaimState struct {
 	// attempted records generations already tried, so a failed removal is not
 	// retried forever within one pass.
 	attempted map[string]bool
+	// sealed records the active generations this pass has already sealed, so a
+	// seal that did not lead to a reclaim is not attempted again in the same
+	// pass.
+	sealed map[string]bool
 	// workspaceShort records whether the per-workspace ceiling was ever the
 	// binding constraint in this pass.
 	workspaceShort bool
@@ -206,7 +232,21 @@ func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *r
 		}
 		candidates := m.reclaimCandidates(ctx, scope, usage, state.attempted)
 		if len(candidates) == 0 {
-			return reclaimed
+			// Nothing already sealed is eligible. Under global pressure the
+			// store may still be able to relieve itself: an active generation
+			// is never reclaimable, and a store left behind by an ephemeral or
+			// deleted worktree stays GenerationActive forever, so without
+			// sealing one there is nothing global pressure could ever take.
+			if !scope.sealInactive {
+				return reclaimed
+			}
+			if !m.sealOneInactive(ctx, scope, usage, state) {
+				return reclaimed
+			}
+			// The seal changed the store, so the next iteration re-measures and
+			// finds the newly sealed generation through the ordinary candidate
+			// path — which keeps every eligibility rule in exactly one place.
+			continue
 		}
 		removed := false
 		for _, cand := range candidates {
@@ -223,6 +263,10 @@ func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *r
 			}
 			reclaimed = append(reclaimed, cand.id)
 			removed = true
+			// A store whose checkout no longer exists is removed entirely once
+			// its last generation is gone, so every later whole-root scan stops
+			// walking a directory that can never hold anything again.
+			m.pruneDeadWorkspaceAfterReclaim(cand)
 			// Re-measure immediately rather than deducting the estimate:
 			// whether the removal actually relieved the pressure is a
 			// measurement, not a deduction.
@@ -233,6 +277,224 @@ func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *r
 		}
 	}
 	return reclaimed
+}
+
+// sealOneInactive seals one unprotected active generation that global pressure
+// may take, and reports whether it sealed anything.
+func (m *Manager) sealOneInactive(ctx context.Context, scope reclaimScope, usage *StoreUsage, state *reclaimState) bool {
+	for _, cand := range m.sealCandidates(ctx, scope, usage, state.sealed) {
+		if err := ctx.Err(); err != nil {
+			return false
+		}
+		key := cand.workspace + "\x00" + cand.id
+		// Remember the attempt BEFORE making it, so a seal that fails can never
+		// be retried in the same pass and spin the loop.
+		state.sealed[key] = true
+		cat, err := m.Catalog(cand.workspace)
+		if err != nil {
+			continue
+		}
+		if err := cat.SealGeneration(cand.id); err != nil {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// sealCandidate is an active generation global pressure may seal so that its
+// workspace's history becomes eligible for whole-generation reclamation.
+type sealCandidate struct {
+	workspace string
+	id        string
+	order     string
+	// deadRoot is set when the workspace's checkout no longer exists on disk.
+	// Those stores are cleared first: nothing can capture into them again, so
+	// sealing one costs no rollback point anyone is still writing.
+	deadRoot bool
+}
+
+// sealCandidates returns the active generations global pressure may seal, in
+// the order it may seal them: a deleted checkout's store first, then the oldest
+// inactive workspace's — which is the design's stated priority for relieving a
+// global shortfall.
+//
+// The exclusions are the ones that keep this step from destroying history the
+// store cannot prove is disposable:
+//
+//   - the caller's own workspace, whose generation another capture may be about
+//     to write into;
+//   - a workspace with an in-flight capture recorded in its manifest;
+//   - a protected generation, or one whose listing disagrees with the
+//     manifest, or whose refs cannot be read;
+//   - the generation the caller excluded (normally its own target).
+func (m *Manager) sealCandidates(ctx context.Context, scope reclaimScope, usage *StoreUsage, sealed map[string]bool) []sealCandidate {
+	var out []sealCandidate
+	for _, ws := range scopeWorkspaces(reclaimScope{}, usage) {
+		if err := ctx.Err(); err != nil {
+			return out
+		}
+		if ws == scope.currentWorkspace {
+			continue
+		}
+		cat, err := m.Catalog(ws)
+		if err != nil {
+			continue
+		}
+		man, err := cat.Load()
+		if err != nil || man == nil {
+			// A corrupt or absent manifest quarantines the workspace: nothing
+			// durable describes its generations.
+			continue
+		}
+		if man.Capture != nil {
+			// A capture is in flight, so the active generation is a live write
+			// target and sealing it would interrupt one that is already running.
+			continue
+		}
+		rec := man.Active()
+		if rec == nil || rec.ID == scope.exclude || rec.IsProtected() {
+			continue
+		}
+		if rec.State != GenerationActive {
+			// Anything else is reconciliation's business, not pressure's.
+			continue
+		}
+		if sealed[ws+"\x00"+rec.ID] {
+			continue
+		}
+		gens := usage.Generations[ws]
+		if gens == nil {
+			continue
+		}
+		gu := gens.ByID[rec.ID]
+		if gu == nil || !gu.Listed || gu.Protected || gu.Refs < 0 {
+			// Not measured, not listed, protected, or with unreadable refs:
+			// the store cannot state that this history is disposable.
+			continue
+		}
+		out = append(out, sealCandidate{
+			workspace: ws,
+			id:        rec.ID,
+			order:     generationOrderKey(rec),
+			deadRoot:  workspaceRootMissing(man.Root),
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].deadRoot != out[j].deadRoot {
+			return out[i].deadRoot
+		}
+		if out[i].order != out[j].order {
+			return out[i].order < out[j].order
+		}
+		if out[i].id != out[j].id {
+			return out[i].id < out[j].id
+		}
+		return out[i].workspace < out[j].workspace
+	})
+	return out
+}
+
+// workspaceRootMissing reports whether the checkout a manifest names is gone.
+//
+// Only a definite "it is not there" counts. A permission error, an I/O error or
+// any other transient failure returns false, because treating an unreadable
+// path as a deleted one would authorise destroying a live workspace's history
+// over a stat that failed for an unrelated reason.
+func workspaceRootMissing(root string) bool {
+	if root == "" {
+		return false
+	}
+	_, err := os.Lstat(root)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// pruneDeadWorkspaceAfterReclaim removes a deleted checkout's store directory
+// once it holds nothing at all. It is best-effort: a store that cannot be
+// removed is left for the next pass, and the reclamation that just succeeded is
+// never rolled back because of it.
+func (m *Manager) pruneDeadWorkspaceAfterReclaim(cand reclaimCandidate) {
+	cat, err := m.Catalog(cand.workspace)
+	if err != nil {
+		return
+	}
+	_ = m.removeEmptyDeadWorkspace(cat)
+}
+
+// removeEmptyDeadWorkspace removes a workspace's versioned store directory when
+// its checkout no longer exists and it holds no generation, no capture, and no
+// manifest of its own.
+//
+// The point is `UsageContext`: it walks every directory under the store root,
+// and a machine that accumulated hundreds of dead one-generation stores made
+// that walk visible (17–21s). Removing the directory is safe only under all of
+// the conditions above — an empty, unowned directory is exactly the case in
+// which nothing can restore from it.
+func (m *Manager) removeEmptyDeadWorkspace(cat *Catalog) error {
+	if cat == nil {
+		return nil
+	}
+	man, err := cat.Load()
+	if err != nil {
+		// An unreadable manifest quarantines the workspace from removal.
+		return nil
+	}
+	if man == nil || len(man.Generations) != 0 || man.Capture != nil {
+		return nil
+	}
+	if !workspaceRootMissing(man.Root) {
+		return nil
+	}
+	if err := os.RemoveAll(cat.Root()); err != nil {
+		return m.storeError(ReasonUnreadableFile, cat.Root(), err)
+	}
+	return nil
+}
+
+// SealWorkspace seals the active generation of the managed store for
+// workspaceRoot, if one exists and has no in-flight capture, so an ephemeral
+// worktree store becomes immediately eligible for oldest-first reclamation
+// without losing the rollback history it already holds.
+//
+// A workspace with no store is a no-op: sealing is deliberately not a reason to
+// create one. The store lock is taken here when the caller does not already
+// hold it, so a lifecycle path that only owns the workspace record can still
+// make the store reclaimable.
+func (m *Manager) SealWorkspace(ctx context.Context, workspaceRoot string) error {
+	if err := ctx.Err(); err != nil {
+		return interruptedCapture(err)
+	}
+	if strings.TrimSpace(workspaceRoot) == "" {
+		return nil
+	}
+	owned := m.Owned()
+	if !owned {
+		if _, err := m.Acquire(ctx); err != nil {
+			return err
+		}
+		defer func() { _ = m.Release() }()
+	}
+	cat, err := m.CatalogForRoot(workspaceRoot)
+	if err != nil {
+		return err
+	}
+	if !catalogDirExists(cat.Root()) {
+		return nil
+	}
+	man, err := cat.Load()
+	if err != nil {
+		return err
+	}
+	if man == nil || man.ActiveID == "" || man.Capture != nil {
+		// No store, nothing active, or a capture in flight: there is nothing
+		// this call may safely seal.
+		return nil
+	}
+	rec := man.Active()
+	if rec == nil || rec.IsProtected() {
+		return nil
+	}
+	return cat.SealGeneration(man.ActiveID)
 }
 
 // scopeNeedsReclaim reports whether the scope's pressure is still unmet.
@@ -477,7 +739,7 @@ func (m *Manager) reclaimExpired(ctx context.Context, scopeWorkspace string, ret
 		if err != nil {
 			return nil, err
 		}
-		return report, m.reclaimExpiredWorkspace(ctx, cat, cutoff, report)
+		return report, m.reclaimExpiredWorkspace(ctx, cat, cutoff, report, false)
 	}
 
 	usage, err := m.UsageContext(ctx)
@@ -492,9 +754,15 @@ func (m *Manager) reclaimExpired(ctx context.Context, scopeWorkspace string, ret
 		if err != nil {
 			continue
 		}
-		if err := m.reclaimExpiredWorkspace(ctx, cat, cutoff, report); err != nil {
+		// The whole-root pass is the one place that may also finish off a
+		// deleted checkout's store: an ephemeral worktree's active generation
+		// that never published, and whose checkout is gone, is history nobody
+		// can roll back to, and leaving it active keeps the whole workspace
+		// directory alive for every later scan to walk.
+		if err := m.reclaimExpiredWorkspace(ctx, cat, cutoff, report, true); err != nil {
 			return nil, err
 		}
+		_ = m.removeEmptyDeadWorkspace(cat)
 	}
 	return report, nil
 }
@@ -507,7 +775,12 @@ func (m *Manager) reclaimExpired(ctx context.Context, scopeWorkspace string, ret
 // it here is exactly that, and it is done only when every snapshot the
 // generation holds has ALREADY expired, so the seal changes nothing about which
 // rollback points survive.
-func (m *Manager) reclaimExpiredWorkspace(ctx context.Context, cat *Catalog, cutoff int64, report *ReclaimReport) error {
+//
+// pruneDead additionally allows a deleted checkout's EMPTY active generation to
+// be sealed, which is the one case where a generation with no snapshots at all
+// is taken: nothing can capture into a store whose checkout is gone, so the
+// seal can never interrupt a live workspace.
+func (m *Manager) reclaimExpiredWorkspace(ctx context.Context, cat *Catalog, cutoff int64, report *ReclaimReport, pruneDead bool) error {
 	// Two passes: the first seals any fully expired active generation, the
 	// second reclaims the generations that are now eligible.
 	for pass := 0; pass < 2; pass++ {
@@ -522,7 +795,7 @@ func (m *Manager) reclaimExpiredWorkspace(ctx context.Context, cat *Catalog, cut
 			// Corrupt or absent: quarantined from reclamation.
 			return nil
 		}
-		candidates, err := m.expiredCandidates(ctx, cat, man, gens, cutoff)
+		candidates, err := m.expiredCandidates(ctx, cat, man, gens, cutoff, pruneDead)
 		if err != nil {
 			return err
 		}
@@ -588,7 +861,7 @@ type expiredCandidate struct {
 // discard that recent rollback point without the user ever having asked for the
 // generation to go.
 func (m *Manager) expiredCandidates(ctx context.Context, cat *Catalog, man *Manifest,
-	gens *WorkspaceGenerations, cutoff int64) ([]expiredCandidate, error) {
+	gens *WorkspaceGenerations, cutoff int64, pruneDead bool) ([]expiredCandidate, error) {
 
 	if man == nil || gens == nil {
 		return nil, nil
@@ -631,10 +904,15 @@ func (m *Manager) expiredCandidates(ctx context.Context, cat *Catalog, man *Mani
 			return nil, err
 		}
 		if len(times) == 0 && active {
-			// An active generation holding no snapshots at all is left alone:
-			// nothing in it has expired, and sealing it would only interrupt
-			// the workspace's capture target.
-			continue
+			// An active generation holding no snapshots at all is normally left
+			// alone: nothing in it has expired, and sealing it would only
+			// interrupt the workspace's capture target. The exception is a
+			// store whose checkout no longer exists — nothing will ever
+			// capture into it again, so its empty active generation is the only
+			// thing keeping the directory alive for every later scan to walk.
+			if !(pruneDead && workspaceRootMissing(man.Root)) {
+				continue
+			}
 		}
 		if !allBefore(times, cutoff) {
 			continue

@@ -83,7 +83,8 @@ func classifyGitDestructive(op *ShellOperation) {
 	case "restore", "checkout", "switch":
 		op.Effects |= ShellDestructive
 	case "branch":
-		if hasFlag(op, "-D") || hasFlag(op, "-d") {
+		if hasFlag(op, "-D") || hasFlag(op, "-d") || hasFlag(op, "--delete") ||
+			hasShortFlag(op, 'd') || hasShortFlag(op, 'D') {
 			op.Effects |= ShellDestructive
 		}
 	case "worktree":

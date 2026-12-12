@@ -156,9 +156,14 @@ func (m Model) handleDiffRead(msg diffReadMsg) (tea.Model, tea.Cmd) {
 	}
 	m.diff.err = msg.err
 	m.diff.patch = ""
-	if msg.err == nil {
-		m.diff.patch = msg.result.Diff
+	if msg.err != nil {
+		// A read that failed does not hold the path, so the next sync — another
+		// key, a state change, or r — asks for it again instead of showing the
+		// failure for good. The cursor's file is still the one wanted.
+		m.diff.path = ""
+		return m, nil
 	}
+	m.diff.patch = msg.result.Diff
 	return m, nil
 }
 

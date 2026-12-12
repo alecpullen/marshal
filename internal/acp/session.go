@@ -560,7 +560,7 @@ func (m *SessionManager) Create(ctx context.Context, params json.RawMessage) (an
 		// zero config; isolation itself still fails cleanly on a non-git cwd.
 		var setup config.WorktreeConfig
 		if rt.State != nil {
-			setup = rt.State.Config.Worktree
+			setup = rt.State.ConfigSnapshot().Worktree
 		}
 		ws, ierr := isolateSession(worktree.CLIGitOps{}, rt.State, p.Cwd, *p.Isolation, p.Name, setup)
 		if ierr != nil {

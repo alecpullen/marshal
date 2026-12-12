@@ -169,6 +169,10 @@ class PullsModel extends ChangeNotifier {
   final _overlays = <String, ({bool sending, String? error})>{};
   Map<PullGroup, List<PullView>> _groups = const {};
 
+  /// Reads [host]'s pull requests again, so a merge completed through a work
+  /// item updates the pull request cards without waiting for the next poll.
+  Future<void> refresh(String host) => _pulls.refresh(host);
+
   /// Every group in [PullGroup] order, empty ones included. A screen omits the
   /// empty ones; the map keeps its order so it never has to sort them.
   Map<PullGroup, List<PullView>> get groups => _groups;

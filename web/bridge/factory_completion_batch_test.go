@@ -117,10 +117,25 @@ type batchEffects struct {
 	repo    Repo
 	base    Forge
 	factory FactoryForge
+	// target is the target branch's head the merge check reads; nil reads
+	// "base", the commit every fixture's round stands on. targetErr is a
+	// read that fails.
+	target    *string
+	targetErr error
 }
 
 func (e *batchEffects) forge(_ context.Context, _ FactoryItem) (Repo, Forge, FactoryForge, Credential, error) {
 	return e.repo, e.base, e.factory, Credential{}, nil
+}
+
+func (e *batchEffects) mergeTargetHead(context.Context, FactoryItem) (string, error) {
+	if e.targetErr != nil {
+		return "", e.targetErr
+	}
+	if e.target == nil {
+		return "base", nil
+	}
+	return *e.target, nil
 }
 
 // batchController is a controller over s whose forge is forge, reached both as

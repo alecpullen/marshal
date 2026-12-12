@@ -215,7 +215,11 @@ func (s *Server) coordinatorSuperviseStoppingTask(ctx context.Context, task cont
 	}
 	unsettled := false
 	for _, rec := range records {
-		if s.coordinatorAssignmentRemote(rec.Assignment) && !coordinatorAssignmentSettled(rec.Assignment) {
+		// A local assignment is resumed exactly as a remote one is: this daemon
+		// owns the worker, but the stop is still owed it, and a task left
+		// stopping because a host worker never confirmed it would otherwise stay
+		// stopping for good.
+		if !coordinatorAssignmentSettled(rec.Assignment) {
 			unsettled = true
 			break
 		}

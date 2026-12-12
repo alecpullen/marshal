@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -178,4 +179,109 @@ func TestOldJournalNodeIDReadsAsForgeID(t *testing.T) {
 	if !factoryMergeStepMerged(merged, oldStep) {
 		t.Fatal("a merged old-identity pull request does not prove its step")
 	}
+}
+
+// forgeIDJournal opens a temporary journal holding one approved item whose
+// single review link is pr. It is how a repository on a forge other than
+// GitHub is delivered: the forge's own id, and no node id at all.
+func forgeIDJournal(t *testing.T, now time.Time, pr FactoryPR) (*FactoryStore, FactoryItem) {
+	t.Helper()
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	req := factoryReq()
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.Update(created.ID, "forge-id-approve", created.Version, json.RawMessage(`{"kind":"approve"}`), func(dst *FactoryItem) error {
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.State = "checking"
+		dst.BaseSHA = "base"
+		completion := factoryCompletionOf(*dst)
+		completion.Links = append(completion.Links, FactoryPRLink{RepoID: "repo", PR: pr, Origin: "user", ObservedAt: now, Fresh: true})
+		dst.Completion = &completion
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, item
+}
+
+// TestCompletionBatchRunsAForgeIDStep: a review that names only the forge's
+// own id, on a forge that reports no GitHub node id at all, is the review the
+// batch runs — not one that stops as "no longer matches its reviewed
+// identity". The read-back pull request is matched by the forge id, and the
+// link the step confirms, or marks conflicting, is found by it too.
+func TestCompletionBatchRunsAForgeIDStep(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	forgeOnly := func() FactoryPR { return reviewedPRWithForge(12, "forge-12", "") }
+	authorize := func(t *testing.T, c *FactoryController, item FactoryItem, requestID, kind string) FactoryItem {
+		t.Helper()
+		pr := forgeOnly()
+		i, err := c.Command(context.Background(), item.ID, FactoryCommand{
+			RequestID:       requestID,
+			Kind:            kind,
+			ExpectedVersion: item.Version,
+			Completion: &FactoryCompletionCommand{
+				PRs:           []FactoryCompletionPR{{RepoID: "repo", Number: pr.Number, ForgeID: "forge-12", HeadSHA: pr.HeadSHA, BaseRef: pr.BaseRef}},
+				Strategy:      "squash",
+				CompleteAfter: kind == "merge_and_complete",
+			},
+		})
+		if err != nil {
+			t.Fatalf("%s %s: %v", kind, requestID, err)
+		}
+		return i
+	}
+
+	t.Run("confirmed", func(t *testing.T) {
+		s, item := forgeIDJournal(t, now, forgeOnly())
+		forge := &batchForge{prs: map[int]FactoryPR{12: forgeOnly()}}
+		c := batchController(s, forge, forge, func() time.Time { return now })
+		authorize(t, c, item, "forge-id-confirm", "merge_and_complete")
+
+		advanceBatches(t, c)
+		if len(forge.merges) != 1 {
+			t.Fatalf("a review naming the forge id alone sent no merge: %v", forge.merges)
+		}
+		if sent := forge.merges[0]; sent.ForgeID != "forge-12" || sent.HeadSHA != "head-12" {
+			t.Fatalf("merged identity: %+v", sent)
+		}
+		done := currentItem(t, s, item.ID)
+		step := done.Completion.Batch.Steps[0]
+		if step.State != "confirmed" || done.Completion.Batch.State != "complete" {
+			t.Fatalf("step after its merge: %+v", done.Completion.Batch)
+		}
+		// The link the batch confirmed is the reviewed one, found by the forge
+		// id rather than an empty node id, and it renders the merge.
+		if len(done.Completion.Links) != 1 || done.Completion.Links[0].PR.State != "merged" || !done.Completion.Links[0].Fresh {
+			t.Fatalf("link after its merge: %+v", done.Completion.Links)
+		}
+	})
+
+	t.Run("conflict", func(t *testing.T) {
+		s, item := forgeIDJournal(t, now, forgeOnly())
+		forge := &batchForge{
+			prs:      map[int]FactoryPR{12: forgeOnly()},
+			mergeErr: fmt.Errorf("%w: %w", ErrFactoryMergeRejected, &forgeAPIError{statusCode: 409, message: "merge conflict"}),
+		}
+		c := batchController(s, forge, forge, func() time.Time { return now })
+		authorize(t, c, item, "forge-id-conflict", "merge_and_complete")
+
+		advanceBatches(t, c)
+		stopped := currentItem(t, s, item.ID)
+		if stopped.Completion.Batch.State != "stopped" || stopped.Completion.Batch.Steps[0].State != "failed" {
+			t.Fatalf("a conflicted merge: %+v", stopped.Completion.Batch)
+		}
+		// The link marked conflicting is the reviewed one too, so a person who
+		// reviews a forge without node ids still sees why the merge stopped.
+		if len(stopped.Completion.Links) != 1 || stopped.Completion.Links[0].PR.Mergeable != "conflicting" {
+			t.Fatalf("link after a conflicted merge: %+v", stopped.Completion.Links)
+		}
+	})
 }

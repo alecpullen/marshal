@@ -556,7 +556,7 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 		// exactly as it is until the forge answers again.
 		return nil
 	}
-	if pr.NodeID != step.NodeID || pr.HeadSHA != step.HeadSHA || pr.BaseRef != step.BaseRef {
+	if factoryForgeID(pr) != factoryMergeStepID(step) || pr.HeadSHA != step.HeadSHA || pr.BaseRef != step.BaseRef {
 		return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("pull request #%d no longer matches its reviewed identity", step.Number))
 	}
 	if pr.State == "closed" {
@@ -674,7 +674,7 @@ func (c *FactoryController) confirmCompletionStep(itemID string, n int, pr Facto
 		step.Result = result
 		batch.Steps[n] = step
 		completion.Batch = batch
-		if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, step.NodeID); ok {
+		if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, factoryMergeStepID(step)); ok {
 			completion.Links[idx].PR = pr
 			completion.Links[idx].ObservedAt = now
 			completion.Links[idx].Fresh = true
@@ -728,7 +728,7 @@ func (c *FactoryController) stopCompletionStepWith(itemID string, n int, state, 
 		dst.Completion = &completion
 		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "completion_batch_stopped", Message: fmt.Sprintf("#%d %s: %s", step.Number, state, reason)})
 		if conflict {
-			if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, step.NodeID); ok {
+			if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, factoryMergeStepID(step)); ok {
 				completion.Links[idx].PR.Mergeable = "conflicting"
 				completion.Links[idx].ObservedAt = now
 				completion.Links[idx].Fresh = true

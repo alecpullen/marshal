@@ -99,10 +99,16 @@ type marshalAssociation struct {
 }
 
 // marshalEnrollmentRecord is one live enrollment: the binding the server
-// derived and when the credential it issued lapses.
+// derived, when the credential it issued lapses, and when that credential was
+// minted and first presented.
 type marshalEnrollmentRecord struct {
 	binding   MarshalSessionBinding
 	expiresAt time.Time
+	// issuedAt is when the credential was minted. presentedAt is when it first
+	// authenticated a request, or nil while it never has — the distinction
+	// between a session that enrolled and one that attached.
+	issuedAt    time.Time
+	presentedAt *time.Time
 }
 
 // marshalEnrollments is the server's record of live enrollments, keyed by the
@@ -118,10 +124,12 @@ func newMarshalEnrollments() *marshalEnrollments {
 	return &marshalEnrollments{byClient: make(map[string]marshalEnrollmentRecord)}
 }
 
-func (e *marshalEnrollments) put(clientID string, binding MarshalSessionBinding, expiresAt time.Time) {
+// put records one enrollment. now is the caller's clock rather than the
+// record's own reading of time, so a test can place an issue time exactly.
+func (e *marshalEnrollments) put(clientID string, binding MarshalSessionBinding, expiresAt, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.byClient[clientID] = marshalEnrollmentRecord{binding: binding, expiresAt: expiresAt}
+	e.byClient[clientID] = marshalEnrollmentRecord{binding: binding, expiresAt: expiresAt, issuedAt: now}
 }
 
 // live reports the binding one client ID holds on generation now, and drops the
@@ -150,6 +158,35 @@ func (e *marshalEnrollments) revoke(clientID string) bool {
 	_, ok := e.byClient[clientID]
 	delete(e.byClient, clientID)
 	return ok
+}
+
+// markPresented records the first time this credential authenticated a request
+// on this generation. Later presentations do not rewrite it, and an unknown or
+// revoked client records nothing: a revoked enrollment is never resurrected.
+func (e *marshalEnrollments) markPresented(clientID string, now time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	record, ok := e.byClient[clientID]
+	if !ok || record.presentedAt != nil {
+		return false
+	}
+	at := now
+	record.presentedAt = &at
+	e.byClient[clientID] = record
+	return true
+}
+
+// times reports one enrollment's issue and first-presentation timestamps. A
+// missing record reports false; a record that was never presented reports a
+// nil presentedAt rather than a zero time.
+func (e *marshalEnrollments) times(clientID string) (time.Time, *time.Time, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	record, ok := e.byClient[clientID]
+	if !ok {
+		return time.Time{}, nil, false
+	}
+	return record.issuedAt, record.presentedAt, true
 }
 
 // len reports how many enrollments are live, which a test reads to prove a
@@ -361,7 +398,7 @@ func (s *Server) issueMarshalCredential(binding MarshalSessionBinding) (MarshalE
 	}); err != nil {
 		return MarshalEnrollmentResponse{}, err
 	}
-	s.marshalEnroll.put(clientID, binding, expiresAt)
+	s.marshalEnroll.put(clientID, binding, expiresAt, now)
 
 	out := MarshalEnrollmentResponse{
 		State:      marshalStateConnected,

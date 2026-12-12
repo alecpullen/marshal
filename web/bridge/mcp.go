@@ -3,9 +3,11 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // JSON-RPC 2.0 error codes used by the MCP endpoint.
@@ -93,6 +95,15 @@ func (s *Server) authenticateMCPPrincipal(r *http.Request) (mcpPrincipal, bool) 
 		// it is revoked here and the request fails closed.
 		s.revokeMarshalClient(client.ID)
 		return mcpPrincipal{}, false
+	}
+	// The binding resolved and was verified, so this credential just
+	// authenticated a request: record that presentation before the principal
+	// exists, never before the binding held. This is the one site every
+	// built-in request passes through — the tool paths resolve their identity
+	// from the principal this returns (toolPrincipal, marshal_studio_tools.go),
+	// so it is not recorded a second time there.
+	if s.marshalEnroll != nil && s.marshalEnroll.markPresented(client.ID, time.Now().UTC()) {
+		slog.Default().Info("marshal studio credential presented", "client", client.ID)
 	}
 	return mcpPrincipal{Client: client, Binding: binding, Builtin: true}, true
 }

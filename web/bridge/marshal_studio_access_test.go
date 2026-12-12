@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // boolValue resolves one access field for a test assertion. An unset field is
@@ -564,5 +565,146 @@ func TestMarshalStudioIntegrationAccessSelectionPersists(t *testing.T) {
 	}
 	if _, ok := reloaded.marshalSelection("s1"); ok {
 		t.Fatal("a cleared selection still reports one")
+	}
+}
+
+// accessViewOf reads GET /api/marshal/access through the real route, which is
+// where a surface gets the enrollment's timestamps from.
+func accessViewOf(t *testing.T, s *Server, query string) (MarshalAccessView, string) {
+	t.Helper()
+	rec := doReq(t, s, http.MethodGet, "/api/marshal/access"+query, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET access%s: %d %s", query, rec.Code, rec.Body)
+	}
+	var view MarshalAccessView
+	decodeBody(t, rec, &view)
+	return view, rec.Body.String()
+}
+
+// TestMarshalAccessViewReportsPresentation proves a connected session whose
+// runtime has presented its credential reports both timestamps: enrolling and
+// attaching are different facts, and the view now carries both.
+func TestMarshalAccessViewReportsPresentation(t *testing.T) {
+	fx := newMarshalEnrollFixture(t)
+	fx.agent("a1", fx.root, "s1", "", "")
+
+	code, enrollment, body := fx.enroll(fx.root, "s1")
+	if code != http.StatusOK || enrollment.State != marshalStateConnected || enrollment.Token == "" {
+		t.Fatalf("enrolling: %d %+v (%s)", code, enrollment, body)
+	}
+
+	// Nothing has authenticated yet: the session enrolled, and its runtime has
+	// not presented the credential.
+	before, _ := accessViewOf(t, fx.s, "?sessionId=s1")
+	if before.CredentialIssuedAt == "" {
+		t.Fatal("a connected enrollment reported no issue time")
+	}
+	if before.CredentialPresentedAt != "" {
+		t.Fatalf("a session that presented nothing reports %q", before.CredentialPresentedAt)
+	}
+
+	// One authenticated /mcp request is the presentation.
+	if principal, ok := fx.principal(enrollment.Token); !ok || !principal.Builtin {
+		t.Fatalf("the credential did not authenticate as built-in: %+v", principal)
+	}
+
+	after, _ := accessViewOf(t, fx.s, "?sessionId=s1")
+	if after.CredentialPresentedAt == "" {
+		t.Fatal("a credential that authenticated a request reported no presentation time")
+	}
+	issued, err := time.Parse(time.RFC3339, after.CredentialIssuedAt)
+	if err != nil {
+		t.Fatalf("credentialIssuedAt = %q, not RFC 3339: %v", after.CredentialIssuedAt, err)
+	}
+	presented, err := time.Parse(time.RFC3339, after.CredentialPresentedAt)
+	if err != nil {
+		t.Fatalf("credentialPresentedAt = %q, not RFC 3339: %v", after.CredentialPresentedAt, err)
+	}
+	if presented.Before(issued) {
+		t.Fatalf("presented %v is before issued %v", presented, issued)
+	}
+	if after.CredentialIssuedAt != before.CredentialIssuedAt {
+		t.Fatalf("the issue time moved when the credential was presented: %q -> %q",
+			before.CredentialIssuedAt, after.CredentialIssuedAt)
+	}
+}
+
+// TestMarshalAccessViewConnectedWithoutPresentation is the assertion that
+// answers the original investigation: the state alone cannot tell a session
+// that enrolled from one that attached, and the timestamps can.
+func TestMarshalAccessViewConnectedWithoutPresentation(t *testing.T) {
+	fx := newMarshalEnrollFixture(t)
+	fx.agent("a1", fx.root, "s1", "", "")
+
+	if code, enrollment, body := fx.enroll(fx.root, "s1"); code != http.StatusOK ||
+		enrollment.State != marshalStateConnected || enrollment.Token == "" {
+		t.Fatalf("enrolling: %d %+v (%s)", code, enrollment, body)
+	}
+	// Never present the credential.
+	view, _ := accessViewOf(t, fx.s, "?sessionId=s1")
+	if view.State != marshalStateConnected {
+		t.Fatalf("state = %q, want %q", view.State, marshalStateConnected)
+	}
+	if view.CredentialIssuedAt == "" {
+		t.Fatal("an enrolled session reported no issue time")
+	}
+	if view.CredentialPresentedAt != "" {
+		t.Fatalf("a session whose runtime never presented reports %q", view.CredentialPresentedAt)
+	}
+}
+
+// TestMarshalAccessViewStateUnchangedByPresentation pins design D7: the state
+// reports the enrollment, and presentation is a separate fact. Two sessions in
+// the same condition — one that presented, one that did not — report the same
+// state.
+func TestMarshalAccessViewStateUnchangedByPresentation(t *testing.T) {
+	fx := newMarshalEnrollFixture(t)
+	fx.agent("a1", fx.root, "s1", "", "")
+	fx.agent("a2", fx.root, "s2", "", "")
+
+	_, presented, _ := fx.enroll(fx.root, "s1")
+	if code, enrollment, body := fx.enroll(fx.root, "s2"); code != http.StatusOK ||
+		enrollment.State != marshalStateConnected {
+		t.Fatalf("enrolling s2: %d %+v (%s)", code, enrollment, body)
+	}
+	if principal, ok := fx.principal(presented.Token); !ok || !principal.Builtin {
+		t.Fatalf("the credential did not authenticate as built-in: %+v", principal)
+	}
+
+	one, _ := accessViewOf(t, fx.s, "?sessionId=s1")
+	two, _ := accessViewOf(t, fx.s, "?sessionId=s2")
+	if one.CredentialPresentedAt == "" || two.CredentialPresentedAt != "" {
+		t.Fatalf("the two sessions do not differ in presentation: %q and %q",
+			one.CredentialPresentedAt, two.CredentialPresentedAt)
+	}
+	if one.State != two.State {
+		t.Fatalf("presentation changed the state: %q (presented) vs %q (not)", one.State, two.State)
+	}
+	if one.State != marshalStateConnected {
+		t.Fatalf("state = %q, want %q", one.State, marshalStateConnected)
+	}
+}
+
+// TestMarshalAccessViewOmitsTimestampsWithoutEnrollment proves the fields are
+// additive: a session with no enrollment reports neither, and neither key
+// appears in the JSON.
+func TestMarshalAccessViewOmitsTimestampsWithoutEnrollment(t *testing.T) {
+	fx := newMarshalEnrollFixture(t)
+	// A tracked session that never enrolled: the view reports it, and reports
+	// no credential because it holds none.
+	fx.agent("a1", fx.root, "s1", "", "")
+
+	view, body := accessViewOf(t, fx.s, "?sessionId=s1")
+	if view.State != marshalStateConnected {
+		t.Fatalf("state = %q, want %q", view.State, marshalStateConnected)
+	}
+	if view.CredentialIssuedAt != "" || view.CredentialPresentedAt != "" {
+		t.Fatalf("a session with no enrollment reported %q / %q",
+			view.CredentialIssuedAt, view.CredentialPresentedAt)
+	}
+	for _, key := range []string{"credentialIssuedAt", "credentialPresentedAt"} {
+		if strings.Contains(body, key) {
+			t.Fatalf("an unenrolled session's view carried %q: %s", key, body)
+		}
 	}
 }

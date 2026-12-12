@@ -62,6 +62,23 @@ func (f *factoryEffects) drainAccount() *Fleet {
 	return f.fleet
 }
 
+// factoryBridgeEffects are the effect kinds the bridge runs itself, in seconds:
+// a seed, a push, a pull request, a stack, a restack. They are the effects a
+// restart drain keeps admitting while something longer holds it (R6), and the
+// set is deliberately explicit.
+//
+// `spawn` is not one of them: it starts an agent, which a drain must not do. And
+// a worker's turn — `implement`, `review`, a continuation, a resume — is not
+// either: it goes through the ordinary gate, because a turn is exactly the work a
+// full drain waits for.
+var factoryBridgeEffects = map[string]bool{
+	"seed":      true,
+	"publish":   true,
+	"create_pr": true,
+	"stack":     true,
+	"restack":   true,
+}
+
 // admitDispatch reserves one Factory effect before the journal turns it from
 // prepared into dispatched.
 //
@@ -70,12 +87,20 @@ func (f *factoryEffects) drainAccount() *Fleet {
 // admission reservation of its own, which is exactly the work that would
 // otherwise be invisible to a drain. It is released only once the outcome is the
 // journal's, which is what "keep ownership until a durable outcome" means here.
+//
+// A bridge-run effect asks through the shorter admission, so a drain that is
+// waiting on a worker turn does not also stop the push that would let the item
+// reach CI. Every other effect — and a spawn above all — takes the ordinary gate.
 func (f *factoryEffects) admitDispatch(item FactoryItem, e FactoryEffect) (*drainReservation, error) {
 	fleet := f.drainAccount()
 	if fleet == nil {
 		return nil, nil
 	}
-	return fleet.admitEffect(intakeKey{Surface: intakeSurfaceFactory, ID: item.ID + "/" + e.ID})
+	key := intakeKey{Surface: intakeSurfaceFactory, ID: item.ID + "/" + e.ID}
+	if factoryBridgeEffects[e.Kind] {
+		return fleet.admitShortEffect(key, e.Kind)
+	}
+	return fleet.admitEffect(key)
 }
 
 // admitContinuation reserves the dependent worker prompt a settled delegated

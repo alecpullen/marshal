@@ -82,6 +82,14 @@ var (
 	// ErrDrainCommit means the transition could not be committed, so it was not
 	// taken. The status reports the phase that is still in force.
 	ErrDrainCommit = errors.New("bridge: drain transition was not committed")
+	// ErrDrainGateClosed means a bridge-run effect was refused because the drain
+	// no longer admits one: either every remaining blocker is bridge-run work
+	// itself, so a stream of it would postpone activation, or the operation has
+	// committed past the point where new work may start.
+	ErrDrainGateClosed = errors.New("bridge: the drain holds admission for bridge-run work")
+	// ErrDrainSuperseding means a supersede asked for a target the operation no
+	// longer takes: it is activating, being withdrawn, or settled.
+	ErrDrainSuperseding = errors.New("bridge: the drain no longer takes another target")
 	// ErrDrainForeignInstance means the mutation names another daemon instance.
 	// One coordinator serves one instance, and a record for another instance is
 	// never this daemon's to advance.
@@ -195,7 +203,18 @@ type drainOwnerAck struct {
 const (
 	drainReserveRoot     = "root"
 	drainReserveTransfer = "transfer"
+	// drainReserveBridge is one bridge-run factory effect: seed, publish,
+	// create_pr, stack or restack. It is a reservation like any other — it holds
+	// activation until its outcome is recorded — but it is also what a waiting
+	// drain admits while something longer holds it, and what tells the
+	// coordinator that only bridge work is left (R6).
+	drainReserveBridge = "bridge"
 )
+
+// bridgeEffectOwnerPrefix names the reservation one bridge-run factory effect
+// takes. It is deliberately not an owner: the effect names itself, so the work
+// is visible before it starts and is released by its own completion.
+const bridgeEffectOwnerPrefix = "effect/"
 
 // drainReservation is one operation the bridge admitted and has not yet
 // accounted for at an owner.
@@ -724,6 +743,12 @@ func reservationDetail(r drainReservation) string {
 	switch r.Kind {
 	case drainReserveTransfer:
 		return fmt.Sprintf("a continuation is being transferred from %s to %s", r.Parent, r.Owner)
+	case drainReserveBridge:
+		// A short effect the bridge is running itself. It holds activation only
+		// for its own seconds, and while it is the only thing left the gate
+		// stops admitting more of them.
+		return fmt.Sprintf("the bridge is running %s itself; it holds activation only until its outcome is recorded",
+			strings.TrimPrefix(r.Owner, bridgeEffectOwnerPrefix))
 	default:
 		if r.Owner == "" {
 			return "an admitted operation is being handed to a work owner"
@@ -1063,6 +1088,91 @@ func (c *drainCoordinator) ReserveTransfer(instanceID, parent, owner string) (dr
 	return c.reserve(instanceID, drainReserveTransfer, parent, owner)
 }
 
+// ReserveBridge admits one bridge-run factory effect — a seed, a publish, a pull
+// request's creation, a stack or a restack — while a longer blocker holds the
+// drain.
+//
+// These are the effects the bridge runs itself, in seconds: a push, a merge, a
+// `gh` call. Holding every one of them for the length of a worker turn stops the
+// whole factory for half an hour, and holding a push also holds the CI run it
+// would start, which is often the longest wait an item has
+// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
+//
+// The rule is one decision under the lock, so it cannot race with activation:
+//
+//   - while any blocker other than a bridge reservation holds the operation — a
+//     worker turn, an agent's work, an owner still installing its gate, or owner
+//     discovery that has not finished — the effect is admitted, and its
+//     reservation holds activation for its own seconds;
+//   - once every remaining blocker is a bridge reservation, it is refused, so a
+//     stream of short effects cannot postpone activation;
+//   - an operation that has committed past waiting (activating, withdrawing)
+//     refuses it as the closed gate always did.
+//
+// It is never the way a worker turn is admitted: a turn goes through
+// ReserveRoot or ReserveTransfer, which the gate refuses as before.
+func (c *drainCoordinator) ReserveBridge(instanceID, owner string) (drainReservation, contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
+		return drainReservation{}, c.statusLocked(), err
+	}
+	if !c.bridgeEffectAdmittedLocked() {
+		return drainReservation{}, c.statusLocked(), fmt.Errorf("%w: %s", ErrDrainGateClosed, owner)
+	}
+	return c.reserveLocked(drainReserveBridge, "", owner)
+}
+
+// bridgeEffectAdmittedLocked is the R6 decision itself: whether one more
+// bridge-run effect may start now.
+func (c *drainCoordinator) bridgeEffectAdmittedLocked() bool {
+	if !c.held {
+		return true
+	}
+	switch c.rec.Phase {
+	case drainstate.PhaseInstalling, drainstate.PhaseDraining, drainstate.PhaseTargetChanged:
+		// The operation is waiting for work, and what it waits for is what
+		// decides: a short effect is admitted only while something longer holds
+		// it.
+		return c.longerHoldLocked()
+	case drainstate.PhaseWithdrawing, drainstate.PhaseActivating:
+		// Past the point where new work may start: the gate is shut for its own
+		// reason, and no shorter blocker makes admitting an effect safe.
+		return false
+	}
+	// Settled: admission is open again, and the ordinary gate decides — which
+	// is also what a daemon with no operation in flight does.
+	return true
+}
+
+// longerHoldLocked reports whether something other than bridge-run work would
+// still hold activation after one more short effect is admitted.
+//
+// An owner that has not sealed its gate is a longer hold — a turn, a watch, a
+// command, or a gate still being installed — and so is owner discovery that has
+// not finished, because that state cannot tell an idle daemon from one it has
+// not looked at. A reservation that is not a bridge reservation is a hold too:
+// an admitted operation that has not reached its owner, or a continuation in
+// flight.
+func (c *drainCoordinator) longerHoldLocked() bool {
+	if !c.ownersComplete {
+		return true
+	}
+	for _, o := range c.owners {
+		switch o.gate {
+		case drainGateSealed, drainGateExited, drainGateThawed:
+		default:
+			return true
+		}
+	}
+	for _, r := range c.reservations {
+		if r.Kind != drainReserveBridge {
+			return true
+		}
+	}
+	return false
+}
+
 // reserve takes one reservation under the lock, and is the only path that adds
 // one.
 func (c *drainCoordinator) reserve(instanceID, kind, parent, owner string) (drainReservation, contract.DrainStatus, error) {
@@ -1071,6 +1181,12 @@ func (c *drainCoordinator) reserve(instanceID, kind, parent, owner string) (drai
 	if err := c.checkInstance(instanceID); err != nil {
 		return drainReservation{}, c.statusLocked(), err
 	}
+	return c.reserveLocked(kind, parent, owner)
+}
+
+// reserveLocked takes one reservation, for callers that already hold the lock
+// and have checked the instance.
+func (c *drainCoordinator) reserveLocked(kind, parent, owner string) (drainReservation, contract.DrainStatus, error) {
 	id := c.newID()
 	if id == "" {
 		return drainReservation{}, c.statusLocked(), errors.New("bridge: a reservation could not be given an identity")

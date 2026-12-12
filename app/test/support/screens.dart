@@ -3472,6 +3472,7 @@ contract.FactoryItemStatus _workItemStatus({
   unpushed: 0,
   unpushedKnown: false,
   observedAt: '2026-11-17T04:05:00Z',
+  waitingSince: '2026-11-17T04:05:00Z',
 );
 
 /// One finding a review recorded (design C5): the severity the bridge kept, the

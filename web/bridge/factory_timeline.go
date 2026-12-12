@@ -149,7 +149,12 @@ func factoryTimelineWork(i FactoryItem) []contract.FactoryTimelineSpan {
 		queued := contract.FactoryTimelineSpan{Kind: contract.FactorySpanQueued, Start: i.ApprovedAt}
 		switch {
 		case len(i.Effects) == 0:
-			// Approved with nothing started yet: still queued, and open.
+			// Approved with nothing started yet: still queued, and open — unless
+			// the item closed before it ever ran, in which case the wait ended
+			// there and nowhere later.
+			if end, ok := factoryTimelineClosed(i); ok && end.After(i.ApprovedAt) {
+				queued.End = end
+			}
 		case stacked == 0:
 			if end, ok := factoryTimelineEffectEnd(i, 0); ok {
 				queued.End = end
@@ -170,16 +175,23 @@ func factoryTimelineWork(i FactoryItem) []contract.FactoryTimelineSpan {
 			kind = contract.FactorySpanWorking
 		}
 		span := contract.FactoryTimelineSpan{Kind: kind, Start: e.CreatedAt, EffectID: e.ID}
-		if e.Status == "uncertain" {
-			// The item dispatched this step and cannot say what became of it: the
-			// time is lost until the journal proves an outcome, and it is lost
-			// rather than work because nothing here shows a worker running.
-			span.Kind = contract.FactorySpanLost
-			if end, ok := factoryTimelineSettled(i, e); ok {
-				span.End = end
-			}
-		} else if end, ok := factoryTimelineEffectEnd(i, n); ok {
+		if end, ok := factoryTimelineEffectEnd(i, n); ok {
+			// The journal recorded where the step stopped, so that is its time.
 			span.End = end
+		} else if end, lost := factoryTimelineLost(i, e); lost {
+			// The journal says the item could not establish this step's outcome:
+			// the step is still uncertain, or the controller recorded that it
+			// could not tell what the step did and marked it completed all the
+			// same. The time is lost rather than work, because nothing here shows
+			// a worker running through it.
+			span.Kind = contract.FactorySpanLost
+			span.End = end
+		} else if !factoryTimelineInFlight(e) {
+			// The journal gives this step no end and does not say it is still
+			// running, so it cannot say what the step's time was: no span at all,
+			// rather than one closed at an entry that recorded no end — which is
+			// how a prepared step a stop retired would read as work.
+			continue
 		}
 		spans = append(spans, span)
 	}
@@ -263,6 +275,11 @@ func factoryTimelineChecks(i FactoryItem) []contract.FactoryTimelineSpan {
 				span.End = e.CreatedAt
 			}
 		}
+		// Nobody waits on checks for an item that has closed: the pull request
+		// the forge was reading is gone, so the wait ended with it.
+		if closed, ok := factoryTimelineClosed(i); ok && closed.After(span.Start) && (span.End.IsZero() || closed.Before(span.End)) {
+			span.End = closed
+		}
 		if last := len(spans) - 1; last >= 0 && spans[last].End.Equal(span.End) {
 			// One wait told twice: the publish that pushed the head and the entry
 			// that named the moment the wait began describe the same stretch, and
@@ -275,27 +292,76 @@ func factoryTimelineChecks(i FactoryItem) []contract.FactoryTimelineSpan {
 }
 
 // factoryTimelineEffectEnd is when the step at n stopped, and whether the journal
-// says so at all: an open step is one the journal has not finished telling.
+// says so at all: only the `effect_completed` entry naming the step records an
+// end. A step with no such entry has none this can read, and neither the next
+// step's start nor the item's last change is one — both would credit the step
+// with time nobody recorded it running.
 func factoryTimelineEffectEnd(i FactoryItem, n int) (time.Time, bool) {
-	e := i.Effects[n]
-	if at, ok := factoryTimelineCompleted(i, e.ID); ok {
-		return at, true
-	}
+	return factoryTimelineCompleted(i, i.Effects[n].ID)
+}
+
+// factoryTimelineInFlight reports whether the journal still has this step
+// running: dispatched, or prepared with nothing yet to say it was sent. An
+// uncertain step is not in flight — it is lost, and factoryTimelineLost says
+// until when.
+func factoryTimelineInFlight(e FactoryEffect) bool {
 	switch e.Status {
-	case "prepared", "dispatched", "uncertain":
-		// In flight: nothing has recorded an outcome.
-		return time.Time{}, false
+	case "prepared", "dispatched":
+		return true
 	}
-	// A step the journal completed without the `effect_completed` entry that
-	// normally says when — one that failed, which raises its decision in the
-	// place of the entry — ended where the next step began, or where the item
-	// last changed.
-	for _, next := range i.Effects[n+1:] {
-		if next.CreatedAt.After(e.CreatedAt) {
-			return next.CreatedAt, true
+	return false
+}
+
+// factoryTimelineUnknownOutcomes are the journal entries that record a step
+// whose outcome the item could not establish. The controller writes them where
+// recovery could not confirm what a step did — a restack that refused on its own
+// precondition, a stop that found the turn idle with its prompt outcome unknown,
+// a continuation nobody could prove — and it marks the step completed all the
+// same, because there is nothing left to wait for. Read from the status alone
+// those steps look like work that finished.
+var factoryTimelineUnknownOutcomes = map[string]bool{
+	"restack_not_run":        true,
+	"stop_observed_idle":     true,
+	"continuation_uncertain": true,
+}
+
+// factoryTimelineLost is when the journal says the step's outcome was unknown,
+// and how far that reaches: to the entry that settled it or recorded the unknown
+// outcome, or — while the step is still uncertain and nothing has settled it — an
+// open end, because the item is still in the dark about it.
+func factoryTimelineLost(i FactoryItem, e FactoryEffect) (time.Time, bool) {
+	var at time.Time
+	found := false
+	for _, ev := range i.History {
+		if ev.At.Before(e.CreatedAt) || !factoryTimelineUnknownOutcomes[ev.Kind] || ev.EffectID != e.ID {
+			continue
+		}
+		if !found || ev.At.Before(at) {
+			at, found = ev.At, true
 		}
 	}
-	if i.UpdatedAt.After(e.CreatedAt) {
+	if e.Status != "uncertain" {
+		return at, found
+	}
+	// Still uncertain: the step was lost from the moment it was sent, whatever
+	// the journal has recorded since.
+	if settled, ok := factoryTimelineSettled(i, e); ok && (!found || settled.Before(at)) {
+		return settled, true
+	}
+	return at, true
+}
+
+// factoryTimelineClosed is when the item stopped for good: the entry recording
+// that its pull request was closed under it, or — for an item whose state says
+// it is finished and which records no such entry — its last change. A span of
+// waiting that runs past this point describes time the item did not spend.
+func factoryTimelineClosed(i FactoryItem) (time.Time, bool) {
+	for _, ev := range i.History {
+		if ev.Kind == "pr_closed" {
+			return ev.At, true
+		}
+	}
+	if (i.State == "closed" || i.State == "merged") && !i.UpdatedAt.IsZero() {
 		return i.UpdatedAt, true
 	}
 	return time.Time{}, false
@@ -364,6 +430,17 @@ func factoryTimelineDecisions(i FactoryItem) []contract.FactoryTimelineSpan {
 			// and nothing has answered it. The entry itself carries no id, which
 			// is why only the held decision can be named.
 			span.DecisionID = i.Decision.ID
+		} else if !i.UpdatedAt.IsZero() && i.UpdatedAt.After(span.Start) {
+			// The item does not hold this decision any more, so the wait did
+			// end — but no entry this recognises says when, which happens where
+			// recovery cleared it on its own. The item's last change bounds it,
+			// so the span stops instead of growing over the item's later life.
+			span.End = i.UpdatedAt
+		} else {
+			// Neither an end nor a clear: the journal cannot say how long the
+			// person was waited on, so it is served as no span rather than as one
+			// that never closes.
+			continue
 		}
 		spans = append(spans, span)
 	}
@@ -414,9 +491,15 @@ func factoryTimelineDecisionEnd(i FactoryItem, n int) (time.Time, bool) {
 // person. The commands that answer a decision journal their own kinds — answer,
 // retry, recover, approve and accept — and the controller journals restack_not_run
 // or a `*_cleared` note when it ends a wait itself.
+//
+// Two entries it writes for a wait it ends after seeing the world itself are
+// named here too: stop_observed_idle, where a stop found the turn and its child
+// work terminal and cleared the recovery decision that had asked about them, and
+// pr_closed, where the pull request went away under the item and took its
+// decision with it. Both are the moment the person stopped being waited on.
 func factoryTimelineClearsDecision(kind string) bool {
 	switch kind {
-	case "answer", "retry", "recover", "approve", "accept", "restack_not_run":
+	case "answer", "retry", "recover", "approve", "accept", "restack_not_run", "stop_observed_idle", "pr_closed":
 		return true
 	}
 	return strings.HasSuffix(kind, "_cleared")

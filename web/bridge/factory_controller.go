@@ -1752,23 +1752,23 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// ready PR was returned to draft so the authorized revision can
 			// activate, so no conflict decision is recorded and the item waits
 			// at the boundary rather than asking for input.
-			i.State = "checking"
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "revision_transition_drafted", EffectID: effectID, Message: proposalID})
+			factoryChecksStarted(&i, now, "the revision transition returned the ready pull request to draft; the item waits on the checks of the head the revision pushes")
 			break
 		}
 		if i.Stack != nil && i.Stack.State == factoryStackRestacking {
 			// The ready pull request returned to draft so the item's commits can
 			// be replayed onto the base a need moved to: that is not an external
 			// conflict, and the restack is the next step (spec §4.3).
-			i.State = "checking"
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_pending", EffectID: effectID, Message: i.Stack.BaseBranch})
+			factoryChecksStarted(&i, now, "the pull request went back to draft for the restack onto the base a need moved to; the item waits on that head's checks")
 			break
 		}
 		if factoryDraftForConflict(i, effectID) {
 			// The ready pull request returned to draft for the repair of a
 			// conflict with its base: nothing was revoked, and the implementer's
 			// turn that merges the target branch is the next step.
-			i.State = "checking"
+			factoryChecksStarted(&i, now, "the pull request went back to draft to repair a conflict with its base; the item waits on the head the repair pushes")
 			break
 		}
 		if _, ok := factoryDraftForNeeds(i, effectID); ok {
@@ -1776,7 +1776,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// ready (spec §4.4): nothing was revoked, so no conflict decision is
 			// recorded and the item waits here, deriving set_ready again once
 			// every need is met.
-			i.State = "checking"
+			factoryChecksStarted(&i, now, "the pull request went back to draft because a need left ready; the item waits on the checks of the head it re-readies")
 			break
 		}
 		factoryDecision(&i, "conflict", "PR readiness revoked after revision or CI evidence changed", now)

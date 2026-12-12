@@ -309,3 +309,115 @@ func TestTimelineChecksStartAtTheRecordedEntry(t *testing.T) {
 	)
 	requireTimelineTotals(t, got, map[string]int64{"queued": 3600, "working": 1800, "checks": 5400})
 }
+
+// TestTimelineSettledRestackIsLost is the same night's journal as the uncertain
+// case above, as production writes it: recovery settles a restack that never ran
+// by marking it completed and recording restack_not_run beside it. The status
+// alone then says the step finished, and only the entry says its hours were lost.
+func TestTimelineSettledRestackIsLost(t *testing.T) {
+	i := FactoryItem{
+		ID: "item-restack-settled",
+		Effects: []FactoryEffect{
+			{ID: "e-implement", Kind: "implement", Status: "completed", CreatedAt: timelineAt(0)},
+			{ID: "e-restack", Kind: "restack", Status: "completed", CreatedAt: timelineAt(15)},
+			{ID: "e-resume", Kind: "resume", Status: "dispatched", CreatedAt: timelineAt(30)},
+		},
+		History: []FactoryEvent{
+			{At: timelineAt(5), Kind: "effect_completed", EffectID: "e-implement"},
+			{At: timelineAt(5), Kind: "question", Message: "the checks failed; retry or stop?"},
+			{At: timelineAt(10), Kind: "answer", Message: "retry"},
+			{At: timelineAt(25), Kind: "restack_not_run", EffectID: "e-restack", Message: "the restack did not run"},
+		},
+	}
+	got := factoryTimeline(i, timelineAt(0), timelineAt(35))
+	requireTimelineSpans(t, got,
+		"working 09:00-09:05 e-implement",
+		"person 09:05-09:10",
+		"lost 09:15-09:25 e-restack",
+		"working 09:30-open e-resume",
+	)
+	requireTimelineTotals(t, got, map[string]int64{"working": 600, "person": 300, "lost": 600})
+}
+
+// TestTimelineRecoveryClearedByAWatcherEndsThere proves a wait on the person ends
+// when recovery cleared it itself rather than at an answer: a stop that found the
+// turn and its child work terminal clears the recovery decision and records that
+// it did, and the lost time stops at that entry instead of running on.
+func TestTimelineRecoveryClearedByAWatcherEndsThere(t *testing.T) {
+	i := FactoryItem{
+		ID:    "item-stop-cleared",
+		State: "stopping",
+		Effects: []FactoryEffect{
+			{ID: "e-implement", Kind: "implement", Status: "completed", CreatedAt: timelineAt(0)},
+		},
+		History: []FactoryEvent{
+			{At: timelineAt(5), Kind: "effect_completed", EffectID: "e-implement"},
+			{At: timelineAt(10), Kind: "recovery", Message: "the item's outcome could not be confirmed"},
+			{At: timelineAt(20), Kind: "stop_observed_idle", EffectID: "e-implement", Message: "turn and active work observed idle; prompt outcome unknown"},
+		},
+	}
+	got := factoryTimeline(i, timelineAt(0), timelineAt(60))
+	requireTimelineSpans(t, got,
+		"working 09:00-09:05 e-implement",
+		"lost 09:10-09:20",
+	)
+	requireTimelineTotals(t, got, map[string]int64{"working": 300, "lost": 600})
+}
+
+// TestTimelineClosureEndsTheWaits proves an item that closed under its pull
+// request stops accruing time: the checks it was waiting on ended with the pull
+// request, and the question that was open when it closed ended there too, so
+// neither span runs to the right edge of the window.
+func TestTimelineClosureEndsTheWaits(t *testing.T) {
+	i := FactoryItem{
+		ID:    "item-closed-under-it",
+		State: "closed",
+		Effects: []FactoryEffect{
+			{ID: "e-publish", Kind: "publish", Status: "completed", CreatedAt: timelineAt(0)},
+		},
+		History: []FactoryEvent{
+			{At: timelineAt(10), Kind: "effect_completed", EffectID: "e-publish"},
+			{At: timelineAt(20), Kind: "question", Message: "the checks failed; retry or stop?"},
+			{At: timelineAt(30), Kind: "pr_closed", Message: "external PR closed; cleaning up owned workers"},
+		},
+	}
+	got := factoryTimeline(i, timelineAt(0), timelineAt(120))
+	requireTimelineSpans(t, got,
+		"working 09:00-09:10 e-publish",
+		"checks 09:10-09:20 e-publish",
+		"person 09:20-09:30",
+	)
+	requireTimelineTotals(t, got, map[string]int64{"working": 600, "checks": 600, "person": 600})
+
+	// An item approved and then closed before it ever ran was queued until it
+	// closed, and is not still queued now.
+	closed := FactoryItem{
+		ID:         "item-queued-closed",
+		State:      "closed",
+		ApprovedAt: timelineAt(0),
+		UpdatedAt:  timelineAt(20),
+	}
+	queued := factoryTimeline(closed, timelineAt(0), timelineAt(120))
+	requireTimelineSpans(t, queued, "queued 09:00-09:20")
+	requireTimelineTotals(t, queued, map[string]int64{"queued": 1200})
+}
+
+// TestTimelineStepWithNoRecordedEndHasNoSpan proves a step the journal neither
+// completed nor still has running is served as no span at all: a prepared step a
+// stop retires is marked completed with no completion entry, and reading the next
+// entry as its end would bill the item for work no worker did.
+func TestTimelineStepWithNoRecordedEndHasNoSpan(t *testing.T) {
+	i := FactoryItem{
+		ID: "item-never-ran",
+		Effects: []FactoryEffect{
+			{ID: "e-implement", Kind: "implement", Status: "completed", CreatedAt: timelineAt(0)},
+			{ID: "e-publish", Kind: "publish", Status: "completed", CreatedAt: timelineAt(10)},
+		},
+		History: []FactoryEvent{
+			{At: timelineAt(5), Kind: "effect_completed", EffectID: "e-implement"},
+		},
+	}
+	got := factoryTimeline(i, timelineAt(0), timelineAt(60))
+	requireTimelineSpans(t, got, "working 09:00-09:05 e-implement")
+	requireTimelineTotals(t, got, map[string]int64{"working": 300})
+}

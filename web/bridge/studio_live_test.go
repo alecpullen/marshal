@@ -140,6 +140,10 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 			budgets = req.Budgets
 			cfgMu.Unlock()
 			return config(), nil, true
+		case "session/watch_start":
+			// A Studio watch is started on the control session, and the id it
+			// answers is the client's handle on it.
+			return map[string]any{"id": "watch-live", "name": "live-watch"}, nil, true
 		}
 		return nil, nil, false
 	}

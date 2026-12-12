@@ -12172,6 +12172,40 @@ class FactoryStatuses {
   }
 }
 
+/// FactoryProviderPause is one model provider the factory has paused.
+class FactoryProviderPause {
+  const FactoryProviderPause({
+    required this.provider,
+    required this.until,
+    this.reason,
+  });
+
+  /// Provider is the provider's name as the agent's configuration has it.
+  final String provider;
+  /// Until is when the pause lifts and the turns it held are sent again.
+  final String until;
+  /// Reason is the provider's own words for the limit, clipped to a line.
+  final String? reason;
+
+  factory FactoryProviderPause.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPause(
+      provider: json['provider'] as String,
+      until: json['until'] as String,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['provider'] = provider;
+    json['until'] = until;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 /// FactoryHealth is GET /api/factory/health: how the factory's own machinery
 /// is doing, as opposed to any one item.
 ///
@@ -12185,6 +12219,7 @@ class FactoryHealth {
     this.lastError,
     required this.lastErrorAt,
     required this.forgePausedTil,
+    this.providerPauses,
     required this.failingItems,
     this.restart,
   });
@@ -12208,6 +12243,13 @@ class FactoryHealth {
   /// is not paused. It is only ever in the future: a pause that has lifted is
   /// served as no pause at all.
   final String forgePausedTil;
+  /// ProviderPauses are the model providers the factory has paused because
+  /// one refused a worker's turn with a rate, usage or quota limit, the one
+  /// lifting last first. A pause holds the turns on that provider, not the
+  /// items: their workers are parked and give their lanes back, and the turn
+  /// is sent again when the pause lifts. Only pauses still in force are
+  /// served, and none at all is omitted.
+  final List<FactoryProviderPause>? providerPauses;
   /// FailingItems is how many items are in a run of consecutive failed
   /// observations: items the factory cannot read right now but keeps trying.
   final int failingItems;
@@ -12223,6 +12265,10 @@ class FactoryHealth {
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
       forgePausedTil: json['forgePausedUntil'] as String,
+      providerPauses: _listOrNull(
+        json['providerPauses'],
+        (value) => _object(value, FactoryProviderPause.fromJson),
+      ),
       failingItems: (json['failingItems'] as num).toInt(),
       restart: _objectOrNull(
         json['restart'],
@@ -12241,6 +12287,11 @@ class FactoryHealth {
     }
     json['lastErrorAt'] = lastErrorAt;
     json['forgePausedUntil'] = forgePausedTil;
+    if (providerPauses != null) {
+      json['providerPauses'] = [
+        for (final value in providerPauses!) value.toJson(),
+      ];
+    }
     json['failingItems'] = failingItems;
     if (restart != null) {
       json['restart'] = restart!.toJson();

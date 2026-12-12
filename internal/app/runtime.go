@@ -303,12 +303,13 @@ type Runtime struct {
 
 	workCtx    context.Context
 	workCancel context.CancelFunc
-	// studioAttachJoin waits for this session's background Studio attach
-	// worker, or is nil when none was started. Quiesce calls it after
-	// cancelling workCtx, and the resourceClosers entry the worker was started
-	// with cancels and waits as well; a WaitGroup's Wait is safe from both, so
-	// a worker can neither outlive Quiesce nor outlive Close.
-	studioAttachJoin func()
+	// studioAttachCancel cancels this session's background Studio attach worker
+	// and studioAttachJoin waits for it; both are nil when none was started,
+	// and stopStudioAttach takes them as one pair. Quiesce and Close stop the
+	// pair, so a worker can outlive neither, and a rebuild stops it before the
+	// manager and registry it holds are closed and discarded.
+	studioAttachCancel context.CancelFunc
+	studioAttachJoin   func()
 	// snapshotMaintenanceDone is closed when the startup snapshot sweep
 	// finishes; nil when none was started. Quiesce waits on it.
 	snapshotMaintenanceDone chan struct{}
@@ -1373,11 +1374,9 @@ func (rt *Runtime) Quiesce(ctx context.Context) error {
 			rt.workCancel()
 		}
 		// The Studio attach worker derives from workCtx, so the cancellation
-		// above stops it; joining it here is what keeps a quiesced runtime from
-		// having one still running. It writes nothing once cancelled.
-		if rt.studioAttachJoin != nil {
-			rt.studioAttachJoin()
-		}
+		// above stops it; stopping it here is what keeps a quiesced runtime
+		// from having one still running. It writes nothing once cancelled.
+		rt.stopStudioAttach()
 		// The startup snapshot sweep holds the store lock and may run Git;
 		// it stops on the cancellation above and must be gone before
 		// persistence closes.
@@ -3030,6 +3029,13 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	}
 	rt.mu.Unlock()
 
+	// The Studio attach worker still holds the registry and manager this
+	// replacement just swapped out. Stopping it — cancel and join — retires that
+	// target before the old manager closes below, where an attach in flight
+	// would otherwise append to the client list Close walks (the manager keeps
+	// no lock of its own) and register the recovered tools into a registry the
+	// new conversation never reads. The replacement arms its own below.
+	rt.stopStudioAttach()
 	if oldMCP != nil {
 		_ = oldMCP.Close()
 	}
@@ -3061,6 +3067,10 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 		rt.Host.attach(newState, rt.Config, rt.ProjectID)
 	}
 	rt.bindLSP(rt.Config, newState.Workspace().ActiveRoot)
+	// The replacement retries its own enrollment against the live pair: the
+	// rebuild above made one attempt, and willRetry() is false when it connected
+	// or reached a decision, so this arms nothing then.
+	rt.startStudioAttach(rt.marshalStudio, newMCP, newReg, newState)
 	// Close the replaced conversation's projection. Its sources are stopped
 	// above, so this reconciles and finalizes the last durable facts while the
 	// old State is still live, then cancels, joins and closes its broker. Doing

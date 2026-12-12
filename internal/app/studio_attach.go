@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -34,9 +33,14 @@ var studioAttachBackoff = []time.Duration{500 * time.Millisecond, 2 * time.Secon
 // internal/worker — that registry holds long-lived duties bound to shutdown,
 // and this is per-session work with a bounded schedule and a join at close.
 //
-// The worker derives from workCtx, and the closer appended here cancels and
-// joins it, so Close cannot leave it running. Quiesce joins the same worker
-// through rt.studioAttachJoin, so a quiesced runtime has none either.
+// The worker derives from workCtx, and the closer appended here stops it, so
+// Close cannot leave it running. Quiesce stops the same pair through
+// stopStudioAttach, so a quiesced runtime has none either.
+//
+// A rebuild is the third owner: it replaces the registry and the manager this
+// worker holds and closes the old manager, so it stops the worker before that
+// close and arms a new one against the live pair (stopStudioAttach, and the two
+// reload paths' own call to startStudioAttach).
 func (rt *Runtime) startStudioAttach(cred *marshalStudioCredential, mgr *mcp.Manager, reg *registry.Registry, state *session.State) {
 	if rt == nil || cred == nil || mgr == nil || reg == nil || state == nil {
 		return
@@ -51,8 +55,35 @@ func (rt *Runtime) startStudioAttach(cred *marshalStudioCredential, mgr *mcp.Man
 		defer wg.Done()
 		rt.runStudioAttach(ctx, cred, mgr, reg, state)
 	}()
-	rt.studioAttachJoin = wg.Wait
-	rt.resourceClosers = append(rt.resourceClosers, func() { cancel(); wg.Wait() })
+	rt.mu.Lock()
+	rt.studioAttachCancel, rt.studioAttachJoin = cancel, wg.Wait
+	rt.mu.Unlock()
+	rt.resourceClosers = append(rt.resourceClosers, rt.stopStudioAttach)
+}
+
+// stopStudioAttach cancels this session's background Studio attach worker and
+// waits for it to finish. It is idempotent, and a worker stopped here writes
+// nothing more: no attach, no notice.
+//
+// The join runs outside rt.mu, because the worker's own status recording takes
+// that lock. Stopping is also what orders a rebuild against a close: the worker
+// appends to the manager's client list during an attach, the manager keeps no
+// lock of its own, and Close walks that same list — so the join must land before
+// the old manager is closed.
+func (rt *Runtime) stopStudioAttach() {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	cancel, join := rt.studioAttachCancel, rt.studioAttachJoin
+	rt.studioAttachCancel, rt.studioAttachJoin = nil, nil
+	rt.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if join != nil {
+		join()
+	}
 }
 
 // runStudioAttach is the worker: one bounded schedule, one outcome.
@@ -90,8 +121,16 @@ func (rt *Runtime) runStudioAttach(ctx context.Context, cred *marshalStudioCrede
 				// A failed attach consumes the attempt rather than ending the
 				// worker: the next attempt re-enrolls, so a credential that went
 				// stale between the answer and the handshake cannot wedge it.
+				//
+				// The error itself is not logged: a transport failure is a
+				// *url.Error over the daemon socket and carries its path, which
+				// design D8 keeps out of the log. The state and the count are
+				// the whole record of a failed attempt.
 				if err := rt.attachStudio(ctx, mgr, reg, *opts); err != nil {
-					log.Warn("marshal studio attach failed", "attempt", attempts, "error", err)
+					log.Warn("marshal studio attach failed",
+						"attempt", attempts,
+						"state", enrollmentState(status.State),
+					)
 					continue
 				}
 				log.Info("marshal studio attach", "outcome", "attached", "tools", studioToolCount(reg))
@@ -121,18 +160,14 @@ func (rt *Runtime) runStudioAttach(ctx context.Context, cred *marshalStudioCrede
 //
 // The registry is never held across the handshake: AttachMarshalStudio talks to
 // the daemon, and RegisterTools is the only thing that touches the registry —
-// taking its own lock per tool.
+// taking its own lock per tool. RegisterTools reports a duplicate or otherwise
+// unusable tool by logging and skipping it and returns nil, so a partial
+// registration from an earlier attempt is not an error here.
 func (rt *Runtime) attachStudio(ctx context.Context, mgr *mcp.Manager, reg *registry.Registry, opts mcp.MarshalStudioOptions) error {
 	if err := mgr.AttachMarshalStudio(ctx, opts); err != nil {
 		return err
 	}
-	err := mgr.RegisterTools(reg)
-	if err != nil && errors.Is(err, registry.ErrDuplicateTool) {
-		// An earlier attempt partially registered: the tools that landed are
-		// valid and the rest are this session's to keep. Not a failure.
-		return nil
-	}
-	return err
+	return mgr.RegisterTools(reg)
 }
 
 // studioAttachWait waits out one backoff step, reporting whether the worker may

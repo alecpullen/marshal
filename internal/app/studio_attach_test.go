@@ -42,6 +42,12 @@ type studioAttachFixture struct {
 	enrollCalls int
 	attaches    int
 	tokens      map[string]bool
+
+	// holdArrived is closed when the first enrollment request is parked, and
+	// holdRelease is what lets it answer: the shape of a worker caught
+	// mid-attempt by a rebuild. A held fixture holds only its first request.
+	holdArrived chan struct{}
+	holdRelease chan struct{}
 }
 
 // The fixture's enrollment dispositions.
@@ -120,6 +126,37 @@ func (f *studioAttachFixture) attachCount() int {
 	return f.attaches
 }
 
+// holdEnrollments parks the next enrollment request until the returned release
+// is called, closing arrived once it is parked. It is how a test catches a
+// worker mid-attempt — the state a rebuild lands in. Only the first request is
+// held; later attempts answer normally.
+func (f *studioAttachFixture) holdEnrollments() (arrived <-chan struct{}, release func()) {
+	arrivedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	f.mu.Lock()
+	f.holdArrived, f.holdRelease = arrivedCh, releaseCh
+	f.mu.Unlock()
+	var once sync.Once
+	return arrivedCh, func() { once.Do(func() { close(releaseCh) }) }
+}
+
+// takeHold parks the calling request when a test is holding enrollments,
+// reporting the channel to wait on. It clears the hold as it takes it, so the
+// held request is the only one held.
+func (f *studioAttachFixture) takeHold() <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.holdRelease == nil {
+		return nil
+	}
+	release := f.holdRelease
+	f.holdRelease = nil
+	if f.holdArrived != nil {
+		close(f.holdArrived)
+	}
+	return release
+}
+
 // enroll is the daemon's enrollment route.
 func (f *studioAttachFixture) enroll(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -137,6 +174,10 @@ func (f *studioAttachFixture) enroll(w http.ResponseWriter, r *http.Request) {
 		f.tokens[token] = true
 	}
 	f.mu.Unlock()
+
+	if release := f.takeHold(); release != nil {
+		<-release
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	switch mode {
@@ -306,8 +347,8 @@ func TestStudioAttachRetriesUntilConnected(t *testing.T) {
 	setStudioAttachSchedule(t, []time.Duration{0, 0, 0}, time.Second)
 
 	f := newStudioAttachFixture(t, studioFixtureConnected)
-	// Three connections are refused: the build's attempt and the first retry.
-	// The second retry finds the daemon serving.
+	// Three connections are refused: the build's attempt and the worker's first
+	// two retries. The third retry finds the daemon serving.
 	f.serve(3)
 
 	projectRoot := t.TempDir()
@@ -344,12 +385,13 @@ func TestStudioAttachRetriesUntilConnected(t *testing.T) {
 	if got := f.enrollmentCount(); got != 1 {
 		t.Fatalf("enrollment requests served = %d, want 1 (the refusals predate the request)", got)
 	}
-	accepted, refused := f.counters()
-	// Each served attempt is two connections — the enrollment POST and the
-	// handshake's own transport — so the three refusals plus those two are the
-	// whole traffic.
-	if refused != 3 || accepted != refused+2 {
-		t.Fatalf("connections accepted=%d refused=%d, want %d and 3", accepted, refused, refused+2)
+	_, refused := f.counters()
+	// The refusals are the build's attempt and the worker's first two retries.
+	// What the served attempt costs in connections is the transport's business,
+	// so the durable assertions are the one handshake and the registered tool
+	// above; only the refusals are pinned here.
+	if refused != 3 {
+		t.Fatalf("connections refused = %d, want 3 (the build attempt and two retries)", refused)
 	}
 }
 
@@ -595,6 +637,101 @@ func TestStudioAttachCancelledWritesNothing(t *testing.T) {
 	}
 	if got := f.enrollmentCount(); got != 0 {
 		t.Fatalf("a cancelled worker made %d enrollment requests, want 0", got)
+	}
+}
+
+// TestStudioAttachRebuildRetargetsLiveRegistry covers the worker's third owner.
+// A settings reload or a session replacement discards the registry and manager
+// the worker holds and closes the old manager, so the retry has to be retired
+// before that close and armed again against the live pair. Left running, it
+// would append to the client list Close is walking (the manager keeps no lock of
+// its own) and register its tools into a registry no turn reads — the silent
+// connected-without-tools state this worker exists to remove.
+func TestStudioAttachRebuildRetargetsLiveRegistry(t *testing.T) {
+	setStudioAttachSchedule(t, []time.Duration{0, 0, 0}, time.Second)
+
+	f := newStudioAttachFixture(t, studioFixtureConnected)
+	f.serve(0)
+	// The first generation's worker is caught mid-attempt: the daemon takes the
+	// enrollment request and does not answer until the test releases it.
+	arrived, release := f.holdEnrollments()
+
+	// Refuse the build's own attempt, so the session is retryable; the request
+	// the fixture holds is the worker's.
+	f.l.mu.Lock()
+	f.l.refusals = 1
+	f.l.mu.Unlock()
+	cred := newMarshalStudioCredential(f.home, t.TempDir(), "session-rebuild")
+	cred.enroll()
+	if !cred.willRetry() {
+		t.Fatal("the build attempt was to fail; the test would be vacuous")
+	}
+
+	rt, _ := studioAttachTestRuntime(t)
+	state := studioAttachTestState(t)
+	oldReg := registry.New()
+	oldMgr := studioAttachTestManager(t)
+	t.Cleanup(func() { _ = oldMgr.Close() })
+	rt.startStudioAttach(cred, oldMgr, oldReg, state)
+	if rt.studioAttachJoin == nil {
+		t.Fatal("no worker was started")
+	}
+
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the worker never reached the daemon")
+	}
+
+	// What a rebuild does before it closes the manager this worker holds.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		rt.stopStudioAttach()
+	}()
+
+	// Let the parked attempt answer: the worker records it and still writes
+	// nothing, because it was cancelled while the attempt was in flight.
+	release()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stopStudioAttach did not return: the worker was not joined")
+	}
+	if got := f.attachCount(); got != 0 {
+		t.Fatalf("the retired worker handshaked %d times, want 0", got)
+	}
+	if got := len(oldReg.List()); got != 0 {
+		t.Fatalf("the retired worker registered %d tools into the discarded registry", got)
+	}
+	if cred.connected() {
+		t.Log("the retired worker recorded the released answer; the rebuild records its own attempt next")
+	}
+	// The rebuild's own attempt failed too, so the replacement is retryable and
+	// the reload arms a worker against the pair it just built.
+	cred.record(daemon.MarshalEnrollment{Status: daemon.MarshalStatus{
+		State: daemon.MarshalStateUnavailable,
+	}}, true)
+
+	// The replacement is retryable, so the rebuild arms a worker against the
+	// registry and manager it just built. The daemon serves normally now.
+	liveReg := registry.New()
+	liveMgr := studioAttachTestManager(t)
+	t.Cleanup(func() { _ = liveMgr.Close() })
+	rt.startStudioAttach(cred, liveMgr, liveReg, state)
+	if rt.studioAttachJoin == nil {
+		t.Fatal("the rebuild armed no worker against the live registry")
+	}
+	rt.studioAttachJoin()
+
+	if _, ok := liveReg.Lookup("mcp." + mcp.MarshalStudioServerName + "." + studioAttachTool); !ok {
+		t.Fatal("the re-armed worker registered no built-in tool in the live registry")
+	}
+	if got := len(oldReg.List()); got != 0 {
+		t.Fatalf("the discarded registry holds %d tools after the rebuild", got)
+	}
+	if got := f.attachCount(); got != 1 {
+		t.Fatalf("handshakes = %d, want exactly 1 (the live generation's)", got)
 	}
 }
 

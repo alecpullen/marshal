@@ -463,6 +463,11 @@ func (s *FactoryStore) replayRecord(line []byte, offset, length int64) error {
 	}
 	old := s.items[p.ItemID]
 	factoryBoundCheckLogs(&p.Item)
+	// A journal written before ForgeID existed carries only the node id, which
+	// is the forge's own identity for that pull request. It is filled here,
+	// after the record's bytes have been proven canonical, so the item every
+	// reader sees is keyed the same way whether it was written before or after.
+	factoryNormalizeForgeIDs(&p.Item)
 	if p.Item.Version != old.Version+1 || validateFactoryItem(p.Item) != nil {
 		return ErrFactoryCorrupt
 	}
@@ -501,6 +506,10 @@ func (s *FactoryStore) readRecordAt(offset, length int64) (factoryPayload, error
 	if e != nil || !bytes.Equal(canonical, r.Payload) || p.Format != 1 || p.RequestID == "" || p.ItemID != p.Item.ID || p.ItemID == "" {
 		return factoryPayload{}, ErrFactoryCorrupt
 	}
+	// Filled after the bytes are proven canonical, exactly as replay does, so a
+	// record answered by offset carries the same identities it would have if
+	// the journal had been replayed in sequence.
+	factoryNormalizeForgeIDs(&p.Item)
 	return p, nil
 }
 
@@ -966,11 +975,12 @@ func validateFactoryCompletion(i FactoryItem) error {
 		// A step names the reviewed pull request a merge is sent for, so a
 		// step without that identity — or with a strategy no forge applies —
 		// is corrupt rather than merely unfamiliar: no surface could render it
-		// and no batch could drive it.
-		if strings.TrimSpace(s.RepoID) == "" || s.Number <= 0 || strings.TrimSpace(s.NodeID) == "" || strings.TrimSpace(s.HeadSHA) == "" || strings.TrimSpace(s.BaseRef) == "" {
+		// and no batch could drive it. The identity is the forge's own id, and
+		// a step journalled before ForgeID existed carries it as the node id.
+		if id := factoryMergeStepID(s); strings.TrimSpace(s.RepoID) == "" || s.Number <= 0 || id == "" || strings.TrimSpace(s.HeadSHA) == "" || strings.TrimSpace(s.BaseRef) == "" {
 			return fmt.Errorf("invalid merge step identity")
 		}
-		key := s.RepoID + "\x00" + s.NodeID
+		key := s.RepoID + "\x00" + factoryMergeStepID(s)
 		if seenSteps[key] {
 			return fmt.Errorf("duplicate merge step")
 		}
@@ -1018,10 +1028,10 @@ func validateFactoryPRLinks(links []FactoryPRLink) error {
 		if l.Origin != "" && !factoryLinkOrigins[l.Origin] {
 			return fmt.Errorf("invalid pr link origin")
 		}
-		if strings.TrimSpace(l.RepoID) == "" || strings.TrimSpace(l.PR.NodeID) == "" || l.PR.Number <= 0 || l.ObservedAt.IsZero() {
+		if strings.TrimSpace(l.RepoID) == "" || factoryForgeID(l.PR) == "" || l.PR.Number <= 0 || l.ObservedAt.IsZero() {
 			return fmt.Errorf("invalid pr link identity")
 		}
-		key := l.RepoID + "\x00" + l.PR.NodeID
+		key := l.RepoID + "\x00" + factoryForgeID(l.PR)
 		if seen[key] {
 			return fmt.Errorf("duplicate pr link identity")
 		}
@@ -1458,8 +1468,10 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 }
 func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem, error) {
 	// The journal holds exactly what the store will hold: a log bounded here
-	// is the same after the copy below, so replay never meets one it refuses.
+	// is the same after the copy below, so replay never meets one it refuses,
+	// and a forge identity filled here is the one replay reads back.
 	factoryBoundCheckLogs(&i)
+	factoryNormalizeForgeIDs(&i)
 	p := factoryPayload{1, s.seq + 1, request, i.ID, hash, i}
 	payload, e := json.Marshal(p)
 	if e != nil {

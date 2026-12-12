@@ -398,7 +398,7 @@ func factoryPRMatches(i FactoryItem, p FactoryPR) bool {
 	// for a legacy one, so a stacked pull request is recognised as the item's
 	// own by the base the factory made it against (spec §4.2, decision 7).
 	base := factoryPRBase(i)
-	return p.Number == saved.Number && p.NodeID == saved.NodeID && p.HeadRef == i.Branch && p.BaseRef == base && saved.HeadRef == i.Branch && saved.BaseRef == base
+	return p.Number == saved.Number && factoryForgeID(p) == factoryForgeID(saved) && p.HeadRef == i.Branch && p.BaseRef == base && saved.HeadRef == i.Branch && saved.BaseRef == base
 }
 
 // factoryDeliveryMergeContinued reports whether the run was explicitly
@@ -411,11 +411,11 @@ func factoryDeliveryMergeContinued(i FactoryItem, p FactoryPR) bool {
 		return false
 	}
 	b := i.Completion.Batch
-	if b.RunChoice != "continue" || !b.CompleteAfter || strings.TrimSpace(p.NodeID) == "" {
+	if b.RunChoice != "continue" || !b.CompleteAfter || factoryForgeID(p) == "" {
 		return false
 	}
 	for _, s := range b.Steps {
-		if s.State == "confirmed" && s.NodeID == p.NodeID {
+		if s.State == "confirmed" && factoryMergeStepID(s) == factoryForgeID(p) {
 			return true
 		}
 	}

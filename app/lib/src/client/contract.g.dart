@@ -8813,6 +8813,7 @@ class FactoryPR {
     required this.number,
     required this.url,
     required this.nodeID,
+    this.forgeID,
     required this.headRef,
     required this.baseRef,
     required this.headSHA,
@@ -8825,6 +8826,14 @@ class FactoryPR {
   final int number;
   final String url;
   final String nodeID;
+  /// ForgeID is the forge's own stable identity for the pull request: GitHub's
+  /// node id, or the numeric id a Gitea-like forge gives it. It is what the
+  /// factory keys a pull request by, so identity never depends on a field only
+  /// one forge has. NodeID stays beside it because GitHub's own GraphQL calls
+  /// are asked for one. It is omitted when empty, so a journal written before
+  /// it existed keeps its bytes; a reader fills it from NodeID
+  /// (factoryForgeID).
+  final String? forgeID;
   final String headRef;
   final String baseRef;
   final String headSHA;
@@ -8844,6 +8853,7 @@ class FactoryPR {
       number: (json['number'] as num).toInt(),
       url: json['url'] as String,
       nodeID: json['nodeId'] as String,
+      forgeID: json['forgeId'] as String?,
       headRef: json['headRef'] as String,
       baseRef: json['baseRef'] as String,
       headSHA: json['headSha'] as String,
@@ -8859,6 +8869,9 @@ class FactoryPR {
     json['number'] = number;
     json['url'] = url;
     json['nodeId'] = nodeID;
+    if (forgeID != null) {
+      json['forgeId'] = forgeID;
+    }
     json['headRef'] = headRef;
     json['baseRef'] = baseRef;
     json['headSha'] = headSHA;
@@ -11530,11 +11543,17 @@ class FactoryCompletionCommand {
 }
 
 /// FactoryCompletionPR is one pull request a user reviewed for a merge batch.
+///
+/// ForgeID is the forge's own identity for the pull request, which is what the
+/// batch keys a reviewed merge by. NodeID is kept for a client built before it
+/// existed: a command that names only that is read as the forge id it also is
+/// (factoryCompletionPRID).
 class FactoryCompletionPR {
   const FactoryCompletionPR({
     required this.repoID,
     required this.number,
     required this.nodeID,
+    this.forgeID,
     required this.headSHA,
     required this.baseRef,
   });
@@ -11542,6 +11561,7 @@ class FactoryCompletionPR {
   final String repoID;
   final int number;
   final String nodeID;
+  final String? forgeID;
   final String headSHA;
   final String baseRef;
 
@@ -11550,6 +11570,7 @@ class FactoryCompletionPR {
       repoID: json['repoId'] as String,
       number: (json['number'] as num).toInt(),
       nodeID: json['nodeId'] as String,
+      forgeID: json['forgeId'] as String?,
       headSHA: json['headSha'] as String,
       baseRef: json['baseRef'] as String,
     );
@@ -11560,6 +11581,9 @@ class FactoryCompletionPR {
     json['repoId'] = repoID;
     json['number'] = number;
     json['nodeId'] = nodeID;
+    if (forgeID != null) {
+      json['forgeId'] = forgeID;
+    }
     json['headSha'] = headSHA;
     json['baseRef'] = baseRef;
     return json;
@@ -11722,6 +11746,7 @@ class FactoryMergeStep {
     required this.repoID,
     required this.number,
     required this.nodeID,
+    this.forgeID,
     required this.headSHA,
     required this.baseRef,
     required this.strategy,
@@ -11731,7 +11756,13 @@ class FactoryMergeStep {
 
   final String repoID;
   final int number;
+  /// NodeID and ForgeID are the reviewed pull request's identities: the
+  /// factory keys a step by the forge's own id (ForgeID), and NodeID is kept
+  /// because a journal written before ForgeID existed carries only it, which
+  /// a reader reads as the forge id it also is (factoryMergeStepID). GitHub
+  /// fills both.
   final String nodeID;
+  final String? forgeID;
   final String headSHA;
   final String baseRef;
   final String strategy;
@@ -11744,6 +11775,7 @@ class FactoryMergeStep {
       repoID: json['repoId'] as String,
       number: (json['number'] as num).toInt(),
       nodeID: json['nodeId'] as String,
+      forgeID: json['forgeId'] as String?,
       headSHA: json['headSha'] as String,
       baseRef: json['baseRef'] as String,
       strategy: json['strategy'] as String,
@@ -11757,6 +11789,9 @@ class FactoryMergeStep {
     json['repoId'] = repoID;
     json['number'] = number;
     json['nodeId'] = nodeID;
+    if (forgeID != null) {
+      json['forgeId'] = forgeID;
+    }
     json['headSha'] = headSHA;
     json['baseRef'] = baseRef;
     json['strategy'] = strategy;

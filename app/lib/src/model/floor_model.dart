@@ -491,7 +491,7 @@ _QueueProjection _projectQueue(
   String title(String id) {
     final name = titleOf[id]?.trim() ?? '';
     if (name.isNotEmpty) return name;
-    return id.trim().isEmpty ? 'an order' : id;
+    return id.trim().isEmpty ? 'a work item' : id;
   }
 
   // One slot per lane: filled by the orders holding one, in rank order, and
@@ -621,7 +621,7 @@ String _queueReason(QueueRow row, String Function(String) title) {
       names.isEmpty ? 'Waiting for a need' : 'Waiting for ${names.join(', ')}',
     'not_alongside' =>
       names.isEmpty
-          ? 'Not alongside another order'
+          ? 'Not alongside another work item'
           : 'Not alongside ${names.join(', ')}',
     'ci' => 'Waiting for CI',
     'person' => 'Waiting for you',

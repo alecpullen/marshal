@@ -109,7 +109,7 @@ class FloorQueue extends StatelessWidget {
         if (moveFailure case final why?) ...[
           Box(
             tone: BoxTone.failing,
-            child: Text('The order was not moved: $why', style: e.body),
+            child: Text('The work item was not moved: $why', style: e.body),
           ),
           const SizedBox(height: Space.s12),
         ],
@@ -184,7 +184,7 @@ class FloorQueue extends StatelessWidget {
             ],
             onMove: onMove == null ? null : _moved,
             empty: 'Nothing is queued',
-            gripTooltip: 'Drag to rank this order',
+            gripTooltip: 'Drag to rank this work item',
           ),
         ],
       ],

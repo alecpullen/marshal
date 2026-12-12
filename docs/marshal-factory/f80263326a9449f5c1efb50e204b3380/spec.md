@@ -231,7 +231,7 @@ retarget.
   activated, its kind, and its longest blocker. `marshal daemon status --json`
   reports them, so improvements can be compared with today's numbers.
 
-### R9. A restart takes the installed service's arguments
+### R9. A restart takes the installed service's arguments — **done**
 
 A restart, by activation or re-exec, runs the new process with the arguments
 the retiring one was started with. On 12 December, raising strix's
@@ -246,6 +246,13 @@ the retiring one was started with. On 12 December, raising strix's
   the old arguments, with one warning naming why.
 - **Status says what is pending.** `marshal daemon status` names the flags
   the next restart will change.
+
+Implemented by `daemon.InstalledServiceArgs` (`internal/daemon/serviceargs.go`),
+which the activation and re-exec paths in `cmd/webbridge/main.go` read and
+validate against webbridge's own flag set; `daemon.PendingServiceArgs` and the
+`pendingArgs` field of the status document report what the next restart applies.
+The operator-facing rules are in `docs/dev-loop.md` and
+`docs/daemon/durable-restart-drain.md`.
 
 ## What a deploy costs afterwards
 

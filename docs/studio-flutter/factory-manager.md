@@ -148,7 +148,7 @@ New read tools. Each one needs the existing `read` capability:
 |---|---|---|
 | `factory_status` | One item's or every item's status: the cause, what it continues into, retry rounds, worker, checkout, who it waits on and since when, and the actions it admits now (D4). | `GET /api/factory/statuses` (legibility D1) and floor-attention D2. |
 | `factory_health` | The scheduler, the forge pause, unreadable items, lanes, lost now and lost in 12 h. | `GET /api/factory/health` (legibility D8) and floor-attention D9. |
-| `factory_activity` | An item's newest activity sentences. Five by default, and more on request. | Legibility D7. |
+| `factory_activity` | An item's newest history entries, newest first: each event's kind, time and message, with the effect or decision it names (kind, role, status). Five by default, and more on request. Marshal words them, as the Studio's `activitySentence` does (legibility D7). | The item's journalled history. |
 | `factory_transcript` | The tail of an item's worker transcript: the last N turns, bounded in bytes. | `factory_worker_transcript.go`. |
 | `factory_timeline` | An item's spans and totals over a range. | Floor-attention D7's route. |
 | `factory_changes` | What changed since a cursor the conversation holds (D9). | New. |
@@ -156,8 +156,13 @@ New read tools. Each one needs the existing `read` capability:
 - **Compact by default.** Each answer is short. A `detail` option adds the
   long fields (full history, full transcript tail), so a conversation spends
   context only when it asks to.
-- **Statuses drop `factory_get` as the way to explain an item.** `factory_get`
-  stays for the plan, the spec and the configuration.
+- **Statuses replace `factory_get` as the way to explain an item.**
+  `factory_get` stays for the plan, the spec and the configuration.
+- **Activity is served as facts, not sentences.** Legibility 3 words history
+  in the app (`activitySentence`), following the rule that the bridge decides
+  and the Studio words it. Marshal is a second client doing the wording, so it
+  reads the same structured entries rather than a second copy of the
+  sentences.
 
 ### D4. Actions are what the item admits, through one tool
 
@@ -204,11 +209,18 @@ request, refresh evidence, and discard (authoring spec 1).
   placed beside the request (agent-first Studio: permission choices beside
   the ask). It names the operation in the bridge's words, for example "Retry
   *Floor attention 3* with 2 more rounds", and its target is a link.
-- **A batch is confirmed once.** When the person directs several operations
-  together ("approve 1 and 2", "throw those drafts away"), Marshal asks once
-  with every operation listed. Confirming mints one receipt per operation,
-  because a receipt still covers exactly one operation. Nothing about
-  receipts changes; only the asking is grouped.
+- **A batch is confirmed once,** because the batch is one call. When the
+  person directs several operations together ("approve 1 and 2", "throw those
+  drafts away"), Marshal makes one call that names every item: `factory_act`,
+  `factory_approve_and_queue` and `factory_discard` each take a list. That call
+  raises one challenge, the person confirms once, and the receipt covers
+  exactly that call. A receipt still covers exactly one operation; the
+  operation is the whole list.
+- **The ask says what it does.** Today the session's approval ask shows the
+  tool's name and its arguments as `key=value;` text (`internal/app/runtime.go`,
+  `requestMarshalUserDirectionApproval`). The bridge's challenge gains a
+  `summary`, which the bridge words from the item titles and the action, and
+  the ask shows that instead.
 - Under standing authority for a capability, the operation runs without an
   ask and is recorded as standing in the item's history, as today.
 
@@ -299,8 +311,9 @@ second one.
 ### D9. Changes since the conversation last looked
 
 - `factory_changes` takes an opaque cursor and answers the items whose state,
-  waiting party or decision changed since it. Each change is one sentence from
-  the activity vocabulary (legibility D7), linked, with a new cursor.
+  waiting party or decision changed since it. Each change carries the item's
+  title, its state and waiting party now, and its history entries since the
+  cursor, structured as in `factory_activity`, with a link and a new cursor.
 - The cursor is built over the journal's append order. A client cannot read
   meaning into it, and a cursor from before a restart still works.
 - Marshal keeps the cursor with the conversation's task, so opening the
@@ -337,28 +350,20 @@ notifications (legibility D10).
 
 ## Order
 
-Rough phases, to be split into plans once this design is agreed:
+Plans in [`plans/`](plans/), each with its factory needs in its header:
 
-1. **See.**
-   - The D3 reads, except `factory_changes`.
-   - The D2 parity table and its test.
-   - Factory decisions in Marshal's attention (D1).
-   - The filtered tool list and its measurement (D8).
+| Plan | Runs after |
+|---|---|
+| [1. See: read tools and factory decisions in attention](plans/2026-12-12-factory-manager-1-see-plan.md) | Floor attention 1 |
+| [2. Act: served actions, `factory_act`, `operate`, worded confirmations](plans/2026-12-12-factory-manager-2-act-plan.md) | 1, factory authoring 1 |
+| [3. Studio: decisions in Marshal's attention, stop cards from served actions, the new grants](plans/2026-12-12-factory-manager-3-studio-plan.md) | 2, legibility 3 and 5 |
+| [4. Parity and the tool list](plans/2026-12-12-factory-manager-4-parity-and-tool-list-plan.md) | 2 |
+| [5. Author: Marshal's authoring flow](plans/2026-12-12-factory-manager-5-author-plan.md) | 4, factory authoring 3, 5 and 6 |
+| [6. Decide: merge and complete, under direction or an explicit standing grant](plans/2026-12-12-factory-manager-6-decide-plan.md) | 4 |
+| [7. Catch up: changes since a cursor, and Ask Marshal](plans/2026-12-12-factory-manager-7-catch-up-plan.md) | 1, 3, Floor attention 4 |
 
-   Needs legibility 1–3 (statuses, stop cards, activity) and floor-attention 1
-   (waiting-on and timeline).
-2. **Act.**
-   - `actions` on the status.
-   - The Studio's stop cards reading it.
-   - `factory_act` and `operate`.
-   - Grouped confirmation (D5).
-
-   Needs authoring 1 for discard.
-3. **Author.** Marshal's authoring flow (D7). Needs authoring specs 2–4.
-4. **Decide.** The `merge` capability, and its standing grant in the
-   permissions surface (D6).
-5. **Catch up.** `factory_changes` and the cursor (D9), and *Ask Marshal* on
-   the Floor (D10). The latter needs floor-attention 4.
+Phase 1 (*See*) is plans 1, 3 (in part) and 4; phase 2 (*Act*) is plans 2
+and 3; phases 3–5 are plans 5–7.
 
 ## Acceptance
 

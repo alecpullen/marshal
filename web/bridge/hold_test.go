@@ -52,16 +52,11 @@ func terminalWants(t *testing.T, e *termEnv, tid string) {
 	e.f.syncAgentHold(e.id)
 }
 
-// terminalReleases clears a terminal's want, as a close or the idle timer
-// does.
+// terminalReleases hands the terminal's want back through the same function a
+// close, a release route or the idle timer uses.
 func terminalReleases(t *testing.T, e *termEnv, tid string) {
 	t.Helper()
-	h := e.f.holdFor(e.id)
-	h.mu.Lock()
-	h.terminals[tid] = false
-	h.lastBy = "terminal"
-	h.mu.Unlock()
-	e.f.syncAgentHold(e.id)
+	e.f.releaseTerminalHold(&terminal{id: tid, agentID: e.id})
 }
 
 // personHold takes the route the Studio calls.

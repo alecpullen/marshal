@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync/atomic"
 
@@ -274,13 +275,19 @@ func (p *OpenAICodex) Chat(ctx context.Context, req schema.ChatRequest) (<-chan 
 // isReasoningItemRejection reports whether a 400 body names a replayed
 // reasoning item. The accepted field names are not live-verified, so the
 // match is deliberately broad: the opaque payload marker, a plain-language
-// mention, and the reasoning-item id prefix all count.
+// mention, and a reasoning-item id all count. The id is matched at a token
+// boundary — a bare "rs_" substring also occurs inside unrelated words (for
+// example "parameters_count"), and treating that as a reasoning-item
+// rejection would disable item replay for the session over an unrelated 400.
 func isReasoningItemRejection(body []byte) bool {
 	s := string(body)
 	return strings.Contains(s, "encrypted_content") ||
 		strings.Contains(s, "reasoning item") ||
-		strings.Contains(s, "rs_")
+		responsesItemIDPattern.MatchString(s)
 }
+
+// responsesItemIDPattern matches a Responses item id such as rs_abc123.
+var responsesItemIDPattern = regexp.MustCompile(`(^|[^a-zA-Z0-9_])rs_[a-zA-Z0-9]+`)
 
 // post builds and sends one request. The body is rebuilt per attempt so the
 // retry after a forced refresh is byte-identical.

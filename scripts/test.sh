@@ -26,6 +26,11 @@
 # The base ref also reads BASE_REF and must resolve: an explicit --base that does
 # not is an error, not an empty green run. See docs/testing-ci-audit.md for the
 # measurements behind these modes.
+#
+# CI runs two of them: a pull request runs `changed --base <the PR's merge
+# base>` with the same -skip list and timeout as `ci`'s Go step, and a push to
+# `main` runs the whole suite. Which jobs run at all is decided first, by
+# scripts/ci/changes.sh (docs/ci-speed/design.md C1).
 
 set -euo pipefail
 

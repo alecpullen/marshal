@@ -671,22 +671,14 @@ func (s *Server) factoryToolTranscriptWorker(item FactoryItem) (FactoryWorkerSta
 	}
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		if w := item.Effects[n].Worker; w != nil && w.AgentID != "" {
-			return FactoryWorkerStatus{AgentID: w.AgentID, Role: w.Role, State: factoryWorkerStateOf(s.fleet, w.AgentID)}, true
+			// The state is the transcript read's to serve, not this fallback's
+			// to guess: an answer that named a state here would be a second
+			// rule for the same fact, and one that said "live" for a parked
+			// worker. Who to read is all this decides.
+			return FactoryWorkerStatus{AgentID: w.AgentID, Role: w.Role}, true
 		}
 	}
 	return FactoryWorkerStatus{}, false
-}
-
-// factoryWorkerStateOf names the state an agent is in, by the one rule the
-// status route uses: a runtime makes it live, a park makes it parked, and
-// anything else is stopped.
-func factoryWorkerStateOf(fleet *Fleet, agentID string) string {
-	if fleet != nil {
-		if rt, err := fleet.runtimeForAgent(agentID); err == nil && rt != nil {
-			return factoryWorkerLive
-		}
-	}
-	return factoryWorkerStopped
 }
 
 // factoryToolTranscriptTail cuts a stored transcript to its last turns, then
@@ -695,8 +687,9 @@ func factoryWorkerStateOf(fleet *Fleet, agentID string) string {
 // A turn is a root of the stack, and the nodes reachable from it are that
 // turn's. Keeping the last roots and their nodes is what "the tail" means for a
 // client that reads the end of a conversation. The byte bound drops the oldest
-// turns first and then the oldest nodes, so what survives is always the newest
-// end, and a stack whose newest node alone exceeds the bound is answered empty
+// turn first and then the oldest steps of the turn that remains, so what
+// survives is always the newest end and never a row whose turn or parent is
+// gone. A stack whose newest turn alone exceeds the bound is answered empty
 // rather than as half a JSON document.
 func factoryToolTranscriptTail(stack contract.StackSnapshot, turns int) *contract.StackSnapshot {
 	tail := contract.StackSnapshot{SessionID: stack.SessionID, SubagentID: stack.SubagentID, Rev: stack.Rev}
@@ -705,93 +698,27 @@ func factoryToolTranscriptTail(stack contract.StackSnapshot, turns int) *contrac
 		roots = roots[len(roots)-turns:]
 	}
 	tail.Roots = append([]string{}, roots...)
-	kept := map[string]bool{}
-	for _, root := range roots {
-		kept[root] = true
-	}
-	// Children are walked from the kept roots when the stack carries them; a
-	// stack that only carries parents is walked from every node instead.
-	byID := make(map[string]contract.WireNode, len(stack.Nodes))
-	for _, n := range stack.Nodes {
-		byID[n.ID] = n
-	}
-	queue := append([]string{}, roots...)
-	for len(queue) > 0 {
-		id := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		node, ok := byID[id]
-		if !ok {
-			continue
-		}
-		for _, child := range node.Children {
-			if kept[child] {
-				continue
-			}
-			kept[child] = true
-			queue = append(queue, child)
-		}
-	}
-	if len(byID) > 0 && len(kept) == len(roots) {
-		// No node named a child, so the stack orders its nodes and names
-		// parents instead: keep the nodes whose parent chain reaches a root.
-		for _, n := range stack.Nodes {
-			for parent, hops := n.Parent, 0; parent != "" && hops <= len(stack.Nodes); hops++ {
-				if kept[parent] {
-					kept[n.ID] = true
-					break
-				}
-				next, ok := byID[parent]
-				if !ok {
-					break
-				}
-				parent = next.Parent
-			}
-		}
-	}
-	for _, n := range stack.Nodes {
-		if kept[n.ID] {
-			tail.Nodes = append(tail.Nodes, n)
-		}
-	}
+	tail.Nodes = factoryToolTranscriptReach(stack, tail.Roots)
 	return factoryToolTranscriptBound(&tail)
 }
 
-// factoryToolTranscriptBound drops the oldest of what a tail holds until it
-// fits the byte bound, which is what "cut to the bound from the end" means: a
-// client that keeps only the tail always keeps the newest end of it.
-func factoryToolTranscriptBound(tail *contract.StackSnapshot) *contract.StackSnapshot {
-	for {
-		raw, err := json.Marshal(tail)
-		if err != nil || len(raw) <= factoryToolTranscriptBytes {
-			return tail
-		}
-		switch {
-		case len(tail.Roots) > 1:
-			tail.Roots = tail.Roots[1:]
-			// The nodes of the dropped root go with it, so the answer never
-			// carries rows a caller cannot place.
-			tail.Nodes = factoryToolTranscriptNodesOf(*tail)
-		case len(tail.Nodes) > 1:
-			tail.Nodes = tail.Nodes[1:]
-		default:
-			// One node alone is over the bound: half of it is not a row a
-			// caller could read, so the tail is answered empty.
-			return &contract.StackSnapshot{SessionID: tail.SessionID, SubagentID: tail.SubagentID, Rev: tail.Rev, Roots: []string{}}
-		}
-	}
-}
-
-// factoryToolTranscriptNodesOf keeps the nodes reachable from a stack's roots.
-func factoryToolTranscriptNodesOf(stack contract.StackSnapshot) []contract.WireNode {
-	kept := map[string]bool{}
-	for _, root := range stack.Roots {
-		kept[root] = true
-	}
+// factoryToolTranscriptReach answers the nodes reachable from the given roots,
+// in the stack's own order.
+//
+// A stack may name each node's children or its parent, and both forms are
+// followed: walking only children would keep a parents-form turn's root and
+// discard every step that hangs from it, which is most of the answer.
+func factoryToolTranscriptReach(stack contract.StackSnapshot, roots []string) []contract.WireNode {
 	byID := make(map[string]contract.WireNode, len(stack.Nodes))
 	for _, n := range stack.Nodes {
 		byID[n.ID] = n
 	}
-	queue := append([]string{}, stack.Roots...)
+	kept := make(map[string]bool, len(stack.Nodes))
+	queue := make([]string, 0, len(roots))
+	for _, root := range roots {
+		kept[root] = true
+		queue = append(queue, root)
+	}
 	for len(queue) > 0 {
 		id := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
@@ -807,13 +734,125 @@ func factoryToolTranscriptNodesOf(stack contract.StackSnapshot) []contract.WireN
 			queue = append(queue, child)
 		}
 	}
-	out := make([]contract.WireNode, 0, len(stack.Nodes))
+	for _, n := range stack.Nodes {
+		if kept[n.ID] || n.Parent == "" {
+			continue
+		}
+		// A parents-form node names no chain of children, so it is found by
+		// walking its parent chain up to a node this answer keeps.
+		for parent, hops := n.Parent, 0; parent != "" && hops <= len(stack.Nodes); hops++ {
+			if kept[parent] {
+				kept[n.ID] = true
+				break
+			}
+			next, ok := byID[parent]
+			if !ok {
+				break
+			}
+			parent = next.Parent
+		}
+	}
+	out := make([]contract.WireNode, 0, len(kept))
 	for _, n := range stack.Nodes {
 		if kept[n.ID] {
 			out = append(out, n)
 		}
 	}
 	return out
+}
+
+// factoryToolTranscriptSteps splits a turn into the subtrees that hang from its
+// root, oldest first, in the stack's own order.
+//
+// A step is a subtree and not a row: a step dropped on its own would leave its
+// children naming a parent the answer no longer carries, so the bound drops a
+// step together with everything that hangs from it.
+func factoryToolTranscriptSteps(stack contract.StackSnapshot, root string) [][]contract.WireNode {
+	byID := make(map[string]contract.WireNode, len(stack.Nodes))
+	for _, n := range stack.Nodes {
+		byID[n.ID] = n
+	}
+	var kids []string
+	if node, ok := byID[root]; ok && len(node.Children) > 0 {
+		kids = node.Children
+	} else {
+		for _, n := range stack.Nodes {
+			if n.Parent == root {
+				kids = append(kids, n.ID)
+			}
+		}
+	}
+	out := make([][]contract.WireNode, 0, len(kids))
+	for _, kid := range kids {
+		out = append(out, factoryToolTranscriptReach(stack, []string{kid}))
+	}
+	return out
+}
+
+// factoryToolTranscriptKeep answers the nodes a tail holds when it keeps the
+// given turns and has cut the first cut of the last turn's steps. A kept turn's
+// root always stays: a root that no node answers is a row a caller cannot
+// place, so the root is only given up with its whole turn.
+func factoryToolTranscriptKeep(stack contract.StackSnapshot, turns []string, steps [][]contract.WireNode, cut int) []contract.WireNode {
+	dropped := make(map[string]bool, len(stack.Nodes))
+	for n := 0; n < cut && n < len(steps); n++ {
+		for _, node := range steps[n] {
+			dropped[node.ID] = true
+		}
+	}
+	out := make([]contract.WireNode, 0, len(stack.Nodes))
+	for _, node := range factoryToolTranscriptReach(stack, turns) {
+		if !dropped[node.ID] {
+			out = append(out, node)
+		}
+	}
+	return out
+}
+
+// factoryToolTranscriptBound drops the oldest of what a tail holds until it
+// fits the byte bound, which is what "cut to the bound from the end" means: a
+// client that keeps only the tail always keeps the newest end of it.
+//
+// The oldest turn goes whole — its root and every node that hangs from it.
+// When one turn is left, its oldest steps go one at a time, each with the nodes
+// that hang from it, and its root stays until the turn itself is given up. So a
+// root is never left without its node and a step is never left without its
+// parent: either would be a row the caller cannot place. When there is nothing
+// left to give up, the tail is answered empty, because half a node is not a row
+// a caller could read.
+func factoryToolTranscriptBound(tail *contract.StackSnapshot) *contract.StackSnapshot {
+	turns := append([]string{}, tail.Roots...)
+	var steps [][]contract.WireNode
+	cut := 0
+	for {
+		raw, err := json.Marshal(tail)
+		if err != nil || len(raw) <= factoryToolTranscriptBytes {
+			return tail
+		}
+		switch {
+		case len(turns) > 1:
+			turns = turns[1:]
+			steps, cut = nil, 0
+		case len(turns) == 1:
+			if steps == nil {
+				steps = factoryToolTranscriptSteps(*tail, turns[0])
+			}
+			if cut >= len(steps) {
+				return factoryToolTranscriptEmpty(*tail)
+			}
+			cut++
+		default:
+			return factoryToolTranscriptEmpty(*tail)
+		}
+		tail.Roots = append([]string{}, turns...)
+		tail.Nodes = factoryToolTranscriptKeep(*tail, turns, steps, cut)
+	}
+}
+
+// factoryToolTranscriptEmpty is the tail with nothing left in it: the session
+// it came from, and no rows.
+func factoryToolTranscriptEmpty(stack contract.StackSnapshot) *contract.StackSnapshot {
+	return &contract.StackSnapshot{SessionID: stack.SessionID, SubagentID: stack.SubagentID, Rev: stack.Rev, Roots: []string{}}
 }
 
 // factoryToolTimeline answers one item's spans and totals over a window

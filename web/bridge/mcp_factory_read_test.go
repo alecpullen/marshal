@@ -413,6 +413,34 @@ func transcriptStack(t *testing.T, out map[string]any) map[string]any {
 	return stack
 }
 
+// assertTranscriptPlaceable holds a tail to the invariant that it carries no
+// row a client cannot place: every root names a node in the answer, and every
+// parent does too. A cut that leaves a root without its node, or a step whose
+// turn is gone, is exactly the failure this catches.
+func assertTranscriptPlaceable(t *testing.T, stack map[string]any) {
+	t.Helper()
+	nodes := stack["nodes"].([]any)
+	ids := make(map[string]bool, len(nodes))
+	for _, node := range nodes {
+		entry := node.(map[string]any)
+		id, _ := entry["id"].(string)
+		ids[id] = true
+	}
+	for _, root := range stack["roots"].([]any) {
+		id, _ := root.(string)
+		if !ids[id] {
+			t.Fatalf("root %q names no node in the tail: %v", id, ids)
+		}
+	}
+	for _, node := range nodes {
+		entry := node.(map[string]any)
+		parent, _ := entry["parent"].(string)
+		if parent != "" && !ids[parent] {
+			t.Fatalf("node %q names parent %q, which is not in the tail", entry["id"], parent)
+		}
+	}
+}
+
 func TestFactoryTranscriptTail(t *testing.T) {
 	f := newMCPFactoryToolFixture(t, fullGrant())
 	item := f.createDraft(t, f.clientID, f.handoff("transcript-tail"))
@@ -476,6 +504,63 @@ func TestFactoryTranscriptIsBounded(t *testing.T) {
 	}
 	if len(tail) == 0 {
 		t.Fatal("the tail was cut to nothing")
+	}
+	// What survives is the newest end of the one turn that remains: its root
+	// with the newest of its steps, never a step whose turn was dropped.
+	got := transcriptStack(t, out)
+	assertTranscriptPlaceable(t, got)
+	if roots := got["roots"].([]any); len(roots) != 1 || roots[0] != "turn:1" {
+		t.Fatalf("roots = %v, want the one turn the bound could not drop", roots)
+	}
+	nodes := got["nodes"].([]any)
+	if len(nodes) < 2 {
+		t.Fatalf("nodes = %d, want the root and the newest steps it kept: %v", len(nodes), nodes)
+	}
+	if last := nodes[len(nodes)-1].(map[string]any); last["id"] != "step:39" {
+		t.Fatalf("the tail ends at %v, want the newest step", last["id"])
+	}
+}
+
+func TestFactoryTranscriptParentsFormKeepsItsSteps(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	item := f.createDraft(t, f.clientID, f.handoff("transcript-parents"))
+	sessionID := "sess-" + item.ID
+	// A stack that names each node's parent and never its children. Dropping
+	// the oldest turn must not discard the steps of the turns that stay: they
+	// hang from their root, and a walk that follows only children would lose
+	// every one of them.
+	stack := contract.StackSnapshot{SessionID: sessionID, Rev: 1}
+	for turn := 1; turn <= 3; turn++ {
+		root := fmt.Sprintf("turn:%d", turn)
+		stack.Roots = append(stack.Roots, root)
+		stack.Nodes = append(stack.Nodes, contract.WireNode{ID: root, Kind: "turn"})
+		for step := 0; step < 2; step++ {
+			stack.Nodes = append(stack.Nodes, contract.WireNode{
+				ID: fmt.Sprintf("step:%d:%d", turn, step), Kind: "step", Parent: root,
+				Message: &contract.WireMessage{Content: strings.Repeat("x", 3000)},
+			})
+		}
+	}
+	raw, err := json.Marshal(stack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerID := f.withParkedWorker(t, item.ID, sessionID, raw)
+	item = f.seedItem(t, "transcript-parents-worker", withWorker(workerID))
+
+	out := factoryToolOK(t, f.srv, f.token, factoryToolTranscript, map[string]any{
+		"projectId": f.projectID, "itemId": item.ID, "turns": 20,
+	})
+	tail := transcriptStack(t, out)
+	assertTranscriptPlaceable(t, tail)
+	// The first turn is over the bound's budget, so it goes whole and the two
+	// turns that remain keep both of their steps.
+	roots := tail["roots"].([]any)
+	if len(roots) != 2 || roots[0] != "turn:2" || roots[1] != "turn:3" {
+		t.Fatalf("roots = %v, want the two newest turns", roots)
+	}
+	if nodes := tail["nodes"].([]any); len(nodes) != 6 {
+		t.Fatalf("nodes = %d, want both turns' roots and four steps: %v", len(nodes), nodes)
 	}
 }
 

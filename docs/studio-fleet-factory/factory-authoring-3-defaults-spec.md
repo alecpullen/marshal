@@ -95,12 +95,17 @@ models and thinking levels.
 
 - `factory_get` and `GET /api/factory/items/{id}` gain `effectiveRouting`.
 - It holds the implementer's and the reviewer's route in the
-  `{model, thinking}` shape, resolved from whatever shape the item stored:
-  - **a preset-era `profile` route:** the model the profile resolved to when it
-    was approved, if the approval froze one, and otherwise the configuration's
-    current default, which is what `factoryValidateRoutes` uses;
-  - **a `profile` route on an unapproved draft:** resolved the same way, and
-    marked `resolvedFrom: "profile"`.
+  `{model, thinking}` shape, resolved from whatever shape the item stored. The
+  preset era stored `{"profile": "single", "overrides": {"implementer":
+  "<provider>/<model>"}}`, keyed by role (seen on strix's older items), or a
+  bare `{"profile": …}`:
+  - **a route with a model:** returned as it is;
+  - **a preset-era route whose `overrides` names this role:** that model;
+  - **a preset-era route with no override for this role:** the configuration's
+    current default model, which is what `factoryValidateRoutes` checks such a
+    route against. An approval froze only the route, not the model it resolved
+    to, so nothing better is on record.
+  - Either preset-era case is marked `resolvedFrom: "profile"`.
 - The stored `config` keeps its bytes. Approvals and replays are untouched.
 
 ### D4. The tool descriptions point at it

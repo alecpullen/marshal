@@ -250,10 +250,9 @@ passes at 390, 800 and 1440 wide.
 
 ## 6. Order against the other three
 
-- **Spec 1 (discard)** depends on D6 for the counted size. Spec 1's plan can
-  land first by leaving the size stored, and this plan then makes it counted;
-  or this plan's D6 can land first as a small plan of its own. The planning
-  step decides.
+- **Spec 1 (discard)** depends on D6 for the counted size. Planning settled
+  this: [plan 1](plans/2026-12-12-factory-authoring-1-discard-plan.md) lands D6
+  with the discard, and plan 6 builds on it.
 - **Spec 2's refusals** carry D1's source refusals. Whichever lands second uses
   the other's types.
 - **Spec 2's dry run** reports the text a source would store, as byte counts

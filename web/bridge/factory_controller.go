@@ -40,6 +40,19 @@ func factoryWorker(i FactoryItem, role string) *FactoryWorker {
 	}
 	return nil
 }
+func factoryApprovalConfigForRevision(i FactoryItem, rev uint64) (FactoryConfig, bool) {
+	if len(i.Approvals) < 2 {
+		return FactoryConfig{}, false
+	}
+	if rev > 0 {
+		for _, a := range i.Approvals {
+			if a.Revision == rev {
+				return a.Config, true
+			}
+		}
+	}
+	return i.Approvals[len(i.Approvals)-2].Config, true
+}
 func factoryImplementerRouteChanged(i FactoryItem) bool {
 	if len(i.Approvals) < 2 {
 		return false
@@ -47,6 +60,14 @@ func factoryImplementerRouteChanged(i FactoryItem) bool {
 	a := i.Approvals[len(i.Approvals)-1].Config
 	b := i.Approvals[len(i.Approvals)-2].Config
 	return !bytes.Equal(a.ImplementerRouting, b.ImplementerRouting) || a.Native != b.Native || a.Workspace != b.Workspace
+}
+func factoryReviewerRouteChanged(i FactoryItem, rev uint64) bool {
+	b, ok := factoryApprovalConfigForRevision(i, rev)
+	if !ok {
+		return false
+	}
+	a := i.Approvals[len(i.Approvals)-1].Config
+	return !bytes.Equal(a.ReviewerRouting, b.ReviewerRouting) || a.Native != b.Native || a.Workspace != b.Workspace
 }
 func factoryLastEffect(i FactoryItem) *FactoryEffect {
 	if len(i.Effects) == 0 {
@@ -158,17 +179,20 @@ func factoryStepRole(kind string) string {
 // the item to the person. A park or a resume is the parked state itself, so it
 // names nothing a resume continues into, and the controller's own rule stands.
 func factoryParkedResumeTo(i FactoryItem) string {
-	if len(i.Effects) < 2 {
+	if len(i.Effects) < 2 || i.Effects[len(i.Effects)-1].Kind != "resume" {
 		return ""
 	}
-	park := i.Effects[len(i.Effects)-2]
-	if park.Kind != "park" || i.Effects[len(i.Effects)-1].Kind != "resume" {
-		return ""
+	for n := len(i.Effects) - 2; n >= 0; n-- {
+		prev := i.Effects[n]
+		if prev.Kind == "resume" {
+			continue
+		}
+		if prev.Kind != "park" || prev.ResumeTo == "park" || prev.ResumeTo == "resume" {
+			return ""
+		}
+		return prev.ResumeTo
 	}
-	if park.ResumeTo == "park" || park.ResumeTo == "resume" {
-		return ""
-	}
-	return park.ResumeTo
+	return ""
 }
 
 // factoryJournalsResumedAfterWaiting journals the end of a wait (spec §3.3): a
@@ -681,13 +705,24 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			kind = "park"
 			role = "implementer"
 		case "create_pr", "resume":
-			// A changed implementer route must not continue the previous
-			// implementer on its previous route, so the rule that chooses
-			// between a fresh spawn and a continuation is consulted here
-			// too. A resume that already carries the current approval
-			// revision was opened under the new route — the
-			// operator-attested fresh resume — so it continues.
-			if last.Kind == "resume" && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
+			// A changed worker route must not continue the previous worker on
+			// its previous route, so the rule that chooses between a fresh
+			// spawn and a continuation is consulted here too. A resume that
+			// already carries the current approval revision was opened under
+			// the new route — the operator-attested fresh resume — so it
+			// continues.
+			if last.Kind == "resume" && last.WorkerRole == "reviewer" {
+				if len(i.Approvals) > 0 && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryReviewerRouteChanged(i, last.ApprovalRevision) {
+					kind = "spawn"
+					role = "reviewer"
+				} else if to := factoryParkedResumeTo(i); to != "" {
+					kind = to
+					role = factoryStepRole(to)
+				} else {
+					kind = "review"
+					role = "reviewer"
+				}
+			} else if last.Kind == "resume" && len(i.Approvals) > 0 && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
 				kind = "spawn"
 				role = "implementer"
 			} else if to := factoryParkedResumeTo(i); last.Kind == "resume" && to != "" {
@@ -819,6 +854,20 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				}
 			}
 		case "review":
+			if last.Outcome != nil && (last.Outcome.Error != "" || (last.Outcome.Report != nil && last.Outcome.Report.Outcome != "complete")) {
+				// A review that failed, returned an invalid report, or asked
+				// needs_input did not finish reviewing: keep the step at review
+				// (or spawn a fresh reviewer if its route changed under a new
+				// approval revision) rather than parking it as if complete.
+				if len(i.Approvals) > 0 && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryReviewerRouteChanged(i, last.ApprovalRevision) {
+					kind = "spawn"
+					role = "reviewer"
+					break
+				}
+				kind = "review"
+				role = "reviewer"
+				break
+			}
 			kind = "park"
 			role = "reviewer"
 		case "set_ready":
@@ -970,6 +1019,18 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 	if kind == "implement" || kind == "publish" || kind == "seed" || kind == "restack" {
 		if w := factoryWorker(i, "implementer"); w != nil && w.Parked {
 			kind, role, round = "resume", "implementer", 0
+		}
+	}
+	if kind == "review" {
+		if w := factoryWorker(i, "reviewer"); w != nil && w.Parked {
+			// A parked reviewer resumes into review unless its route changed
+			// under a newer approval revision, which spawns a fresh reviewer
+			// on the new route instead.
+			if len(i.Approvals) > 0 && w.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryReviewerRouteChanged(i, w.ApprovalRevision) {
+				kind, role, round = "spawn", "reviewer", 0
+			} else {
+				kind, role, round = "resume", "reviewer", 0
+			}
 		}
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
@@ -3920,10 +3981,15 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// the wait a park handed to the person ending: the event the tick
 			// derives for a resume is journalled here too (spec §3.3).
 			role := "implementer"
-			if last := factoryLastEffect(*i); last != nil && last.Kind == "park" && last.Worker != nil && last.Worker.Role != "" {
-				// An attestation recorded as the worker's park names the worker
-				// it released, which is not always the implementer.
-				role = last.Worker.Role
+			if last := factoryLastEffect(*i); last != nil {
+				// An attestation recorded as the worker's park (or on an
+				// interrupted effect) names the worker it released, which is
+				// not always the implementer.
+				if last.Worker != nil && last.Worker.Role != "" {
+					role = last.Worker.Role
+				} else if last.WorkerRole != "" {
+					role = last.WorkerRole
+				}
 			}
 			e := factoryNext(i, "resume", role, 0, now)
 			factoryJournalsResumedAfterWaiting(i, e, now)

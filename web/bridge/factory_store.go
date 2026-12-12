@@ -1313,28 +1313,42 @@ type factoryReplaceIdentity struct {
 // every earlier event, approval, grant, round, effect and every immutable
 // identity field is carried over untouched, and the replacement's attribution
 // is part of the same append.
-func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64, candidate FactoryCreate, p factoryPrincipal, now time.Time) (FactoryItem, error) {
-	c := candidate
-	// The candidate names the journal's request identity, so two clients that
+//
+// req is the request as the client sent it and resolved is the same request
+// with its sources read and its configuration resolved. The identity is hashed
+// over req, exactly as a create's is: a replacement that named a source is
+// replayed by what it sent, so a repeat after the branch moved is answered with
+// the item the first call made instead of a conflict (spec 4 D3).
+func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64, req, resolved FactoryCreate, p factoryPrincipal, now time.Time) (FactoryItem, error) {
+	// The request names the journal's request identity, so two clients that
 	// sent one request ID are two operations, and the version the caller read
 	// is part of what is hashed.
+	sent := req
+	sent.RequestID = requestID
+	c := resolved
 	c.RequestID = requestID
-	if e := factoryNormalize(&c); e != nil {
-		return FactoryItem{}, e
-	}
-	// The request-only source fields stay out of the journal, exactly as a
-	// create's do: the replacement stores the text and the record of where it
-	// came from. The identity above is hashed from c first, so a request that
-	// named sources is still replayed by what it sent.
-	draft := factoryStoredDraft(c)
+	// The identity is hashed before the candidate is normalised, exactly as a
+	// create's is: a request that already committed is answered by what it sent,
+	// so a retry is replayed without the text a source would have to be read
+	// again for (spec 4 D3).
 	command, e := json.Marshal(factoryReplaceIdentity{
-		Kind: "replace", Version: expectedVersion, Candidate: c,
+		Kind: "replace", Version: expectedVersion, Candidate: sent,
 		ClientID: p.ClientID, ProjectID: p.ProjectID, Action: p.Action, Authority: p.Authority,
 	})
 	if e != nil {
 		return FactoryItem{}, e
 	}
 	return s.UpdateWithView(id, requestID, expectedVersion, command, func(i *FactoryItem, view factoryItemView, _ factoryItems) error {
+		// The candidate is normalised here, inside the append that writes it and
+		// never on a replay, so a repeat whose request named a source does not
+		// need that source's text at all.
+		if e := factoryNormalize(&c); e != nil {
+			return e
+		}
+		// The request-only source fields stay out of the journal, exactly as a
+		// create's do: the replacement stores the text and the record of where
+		// it came from.
+		draft := factoryStoredDraft(c)
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, i.State)
 		}

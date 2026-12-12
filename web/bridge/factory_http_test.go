@@ -315,7 +315,7 @@ func TestFactoryMCPDraftReplaceVersionAndIdentity(t *testing.T) {
 	}
 	replace := func(c FactoryCreate, expectedVersion uint64) (FactoryItem, error) {
 		return fx.srv.factoryAuth.WithAuthorizedMutation("c1", fx.projectID, "repo-1", factoryCapabilityEditDraft, func() (FactoryItem, error) {
-			return fx.api.ReplaceDraftAuthorized(draft.ID, c, expectedVersion, fx.principal("c1", factoryCapabilityEditDraft))
+			return fx.api.ReplaceDraftAuthorized(draft.ID, c, c, expectedVersion, fx.principal("c1", factoryCapabilityEditDraft))
 		})
 	}
 	// A version the work item never had is refused: the replacement is
@@ -418,7 +418,7 @@ func TestFactoryMCPApprovedDraftImmutable(t *testing.T) {
 	candidate.Config.MaxRounds = 2
 	lines := fx.journalLines(t)
 	_, err = fx.srv.factoryAuth.WithAuthorizedMutation("c1", fx.projectID, "repo-1", factoryCapabilityEditDraft, func() (FactoryItem, error) {
-		return fx.api.ReplaceDraftAuthorized(approved.ID, candidate, approved.Version, fx.principal("c1", factoryCapabilityEditDraft))
+		return fx.api.ReplaceDraftAuthorized(approved.ID, candidate, candidate, approved.Version, fx.principal("c1", factoryCapabilityEditDraft))
 	})
 	if !errors.Is(err, ErrFactoryConflict) {
 		t.Fatalf("an approved draft was replaced: %v", err)
@@ -848,7 +848,7 @@ func TestFactoryMCPJournalFailureNoSuccess(t *testing.T) {
 				candidate := draft.Draft
 				candidate.RequestID = "edit-1"
 				candidate.Plan = "a plan that must not be published"
-				if _, err := s.ReplaceDraft(draft.ID, factoryScopedRequestID(editor.ClientID, "edit-1"), draft.Version, candidate, editor, now); !errors.Is(err, ErrFactoryUnavailable) {
+				if _, err := s.ReplaceDraft(draft.ID, factoryScopedRequestID(editor.ClientID, "edit-1"), draft.Version, candidate, candidate, editor, now); !errors.Is(err, ErrFactoryUnavailable) {
 					t.Fatalf("failed replacement: %v", err)
 				}
 				after, err := s.Get(draft.ID)

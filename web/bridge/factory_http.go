@@ -27,7 +27,7 @@ type FactoryAPI interface {
 	// inside it and do no external work.
 	PrepareDraft(FactoryCreate) (FactoryCreate, error)
 	CreateDraftAuthorized(FactoryCreate, FactoryCreate, factoryPrincipal) (FactoryItem, error)
-	ReplaceDraftAuthorized(string, FactoryCreate, uint64, factoryPrincipal) (FactoryItem, error)
+	ReplaceDraftAuthorized(string, FactoryCreate, FactoryCreate, uint64, factoryPrincipal) (FactoryItem, error)
 	CommandAuthorized(context.Context, string, FactoryCommand, factoryPrincipal) (FactoryItem, error)
 }
 type factoryAPI struct {
@@ -491,7 +491,13 @@ func (a *factoryAPI) SubmitAuthorized(sub factorySubmission, p factoryPrincipal)
 // validated the candidate with PrepareDraft. The store rechecks the state, the
 // item/project/repo identity and the expected version under its own lock, so a
 // draft approved in the meantime is refused rather than rewritten.
-func (a *factoryAPI) ReplaceDraftAuthorized(id string, candidate FactoryCreate, expectedVersion uint64, p factoryPrincipal) (FactoryItem, error) {
+//
+// req is the replacement as the client sent it and resolved is the same
+// replacement with its sources read and its configuration resolved. Both are
+// passed because the journal's identity is the request and its content is the
+// resolved draft: a retried update that named a source must be answered by what
+// it sent, never by text read on a later attempt (spec 4 D3).
+func (a *factoryAPI) ReplaceDraftAuthorized(id string, req, resolved FactoryCreate, expectedVersion uint64, p factoryPrincipal) (FactoryItem, error) {
 	if a.store == nil {
 		return FactoryItem{}, ErrFactoryUnavailable
 	}
@@ -499,12 +505,14 @@ func (a *factoryAPI) ReplaceDraftAuthorized(id string, candidate FactoryCreate, 
 		(strings.TrimSpace(p.ClientID) == "" && strings.TrimSpace(p.SessionID) == "") {
 		return FactoryItem{}, fmt.Errorf("%w: authenticated principal and action required", errFactoryInput)
 	}
-	if strings.TrimSpace(id) == "" || strings.TrimSpace(candidate.RequestID) == "" || expectedVersion == 0 {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(req.RequestID) == "" || expectedVersion == 0 {
 		return FactoryItem{}, fmt.Errorf("%w: item, requestId and expectedVersion required", errFactoryInput)
 	}
-	p.RequestID = candidate.RequestID
-	request := p.scoped(candidate.RequestID)
-	return a.store.ReplaceDraft(id, request, expectedVersion, candidate, p, time.Now().UTC())
+	p.RequestID = req.RequestID
+	request := p.scoped(req.RequestID)
+	req.RequestID = request
+	resolved.RequestID = request
+	return a.store.ReplaceDraft(id, request, expectedVersion, req, resolved, p, time.Now().UTC())
 }
 
 // DiscardAuthorized ends a set of drafts on behalf of an authenticated MCP

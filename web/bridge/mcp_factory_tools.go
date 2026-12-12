@@ -1003,10 +1003,18 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		// does, so the link survives the request that made it.
 		req.BacklogEntryID = start.ID
 	}
-	resolved, err := s.factory.PrepareDraft(req)
-	if err != nil {
-		writeFactoryToolFailure(w, id, factoryFailureOf(err))
-		return
+	// A request that already committed needs no preparation: the store replays
+	// it by what it sent, so a branch deleted or a forge unreachable since the
+	// first call cannot turn a retry into a refusal (spec 4 D3). A request id
+	// spent on different contents still reaches the store, which refuses it as
+	// the conflict it is.
+	resolved := req
+	if _, spent := s.factoryToolSpentItem(c, a.ProjectID, a.RequestID); !spent {
+		resolved, err = s.factory.PrepareDraft(req)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
 	}
 	item, err := s.withAuthorizedToolMutation(c, a.ProjectID, req.Config.RepoID, factoryCapabilityCreateDraft, a.RequestID, "",
 		func(p factoryPrincipal) (FactoryItem, error) {
@@ -1093,7 +1101,14 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 	// checked before anything is written and started with the items the store
 	// answers.
 	starts := make([]BacklogEntry, len(a.Plans))
-	work := &factoryToolSubmissionWork{root: root}
+	// The work answers, per plan, whether that plan's request already committed:
+	// a repeat of the call is replayed by what each plan sent, so its sources are
+	// not read again (spec 4 D3). A plan's journal identity is the scoped call id
+	// and the plan's key, exactly as the store derives it.
+	scopedCall := s.factoryToolJournalRequest(c, a.ProjectID, a.RequestID)
+	work := &factoryToolSubmissionWork{root: root, spent: func(key string) bool {
+		return s.factoryToolSpentJournal(factorySubmissionPlanRequest(scopedCall, key))
+	}}
 	for at, plan := range a.Plans {
 		prepared, err := s.factoryToolSubmissionPlan(work, a, at, plan, s.factorySubmissionPrepare)
 		if err != nil {
@@ -1279,11 +1294,18 @@ func (s *Server) factoryToolSubmissionApprove(r *http.Request, c MCPClient, proj
 }
 
 // factoryToolSubmissionWork is one call's shared read-only state while its plans
-// are prepared: the project the plans belong to, and the backlog store their
-// entries come from (opened once, by the first plan that names one).
+// are prepared: the project the plans belong to, the backlog store their
+// entries come from (opened once, by the first plan that names one), and the
+// question a plan asks before its sources are read.
 type factoryToolSubmissionWork struct {
 	root  string
 	store *BacklogStore
+	// spent answers whether one plan's request already committed, so a repeat
+	// of the call is replayed by what each plan sent instead of reading its
+	// sources again (spec 4 D3). It is asked by key, because the journal's plan
+	// identity is the scoped call id and the key. A dry run leaves it nil: a dry
+	// run answers what a call would store, so it reads what the call would read.
+	spent func(key string) bool
 }
 
 // factoryToolSubmissionPrepared is one plan as the shared read-only half leaves
@@ -1355,9 +1377,17 @@ func (s *Server) factoryToolSubmissionPlan(work *factoryToolSubmissionWork, a fa
 		req.BacklogEntryID = entry.ID
 		start = entry
 	}
-	resolved, sources, err := prepare(req)
-	if err != nil {
-		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
+	// A plan whose request already committed needs no preparation: the store
+	// replays it by what it sent, so a branch deleted or a file removed since the
+	// first attempt cannot turn a repeat into a refusal (spec 4 D3). A request id
+	// spent on different contents still reaches the store, which refuses it as
+	// the conflict it is.
+	resolved, sources := req, map[string]string(nil)
+	if work.spent == nil || !work.spent(key) {
+		resolved, sources, err = prepare(req)
+		if err != nil {
+			return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
+		}
 	}
 	return factoryToolSubmissionPrepared{
 		Plan: factorySubmissionPlan{
@@ -1640,19 +1670,29 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 		return
 	}
 	req.RefreshSources = a.RefreshSources
+	// sent is the replacement as the client sent it, and it is the journal's
+	// request identity: a repeat after a branch moved must be answered by what
+	// it sent, so the identity is taken before a refresh or a read fills it.
+	sent := req
 	// The item is resolved before its edges are answered, so an id this project
 	// does not hold stays not_found rather than becoming a rejected edge set.
 	if err := s.factoryToolOwned(a.ItemID, req.Config.ProjectRoot); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// A request that already committed is answered by the item it made before
+	// anything is prepared (spec 4 D3): a retry is replayed by what it sent, so
+	// it must not re-read its sources — and a source that has since become
+	// unreadable must not turn a retry into a refusal.
+	_, spentOK := s.factoryToolSpentItem(c, a.ProjectID, a.RequestID)
 	// A refresh re-reads the sources this draft records, at the refs they
 	// recorded, before anything else reads the request: the text it produces is
 	// what default resolution and normalisation then see, so the draft that is
 	// written is the one this call described. A field the draft records no
-	// source for stays the update's own (decision 5).
+	// source for stays the update's own (decision 5). A dry run reads for the
+	// answer it is asked for; a spent request has nothing left to read for.
 	refreshed := []FactorySourceRefresh(nil)
-	if req.RefreshSources {
+	if req.RefreshSources && !spentOK {
 		refresher, ok := s.factory.(factorySourceRefresher)
 		if !ok {
 			writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
@@ -1729,11 +1769,23 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 			start = entry
 		}
 	}
-	resolved, err := s.factory.PrepareDraft(req)
-	if err != nil {
-		writeFactoryToolFailure(w, id, factoryFailureOf(err))
-		return
+	// A request that already committed needs no preparation: the store replays
+	// it by what it sent, so a branch deleted or a forge unreachable since the
+	// first call cannot turn a retry into a refusal (spec 4 D3). A request id
+	// spent on different contents still reaches the store, which refuses it as
+	// the conflict it is.
+	resolved := req
+	if !spentOK {
+		resolved, err = s.factory.PrepareDraft(req)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
 	}
+	// The entry the replacement starts is resolved here, and it is part of the
+	// request the journal replays: a repeat names the entry it started, so the
+	// identity carries the same id the first call wrote.
+	sent.BacklogEntryID = req.BacklogEntryID
 	item, err := s.withAuthorizedToolMutation(c, a.ProjectID, req.Config.RepoID, factoryCapabilityEditDraft, a.RequestID, "",
 		func(p factoryPrincipal) (FactoryItem, error) {
 			// Only this project's items are reachable: the store refuses a
@@ -1742,7 +1794,7 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 				return FactoryItem{}, err
 			}
 			p.RequestID = a.RequestID
-			saved, err := s.factory.ReplaceDraftAuthorized(a.ItemID, resolved, a.ExpectedVersion, p)
+			saved, err := s.factory.ReplaceDraftAuthorized(a.ItemID, sent, resolved, a.ExpectedVersion, p)
 			if err != nil {
 				return FactoryItem{}, err
 			}
@@ -3002,6 +3054,73 @@ func (s *Server) factoryToolOwned(itemID, root string) error {
 // the journal namespace itself.
 func factoryToolPrincipal(clientID, projectID, action, requestID, authority string) factoryPrincipal {
 	return factoryPrincipal{ClientID: clientID, ProjectID: projectID, Action: action, RequestID: requestID, Authority: authority}
+}
+
+// factoryToolJournalRequest is the journal request identity this call's request
+// will take, derived the way withAuthorizedToolMutation derives it: a client's
+// own identity, or the instance, project, session and worker a verified
+// built-in session was bound to. It answers "" when the call cannot be scoped —
+// another project than the binding's — so a caller never asks about a request
+// this session could not have made.
+func (s *Server) factoryToolJournalRequest(c MCPClient, projectID, requestID string) string {
+	if strings.TrimSpace(requestID) == "" {
+		return ""
+	}
+	if binding, ok := s.marshalBindingFor(c.ID); ok {
+		if projectID != binding.ProjectID {
+			return ""
+		}
+		return marshalScopedRequestID(binding.InstanceID, binding.ProjectID, binding.SessionID, binding.WorkerID, requestID)
+	}
+	return factoryScopedRequestID(c.ID, requestID)
+}
+
+// factoryToolSpentItem answers the item one of this call's requests already
+// committed, before anything is prepared.
+//
+// A request that committed is replayed by what it sent (spec 4 D3), so a retry
+// must not read its sources again: a branch deleted, a file removed or a forge
+// unreachable since the first call would otherwise turn a retry into a refusal
+// instead of the item the first call made. It reads the journal and nothing
+// else, and a service that cannot answer it — a transport serving only the
+// journal routes — reports no spent request, leaving the store's own replay to
+// answer the retry as it always has.
+func (s *Server) factoryToolSpentItem(c MCPClient, projectID, requestID string) (FactoryItem, bool) {
+	reader, ok := s.factory.(interface {
+		priorRequestItem(string) (string, bool)
+	})
+	if !ok {
+		return FactoryItem{}, false
+	}
+	scoped := s.factoryToolJournalRequest(c, projectID, requestID)
+	if scoped == "" {
+		return FactoryItem{}, false
+	}
+	id, used := reader.priorRequestItem(scoped)
+	if !used || id == "" {
+		return FactoryItem{}, false
+	}
+	item, err := s.factory.Get(id)
+	if err != nil {
+		return FactoryItem{}, false
+	}
+	return item, true
+}
+
+// factoryToolSpentJournal reports whether a journal request id already
+// committed, for a caller that has nothing to answer with but the fact — one
+// plan of a submission, whose drafts the store replays itself. The id is taken
+// as the journal holds it, so a caller that derives its own must derive it the
+// way the store does.
+func (s *Server) factoryToolSpentJournal(request string) bool {
+	reader, ok := s.factory.(interface {
+		priorRequestItem(string) (string, bool)
+	})
+	if !ok || request == "" {
+		return false
+	}
+	_, used := reader.priorRequestItem(request)
+	return used
 }
 
 // factoryToolLink is the Studio URL for one item: the operator's view of this

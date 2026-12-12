@@ -669,9 +669,11 @@ func (b *BrowserPanel) flushChanges(inner tea.Cmd, commitAttempted bool) tea.Cmd
 	// Providers and presets are user-global; the project save never emits
 	// them, so persist changed sections to the user config first. DeepEqual
 	// keeps a benign project-only save from rewriting the 0600 user file.
-	// A provider rename rekeys both maps, so either change writes both. The
-	// retry branch repeats the writes because the baseline was rolled
-	// forward past the failed attempt, hiding the diff.
+	// A provider rename rekeys both maps, so either change writes both. A
+	// failed save leaves the baseline alone, so its diff is still visible;
+	// the retry branch covers the gesture that reproduces a value already held
+	// in memory, where the diff is empty and only savePending says a write is
+	// owed.
 	providersChanged := !reflect.DeepEqual(base.Providers, newCfg.Providers)
 	modelsChanged := !reflect.DeepEqual(base.Models, newCfg.Models)
 	saveUsers := providersChanged || modelsChanged || (retry && b.userPath() != "")
@@ -774,9 +776,16 @@ func (b *BrowserPanel) handleSaveDone(msg SaveDoneMsg) tea.Cmd {
 		// stored value into the baseline and leave everything else that is
 		// still unsaved — a project field, say — diffing against it, so the
 		// next project commit still sees and persists that edit.
+		//
+		// A fold that cannot be made is not silent: the baseline stays where it
+		// was, so the saved value still shows as unsaved and the next commit
+		// rewrites it rather than losing the edit, and the reason is put on the
+		// panel instead of being dropped. (An unfolded path would otherwise
+		// look permanently pending, which is what made a three-segment provider
+		// row — `providers.<name>.api_key` — never settle.)
 		if msg.GlobalPath != "" {
-			if v, ok := config.LookupPath(msg.Cfg, msg.GlobalPath); ok {
-				_ = config.SetPathValue(&b.baseline, msg.GlobalPath, v)
+			if err := b.foldSavedPath(msg.Cfg, msg.GlobalPath); err != nil {
+				b.list.ErrMsg = fmt.Sprintf("saved, but the baseline was not refreshed: %v", err)
 			}
 		}
 		b.savePending = len(configDiff(b.baseline, b.reg.Config())) > 0
@@ -792,6 +801,21 @@ func (b *BrowserPanel) handleSaveDone(msg SaveDoneMsg) tea.Cmd {
 	}
 	changed := ChangedMsg{Receipts: receipts, Cfg: msg.Cfg, SaveErr: msg.Err, Saved: msg.Saved, GlobalTarget: msg.GlobalTarget}
 	return func() tea.Msg { return changed }
+}
+
+// foldSavedPath advances the baseline by exactly the one path a global-target
+// commit persisted. Everything else that is still unsaved — a project field,
+// say — keeps diffing against the baseline, so the next project commit still
+// sees and persists that edit.
+//
+// A path the working config no longer holds is not an error: there is nothing
+// to fold, and the diff already reflects whatever the file now says.
+func (b *BrowserPanel) foldSavedPath(cfg config.Config, path string) error {
+	v, ok := config.LookupPath(cfg, path)
+	if !ok {
+		return nil
+	}
+	return config.SetPathValue(&b.baseline, path, v)
 }
 
 // savingHint is what the panel shows while a write is in flight (AUD-10): the

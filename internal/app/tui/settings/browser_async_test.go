@@ -250,6 +250,90 @@ func TestBrowserGlobalSavePreservesPendingProjectDiff(t *testing.T) {
 	}
 }
 
+// TestBrowserGlobalProviderKeySaveFoldsBaseline: a `providers.<name>.<field>`
+// row is a three-segment global-target path whose provider already exists in
+// the table being descended into. The fold has to reach into that entry, or the
+// saved value never leaves the diff: the panel keeps reporting the row as
+// unsaved and rewrites the user config on every later commit gesture.
+func TestBrowserGlobalProviderKeySaveFoldsBaseline(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	userPath := config.UserConfigPath(home)
+	dir := t.TempDir()
+	host, sess := testSeam(t, dir, userPath)
+
+	cfg := config.Default()
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "sk-old"},
+	}
+	b := NewBrowser(cfg, "", WithUserConfigPath(userPath), WithHost(host), WithSession(sess))
+
+	// Drill Providers › ollama, then commit its API key row.
+	for index, row := range b.list.Rows() {
+		if row.ID == "section.providers" {
+			b.list.SetCursor(index)
+			break
+		}
+	}
+	if row := b.list.CursorRow(); row == nil || row.ID != "section.providers" {
+		t.Fatalf("cursor = %v, want the providers section", row)
+	}
+	b.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if b.stack == nil {
+		t.Fatal("enter on the providers section should drill into it")
+	}
+	entry := b.activeList()
+	for index, row := range entry.Rows() {
+		if row.ID == "providers.ollama" {
+			entry.SetCursor(index)
+			break
+		}
+	}
+	if row := entry.CursorRow(); row == nil || row.ID != "providers.ollama" {
+		t.Fatalf("cursor = %v, want the ollama entry", row)
+	}
+	b.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	list := b.activeList()
+	for index, row := range list.Rows() {
+		if row.TomlPath == "providers.ollama.api_key" {
+			list.SetCursor(index)
+			break
+		}
+	}
+	if row := list.CursorRow(); row == nil || row.TomlPath != "providers.ollama.api_key" {
+		t.Fatalf("cursor = %v, want the API key row", list.CursorRow())
+	}
+	b.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // open the inline edit
+	if !list.Editing() {
+		t.Fatal("enter on a scalar row should open its inline edit")
+	}
+	for _, r := range "sk-new" {
+		b.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	cmd := b.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("committing the API key row must emit a command")
+	}
+	changed := changedNow(t, b, cmd)
+	if changed.SaveErr != nil {
+		t.Fatalf("save failed: %v", changed.SaveErr)
+	}
+	if !changed.GlobalTarget {
+		t.Fatal("the API key row is a global-target row")
+	}
+
+	if got := b.baseline.Providers["ollama"].APIKey; got != "sk-new" {
+		t.Fatalf("baseline providers.ollama.api_key = %q, want the saved sk-new", got)
+	}
+	if lines := configDiff(b.baseline, b.reg.Config()); len(lines) != 0 {
+		t.Fatalf("the saved provider key is still reported unsaved: %v", lines)
+	}
+	if b.savePending {
+		t.Error("a folded provider key must clear savePending")
+	}
+}
+
 // TestBrowserFailedSavePreservesBaselineForRetry: a failed write must leave the
 // baseline at the last persisted state. Rolling it forward made the retry see
 // an empty diff, so a provider deletion never reached the file.

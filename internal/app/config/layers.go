@@ -585,6 +585,23 @@ func SetPathValue(cfg *Config, dottedPath string, value any) error {
 	if len(segs) == 0 {
 		return fmt.Errorf("set %s: empty path", dottedPath)
 	}
+	// A map's value is not addressable, so descending through an existing
+	// entry edits a copy: each copy is written back into its map once the leaf
+	// has been assigned. Without this, every `providers.<name>.<field>` path —
+	// what each provider row writes — could not be folded at all, because the
+	// provider is already in the table being descended into.
+	type pendingEntry struct {
+		table reflect.Value
+		key   reflect.Value
+		entry reflect.Value
+	}
+	var pending []pendingEntry
+	commit := func() {
+		// Deepest first: an inner copy lives inside the outer copy's map.
+		for i := len(pending) - 1; i >= 0; i-- {
+			pending[i].table.SetMapIndex(pending[i].key, pending[i].entry)
+		}
+	}
 	cur := reflect.ValueOf(cfg).Elem()
 	for i, seg := range segs {
 		for cur.Kind() == reflect.Pointer {
@@ -601,7 +618,11 @@ func SetPathValue(cfg *Config, dottedPath string, value any) error {
 				return fmt.Errorf("set %s: unknown config path", dottedPath)
 			}
 			if last {
-				return assignPathValue(f, value)
+				if err := assignPathValue(f, value); err != nil {
+					return err
+				}
+				commit()
+				return nil
 			}
 			cur = f
 		case reflect.Map:
@@ -618,21 +639,24 @@ func SetPathValue(cfg *Config, dottedPath string, value any) error {
 					return err
 				}
 				cur.SetMapIndex(key, dst)
+				commit()
 				return nil
 			}
-			next := cur.MapIndex(key)
-			if !next.IsValid() {
-				// A table the running config has not created yet: build it so
-				// the path can be written into it.
-				entry := reflect.New(cur.Type().Elem()).Elem()
-				cur.SetMapIndex(key, entry)
-				cur = entry
-				continue
+			entry := reflect.New(cur.Type().Elem()).Elem()
+			if next := cur.MapIndex(key); next.IsValid() {
+				// An entry the running config already has: descend into a
+				// copy of it and store the copy back once the leaf lands.
+				entry.Set(next)
 			}
-			return fmt.Errorf("set %s: descending into %q is not supported", dottedPath, seg)
+			pending = append(pending, pendingEntry{table: cur, key: key, entry: entry})
+			cur = entry
 		default:
 			if last {
-				return assignPathValue(cur, value)
+				if err := assignPathValue(cur, value); err != nil {
+					return err
+				}
+				commit()
+				return nil
 			}
 			return fmt.Errorf("set %s: %q is not a table", dottedPath, seg)
 		}

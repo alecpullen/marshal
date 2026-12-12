@@ -228,6 +228,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
 | `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`) |
 | `Menu` | A popover of choices | Each item is a name and one line of explanation |
+| `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Empty says `No matches`. Not a menu of commands to run from a page — that is `Menu` |
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most |
 | `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
@@ -642,6 +643,32 @@ What it must not be used for:
 - A range the person can pan or zoom. The range belongs to the caller — a
   range control, not a gesture — so a track never scrolls a page sideways and
   never needs a pinch (§4, D10).
+
+### `SuggestionMenu` (added for the composer)
+
+What it is: the list a text field opens at the caret while the person is
+typing — a command after `/`, a file after `@` — with the selected row filled
+in `selected`, a mono title and one muted line under it.
+
+When to use it: a field that offers completions as it is typed, so far only a
+thread's `Composer`. It is stateless: the caller owns the text and the
+selection, and the component reports a move, a choice and a dismissal.
+
+Its behaviour: the panel takes focus when it opens, so the keystroke that
+opened it and the arrows after it reach the list and not the field. Arrow down
+and arrow up move the selection and wrap at the ends; Enter chooses the
+selected row; Escape closes it. A pointer may choose any row, so the list is
+never keyboard-only. An empty list is the words `No matches` in `small`
+`muted`, never an empty bordered box.
+
+What it must not be used for:
+
+- A menu of actions from a page control, which is `Menu`: that is a button's
+  popover, not something the keyboard opens mid-sentence.
+- A list whose rows are not text completions. A chosen row inserts or runs
+  something in the field it belongs to; anything else is `Rows`.
+- A picker of a value the field already holds. A suggestion list never
+  re-selects what is already written.
 
 ## 11. Enforcement
 

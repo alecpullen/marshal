@@ -70,6 +70,7 @@ export 'spark.dart';
 export 'stage_strip.dart';
 export 'state_message.dart';
 export 'step_header.dart';
+export 'suggestion_menu.dart';
 export 'surface.dart';
 export 'tabs.dart';
 export 'task_graph.dart';

@@ -117,6 +117,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('StateMessage', _states()),
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
+        ..._section('SuggestionMenu', _suggestions()),
         ..._section('Sheet', [Box(child: _sheet(context))]),
         ..._section('Tip', [_tip(e)]),
         ..._section('Factory Floor', _factoryFloor(e)),
@@ -1157,6 +1158,27 @@ class _GalleryState extends State<Gallery> {
             Btn('All hosts', icon: Glyphs.chevron_down, onTap: toggle),
       ),
     ]),
+  ];
+
+  /// The suggestion list a composer opens at the caret: some items, an empty
+  /// list, and one too long to show at once.
+  List<Widget> _suggestions() => [
+    _narrow(
+      Layout.sidebar,
+      SuggestionMenu(
+        items: const [
+          Suggestion(title: '/help', detail: 'Show the commands'),
+          Suggestion(title: '/review', detail: 'Review the working diff'),
+          Suggestion(title: '/model', detail: 'Change the model'),
+        ],
+        selected: 0,
+        onChoose: (_) {},
+      ),
+    ),
+    _narrow(
+      Layout.sidebar,
+      SuggestionMenu(items: const [], selected: 0, onChoose: (_) {}),
+    ),
   ];
 
   /// The transcript rows (F3): what the user said, a step's header, its calls,

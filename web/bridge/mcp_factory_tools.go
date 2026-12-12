@@ -3062,17 +3062,18 @@ func factoryToolPrincipal(clientID, projectID, action, requestID, authority stri
 // built-in session was bound to. It answers "" when the call cannot be scoped —
 // another project than the binding's — so a caller never asks about a request
 // this session could not have made.
+//
+// The scoping rule lives in factoryToolJournalRequestID, which a dry run asks
+// with; this is that answer with a caller that has nobody to refuse to.
 func (s *Server) factoryToolJournalRequest(c MCPClient, projectID, requestID string) string {
 	if strings.TrimSpace(requestID) == "" {
 		return ""
 	}
-	if binding, ok := s.marshalBindingFor(c.ID); ok {
-		if projectID != binding.ProjectID {
-			return ""
-		}
-		return marshalScopedRequestID(binding.InstanceID, binding.ProjectID, binding.SessionID, binding.WorkerID, requestID)
+	id, err := s.factoryToolJournalRequestID(c, projectID, requestID)
+	if err != nil {
+		return ""
 	}
-	return factoryScopedRequestID(c.ID, requestID)
+	return id
 }
 
 // factoryToolSpentItem answers the item one of this call's requests already

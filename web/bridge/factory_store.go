@@ -1292,8 +1292,9 @@ func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, comm
 }
 
 // factoryReplaceIdentity is the journal's replay identity for a draft
-// replacement: the version it was made against, the whole normalized
-// candidate and the authority it was admitted under.
+// replacement: the version it was made against, the request as the client sent
+// it — sources and all, before they were read and before the candidate was
+// normalised — and the authority it was admitted under.
 type factoryReplaceIdentity struct {
 	Kind      string        `json:"kind"`
 	Version   uint64        `json:"expectedVersion"`

@@ -114,6 +114,30 @@ func (f *restartEffects) awaitKinds(t *testing.T, n int) []string {
 	}
 }
 
+// awaitEffect waits until Execute has run an effect of the named kind, and
+// returns everything it has run.
+//
+// A count is not enough to find a turn: how many effects a recovery runs before
+// it — a park, a resume, or both — depends on the tick the controller found the
+// worker in, so waiting for n of them can return before the turn in question has
+// been seen, and a test that then reads the last n reads the wrong window.
+func (f *restartEffects) awaitEffect(t *testing.T, kind string) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kinds := f.kinds()
+		for _, ran := range kinds {
+			if ran == kind {
+				return kinds
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the adapter ran %v, want %s", f.kinds(), kind)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func effectKinds(i FactoryItem) string {
 	kinds := make([]string, len(i.Effects))
 	for n, e := range i.Effects {
@@ -384,7 +408,7 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			if kinds := f.awaitKinds(t, 2); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
+			if kinds := f.awaitEffect(t, "implement"); len(kinds) < 2 || kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
 			}
 		})

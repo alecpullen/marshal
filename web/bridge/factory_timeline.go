@@ -44,6 +44,7 @@ var factoryTimelineDecisionKinds = map[string]bool{
 	"need_failed":          true,
 	"ci_unavailable":       true,
 	"retarget_unavailable": true,
+	"repeated_failure":     true,
 	"delivery_decision":    true,
 }
 

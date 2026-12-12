@@ -697,13 +697,26 @@ func (f *Fleet) SetPersonHold(agentID string, on bool) (held bool, by string, er
 
 // syncHold drives the agent's hold after a terminal's own want changed, one
 // call at a time for that terminal.
+//
+// A hold the agent did not take clears this terminal's want, so the next
+// keystroke after the backoff tries again: a want left standing would never
+// retry.
 func (f *Fleet) syncHold(t *terminal) {
 	if t.agentID == "" {
 		return
 	}
 	t.holdMu.Lock()
 	defer t.holdMu.Unlock()
-	f.syncAgentHold(t.agentID)
+	if f.syncAgentHold(t.agentID) {
+		return
+	}
+	h := f.holdFor(t.agentID)
+	h.mu.Lock()
+	h.terminals[t.id] = false
+	h.mu.Unlock()
+	t.mu.Lock()
+	t.want = false
+	t.mu.Unlock()
 }
 
 // releaseTerminalHold hands the terminal's want back and waits for the agent
@@ -748,6 +761,22 @@ func (f *Fleet) agentHeld(agentID string) bool {
 	if unreleased {
 		return true
 	}
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sent
+}
+
+// holdActive reports whether the bridge is holding the agent now, ignoring a
+// hand-back that has not gone through yet. retryRelease asks this: the marker
+// it is trying to clear would otherwise answer "still held" for ever.
+func (f *Fleet) holdActive(agentID string) bool {
+	st := f.terminals()
+	st.mu.Lock()
+	h := st.holds[agentID]
+	st.mu.Unlock()
 	if h == nil {
 		return false
 	}
@@ -804,8 +833,7 @@ func (f *Fleet) retryRelease(t *terminal) {
 			return
 		}
 		f.syncHold(t)
-		held := f.agentHeld(t.agentID)
-		if !held {
+		if !f.holdActive(t.agentID) {
 			f.clearUnreleased(t.agentID)
 			return
 		}

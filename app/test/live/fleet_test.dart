@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/event_stream.dart';
 
 import 'live_bridge.dart';
 
@@ -103,12 +104,106 @@ void main() {
       expect(pending, isEmpty);
     }, skip: skip);
 
+    test('answerPermission resolves the permission the agent parked', () async {
+      final bridge = live!;
+      final id = bridge.extra('permission');
+      expect(id, isNotEmpty, reason: 'the fixture parked no permission');
+      await bridge.waitForParked(
+        () =>
+            bridge.client.answerPermission(id, const Decision(approved: true)),
+      );
+      // The decision travels back to the agent as the reply to the request it
+      // issued, so this asserts what the agent received — a route that accepts
+      // a decision proves nothing about it arriving.
+      final answer = await bridge.waitForAnswer('agent-permission-1');
+      expect(
+        answer,
+        contains('"approved":true'),
+        reason: 'the agent was answered something other than the decision',
+      );
+    }, skip: skip);
+
+    test('answerQuestion delivers the answers to the agent', () async {
+      final bridge = live!;
+      final id = bridge.extra('question');
+      expect(id, isNotEmpty, reason: 'the fixture parked no question');
+      await bridge.waitForParked(
+        () => bridge.client.answerQuestion(
+          id,
+          const Answers(
+            answers: [
+              Answer(
+                question: 'Which branch should this change land on?',
+                answer: 'main',
+              ),
+            ],
+          ),
+        ),
+      );
+      final answer = await bridge.waitForAnswer('agent-question-1');
+      expect(
+        answer,
+        contains('"main"'),
+        reason: 'the agent was answered something other than the answer',
+      );
+    }, skip: skip);
+
+    test('sessionEvents carries the session\'s first event', () async {
+      final bridge = live!;
+      final stream = bridge.client.sessionEvents(bridge.session);
+      final events = <StreamEvent>[];
+      final errors = <Object>[];
+      stream.events.listen(events.add, onError: errors.add);
+      stream.start();
+      addTearDown(stream.stop);
+      // The stream sends live events only (sse.go ServeSSEKey, not
+      // ServeSSEKeyFromStart), so a turn that starts before the connection is
+      // established is lost. Wait for the connection, then drive the turn.
+      final connected = DateTime.now().add(const Duration(seconds: 5));
+      while (stream.state.value != StreamState.live &&
+          DateTime.now().isBefore(connected)) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(
+        stream.state.value,
+        StreamState.live,
+        reason: 'the session stream never connected: ${stream.state.value}',
+      );
+      // The scripted agent emits one update when the turn starts, which is the
+      // event this pins: the plan keeps only the events after the first out of
+      // scope.
+      await bridge.client.prompt(
+        bridge.session,
+        const PromptRequest(text: 'live: first event'),
+      );
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (events.isEmpty && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(
+        errors,
+        isEmpty,
+        reason: 'the session stream failed before its first event: $errors',
+      );
+      expect(
+        events,
+        isNotEmpty,
+        reason: 'the first event of a session\'s stream never arrived',
+      );
+      expect(events.first.data, contains('live-marker'));
+    }, skip: skip);
+
     test('prompt reaches the agent', () async {
       await live!.client.prompt(
         live.session,
         const PromptRequest(text: 'live: prompt'),
       );
-      final params = await live.waitForCall('session/prompt');
+      // Several features prompt the agent, so this names its own frame rather
+      // than whichever arrived first.
+      final params = await live.waitForCall(
+        'session/prompt',
+        containing: 'live: prompt',
+      );
       expect(params, contains('live: prompt'));
     }, skip: skip);
 
@@ -117,7 +212,10 @@ void main() {
         live.session,
         const SteerRequest(text: 'live: steer'),
       );
-      final params = await live.waitForCall('session/steer');
+      final params = await live.waitForCall(
+        'session/steer',
+        containing: 'live: steer',
+      );
       expect(params, contains('live: steer'));
     }, skip: skip);
 

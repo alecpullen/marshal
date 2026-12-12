@@ -116,12 +116,73 @@ void main() {
       final read = await live.client.factoryItem(item.id);
       expect(read.state, 'discarded');
       expect(read.version, greaterThan(item.version));
-      // Approval is the command this suite cannot send: an approval freezes
-      // the subagent settings it was made under, the scripted agent never
-      // advertises that capability (so the bridge refuses with 422), and an
-      // approval that froze nothing is stored in the legacy shape, which omits
-      // the two snapshots this client's contract requires. That omission is a
-      // real finding, recorded in `client_calls.dart`.
+    }, skip: skip);
+
+    test('factoryItem reads the draft the fixture stored', () async {
+      final read = await live!.client.factoryItem(live.factoryItem);
+      expect(read.id, live.factoryItem);
+      expect(
+        read.state,
+        'draft',
+        reason: 'the seeded factory draft is in ${read.state}',
+      );
+      expect(
+        (await live.client.factoryItems()).map((i) => i.id),
+        contains(live.factoryItem),
+        reason: 'the seeded draft is not in the factory list',
+      );
+    }, skip: skip);
+
+    test('factoryCommand approves the item, freezing its settings', () async {
+      final model = review(live!.project);
+      final item = await live.client.createFactoryItem(model.draft);
+      final approved = await live.client.factoryCommand(
+        item.id,
+        FactoryCommand(
+          requestID: 'live-approve',
+          kind: 'approve',
+          decisionID: '',
+          answer: '',
+          reason: '',
+          expectedVersion: item.version,
+          additionalRounds: 0,
+          implementerRouting: null,
+          reviewerRouting: null,
+          confirmPreviousWorkerStopped: false,
+          // The version the review displayed, which an approval echoes back: a
+          // settings change between review and approval is a conflict.
+          settingsVersion: await live.client.factorySettingsVersion(
+            live.project,
+          ),
+        ),
+      );
+      expect(
+        approved.state,
+        isNot('draft'),
+        reason: 'an approved item is still a draft',
+      );
+
+      // The approval is what a worker runs under, so the item reads back with
+      // the revision it froze — the settings, not only the state.
+      final read = await live.client.factoryItem(item.id);
+      expect(
+        read.approvals,
+        hasLength(1),
+        reason: 'the bridge stored no approval on an approved item',
+      );
+      final approval = read.approvals.single;
+      expect(approval.config.maxRounds, 3);
+      expect(
+        approval.implementerSubagents,
+        isNotNull,
+        reason: 'an approval that froze no implementer settings',
+      );
+      expect(
+        approval.reviewerSubagents,
+        isNotNull,
+        reason: 'an approval that froze no reviewer settings',
+      );
+      expect(read.approvedAt, isNotNull);
     }, skip: skip);
 
     test(

@@ -106,17 +106,93 @@ void main() {
         ),
       );
       expect(started.id, isNotEmpty, reason: 'a created watch answered no id');
-      // The list is the sessions' own report, and the scripted agent reports
-      // none, so what this pins is the start's and the stop's answers — where
-      // a wrong path or body shows.
-      await live.client.stopWatch(started.agentID ?? 'studio', started.id);
+      // A start is a write the control agent receives, so it is asserted
+      // there: a route that answered an id proves nothing about the agent the
+      // watch runs on.
+      await live.waitForCall('session/watch_start', control: true);
+      expect(
+        started.agentID,
+        isNotEmpty,
+        reason: 'a started watch named no agent to stop it on',
+      );
+
+      await live.client.stopWatch(started.agentID!, started.id);
+      final stop = await live.waitForCall('session/watch_stop', control: true);
+      expect(
+        stop,
+        contains(started.id),
+        reason: 'the stop named a watch the start did not',
+      );
     }, skip: skip);
 
-    test('review drafts and the CI history answer their envelopes', () async {
-      // No draft and no fixer run exist in the fixture: what this pins is that
-      // each route answers the envelope the client decodes, not a bare list.
-      expect(await live!.client.reviewDrafts(), isEmpty);
-      expect(await live.client.ciHistory(), isEmpty);
+    test('review drafts read the draft the fixture holds', () async {
+      final bridge = live!;
+      final id = bridge.extra('reviewDraft');
+      expect(id, isNotEmpty, reason: 'the fixture seeded no review draft');
+      expect(
+        (await bridge.client.reviewDrafts()).map((d) => d.id),
+        contains(id),
+        reason: 'the seeded draft is not in the list',
+      );
+      final read = await bridge.client.reviewDraft(id);
+      expect(read.summary, 'One finding on #7');
+      expect(
+        read.findings.map((f) => f.title),
+        contains('Unused parameter'),
+        reason: 'the draft decoded but answered no finding',
+      );
+    }, skip: skip);
+
+    test('editReviewDraft saves the edit and reads it back', () async {
+      final bridge = live!;
+      final id = bridge.extra('reviewDraft');
+      final edited = await bridge.client.editReviewDraft(
+        id,
+        findings: const [
+          Finding(
+            id: 'finding-1',
+            severity: 'should-fix',
+            path: 'main.go',
+            line: 12,
+            title: 'Unused parameter',
+            body: 'Drop it.',
+          ),
+        ],
+        summary: 'The live suite edited this',
+      );
+      expect(edited.summary, 'The live suite edited this');
+      expect(edited.findings.single.severity, 'should-fix');
+      expect(
+        (await bridge.client.reviewDraft(id)).summary,
+        'The live suite edited this',
+        reason: 'the edit was accepted but not stored',
+      );
+    }, skip: skip);
+
+    test('discardReviewDraft drops the draft it names', () async {
+      final bridge = live!;
+      final id = bridge.extra('reviewDraft');
+      await bridge.client.discardReviewDraft(id);
+      final read = await bridge.client.reviewDraft(id);
+      expect(
+        read.status,
+        isNot('draft'),
+        reason: 'a discarded draft is still a draft',
+      );
+    }, skip: skip);
+
+    test('ciHistory lists the entry the fixture seeded', () async {
+      final bridge = live!;
+      final id = bridge.extra('ciHistory');
+      expect(id, isNotEmpty, reason: 'the fixture seeded no CI history');
+      expect(
+        (await bridge.client.ciHistory()).map((h) => h.id),
+        contains(id),
+        reason: 'the seeded entry is not in the history',
+      );
+      final entry = await bridge.client.ciHistoryEntry(id);
+      expect(entry.check, 'build');
+      expect(entry.repoID, 'alpha');
     }, skip: skip);
 
     test('recentPrompts answers its envelope', () async {

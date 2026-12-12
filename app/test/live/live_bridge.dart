@@ -93,14 +93,23 @@ class LiveBridge {
   String extra(String name) =>
       (seeds['extra'] as Map<String, dynamic>?)?[name] as String? ?? '';
 
-  /// What the scripted agent has received, in arrival order. Served by the
-  /// fixture's own mux, never by the bridge a person reaches.
-  Future<List<Map<String, dynamic>>> agentCalls({bool control = false}) async {
+  /// The factory draft the fixture created, so a factory read finds an item the
+  /// bridge stored rather than one a test made up.
+  String get factoryItem => seeds['factoryItem'] as String? ?? '';
+
+  /// One read of the fixture's own `/test/agent-calls` route.
+  Future<Map<String, dynamic>> _agentCallsPayload() async {
     final response = await transport.send(
       const Request(path: '/test/agent-calls'),
     );
     if (!response.ok) throw bridgeFailure(response.status, response.body);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  /// What the scripted agent has received, in arrival order. Served by the
+  /// fixture's own mux, never by the bridge a person reaches.
+  Future<List<Map<String, dynamic>>> agentCalls({bool control = false}) async {
+    final json = await _agentCallsPayload();
     // Two agents are scripted: the project child the fleet and the thread run
     // on (`calls`), and the control agent the daemon's config routes go to
     // (`control`).
@@ -111,24 +120,102 @@ class LiveBridge {
     ];
   }
 
+  /// What each scripted agent was answered with for a request it issued
+  /// itself — a parked permission or a parked question. The reply is the
+  /// decision a person made, so a test can assert what the agent received
+  /// rather than the status the bridge answered with.
+  Future<List<Map<String, dynamic>>> agentAnswers({
+    bool control = false,
+  }) async {
+    final json = await _agentCallsPayload();
+    final key = control ? 'controlAnswers' : 'answers';
+    return [
+      for (final answer in (json[key] as List? ?? const []))
+        (answer as Map).cast<String, dynamic>(),
+    ];
+  }
+
+  /// Runs [attempt] while the bridge answers 410 Gone: the fixture injects the
+  /// agent's request, and the bridge parks it asynchronously, so a decision
+  /// must not race the parking.
+  Future<T> waitForParked<T>(
+    Future<T> Function() attempt, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (true) {
+      try {
+        return await attempt();
+      } on BridgeFailure catch (failure) {
+        if (failure.status != 410 || DateTime.now().isAfter(deadline)) rethrow;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+  }
+
+  /// Waits until the bridge has answered the agent's request [id], and answers
+  /// the frame it wrote.
+  Future<String> waitForAnswer(
+    String id, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      for (final answer in await agentAnswers()) {
+        if (answer['id'] == id) return answer['body'] as String;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    // The fixture's own diagnostics: which generations the agent started, what
+    // the bridge asked it, and what it answered. A missing reply is either a
+    // request that never reached the session or a write to a retired pipe, and
+    // this says which.
+    throw StateError(
+      "the bridge never answered the agent's request $id\n${await _diagnostics()}",
+    );
+  }
+
+  /// What the fixture recorded, as one line, for a failure message.
+  Future<String> _diagnostics() async {
+    try {
+      final json = await _agentCallsPayload();
+      return 'generations=${json['generations']} '
+          'frames=${[for (final f in (json['frames'] as List? ?? const [])) (f as Map)['method']]} '
+          'answers=${json['answers']} '
+          'controlAnswers=${json['controlAnswers']}';
+    } catch (error) {
+      return 'the fixture\'s diagnostics could not be read: $error';
+    }
+  }
+
   /// Waits until the scripted agent has received [method], and answers its
   /// params. A write is asserted against what the agent got, not against the
   /// status the bridge answered with.
+  ///
+  /// [containing] narrows the match to the frame carrying that text: several
+  /// features prompt the agent, so a test that asserts its own write must say
+  /// which one it is, or it asserts whichever arrived first.
   Future<String> waitForCall(
     String method, {
     bool control = false,
+    String? containing,
     Duration timeout = const Duration(seconds: 5),
   }) async {
     final deadline = DateTime.now().add(timeout);
     while (DateTime.now().isBefore(deadline)) {
       for (final call in await agentCalls(control: control)) {
-        if (call['method'] == method) return call['params'] as String;
+        if (call['method'] != method) continue;
+        final params = call['params'] as String;
+        if (containing == null || params.contains(containing)) return params;
       }
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }
     final seen = [
       for (final call in await agentCalls(control: control)) call['method'],
     ];
-    throw StateError('the scripted agent never received $method; it saw $seen');
+    throw StateError(
+      'the scripted agent never received $method'
+      '${containing == null ? '' : ' carrying $containing'}; it saw $seen',
+    );
   }
 }

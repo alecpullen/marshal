@@ -21,12 +21,8 @@ const Map<String, String> clientCalls = {
       'requests only: the registry is fetched from a network source',
   'agents': 'live/fleet_test.dart',
   'allowExternalAgents': 'requests only: writes the trust store',
-  'answerPermission':
-      'requests only: the scripted agent never issues a request the bridge '
-      'parks, so there is nothing to answer',
-  'answerQuestion':
-      'requests only: the scripted agent never issues a request the bridge '
-      'parks, so there is nothing to answer',
+  'answerPermission': 'live/fleet_test.dart',
+  'answerQuestion': 'live/fleet_test.dart',
   'answerRun':
       'requests only: a run is a coordinator delivery the fixture never makes',
   'approveIntake':
@@ -91,17 +87,13 @@ const Map<String, String> clientCalls = {
   'discard': 'requests only: discarding an agent tears down a worktree the fixture still needs',
   'discardPlugin':
       'requests only: a plugin scan needs a staged archive on disk',
-  'discardReviewDraft':
-      'requests only: discarding a review draft needs one the review bot '
-      'holds',
-  'discardSkill':
-      'requests only: a skill stage needs a written staging directory',
+  'discardReviewDraft': 'live/automations_test.dart',
+  'discardSkill': 'live/library_test.dart',
   'discoverRepo': 'requests only: repository discovery reads a remote the fixture does not serve',
   'disk': 'live/settings_test.dart',
   'dismissOperatorAsk':
       'requests only: operator state is per person and the fixture has none',
-  'editReviewDraft':
-      'requests only: editing a review draft needs one the review bot holds',
+  'editReviewDraft': 'live/automations_test.dart',
   'environment': 'live/settings_test.dart',
   'environmentBuildLog':
       'requests only: an environment build needs a container runtime',
@@ -184,8 +176,7 @@ const Map<String, String> clientCalls = {
   'plugins': 'live/library_test.dart',
   'postReviewDraft': 'requests only: posting needs a forge pull request the fixture does not serve',
   'preview': 'requests only: a preview needs a listening port inside an agent container',
-  'previewSkill':
-      'requests only: a skill stage needs a written staging directory',
+  'previewSkill': 'live/library_test.dart',
   'probeExternalAgent': 'requests only: external agents are user-global configuration the fixture leaves unset',
   'probeProvider': 'requests only: probing a provider reaches the provider',
   'projectCreation': 'requests only: a clone runs git against a remote the fixture does not serve',
@@ -193,13 +184,11 @@ const Map<String, String> clientCalls = {
   'projectHealth': 'live/hosts_projects_test.dart',
   'projects': 'live/hosts_projects_test.dart',
   'projectSettings': 'live/hosts_projects_test.dart',
-  'promoteMemory':
-      'requests only: promoting a memory needs a suggestion the fixture seeds',
+  'promoteMemory': 'live/library_test.dart',
   'prompt': 'live/fleet_test.dart',
   'prune': 'requests only: pruning reclaims mirrors and work directories a fixture does not create',
   'publishEnvironment': 'requests only: publishing needs a container runtime',
-  'pull':
-      'requests only: one pull needs a forge record the fixture does not serve',
+  'pull': 'live/inspector_test.dart',
   'pulls': 'live/inspector_test.dart',
   'pushConfig':
       'requests only: Web Push needs a VAPID key the fixture does not install',
@@ -242,7 +231,7 @@ const Map<String, String> clientCalls = {
   'retryCoordinatorAssignment':
       'requests only: coordinator tasks need a source thread and workers',
   'reviewComments': 'live/inspector_test.dart',
-  'reviewDraft': 'requests only: one draft needs a review the bot has held',
+  'reviewDraft': 'live/automations_test.dart',
   'reviewDrafts': 'live/automations_test.dart',
   'revokeStatusLink': 'live/settings_test.dart',
   'rollbackExternalAgent':
@@ -270,9 +259,7 @@ const Map<String, String> clientCalls = {
   'sendDraftToAuthor': 'requests only: sending to the author needs a forge pull request the fixture does not serve',
   'sendReceipt':
       'requests only: no send is admitted under a request id in the fixture',
-  'sessionEvents':
-      'requests only: an event stream needs a turn that emits updates, and the '
-      'fixture runs none',
+  'sessionEvents': 'live/fleet_test.dart',
   'sessionIndex': 'live/fleet_test.dart',
   'sessionRoster': 'live/fleet_test.dart',
   'setExternalAgents': 'requests only: external agents are user-global configuration the fixture leaves unset',
@@ -317,7 +304,7 @@ const Map<String, String> clientCalls = {
   'undoReroute': 'requests only: undoing a reroute needs a tripped watch that rewrote config',
   'updateBacklogEntry': 'requests only: the backlog store is per-project state the fixture does not seed',
   'usage': 'live/settings_test.dart',
-  'verify': 'requests only: a verify run needs the agent to execute the project\'s checks',
+  'verify': 'live/inspector_test.dart',
   'watches': 'live/automations_test.dart',
   'withdrawDrain':
       'requests only: withdrawing needs a drain the daemon recorded',

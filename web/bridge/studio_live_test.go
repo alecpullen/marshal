@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // studioSeeds is what the live suite may expect to find: the ids the fixture
@@ -51,6 +53,10 @@ const (
 	// scripted agent. It is served by the fixture's mux, never by NewServer,
 	// so the routes a person reaches are unchanged.
 	studioAgentCallsPath = "/test/agent-calls"
+	// Every automation id is 16 hex characters (automation.go autoIDRe), so
+	// the seeded review draft and CI history entry have ids of that shape.
+	studioReviewDraftID = "0123456789abcdef"
+	studioCIHistoryID   = "fedcba9876543210"
 )
 
 // serveStudioFixture builds a seeded server and serves it on a unix socket
@@ -75,11 +81,23 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	// follows at conversion: without a target branch a conversion is refused
 	// ("target branch required"), and that refusal is the project's, not the
 	// draft's.
+	//
+	// The subagent overrides are what make an approval freeze settings at all:
+	// a project default that states one demands enforcement, so the approval
+	// stores the resolved pair instead of the zero value the journal omits for
+	// an approval that froze nothing.
+	yes, testModel, two := true, "test/model", 2
 	f.putSettings(t, f.root, ProjectSettings{
 		Intake: ProjectIntake{RepoID: "alpha"},
 		FactoryDefaults: &FactoryDefaults{
 			TargetBranch: "main",
 			MaxRounds:    3,
+			ImplementerSubagents: &FactorySubagentOverrides{
+				Enabled: &yes, Model: &testModel, Concurrency: &two,
+			},
+			ReviewerSubagents: &FactorySubagentOverrides{
+				Enabled: &yes, Model: &testModel, Concurrency: &two,
+			},
 		},
 	})
 
@@ -114,6 +132,26 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	}
 	child.results["session/last_request"] = map[string]any{}
 	child.results["session/step_diffs"] = map[string]any{"steps": []any{}}
+	// The gate is proxied to the agent (exit.go verifySession), so the scripted
+	// answer is what the Studio's verify reads back.
+	child.results["session/verify"] = map[string]any{"ok": true, "skipped": false}
+	// A turn emits one update, which is what a session's event stream carries.
+	// The events log keeps a frame by the sessionId it names (events.go keeps),
+	// so the notification names the session the prompt went to, not a literal.
+	child.handler = func(method string, params json.RawMessage) (any, *rpcError, bool) {
+		if method != "session/prompt" {
+			return nil, nil, false
+		}
+		var req struct {
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.Unmarshal(params, &req)
+		child.notify("session/update", map[string]any{
+			"sessionId": req.SessionID,
+			"update":    map[string]any{"kind": "status", "text": "live-marker"},
+		})
+		return map[string]any{}, nil, true
+	}
 	f.fleet.newProjectChild = func(root, socket string) (*Child, error) {
 		return &Child{Transport: child}, nil
 	}
@@ -165,6 +203,17 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 		}
 		return nil, nil, false
 	}
+	// The session's own view of its subagent settings, which is what an
+	// approval freezes (factory_http.go factoryFreezeSubagents): a control
+	// whose settings cannot be enforced refuses an approval that states an
+	// override, so the scripted session reports that it can.
+	f.agent.results["session/status"] = map[string]any{
+		"subagentControls": map[string]any{"settings": true},
+		"subagentDefaults": map[string]any{
+			"settings": map[string]any{"enabled": true, "model": "test/model", "concurrency": 2},
+			"digest":   "studio-live-digest",
+		},
+	}
 	agent, err := f.fleet.Spawn(context.Background(), f.root, SpawnOptions{Name: "studio-live"})
 	if err != nil {
 		t.Fatalf("spawn the live fixture's agent: %v", err)
@@ -190,6 +239,52 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 		t.Fatalf("open a client session on the seeded project: %v", err)
 	}
 	seeds.Extra["clientSession"] = clientSession
+
+	// A parked permission and a parked question, which are what the Studio's
+	// Needs-you answers resolve. The agent issues them itself (fakeAgent.request
+	// writes a request frame with an id), the bridge parks them on this
+	// session, and the decision travels back to the agent as the reply to that
+	// id — recorded there, so a live test asserts the decision that arrived and
+	// not the status the bridge answered with.
+	child.request("agent-permission-1", "session/request_permission", map[string]any{
+		"sessionId":  clientSession,
+		"toolCallId": "tool-live-1",
+		"toolName":   "shell",
+		"input":      map[string]any{"command": "ls"},
+	})
+	child.request("agent-question-1", "session/request_question", map[string]any{
+		"sessionId":  clientSession,
+		"questionId": "question-live-1",
+		"question":   "Which branch should this change land on?",
+	})
+	seeds.Extra["permission"] = "tool-live-1"
+	seeds.Extra["question"] = "question-live-1"
+	seeds.Extra["reviewDraft"] = studioReviewDraftID
+	seeds.Extra["ciHistory"] = studioCIHistoryID
+	// The parking is asynchronous: the bridge registers the request on its own
+	// goroutine. Waiting here means a suite failure names the fixture rather
+	// than leaving a decision to race a request that never arrived.
+	waitFor(t, 2*time.Second, "the fixture's parked permission", func() bool {
+		rt.reg.permMu.Lock()
+		defer rt.reg.permMu.Unlock()
+		_, ok := rt.reg.permissions["tool-live-1"]
+		return ok
+	})
+	waitFor(t, 2*time.Second, "the fixture's parked question", func() bool {
+		rt.reg.quesMu.Lock()
+		defer rt.reg.quesMu.Unlock()
+		_, ok := rt.reg.questions["question-live-1"]
+		return ok
+	})
+
+	// The automations and the Library, seeded in the fixture's own stores: a
+	// held review draft, a CI history entry, a pull request and a factory
+	// draft. Their ids are 16 hex characters, which every automation id is.
+	seedStudioAutomations(t, f)
+
+	// A factory draft of the shape the Studio posts, created through the
+	// fixture's own route so the item a read finds is a real one.
+	seeds.FactoryItem = seedStudioFactoryItem(t, f)
 
 	dir, err := os.MkdirTemp("", "msl")
 	if err != nil {
@@ -235,8 +330,12 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 		// Two agents are scripted: the project child the fleet and the thread
 		// run on, and the control agent the daemon's config routes go to.
 		writeJSON(w, http.StatusOK, studioAgentCallsAnswer{
-			Calls:   studioAgentCalls(child),
-			Control: studioAgentCalls(f.agent),
+			Calls:          studioAgentCalls(child),
+			Control:        studioAgentCalls(f.agent),
+			Answers:        child.answersSeen(),
+			ControlAnswers: f.agent.answersSeen(),
+			Frames:         studioAgentCalls(child),
+			Generations:    child.generations(),
 		})
 	})
 	mux.Handle("/", f.srv)
@@ -290,10 +389,128 @@ type studioAgentCall struct {
 // studioAgentCallsAnswer is the fixture's read of both scripted agents: the
 // project child the fleet and the thread run on, and the control agent the
 // daemon's own config routes go to.
+//
+// Answers is what each agent received back for a request it issued itself — a
+// parked permission or question — so a decision a person made is asserted at
+// the agent, not by the status the bridge answered with.
 type studioAgentCallsAnswer struct {
-	Calls   []studioAgentCall `json:"calls"`
-	Control []studioAgentCall `json:"control"`
+	Calls          []studioAgentCall `json:"calls"`
+	Control        []studioAgentCall `json:"control"`
+	Answers        []capturedAnswer  `json:"answers"`
+	ControlAnswers []capturedAnswer  `json:"controlAnswers"`
+	// Frames and Generations are diagnostics: when a reply a test expects is
+	// missing, the failure can say which generation the bridge wrote to.
+	Frames      []studioAgentCall `json:"frames"`
+	Generations int               `json:"generations"`
 }
+
+// seedStudioAutomations seeds what the automations and the Library read: a
+// held review draft, a CI history entry and a recorded pull request, all in
+// the fixture's own stores, plus the answers the Library's reads get from the
+// scripted control agent (skills, plugins and memory are proxied to it). The
+// routes stay the bridge's own: only the data behind them is seeded.
+func seedStudioAutomations(t *testing.T, f *factoryDefaultsFixture) {
+	t.Helper()
+	// Every automation id is 16 hex characters (automation.go autoIDRe).
+	reviewID := studioReviewDraftID
+	if err := f.fleet.reviewDrafts().put(reviewID, ReviewDraft{
+		ID:      reviewID,
+		RepoID:  "alpha",
+		Number:  7,
+		Title:   "Tidy the alpha handler",
+		PRURL:   "https://example.invalid/alpha/pull/7",
+		HeadRef: "feature/alpha",
+		HeadSHA: "head-live",
+		Project: f.root,
+		Status:  draftStatusDraft,
+		Summary: "One finding on #7",
+		Findings: []DraftFinding{{
+			ID: "finding-1",
+			ReviewFinding: contract.ReviewFinding{
+				Severity: "minor", Path: "main.go", Line: 12, Title: "Unused parameter",
+			},
+		}},
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed the live fixture's review draft: %v", err)
+	}
+
+	ciID := "fedcba9876543210"
+	if err := f.fleet.ciHistory().put(ciID, CIHistoryEntry{
+		ID: ciID, RepoID: "alpha", Branch: "feature/alpha", SHA: "head-live",
+		Check: "build", Status: "failing", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed the live fixture's CI history: %v", err)
+	}
+
+	// A pull request is keyed by <repoId>#<number>, and recordPull derives its
+	// id and its state from that.
+	if err := f.fleet.recordPull(contract.PullRecord{
+		RepoID:      "alpha",
+		ProjectRoot: f.root,
+		Number:      7,
+		URL:         "https://example.invalid/alpha/pull/7",
+		Title:       "Tidy the alpha handler",
+		HeadRef:     "feature/alpha",
+		BaseRef:     "main",
+		HeadSHA:     "head-live",
+		Origin:      contract.PullOriginAgent,
+	}); err != nil {
+		t.Fatalf("seed the live fixture's pull request: %v", err)
+	}
+
+	f.agent.results["session/skills_list"] = map[string]any{
+		"skills": []any{map[string]any{
+			"name": "live-skill", "description": "a seeded skill", "risk": "low", "scope": "global",
+		}},
+	}
+	f.agent.results["session/plugins_list"] = map[string]any{
+		"plugins": []any{map[string]any{
+			"name": "live-plugin", "source": "https://example.invalid/plugin.git",
+			"commit": "abc123", "contentHash": "sha256:live",
+			"installedAt": "2026-12-01T00:00:00Z", "scope": "global",
+		}},
+	}
+	f.agent.results["session/memory_list"] = map[string]any{
+		"entries": []any{map[string]any{
+			"id": 7, "kind": "note", "content": "the alpha service answers /health",
+			"confidence": "high", "createdAt": "2026-12-01T00:00:00Z",
+			"updatedAt": "2026-12-01T00:00:00Z", "scope": "project",
+		}},
+	}
+	f.agent.results["session/memory_suggestions"] = map[string]any{
+		"suggestions": []any{map[string]any{
+			"memoryId": 7, "matchProjectRoot": "/tmp/another-project", "suggestedScope": "global",
+		}},
+	}
+	f.agent.results["session/skills_install_preview"] = map[string]any{
+		"stagingToken": "stage-live-1", "name": "live-skill",
+		"description": "a staged skill", "risk": "low",
+		"source": "https://example.invalid/skill.md",
+	}
+	f.agent.results["session/skills_install_discard"] = map[string]any{}
+	f.agent.results["session/memory_promote"] = map[string]any{}
+}
+
+// seedStudioFactoryItem creates one factory draft through the fixture's own
+// route, using the request the Studio posts
+// (testdata/studio_factory_create.json), so a read of it reads a stored item
+// rather than a value the test made up.
+func seedStudioFactoryItem(t *testing.T, f *factoryDefaultsFixture) string {
+	t.Helper()
+	rec := doReq(t, f.srv, http.MethodPost, "/api/factory/items", studioFactoryCreateBody(t, f.root), f.headers())
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("seed the live fixture's factory item: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Item FactoryItem `json:"item"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode the seeded factory item: %v", err)
+	}
+	return body.Item.ID
+}
+
 
 // studioAgentCalls reads what the scripted agent received, in arrival order.
 func studioAgentCalls(child *fakeAgent) []studioAgentCall {

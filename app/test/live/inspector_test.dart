@@ -91,8 +91,41 @@ void main() {
       );
     }, skip: skip);
 
-    test('pulls answers the envelope, empty', () async {
-      expect(await live!.client.pulls(), isEmpty);
+    test(
+      'verify runs the gate the agent answers, and gate reads it back',
+      () async {
+        final result = await live!.client.verify(live.agent);
+        expect(
+          result.result?.ok,
+          isTrue,
+          reason: 'the gate the agent answered did not come back as passed',
+        );
+        // The bridge proxies the gate to the agent (exit.go verifySession), so
+        // the call is asserted there as well.
+        await live.waitForCall('session/verify');
+
+        final gate = await live.client.gate(live.agent);
+        expect(
+          gate?.result?.ok,
+          isTrue,
+          reason: 'a gate that ran is not stored',
+        );
+      },
+      skip: skip,
+    );
+
+    test('pulls lists the pull request the fixture recorded', () async {
+      final pulls = await live!.client.pulls();
+      final seeded = pulls.where((p) => p.repoID == 'alpha').toList();
+      expect(
+        seeded,
+        hasLength(1),
+        reason: 'the seeded pull request is not in the list: $pulls',
+      );
+      final one = await live.client.pull(seeded.single.id);
+      expect(one.number, 7);
+      expect(one.title, 'Tidy the alpha handler');
+      expect(one.headRef, 'feature/alpha');
     }, skip: skip);
   });
 }

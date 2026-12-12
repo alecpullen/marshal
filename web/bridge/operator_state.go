@@ -459,11 +459,16 @@ func (s *operatorStateStore) persist() error {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmp := s.path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, operatorFileMode)
+	// A unique temp file per write: one fixed "<path>.tmp" is shared by every
+	// writer, so two concurrent saves — or a save racing a crash's leftover —
+	// would interleave into the same file and rename a mixture over the
+	// document.
+	tmp, err := os.CreateTemp(s.dir, ".operator-state-*.tmp")
 	if err != nil {
 		return err
 	}
+	name := tmp.Name()
+	f := tmp
 	if err = f.Chmod(operatorFileMode); err == nil {
 		_, err = f.Write(raw)
 	}
@@ -474,11 +479,11 @@ func (s *operatorStateStore) persist() error {
 		err = closeErr
 	}
 	if err != nil {
-		_ = os.Remove(tmp)
+		_ = os.Remove(name)
 		return err
 	}
-	if err = os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
+	if err = os.Rename(name, s.path); err != nil {
+		_ = os.Remove(name)
 		return err
 	}
 	d, err := os.Open(s.dir)

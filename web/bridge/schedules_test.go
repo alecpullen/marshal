@@ -87,9 +87,12 @@ func TestSchedulerSkipsWhileThePreviousRunIsActive(t *testing.T) {
 	if n := len(scheduleAgents(f)); n != 1 {
 		t.Fatalf("overlapping run started: %d agents", n)
 	}
-	if s, _ := f.ws.Schedule("s1"); s.LastResult != "skipped: previous run active" {
-		t.Errorf("lastResult = %q", s.LastResult)
-	}
+	// A due run is dispatched on its own goroutine, so the skip is recorded
+	// asynchronously rather than before the tick returns.
+	waitFor(t, 5*time.Second, "the overlapping run to be skipped", func() bool {
+		s, _ := f.ws.Schedule("s1")
+		return s.LastResult == "skipped: previous run active"
+	})
 	close(release)
 	waitFor(t, 5*time.Second, "the first run to end", func() bool {
 		f.sched.mu.Lock()
@@ -107,15 +110,22 @@ func TestSchedulerRecordsAFailureToStart(t *testing.T) {
 	putSchedule(t, f, Schedule{ID: "s1", Project: t.TempDir(), Cron: "* * * * *", Enabled: true, Recipe: "gone"})
 	f.sched.lastTick = utc("2026-03-02 12:00")
 	f.schedulerTick(utc("2026-03-02 12:01"))
+	// The tick dispatches its due runs on their own goroutines, so the failure
+	// is recorded asynchronously.
+	waitFor(t, 5*time.Second, "the failed start to be recorded", func() bool {
+		s, _ := f.ws.Schedule("s1")
+		return strings.HasPrefix(s.LastResult, "failed to start:")
+	})
 	s, _ := f.ws.Schedule("s1")
 	if !strings.HasPrefix(s.LastResult, "failed to start:") || !s.LastRun.Equal(utc("2026-03-02 12:01")) {
 		t.Errorf("schedule = %+v", s)
 	}
 	// The slot is free again: the next minute tries again rather than skipping.
 	f.schedulerTick(utc("2026-03-02 12:02"))
-	if s, _ := f.ws.Schedule("s1"); strings.HasPrefix(s.LastResult, "skipped") {
-		t.Errorf("a failed start blocked the next run: %q", s.LastResult)
-	}
+	waitFor(t, 5*time.Second, "the retry to run", func() bool {
+		s, _ := f.ws.Schedule("s1")
+		return s.LastRun.Equal(utc("2026-03-02 12:02")) && !strings.HasPrefix(s.LastResult, "skipped")
+	})
 }
 
 func TestScheduleRunNowRoute(t *testing.T) {

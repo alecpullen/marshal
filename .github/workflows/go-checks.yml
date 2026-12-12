@@ -14,6 +14,59 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # What can this change affect? A pull request runs only the Go packages and
+  # app work its diff can reach, so a docs-only pull request does not spend
+  # fourteen runner-minutes on a Go suite that cannot fail on it. A push to
+  # `main` and a `workflow_call` (the release workflow) still run everything.
+  #
+  # The rules are docs/ci-speed/design.md C1; scripts/ci/changes.sh is the
+  # selector and scripts/ci/changes_test.sh its test. Every job below still
+  # runs, and still reports its check, whatever this says: a required check
+  # that never reports holds the factory's item in "checking" forever, so a
+  # job with nothing to do runs one step that says so and passes.
+  changes:
+    name: What this change affects
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.select.outputs.go }}
+      app: ${{ steps.select.outputs.app }}
+      all: ${{ steps.select.outputs.all }}
+      base: ${{ steps.select.outputs.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A pull request is diffed against its base, which needs the base
+          # commit and the history that joins the two for the merge base.
+          fetch-depth: 0
+      # The selector decides what runs, so its own test runs before it decides
+      # anything: one that has stopped selecting fails the pull request instead
+      # of quietly running less than it must.
+      - name: Test the selector
+        run: sh scripts/ci/changes_test.sh
+      - name: Fetch the pull request's base
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin \
+            "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+      - name: Select what to run
+        id: select
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = 'pull_request' ]; then
+            base="$(git merge-base "origin/${{ github.base_ref }}" HEAD)"
+            echo "base=$base" >> "$GITHUB_OUTPUT"
+            # --no-renames so both sides of a move are named: only the new path
+            # would leave the package that just lost a symbol unselected. The
+            # selector's three lines are already `$GITHUB_OUTPUT` format.
+            git diff --name-only --no-renames "$base"...HEAD \
+              | sh scripts/ci/changes.sh | tee -a "$GITHUB_OUTPUT"
+          else
+            # A push to main and the release run everything.
+            sh scripts/ci/changes.sh --all | tee -a "$GITHUB_OUTPUT"
+          fi
+
   go:
     name: Go tests and vet
     runs-on: ubuntu-latest

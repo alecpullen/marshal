@@ -428,5 +428,11 @@ void main() {
       tester.getTopLeft(builds).dy,
       greaterThan(tester.getTopLeft(designer).dy),
     );
+
+    // And it opens the list: a button drawn but wired to nothing would pass
+    // every assertion above.
+    await tester.tap(builds);
+    await tester.pumpAndSettle();
+    expect(find.text('Builds of go-service'), findsOneWidget);
   });
 }

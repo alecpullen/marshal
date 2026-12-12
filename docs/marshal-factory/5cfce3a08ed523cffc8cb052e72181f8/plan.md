@@ -305,8 +305,12 @@ Recorded at execution, against `main` after `b7b238db`.
   environment backend answers both a put and a delete with
   `ErrSecretsReadOnly` (`web/bridge/secrets.go`), so `SecretsModel.readOnly`
   reads `backend == 'env'`, a stored reference on that backend draws no
-  `Delete…`, and the detail says why in the bridge's own words. The named test
-  is `'a read-only backend offers no delete'`.
+  `Delete…`, and the detail says why in the Studio's own wording of that
+  backend's rule, quoting the bridge's refusal it stands in for
+  (`ErrSecretsReadOnly`). The named test is
+  `'a read-only backend offers no delete'`. This plan earlier said "the
+  bridge's own words"; the note is the Studio's paraphrase, and
+  `SecretsModel.readOnlyNote`'s doc comment now says so.
 - **Task 3, step 5 is met, beside the field.** `BridgeFailure` still carries
   no field name, but the bridge's refusals for the two mistakes this form can
   make begin with the field they name (`NotifyConfig.Validate`: "url must be an

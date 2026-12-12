@@ -310,6 +310,22 @@ void main() {
     expect(model.items.single.id, 'w2');
   });
 
+  test('a new webhook posts every event by default', () {
+    final blank = NotificationsModel.blank();
+    // A new destination hears about everything until someone unticks it. The
+    // names are the bridge's own (`web/bridge/notify.go`, `notifyEvents`); a
+    // destination naming none would be stored and never posted to, which is
+    // why the save below refuses that.
+    expect(blank.events, [
+      'needs_you',
+      'run_finished',
+      'budget',
+      'automation',
+      'watch_fired',
+      'network_block',
+    ]);
+  });
+
   test('a destination with no events cannot be saved', () async {
     final model = NotificationsModel.fixture();
     addTearDown(model.dispose);

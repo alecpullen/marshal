@@ -140,8 +140,11 @@ class SecretsModel extends SectionModel<SecretRow> {
   /// Studio needs to know.
   bool get readOnly => _status?.backend == 'env';
 
-  /// The bridge's own words for that backend, for a detail that cannot offer
-  /// a write or a delete.
+  /// The Studio's wording of that backend's rule, for a detail that cannot
+  /// offer a write or a delete. It stands in for the refusal a person would
+  /// otherwise meet by attempting an action that cannot succeed:
+  /// `ErrSecretsReadOnly`, `bridge: secrets backend is read-only; configure a
+  /// secrets backend (--secrets local|openbao)` (`web/bridge/secrets.go`).
   static const readOnlyNote =
       'This backend is read-only: configure a secrets backend '
       '(--secrets local|openbao) to write or delete a value.';

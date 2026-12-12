@@ -15,6 +15,11 @@ enum _RefusalField { url, events }
 /// form can make, so each is drawn beside its field. Everything else — a
 /// conflict, a transport failure, a generated id the bridge refuses — keeps
 /// the shared block above the edit, which is what words a stale save.
+///
+/// This reads the bridge's words, because the wire carries no field name: a
+/// rewording in `NotifyConfig.Validate` moves a refusal back to the shared
+/// block, still shown and still in the bridge's words, and nothing here can
+/// detect that. Keep the two in step.
 _RefusalField? _refusalFieldOf(String refusal) {
   if (refusal.contains('url must be')) return _RefusalField.url;
   if (refusal.contains('unknown event')) return _RefusalField.events;

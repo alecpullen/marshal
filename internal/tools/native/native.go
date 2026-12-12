@@ -440,11 +440,9 @@ func RegisterAll(reg *registry.Registry, opts Options) error {
 			all[i] = tools.holdWorkspaceUse(all[i])
 		}
 	}
-	// codebase_search only works with an embedding route; offering it
-	// otherwise teaches the model a tool that answers "unavailable".
-	if _, err := routing.NewStaticRouter(opts.Config.RoutingConfig()).ResolveEmbedding(); err == nil {
-		all = append(all, tools.codebaseSearchTool())
-	}
+	// codebase_search answers semantically when an embedding route resolves and
+	// lexically otherwise, so it is always available.
+	all = append(all, tools.codebaseSearchTool())
 	// shell.sudo is platform-gated (no sudo on Windows) and Deferred: its
 	// full contract is disclosed on demand via tools.select.
 	all = append(all, tools.sudoTools()...)

@@ -469,7 +469,10 @@ rebuilds never reaches it:
 ## 9. Behaviour
 
 - **Tooltips.** Every icon-only control, status dot, chip with an icon, bar
-  and strip has one.
+  and strip has one. On a touch screen, where there is no hover, a tip opens on
+  a tap, and on a long press where its target already acts on a tap — a button,
+  a link, a row — so the tip never takes the press that answers an ask. A tap
+  anywhere else closes it and the tip never draws a second bubble.
 - **Keyboard.** Everything reachable by mouse is reachable by keyboard, with
   one visible focus ring in `accent`. Shortcuts are listed in one place and
   shown in tooltips.

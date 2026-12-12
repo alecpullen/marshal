@@ -60,7 +60,7 @@ func TestMergeOnTheTargetTheChecksRanAgainstMergesAsBefore(t *testing.T) {
 		t.Fatalf("merges sent: %+v, want the one reviewed merge", forge.merges)
 	}
 	merged := currentItem(t, s, item.ID)
-	if merged.Completion.Batch.State != "complete" || factoryHistoryHas(merged, factoryEventMergeTargetMoved) {
+	if merged.Completion.Batch.State != "complete" || factoryHistoryHas(merged, factoryEventMergeTargetMoved) || factoryHistoryHas(merged, factoryEventMergeCarried) {
 		t.Fatalf("batch %+v; the current target was read as moved: %+v", merged.Completion.Batch, merged.History)
 	}
 }
@@ -185,6 +185,265 @@ func TestMergeAfterTheTargetMovedUpdatesAndChecksAgain(t *testing.T) {
 	}
 	if !factoryMergeTestedOn(got, "moved-main") || factoryMergeTestedOn(got, "base") {
 		t.Fatal("the updated item does not read as tested on the target it merged")
+	}
+
+	// Ready again on the updated head: the merge the person asked for goes
+	// ahead without a second press, checked against main once more.
+	saveItem(t, s, got, now)
+	merged := forge.prs[12]
+	merged.HeadSHA = "updated"
+	forge.prs[12] = merged
+	if err := c.carryMergeRequests(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	carried := currentItem(t, s, item.ID)
+	if !factoryHistoryHas(carried, factoryEventMergeCarried) || carried.Completion.Batch.State != "active" || carried.Completion.Batch.Steps[0].HeadSHA != "updated" {
+		t.Fatalf("the declined merge was not carried onto the updated head: batch %+v", carried.Completion.Batch)
+	}
+	why := carried.History[len(carried.History)-1].Message
+	for _, want := range []string{"#12", "without a new press", "updated", "patch is unchanged", "update 1 of 3"} {
+		if !strings.Contains(why, want) {
+			t.Errorf("the carry's journal entry lacks %q: %s", want, why)
+		}
+	}
+	advanceBatches(t, c)
+	if len(forge.merges) != 1 || forge.merges[0].HeadSHA != "updated" {
+		t.Fatalf("merges sent: %+v, want the one carried merge of the updated head", forge.merges)
+	}
+	done := currentItem(t, s, item.ID)
+	if done.Completion.Batch.State != "complete" || factoryCompletionStatus(done) != "complete" {
+		t.Fatalf("after the carried merge: batch %+v status %s", done.Completion.Batch, factoryCompletionStatus(done))
+	}
+	// It is carried once: another pass authorizes nothing more.
+	if err := c.carryMergeRequests(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if again := currentItem(t, s, item.ID); again.Version != done.Version {
+		t.Fatal("a completed carried merge was carried again")
+	}
+}
+
+// saveItem writes the item the pure rules derived back into the journal.
+func saveItem(t *testing.T, s *FactoryStore, got FactoryItem, now time.Time) FactoryItem {
+	t.Helper()
+	current := currentItem(t, s, got.ID)
+	saved, err := s.Update(got.ID, fmt.Sprintf("save-%d", current.Version), current.Version, []byte(`{"seed":true}`), func(dst *FactoryItem) error {
+		version := dst.Version
+		*dst = factoryCopy(got)
+		dst.Version = version
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// declinedForMovedTarget is readyBatchJournal's item after its merge was asked
+// for and declined because main moved to target: the batch is stopped and the
+// update owed. forge answers #12 at the head given.
+func declinedForMovedTarget(t *testing.T, now time.Time) (*FactoryStore, FactoryItem, *batchForge, *string, *FactoryController) {
+	t.Helper()
+	s, item := readyBatchJournal(t, now)
+	pr := reviewedPR(12)
+	pr.HeadSHA = "head"
+	forge := &batchForge{prs: map[int]FactoryPR{12: pr}}
+	target := "main-1"
+	c := targetMergeController(s, forge, forge, &target, func() time.Time { return now })
+	mergeReadyItem(t, c, item, "merge-1", 12, "head")
+	advanceBatches(t, c)
+	declined := currentItem(t, s, item.ID)
+	if !factoryUpdateOwed(declined) || len(forge.merges) != 0 {
+		t.Fatalf("fixture: owed %v merges %+v", factoryUpdateOwed(declined), forge.merges)
+	}
+	return s, declined, forge, &target, c
+}
+
+// updateInJournal journals the update that answers a decline: the draft, the
+// update onto base that pushed head, the park and the ready step, with the item
+// ready again on head. carried says whether the update left the item's own
+// patch unchanged (the review carried); extra may add steps in between.
+func updateInJournal(t *testing.T, s *FactoryStore, forge *batchForge, id, head, base string, carried bool, extra []FactoryEffect, now time.Time) FactoryItem {
+	t.Helper()
+	current := currentItem(t, s, id)
+	saved, err := s.Update(id, "update-"+head, current.Version, []byte(`{"seed":true}`), func(dst *FactoryItem) error {
+		n := len(dst.Effects)
+		effect := func(k int, kind string, out FactoryOutcome) FactoryEffect {
+			e := FactoryEffect{ID: fmt.Sprintf("%s-u%d", dst.ID, n+k), Kind: kind, Status: "completed", ApprovalRevision: 1, CreatedAt: now}
+			out.EffectID, out.Confirmed = e.ID, true
+			e.Outcome = &out
+			return e
+		}
+		draft := effect(0, "set_draft", FactoryOutcome{})
+		update := FactoryOutcome{HeadSHA: head, TreeSHA: head + "-tree", BaseSHA: base}
+		if carried {
+			update.Report = &FactoryReport{Outcome: "complete", HeadSHA: "head", InputsAccessible: true}
+		}
+		dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventReadyTargetMoved, EffectID: draft.ID})
+		dst.Effects = append(dst.Effects, draft, effect(1, "update", update))
+		for k, e := range extra {
+			e.ID = fmt.Sprintf("%s-x%d", dst.ID, n+k)
+			dst.Effects = append(dst.Effects, e)
+		}
+		dst.Effects = append(dst.Effects, effect(2, "park", FactoryOutcome{}), effect(3, "set_ready", FactoryOutcome{}))
+		dst.PRs[0].HeadSHA, dst.PRs[0].BaseSHA = head, base
+		r := &dst.Rounds[len(dst.Rounds)-1]
+		r.HeadSHA, r.BaseSHA = head, base
+		dst.State = "ready"
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := forge.prs[12]
+	p.HeadSHA = head
+	forge.prs[12] = p
+	return saved
+}
+
+// TestMergeIsNotCarriedWhenThePersonMustDecide proves the carry falls back to
+// the person's press whenever the update was not a clean mechanical merge of an
+// unchanged patch: the patch ids changed, or the update needed the
+// implementer's conflict repair and a round of its own.
+func TestMergeIsNotCarriedWhenThePersonMustDecide(t *testing.T) {
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		carried bool
+		extra   []FactoryEffect
+	}{
+		"the patch changed":      {carried: false},
+		"a conflict repair ran":  {carried: true, extra: []FactoryEffect{{Kind: "implement", Status: "completed", Round: 2, Outcome: &FactoryOutcome{Confirmed: true}}, {Kind: "publish", Status: "completed", Outcome: &FactoryOutcome{Confirmed: true}}}},
+		"a review was made anew": {carried: true, extra: []FactoryEffect{{Kind: "review", Status: "completed", Outcome: &FactoryOutcome{Confirmed: true}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, item, forge, target, c := declinedForMovedTarget(t, now)
+			*target = "main-1"
+			ready := updateInJournal(t, s, forge, item.ID, "updated", "main-1", tc.carried, tc.extra, now)
+			if err := c.carryMergeRequests(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			advanceBatches(t, c)
+			after := currentItem(t, s, item.ID)
+			if after.Version != ready.Version || len(forge.merges) != 0 || after.Completion.Batch.State != "stopped" {
+				t.Fatalf("carried without the person: merges %+v batch %+v", forge.merges, after.Completion.Batch)
+			}
+		})
+	}
+	// And an update git could not make never reaches a carry at all: its
+	// outcome is a conflict, which the chain refuses.
+	s, item, forge, _, c := declinedForMovedTarget(t, now)
+	_ = updateInJournal(t, s, forge, item.ID, "updated", "main-1", true, nil, now)
+	conflicted, err := s.Update(item.ID, "conflict-outcome", currentItem(t, s, item.ID).Version, []byte(`{"seed":true}`), func(dst *FactoryItem) error {
+		for n := range dst.Effects {
+			if dst.Effects[n].Kind == "update" {
+				dst.Effects[n].Outcome.Error = factoryUpdateConflictReason("main-1", []string{"f.txt"})
+			}
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.carryMergeRequests(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if after := currentItem(t, s, item.ID); after.Version != conflicted.Version {
+		t.Fatal("an update that conflicted was carried")
+	}
+}
+
+// TestCarriedMergeIsCancelledByAPersonsCommand proves a person's decision in
+// between revokes the carried merge: a stop, and a reopen of the completion,
+// each journal the cancellation, and the item that comes back to ready waits for
+// a new press. Ordering the queue does not.
+func TestCarriedMergeIsCancelledByAPersonsCommand(t *testing.T) {
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	for _, kind := range []string{"stop", "reopen", "rank"} {
+		t.Run(kind, func(t *testing.T) {
+			s, item, forge, _, _ := declinedForMovedTarget(t, now)
+			ready := updateInJournal(t, s, forge, item.ID, "updated", "main-1", true, nil, now)
+			if _, _, ok := factoryMergeCarry(ready); !ok {
+				t.Fatal("fixture: the update should be carried")
+			}
+			i := factoryCopy(ready)
+			var cmd FactoryCommand
+			switch kind {
+			case "stop":
+				cmd = FactoryCommand{RequestID: "stop-1", Kind: "stop"}
+			case "reopen":
+				completion := factoryCompletionOf(i)
+				completion.Status = "complete"
+				i.Completion = &completion
+				cmd = FactoryCommand{RequestID: "reopen-1", Kind: "reopen"}
+			case "rank":
+				cmd = FactoryCommand{RequestID: "rank-1", Kind: "rank"}
+			}
+			_ = factoryApplyCommand(&i, cmd, now)
+			// Whatever the command did to the state, the item that is ready
+			// again on the same head is the case that matters.
+			i.State = "ready"
+			if completion := factoryCompletionOf(i); completion.Batch == nil {
+				t.Fatal("the command removed the batch")
+			}
+			_, _, ok := factoryMergeCarry(i)
+			if kind == "rank" {
+				if !ok || factoryHistoryHas(i, factoryEventMergeCarryCancelled) {
+					t.Fatal("ordering the queue cancelled the carried merge")
+				}
+				return
+			}
+			if ok || !factoryHistoryHas(i, factoryEventMergeCarryCancelled) {
+				t.Fatalf("%s did not cancel the carried merge: carry %v history %+v", kind, ok, i.History)
+			}
+		})
+	}
+}
+
+// TestCarriedMergeStopsAfterItsAutomaticUpdates proves the bound: main moves on
+// every attempt, the factory updates and carries the merge three times, and the
+// fourth time main has moved the batch stops for the person with the reason,
+// owing no further update.
+func TestCarriedMergeStopsAfterItsAutomaticUpdates(t *testing.T) {
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	s, item, forge, target, c := declinedForMovedTarget(t, now)
+	for n := 1; n <= factoryMergeCarryLimit; n++ {
+		base := fmt.Sprintf("main-%d", n)
+		head := fmt.Sprintf("updated-%d", n)
+		updateInJournal(t, s, forge, item.ID, head, base, true, nil, now)
+		// Another pull request merges while the checks of the updated head
+		// run: main has moved again by the time the carried merge is tried.
+		*target = fmt.Sprintf("main-%d", n+1)
+		if err := c.carryMergeRequests(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := currentItem(t, s, item.ID); got.Completion.Batch.State != "active" {
+			t.Fatalf("update %d was not carried: batch %+v", n, got.Completion.Batch)
+		}
+		advanceBatches(t, c)
+	}
+	stopped := currentItem(t, s, item.ID)
+	if len(forge.merges) != 0 {
+		t.Fatalf("a merge was sent on a main that kept moving: %+v", forge.merges)
+	}
+	if got := factoryHistoryCount(stopped, factoryEventMergeTargetMoved); got != factoryMergeCarryLimit {
+		t.Fatalf("%d updates were asked for, want %d", got, factoryMergeCarryLimit)
+	}
+	if got := factoryHistoryCount(stopped, factoryEventMergeCarried); got != factoryMergeCarryLimit {
+		t.Fatalf("%d merges were carried, want %d", got, factoryMergeCarryLimit)
+	}
+	if !factoryHistoryHas(stopped, factoryEventMergeCarryExhausted) || factoryUpdateOwed(stopped) || stopped.Completion.Batch.State != "stopped" {
+		t.Fatalf("after the bound: exhausted %v owed %v batch %+v", factoryHistoryHas(stopped, factoryEventMergeCarryExhausted), factoryUpdateOwed(stopped), stopped.Completion.Batch)
+	}
+	if result := stopped.Completion.Batch.Steps[0].Result; !strings.Contains(result, "3 times") || !strings.Contains(result, "ask for the merge again") {
+		t.Fatalf("the stop does not say why: %s", result)
+	}
+	// Nothing more happens on its own.
+	if err := c.carryMergeRequests(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	advanceBatches(t, c)
+	if again := currentItem(t, s, item.ID); again.Version != stopped.Version {
+		t.Fatal("the item moved after the bound stopped it")
 	}
 }
 

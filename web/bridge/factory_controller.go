@@ -2907,6 +2907,11 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if err := c.activateRevisionAtSafeBoundary(ctx); err != nil {
 		return err
 	}
+	// A merge declined for a moved target goes ahead on the updated head once
+	// it is ready again, when nothing revoked it (factory_merge_target.go).
+	if err := c.carryMergeRequests(ctx); err != nil {
+		return err
+	}
 	// A confirmed merge batch reconciles whatever it dispatched before it
 	// merges anything else, and sends at most one reviewed merge per pass.
 	if err := c.advanceCompletionBatches(ctx); err != nil {
@@ -4524,6 +4529,9 @@ func factoryApplyCommand(i *FactoryItem, c FactoryCommand, now time.Time) error 
 // lock: an approval reads where the queue ends from them, and the queue
 // commands read the neighbour they name.
 func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, autoAssess bool, evidence *factoryCompletionEvidence, view factoryItemView, items factoryItems, now time.Time) error {
+	// A person's decision about the item revokes a merge the batch carries
+	// forward on its own (factory_merge_target.go).
+	factoryCancelCarriedMerge(i, c.Kind, now)
 	switch c.Kind {
 	case "approve":
 		if i.State != "draft" {

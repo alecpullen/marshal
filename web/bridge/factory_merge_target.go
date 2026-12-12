@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // A delivery pull request is merged on the strength of the checks that passed
@@ -184,6 +185,10 @@ func factoryUpdateConflictReason(target string, paths []string) string {
 // whose checks ran against an older target, and journals the detection the
 // update is derived from. Nothing was dispatched, so the step failed rather than
 // became uncertain, and the batch needs a new decision once the item is ready.
+//
+// A merge request that has already taken factoryMergeCarryLimit automatic
+// updates is not updated again: the batch stops with that said, and the person
+// decides when to ask again.
 func (c *FactoryController) stopCompletionStepTargetMoved(itemID string, n int, reason string) error {
 	current, err := c.store.Get(itemID)
 	if err != nil {
@@ -191,6 +196,9 @@ func (c *FactoryController) stopCompletionStepTargetMoved(itemID string, n int, 
 	}
 	now := c.now()
 	_, err = c.internalUpdate(current, "completion_step_failed", func(dst *FactoryItem) error {
+		if updates := factoryMergeUpdatesSince(*dst, factoryMergeRequestStart(*dst)); updates >= factoryMergeCarryLimit {
+			return factoryStopCarryExhausted(dst, n, updates, now)
+		}
 		completion := factoryCompletionOf(*dst)
 		batch := completion.Batch
 		if batch == nil || batch.State != "active" || n >= len(batch.Steps) || !factoryMergeStepOpen(batch.Steps[n].State) {
@@ -292,4 +300,283 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 		}
 	}
 	return out, nil
+}
+
+// A merge the batch declined because the target moved is carried forward: the
+// person asked for it, and the factory's own update changed nothing they
+// reviewed. Once the updated head is ready again — its checks passed — the
+// factory authorizes the same merge on that head itself and the batch runs it,
+// checking the target once more at merge time. It carries only when all of
+// these hold, and otherwise the person presses Merge again, as before:
+//
+//   - the update was a mechanical merge of the target (or, for a stacked item,
+//     the restack onto it) that left the item's own patch unchanged, by the
+//     patch-id comparison that carries the review; an update git could not make,
+//     a conflict repair or any other round in between is not;
+//   - nothing revoked the person's authorization in between: no command that
+//     changes what they decided (a stop, a reopen, an answer, a retry, an
+//     acceptance, an adopted head, a new approval), no decision, and no new
+//     approval revision;
+//   - fewer than factoryMergeCarryLimit automatic updates were made for this
+//     merge request, so an item never chases a busy target for ever.
+const (
+	// factoryEventMergeCarried is the journal's record that a declined merge
+	// was authorized again on the updated head without a new press, and why.
+	factoryEventMergeCarried = "completion_merge_carried"
+	// factoryEventMergeCarryCancelled records a person's command that revoked
+	// a carried merge before it ran.
+	factoryEventMergeCarryCancelled = "completion_merge_carry_cancelled"
+	// factoryEventMergeCarryExhausted records a merge request that met a
+	// moved target once more after its automatic updates ran out.
+	factoryEventMergeCarryExhausted = "completion_merge_carry_exhausted"
+	// factoryMergeCarryLimit is how many automatic updates one merge request
+	// may take.
+	factoryMergeCarryLimit = 3
+)
+
+// factoryMergeCarryKeeps are the commands that leave a carried merge standing:
+// ordering the queue, reading pull request evidence, and the planning steps of a
+// revision that change nothing until it is authorized and activated (an
+// activation appends an approval, which revokes the carry by itself). A new
+// merge command authorizes a batch of its own, which supersedes the carry.
+// Every other command is a person's decision about the item, and revokes it.
+var factoryMergeCarryKeeps = map[string]bool{
+	"rank":                    true,
+	"link_pr":                 true,
+	"refresh_pr_evidence":     true,
+	"merge_pr":                true,
+	"merge_and_complete":      true,
+	"revision_propose":        true,
+	"revision_assess_request": true,
+	"revision_assess_claim":   true,
+	"revision_assess_result":  true,
+	"revision_assess_retry":   true,
+	"revision_reject":         true,
+	"revision_supersede":      true,
+}
+
+// factoryMergeRequestStart is the history index of the person's newest merge
+// authorization, or -1 when there is none.
+func factoryMergeRequestStart(i FactoryItem) int {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		if i.History[n].Kind == "completion_batch_authorized" {
+			return n
+		}
+	}
+	return -1
+}
+
+// factoryMergeUpdatesSince counts the declines for a moved target since the
+// person's newest merge authorization: each one is an update made for it.
+func factoryMergeUpdatesSince(i FactoryItem, start int) int {
+	n := 0
+	for k := start + 1; k < len(i.History) && k >= 0; k++ {
+		if i.History[k].Kind == factoryEventMergeTargetMoved {
+			n++
+		}
+	}
+	return n
+}
+
+// factoryMergeCarryPending reports whether the newest batch was stopped by a
+// decline for a moved target that has not been carried, superseded or
+// cancelled yet, and the history index of that decline.
+func factoryMergeCarryPending(i FactoryItem) (int, bool) {
+	completion := factoryCompletionOf(i)
+	if completion.Batch == nil || completion.Batch.State != "stopped" {
+		return -1, false
+	}
+	declined := -1
+	for n := len(i.History) - 1; n >= 0; n-- {
+		switch i.History[n].Kind {
+		case factoryEventMergeTargetMoved:
+			declined = n
+		case "completion_batch_authorized", factoryEventMergeCarried, factoryEventMergeCarryCancelled, factoryEventMergeCarryExhausted:
+			if declined < 0 {
+				return -1, false
+			}
+		}
+		if declined >= 0 {
+			break
+		}
+	}
+	return declined, declined >= 0
+}
+
+// factoryCancelCarriedMerge revokes a pending carried merge when a person's
+// command changes what they decided. It is applied inside the command's own
+// mutation, so a refused command cancels nothing.
+func factoryCancelCarriedMerge(i *FactoryItem, kind string, now time.Time) {
+	if factoryMergeCarryKeeps[kind] {
+		return
+	}
+	if _, pending := factoryMergeCarryPending(*i); !pending {
+		return
+	}
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventMergeCarryCancelled, Message: fmt.Sprintf("the merge declined because the target moved will not go ahead on its own: %s changed what was decided; ask for the merge again once the item is ready", kind)})
+}
+
+// factoryMergeCarry answers the batch a pending carried merge becomes, and the
+// journal's words for it, when every condition holds; ok is false otherwise,
+// and the person merges by hand.
+func factoryMergeCarry(i FactoryItem) (FactoryMergeBatch, string, bool) {
+	declined, pending := factoryMergeCarryPending(i)
+	if !pending || i.State != "ready" || i.Decision != nil || len(i.PRs) == 0 || len(i.Approvals) == 0 {
+		return FactoryMergeBatch{}, "", false
+	}
+	start := factoryMergeRequestStart(i)
+	if start < 0 || start > declined {
+		return FactoryMergeBatch{}, "", false
+	}
+	authorizedAt := i.History[start].At
+	if i.Approvals[len(i.Approvals)-1].ApprovedAt.After(authorizedAt) {
+		// A new approval revision after the person asked: they asked for a
+		// merge of other work.
+		return FactoryMergeBatch{}, "", false
+	}
+	// The update that answered the decline: its draft is the newest
+	// ready_target_moved after the decline.
+	draft := ""
+	for n := len(i.History) - 1; n > declined; n-- {
+		if i.History[n].Kind == factoryEventReadyTargetMoved {
+			draft = i.History[n].EffectID
+			break
+		}
+	}
+	if draft == "" {
+		return FactoryMergeBatch{}, "", false
+	}
+	from := -1
+	for n := range i.Effects {
+		if i.Effects[n].ID == draft {
+			from = n
+			break
+		}
+	}
+	if from < 0 {
+		return FactoryMergeBatch{}, "", false
+	}
+	// Only the update's own steps may stand between the decline and now: any
+	// other step (a repair round, a review, a publish) changed the head in a
+	// way nobody reviewed for this merge.
+	var mechanical *FactoryEffect
+	for n := from; n < len(i.Effects); n++ {
+		e := &i.Effects[n]
+		if e.Status != "completed" || e.Outcome == nil {
+			return FactoryMergeBatch{}, "", false
+		}
+		switch e.Kind {
+		case "set_draft", "resume", "park", "set_ready":
+			if e.Outcome.Error != "" {
+				return FactoryMergeBatch{}, "", false
+			}
+		case "update", "restack":
+			if mechanical != nil || e.Outcome.Error != "" || e.Outcome.Report == nil || e.Outcome.HeadSHA == "" {
+				// A second update, one git could not make, or one whose patch
+				// ids changed: the person decides.
+				return FactoryMergeBatch{}, "", false
+			}
+			mechanical = e
+		default:
+			return FactoryMergeBatch{}, "", false
+		}
+	}
+	last := i.Effects[len(i.Effects)-1]
+	head := i.PRs[len(i.PRs)-1].HeadSHA
+	if mechanical == nil || last.Kind != "set_ready" || !last.Outcome.Confirmed || head == "" || head != mechanical.Outcome.HeadSHA || last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
+		return FactoryMergeBatch{}, "", false
+	}
+	old := factoryCompletionOf(i).Batch
+	failed := -1
+	for n, s := range old.Steps {
+		if s.State == "failed" {
+			failed = n
+			break
+		}
+	}
+	if failed < 0 || !factoryDeliveryStep(i, old.Steps[failed]) {
+		return FactoryMergeBatch{}, "", false
+	}
+	updates := factoryMergeUpdatesSince(i, start)
+	carried := 0
+	for k := start + 1; k < len(i.History); k++ {
+		if i.History[k].Kind == factoryEventMergeCarried {
+			carried++
+		}
+	}
+	steps := make([]FactoryMergeStep, 0, len(old.Steps)-failed)
+	for n := failed; n < len(old.Steps); n++ {
+		s := old.Steps[n]
+		s.State, s.Result = "unattempted", ""
+		if n == failed {
+			s.HeadSHA = head
+		}
+		steps = append(steps, s)
+	}
+	batch := FactoryMergeBatch{
+		ID:            fmt.Sprintf("batch-%s-%s-carry-%d", i.ID, old.RequestID, carried+1),
+		RequestID:     old.RequestID,
+		State:         "active",
+		CompleteAfter: old.CompleteAfter,
+		RunChoice:     old.RunChoice,
+		Steps:         steps,
+	}
+	why := fmt.Sprintf("the merge of #%d asked for at %s goes ahead on the updated head %s without a new press: the factory's update merged %s cleanly, the item's own patch is unchanged, and its checks passed (automatic update %d of %d)",
+		steps[0].Number, authorizedAt.UTC().Format(time.RFC3339), factorySeedShortSHA(head), factorySeedShortSHA(mechanical.Outcome.BaseSHA), updates, factoryMergeCarryLimit)
+	return batch, why, true
+}
+
+// carryMergeRequests authorizes again, on the updated head, every merge the
+// batch declined for a moved target whose carry conditions now hold
+// (factoryMergeCarry). The batch driver runs it like any other, and checks the
+// target again before it sends anything.
+func (c *FactoryController) carryMergeRequests(ctx context.Context) error {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	for _, item := range c.store.List() {
+		if _, _, ok := factoryMergeCarry(item); !ok {
+			continue
+		}
+		now := c.now()
+		_, err := c.internalUpdate(item, "completion_merge_carried", func(dst *FactoryItem) error {
+			batch, why, ok := factoryMergeCarry(*dst)
+			if !ok {
+				return ErrFactoryConflict
+			}
+			completion := factoryCompletionOf(*dst)
+			completion.Batch = &batch
+			dst.Completion = &completion
+			dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventMergeCarried, Message: why})
+			return nil
+		})
+		if err != nil && !errors.Is(err, ErrFactoryConflict) {
+			return err
+		}
+	}
+	return nil
+}
+
+// factoryStopCarryExhausted stops the batch at a merge request whose target
+// moved again after its automatic updates ran out. Nothing is owed: the item
+// stays as it is, and the person asks for the merge again when they choose.
+func factoryStopCarryExhausted(dst *FactoryItem, n, updates int, now time.Time) error {
+	completion := factoryCompletionOf(*dst)
+	batch := completion.Batch
+	if batch == nil || batch.State != "active" || n >= len(batch.Steps) || !factoryMergeStepOpen(batch.Steps[n].State) {
+		return ErrFactoryConflict
+	}
+	step := batch.Steps[n]
+	reason := fmt.Sprintf("%s moved again after the factory had brought pull request #%d up to date %d times for this merge request, so the merge was not sent and the factory stops chasing it; ask for the merge again when %s is quieter", step.BaseRef, step.Number, updates, step.BaseRef)
+	step.State = "failed"
+	step.Result = reason
+	batch.Steps[n] = step
+	batch.State = "stopped"
+	completion.Batch = batch
+	dst.Completion = &completion
+	dst.History = append(dst.History,
+		FactoryEvent{At: now, Kind: "completion_batch_stopped", Message: fmt.Sprintf("#%d failed: %s", step.Number, reason)},
+		FactoryEvent{At: now, Kind: factoryEventMergeCarryExhausted, Message: reason},
+	)
+	return nil
 }

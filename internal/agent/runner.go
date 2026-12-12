@@ -525,20 +525,34 @@ type Runner struct {
 
 	forceClassMu   sync.Mutex
 	promptAccessMu sync.Mutex
-	// reloadMu guards the reloadable configuration copied by CopyFrom. A turn
-	// holds it for reading from RunTaskWithImages entry to its return, so a
-	// config reload (app.reloadAgentRuntime -> CopyFrom) writes those fields
-	// only between turns and never while a turn or its parallel tool goroutines
-	// are reading them. It is an RWMutex rather than a snapshot because the
-	// reads are spread across execute.go/chat.go/finalize.go, which the turn
-	// reaches through the same runner value.
-	reloadMu     sync.RWMutex
-	promptAccess interaction.State
-	approvalMu   sync.Mutex
-	tracker      *progressTracker
-	trackerMu    sync.Mutex
-	stats        *turnStats
-	statsMu      sync.Mutex
+	// reloadMu guards the reloadable configuration adopted by CopyFrom and
+	// InstallReload. A turn holds it for reading from RunTaskWithImages entry to
+	// its return, so a config reload writes those fields only between turns and
+	// never while a turn or its parallel tool goroutines are reading them. It is
+	// an RWMutex rather than a snapshot because the reads are spread across
+	// execute.go/chat.go/finalize.go, which the turn reaches through the same
+	// runner value.
+	//
+	// Nothing may wait for the write side while holding a lock a turn needs in
+	// order to finish. A turn can block for an access decision, and the resolver
+	// for that decision takes runtime locks, so a reload that waited here while
+	// holding them would deadlock with the prompt still on screen. Reloads
+	// therefore install through InstallReload, which adopts the rebuilt fields
+	// at a turn boundary and never waits for the turn.
+	reloadMu sync.RWMutex
+	// reloadApplyMu serialises an install. It is never held across a turn:
+	// applyPendingReload takes reloadMu by TryLock only.
+	reloadApplyMu sync.Mutex
+	// reloadPendingMu guards reloadPending, the rebuilt configuration waiting
+	// for the turn in flight to end.
+	reloadPendingMu sync.Mutex
+	reloadPending   func()
+	promptAccess    interaction.State
+	approvalMu      sync.Mutex
+	tracker         *progressTracker
+	trackerMu       sync.Mutex
+	stats           *turnStats
+	statsMu         sync.Mutex
 
 	// steeringOutcomeMu guards steeringOutcomes, the per-operation ledger of
 	// what the user's steering actually settled while a tool batch ran. It is
@@ -727,18 +741,89 @@ func (r *Runner) getTurnFinishReason() string {
 // human gates; this is a no-op.
 func (r *Runner) AnswerGate(string) {}
 
+// CopyFrom adopts other's reloadable configuration, waiting for the turn in
+// flight to finish. It is the direct form, for a caller that is certain it holds
+// no lock a turn needs in order to end.
+//
+// A caller that may run while a turn is in flight — a config reload, which holds
+// the runtime gates a turn's access decision needs — uses InstallReload instead.
+// Waiting here while holding one of those gates deadlocks against a turn that is
+// blocked on an approval the reload itself is preventing.
 func (r *Runner) CopyFrom(other *Runner) {
 	if other == nil {
 		return
 	}
-	// Serialise against an active turn. RunTaskWithImages holds this lock for
-	// reading for the whole turn, so every one of the fields below — read by the
-	// turn's own goroutine and by its parallel tool workers — is written only
-	// between turns. That is also the reload contract: a reload changes FUTURE
-	// turns, never the one in flight.
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
+	r.copyReloadable(other)
+}
 
+// InstallReload adopts other's reloadable configuration at a turn boundary
+// without ever waiting for a turn. When no turn is in flight the fields are
+// adopted before it returns; when one is, they are adopted when it ends or when
+// the next turn starts, so the turn in flight finishes under one consistent
+// configuration and the change applies to the next one.
+//
+// adopt, when non-nil, runs under the same write lock immediately after the
+// field copy, for the caller's re-assertions that the copy itself does not
+// carry (the session's force class, the policy engine's config source).
+//
+// A reload must use this rather than CopyFrom: a turn can sit waiting for an
+// access decision, and resolving that decision takes the runtime gates the
+// reload holds, so a reload that waited for the turn would deadlock with the
+// prompt still on screen.
+func (r *Runner) InstallReload(other *Runner, adopt func()) {
+	if r == nil || other == nil {
+		return
+	}
+	r.reloadApplyMu.Lock()
+	defer r.reloadApplyMu.Unlock()
+	// A rebuild that arrives before an earlier one was adopted replaces it: the
+	// newest configuration is built from the newest config and carries the whole
+	// set of fields, so the superseded install loses nothing.
+	r.reloadPendingMu.Lock()
+	r.reloadPending = func() {
+		r.copyReloadable(other)
+		if adopt != nil {
+			adopt()
+		}
+	}
+	r.reloadPendingMu.Unlock()
+	r.applyPendingReloadLocked()
+}
+
+// applyPendingReload adopts a waiting install if no turn holds the runner for
+// reading. It is called at turn boundaries, the only points at which the
+// reloadable fields may change.
+func (r *Runner) applyPendingReload() {
+	r.reloadApplyMu.Lock()
+	defer r.reloadApplyMu.Unlock()
+	r.applyPendingReloadLocked()
+}
+
+// applyPendingReloadLocked is applyPendingReload with reloadApplyMu held by the
+// caller.
+func (r *Runner) applyPendingReloadLocked() {
+	// TryLock, never Lock: waiting for the write side is the wait this handoff
+	// exists to avoid. A turn that holds the read side adopts the install when it
+	// ends, and the next turn adopts it at entry.
+	if !r.reloadMu.TryLock() {
+		return
+	}
+	defer r.reloadMu.Unlock()
+	r.reloadPendingMu.Lock()
+	adopt := r.reloadPending
+	r.reloadPending = nil
+	r.reloadPendingMu.Unlock()
+	if adopt != nil {
+		adopt()
+	}
+}
+
+// copyReloadable assigns the fields CopyFrom and InstallReload adopt. The caller
+// holds reloadMu for writing, so neither the turn nor its parallel tool workers
+// are reading them.
+func (r *Runner) copyReloadable(other *Runner) {
 	r.Provider = other.Provider
 	r.Registry = other.Registry
 	r.Policy = other.Policy
@@ -789,7 +874,24 @@ func (r *Runner) CopyFrom(other *Runner) {
 	// boundary follow the reloaded policy), the learned vision-capability
 	// record, the provider fingerprint it is keyed by, the image source the
 	// wire's refs resolve through, and the two route overrides.
+	//
+	// The controller is adopted at the LIVE generation and archive position, not
+	// at the position the rebuild captured. A rebuild is built while a turn may
+	// still be running, and that turn can archive into the generation or roll it
+	// over before this adoption happens; carrying the captured position would
+	// restart the archive numbering at a sequence the generation has already
+	// used, and generation_turns has no uniqueness to catch it.
+	prevTurns, prevNextSeq, carried := 0, 0, false
+	if r.Rollover != nil && r.Rollover.Controller != nil {
+		prevTurns, prevNextSeq = r.Rollover.Controller.Progress()
+		carried = true
+	}
 	r.Rollover = other.Rollover
+	if carried && r.Rollover != nil && r.Rollover.Controller != nil && r.Rollover.State != nil {
+		if gen := r.Rollover.State.Generation(); gen.ID != "" {
+			r.Rollover.Controller.Resume(gen.ID, gen.Seq, gen.SeedDigest, prevTurns, prevNextSeq)
+		}
+	}
 	r.VisionOverrides = other.VisionOverrides
 	r.SaveVisionOverrides = other.SaveVisionOverrides
 	r.ProviderConfigHash = other.ProviderConfigHash
@@ -1174,15 +1276,25 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	if r.RunTaskFunc != nil {
 		return r.RunTaskFunc(ctx, goal)
 	}
+	// Adopt a configuration a reload handed over while this runner was busy: the
+	// previous turn ended without the write side being free, or an install
+	// arrived between turns.
+	r.applyPendingReload()
 	// Hold the reload lock for reading for the whole turn. Every reloadable
 	// field this turn reads — here, in chat.go, in execute.go, in finalize.go
-	// and from the parallel tool goroutines — is written only by CopyFrom,
-	// which takes this lock for writing, so a config reload applies at the
-	// turn boundary instead of racing the turn in flight. The alternative (a
+	// and from the parallel tool goroutines — is written only by the reload
+	// install, which takes this lock for writing, so a config reload applies at
+	// the turn boundary instead of racing the turn in flight. The alternative (a
 	// turn-start snapshot read through every access site) cannot cover the
 	// execution path without rewriting those files.
 	r.reloadMu.RLock()
-	defer r.reloadMu.RUnlock()
+	defer func() {
+		// Release before adopting a waiting install: it takes the write side,
+		// and this turn is the boundary it was waiting for. A turn that starts
+		// while the install runs adopts it at its own entry instead.
+		r.reloadMu.RUnlock()
+		r.applyPendingReload()
+	}()
 	// Start before any startup work or cancellation exit. Emission is the
 	// outermost defer so elapsed time includes this turn's cleanup as well.
 	startedAt := r.Now()

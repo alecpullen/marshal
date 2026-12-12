@@ -58,21 +58,38 @@ func (c *Controller) Start(ctx context.Context) error {
 // caller (session resume, config reload) has already established that the
 // generation exists, so Resume never consults the store and never fails.
 //
-// turnsInGen is the number of completed turns the generation had accrued. It
-// is supplied by the caller because it is not derivable from the row (the
-// archived turn rows are wire messages, not user turns); pass 0 when it is
-// unknown, which only delays a turn_count rollover.
-func (c *Controller) Resume(genID string, seq int, seedDigest string, turnsInGen int) {
+// Neither counter is derivable from the row — the archived rows are wire
+// messages, not user turns — so the caller carries them from the controller or
+// the stored turns it is taking over. turnsInGen is the number of completed
+// turns the generation had accrued (0 when unknown, which only delays a
+// turn_count rollover), and nextTurnSeq is the archive sequence the next
+// archived message takes. nextTurnSeq must not restart at 0: generation_turns
+// records no uniqueness on (generation_id, turn_seq) and TurnsForGeneration
+// orders by turn_seq alone, so a generation whose numbering restarted would
+// interleave its new turns with the ones it already stored and read them back
+// out of order.
+func (c *Controller) Resume(genID string, seq int, seedDigest string, turnsInGen, nextTurnSeq int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.genID = genID
 	c.genSeq = seq
 	c.seedDigest = seedDigest
 	c.turnsInGen = turnsInGen
-	c.turnSeq = 0
+	c.turnSeq = nextTurnSeq
 	c.requested = false
 	c.closed = false
 	c.failed = false
+}
+
+// Progress reports where the live generation has got to: the completed user
+// turns it has accrued and the archive sequence its next archived message
+// takes. A config reload rebuilds the controller and hands these to Resume, so
+// the rebuilt one continues the live generation's counting and numbering
+// instead of restarting both.
+func (c *Controller) Progress() (turnsInGen, nextTurnSeq int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.turnsInGen, c.turnSeq
 }
 
 // Current returns the current generation ID, sequence number, and seed digest.

@@ -768,7 +768,9 @@ func TestController_ResumeAdoptsExistingGeneration(t *testing.T) {
 	})
 
 	// Resume attaches to a row that already exists; it must not insert one.
-	c.Resume("existing-gen", 3, "seed-3", 2)
+	// The generation had already archived seven wire messages, so the next one
+	// takes sequence 7 — not 0, which would renumber it onto a stored turn.
+	c.Resume("existing-gen", 3, "seed-3", 2, 7)
 
 	store.mu.Lock()
 	begun := len(store.begun)
@@ -790,10 +792,21 @@ func TestController_ResumeAdoptsExistingGeneration(t *testing.T) {
 		t.Fatalf("turnsInGen after Resume = %d, want 2", turns)
 	}
 
-	// And it is live: archiving works, and archiving still does not count a turn.
+	// And it is live: archiving works, archiving still does not count a turn,
+	// and the archived turn continues the adopted numbering.
 	if err := c.Archive(context.Background(), []schema.ChatMessage{{Role: schema.RoleUser, Content: "x"}}); err != nil {
 		t.Fatalf("Archive after Resume: %v", err)
 	}
+	store.mu.Lock()
+	if n := len(store.archived); n != 1 || len(store.archived[n-1].turns) != 1 {
+		store.mu.Unlock()
+		t.Fatalf("archived calls = %+v, want one with one turn", store.archived)
+	}
+	if got := store.archived[0].turns[0].TurnSeq; got != 7 {
+		store.mu.Unlock()
+		t.Fatalf("first turn archived on a resumed generation has seq %d, want 7 (the adopted position)", got)
+	}
+	store.mu.Unlock()
 	c.mu.Lock()
 	turns = c.turnsInGen
 	c.mu.Unlock()
@@ -804,6 +817,11 @@ func TestController_ResumeAdoptsExistingGeneration(t *testing.T) {
 	// A resumed controller is not closed or failed: Close ends the row it adopted.
 	if err := c.Close(context.Background()); err != nil {
 		t.Fatalf("Close after Resume: %v", err)
+	}
+	// Progress is what a later rebuild hands back to Resume: the turn count and
+	// the archive position the generation has reached.
+	if turns, next := c.Progress(); turns != 2 || next != 8 {
+		t.Fatalf("Progress() = (%d, %d), want (2, 8) after adopting seq 7 and archiving one turn", turns, next)
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()

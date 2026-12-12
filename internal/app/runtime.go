@@ -1400,8 +1400,12 @@ func (rt *Runtime) Quiesce(ctx context.Context) error {
 			} else {
 				shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), jobShutdownTimeout)
 			}
-			defer shutdownCancel()
+			// Cancelled as soon as Shutdown returns rather than deferred: the
+			// timeout bounds the shutdown, and the rest of Quiesce — the join and
+			// the retries below — does not need it. Deferring it inside this
+			// block also kept the timer alive for the whole once-body.
 			jobErr = jm.Shutdown(shutdownCtx)
+			shutdownCancel()
 		}
 
 		// The join after the service's own shutdown is the terminal one: the

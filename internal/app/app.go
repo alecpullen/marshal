@@ -1670,8 +1670,23 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		// rebuilt controller to the generation instead.
 		if gen := state.Generation(); gen.ID != "" {
 			// Resume carries the live generation forward: no row is inserted
-			// and the existing boundary is left untouched.
-			rolloverCtrl.Resume(gen.ID, gen.Seq, gen.SeedDigest, 0)
+			// and the existing boundary is left untouched. The archive
+			// position comes from the generation's stored turns, so a resumed
+			// or reloaded controller continues their numbering instead of
+			// restarting at 0 onto sequence numbers the row already used. A
+			// controller rebuilt for a reload then inherits the live
+			// controller's position from CopyFrom, which is more accurate
+			// still: it knows the turns the current one has already written.
+			nextTurnSeq, seqErr := database.NextArchivedTurnSeq(gen.ID)
+			if seqErr != nil {
+				// Losing the archive position must not cost the session its
+				// history: the transcript and the replay boundary are intact,
+				// and only the numbering of future archive rows is affected.
+				state.Logger().Warn("rollover: archive position unavailable; resuming from 0",
+					"error", seqErr, "generation_id", gen.ID)
+				nextTurnSeq = 0
+			}
+			rolloverCtrl.Resume(gen.ID, gen.Seq, gen.SeedDigest, 0, nextTurnSeq)
 		} else {
 			// Start generation 0.
 			if err := rolloverCtrl.Start(ctx); err != nil {
@@ -3173,36 +3188,51 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	rt.mu.Unlock()
 
 	// Install the rebuilt configuration on the live runner OUTSIDE the pointer
-	// mutex. CopyFrom waits for an in-flight turn to finish (a turn holds the
-	// runner's reload lock for reading), so holding rt.mu across it would block
-	// every Runtime accessor — and the TUI's status reads — for the length of a
-	// turn. rt.reloadMu, held for this whole reload, is what keeps
-	// newSessionLocked from swapping rt.Runner underneath us while we do it.
+	// mutex, and WITHOUT waiting for an in-flight turn.
+	//
+	// A turn holds the runner's reload lock for reading for its whole duration, so
+	// a copy that waited for it would hold rt.reloadMu — which this whole reload
+	// holds — for the length of a turn. That is not merely slow: a turn waiting
+	// for an access decision is released by a resolver that takes rt.reloadMu
+	// (Runtime.AccessRequest, Runtime.ResolveAccess), so the reload would wait for
+	// a turn that is waiting for the reload, with the prompt still on screen and
+	// no way out but cancelling the turn. InstallReload adopts the rebuilt fields
+	// at the turn boundary instead: the turn in flight finishes under one
+	// consistent configuration and the reload returns immediately.
 	if liveRunner != nil {
-		if !adopted {
-			liveRunner.CopyFrom(newRunner)
+		// The re-assertions below run WITH the copy, under the same write lock:
+		// they correct a field the copy carries (ForceClass) and re-point state
+		// the rebuilt engine does not carry (its policy config source).
+		adopt := func() {
+			// The live runner keeps the runtime's snapshot-warning suppression
+			// state, whether it was mutated in place or adopted wholesale: a reload
+			// must not re-warn the user about a snapshot condition they have already
+			// been told about, and a capture that succeeds later must still clear the
+			// state that suppressed it.
+			if rt.SnapshotWarnings != nil {
+				liveRunner.SetSnapshotWarningState(rt.SnapshotWarnings)
+			}
+			// The rebuilt policy engine was constructed from the effective mode, but
+			// the copy may carry over the pre-reload engine's state; re-assert the
+			// session's effective access pair so the runner and the session agree
+			// after the swap. This is presentation of already-decided state, not a
+			// new grant: it applies the mode the session already reports.
+			effective := rt.State.AccessState()
+			liveRunner.SetForceClass(forceClassForMode(effective.Mode))
+			if liveRunner.Policy != nil {
+				// Point the installed engine at the owner's live policy snapshot:
+				// config, session rules and the access revision come from one owner
+				// transaction, so a later grant or reload cannot leave the engine
+				// evaluating an old config under a new revision.
+				liveRunner.Policy.SetConfigSource(rt.State.PolicySnapshot)
+			}
 		}
-		// The live runner keeps the runtime's snapshot-warning suppression
-		// state, whether it was mutated in place or adopted wholesale: a reload
-		// must not re-warn the user about a snapshot condition they have already
-		// been told about, and a capture that succeeds later must still clear the
-		// state that suppressed it.
-		if rt.SnapshotWarnings != nil {
-			liveRunner.SetSnapshotWarningState(rt.SnapshotWarnings)
-		}
-		// The rebuilt policy engine was constructed from the effective mode, but
-		// CopyFrom may have carried over the pre-reload engine's state; re-assert
-		// the session's effective access pair so the runner and the session agree
-		// after the swap. This is presentation of already-decided state, not a new
-		// grant: it applies the mode the session already reports.
-		effective := rt.State.AccessState()
-		liveRunner.SetForceClass(forceClassForMode(effective.Mode))
-		if liveRunner.Policy != nil {
-			// Point the installed engine at the owner's live policy snapshot:
-			// config, session rules and the access revision come from one owner
-			// transaction, so a later grant or reload cannot leave the engine
-			// evaluating an old config under a new revision.
-			liveRunner.Policy.SetConfigSource(rt.State.PolicySnapshot)
+		if adopted {
+			// There was no live runner to wait for: the rebuilt one is the runner
+			// now, so only the runtime-owned re-assertions are left to apply.
+			adopt()
+		} else {
+			liveRunner.InstallReload(newRunner, adopt)
 		}
 	}
 

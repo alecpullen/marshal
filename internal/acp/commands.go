@@ -181,19 +181,16 @@ func (m *CommandManager) CommandList(ctx context.Context, params json.RawMessage
 	cmds := rt.Registry.ListAll()
 	out := make([]acpwire.CommandInfo, len(cmds))
 	for i, c := range cmds {
-		kind := c.Kind()
+		// Every field the registry carries, not only the five ACP first
+		// reported: a client outside the terminal offers these commands, and a
+		// prompt command it cannot see the body of is one it cannot offer.
+		info := commands.Info(c)
 		if m.supportsHeadless(c.Name) {
 			// A command the manager runs itself is headless-capable over the
 			// wire even though its registry entry is TUIOnly.
-			kind = acpwire.CommandKindHeadless
+			info.Kind = acpwire.CommandKindHeadless
 		}
-		out[i] = acpwire.CommandInfo{
-			Name:        c.Name,
-			Description: c.Description,
-			Args:        c.Args,
-			Group:       c.Group,
-			Kind:        kind,
-		}
+		out[i] = info
 	}
 	return acpwire.CommandListResult{Commands: out}, nil
 }

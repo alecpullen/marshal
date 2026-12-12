@@ -136,6 +136,23 @@ func factoryQuestionDecision(i *FactoryItem, question, reason string, now time.T
 	}
 	i.History[len(i.History)-1].Message = msg
 }
+
+// factoryChecksStarted records that the item now waits on the forge's checks,
+// and puts it where that wait is read.
+//
+// It is written where the wait begins anywhere other than a publish: the
+// timeline derives a checks span from a publish completion on its own
+// (factoryTimelineChecks), so an entry here would only say a second time what
+// the journal already told. Every other way into checking that leaves nothing
+// of the item's own running — a restack that pushed the rebased head itself, a
+// decision the person cleared back into the item's own work, a head adopted from
+// the pull request — has no such anchor, and without this entry a timeline could
+// not say when the item started waiting on checks.
+func factoryChecksStarted(i *FactoryItem, now time.Time, why string) {
+	i.State = "checking"
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: why})
+}
+
 func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *FactoryEffect {
 	return factoryNextBased(i, kind, role, round, "", now)
 }
@@ -1671,6 +1688,10 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			}
 		}
 		i.State = "checking"
+		// The restack pushed the rebased head itself, so the item waits on the
+		// checks of a head the journal has to date: there is no publish beside
+		// it to read the wait from.
+		i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: "the restack pushed the rebased head; the item waits on its checks"})
 	case "create_pr":
 		if outcome.PR == nil || outcome.PR.Number <= 0 || !outcome.PR.Draft {
 			return item, fmt.Errorf("factory: missing draft PR")
@@ -1731,23 +1752,23 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// ready PR was returned to draft so the authorized revision can
 			// activate, so no conflict decision is recorded and the item waits
 			// at the boundary rather than asking for input.
-			i.State = "checking"
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "revision_transition_drafted", EffectID: effectID, Message: proposalID})
+			factoryChecksStarted(&i, now, "the revision transition returned the ready pull request to draft; the item waits on the checks of the head the revision pushes")
 			break
 		}
 		if i.Stack != nil && i.Stack.State == factoryStackRestacking {
 			// The ready pull request returned to draft so the item's commits can
 			// be replayed onto the base a need moved to: that is not an external
 			// conflict, and the restack is the next step (spec §4.3).
-			i.State = "checking"
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_pending", EffectID: effectID, Message: i.Stack.BaseBranch})
+			factoryChecksStarted(&i, now, "the pull request went back to draft for the restack onto the base a need moved to; the item waits on that head's checks")
 			break
 		}
 		if factoryDraftForConflict(i, effectID) {
 			// The ready pull request returned to draft for the repair of a
 			// conflict with its base: nothing was revoked, and the implementer's
 			// turn that merges the target branch is the next step.
-			i.State = "checking"
+			factoryChecksStarted(&i, now, "the pull request went back to draft to repair a conflict with its base; the item waits on the head the repair pushes")
 			break
 		}
 		if _, ok := factoryDraftForNeeds(i, effectID); ok {
@@ -1755,7 +1776,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// ready (spec §4.4): nothing was revoked, so no conflict decision is
 			// recorded and the item waits here, deriving set_ready again once
 			// every need is met.
-			i.State = "checking"
+			factoryChecksStarted(&i, now, "the pull request went back to draft because a need left ready; the item waits on the checks of the head it re-readies")
 			break
 		}
 		factoryDecision(&i, "conflict", "PR readiness revoked after revision or CI evidence changed", now)
@@ -2392,6 +2413,74 @@ func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string
 		return "lane", nil
 	}
 	return "", nil
+}
+
+// factoryWaitingOn answers who has the item's next move and since when, in the
+// closed vocabulary a client switches on (floor attention spec D2): person,
+// worker, checks, forge, need, lane or none.
+//
+// It is the queue's own rule read in the order a person reads the item: an item
+// the factory no longer owns waits on nobody, a decision is the person's, an
+// item the forge cannot be read for waits on the forge, a running effect is the
+// worker's, and only then do the scheduler's queue reasons apply, mapped onto
+// the vocabulary. The rule lives here rather than in the route so the list and
+// the queue can never disagree about why an item waits.
+//
+// The time is when that party got the next move: the decision's, the failing
+// observation's, the running effect's, or — for a scheduler reason, which has
+// no moment of its own — the last completed effect's. An item that has
+// completed nothing yet has been waiting since it was approved.
+func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (string, time.Time) {
+	// A merged delivery pull request is over as far as the factory is
+	// concerned, exactly as a closed one is. An item whose own run choice
+	// continued it is the exception: it holds the decision asking what the
+	// continued run does next, which is the person's move, not nobody's.
+	if !factoryOwnsState(i.State) || factoryNeedMerged(i) && i.Decision == nil {
+		return contract.FactoryWaitingNone, time.Time{}
+	}
+	if i.Decision != nil {
+		return contract.FactoryWaitingPerson, i.Decision.CreatedAt
+	}
+	if c != nil {
+		c.obsMu.Lock()
+		failing := c.obs.failing[i.ID]
+		c.obsMu.Unlock()
+		if failing != nil {
+			return contract.FactoryWaitingForge, failing.since
+		}
+	}
+	if e := factoryLastEffect(i); e != nil {
+		// A prepared lane effect holds the item's lane from the moment it is
+		// prepared, so the worker has the next move then too; a prepared
+		// effect with no lane is waiting for the scheduler, below.
+		if e.Status == "dispatched" || e.Status == "prepared" && factoryHoldsLane(i) {
+			return contract.FactoryWaitingWorker, e.CreatedAt
+		}
+	}
+	since := i.ApprovedAt
+	for n := len(i.History) - 1; n >= 0; n-- {
+		if i.History[n].Kind == "effect_completed" {
+			since = i.History[n].At
+			break
+		}
+	}
+	if c != nil {
+		waiting, _ := c.factoryQueueWaiting(i)
+		switch waiting {
+		case "need", "not_alongside":
+			return contract.FactoryWaitingNeed, since
+		case "lane":
+			return contract.FactoryWaitingLane, since
+		case "ci":
+			return contract.FactoryWaitingChecks, since
+		}
+	}
+	// The queue names no reason: the item is either waiting for its checks to
+	// settle, or the scheduler is about to dispatch a step it has derived.
+	if i.State == "checking" {
+		return contract.FactoryWaitingChecks, since
+	}
+	return contract.FactoryWaitingWorker, since
 }
 
 // factoryQueueNotAlongsideBlocked names the items whose lane keeps this item's
@@ -3053,6 +3142,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 				dst.Decision = nil
 				dst.State = "checking"
 				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "ci_unavailable_cleared", Message: "forge evidence is available again; the unavailability was transient, so the item continues"})
+				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryEventChecksStarted, Message: "the item resumed waiting on the checks of the head it pushed"})
 				return nil
 			})
 			if updateErr != nil {
@@ -3073,6 +3163,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 				dst.Decision = nil
 				dst.State = "checking"
 				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "ci_wait_cleared", Message: "waiting for checks is the factory's to do, so it resumed without being asked"})
+				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryEventChecksStarted, Message: "the item resumed waiting on the checks of the head it pushed"})
 				return nil
 			})
 			if updateErr != nil {
@@ -3887,6 +3978,9 @@ func factoryApplyAcceptance(i *FactoryItem, c FactoryCommand, p *factoryPrincipa
 	// The item is no longer waiting for the person. It stands where the ready
 	// step's evidence is read, which is the state that step derives itself.
 	i.State = "checking"
+	// Nothing of the item's own is running and no publish began this wait: the
+	// checks it now waits on read the head whose findings were just accepted.
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: "the accepted head waits on its checks"})
 	return nil
 }
 

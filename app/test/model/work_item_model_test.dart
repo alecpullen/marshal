@@ -436,6 +436,7 @@ void main() {
     unpushed: 0,
     unpushedKnown: false,
     observedAt: '2026-11-17T09:45:00Z',
+    waitingSince: '2026-11-17T09:45:00Z',
   );
 
   test('a rejected report card explains and notes the next step', () {

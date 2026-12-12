@@ -83,5 +83,8 @@ func factoryApplyAdoptHead(i *FactoryItem, c FactoryCommand, p *factoryPrincipal
 	// The adopted head has not been checked, so the item stands where CI and
 	// the review are read, and the ready step derives itself once they pass.
 	i.State = "checking"
+	// The head the item now waits on was pushed outside the factory, so no
+	// publish completion dates this wait either: the adoption does.
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: "the adopted head waits on its checks"})
 	return nil
 }

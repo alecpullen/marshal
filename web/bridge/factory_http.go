@@ -677,6 +677,41 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, 200, map[string]any{"item": item})
 	})
+	// The item's timeline (floor attention spec D7): the spans of time its own
+	// journal accounts for, and their totals, derived on request. It is served
+	// beside the journal record rather than in it, like the status, so a Studio
+	// poll reads local state and reaches neither the forge nor git.
+	//
+	// The window is the caller's `since` and the controller's now; a journal
+	// older than three days is not served whole, because a span that long is a
+	// chart nobody asked for and a poll that carries it costs the wire for
+	// nothing a person reads.
+	s.mux.HandleFunc("GET /api/factory/items/{id}/timeline", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		item, err := api.Get(id)
+		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				// The one refusal a client reads as its own stale list, so it
+				// says what it is in the words the route promises.
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		concrete, ok := api.(*factoryAPI)
+		if !ok {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		until := concrete.statusNow()
+		since, err := factoryTimelineSince(r.URL.Query().Get("since"), until)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "since must be an RFC 3339 time"})
+			return
+		}
+		writeJSON(w, 200, factoryTimeline(item, since, until))
+	})
 	// The derived status is served beside the journal record rather than in it
 	// (legibility spec D1): why each item stopped, what it continues into, and
 	// what its worker and retained checkout hold. It is computed on request from

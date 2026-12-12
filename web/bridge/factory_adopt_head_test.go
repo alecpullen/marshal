@@ -72,11 +72,22 @@ func TestAdoptingAHandRebasedHeadClearsTheOwnershipConflict(t *testing.T) {
 	if i.State != "checking" {
 		t.Fatalf("state %q, want checking so the adopted head is read afresh", i.State)
 	}
-	if len(i.History) == 0 || i.History[len(i.History)-1].Kind != "pr_head_adopted" {
+	adopted := -1
+	for n, ev := range i.History {
+		if ev.Kind == "pr_head_adopted" {
+			adopted = n
+		}
+	}
+	if adopted < 0 {
 		t.Fatalf("history %+v, want the adoption journalled", i.History)
 	}
-	if msg := i.History[len(i.History)-1].Message; !strings.Contains(msg, "rebased onto main by hand") {
+	if msg := i.History[adopted].Message; !strings.Contains(msg, "rebased onto main by hand") {
 		t.Fatalf("the entry does not carry the person's reason: %q", msg)
+	}
+	// The adopted head begins a wait on checks no publish dates, so the adoption
+	// records when that wait began (floor attention spec D7).
+	if !factoryHistoryHas(i, factoryEventChecksStarted) {
+		t.Fatalf("history %+v, want the checks wait the adoption began", i.History)
 	}
 }
 

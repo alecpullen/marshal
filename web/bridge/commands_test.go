@@ -357,12 +357,14 @@ func TestPromptAcceptsAFullAttachmentWithinTheClientLimit(t *testing.T) {
 // the same words and a different mention is a conflict, not a replay that
 // silently drops the new file.
 func TestARequestIDNamesItsWholePayload(t *testing.T) {
-	dir := t.TempDir()
+	// In memory: this test reads one admission's fingerprint, not durability,
+	// and a durable store writes receipts from the dispatch goroutine — which
+	// would race a t.TempDir() cleanup.
 	tr := &captureTransport{results: map[string]json.RawMessage{
 		"session/prompt": json.RawMessage(`{"stopReason":"end_turn"}`),
 	}}
 	s, r, _, _ := newTestServer(t, tr)
-	s.receipts = newSendReceipts(dir)
+	s.receipts = newSendReceipts("")
 	r.track("s-1", AgentPath("/tmp/work"))
 
 	first := map[string]any{

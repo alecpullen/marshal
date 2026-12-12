@@ -201,10 +201,11 @@ func (p *OpenAICodex) Chat(ctx context.Context, req schema.ChatRequest) (<-chan 
 
 	// A 401 on a token the engine still believes is valid means the server
 	// disagrees (revoked, or expired early). Force one refresh and retry
-	// before telling the user to log in again.
+	// before telling the user to log in again — unless another process has
+	// already rotated the pair, in which case that token is used as is.
 	if resp.StatusCode == http.StatusUnauthorized {
 		_ = resp.Body.Close()
-		token, err = p.engine.ForceRefresh(ctx)
+		token, err = p.engine.ForceRefreshAfterRejection(ctx, token)
 		if err != nil {
 			return nil, err
 		}

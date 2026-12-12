@@ -28,8 +28,6 @@ const (
 	agentSocketDir = "c"
 	// agentRecordDir is the state subdirectory the records live in.
 	agentRecordDir = "agents"
-	// agentViewersName is not needed here: the viewer socket is passed on the
-	// command line, as it always was.
 )
 
 // agentOrphanAfter is how long a socket-served agent lives on with no
@@ -168,7 +166,11 @@ func (s *socketTransport) reattachDialWait() time.Duration {
 // Open reconnects to the agent the record names when it is still running and
 // still answers with the recorded token, and otherwise starts a new one.
 func (s *socketTransport) Open() (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
-	if conn, rec := s.reattach(); conn != nil {
+	conn, rec, err := s.reattach()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if conn != nil {
 		return s.streams(conn, rec, nil)
 	}
 	return s.start()
@@ -186,22 +188,39 @@ func (s *socketTransport) streams(conn net.Conn, rec *agentRecord, cmd *exec.Cmd
 
 // reattach returns the connection to a still-running recorded agent, or nil
 // when there is none to trust. The record's process must be alive, the socket's
-// peer must be that process, and agent/identity must answer with its token;
-// any disagreement removes the record and its socket and reports nil, so Open
+// peer must be that process, and agent/identity must answer with its token; any
+// disagreement removes the record and its socket and reports nil, so Open
 // starts a fresh process instead of driving the wrong one.
-func (s *socketTransport) reattach() (net.Conn, *agentRecord) {
+//
+// A live process that does not answer is different from a record that is wrong:
+// it proves nothing about the record, so its socket is left alone and the error
+// is returned. Unlinking it would strand an agent that may still answer, and
+// starting a second one on the same path would give the daemon two.
+func (s *socketTransport) reattach() (net.Conn, *agentRecord, error) {
 	rec, err := readAgentRecord(s.recordPath())
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if !processAlive(rec.PID) {
 		s.removeRecord(rec)
-		return nil, nil
+		return nil, nil, nil
 	}
 	conn, err := dialAgentSocket(rec.Socket, s.reattachDialWait())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// A running agent has already bound its socket, so the short reattach
+		// wait is normally enough. A dial that timed out may be an agent busy
+		// with another client: give it the fresh-start wait once before
+		// concluding anything.
+		conn, err = dialAgentSocket(rec.Socket, s.dialWait())
+	}
 	if err != nil {
-		s.removeRecord(rec)
-		return nil, nil
+		if errors.Is(err, os.ErrNotExist) {
+			// Nothing is listening on the recorded path, so nothing can be
+			// reattached to and the record is stale.
+			s.removeRecord(rec)
+			return nil, nil, nil
+		}
+		return nil, nil, fmt.Errorf("bridge: dial agent socket %s: %w", rec.Socket, err)
 	}
 	// The kernel's answer, not the record's: a socket another process bound
 	// after the recorded one died names a different peer.
@@ -209,17 +228,23 @@ func (s *socketTransport) reattach() (net.Conn, *agentRecord) {
 	if err != nil || pid != rec.PID {
 		_ = conn.Close()
 		s.removeRecord(rec)
-		return nil, nil
+		return nil, nil, nil
 	}
 	// The token is the second half of the same proof: only the process that
 	// was started with it answers with it.
 	token, _, err := askAgentIdentity(conn, rec.PID)
-	if err != nil || token != rec.Token {
+	if err != nil {
+		// The peer is the recorded process, so the record is not wrong; the
+		// agent did not answer in time. Leave the record where it is.
+		_ = conn.Close()
+		return nil, nil, fmt.Errorf("bridge: agent/identity over %s: %w", rec.Socket, err)
+	}
+	if token != rec.Token {
 		_ = conn.Close()
 		s.removeRecord(rec)
-		return nil, nil
+		return nil, nil, nil
 	}
-	return conn, &rec
+	return conn, &rec, nil
 }
 
 // start launches a fresh agent in its own process group, records it, and dials
@@ -439,9 +464,13 @@ const identityCallID = 1
 //
 // Frames the agent emits unprompted — a running turn's session/update
 // notifications — are skipped, so the handshake cannot be derailed by work the
-// agent was already doing when the daemon came back. The reader it used is
-// returned so the caller can hand the remaining stream to the bridge's own
-// reader rather than losing whatever it buffered.
+// agent was already doing when the daemon came back.
+//
+// The reader is deliberately not kept: this connection is closed by the caller
+// unless the answer matches, and a matching answer is followed by the bridge
+// reading from the bare connection. Any notification buffered past the answer
+// is lost, which is what a reattach costs anyway: the bridge rebuilds every
+// view from the agent's stack.
 func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, err error) {
 	if err := conn.SetDeadline(time.Now().Add(reattachDialTimeout)); err != nil {
 		return "", 0, err

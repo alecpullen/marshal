@@ -145,41 +145,47 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 	if err != nil || child == nil {
 		return ErrFactoryUncertain
 	}
-	if !child.Containerized {
-		// A host worker whose socket-served agent is still running kept its
-		// turn: the daemon reattaches to that process exactly as it reattaches
-		// to a container, instead of restoring the saved session on a fresh
-		// runtime (fast restart, R1). Anything else keeps today's rule, where a
-		// host worker's process died with the daemon.
-		if !f.hostWorkerReattachable(child) {
-			if !factoryHostWorkerRestorable(item) {
-				return ErrFactoryUncertain
-			}
-			err := f.restoreHostFactoryWorker(ctx, item, a)
-			if err != nil {
-				slog.Default().Warn("webbridge: factory host worker not restored after restart; its item keeps the recovery decision",
-					"agent", a.ID, "item", itemID, "err", err)
-			}
-			return err
+	if !child.Containerized && !f.hostWorkerReattachable(child) {
+		// A host worker whose socket-served agent is gone kept no turn: its
+		// saved session is restored on a fresh runtime the way a parked resume
+		// restores it, unless something was in flight. Anything that is not
+		// reattachable keeps today's rule, where a host worker's process died
+		// with the daemon.
+		if !factoryHostWorkerRestorable(item) {
+			return ErrFactoryUncertain
 		}
-	}
-	transport, ok := child.Transport.(*containerTransport)
-	if !ok {
-		return ErrFactoryUncertain
-	}
-	names, err := transport.listAgentContainers()
-	if err != nil {
+		err := f.restoreHostFactoryWorker(ctx, item, a)
+		if err != nil {
+			slog.Default().Warn("webbridge: factory host worker not restored after restart; its item keeps the recovery decision",
+				"agent", a.ID, "item", itemID, "err", err)
+		}
 		return err
 	}
-	found := false
-	for _, name := range names {
-		if name == transport.cfg.Name {
-			found = true
+	if child.Containerized {
+		// A containerized worker is reattached only to an already running
+		// container. A host worker is proved live by its record above, so it
+		// has no container to look for.
+		transport, ok := child.Transport.(*containerTransport)
+		if !ok {
+			return ErrFactoryUncertain
+		}
+		names, err := transport.listAgentContainers()
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, name := range names {
+			if name == transport.cfg.Name {
+				found = true
+			}
+		}
+		if !found {
+			return ErrFactoryUncertain
 		}
 	}
-	if !found {
-		return ErrFactoryUncertain
-	}
+	// The agent is still running — a recorded process answers its token, or the
+	// container is up — so the runtime below reattaches to it instead of
+	// starting a duplicate (fast restart, R1).
 	if err := f.slots.acquire(ctx); err != nil {
 		return err
 	}

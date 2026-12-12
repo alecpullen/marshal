@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -155,5 +156,70 @@ func TestIdleFactoryWorkerIsReattachedNotRestored(t *testing.T) {
 	waitNotAlive(t, rec.PID)
 	if f.hostWorkerReattachable(child) {
 		t.Fatal("a dead recorded agent is still reported reattachable")
+	}
+}
+
+// TestALiveHostWorkerTakesTheFactoryReattachPath drives reattachFactoryWorker
+// itself for a live host worker. A host child carries its socket on the
+// per-generation transport rather than on the Containerized/Transport seam, so
+// the reattach must not be reached through a container transport: doing that
+// refused a running worker as uncertain, which raised a recovery decision for an
+// item that had kept its turn.
+func TestALiveHostWorkerTakesTheFactoryReattachPath(t *testing.T) {
+	stateDir := shortStateDir(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	f := socketProjectFleet(t, stateDir)
+	t.Cleanup(f.Close)
+	// A host agent of its own, run the way the production factory would: the
+	// test binary as the fake agent, and the socket transport R1 gives it.
+	f.newRuntime = func(a Agent) (*Child, error) {
+		return &Child{
+			MarshalBin: os.Args[0],
+			Env:        socketAgentEnv(t),
+			Socket:     f.socketOptions(a.ID),
+		}, nil
+	}
+
+	a := Agent{
+		ID: "worker-live", Project: t.TempDir(), SessionID: "sess-live",
+		FactoryItemID: "item-live", FactoryRole: "implementer", FactorySpawnEffectID: "fx-live",
+		OwnerID: "test", Origin: "test",
+	}
+	if err := f.ws.PutAgent(a); err != nil {
+		t.Fatalf("record the worker's agent: %v", err)
+	}
+
+	// The process the previous daemon image left running: started and recorded,
+	// then detached by the re-exec, with no runtime of this fleet's own.
+	child, err := f.newRuntime(a)
+	if err != nil || child == nil {
+		t.Fatalf("build the worker's runtime: %v", err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatalf("start the worker's agent: %v", err)
+	}
+	rec := projectChildRecord(t, stateDir, a.ID)
+	child.Detach()
+	if !processAlive(rec.PID) {
+		t.Fatalf("the detached process %d is gone", rec.PID)
+	}
+	// The fake agent is this test's own process, so nothing else ends it: the
+	// fleet's runtime is detached if the reattach cannot restore the session,
+	// and a survivor would hold the test binary's stderr open.
+	t.Cleanup(func() { _ = killProcessGroup(rec.PID) })
+
+	// An effect in flight is exactly the item a restore refuses and a live
+	// process must still take.
+	item := FactoryItem{ID: "item-live", Effects: []FactoryEffect{{Kind: "turn", Status: "dispatched"}}}
+	w := FactoryWorker{AgentID: a.ID, SessionID: a.SessionID, Role: a.FactoryRole, SpawnEffectID: a.FactorySpawnEffectID}
+	err = f.reattachFactoryWorker(ctx, item, w)
+	if errors.Is(err, ErrFactoryUncertain) {
+		t.Fatalf("a live host worker was refused as uncertain: %v", err)
+	}
+	after := projectChildRecord(t, stateDir, a.ID)
+	if after.PID != rec.PID {
+		t.Fatalf("the reattach started process %d, want the recorded %d", after.PID, rec.PID)
 	}
 }

@@ -361,8 +361,8 @@ func TestReattachRefusesADeadProcess(t *testing.T) {
 		t.Fatalf("write the dead record: %v", err)
 	}
 
-	if conn, _ := tr.reattach(); conn != nil {
-		t.Fatalf("reattach connected to process %d, which has exited", deadPID)
+	if conn, _, err := tr.reattach(); err != nil || conn != nil {
+		t.Fatalf("reattach = %v, %v; want no connection to process %d, which has exited", conn, err, deadPID)
 	}
 
 	// Open starts a fresh agent instead, and records that one.
@@ -402,8 +402,8 @@ func TestRecordWithADeadProcessIsRemovedWithItsSocket(t *testing.T) {
 		t.Fatalf("write the dead record: %v", err)
 	}
 
-	if conn, _ := tr.reattach(); conn != nil {
-		t.Fatal("reattach connected to a dead process")
+	if conn, _, err := tr.reattach(); err != nil || conn != nil {
+		t.Fatalf("reattach = %v, %v; want no connection to a dead process", conn, err)
 	}
 	if _, err := os.Stat(tr.recordPath()); !os.IsNotExist(err) {
 		t.Fatalf("the record outlived its dead process (stat: %v)", err)

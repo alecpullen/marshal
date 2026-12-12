@@ -909,6 +909,14 @@ func daemonUnitSpecInstance(inst daemon.Instance, webbridgeOverride, home string
 	if projectsDir == "" && !inst.IsDefault() {
 		projectsDir = inst.DefaultProjectsDir(home)
 	}
+	// How host agents and project children are run is the user's choice
+	// ([daemon] agent_transport). The daemon's own default is the socket
+	// transport, so only the pipe fallback is written into the unit; a value
+	// equal to the default renders nothing and the unit is what it always was.
+	agentTransport := strings.TrimSpace(cfg.Daemon.AgentTransport)
+	if agentTransport == config.AgentTransportSocket {
+		agentTransport = ""
+	}
 	return daemon.UnitSpec{
 		Instance:           inst,
 		Webbridge:          webbridge,
@@ -927,6 +935,7 @@ func daemonUnitSpecInstance(inst daemon.Instance, webbridgeOverride, home string
 		// opt-in, read from the user config above: no project file and no
 		// forwarded request decides them ([daemon] studio_drain_control).
 		StudioDrainControl: cfg.Daemon.StudioDrainControl,
+		AgentTransport:     agentTransport,
 		SecretsKey:         paths.SecretsKey,
 	}, cfg.Daemon.Retired, nil
 }

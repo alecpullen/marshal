@@ -574,6 +574,8 @@ func specFromArgs(inst Instance, argv []string, home string) (UnitSpec, error) {
 			spec.ProjectsDir = value
 		case "--studio-dir":
 			spec.StudioDir = value
+		case "--agent-transport":
+			spec.AgentTransport = value
 		case "--studio-drain-control":
 			spec.StudioDrainControl = true
 		case "--secrets":

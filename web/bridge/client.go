@@ -115,6 +115,19 @@ type MarshalFactoryAccess struct {
 	OperateAuthority *string `json:"operateAuthority,omitempty"` // none, user_directed, standing
 }
 
+// authorityFor is the authority this access carries for one capability, read
+// from the field that capability's admission checks: the run controls have
+// their own, and every other capability reads approval's. It is the same
+// choice marshalAccessAllows and grantAllows make, kept here so an operation is
+// journalled under the authority that admitted it rather than under another
+// capability's.
+func (a MarshalFactoryAccess) authorityFor(capability string) *string {
+	if capability == factoryCapabilityOperate {
+		return a.OperateAuthority
+	}
+	return a.ApprovalAuthority
+}
+
 // clone returns a copy that shares no storage with a. Every field is a
 // pointer, so without it a caller could reach into a stored value through the
 // one it was handed.

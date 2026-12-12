@@ -89,3 +89,4 @@ func TestEmbeddingStartupWarningMentionsRemoteGate(t *testing.T) {
 		t.Fatalf("warning = %q, want it to name the privacy.remote_providers_allowed gate", msg)
 	}
 }
+

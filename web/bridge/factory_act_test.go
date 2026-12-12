@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -274,4 +275,130 @@ func marshalSeed(t *testing.T, fx *marshalUserDirectionFixture, item FactoryItem
 		t.Fatalf("seed %s: %v", item.ID, err)
 	}
 	return saved
+}
+
+// operateOnlyAccess is a project default that carries the run controls and one
+// authority, with approval left exactly as the caller sets it. It is how a
+// built-in session's two authorities are told apart.
+func operateOnlyAccess(authority string, approval *string) MarshalFactoryAccess {
+	yes := true
+	chosen := authority
+	return MarshalFactoryAccess{
+		Read: &yes, CreateDraft: &yes,
+		ApproveAndQueue: &yes, ApprovalAuthority: approval,
+		Operate: &yes, OperateAuthority: &chosen,
+	}
+}
+
+// TestRunControlsUseTheirOwnAuthority proves the run controls are decided under
+// operate's authority for a built-in session too, never approval's
+// (factory-manager design D4, decision 4). Before that, approval's value
+// selected what admitted a retry: an unset one denied it outright, and a
+// standing one ran it unconfirmed.
+func TestRunControlsUseTheirOwnAuthority(t *testing.T) {
+	stopped := func(t *testing.T, fx *marshalUserDirectionFixture, request string) FactoryItem {
+		t.Helper()
+		return marshalSeed(t, fx, fx.createMarshalDraft(t, request), stoppedReadItem(t))
+	}
+
+	// Approval is off; the run controls are the person's to direct. The call is
+	// challenged rather than denied, and the receipt it mints admits it.
+	fx := newMarshalUserDirectionFixture(t, operateOnlyAccess(factoryAuthorityUserDirected, strPtr(factoryAuthorityNone)))
+	item := stopped(t, fx, "own-1")
+	args := actArgs(fx.projectID, "own-1", "retry", actItem(item.ID, item.Version, map[string]any{"rounds": 1}))
+	reply, failure := fx.callBuiltin(t, "", factoryToolAct, args)
+	receipt := challenge(t, reply, failure)
+	if out, applied := fx.callBuiltin(t, receipt, factoryToolAct, args); out.IsError {
+		t.Fatalf("the confirmed retry failed: %v", applied)
+	}
+	if saved, err := fx.store.Get(item.ID); err != nil || saved.Decision != nil {
+		t.Fatalf("the retry did not clear the decision: %+v (%v)", saved, err)
+	}
+
+	// Standing approval is not a standing retry: with the run controls
+	// user-directed, the same call still owes a confirmation, and the item is
+	// left exactly as it was until one is given.
+	standingApproval := newMarshalUserDirectionFixture(t, operateOnlyAccess(factoryAuthorityUserDirected, strPtr(factoryAuthorityStanding)))
+	other := stopped(t, standingApproval, "own-2")
+	args = actArgs(standingApproval.projectID, "own-2", "retry", actItem(other.ID, other.Version, map[string]any{"rounds": 1}))
+	reply, failure = standingApproval.callBuiltin(t, "", factoryToolAct, args)
+	challenge(t, reply, failure)
+	if saved, err := standingApproval.store.Get(other.ID); err != nil || saved.Decision == nil {
+		t.Fatalf("a standing approval ran the retry unconfirmed: %+v (%v)", saved, err)
+	}
+
+	// Standing operate is what runs without a confirmation, whatever approval
+	// holds — and approval's `none` denies nothing here.
+	standingOperate := newMarshalUserDirectionFixture(t, operateOnlyAccess(factoryAuthorityStanding, strPtr(factoryAuthorityNone)))
+	third := stopped(t, standingOperate, "own-3")
+	args = actArgs(standingOperate.projectID, "own-3", "retry", actItem(third.ID, third.Version, map[string]any{"rounds": 1}))
+	out, value := standingOperate.callBuiltin(t, "", factoryToolAct, args)
+	if out.IsError {
+		t.Fatalf("a standing run control owed a confirmation: %v", value)
+	}
+	if saved, err := standingOperate.store.Get(third.ID); err != nil || saved.Decision != nil {
+		t.Fatalf("the standing retry did not clear the decision: %+v (%v)", saved, err)
+	}
+	if n := standingOperate.srv.factoryAuth.pendingUserDirections(); n != 0 {
+		t.Fatalf("standing operate minted %d receipts", n)
+	}
+}
+
+// TestFactoryActIsAdvertised proves the tool a client has to call is in the
+// list a client reads, naming the run controls and the capability it needs.
+func TestFactoryActIsAdvertised(t *testing.T) {
+	var found map[string]any
+	for _, definition := range factoryMCPToolDefinitions() {
+		if definition["name"] == factoryToolAct {
+			found = definition
+		}
+	}
+	if found == nil {
+		t.Fatal("tools/list does not name factory_act")
+	}
+	description, _ := found["description"].(string)
+	if !strings.Contains(description, factoryCapabilityOperate) {
+		t.Fatalf("the description does not say it needs %s: %q", factoryCapabilityOperate, description)
+	}
+	schema, _ := found["inputSchema"].(map[string]any)
+	properties, _ := schema["properties"].(map[string]any)
+	action, _ := properties["action"].(map[string]any)
+	if enum, _ := action["enum"].([]string); !reflect.DeepEqual(enum, factoryRunControls) {
+		t.Fatalf("the action enum = %v, want the run controls %v", action["enum"], factoryRunControls)
+	}
+	for _, name := range []string{"projectId", "requestId", "action", "items"} {
+		if _, ok := properties[name]; !ok {
+			t.Fatalf("the schema does not name %q: %v", name, properties)
+		}
+	}
+}
+
+// TestFactoryActCarriesTheHeadItNames proves the head a caller confirmed reaches
+// the command, so the adoption binds it rather than adopting whatever the forge
+// reports at apply time (factory-manager design D5).
+func TestFactoryActCarriesTheHeadItNames(t *testing.T) {
+	item := FactoryItem{ID: "i1", Decision: &FactoryDecision{ID: "d1", Kind: "conflict"}}
+	cmd := factoryActCommand("adopt_head", factoryToolActItemArg{ItemID: "i1", ExpectedVersion: 3, Head: "abc123"},
+		item, "", "r1")
+	if cmd.Head != "abc123" {
+		t.Fatalf("command head = %q, want the head the call named", cmd.Head)
+	}
+}
+
+// TestStatusServesActionsWithoutDetail proves what an item admits is on the
+// compact status a caller reads first, not only under detail: it is the list a
+// caller acts on (factory-manager design D3, decision 1).
+func TestStatusServesActionsWithoutDetail(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	item := f.seedItem(t, "actions-compact", stoppedReadItem(t))
+	view := statusViews(t, factoryToolOK(t, f.srv, f.token, factoryToolStatus, map[string]any{
+		"projectId": f.projectID, "itemId": item.ID,
+	}))[0]
+	actions, ok := view["actions"].([]any)
+	if !ok || len(actions) == 0 {
+		t.Fatalf("the compact status carries no actions: %v", view)
+	}
+	if _, ok := view["detail"]; ok {
+		t.Fatalf("the compact status carried detail: %v", view)
+	}
 }

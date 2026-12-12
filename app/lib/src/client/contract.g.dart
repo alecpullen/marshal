@@ -10158,6 +10158,7 @@ class FactoryCommand {
     this.completion,
     this.queue,
     this.settingsVersion,
+    this.head,
   });
 
   final String requestID;
@@ -10196,6 +10197,13 @@ class FactoryCommand {
   /// has changed since review; an approval that omits it — a legacy client,
   /// or a command replayed from an older journal — proceeds as it always did.
   final String? settingsVersion;
+  /// Head is the head an adoption names, when the caller named one: the
+  /// command adopts the head the forge reports, and the apply refuses when
+  /// that is not this one, so a person who confirmed one head never has
+  /// another adopted under it (factory-manager design D5). Every other kind
+  /// leaves it empty, so a command those kinds do not carry marshals as it
+  /// always did.
+  final String? head;
 
   factory FactoryCommand.fromJson(Map<String, dynamic> json) {
     return FactoryCommand(
@@ -10226,6 +10234,7 @@ class FactoryCommand {
         FactoryQueueCommand.fromJson,
       ),
       settingsVersion: json['settingsVersion'] as String?,
+      head: json['head'] as String?,
     );
   }
 
@@ -10253,6 +10262,9 @@ class FactoryCommand {
     }
     if (settingsVersion != null) {
       json['settingsVersion'] = settingsVersion;
+    }
+    if (head != null) {
+      json['head'] = head;
     }
     return json;
   }

@@ -257,12 +257,15 @@ func applyOfferedAction(item FactoryItem, action string, items factoryItems, now
 		if action == "adopt_head" {
 			// The adoption is applied for real against evidence carrying a head
 			// the journal has not recorded, which is what the forge reports for
-			// a pull request rebased by hand.
+			// a pull request rebased by hand. It carries the principal a client
+			// sends — one admitted under operate — so this exercises the path
+			// the tool takes rather than the Studio's own (design D4).
 			probe := factoryCopy(item)
 			pr := probe.PRs[len(probe.PRs)-1]
 			pr.HeadSHA = "bbbb"
-			cmd := FactoryCommand{Kind: "adopt_head", DecisionID: probe.Decision.ID, Reason: "rebased by hand"}
-			return factoryApplyCommandFrom(&probe, cmd, nil, true, &factoryCompletionEvidence{RepoID: probe.RepoID, Link: pr}, nil, items, now)
+			cmd := FactoryCommand{Kind: "adopt_head", DecisionID: probe.Decision.ID, Reason: "rebased by hand", Head: pr.HeadSHA}
+			p := &factoryPrincipal{ClientID: "act-test", ProjectID: probe.ProjectRoot, Action: factoryCapabilityOperate, RequestID: "act-offered"}
+			return factoryApplyCommandFrom(&probe, cmd, p, true, &factoryCompletionEvidence{RepoID: probe.RepoID, Link: pr}, nil, items, now)
 		}
 		if !factoryActionOutsideApply(action, item) {
 			return ErrFactoryConflict

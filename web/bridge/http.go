@@ -2584,8 +2584,11 @@ func validateMarshalAccessLayer(a MarshalFactoryAccess) error {
 		return fmt.Errorf("%w: approveAndQueue requires user_directed or standing authority", errFactoryGrantInvalid)
 	}
 	// The run controls' authority is optional, so a layer written before it
-	// existed still validates; a layer that turns operate on with no authority
-	// grants nothing and is refused rather than stored looking like authority.
+	// existed still validates, and a layer that turns operate on while leaving
+	// the authority unset inherits it, exactly as approval does. Only an
+	// explicit `none` beside the flag is the contradiction worth refusing: the
+	// editors save one field at a time, so a toggle cannot be required to name
+	// its authority before it can be stored.
 	if a.OperateAuthority != nil {
 		switch *a.OperateAuthority {
 		case factoryAuthorityNone, factoryAuthorityUserDirected, factoryAuthorityStanding:
@@ -2595,7 +2598,7 @@ func validateMarshalAccessLayer(a MarshalFactoryAccess) error {
 			return fmt.Errorf("%w: operateAuthority must be none, user_directed or standing", errFactoryGrantInvalid)
 		}
 	}
-	if a.Operate != nil && *a.Operate && (a.OperateAuthority == nil || *a.OperateAuthority == factoryAuthorityNone) {
+	if a.Operate != nil && *a.Operate && a.OperateAuthority != nil && *a.OperateAuthority == factoryAuthorityNone {
 		return fmt.Errorf("%w: operate requires user_directed or standing authority", errFactoryGrantInvalid)
 	}
 	return nil

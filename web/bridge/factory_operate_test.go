@@ -149,15 +149,37 @@ func TestMarshalAccessServesOperate(t *testing.T) {
 		t.Fatal("granting the run controls granted approval as well")
 	}
 
-	// A layer that turns the run controls on with no authority is refused
-	// rather than stored looking like authority.
+	// A layer that turns the run controls on and leaves the authority unset
+	// inherits it, exactly as approval does: the editors save one field at a
+	// time, so the toggle may be stored before its authority is chosen. The
+	// grant is real but grants nothing until an authority names who may use it.
 	current := fx.get("?projectId=" + fx.projectA).Default
 	rec := doReq(t, fx.s, http.MethodPut, "/api/marshal/access/default", map[string]any{
 		"projectId": fx.projectA,
 		"access":    MarshalFactoryAccess{Operate: boolPtr(true)},
 		"version":   current.Version,
 	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a layer turning operate on with an inherited authority answered %d %s", rec.Code, rec.Body)
+	}
+	inherited := fx.get("?projectId=" + fx.projectA)
+	if boolValue(inherited.Default.Access.Operate) != true {
+		t.Fatalf("the stored default does not carry the run controls: %+v", inherited.Default.Access)
+	}
+	if marshalAccessAllows(inherited.Effective, factoryCapabilityOperate) {
+		t.Fatal("the run controls were admitted with no authority naming who may use them")
+	}
+
+	// An explicit `none` beside the flag is the contradiction worth refusing.
+	current = inherited.Default
+	rec = doReq(t, fx.s, http.MethodPut, "/api/marshal/access/default", map[string]any{
+		"projectId": fx.projectA,
+		"access": MarshalFactoryAccess{
+			Operate: boolPtr(true), OperateAuthority: strPtr(factoryAuthorityNone),
+		},
+		"version": current.Version,
+	}, nil)
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("a layer turning operate on with no authority answered %d %s", rec.Code, rec.Body)
+		t.Fatalf("a layer turning operate on with authority none answered %d %s", rec.Code, rec.Body)
 	}
 }

@@ -104,7 +104,17 @@ func factoryAdmitsAction(kind string, i FactoryItem, view factoryItemView, items
 		return false
 	}
 	probe := factoryCopy(i)
-	return factoryApplyCommandFrom(&probe, cmd, nil, true, nil, view, items, now) == nil
+	if factoryApplyCommandFrom(&probe, cmd, nil, true, nil, view, items, now) != nil {
+		return false
+	}
+	if kind == "approve" {
+		// An approval additionally needs the draft's CI configuration settled:
+		// CommandAuthorized refuses one that names no expected checks and
+		// acknowledges none required, so offering it there would be offering a
+		// refusal (factory-manager design D4).
+		return len(i.Draft.Config.ExpectedChecks) > 0 || i.Draft.Config.NoRequiredCIAcknowledged
+	}
+	return true
 }
 
 // factoryActionProbe is the command one journal-applied kind is probed with:
@@ -154,8 +164,12 @@ func factoryActionOutsideApply(kind string, i FactoryItem) bool {
 		return i.Decision != nil
 	case "recover":
 		// The attestation is a person's word that the item's last worker
-		// stopped, so it needs a decision to clear and a worker to name.
-		return i.Decision != nil && len(i.Workers) > 0
+		// stopped, and it settles only what the recovery pass asks about: an
+		// uncertain effect or an unconfirmed, non-parked worker. Those are the
+		// states the controller parks as a `recovery` decision, so an item
+		// stopped on a question or a conflict is not offered it — journaling
+		// one there would change nothing.
+		return i.Decision != nil && i.Decision.Kind == "recovery" && len(i.Workers) > 0
 	case "adopt_head":
 		// An adoption answers an ownership conflict with the head the forge
 		// reports, so it needs the conflict, the pull request the factory

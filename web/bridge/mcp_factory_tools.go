@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -537,6 +538,7 @@ func (s *Server) factoryToolStatusView(item FactoryItem, status FactoryItemStatu
 		ItemID: item.ID, Title: item.Title, State: item.State,
 		WaitingOn: status.WaitingOn, Cause: status.Cause, Next: status.Next,
 		RetryNeedsRounds: status.RetryNeedsRounds,
+		Actions:          status.Actions,
 		Link:             s.factoryToolLink(item.ID),
 	}
 	// WaitingSince is a pointer so an item that has never waited omits the
@@ -1780,6 +1782,12 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 	case strings.TrimSpace(a.ItemID) == "" && len(a.Items) == 0:
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "itemId is required"})
 		return
+	case len(a.Items) == 0 && a.ExpectedVersion == 0:
+		// The single-draft form names one version, and a missing one is a bad
+		// request rather than a stale one: answering it as a version conflict
+		// would describe a race that never happened.
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
+		return
 	}
 	authority := strings.TrimSpace(a.Authority)
 	if authority != factoryAuthorityUserDirected && authority != factoryAuthorityStanding {
@@ -2787,14 +2795,16 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	}
 
 	// One target over the whole list: the confirmation the person gives covers
-	// exactly this call and no other.
+	// exactly this call and no other. The action's own arguments are part of it,
+	// so a receipt minted for one retry's rounds is no evidence for another's —
+	// the confirmation names what it does, and the receipt binds what it said.
 	ids := make([]string, 0, len(items))
 	versions := make([]uint64, 0, len(items))
 	for n, item := range items {
 		ids = append(ids, item.ID)
 		versions = append(versions, a.Items[n].ExpectedVersion)
 	}
-	target := marshalUserDirectionListTarget(ids, versions, action, strings.TrimSpace(a.Reason))
+	target := marshalUserDirectionListTarget(ids, versions, factoryActTargetArguments(action, a)...)
 	// The sentence the person's confirmation shows: the action and the items,
 	// in the bridge's words (design D5). A call naming one item also says how
 	// many rounds it grants and which head it adopts, because those are what the
@@ -2960,6 +2970,10 @@ func factoryActCommand(action string, entry factoryToolActItemArg, item FactoryI
 		cmd.AdditionalRounds = entry.Rounds
 		cmd.Reason = factoryActReason(reason, action)
 	case "adopt_head":
+		// The head the person confirmed travels with the command, so the apply
+		// can refuse an adoption of a head that moved between the status read
+		// and the write (factory-manager design D5).
+		cmd.Head = strings.TrimSpace(entry.Head)
 		cmd.Reason = factoryActReason(reason, action)
 	case "drop_need":
 		need := strings.TrimSpace(entry.NeedID)
@@ -2985,6 +2999,24 @@ func factoryActCommand(action string, entry factoryToolActItemArg, item FactoryI
 // each item instead of acting twice, and two calls cannot share one identity.
 func factoryActRequestID(callRequestID, itemID string) string {
 	return callRequestID + "/" + itemID
+}
+
+// factoryActTargetArguments is what a user-direction receipt for one call binds
+// beyond the items and their versions: the action, the caller's reason, and
+// each item's own arguments in the call's order. A receipt minted for two more
+// rounds is no evidence for five, nor for another head, so the arguments the
+// confirmation words are the arguments the receipt covers (design D5).
+func factoryActTargetArguments(action string, a factoryToolActArgs) []string {
+	out := make([]string, 0, 2+3*len(a.Items))
+	out = append(out, action, strings.TrimSpace(a.Reason))
+	for _, entry := range a.Items {
+		out = append(out,
+			strconv.Itoa(entry.Rounds),
+			strings.TrimSpace(entry.NeedID),
+			strings.TrimSpace(entry.Head),
+		)
+	}
+	return out
 }
 
 // factoryActReason is the reason a run control journals, for the actions whose
@@ -3490,6 +3522,11 @@ type factoryToolStatusView struct {
 	WorkerRole       string     `json:"workerRole,omitempty"`
 	WorkerState      string     `json:"workerState,omitempty"`
 	Link             string     `json:"link"`
+	// Actions is what the item admits now, always served: it is what a caller
+	// acts on, so it is not a long field a conversation has to ask twice for
+	// (factory-manager design D3, D4). Detail repeats it inside the whole
+	// served status.
+	Actions []string `json:"actions,omitempty"`
 	// Detail is the whole served status, present only when the caller asked
 	// for it.
 	Detail *FactoryItemStatus `json:"detail,omitempty"`
@@ -4949,6 +4986,40 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"notAlongside":    draftArgs["notAlongside"],
 				},
 				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolAct,
+			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, recover or discard. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID, "requestId": requestID,
+					"action": map[string]any{
+						"type":        "string",
+						"enum":        factoryRunControls,
+						"description": "The control to run, named by the item's actions",
+					},
+					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and journalled"},
+					"items": map[string]any{
+						"type":        "array",
+						"description": "The items to act on, each at the version it was read at; all of them are checked before any is written",
+						"items": map[string]any{
+							"type":                 "object",
+							"additionalProperties": false,
+							"properties": map[string]any{
+								"itemId":          itemID,
+								"expectedVersion": expectedVersion,
+								"rounds":          map[string]any{"type": "integer", "minimum": 0, "description": "Additional retry rounds a retry grants"},
+								"needId":          map[string]any{"type": "string", "description": "The need a drop_need drops; omit for the one the decision names"},
+								"head":            map[string]any{"type": "string", "description": "The head an adopt_head adopts: the call is refused if the pull request's head is no longer this one"},
+							},
+							"required": []string{"itemId", "expectedVersion"},
+						},
+					},
+				},
+				"required":             []string{"projectId", "requestId", "action", "items"},
 				"additionalProperties": false,
 			},
 		},

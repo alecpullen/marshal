@@ -65,6 +65,81 @@ func TestFactoryStopCauseNamesAFailedStep(t *testing.T) {
 	}
 }
 
+// TestFactoryStopCauseNamesARejectedReportAfterPark proves a worker_failed item
+// whose implement or review effect failed with ErrFactoryInvalidResult still
+// reads as report_rejected after parkWaiting appends a trailing completed park
+// effect with an empty Outcome.Error.
+func TestFactoryStopCauseNamesARejectedReportAfterPark(t *testing.T) {
+	errMsg := ErrFactoryInvalidResult.Error() + ": factory: missing final JSON report"
+	cases := []struct {
+		name       string
+		effectKind string
+		role       string
+		resumeTo   string
+		reason     string
+	}{
+		{
+			name:       "review rejected then parked (generic reason)",
+			effectKind: "review",
+			role:       "reviewer",
+			resumeTo:   "review",
+			reason:     "report rejected",
+		},
+		{
+			name:       "review rejected then parked (production reason)",
+			effectKind: "review",
+			role:       "reviewer",
+			resumeTo:   "review",
+			reason:     errMsg,
+		},
+		{
+			name:       "implement rejected then parked",
+			effectKind: "implement",
+			role:       "implementer",
+			resumeTo:   "implement",
+			reason:     errMsg,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			i := stoppedItem("worker_failed", tc.reason)
+			i.Effects = []FactoryEffect{
+				{
+					ID: "effect-9", Kind: tc.effectKind, Status: "completed", WorkerRole: tc.role, Round: 1,
+					Outcome: &FactoryOutcome{EffectID: "effect-9", Confirmed: true, Error: errMsg},
+				},
+				{
+					ID: "effect-10", Kind: "park", Status: "completed", WorkerRole: tc.role, ResumeTo: tc.resumeTo,
+					Outcome: &FactoryOutcome{EffectID: "effect-10", Confirmed: true},
+				},
+			}
+			if got := factoryStopCause(i); got != factoryCauseReportRejected {
+				t.Fatalf("cause = %q, want %q", got, factoryCauseReportRejected)
+			}
+		})
+	}
+}
+
+// TestFactoryStopCauseNamesAFailedStepAfterPark proves a worker_failed item
+// whose non-park effect failed with a non-ErrFactoryInvalidResult error still
+// reads as step_failed after parkWaiting appends a trailing park effect.
+func TestFactoryStopCauseNamesAFailedStepAfterPark(t *testing.T) {
+	i := stoppedItem("worker_failed", "worker exited with status 1")
+	i.Effects = []FactoryEffect{
+		{
+			ID: "effect-9", Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 1,
+			Outcome: &FactoryOutcome{EffectID: "effect-9", Confirmed: true, Error: "worker exited with status 1"},
+		},
+		{
+			ID: "effect-10", Kind: "park", Status: "completed", WorkerRole: "reviewer", ResumeTo: "review",
+			Outcome: &FactoryOutcome{EffectID: "effect-10", Confirmed: true},
+		},
+	}
+	if got := factoryStopCause(i); got != factoryCauseStepFailed {
+		t.Fatalf("cause = %q, want %q", got, factoryCauseStepFailed)
+	}
+}
+
 // TestFactoryStopCauseSplitsCIUnavailable proves the three ci_unavailable facts
 // are told apart: a check that cannot pass, a forge being retried, and a forge
 // that cannot be reached. They are one decision kind and three different things

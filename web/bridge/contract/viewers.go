@@ -167,3 +167,11 @@ type SubagentCancelParams struct {
 type SubagentCancelResult struct {
 	Cancelled bool `json:"cancelled"`
 }
+
+// SubagentSteerRequest is POST /api/sessions/{id}/subagents/{subagentId}/steer's
+// body. The route names the session and the child; the body carries the one
+// instruction and the ID that makes a retry the same delivery.
+type SubagentSteerRequest struct {
+	RequestID string `json:"requestId"`
+	Message   string `json:"message"`
+}

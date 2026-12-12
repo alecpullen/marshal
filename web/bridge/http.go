@@ -1777,10 +1777,7 @@ func (s *Server) steerSubagent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body struct {
-		RequestID string `json:"requestId"`
-		Message   string `json:"message"`
-	}
+	var body contract.SubagentSteerRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}

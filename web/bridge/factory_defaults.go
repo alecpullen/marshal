@@ -69,15 +69,12 @@ func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, e
 	if defaults != nil {
 		if err := factoryValidateDefaults(defaults); err != nil {
 			// A default that is invalid on its own is refused here, before any
-			// handoff field is read. The reason says what failed and nothing
-			// else: the root was the only project-identifying word the old
-			// message carried, and it is a filesystem path, so it goes to the
-			// log with the request id and the validator's own text.
+			// handoff field is read. The validator's own sentence is the
+			// reason: it is bridge-authored and names the offending field. The
+			// root is not, because it is a filesystem path, so it goes to the
+			// log with the request id instead.
 			slog.Default().Warn("webbridge: project factory defaults are invalid",
 				"request", req.RequestID, "root", root, "err", err)
-			// The validator's own sentence is bridge-authored and names the
-			// offending field, so it is kept; the root is not, because it is a
-			// filesystem path.
 			return FactoryCreate{}, factoryConfigRefusal("config", "project factory defaults are invalid: "+err.Error(), err)
 		}
 		// The only cross-source conflict is a project default workspace

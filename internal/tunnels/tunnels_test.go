@@ -527,12 +527,15 @@ func TestAMovedPreviewListenerRestartsTheTunnel(t *testing.T) {
 	if h, _ := hostNamed(downReport, "box"); h.PreviewPort != 0 {
 		t.Errorf("the down report's PreviewPort = %d, want 0", h.PreviewPort)
 	}
-	// ...and the next attempt forwards the new address.
+	// ...and the next attempt forwards the new address. The wait is on the
+	// recorded process rather than on the start count: Start records its argv
+	// before its process exists, so a count of two can be seen while the
+	// process the assertions below ask for has not been made yet.
 	deadline := time.Now().Add(5 * time.Second)
-	for f.script.startCount() < 2 {
+	for f.script.processCount() < 2 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the tunnel was started %d times in 5s, want the moved listener forwarded",
-				f.script.startCount())
+			t.Fatalf("the tunnel started %d processes in 5s, want the moved listener forwarded",
+				f.script.processCount())
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -1064,6 +1067,15 @@ func (s *script) addControl(argv []string) *fakeProcess {
 	s.procs = append(s.procs, p)
 	s.mu.Unlock()
 	return p
+}
+
+// processCount is how many masters were recorded as processes. A start records
+// its argv before its process, so this is the count to wait on before asking
+// for that process.
+func (s *script) processCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.procs)
 }
 
 // startCount is how many masters were started.

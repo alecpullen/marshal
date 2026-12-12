@@ -28,9 +28,16 @@ func partialItem(t *testing.T, allowance int) FactoryItem {
 // completeHandBack completes effectID with a hand-back that says what is left.
 func completeHandBack(t *testing.T, i FactoryItem, effectID, head string, remaining []string) FactoryItem {
 	t.Helper()
+	return completeHandBackAt(t, i, effectID, head, "tree-"+head, remaining)
+}
+
+// completeHandBackAt is completeHandBack with the tree spelled out, so a turn
+// that left the checkout exactly as it found it can be described.
+func completeHandBackAt(t *testing.T, i FactoryItem, effectID, head, tree string, remaining []string) FactoryItem {
+	t.Helper()
 	now := i.Rounds[len(i.Rounds)-1].StartedAt.Add(time.Hour)
 	out, err := CompleteFactoryEffect(i, effectID, FactoryOutcome{
-		EffectID: effectID, Confirmed: true, HeadSHA: head, TreeSHA: "tree-" + head, BaseSHA: "base",
+		EffectID: effectID, Confirmed: true, HeadSHA: head, TreeSHA: tree, BaseSHA: "base",
 		Report: &FactoryReport{
 			OperationID: effectID, Outcome: "partial",
 			Summary: "finished part of the plan", Remaining: remaining,
@@ -136,15 +143,95 @@ func TestContinuationCountsAgainstTheAllowance(t *testing.T) {
 		t.Fatalf("rounds = %d, want %d", got, want)
 	}
 
-	// The second round hands back again, and there is no round left to
-	// continue in.
-	second := completeHandBack(t, next, effect.ID, "head2", []string{"task 2: the controller"})
+	// The second round hands back again with a different list, and there is no
+	// round left to continue in.
+	second := completeHandBack(t, next, effect.ID, "head2", []string{"task 2b: the controller's second half"})
 	stopped, _, err := AdvanceFactory(second, FactoryObservation{}, second.Rounds[1].StartedAt.Add(2*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if stopped.Decision == nil || stopped.Decision.Kind != "exhausted" {
 		t.Fatalf("decision = %+v, want the spent allowance", stopped.Decision)
+	}
+}
+
+// A continuation that made no commit has nothing to continue from: it is the
+// same checkout and the same list, so the item stops for a person instead of
+// spending the next round on it.
+func TestPartialWithoutNewCommitsStops(t *testing.T) {
+	i := completeHandBack(t, partialItem(t, 5), "e1", "head1", []string{"task 2: the controller"})
+	next, effect, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+	if err != nil || effect == nil {
+		t.Fatalf("deriving the continuation: %+v %v", effect, err)
+	}
+	// The continuation leaves the checkout exactly as it found it: same head,
+	// same tree, and a list of its own (so only the no-commit rule can fire).
+	second := completeHandBackAt(t, next, effect.ID, "head1", "tree-head1", []string{"task 3: the documentation"})
+	if second.Decision == nil || second.Decision.Kind != "no_progress" {
+		t.Fatalf("decision = %+v, want no_progress", second.Decision)
+	}
+	if second.State != "needs_input" {
+		t.Fatalf("state = %q, want the item stopped", second.State)
+	}
+	if !strings.Contains(second.Decision.Reason, "no new commit") {
+		t.Fatalf("reason = %q, want it to say the continuation committed nothing", second.Decision.Reason)
+	}
+	if !strings.Contains(second.Decision.Reason, "task 3: the documentation") {
+		t.Fatalf("reason = %q, want it to carry what is left", second.Decision.Reason)
+	}
+	// No third round was derived past the stop.
+	if _, effect, err := AdvanceFactory(second, FactoryObservation{}, second.Rounds[1].StartedAt.Add(time.Hour)); err != nil || effect != nil {
+		t.Fatalf("a stopped item was resumed: %+v %v", effect, err)
+	}
+}
+
+// The same remaining work worded the same way twice is not progress, however
+// much was committed: the item stops with both lists, so the person can see
+// that the continuation had nothing new to say.
+func TestRepeatedRemainingListStops(t *testing.T) {
+	i := completeHandBack(t, partialItem(t, 5), "e1", "head1", []string{"Task 2: The Controller"})
+	next, effect, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+	if err != nil || effect == nil {
+		t.Fatalf("deriving the continuation: %+v %v", effect, err)
+	}
+	// A commit was made, so the no-commit rule cannot fire; the list is the
+	// previous one after case and whitespace are normalised.
+	second := completeHandBackAt(t, next, effect.ID, "head2", "tree-head2", []string{"task 2:   the controller"})
+	if second.Decision == nil || second.Decision.Kind != "no_progress" {
+		t.Fatalf("decision = %+v, want no_progress", second.Decision)
+	}
+	if !strings.Contains(second.Decision.Reason, "twice") {
+		t.Fatalf("reason = %q, want it to say the list repeated", second.Decision.Reason)
+	}
+	for _, want := range []string{"Task 2: The Controller", "task 2:   the controller"} {
+		if !strings.Contains(second.Decision.Reason, want) {
+			t.Fatalf("reason = %q, want both lists, missing %q", second.Decision.Reason, want)
+		}
+	}
+	// The hand-back is still on the round: the person reads what was said.
+	if impl := second.Rounds[1].Implementation; impl == nil || impl.Outcome != "partial" {
+		t.Fatalf("round implementation = %+v, want the hand-back recorded", impl)
+	}
+}
+
+// A list that is merely worded differently is progress and continues: the
+// comparison is what the turn said, not whether it repeated a phrase.
+func TestChangedRemainingListContinues(t *testing.T) {
+	i := completeHandBack(t, partialItem(t, 5), "e1", "head1", []string{"task 2: the controller"})
+	next, effect, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+	if err != nil || effect == nil {
+		t.Fatalf("deriving the continuation: %+v %v", effect, err)
+	}
+	second := completeHandBack(t, next, effect.ID, "head2", []string{"task 2b: the controller's second half"})
+	if second.Decision != nil {
+		t.Fatalf("a changed list stopped the item: %+v", second.Decision)
+	}
+	third, effect, err := AdvanceFactory(second, FactoryObservation{}, second.Rounds[1].StartedAt.Add(2*time.Hour))
+	if err != nil || effect == nil || effect.Round != 3 {
+		t.Fatalf("next effect = %+v %v, want a third round", effect, err)
+	}
+	if third.Decision != nil {
+		t.Fatalf("the third round was refused: %+v", third.Decision)
 	}
 }
 

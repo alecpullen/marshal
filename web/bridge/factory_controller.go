@@ -54,6 +54,73 @@ func factoryPartialRemaining(i FactoryItem) ([]string, bool) {
 	}
 	return nil, false
 }
+
+// factoryRoundBefore is the round numbered one less than n, and whether the item
+// has it.
+func factoryRoundBefore(i FactoryItem, n int) (FactoryRound, bool) {
+	if n <= 1 {
+		return FactoryRound{}, false
+	}
+	for _, r := range i.Rounds {
+		if r.Number == n-1 {
+			return r, true
+		}
+	}
+	return FactoryRound{}, false
+}
+
+// factoryNormalizeRemainingItem is one remaining item as a comparison reads it:
+// case folded and inner whitespace collapsed, so the same work worded the same
+// way twice is recognised as the same work.
+func factoryNormalizeRemainingItem(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
+}
+
+// factorySameRemaining reports whether two hand-backs named the same remaining
+// work, item by item, after normalising case and whitespace.
+func factorySameRemaining(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for n := range a {
+		if factoryNormalizeRemainingItem(a[n]) != factoryNormalizeRemainingItem(b[n]) {
+			return false
+		}
+	}
+	return true
+}
+
+// factoryPreviousHandBack is the report of the round before n, when that round
+// handed work back too: the previous turn of this same run of continuations, and
+// the list a repeat is measured against.
+func factoryPreviousHandBack(i FactoryItem, n int) (FactoryReport, bool) {
+	prev, ok := factoryRoundBefore(i, n)
+	if !ok || prev.Implementation == nil || prev.Implementation.Outcome != "partial" {
+		return FactoryReport{}, false
+	}
+	return *prev.Implementation, true
+}
+
+// factoryHandBackWithoutProgress reports whether the turn that just handed back
+// left the checkout exactly as it found it: the head its round started from, and
+// — when the journal recorded a tree — the same tree. A turn that committed
+// nothing has nothing to continue from, so the item stops rather than spending
+// another round on the same state.
+func factoryHandBackWithoutProgress(prev FactoryRound, e FactoryEffect, outcome FactoryOutcome) bool {
+	startHead := prev.HeadSHA
+	if startHead == "" {
+		startHead = e.ExpectedHead
+	}
+	if startHead == "" || outcome.HeadSHA == "" || outcome.HeadSHA != startHead {
+		return false
+	}
+	// The same commit carries the same tree, so a recorded tree is a second
+	// witness rather than the only evidence.
+	if prev.TreeSHA != "" && outcome.TreeSHA != "" && outcome.TreeSHA != prev.TreeSHA {
+		return false
+	}
+	return true
+}
 func factoryWorker(i FactoryItem, role string) *FactoryWorker {
 	for n := len(i.Workers) - 1; n >= 0; n-- {
 		if i.Workers[n].Role == role {
@@ -1904,6 +1971,17 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "handed_back", EffectID: e.ID, Message: factoryRemainingMessage(report.Remaining)})
+			// A continuation that changed nothing has nothing to continue from:
+			// the same checkout and the same list would be handed back again,
+			// so the item stops instead of spending another round on it.
+			if prev, ok := factoryRoundBefore(i, r.Number); ok && factoryHandBackWithoutProgress(prev, *e, outcome) {
+				factoryDecision(&i, "no_progress", "the continuation made no new commit; still to do: "+factoryRemainingMessage(report.Remaining), now)
+				break
+			}
+			if prev, ok := factoryPreviousHandBack(i, r.Number); ok && factorySameRemaining(prev.Remaining, report.Remaining) {
+				factoryDecision(&i, "no_progress", "the continuation handed back the same remaining work twice; previous: "+factoryRemainingMessage(prev.Remaining)+"; now: "+factoryRemainingMessage(report.Remaining), now)
+				break
+			}
 			break
 		}
 		if outcome.Report.Outcome != "complete" {

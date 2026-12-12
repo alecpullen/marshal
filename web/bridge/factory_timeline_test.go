@@ -283,3 +283,29 @@ func TestTimelineLeavesUnaccountedGapsEmpty(t *testing.T) {
 	requireTimelineSpans(t, got, "working 09:00-09:10 e-implement")
 	requireTimelineTotals(t, got, map[string]int64{"working": 600})
 }
+
+// TestTimelineChecksStartAtTheRecordedEntry proves a wait on checks that did not
+// begin at a publish is dated by the entry the controller writes when it begins:
+// a restack pushes the rebased head itself, so without checks_started the item's
+// wait for that head's checks would be a gap the journal could not close.
+func TestTimelineChecksStartAtTheRecordedEntry(t *testing.T) {
+	i := FactoryItem{
+		ID:         "item-checks-start",
+		State:      "checking",
+		ApprovedAt: timelineAt(-60),
+		Effects: []FactoryEffect{
+			{ID: "e-restack", Kind: "restack", Status: "completed", CreatedAt: timelineAt(0)},
+		},
+		History: []FactoryEvent{
+			{At: timelineAt(30), Kind: "effect_completed", EffectID: "e-restack"},
+			{At: timelineAt(30), Kind: factoryEventChecksStarted, Message: "the restack pushed the rebased head; the item waits on its checks"},
+		},
+	}
+	got := factoryTimeline(i, timelineAt(-60), timelineAt(120))
+	requireTimelineSpans(t, got,
+		"queued 08:00-09:00",
+		"working 09:00-09:30 e-restack",
+		"checks 09:30-open",
+	)
+	requireTimelineTotals(t, got, map[string]int64{"queued": 3600, "working": 1800, "checks": 5400})
+}

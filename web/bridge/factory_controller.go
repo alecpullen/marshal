@@ -136,6 +136,23 @@ func factoryQuestionDecision(i *FactoryItem, question, reason string, now time.T
 	}
 	i.History[len(i.History)-1].Message = msg
 }
+
+// factoryChecksStarted records that the item now waits on the forge's checks,
+// and puts it where that wait is read.
+//
+// It is written where the wait begins anywhere other than a publish: the
+// timeline derives a checks span from a publish completion on its own
+// (factoryTimelineChecks), so an entry here would only say a second time what
+// the journal already told. Every other way into checking that leaves nothing
+// of the item's own running — a restack that pushed the rebased head itself, a
+// decision the person cleared back into the item's own work, a head adopted from
+// the pull request — has no such anchor, and without this entry a timeline could
+// not say when the item started waiting on checks.
+func factoryChecksStarted(i *FactoryItem, now time.Time, why string) {
+	i.State = "checking"
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: why})
+}
+
 func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *FactoryEffect {
 	return factoryNextBased(i, kind, role, round, "", now)
 }
@@ -1671,6 +1688,10 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			}
 		}
 		i.State = "checking"
+		// The restack pushed the rebased head itself, so the item waits on the
+		// checks of a head the journal has to date: there is no publish beside
+		// it to read the wait from.
+		i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: "the restack pushed the rebased head; the item waits on its checks"})
 	case "create_pr":
 		if outcome.PR == nil || outcome.PR.Number <= 0 || !outcome.PR.Draft {
 			return item, fmt.Errorf("factory: missing draft PR")
@@ -3121,6 +3142,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 				dst.Decision = nil
 				dst.State = "checking"
 				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "ci_unavailable_cleared", Message: "forge evidence is available again; the unavailability was transient, so the item continues"})
+				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryEventChecksStarted, Message: "the item resumed waiting on the checks of the head it pushed"})
 				return nil
 			})
 			if updateErr != nil {
@@ -3141,6 +3163,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 				dst.Decision = nil
 				dst.State = "checking"
 				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "ci_wait_cleared", Message: "waiting for checks is the factory's to do, so it resumed without being asked"})
+				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryEventChecksStarted, Message: "the item resumed waiting on the checks of the head it pushed"})
 				return nil
 			})
 			if updateErr != nil {
@@ -3955,6 +3978,9 @@ func factoryApplyAcceptance(i *FactoryItem, c FactoryCommand, p *factoryPrincipa
 	// The item is no longer waiting for the person. It stands where the ready
 	// step's evidence is read, which is the state that step derives itself.
 	i.State = "checking"
+	// Nothing of the item's own is running and no publish began this wait: the
+	// checks it now waits on read the head whose findings were just accepted.
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventChecksStarted, Message: "the accepted head waits on its checks"})
 	return nil
 }
 

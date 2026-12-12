@@ -182,23 +182,94 @@ func factoryTimelineWork(i FactoryItem) []contract.FactoryTimelineSpan {
 			span.End = end
 		}
 		spans = append(spans, span)
-		if e.Kind == "publish" {
-			if span.Kind == contract.FactorySpanLost || span.End.IsZero() {
+	}
+	// Nobody works the item while the forge reads the head it pushed, so the
+	// wait for those checks is a kind of its own, derived after the steps it
+	// sits between.
+	return append(spans, factoryTimelineChecks(i)...)
+}
+
+// How far back a timeline may be asked for. The default is the window a person
+// opens the Floor over — a night, an afternoon — and the cap is how much journal
+// an item's own history is worth serving on one poll.
+const (
+	factoryTimelineDefaultWindow = 12 * time.Hour
+	factoryTimelineMaxWindow     = 72 * time.Hour
+)
+
+// factoryTimelineSince is the start of the window a timeline request asks for:
+// the caller's RFC 3339 `since`, or the default window, held to how far back a
+// timeline is served. An unparsable time is the caller's mistake and is
+// reported as one rather than quietly replaced by the default.
+func factoryTimelineSince(raw string, until time.Time) (time.Time, error) {
+	since := until.Add(-factoryTimelineDefaultWindow)
+	if strings.TrimSpace(raw) != "" {
+		at, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
+		if err != nil {
+			return time.Time{}, err
+		}
+		since = at
+	}
+	if floor := until.Add(-factoryTimelineMaxWindow); since.Before(floor) {
+		since = floor
+	}
+	return since, nil
+}
+
+// factoryEventChecksStarted is the journal entry that says when the item began
+// waiting on the forge's checks: the moment a delivery head stood pushed with
+// nothing of the item's own running. The timeline starts a checks span there, so
+// a wait that did not begin at a publish — a restack that pushed the rebased
+// head itself, a decision the person cleared back into checking, an adopted head
+// — has a start the journal proves rather than one a reader assumes.
+//
+// A publish completion writes no such entry: the publish is the head the checks
+// read, and the timeline falls back to it for every journal written before this
+// one existed.
+const factoryEventChecksStarted = "checks_started"
+
+// factoryTimelineChecks builds the spans the item spent waiting on its checks.
+//
+// A span starts where the wait began — the publish that pushed the head, or the
+// checks_started entry the controller writes when the wait began anywhere else —
+// and ends at the next step: the item's own work, a review, a restack, a park.
+// An item whose last step published is waiting now, so its span stays open. A
+// ci_wait note inside the wait is a fact about it and does not split it.
+func factoryTimelineChecks(i FactoryItem) []contract.FactoryTimelineSpan {
+	starts := make([]contract.FactoryTimelineSpan, 0, 2)
+	for _, e := range i.Effects {
+		if e.Kind != "publish" {
+			continue
+		}
+		// A publish whose outcome the journal does not give a time for — one
+		// still running, or one that was lost — began no wait this can date.
+		if at, ok := factoryTimelineCompleted(i, e.ID); ok {
+			starts = append(starts, contract.FactoryTimelineSpan{Kind: contract.FactorySpanChecks, Start: at, EffectID: e.ID})
+		}
+	}
+	for _, ev := range i.History {
+		if ev.Kind == factoryEventChecksStarted {
+			starts = append(starts, contract.FactoryTimelineSpan{Kind: contract.FactorySpanChecks, Start: ev.At})
+		}
+	}
+	sort.SliceStable(starts, func(a, b int) bool { return starts[a].Start.Before(starts[b].Start) })
+	spans := make([]contract.FactoryTimelineSpan, 0, len(starts))
+	for _, span := range starts {
+		for _, e := range i.Effects {
+			if !e.CreatedAt.After(span.Start) {
 				continue
 			}
-			// Nobody works the item while the forge reads the head it pushed, so
-			// the wait is its own kind. A ci_wait note inside it is a fact about
-			// the wait and does not split it: the span runs to the next step.
-			checks := contract.FactoryTimelineSpan{Kind: contract.FactorySpanChecks, Start: span.End, EffectID: e.ID}
-			if n+1 < len(i.Effects) {
-				next := i.Effects[n+1].CreatedAt
-				if !next.After(checks.Start) {
-					continue
-				}
-				checks.End = next
+			if span.End.IsZero() || e.CreatedAt.Before(span.End) {
+				span.End = e.CreatedAt
 			}
-			spans = append(spans, checks)
 		}
+		if last := len(spans) - 1; last >= 0 && spans[last].End.Equal(span.End) {
+			// One wait told twice: the publish that pushed the head and the entry
+			// that named the moment the wait began describe the same stretch, and
+			// the earlier start is where it really began.
+			continue
+		}
+		spans = append(spans, span)
 	}
 	return spans
 }

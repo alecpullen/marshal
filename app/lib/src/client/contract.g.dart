@@ -11624,6 +11624,112 @@ class FactoryHealth {
   }
 }
 
+/// FactoryTimelineSpan is one stretch of a work item's time of one kind, as the
+/// journal alone derives it: what the item was doing from Start until End.
+///
+/// End is zero while the span is open, which is a step that is still in flight
+/// rather than one that ended at the zero time, so a client reads an open span
+/// to the right edge of the timeline it is drawing.
+///
+/// EffectID and DecisionID name where the span came from. A span derived from a
+/// step carries that step's id; a span derived from a question carries the
+/// decision's id when the decision is one the item still holds, and is empty for
+/// a question the journal recorded no id for, because the history entry itself
+/// carries none.
+class FactoryTimelineSpan {
+  const FactoryTimelineSpan({
+    required this.kind,
+    required this.start,
+    required this.end,
+    this.effectID,
+    this.decisionID,
+  });
+
+  final String kind;
+  final String start;
+  /// zero while the span is open
+  final String end;
+  final String? effectID;
+  final String? decisionID;
+
+  factory FactoryTimelineSpan.fromJson(Map<String, dynamic> json) {
+    return FactoryTimelineSpan(
+      kind: json['kind'] as String,
+      start: json['start'] as String,
+      end: json['end'] as String,
+      effectID: json['effectId'] as String?,
+      decisionID: json['decisionId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['start'] = start;
+    json['end'] = end;
+    if (effectID != null) {
+      json['effectId'] = effectID;
+    }
+    if (decisionID != null) {
+      json['decisionId'] = decisionID;
+    }
+    return json;
+  }
+}
+
+/// FactoryTimeline is GET /api/factory/items/{id}/timeline: one work item's
+/// spans within the window the caller asked for, ordered by start.
+///
+/// Since and Until are the window the spans were clipped to and are echoed as
+/// asked, so a client draws the axis it named. Totals is seconds per kind within
+/// that window, which is what a surface counts to say how long an item worked,
+/// waited for checks, or sat with a person; a span's kind is one of the
+/// FactorySpan* constants, and a kind no span had is absent from the map.
+class FactoryTimeline {
+  const FactoryTimeline({
+    required this.itemID,
+    required this.since,
+    required this.until,
+    required this.spans,
+    required this.totals,
+  });
+
+  final String itemID;
+  final String since;
+  final String until;
+  final List<FactoryTimelineSpan> spans;
+  /// Totals is seconds per kind within [Since, Until].
+  final Map<String, int> totals;
+
+  factory FactoryTimeline.fromJson(Map<String, dynamic> json) {
+    return FactoryTimeline(
+      itemID: json['itemId'] as String,
+      since: json['since'] as String,
+      until: json['until'] as String,
+      spans: _list(
+        json['spans'],
+        (value) => _object(value, FactoryTimelineSpan.fromJson),
+      ),
+      totals: _map(
+        json['totals'],
+        (value) => (value as num).toInt(),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['since'] = since;
+    json['until'] = until;
+    json['spans'] = [
+      for (final value in spans) value.toJson(),
+    ];
+    json['totals'] = totals;
+    return json;
+  }
+}
+
 /// FactoryWorkerTranscript is a factory worker's transcript read without a
 /// runtime, for a worker that is not running: parked, or its item finished.
 ///

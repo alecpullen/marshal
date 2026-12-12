@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import '../client/transport.dart';
 import 'section_model.dart';
 
 /// What one row of Secrets is (F7 decision 7).
@@ -120,9 +121,11 @@ class SecretsModel extends SectionModel<SecretRow> {
     _credentials = await client.credentials();
     try {
       _webhooks = (await client.notifications()).webhooks;
-    } catch (_) {
-      // A notifications read that fails leaves the credentials as the only
-      // users this screen can name. It never hides the secrets themselves.
+    } on BridgeFailure {
+      // A notifications read the bridge refused leaves the credentials as the
+      // only users this screen can name. It never hides the secrets
+      // themselves. A read that fails to decode is not that: it is a build
+      // and contract that disagree, and it surfaces as the section's error.
       _webhooks = const [];
     }
     return _rows();
@@ -160,7 +163,8 @@ class SecretsModel extends SectionModel<SecretRow> {
         if (held != ref) held,
     ];
     _written.remove(ref);
-    replaceItems(_rows());
+    // `removed` drops the row by key and clears the open edit; the rows are
+    // otherwise what they were.
     removed(row);
   }
 

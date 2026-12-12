@@ -204,7 +204,7 @@ class EnvironmentsModel extends SectionModel<EnvironmentRow> {
     ];
     final loaded = Map<String, EnvLoaded>.of(_loaded)..remove(row.name);
     _loaded = loaded;
-    replaceItems(_rows());
+    // `removed` drops the row by key and clears the open edit.
     removed(row);
   }
 

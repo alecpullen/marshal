@@ -388,7 +388,10 @@ void main() {
     await tester.tap(find.text('Delete it'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('go-service is used by 2 agents'), findsOneWidget);
+    expect(
+      find.textContaining('go-service is used by 2 agents'),
+      findsOneWidget,
+    );
     // The row stays: the bridge did not delete anything.
     expect(model.items, hasLength(1));
   });

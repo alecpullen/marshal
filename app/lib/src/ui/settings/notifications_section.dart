@@ -501,8 +501,8 @@ class _DestinationDetailState extends State<_DestinationDetail> {
             ConfirmAction(
               question: 'Remove this destination?',
               loss:
-                  'Marshal stops posting here at once. The signing secret '
-                  'stays in the bridge.',
+                  'Marshal stops posting to ${row.url} at once. The signing '
+                  'secret stays in the bridge.',
               confirmLabel: 'Remove it',
               onConfirm: () => _remove(),
               onCancel: () => setState(() => _confirming = false),

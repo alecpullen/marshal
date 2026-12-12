@@ -281,3 +281,31 @@ says what depends on it, and a refusal is shown as given.
   has landed, add `setPresets`, `saveNotifications`, `deleteSecret` and
   `deleteEnvironment` to its live test rather than leaving them requests-only.
 - `docs/external-agents/` changes no routing or preset code.
+
+## Rulings (what of this plan is void, and why)
+
+Recorded at execution, against `main` after `b7b238db`.
+
+- **Tasks 1 and 2 are void.** The role/profile/preset routing surface this
+  plan was written against no longer exists: `RoutingUpdate` carries only the
+  four flat slots, `ModelsConfig` has no agent profiles, `ModelsModel.persist`
+  has no `role` case, and the Studio lists no presets. That work belongs to
+  Direct models 5 and 6 (#288, #292), not here.
+- **Final verification items 4 and 5 are void** with it: there is no
+  whole-document send, no unbinding, no users check on a preset, and no
+  two-profile routing edit left to revert or to diff against a live daemon.
+- **The `setPresets` note in the integration notes is void** for the same
+  reason. `saveNotifications`, `deleteSecret` and `deleteEnvironment` are
+  written by this plan's tasks 3 and 4 and belong in the real-bridge live test
+  when it lands.
+- **Task 4, step 2's read-only sentence is dropped.** `SecretsStatus` carries
+  only `backend`, `healthy` and `error`; the wire has no read-only state, and
+  the section's save has no read-only branch, so there is nothing for a
+  `Delete` to gate on. Gating on the backend's name would invent a rule the
+  bridge does not have. A stored reference therefore always offers `Delete…`,
+  and a refusal, if the bridge has one, is shown in its own words.
+- **Task 3, step 5's placement is not implemented as written.**
+  `BridgeFailure` carries a status and the bridge's message, not a field name,
+  so a refusal cannot be placed beside the field it names. It is drawn where
+  every other section draws one: in the detail's refusal block, above the
+  form. The bridge's words are still shown unchanged.

@@ -1715,6 +1715,13 @@ Widget _settings({int section = 0, StateKind? state}) {
         url: 'https://hooks.example.com/second',
         events: ['budget'],
       ),
+      // A destination someone unticked every event from: its row has to say
+      // that it receives nothing.
+      NotifyWebhook(
+        id: 'wh-3',
+        url: 'https://hooks.example.com/silent',
+        events: [],
+      ),
     ],
     secretRefs: const ['vault:notify/signing'],
     test: const NotifyTestResult(

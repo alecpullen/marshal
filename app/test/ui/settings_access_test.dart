@@ -172,27 +172,30 @@ void main() {
     expect(model.made?.id, 'sl-2');
   });
 
-  testWidgets('access says a browser reaches the daemon through its web listener', (
-    tester,
-  ) async {
-    final model = AccessModel.fixture(viaWebListener: true);
-    addTearDown(model.dispose);
+  testWidgets(
+    'access says a browser reaches the daemon through its web listener',
+    (tester) async {
+      final model = AccessModel.fixture(viaWebListener: true);
+      addTearDown(model.dispose);
 
-    await pump(tester, AccessSection(model: model));
+      await pump(tester, AccessSection(model: model));
 
-    expect(find.text('Connection'), findsOneWidget);
-    expect(find.text('Through the daemon’s web listener'), findsOneWidget);
-    // One-daemon removed bearer tokens: no row claims one is held.
-    expect(find.text('Studio token'), findsNothing);
-    expect(find.text('A token is held'), findsNothing);
+      expect(find.text('Connection'), findsOneWidget);
+      expect(find.text('Through the daemon’s web listener'), findsOneWidget);
+      // One-daemon removed bearer tokens: no row claims one is held.
+      expect(find.text('Studio token'), findsNothing);
+      expect(find.text('A token is held'), findsNothing);
 
-    await tester.tap(find.text('Connection'));
-    await tester.pumpAndSettle();
-    expect(
-      find.textContaining('proxy in front of the daemon decides who may use it'),
-      findsOneWidget,
-    );
-  });
+      await tester.tap(find.text('Connection'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining(
+          'proxy in front of the daemon decides who may use it',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets('access says the native app reaches the daemon over its socket', (
     tester,
@@ -206,7 +209,10 @@ void main() {
 
     await tester.tap(find.text('Connection'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Nothing else can open that socket'), findsOneWidget);
+    expect(
+      find.textContaining('Only your own processes can open that socket'),
+      findsOneWidget,
+    );
   });
 
   test('a listed link never carries its token', () {

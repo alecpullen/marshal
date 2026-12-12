@@ -20,7 +20,9 @@ class AccessSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return SectionPage<AccessRow>(
       title: 'Access',
-      subtitle: 'How this Studio is reached, and the links that let others watch',
+      subtitle:
+          'How this Studio reaches its daemon, and the links that let others '
+          'watch',
       model: model,
       state: state,
       createLabel: 'New status link',
@@ -59,8 +61,8 @@ class _AccessDetail extends StatelessWidget {
                     'listener. The proxy in front of the daemon decides who '
                     'may use it. The daemon itself asks for no token.'
               : 'This Studio reaches its daemon over the daemon’s own socket, '
-                    'on this machine. Nothing else can open that socket, so '
-                    'there is no token to hold.',
+                    'on this machine. Only your own processes can open that '
+                    'socket, so there is no token to hold.',
           style: e.body.tint(e.muted),
         );
       case AccessRowKind.mcp:

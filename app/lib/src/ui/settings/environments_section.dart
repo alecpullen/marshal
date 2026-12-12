@@ -221,22 +221,21 @@ class _TemplateDetailState extends State<_TemplateDetail> {
           ),
         ],
         const SizedBox(height: Space.s16),
-        // The builds view is the gallery's own way back to them; the designer
-        // already has Build and Publish.
-        if (designer == null) ...[
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Btn(
-              'Builds',
-              onTap: () => openDetail(
-                context,
-                title: 'Builds of ${row.name}',
-                body: BuildsView(model: model, name: row.name),
-              ),
+        // The builds list opens from here whether or not the shell supplied a
+        // designer: the designer's Build and Publish are actions, and it draws
+        // no list of versions itself.
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn(
+            'Builds',
+            onTap: () => openDetail(
+              context,
+              title: 'Builds of ${row.name}',
+              body: BuildsView(model: model, name: row.name),
             ),
           ),
-          const SizedBox(height: Space.s20),
-        ],
+        ),
+        const SizedBox(height: Space.s20),
         if (_confirming)
           ConfirmAction(
             question: 'Delete this environment?',

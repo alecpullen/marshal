@@ -191,3 +191,49 @@ func TestScopePaths(t *testing.T) {
 		t.Fatalf("ProjectLockPath = %q", got)
 	}
 }
+
+// TestValidateCloneSourceRejectsLocalPath: a plain local path is a clone
+// source too, and the dangerous one — a lockfile's entry.Source is re-cloned
+// by `plugin update` without anyone typing it. Only a path inside the
+// workspace may be cloned.
+func TestValidateCloneSourceRejectsLocalPath(t *testing.T) {
+	ws := t.TempDir()
+
+	// Absolute path outside the workspace.
+	outside := t.TempDir()
+	if err := ValidateCloneSource(outside, ws); err == nil {
+		t.Fatalf("ValidateCloneSource(%q) should reject a local path outside the workspace", outside)
+	}
+
+	// A relative path that climbs out of the workspace.
+	if err := ValidateCloneSource("../elsewhere", ws); err == nil {
+		t.Fatal("ValidateCloneSource should reject a relative path escaping the workspace")
+	}
+
+	// A plain local path inside the workspace is the supported install flow.
+	inside := filepath.Join(ws, "local-repo")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateCloneSource(inside, ws); err != nil {
+		t.Fatalf("ValidateCloneSource should accept a local path inside the workspace: %v", err)
+	}
+
+	// A symlink inside the workspace pointing outside is still outside.
+	link := filepath.Join(ws, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateCloneSource(link, ws); err == nil {
+		t.Fatal("ValidateCloneSource should resolve symlinks before containment")
+	}
+}
+
+// TestValidateCloneSourceScpStyleRemote: git's scp-style remote carries no
+// scheme, and must not be mistaken for a local path.
+func TestValidateCloneSourceScpStyleRemote(t *testing.T) {
+	ws := t.TempDir()
+	if err := ValidateCloneSource("git@github.com:acme/widgets.git", ws); err != nil {
+		t.Fatalf("scp-style remote should pass: %v", err)
+	}
+}

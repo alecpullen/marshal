@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/commands"
 	"marshal/internal/llm/provider"
 	"marshal/internal/trust"
 )
@@ -166,6 +168,20 @@ func (rt *Runtime) loadTrustedLayers() (config.Layers, error) {
 // session untrusted and its layers as they were.
 func (rt *Runtime) enterTrustedConfig(layers config.Layers, note string) error {
 	rt.State.SetTrusted(true)
+	// The project's plugins are a trusted layer too: .marshal/plugins/ and its
+	// lockfile are gated by the config hash, so the trust decision is what
+	// makes their hooks, MCP servers, commands and skills take effect. Load
+	// them before the reload so the rebuilt runner sees plugin hooks and MCP
+	// servers immediately, instead of the decision only becoming real at the
+	// next restart.
+	if rt.SkillIndex != nil {
+		logger := rt.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		pluginCommands := loadPluginContents(&layers.Merged, rt.SkillIndex, rt.HomeDir, rt.WorkingDir, true, logger)
+		rt.registerPluginCommands(pluginCommands, logger)
+	}
 	if rt.ConfigReloader != nil {
 		if err := rt.ConfigReloader(layers.Merged); err != nil {
 			// The reload changed nothing; the session is untrusted again.
@@ -176,6 +192,31 @@ func (rt *Runtime) enterTrustedConfig(layers config.Layers, note string) error {
 	rt.State.SetLayers(layers)
 	rt.State.AddMessage(session.RoleSystem, note, session.ContentTypePlain)
 	return nil
+}
+
+// registerPluginCommands adds plugin slash commands to the session's command
+// registry, skipping names already registered. It is idempotent: a project
+// whose trust is applied twice (a session trust, then a permanent one, or a
+// daemon session reloaded after an owner settled the project's trust) must not
+// accumulate duplicate commands or fail on the second registration.
+func (rt *Runtime) registerPluginCommands(cmds []commands.Command, logger *slog.Logger) {
+	if len(cmds) == 0 {
+		return
+	}
+	if rt.CommandRegistry == nil {
+		rt.PluginCommands = append(rt.PluginCommands, cmds...)
+		return
+	}
+	for _, cmd := range cmds {
+		if _, exists := rt.CommandRegistry.Lookup(cmd.Name); exists {
+			continue
+		}
+		if err := rt.CommandRegistry.Register(cmd); err != nil {
+			logger.Warn("skipping project plugin command", "command", cmd.Name, "error", err)
+			continue
+		}
+		rt.PluginCommands = append(rt.PluginCommands, cmd)
+	}
 }
 
 // trustStatusWire is the engine's status as the ACP seam carries it.

@@ -57,34 +57,31 @@ func ValidName(name string) bool {
 	return !strings.ContainsAny(name, `/\`)
 }
 
-// ValidateCloneSource validates that a file:// source is contained
-// within the workspace root, after resolving symlinks. Non-file:// sources
-// always pass — git handles remote URLs with its own transport security,
-// and plain local paths are a supported interactive install source (the
-// user explicitly provides them). This prevents a malicious config,
-// lockfile, or ACP request from cloning arbitrary local paths (e.g.
-// file:///etc/passwd) or a workspace-internal symlink that points outside
-// the workspace. Local development and testing use file:// with paths
+// ValidateCloneSource validates that a local clone source — a file:// URL or a
+// plain filesystem path — is contained within the workspace root, after
+// resolving symlinks. Remote sources always pass: git handles URLs with its
+// own transport security.
+//
+// Local sources are gated because a source is not always the user's own
+// argument: a lockfile's entry.Source is re-cloned by `plugin update`, and an
+// ACP or config-supplied source is not typed at a prompt either. Without this
+// check a tampered lockfile could clone any directory on the disk (a private
+// repository, a directory of secrets) into the plugin store, where it is
+// loaded and can run hooks. Local development and testing clone from a path
 // inside the workspace.
 func ValidateCloneSource(source, workspaceRoot string) error {
-	u, err := url.Parse(source)
+	local, err := localSourcePath(source)
 	if err != nil {
-		return nil // malformed sources fail later in git clone
+		return err
 	}
-	if u.Scheme != "file" {
-		return nil
+	if local == "" {
+		return nil // a remote source; git owns its transport security
 	}
-	// Only an empty host or "localhost" is a local file URL. A non-empty
-	// host (file://attacker-host/path) is a remote file share and must be
-	// rejected outright.
-	if u.Host != "" && u.Host != "localhost" {
-		return fmt.Errorf("file:// source %q has a non-local host %q", source, u.Host)
-	}
-	// Make the file path absolute (relative to the process cwd) so symlink
+	// Make the path absolute (relative to the process cwd) so symlink
 	// resolution and containment compare against a consistent base.
-	abs, err := filepath.Abs(u.Path)
+	abs, err := filepath.Abs(local)
 	if err != nil {
-		return fmt.Errorf("invalid file:// path %q: %w", u.Path, err)
+		return fmt.Errorf("invalid local path %q: %w", local, err)
 	}
 	// Resolve symlinks on both the source and the workspace root so a
 	// symlink inside the workspace pointing outside is caught, and so a
@@ -107,12 +104,62 @@ func ValidateCloneSource(source, workspaceRoot string) error {
 	// Check containment: resolved must be inside wsResolved.
 	rel, err := filepath.Rel(wsResolved, resolved)
 	if err != nil {
-		return fmt.Errorf("file:// source %q is outside the workspace root", u.Path)
+		return fmt.Errorf("local source %q is outside the workspace root", local)
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("file:// source %q is outside the workspace root", u.Path)
+		return fmt.Errorf("local source %q is outside the workspace root", local)
 	}
 	return nil
+}
+
+// localSourcePath classifies a clone source: it returns the local filesystem
+// path the source names, or "" when the source is remote (an https://, ssh://
+// or git:// URL, the github: shorthand, or an scp-style git@host:path remote).
+// A file:// URL naming a non-local host is an error: that is a remote file
+// share, never a legitimate plugin source here.
+func localSourcePath(source string) (string, error) {
+	u, err := url.Parse(source)
+	if err != nil {
+		// Malformed sources fail later in git clone; treat as remote so this
+		// function never becomes the thing that rejects an unusual URL.
+		return "", nil
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "":
+		if isScpStyleRemote(source) {
+			return "", nil
+		}
+		return source, nil
+	case "file":
+		// Only an empty host or "localhost" is a local file URL. A non-empty
+		// host (file://attacker-host/path) is a remote file share and must be
+		// rejected outright.
+		if u.Host != "" && u.Host != "localhost" {
+			return "", fmt.Errorf("file:// source %q has a non-local host %q", source, u.Host)
+		}
+		return u.Path, nil
+	default:
+		return "", nil
+	}
+}
+
+// isScpStyleRemote reports whether a scheme-less source is git's scp-style
+// remote ([user@]host:path) rather than a local path. A local path starts with
+// a path prefix, or has a separator before any colon; a remote's host is the
+// text before the first colon and contains no separator.
+func isScpStyleRemote(source string) bool {
+	if source == "" {
+		return false
+	}
+	if strings.HasPrefix(source, "/") || strings.HasPrefix(source, "./") ||
+		strings.HasPrefix(source, "../") || strings.HasPrefix(source, "~") {
+		return false
+	}
+	colon := strings.IndexByte(source, ':')
+	if colon <= 0 {
+		return false
+	}
+	return !strings.ContainsAny(source[:colon], `/\`)
 }
 
 // GlobalStoreDir is where user-scope plugins are installed.

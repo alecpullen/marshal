@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -163,6 +164,11 @@ func runPluginRemove(args []string, stdout io.Writer) error {
 		return errors.New("marshal plugin remove: exactly one plugin name is required")
 	}
 	name := rest[0]
+	// The name is joined onto the store directory, so it has to be a single
+	// safe path element: "rm ../x" would otherwise delete outside the store.
+	if !plugins.ValidName(name) {
+		return fmt.Errorf("invalid plugin name %q", name)
+	}
 	scope, err := resolveScope(*project)
 	if err != nil {
 		return err
@@ -317,7 +323,9 @@ func runPluginUpdate(ctx context.Context, args []string, stdin io.Reader, stdout
 	if err != nil {
 		return err
 	}
-	entries := lf.Plugins
+	// Clone the entries: Write sorts lf.Plugins in place, and ranging over the
+	// same backing array it mutates would skip or revisit plugins.
+	entries := slices.Clone(lf.Plugins)
 	if len(rest) == 1 {
 		entry, ok := lf.Find(rest[0])
 		if !ok {
@@ -344,6 +352,11 @@ func runPluginUpdate(ctx context.Context, args []string, stdin io.Reader, stdout
 // updateOne re-clones one plugin's source, and when the commit moved,
 // shows the new contents and asks before swapping files and re-pinning.
 func updateOne(ctx context.Context, inst *plugins.Installer, scope scopePaths, lf *plugins.Lockfile, entry plugins.LockEntry, stdin io.Reader, stdout io.Writer) error {
+	// The entry's name becomes a directory under the store, so a lockfile
+	// naming "../x" must not reach a filesystem operation.
+	if !plugins.ValidName(entry.Name) {
+		return fmt.Errorf("update %s: invalid plugin name in the lockfile", entry.Name)
+	}
 	// The lockfile source is re-cloned here, so re-validate it against the
 	// workspace root (the same base used at install time) to prevent a
 	// tampered lockfile from cloning an arbitrary local path.

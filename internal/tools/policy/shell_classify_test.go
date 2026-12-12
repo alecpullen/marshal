@@ -480,6 +480,8 @@ func TestShellGitOutputAndPagerFormsAreNotReads(t *testing.T) {
 		"git show HEAD --output-indicator-new=+",
 		"git diff-tree -r HEAD",
 		"git grep -n ShellRead",
+		"git grep --or -e a -e b",
+		"git log --oneline --output-indicator-old=-",
 	}
 	for _, cmd := range reads {
 		a := analyze(t, cmd)
@@ -497,6 +499,8 @@ func TestShellGitOutputAndPagerFormsAreNotReads(t *testing.T) {
 		"git show --output=/etc/motd HEAD",
 		"git diff-tree --output=out -r HEAD",
 		"git -C /repo diff --output=/tmp/x",
+		"git diff --outp=/tmp/x HEAD",
+		"git log --out notes.txt",
 	}
 	for _, cmd := range writes {
 		a := analyze(t, cmd)
@@ -515,6 +519,8 @@ func TestShellGitOutputAndPagerFormsAreNotReads(t *testing.T) {
 		"git grep -nO ShellRead",
 		"git grep --open-files-in-pager=vim ShellRead",
 		"git grep $PAT",
+		"git grep --open=vim ShellRead",
+		"git grep --op ShellRead",
 	}
 	for _, cmd := range unknowns {
 		a := analyze(t, cmd)

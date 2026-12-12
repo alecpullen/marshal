@@ -452,7 +452,7 @@ func classifyGitDiffFamily(op *ShellOperation) {
 		op.Effects |= ShellUnknown
 		return
 	}
-	if hasFlag(op, "--output") {
+	if hasLongFlagOrAbbrev(op, "--output") {
 		op.Effects |= ShellWrite
 		return
 	}
@@ -468,11 +468,25 @@ func classifyGitGrep(op *ShellOperation) {
 		op.Effects |= ShellUnknown
 		return
 	}
-	if hasFlag(op, "--open-files-in-pager") || hasShortFlag(op, 'O') {
+	if hasLongFlagOrAbbrev(op, "--open-files-in-pager") || hasShortFlag(op, 'O') {
 		op.Effects |= ShellUnknown
 		return
 	}
 	op.Effects |= ShellRead
+}
+
+// hasLongFlagOrAbbrev reports whether op carries the long option full, or any
+// abbreviation of it: git accepts an unambiguous prefix of a long option
+// (`--open` for `--open-files-in-pager`), so an exact match alone would let
+// the short spelling through. A prefix git would reject as ambiguous is still
+// counted, which only errs toward refusing.
+func hasLongFlagOrAbbrev(op *ShellOperation, full string) bool {
+	for _, f := range op.Flags {
+		if len(f.Name) > 2 && strings.HasPrefix(f.Name, "--") && strings.HasPrefix(full, f.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 // gitArgsUnresolved reports whether any word after git's subcommand is one the

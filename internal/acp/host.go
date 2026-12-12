@@ -766,6 +766,17 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		// viewers (decision 1): the wake a viewers host holds back for the
 		// screen knows when that screen is there.
 		Viewers: h.viewers,
+		// A title written mid-turn wakes the session's forwarder, so a client
+		// already showing the session renames it without a turn boundary. The
+		// whole status frame carries the title; the event only makes it prompt.
+		Events: func(sessionID string) *pubsub.Broker[session.Event] {
+			rt, ok := manager.Get(sessionID)
+			if !ok || rt == nil {
+				return nil
+			}
+			broker, _ := rt.EventBroker.(*pubsub.Broker[session.Event])
+			return broker
+		},
 	})
 	registerStatus(srv, statuses)
 

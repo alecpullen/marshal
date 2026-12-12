@@ -4,7 +4,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart' hide CheckState;
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/model/work_item_model.dart'
-    show WorkItemView, adoptHeadLabel, retryLabel;
+    show
+        WorkItemView,
+        adoptHeadLabel,
+        latestActivityCount,
+        latestActivityLabel,
+        nowLabel,
+        retryLabel,
+        showAllActivityLabel;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
@@ -343,36 +350,91 @@ void main() {
     );
   });
 
-  testWidgets('the Plan tab and its revision entry come before the activity', (
+  testWidgets('now and the latest activity come before the tabs', (
     tester,
   ) async {
     await show(tester, item(), onProposeChange: () {}, height: 2400);
 
-    // The label is drawn in the kit's uppercase, so it is found as the label
-    // it is rather than by its text.
-    final activity = find.byWidgetPredicate(
-      (widget) => widget is Label && widget.text == 'Activity',
+    // The labels are drawn in the kit's uppercase, so they are found as the
+    // labels they are rather than by their text.
+    Finder label(String text) => find.byWidgetPredicate(
+      (widget) => widget is Label && widget.text == text,
     );
-    expect(activity, findsOneWidget);
-
-    final planTab = find.descendant(
+    final now = label(nowLabel);
+    final latest = label(latestActivityLabel);
+    final firstTab = find.descendant(
       of: find.byType(Tabs),
       matching: find.text('Plan'),
     );
-    expect(planTab, findsOneWidget);
+    expect(now, findsOneWidget);
+    expect(latest, findsOneWidget);
+    expect(firstTab, findsOneWidget);
     expect(
-      tester.getTopLeft(planTab).dy,
-      lessThan(tester.getTopLeft(activity).dy),
-      reason: 'what the item is comes before what happened to it',
+      tester.getTopLeft(now).dy,
+      lessThan(tester.getTopLeft(latest).dy),
+      reason: 'what it is doing now leads what already happened',
+    );
+    expect(
+      tester.getTopLeft(latest).dy,
+      lessThan(tester.getTopLeft(firstTab).dy),
+      reason: 'what just happened is above the reference the tabs hold',
     );
 
+    // The reference is still one tap away, and revising the plan is still
+    // reachable: it moved below the timeline, not out of sight.
     await openTab(tester, 'Plan');
-    final revise = find.text('Propose a change');
-    expect(revise, findsOneWidget);
+    expect(find.text('Propose a change'), findsOneWidget);
+  });
+
+  testWidgets('latest activity shows five, newest first, and show all opens '
+      'the rest', (tester) async {
+    // Eight events, so the page has more than it shows above the fold.
+    await show(
+      tester,
+      factoryItem(
+        history: [
+          for (var i = 1; i <= 8; i++)
+            factoryEvent(i, 'noted', 'entry $i', at: '2026-11-17T09:0$i:00Z'),
+        ],
+      ),
+      height: 2400,
+    );
+
+    final shown = tester.widgetList<ActivityRow>(find.byType(ActivityRow));
+    expect(shown.length, latestActivityCount);
     expect(
-      tester.getTopLeft(revise).dy,
-      lessThan(tester.getTopLeft(activity).dy),
-      reason: 'revising the plan is not buried below the timeline',
+      shown.first.text,
+      'entry 8',
+      reason: 'the newest entry is the one a person reads first',
+    );
+    expect(shown.last.text, 'entry 4');
+
+    await tester.tap(find.text(showAllActivityLabel));
+    await tester.pump();
+    await tester.pump();
+    // The sheet is the only place every entry is drawn.
+    final inSheet = find.descendant(
+      of: find.byType(Sheet),
+      matching: find.byType(ActivityRow),
+    );
+    expect(tester.widgetList<ActivityRow>(inSheet).length, 8);
+    expect(tester.widget<ActivityRow>(inSheet.first).text, 'entry 8');
+  });
+
+  testWidgets('the activity block after the tabs is gone', (tester) async {
+    await show(tester, item(), height: 2400);
+    // One history block, above the tabs: the page no longer ends with a
+    // second copy of the same list.
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Label && widget.text == 'Activity',
+      ),
+      findsNothing,
+    );
+    expect(find.byType(ActivityRow), findsWidgets);
+    expect(
+      tester.getTopLeft(find.byType(ActivityRow).first).dy,
+      lessThan(tester.getTopLeft(find.byType(Tabs)).dy),
     );
   });
 
@@ -466,8 +528,9 @@ void main() {
     );
   });
 
-  testWidgets('the Plan tab and revision entry stay above the activity on a '
-      'phone', (tester) async {
+  testWidgets('a phone reaches the timeline before the reference', (
+    tester,
+  ) async {
     await show(
       tester,
       item(),
@@ -475,16 +538,18 @@ void main() {
       width: 390,
       height: 2600,
     );
-    await openTab(tester, 'Plan');
-    final activity = find.byWidgetPredicate(
-      (widget) => widget is Label && widget.text == 'Activity',
+    final latest = find.byWidgetPredicate(
+      (widget) => widget is Label && widget.text == latestActivityLabel,
     );
-    expect(find.text('Propose a change'), findsOneWidget);
+    expect(latest, findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('Propose a change')).dy,
-      lessThan(tester.getTopLeft(activity).dy),
-      reason: 'a phone still reaches the revision entry before the timeline',
+      tester.getTopLeft(latest).dy,
+      lessThan(tester.getTopLeft(find.byType(Tabs)).dy),
+      reason: 'what just happened is above the fold on a narrow window too',
     );
+    // The revision entry is in the Plan tab, which the timeline now precedes.
+    await openTab(tester, 'Plan');
+    expect(find.text('Propose a change'), findsOneWidget);
   });
 
   testWidgets('an item a daemon update holds is waiting, not running', (

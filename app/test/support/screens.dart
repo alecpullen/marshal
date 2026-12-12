@@ -2198,14 +2198,36 @@ final screens = <ScreenCase>[
     name: 'work item · a rejected report',
     ready: () => _workItemScreen(
       decisionKind: 'worker_failed',
-      status: _workItemStatus(cause: 'report_rejected', next: 'publish'),
+      legible: true,
+      status: _workItemStatus(
+        cause: 'report_rejected',
+        next: 'publish',
+        unpushed: 2,
+        unpushedKnown: true,
+        worker: const contract.FactoryWorkerStatus(
+          agentID: 'agent-imp',
+          role: 'implementer',
+          state: 'parked',
+        ),
+      ),
     ),
     states: {
       for (final state in requiredStates)
         state: () => _workItemScreen(
           state: state,
           decisionKind: 'worker_failed',
-          status: _workItemStatus(cause: 'report_rejected', next: 'publish'),
+          legible: true,
+          status: _workItemStatus(
+            cause: 'report_rejected',
+            next: 'publish',
+            unpushed: 2,
+            unpushedKnown: true,
+            worker: const contract.FactoryWorkerStatus(
+              agentID: 'agent-imp',
+              role: 'implementer',
+              state: 'parked',
+            ),
+          ),
         ),
     },
   ),
@@ -2213,6 +2235,7 @@ final screens = <ScreenCase>[
     name: 'work item · GitHub unreachable',
     ready: () => _workItemScreen(
       decisionKind: 'ci_unavailable',
+      legible: true,
       status: _workItemStatus(cause: 'forge_unreachable', next: 'publish'),
     ),
     states: {
@@ -2220,6 +2243,7 @@ final screens = <ScreenCase>[
         state: () => _workItemScreen(
           state: state,
           decisionKind: 'ci_unavailable',
+          legible: true,
           status: _workItemStatus(cause: 'forge_unreachable', next: 'publish'),
         ),
     },
@@ -2228,6 +2252,7 @@ final screens = <ScreenCase>[
     name: 'work item · rounds used up',
     ready: () => _workItemScreen(
       decisionKind: 'exhausted',
+      legible: true,
       status: _workItemStatus(
         next: 'implement',
         nextRound: 3,
@@ -2239,6 +2264,7 @@ final screens = <ScreenCase>[
         state: () => _workItemScreen(
           state: state,
           decisionKind: 'exhausted',
+          legible: true,
           status: _workItemStatus(
             next: 'implement',
             nextRound: 3,
@@ -3289,6 +3315,7 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 contract.FactoryItem _workItem({
   String decisionKind = 'question',
   bool pull = false,
+  bool legible = false,
 }) => contract.FactoryItem.fromJson({
   'id': 'item-8',
   'title': 'Work item thread',
@@ -3398,7 +3425,22 @@ contract.FactoryItem _workItem({
           },
         ]
       : <Object?>[],
-  'effects': <Object?>[],
+  'effects': legible
+      ? <Object?>[
+          {
+            'id': 'effect-implementer',
+            'kind': 'implement',
+            'status': 'completed',
+            'workerRole': 'implementer',
+            'round': 1,
+            'approvalRevision': 1,
+            'worker': null,
+            'expectedHead': 'head-1',
+            'expectedBase': 'base-1',
+            'createdAt': '2026-11-17T03:50:00Z',
+          },
+        ]
+      : <Object?>[],
   'decision': {
     'id': 'decision-1',
     'kind': decisionKind,
@@ -3407,26 +3449,94 @@ contract.FactoryItem _workItem({
     'effectId': 'effect-implementer',
     'createdAt': '2026-11-17T04:05:00Z',
   },
-  'history': <Object?>[
-    {
-      'sequence': 1,
-      'at': '2026-11-17T03:40:00Z',
-      'kind': 'created',
-      'message': 'the draft was created',
-      'effectId': '',
-    },
-    {
-      'sequence': 2,
-      'at': '2026-11-17T03:50:00Z',
-      'kind': 'implement_started',
-      'message': 'the implementer started',
-      'effectId': 'effect-implementer',
-    },
-  ],
+  'history': legible
+      ? _legibilityHistory(decisionKind)
+      : <Object?>[
+          {
+            'sequence': 1,
+            'at': '2026-11-17T03:40:00Z',
+            'kind': 'created',
+            'message': 'the draft was created',
+            'effectId': '',
+          },
+          {
+            'sequence': 2,
+            'at': '2026-11-17T03:50:00Z',
+            'kind': 'implement_started',
+            'message': 'the implementer started',
+            'effectId': 'effect-implementer',
+          },
+        ],
   'createdAt': '2026-11-17T03:40:00Z',
   'approvedAt': '2026-11-17T03:45:00Z',
   'updatedAt': '2026-11-17T04:05:00Z',
 });
+
+/// What the bridge wrote when [decisionKind] stopped the item, in the
+/// fixture's own words: the evidence a stop card and an activity entry keep
+/// beside their sentence (factory-legibility D7).
+String _legibilityReason(String decisionKind) => switch (decisionKind) {
+  'ci_unavailable' => 'forge API returned 502',
+  'exhausted' => 'every allowed round finished without a clean review',
+  _ => "the implementer's report was rejected: a narration is required",
+};
+
+/// A history long enough for the page to show five entries and offer Show all
+/// (factory-legibility D6, D7), with the kinds D7 words among them: the draft,
+/// the implementer's start, the step that finished, the pull request, the
+/// conflict it met, the worker parked, and the decision the item stopped on.
+List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
+  {
+    'sequence': 1,
+    'at': '2026-11-17T03:40:00Z',
+    'kind': 'created',
+    'message': 'the draft was created',
+    'effectId': '',
+  },
+  {
+    'sequence': 2,
+    'at': '2026-11-17T03:50:00Z',
+    'kind': 'implement_started',
+    'message': 'the implementer started',
+    'effectId': 'effect-implementer',
+  },
+  {
+    'sequence': 3,
+    'at': '2026-11-17T03:55:00Z',
+    'kind': 'effect_completed',
+    'message': 'implement',
+    'effectId': 'effect-implementer',
+  },
+  {
+    'sequence': 4,
+    'at': '2026-11-17T03:56:00Z',
+    'kind': 'pr_opened',
+    'message': 'delivery pull request #412 opened',
+    'effectId': 'effect-implementer',
+  },
+  {
+    'sequence': 5,
+    'at': '2026-11-17T03:57:00Z',
+    'kind': 'pr_conflicting',
+    'message': 'delivery PR #412 conflicts with main; resuming the implementer '
+        'to merge main',
+    'effectId': 'effect-implementer',
+  },
+  {
+    'sequence': 6,
+    'at': '2026-11-17T04:00:00Z',
+    'kind': 'parked_waiting',
+    'message': 'publish',
+    'effectId': 'effect-implementer',
+  },
+  {
+    'sequence': 7,
+    'at': '2026-11-17T04:05:00Z',
+    'kind': decisionKind,
+    'message': _legibilityReason(decisionKind),
+    'effectId': 'effect-implementer',
+  },
+];
 
 /// The work item's thread, or one of its §7 states.
 ///
@@ -3438,10 +3548,11 @@ Widget _workItemScreen({
   String decisionKind = 'question',
   contract.FactoryItemStatus? status,
   bool adoptHead = false,
+  bool legible = false,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
-    _workItem(decisionKind: decisionKind, pull: adoptHead),
+    _workItem(decisionKind: decisionKind, pull: adoptHead, legible: legible),
     status: status,
   ),
   state: state,
@@ -3463,14 +3574,20 @@ contract.FactoryItemStatus _workItemStatus({
   String next = '',
   int nextRound = 0,
   bool retryNeedsRounds = false,
+  int unpushed = 0,
+  bool unpushedKnown = false,
+  String mergeable = '',
+  contract.FactoryWorkerStatus? worker,
 }) => contract.FactoryItemStatus(
   itemID: 'item-8',
   cause: cause,
   next: next,
   nextRound: nextRound,
   retryNeedsRounds: retryNeedsRounds,
-  unpushed: 0,
-  unpushedKnown: false,
+  unpushed: unpushed,
+  unpushedKnown: unpushedKnown,
+  mergeable: mergeable,
+  worker: worker,
   observedAt: '2026-11-17T04:05:00Z',
   waitingSince: '2026-11-17T04:05:00Z',
 );

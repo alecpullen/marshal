@@ -310,6 +310,32 @@ void main() {
     expect(model.items.single.id, 'w2');
   });
 
+  test('a destination with no events cannot be saved', () async {
+    final model = NotificationsModel.fixture();
+    addTearDown(model.dispose);
+    model.edit(NotificationsModel.blank());
+    model.change(NotificationsModel.blank().copyWith(events: const []));
+
+    await model.save();
+
+    expect(model.saveState, SaveState.failed);
+    expect(
+      model.saveError,
+      'Choose at least one event, or remove the webhook.',
+    );
+    // Nothing was written, so no destination that hears nothing exists.
+    expect(model.items, isEmpty);
+  });
+
+  test('a webhook with no events says it receives nothing', () {
+    const row = NotifyRow(
+      id: 'w1',
+      url: 'https://hooks.example/one',
+      events: [],
+    );
+    expect(row.eventsLabel, 'No events: nothing is sent');
+  });
+
   group('a test delivery', () {
     test('records each target, and a failure never reads accepted', () async {
       final transport = Scripted({

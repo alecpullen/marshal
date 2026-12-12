@@ -357,20 +357,20 @@ This decision says what each part becomes.
 
 ## Order
 
-To be planned after legibility plans 3 and 5, which are queued now:
+Plans in [`plans/`](plans/README.md), rows 28–32. The app plans run after
+legibility plans 3 and 5, which are queued now:
 
 - D5's modal reuses legibility 3's Now panel and D7 activity sentences.
 - D3's Now cell reuses legibility 2's stop-card titles.
 - Legibility 5 renames "work order" to "work item".
 
-A likely split:
-
 | Plan | Runs after |
 |---|---|
-| 1. `waitingOn` and `waitingSince` on the status projection, and the timeline route (Go) | Legibility 1 (merged) |
-| 2. `TimeTrack` in the kit and `Tip` on tap: the document, the gallery and the goldens, narrow included | Nothing |
-| 3. The attention list with its groupings, its narrow rows, and the health line (app) | 1, legibility 5 |
-| 4. The item modal with pin to side, the narrow bottom sheet and `/floor?item=` (app), replacing the inspector | 1, 2, 3, legibility 3 |
-| 5. The Timeline view, wide and narrow (app) | 2, 4 |
+| [1. Who an item waits on, and its timeline (Go)](plans/2026-12-12-floor-attention-1-waiting-and-timeline-plan.md) | Legibility 1 (merged) |
+| [2. `TimeTrack`, and tips that open on tap](plans/2026-12-12-floor-attention-2-timetrack-and-tap-tips-plan.md) | Nothing; may run beside 1 |
+| [3. The attention list, its groupings and the health line](plans/2026-12-12-floor-attention-3-attention-list-plan.md) | 1, 2, legibility 3 and 5 |
+| [4. The item modal, pin to side, the narrow sheet and `/floor?item=`](plans/2026-12-12-floor-attention-4-item-modal-and-pin-plan.md) | 3 |
+| [5. The Timeline view, and the assembly line's retirement](plans/2026-12-12-floor-attention-5-timeline-view-plan.md) | 4 |
 
-Every app plan carries D10 for its own surfaces. Narrow is not a later pass.
+Every app plan carries D10: its narrow layout, its 44 targets, and the
+overflow tests at 390, 800 and 1440 wide and at text scale 2.

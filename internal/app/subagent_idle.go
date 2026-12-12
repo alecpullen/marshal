@@ -294,6 +294,10 @@ func (g *subagentIdleGate) lifecycleMutationDeps(commands *conversationCommandSe
 	return subagentwork.MutationDeps{
 		Idle:     g,
 		Snapshot: subagentSnapshotAt(g.state),
+		// A cleaned-up subagent worktree leaves a snapshot store nothing will
+		// ever capture into again; sealing it is what keeps those stores from
+		// pinning the global snapshot budget until every capture is refused.
+		SealSnapshots: subagentSealSnapshots(g.state),
 		Rescan: func(root string) {
 			// Root-specific, like every other rescan: a live language server is
 			// only re-synced for the workspace it actually serves, so an

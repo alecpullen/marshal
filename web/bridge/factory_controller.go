@@ -3251,6 +3251,12 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		}
 	}
 	if i.Decision != nil {
+		// A worker step an earlier build refused because a restart took the
+		// worker's runtime is not a question for the person: the worker's saved
+		// session resumes into the step.
+		if _, settled, err := c.settleRestartRefusal(i, obs); err != nil || settled {
+			return err
+		}
 		// An item that stopped for the person gives back its slot and lane
 		// while it waits: its worker is parked with the step the item resumes
 		// into, and a worker whose idleness the observation cannot confirm is
@@ -3707,6 +3713,17 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// started, so there is no outcome to be unsure of and nothing for a
 			// person to decide.
 			return c.settleNotStarted(dispatched, e, runErr)
+		}
+		if lost, ok := factoryWorkerRestarted(runErr); ok {
+			// The item's own worker lost its runtime to a daemon restart and its
+			// saved session is intact: the step never started, so the worker is
+			// parked and resumed rather than the step failed for a person.
+			if e.Worker != nil && lost.AgentID == e.Worker.AgentID && e.Delegated == nil && (e.Kind == "implement" || e.Kind == "review") {
+				if err := c.settleRestartedWorker(dispatched, e); err == nil || !errors.Is(err, ErrFactoryConflict) {
+					return err
+				}
+			}
+			runErr = fmt.Errorf("%w: %v", ErrFactoryRefused, runErr)
 		}
 		out.Error = runErr.Error()
 		out.EffectID = e.ID

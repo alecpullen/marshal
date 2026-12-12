@@ -203,7 +203,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryWorkerRestarted(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -227,6 +227,12 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	}
 	rt, err := w.fleet.runtimeForAgent(worker.AgentID)
 	if err != nil {
+		if errors.Is(err, ErrUnknownAgent) && a.Interrupted && a.SessionID != "" && a.SessionID == worker.SessionID {
+			// A restart took this worker's process and nothing has sent it a
+			// turn: its agent is the item's own, interrupted, with the saved
+			// session the journal names. The controller parks and resumes it.
+			return result, &FactoryWorkerRestartedError{AgentID: worker.AgentID}
+		}
 		return result, err
 	}
 	if worker.SessionID == "" || worker.SessionID != w.fleet.sessionIDFor(rt) {
@@ -1149,7 +1155,7 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 		rt, err := w.fleet.runtimeForAgent(worker.AgentID)
 		if err != nil {
-			if errors.Is(err, ErrUnknownAgent) && a.Interrupted {
+			if errors.Is(err, ErrUnknownAgent) && a.Interrupted && a.SessionID != "" {
 				obs.AbsentWorkers = append(obs.AbsentWorkers, worker.AgentID)
 			}
 			continue

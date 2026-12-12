@@ -41,10 +41,13 @@ type EgressAgentPolicy struct {
 	PreviewPorts []int `json:"previewPorts,omitempty"`
 }
 
-// EgressInjection is one injected header; Value is already formatted.
+// EgressInjection is one injected header; Value is already formatted. AllowHTTP
+// is the workspace's explicit opt-in for putting the value on a cleartext
+// http:// request or a port other than 443; the proxy refuses both without it.
 type EgressInjection struct {
-	Header string `json:"header"`
-	Value  string `json:"value"`
+	Header    string `json:"header"`
+	Value     string `json:"value"`
+	AllowHTTP bool   `json:"allowHttp,omitempty"`
 }
 
 // EgressRecord is one connection (or plain request) the proxy handled.

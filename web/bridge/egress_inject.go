@@ -104,6 +104,13 @@ func (p *EgressProxy) connectInjected(w http.ResponseWriter, r *http.Request, ag
 			writeSimpleResponse(tlsConn, http.StatusForbidden, "egress policy changed")
 			break
 		}
+		if port != 443 && !inj.AllowHTTP && !p.allowNon443InjectForTest.Load() {
+			// The connection was admitted before a policy change, or the
+			// injection for this host arrived with a narrower scope: either
+			// way the credential does not cross this port.
+			writeSimpleResponse(tlsConn, http.StatusForbidden, "refusing to send the credential for this host on this port")
+			break
+		}
 		if req.Header.Get("Upgrade") != "" {
 			writeSimpleResponse(tlsConn, http.StatusNotImplemented, "upgrades are not supported on injected hosts")
 			break

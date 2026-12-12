@@ -75,10 +75,13 @@ type WSFile struct {
 	Readonly bool   `json:"readonly,omitempty"`
 }
 
+// WSInject is one [secrets.inject] entry. AllowHTTP is the workspace's own
+// opt-in for putting the credential on cleartext HTTP or a non-443 port.
 type WSInject struct {
-	Ref    string `json:"ref"`
-	Header string `json:"header,omitempty"`
-	Format string `json:"format,omitempty"`
+	Ref       string `json:"ref"`
+	Header    string `json:"header,omitempty"`
+	Format    string `json:"format,omitempty"`
+	AllowHTTP bool   `json:"allowHttp,omitempty"`
 }
 
 type WSNetwork struct {

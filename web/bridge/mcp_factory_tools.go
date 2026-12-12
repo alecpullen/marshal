@@ -160,6 +160,12 @@ type factoryToolFailure struct {
 	Field            string `json:"field,omitempty"`
 	Receipt          string `json:"receipt,omitempty"`
 	ReceiptExpiresAt string `json:"receiptExpiresAt,omitempty"`
+	// Summary is the operation in the bridge's own words, present only on a
+	// user_direction_required failure: one sentence naming the action and the
+	// items it acts on, so the confirmation a person reads says what it does
+	// (factory-manager design D5). Every other failure carries none, so those
+	// results marshal exactly as they always did.
+	Summary string `json:"summary,omitempty"`
 }
 
 // factoryFailureOf classifies one service error into the domain failure a
@@ -189,6 +195,7 @@ func factoryFailureOf(err error) factoryToolFailure {
 		if errors.As(err, &challenge) {
 			failure.Receipt = challenge.Receipt
 			failure.ReceiptExpiresAt = challenge.ExpiresAt.UTC().Format(time.RFC3339)
+			failure.Summary = challenge.Summary
 		}
 		return failure
 	case errors.Is(err, errFactoryDenied), errors.Is(err, ErrFactoryNotFound):
@@ -1268,6 +1275,7 @@ func (s *Server) factoryToolSubmissionApprove(r *http.Request, c MCPClient, proj
 		return s.factoryAuth.WithAuthorizedMarshalUserDirection(binding, item.RepoID,
 			factoryCapabilityApproveAndQueue, marshalUserDirectionReceiptID(r),
 			marshalUserDirectionTarget(item.ID, item.Version, ""), requestID,
+			factoryActSummary("approve", []FactoryItem{item}, factorySummaryArgs{}),
 			func(p factoryPrincipal) (FactoryItem, error) {
 				p.RequestID = requestID
 				return s.factory.CommandAuthorized(r.Context(), item.ID, cmd, p)
@@ -1861,7 +1869,8 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(principal.Binding, factoryCapabilityApproveAndQueue,
-			marshalUserDirectionReceiptID(r), target, a.RequestID, apply)
+			marshalUserDirectionReceiptID(r), target, a.RequestID,
+			factoryActSummary("approve", items, factorySummaryArgs{}), apply)
 	} else {
 		saved, err = s.factoryAuth.WithAuthorizedListMutation(c.ID, a.ProjectID, repos, factoryCapabilityApproveAndQueue,
 			func(stored string) ([]FactoryItem, error) {
@@ -1995,6 +2004,7 @@ func (s *Server) factoryToolAnswerQuestion(w http.ResponseWriter, r *http.Reques
 		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID, capability,
 			marshalUserDirectionReceiptID(r),
 			marshalUserDirectionTarget(a.ItemID, a.ExpectedVersion, a.DecisionID), a.RequestID,
+			factoryActSummary("answer", []FactoryItem{item}, factorySummaryArgs{}),
 			func(p factoryPrincipal) (FactoryItem, error) {
 				p.RequestID = a.RequestID
 				return s.factory.CommandAuthorized(r.Context(), a.ItemID, cmd, p)
@@ -2083,6 +2093,7 @@ func (s *Server) factoryToolAccept(w http.ResponseWriter, r *http.Request, c MCP
 		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,
 			factoryCapabilityApproveAndQueue, marshalUserDirectionReceiptID(r),
 			marshalUserDirectionTarget(a.ItemID, a.ExpectedVersion, a.DecisionID), a.RequestID,
+			factoryActSummary("accept", []FactoryItem{item}, factorySummaryArgs{}),
 			func(p factoryPrincipal) (FactoryItem, error) {
 				p.RequestID = a.RequestID
 				return s.factory.CommandAuthorized(r.Context(), a.ItemID, cmd, p)
@@ -2784,6 +2795,15 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		versions = append(versions, a.Items[n].ExpectedVersion)
 	}
 	target := marshalUserDirectionListTarget(ids, versions, action, strings.TrimSpace(a.Reason))
+	// The sentence the person's confirmation shows: the action and the items,
+	// in the bridge's words (design D5). A call naming one item also says how
+	// many rounds it grants and which head it adopts, because those are what the
+	// person is agreeing to.
+	summaryArgs := factorySummaryArgs{}
+	if len(a.Items) == 1 {
+		summaryArgs = factorySummaryArgs{Rounds: a.Items[0].Rounds, Head: a.Items[0].Head}
+	}
+	summary := factoryActSummary(action, items, summaryArgs)
 	apply := func(p factoryPrincipal) ([]FactoryItem, error) {
 		return s.factoryToolActApply(r.Context(), action, a, items, commands, p)
 	}
@@ -2796,7 +2816,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 			return
 		}
 		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(principal.Binding, factoryCapabilityOperate,
-			marshalUserDirectionReceiptID(r), target, a.RequestID, apply)
+			marshalUserDirectionReceiptID(r), target, a.RequestID, summary, apply)
 	} else {
 		saved, err = s.factoryAuth.WithAuthorizedListMutation(c.ID, a.ProjectID, repos, factoryCapabilityOperate,
 			func(authority string) ([]FactoryItem, error) {

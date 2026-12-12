@@ -2696,7 +2696,7 @@ func confirmMarshalUserDirection(ctx context.Context, state *session.State, chal
 	if action == "" || target == "" || strings.TrimSpace(requestID) == "" || projectID == "" {
 		return "", fmt.Errorf("%w: the refused operation names no identity to confirm", mcp.ErrMarshalStudioUnauthorized)
 	}
-	if !requestMarshalUserDirectionApproval(ctx, state, action, target) {
+	if !requestMarshalUserDirectionApproval(ctx, state, action, target, challenge.Summary) {
 		return "", errors.New("marshal studio: the operation was not directed")
 	}
 	if _, err := state.ConfirmUserDirection(session.UserDirectionRequest{
@@ -2722,9 +2722,20 @@ func confirmMarshalUserDirection(ctx context.Context, state *session.State, chal
 // session's existing approval surface and waits for the person's answer. It
 // mirrors the subagent consent path: the same PendingToolCall mechanism, the
 // same panel, and the same cancellation behaviour.
-func requestMarshalUserDirectionApproval(ctx context.Context, state *session.State, action, target string) bool {
+//
+// summary is the endpoint's own sentence for the operation — the action and the
+// items by title — and it is what the person reads as the reason, because a
+// confirmation that says "Retry *Floor attention 3* with 2 more rounds" says
+// what it does and one that repeats the arguments does not. An endpoint that
+// words none leaves the sentence this has always shown, and the arguments stay
+// beneath it either way.
+func requestMarshalUserDirectionApproval(ctx context.Context, state *session.State, action, target, summary string) bool {
 	if ctx.Err() != nil {
 		return false
+	}
+	reason := "Marshal Studio asks you to direct this factory operation."
+	if words := strings.TrimSpace(summary); words != "" {
+		reason = words
 	}
 	ch := make(chan session.UserApprovalDecision, 1)
 	state.SetPendingApproval(&session.PendingToolCall{
@@ -2732,7 +2743,7 @@ func requestMarshalUserDirectionApproval(ctx context.Context, state *session.Sta
 		Name:         "mcp." + mcp.MarshalStudioServerName + "." + action,
 		Args:         target,
 		Risk:         string(registry.RiskWorkspaceWrite),
-		Reason:       "Marshal Studio asks you to direct this factory operation.",
+		Reason:       reason,
 		ResponseChan: ch,
 	})
 	defer state.SetPendingApproval(nil)

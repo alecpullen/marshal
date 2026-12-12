@@ -735,6 +735,12 @@ var errMarshalUserDirectionRequired = errors.New("user direction required")
 type marshalUserDirectionChallenge struct {
 	Receipt   string
 	ExpiresAt time.Time
+	// Summary is one sentence the bridge words from the operation itself — the
+	// action and the items' titles — so the confirmation a person reads says
+	// what it does instead of only naming a tool and its arguments
+	// (factory-manager design D5). It is absent when the bridge has nothing to
+	// word, and a client then shows its own.
+	Summary string
 }
 
 func (c *marshalUserDirectionChallenge) Error() string {
@@ -763,6 +769,10 @@ type marshalUserDirectionReceipt struct {
 	action     string
 	target     string
 	requestID  string
+	// summary is the sentence the challenge carried when it was minted, kept so
+	// a second attempt at the same operation is challenged with the same words
+	// rather than an empty one.
+	summary string
 }
 
 // covers reports whether this receipt was minted for exactly this operation.
@@ -819,7 +829,7 @@ func marshalUserDirectionListTarget(itemIDs []string, versions []uint64, argumen
 // A presented receipt is consumed by the attempt that presents it, so it can
 // never be replayed: a consumed, expired, mismatched or generation-stale receipt
 // is a denial like every other, and nothing is journalled for it.
-func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirection(binding MarshalSessionBinding, repoID, capability, receiptID, target, requestID string, fn func(factoryPrincipal) (FactoryItem, error)) (FactoryItem, error) {
+func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirection(binding MarshalSessionBinding, repoID, capability, receiptID, target, requestID, summary string, fn func(factoryPrincipal) (FactoryItem, error)) (FactoryItem, error) {
 	if fn == nil {
 		return FactoryItem{}, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
 	}
@@ -828,7 +838,7 @@ func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirection(binding Marsha
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	principal, err := a.admitMarshalUserDirectionLocked(binding, capability, receiptID, target, requestID)
+	principal, err := a.admitMarshalUserDirectionLocked(binding, capability, receiptID, target, requestID, summary)
 	if err != nil {
 		return FactoryItem{}, err
 	}
@@ -844,7 +854,7 @@ func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirection(binding Marsha
 // is spent by the single attempt that presents it. Nothing else about the
 // admission changes: standing authority runs the list at once, a user-directed
 // one needs its receipt, and the policy lock is held across the write.
-func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirectionList(binding MarshalSessionBinding, capability, receiptID, target, requestID string, fn func(factoryPrincipal) ([]FactoryItem, error)) ([]FactoryItem, error) {
+func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirectionList(binding MarshalSessionBinding, capability, receiptID, target, requestID, summary string, fn func(factoryPrincipal) ([]FactoryItem, error)) ([]FactoryItem, error) {
 	if fn == nil {
 		return nil, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
 	}
@@ -853,7 +863,7 @@ func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirectionList(binding Ma
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	principal, err := a.admitMarshalUserDirectionLocked(binding, capability, receiptID, target, requestID)
+	principal, err := a.admitMarshalUserDirectionLocked(binding, capability, receiptID, target, requestID, summary)
 	if err != nil {
 		return nil, err
 	}
@@ -863,8 +873,10 @@ func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirectionList(binding Ma
 // admitMarshalUserDirectionLocked is the admission both entry points share: it
 // resolves the principal under the policy lock and decides what admits the
 // operation — the store's standing authority, a receipt this bridge minted for
-// exactly this target, or a challenge. The caller holds the policy lock.
-func (a *factoryMCPAuthorizer) admitMarshalUserDirectionLocked(binding MarshalSessionBinding, capability, receiptID, target, requestID string) (factoryPrincipal, error) {
+// exactly this target, or a challenge. summary is the sentence the challenge
+// carries, so a person's confirmation says what it does; it selects nothing and
+// is never evidence. The caller holds the policy lock.
+func (a *factoryMCPAuthorizer) admitMarshalUserDirectionLocked(binding MarshalSessionBinding, capability, receiptID, target, requestID, summary string) (factoryPrincipal, error) {
 	principal, err := a.admitMarshalLocked(binding, capability)
 	if err != nil {
 		return factoryPrincipal{}, err
@@ -888,7 +900,7 @@ func (a *factoryMCPAuthorizer) admitMarshalUserDirectionLocked(binding MarshalSe
 		principal.AuthorityOrigin = factoryAuthorityOriginVerifiedUserDirected
 		return principal, nil
 	}
-	return factoryPrincipal{}, a.challengeUserDirectionsLocked(binding, capability, target, requestID)
+	return factoryPrincipal{}, a.challengeUserDirectionsLocked(binding, capability, target, requestID, summary)
 }
 
 // consumeUserDirectionLocked verifies one presented receipt against exactly
@@ -919,7 +931,7 @@ func (a *factoryMCPAuthorizer) consumeUserDirectionLocked(id string, binding Mar
 // minting one only when no unspent receipt already covers it: two attempts at
 // one operation must not ask a person twice, and only one confirmation is owed.
 // The caller holds the policy lock.
-func (a *factoryMCPAuthorizer) challengeUserDirectionsLocked(binding MarshalSessionBinding, action, target, requestID string) error {
+func (a *factoryMCPAuthorizer) challengeUserDirectionsLocked(binding MarshalSessionBinding, action, target, requestID, summary string) error {
 	now := a.timestamp()
 	kept := a.userDirection[:0]
 	for _, receipt := range a.userDirection {
@@ -932,7 +944,7 @@ func (a *factoryMCPAuthorizer) challengeUserDirectionsLocked(binding MarshalSess
 	a.userDirection = kept
 	for _, receipt := range a.userDirection {
 		if receipt.covers(binding, action, target, requestID) {
-			return &marshalUserDirectionChallenge{Receipt: receipt.id, ExpiresAt: receipt.expiresAt}
+			return &marshalUserDirectionChallenge{Receipt: receipt.id, ExpiresAt: receipt.expiresAt, Summary: receipt.summary}
 		}
 	}
 	id, err := newMarshalUserDirectionID()
@@ -951,9 +963,10 @@ func (a *factoryMCPAuthorizer) challengeUserDirectionsLocked(binding MarshalSess
 		action:     action,
 		target:     target,
 		requestID:  requestID,
+		summary:    summary,
 	}
 	a.userDirection = append(a.userDirection, receipt)
-	return &marshalUserDirectionChallenge{Receipt: receipt.id, ExpiresAt: receipt.expiresAt}
+	return &marshalUserDirectionChallenge{Receipt: receipt.id, ExpiresAt: receipt.expiresAt, Summary: summary}
 }
 
 // pendingUserDirections reports how many unspent receipts this bridge holds. It

@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -204,4 +205,81 @@ func factoryDecisionNeed(i FactoryItem) string {
 		}
 	}
 	return ""
+}
+
+// factorySummaryArgs is what a confirmation's sentence needs of the call's own
+// arguments, beyond the action and the items.
+type factorySummaryArgs struct {
+	// Rounds is how many rounds a retry grants.
+	Rounds int
+	// Head is the head an adoption names, when the caller named one.
+	Head string
+}
+
+// factoryActSummary words one operation for the person who confirms it
+// (factory-manager design D5): the action, and the items it acts on by title,
+// because a title is what a person knows an item by and an id is not.
+//
+// The bridge words it, not the session: the session sees the tool's name and
+// its arguments as text, and "factory_act items=[{itemId: …}]" tells a person
+// nothing about what they are about to do. A sentence built from the operation
+// is the same sentence whichever client is showing it.
+func factoryActSummary(action string, items []FactoryItem, args factorySummaryArgs) string {
+	if len(items) == 0 {
+		return ""
+	}
+	verb, noun := factoryActionWords(action)
+	if len(items) > 1 {
+		names := make([]string, 0, len(items))
+		for _, item := range items {
+			names = append(names, "*"+item.Title+"*")
+		}
+		return fmt.Sprintf("%s %d %s: %s", verb, len(items), noun, strings.Join(names, ", "))
+	}
+	title := "*" + items[0].Title + "*"
+	switch action {
+	case "retry":
+		if args.Rounds > 0 {
+			rounds := "rounds"
+			if args.Rounds == 1 {
+				rounds = "round"
+			}
+			return fmt.Sprintf("Retry %s with %d more %s", title, args.Rounds, rounds)
+		}
+		return "Retry " + title
+	case "adopt_head":
+		if head := strings.TrimSpace(args.Head); head != "" {
+			return fmt.Sprintf("Adopt head %s for %s", factorySeedShortSHA(head), title)
+		}
+		return "Adopt the pull request's head for " + title
+	}
+	return verb + " " + title
+}
+
+// factoryActionWords is how one action is said: the verb a sentence starts
+// with, and the noun its items are counted by.
+func factoryActionWords(action string) (verb, noun string) {
+	switch action {
+	case "retry":
+		return "Retry", "work items"
+	case "stop":
+		return "Stop", "work items"
+	case "reconcile":
+		return "Check again on", "work items"
+	case "drop_need":
+		return "Drop a need from", "work items"
+	case "adopt_head":
+		return "Adopt the head for", "work items"
+	case "recover":
+		return "Record the worker stopped for", "work items"
+	case "discard":
+		return "Discard", "drafts"
+	case "approve":
+		return "Approve and queue", "drafts"
+	case "answer":
+		return "Answer the question on", "items"
+	case "accept":
+		return "Accept the known findings on", "items"
+	}
+	return "Act on", "items"
 }

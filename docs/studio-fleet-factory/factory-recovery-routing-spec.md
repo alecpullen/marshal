@@ -377,7 +377,28 @@ is required, at least one additional round is required, and — only when the
 plan checkbox is ticked — a replacement plan is required. The route inputs are
 optional in every case.
 
-### 4.7 What this does not change
+### 4.7 The stop a step that keeps failing raises
+
+A retry is also an answer to a stop this spec did not previously know about:
+`repeated_failure` (journal-size design J3). When the factory is about to send
+an item a step of the same kind as its last three completed steps, and all
+three failed with the same error once commit IDs and numbers are masked, it
+raises that decision instead of sending it. The recovery block answers it with
+the same retry every other stop takes — no route change is required, and the
+retry's reason and rounds rules are D23's:
+
+- **Retry** sends the step again and journals the point the count starts from,
+  so the three failures it answered no longer count: three more identical
+  failures are needed before the factory asks again.
+- **Stop** stops the item, exactly as it does for every other stop.
+- The decision's reason names the step, the count and the last error as the
+  worker reported it, and the Studio's words for the kind are its title
+  ("Failing repeatedly") with that reason as the body.
+
+No other command changes. A path whose failure already raises its own decision
+never reaches three in a row, which is why this rule leaves it alone.
+
+### 4.8 What this does not change
 
 - The factory loop, its effect kinds, its state machine, its readiness gate,
   its draft-compensation path, the handoff contract, the workspace format and
@@ -392,6 +413,9 @@ optional in every case.
   narration.
 - The approval and grant history rules, the five-round default, the
   CI-acknowledgement rule and the PR description contract are unchanged.
+- The repeated-failure rule adds a stop; it changes no other step's derivation,
+  and it backs off no retry. A step that keeps failing stops at three; it is
+  not slowed down.
 
 ## 5. Contract sketch
 

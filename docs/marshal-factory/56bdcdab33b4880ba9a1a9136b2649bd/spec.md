@@ -79,6 +79,10 @@ over 64 MiB, the store rewrites it when it opens, before it serves anything.
 
 ### J3. A failure that repeats stops for a person
 
+**Done** — implemented by plan 3 of this design
+(`docs/marshal-factory/56bdcdab33b4880ba9a1a9136b2649bd/plan.md`). The design
+below is what shipped; the plan's report records how it was verified.
+
 When the factory is about to send an item a step of the same kind as its
 last three completed steps, and all three failed with the same error, it
 raises a `repeated_failure` decision instead.

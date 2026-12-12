@@ -9,6 +9,7 @@ import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
+import 'package:marshal_app/src/model/work_item_model.dart';
 
 import '../support/fake_bridge.dart';
 import 'support.dart';
@@ -1210,5 +1211,82 @@ void main() {
     // An item the bridge said nothing about is not held.
     expect(factory.isHeld('local', 'item-9'), isFalse);
     expect(factory.heldItems, {('local', 'item-1')});
+  });
+
+  test('a reconcile that changes nothing leaves an outcome', () async {
+    /// One recovery decision, as the bridge records one.
+    FactoryDecision recovery(String id, String reason) =>
+        FactoryDecision.fromJson({
+          'id': id,
+          'kind': 'recovery',
+          'question': '',
+          'reason': reason,
+          'effectId': 'effect-1',
+          'createdAt': '2026-11-17T09:40:00Z',
+        });
+    const reason = 'the seed may or may not have run';
+    final before = factoryItem(
+      id: 'item-1',
+      state: 'recovering',
+      decision: recovery('decision-1', reason),
+    );
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [before],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+
+    // The bridge takes the reconcile and re-raises the same decision under a
+    // new id: the item moved, but its decision did not change.
+    final bridge = fixture.bridges['local']!;
+    bridge.reply(
+      'POST',
+      '/api/factory/items/item-1/commands',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'item': factoryItem(
+            id: 'item-1',
+            state: 'recovering',
+            version: 2,
+            decision: recovery('decision-2', reason),
+          ).toJson(),
+        }),
+      ),
+    );
+
+    await factory.reconcile('local', 'item-1');
+
+    expect(factory.outcomeOf('local', 'item-1'), commandChangedNothing);
+
+    // A read that serves a newer version has moved past the answer, so the
+    // line goes (factory-legibility D5).
+    bridge.reply(
+      'GET',
+      '/api/factory/items',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'items': [
+            factoryItem(
+              id: 'item-1',
+              state: 'recovering',
+              version: 3,
+              decision: recovery('decision-2', reason),
+            ).toJson(),
+          ],
+        }),
+      ),
+    );
+    await factory.refresh('local');
+
+    expect(factory.outcomeOf('local', 'item-1'), isNull);
   });
 }

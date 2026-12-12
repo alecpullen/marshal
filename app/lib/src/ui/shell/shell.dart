@@ -4265,13 +4265,16 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     // The host's items go with the item, so a need's state and "Needed by" are
     // read from the items themselves rather than guessed (factory-queue
     // decision 7).
+    final store = widget.factory;
     final view = WorkItemView.of(
       host,
       item,
       items: widget.factory.items(host: host),
       held: widget.factory.isHeld(host, item.id),
+      // The bridge's derived status is what a stop card explains itself from
+      // (factory-legibility D1, D3).
+      status: store.statusOf(host, item.id),
     );
-    final store = widget.factory;
     final worker = _worker;
     final build = widget.threadStore;
     return WorkItemScreen(
@@ -4330,6 +4333,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       now: widget.now,
       pulls: pulls,
       conflict: _error ?? store.conflictOf(host, item.id),
+      outcome: store.outcomeOf(host, item.id),
       onRetry: widget.onRetry,
       onOpenItem: widget.onOpenItem,
       onDropNeed: (needID) =>
@@ -4934,8 +4938,15 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
     final order = widget.order;
     final host = order.host;
     final item = order.item;
-    final view = WorkItemView.of(host, item, held: order.held);
     final store = widget.factory;
+    final view = WorkItemView.of(
+      host,
+      item,
+      held: order.held,
+      // The bridge's derived status is what a stop card explains itself from
+      // (factory-legibility D1, D3).
+      status: store?.statusOf(host, item.id),
+    );
     final steerId = _steerSessionId(view);
 
     return FloorInspector(
@@ -4945,6 +4956,7 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       itemView: view,
       models: _models,
       conflict: _error ?? store?.conflictOf(host, item.id),
+      outcome: store?.outcomeOf(host, item.id),
       onAttachTui: widget.onAttachTui,
       onOpenTranscript: widget.onOpenTranscript,
       onApprove: store == null

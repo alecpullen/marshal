@@ -32,6 +32,7 @@ class ItemAsks extends StatefulWidget {
     required this.now,
     this.draft,
     this.conflict,
+    this.outcome,
     this.models = const [],
     this.onApprove,
     this.onAnswer,
@@ -59,6 +60,11 @@ class ItemAsks extends StatefulWidget {
   /// The bridge's refusal of the last action, in its own words: a conflict is
   /// not an error the person made.
   final String? conflict;
+
+  /// What a command the bridge took but that changed nothing said
+  /// (factory-legibility D5), or null when the item moved. It is a fact, not
+  /// an error, so it is drawn muted rather than in the error colour.
+  final String? outcome;
 
   /// The models the host serves, for the retry's picker. Empty leaves the
   /// current model the only choice, which is what an unreadable list is worth
@@ -129,6 +135,11 @@ class _ItemAsksState extends State<ItemAsks> {
   /// What the retry's fields hold now: the card's one action sends them.
   RecoveryChoice _choice = const RecoveryChoice();
 
+  /// Whether the person asked for the rounds and profile form on a card the
+  /// status did not make one (factory-legibility D4): the allowance is not
+  /// spent, so a retry is one click and changing it is an explicit choice.
+  bool _changing = false;
+
   /// The ask whose attestation is waiting for the person to confirm it.
   String? _attesting;
 
@@ -177,10 +188,13 @@ class _ItemAsksState extends State<ItemAsks> {
       _adopt(widget.draft);
     }
     // A new version has answered whatever was in flight, and with it any
-    // refusal the card was explaining.
+    // refusal the card was explaining. The form follows the status too: an
+    // item that moved on is drawn from its new status, not from a form the
+    // person opened for the one before (factory-legibility D4).
     if (old.item.version != widget.item.version) {
       _acceptError = null;
       _adoptError = null;
+      _changing = false;
     }
     _draft.settle(widget.item.version);
   }
@@ -211,11 +225,18 @@ class _ItemAsksState extends State<ItemAsks> {
     if (asks.isEmpty) return const SizedBox.shrink();
     final e = Ember.of(context);
     final conflict = widget.conflict;
+    final outcome = widget.outcome;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (conflict != null && conflict.isNotEmpty) ...[
           Text(conflict, style: e.small.tint(e.err)),
+          const SizedBox(height: Space.s8),
+        ],
+        // A command the bridge took but that changed nothing says so, muted:
+        // it is a fact about the answer, not a failure (factory-legibility D5).
+        if (outcome != null && outcome.isNotEmpty) ...[
+          Text(outcome, style: e.small.tint(e.muted)),
           const SizedBox(height: Space.s8),
         ],
         for (final ask in asks) ...[
@@ -295,7 +316,7 @@ class _ItemAsksState extends State<ItemAsks> {
         // The retry's fields belong to the one ask that retries; a failure
         // that only reconciles has no command that carries them (factory
         // decision 7).
-        if (_retries(ask)) ...[
+        if (_showsForm(ask)) ...[
           const SizedBox(height: Space.s12),
           RecoveryForm(
             models: widget.models,
@@ -324,11 +345,16 @@ class _ItemAsksState extends State<ItemAsks> {
     );
   }
 
-  /// Whether [ask] is the one that retries: the ask a failure builds, which is
-  /// the only one whose fields a command carries.
-  static bool _retries(model.Ask ask) =>
+  /// Whether [ask] is the one whose card shows the rounds and profile form:
+  /// the ask a failure builds, when the bridge says the allowance is spent or
+  /// the person asked to change them (factory-legibility D4).
+  ///
+  /// A retry that is not about rounds takes no form: the card's one action
+  /// sends it at once.
+  bool _showsForm(model.Ask ask) =>
       ask.kind == model.AskKind.recovery &&
-      ask.actions.any((action) => action.label == retryLabel);
+      ask.actions.any((action) => action.label == retryLabel) &&
+      (widget.item.retryNeedsRounds || _changing);
 
   /// Whether [ask] is the one that offers an adoption: the ownership conflict,
   /// whose head a person may have rebased by hand (factory decision 7).
@@ -370,7 +396,7 @@ class _ItemAsksState extends State<ItemAsks> {
         ask.kind == model.AskKind.decision &&
         action.kind == model.AskActionKind.reply &&
         _draft.answer.text.trim().isEmpty;
-    final problem = _retries(ask) && action.label == retryLabel
+    final problem = _showsForm(ask) && action.label == retryLabel
         ? retryProblem(_choice)
         : null;
     // What the bridge would say if this acceptance were sent, when it would
@@ -392,12 +418,18 @@ class _ItemAsksState extends State<ItemAsks> {
                     ? 'This decision names no need to drop'
                     : unanswered
                     ? _emptyAnswerNote
-                    : problem),
+                    // The model's own note says what the action does next
+                    // (factory-legibility D3).
+                    : problem ?? action.note),
     );
   }
 
   /// What a stop on known findings offers (design C5): accept and mark ready,
-  /// the existing retry as more rounds, and stop — and nothing else.
+  /// the retry, and stop — and nothing else. The retry is the model's own:
+  /// with rounds left it opens the form and sends what it holds, and with none
+  /// left it is one click that grants nothing, beside the action that opens
+  /// the form for a person who wants to change rounds or model
+  /// (factory-legibility D4).
   ///
   /// Every other ask keeps the actions the model built for it, less the ones
   /// this host cannot take.
@@ -410,17 +442,30 @@ class _ItemAsksState extends State<ItemAsks> {
           action,
     ];
     final convergence = _convergenceOf(ask);
-    if (convergence == null) return offered;
+    final actions = convergence == null
+        ? offered
+        : <model.AskAction>[
+            // A host that cannot accept draws no acceptance: a control that
+            // would do nothing is worse than one fewer answer (§7).
+            if (widget.onAccept != null)
+              model.AskAction(acceptLabel, primary: convergence.canAccept),
+            // The retry is the second answer here, so it is never the card's
+            // one primary: accept is, or nothing is while the bridge would
+            // refuse it.
+            for (final action in offered)
+              model.AskAction(
+                action.label,
+                kind: action.kind,
+                note: action.note,
+              ),
+            const model.AskAction(stopLabel),
+          ];
+    // The form is showing, so the action that opens it has nothing left to
+    // do (factory-legibility D4).
+    if (!_showsForm(ask)) return actions;
     return [
-      // A host that cannot accept draws no acceptance: a control that would
-      // do nothing is worse than one fewer answer (§7).
-      if (widget.onAccept != null)
-        model.AskAction(acceptLabel, primary: convergence.canAccept),
-      // The retry is the second answer here, so it is never the card's one
-      // primary: accept is, or nothing is while the bridge would refuse it.
-      for (final action in offered)
-        model.AskAction(action.label, kind: action.kind),
-      const model.AskAction(stopLabel),
+      for (final action in actions)
+        if (action.label != changeRetryLabel) action,
     ];
   }
 
@@ -542,10 +587,21 @@ class _ItemAsksState extends State<ItemAsks> {
             unawaited(_accept(context, ask));
           case adoptHeadLabel:
             unawaited(_adoptHead(context, ask));
+          // A retry and a wait are one click when the form is not showing:
+          // they grant no round, and the note says why the work goes on
+          // (factory-legibility D4). When it is showing, its fields are sent.
           case retryLabel:
+          case keepWaitingLabel:
+            final choice = _showsForm(ask)
+                ? _choice
+                : const RecoveryChoice(rounds: 0, note: retryNote);
             _run(ask.id, () async {
-              await widget.onRetryWork?.call(_choice);
+              await widget.onRetryWork?.call(choice);
             });
+          // The person asked for the rounds and profile form: it appears in
+          // place of the action, and nothing is sent (D4).
+          case changeRetryLabel:
+            setState(() => _changing = true);
           case checkAgainLabel:
           case continueLabel:
             _run(ask.id, () async {

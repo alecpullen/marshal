@@ -20,6 +20,7 @@ class FloorInspector extends StatefulWidget {
     this.itemView,
     this.models = const [],
     this.conflict,
+    this.outcome,
     this.onAttachTui,
     this.onOpenTranscript,
     this.onApprove,
@@ -41,6 +42,10 @@ class FloorInspector extends StatefulWidget {
   final WorkItemView? itemView;
   final List<ModelChoice> models;
   final String? conflict;
+
+  /// What a command the bridge took but that changed nothing said
+  /// (factory-legibility D5), or null when the item moved.
+  final String? outcome;
   final void Function(String command)? onAttachTui;
   final VoidCallback? onOpenTranscript;
   final Future<void> Function()? onApprove;
@@ -147,6 +152,7 @@ class _FloorInspectorState extends State<FloorInspector> {
                   item: itemView,
                   now: widget.now,
                   conflict: widget.conflict,
+                  outcome: widget.outcome,
                   models: widget.models,
                   onApprove: widget.onApprove,
                   onAnswer: widget.onAnswer,

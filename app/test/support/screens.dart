@@ -2206,6 +2206,62 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // The three stops the bridge can explain in words (factory-legibility D3):
+  // a report it could not read, a forge it cannot reach, and rounds it has
+  // spent. Each is built with the status the card reads its copy from.
+  ScreenCase(
+    name: 'work item · a rejected report',
+    ready: () => _workItemScreen(
+      decisionKind: 'worker_failed',
+      status: _workItemStatus(cause: 'report_rejected', next: 'publish'),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'worker_failed',
+          status: _workItemStatus(cause: 'report_rejected', next: 'publish'),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · GitHub unreachable',
+    ready: () => _workItemScreen(
+      decisionKind: 'ci_unavailable',
+      status: _workItemStatus(cause: 'forge_unreachable', next: 'publish'),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'ci_unavailable',
+          status: _workItemStatus(cause: 'forge_unreachable', next: 'publish'),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · rounds used up',
+    ready: () => _workItemScreen(
+      decisionKind: 'exhausted',
+      status: _workItemStatus(
+        next: 'implement',
+        nextRound: 3,
+        retryNeedsRounds: true,
+      ),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'exhausted',
+          status: _workItemStatus(
+            next: 'implement',
+            nextRound: 3,
+            retryNeedsRounds: true,
+          ),
+        ),
+    },
+  ),
   // A stop on known findings (design C5), the three states a person meets it
   // in: rounds that are not converging, the round allowance used up on a
   // finding no acceptance may pass, and a card whose acceptance the bridge
@@ -3395,21 +3451,42 @@ contract.FactoryItem _workItem({
 Widget _workItemScreen({
   StateKind? state,
   String decisionKind = 'question',
+  contract.FactoryItemStatus? status,
   bool adoptHead = false,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
     _workItem(decisionKind: decisionKind, pull: adoptHead),
+    status: status,
   ),
   state: state,
   now: shellNow,
-  // The profiles a retry may route the implementer to, as its host serves
+  // The models a retry may route the implementer to, as its host serves
   // them (factory decision 7).
   models: [
     ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
     ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
   ],
   onAdoptHead: adoptHead ? (_) async {} : null,
+);
+
+/// What the bridge derived about [_workItem], as a card reads it
+/// (factory-legibility D1): its cause, the step it continues into, and whether
+/// a retry must grant rounds.
+contract.FactoryItemStatus _workItemStatus({
+  String cause = '',
+  String next = '',
+  int nextRound = 0,
+  bool retryNeedsRounds = false,
+}) => contract.FactoryItemStatus(
+  itemID: 'item-8',
+  cause: cause,
+  next: next,
+  nextRound: nextRound,
+  retryNeedsRounds: retryNeedsRounds,
+  unpushed: 0,
+  unpushedKnown: false,
+  observedAt: '2026-11-17T04:05:00Z',
 );
 
 /// One finding a review recorded (design C5): the severity the bridge kept, the

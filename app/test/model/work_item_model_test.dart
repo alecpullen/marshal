@@ -334,12 +334,22 @@ void main() {
     ).single;
     expect(ask.kind, AskKind.recovery);
     expect(ask.id, 'item-1:recovery');
-    expect(ask.title, recoveryAskTitle);
-    expect(ask.body, 'the plan names two');
+    expect(ask.title, 'The factory lost track of the worker');
+    expect(
+      ask.body,
+      allOf(
+        contains('agent-1'),
+        contains(
+          'The factory said: the plan names '
+          'two',
+        ),
+      ),
+      reason: 'the bridge\u2019s own words follow the explanation as evidence',
+    );
     expect(ask.actions, [
       const AskAction(checkAgainLabel, primary: true),
       const AskAction(workerStoppedLabel),
-    ]);
+    ], reason: 'a recovery is read again or attested, never retried');
   });
 
   test('an attestation is offered only where a worker is named', () {
@@ -380,7 +390,10 @@ void main() {
     expect(ask.id, 'item-1:recovery');
     expect(ask.title, failedAskTitle);
     expect(ask.body, 'the plan names two');
-    expect(ask.actions, [const AskAction(retryLabel, primary: true)]);
+    expect(ask.actions, [
+      const AskAction(retryLabel, primary: true),
+      const AskAction(changeRetryLabel),
+    ]);
     expect(
       ask.actions.map((action) => action.label),
       isNot(contains('Answer')),
@@ -394,6 +407,144 @@ void main() {
       factoryItem(state: 'stopping', decision: decisionOf('worker_failed')),
     );
     expect(asks, isEmpty, reason: 'the work is being stopped, not continued');
+  });
+
+  /// A decision of [kind] whose reason is [reason], as the bridge records it.
+  FactoryDecision decisionSaying(String kind, String reason) =>
+      FactoryDecision.fromJson({
+        'id': 'decision-1',
+        'kind': kind,
+        'question': 'Which inspection?',
+        'reason': reason,
+        'effectId': 'effect-1',
+        'createdAt': '2026-11-17T09:40:00Z',
+      });
+
+  /// One item status as a card test writes one: the fields a card reads.
+  FactoryItemStatus statusOf({
+    String id = 'item-1',
+    String cause = '',
+    String next = '',
+    int nextRound = 0,
+    bool retryNeedsRounds = false,
+  }) => FactoryItemStatus(
+    itemID: id,
+    cause: cause,
+    next: next,
+    nextRound: nextRound,
+    retryNeedsRounds: retryNeedsRounds,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '2026-11-17T09:45:00Z',
+  );
+
+  test('a rejected report card explains and notes the next step', () {
+    final item = factoryItem(
+      state: 'needs_input',
+      decision: decisionSaying(
+        'worker_failed',
+        'factory worker result invalid: factory: completed implementer report '
+            'requires a narration',
+      ),
+      effects: [
+        FactoryEffect.fromJson({
+          'id': 'effect-1',
+          'kind': 'implement',
+          'status': 'failed',
+          'workerRole': 'implementer',
+          'round': 1,
+          'approvalRevision': 1,
+          'expectedHead': 'head-1',
+          'expectedBase': 'base-1',
+          'createdAt': '2026-11-17T09:10:00Z',
+        }),
+      ],
+    );
+    final ask = asksOf(
+      'local',
+      item,
+      status: statusOf(cause: 'report_rejected', next: 'publish'),
+    ).single;
+    expect(ask.title, "The worker's report couldn't be read");
+    expect(ask.body, startsWith("The implementer finished its turn"));
+    expect(
+      ask.body,
+      endsWith(
+        'The factory said: factory worker result invalid: factory: completed '
+        'implementer report requires a narration',
+      ),
+      reason: 'the bridge\u2019s own words follow the explanation as evidence',
+    );
+    expect(ask.actions.first.label, retryLabel);
+    expect(
+      ask.actions.first.note,
+      'Pushes the kept work, then waits for checks',
+      reason: 'the button says what the retry continues into',
+    );
+    expect(ask.actions.last, const AskAction(changeRetryLabel));
+  });
+
+  test('a ci_wait the bridge keeps raises no card', () {
+    // The bridge keeps a check wait and resumes it by itself as soon as the
+    // forge answers, so the Studio never asks anyone to press Keep waiting for
+    // a wait that is not theirs.
+    final asks = asksOf(
+      'local',
+      factoryItem(
+        state: 'needs_input',
+        decision: decisionSaying('ci_wait', 'checks still pending'),
+      ),
+      status: statusOf(next: 'review'),
+    );
+    expect(asks, isEmpty, reason: 'the item waits for its checks by itself');
+  });
+
+  test('ci_wait still has its D3 words', () {
+    // The wording stays for any surface that names a long check wait, even
+    // though a kept wait raises no card of its own.
+    final copy = stopCopyOf('ci_wait', '');
+    expect(copy.title, 'The checks are taking a long time');
+    expect(copy.explanation, 'Required checks are still pending.');
+    expect(nextStepNote('review', 0), 'Starts the review');
+  });
+
+  test('without a status the card still explains from the kind', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'needs_input',
+        decision: decisionSaying('exhausted', 'no clean review'),
+      ),
+    ).single;
+    expect(ask.title, 'The repair rounds are used up');
+    expect(ask.body, startsWith('Every allowed round finished'));
+    expect(
+      ask.actions.first.note,
+      isNull,
+      reason: 'a bridge that names no next step has no note to give',
+    );
+  });
+
+  test('recovery keeps its two actions', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'recovering',
+        decision: decisionSaying('recovery', 'the worker vanished'),
+        workers: [factoryWorker(agentId: 'agent-1')],
+      ),
+      status: statusOf(cause: 'recovery', next: 'publish'),
+    ).single;
+    expect(ask.title, 'The factory lost track of the worker');
+    expect(ask.actions, [
+      const AskAction(checkAgainLabel, primary: true),
+      const AskAction(workerStoppedLabel),
+    ], reason: 'a recovery is read again or attested, never retried');
+    expect(
+      ask.actions.map((action) => action.note),
+      everyElement(isNull),
+      reason: 'a recovery command continues nothing, so it has no next step',
+    );
   });
 
   test('an item with no decision keeps the stall it already asked about', () {
@@ -731,6 +882,85 @@ void main() {
       );
 
       expect(ChecksProgress.of(item).words, '1 of 1 check passed');
+    });
+  });
+
+  group('stop copy', () {
+    test('a rejected report names the worker and keeps the work', () {
+      final copy = stopCopyOf(
+        'worker_failed',
+        'report_rejected',
+        role: 'implementer',
+      );
+      expect(copy.title, "The worker's report couldn't be read");
+      expect(copy.explanation.toLowerCase(), contains('the implementer'));
+      expect(copy.explanation, contains('kept in the checkout'));
+    });
+
+    test('a forge stop says GitHub', () {
+      final copy = stopCopyOf('ci_unavailable', 'forge_unreachable');
+      expect(copy.title, "GitHub can't be reached");
+      expect(copy.explanation, contains('pull request'));
+    });
+
+    test('a retrying forge stop says it carries on by itself', () {
+      final copy = stopCopyOf('ci_unavailable', 'forge_retrying');
+      expect(
+        copy.title,
+        'GitHub has been unreachable for a while',
+        reason:
+            'a stop that clears itself is not the same stop as a dead forge',
+      );
+      expect(copy.explanation, contains('carries on by itself'));
+    });
+
+    test('a failed step names the step', () {
+      final copy = stopCopyOf('worker_failed', 'step_failed', step: 'publish');
+      expect(copy.title, 'Publishing the work failed');
+      expect(
+        copy.explanation,
+        'The factory could not finish publishing the '
+        'work.',
+      );
+    });
+
+    test('checks blocked and forge unreachable differ', () {
+      final blocked = stopCopyOf('ci_unavailable', 'checks_blocked');
+      final unreachable = stopCopyOf('ci_unavailable', 'forge_unreachable');
+      expect(blocked.title, "The checks can't pass as they are");
+      expect(unreachable.title, "GitHub can't be reached");
+      expect(blocked.explanation, isNot(unreachable.explanation));
+    });
+
+    test('recovery names the agent', () {
+      final named = stopCopyOf('recovery', 'recovery', agent: 'agent-2');
+      expect(named.title, 'The factory lost track of the worker');
+      expect(named.explanation, contains('agent-2'));
+      expect(
+        stopCopyOf('recovery', 'recovery').explanation,
+        contains('the worker'),
+        reason: 'an item that names no agent still says who may be running',
+      );
+    });
+
+    test('an unknown kind falls back to the work stopped', () {
+      final copy = stopCopyOf('a_kind_from_a_newer_bridge', '');
+      expect(copy.title, failedAskTitle);
+      expect(copy.explanation, isEmpty);
+    });
+
+    test('next step notes', () {
+      expect(
+        nextStepNote('publish', 0),
+        'Pushes the kept work, then waits for checks',
+      );
+      expect(nextStepNote('implement', 3), 'Starts implementation round 3');
+      expect(
+        nextStepNote('implement', 0),
+        'Starts another implementation round',
+        reason: 'a bridge that names no round still says what happens',
+      );
+      expect(nextStepNote('', 0), isNull);
     });
   });
 }

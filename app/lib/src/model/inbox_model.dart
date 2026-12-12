@@ -103,24 +103,32 @@ class AskAction {
     this.label, {
     this.primary = false,
     this.kind = AskActionKind.option,
+    this.note,
   });
 
   final String label;
   final bool primary;
   final AskActionKind kind;
 
+  /// What pressing [label] does next, in one line, or null when it needs no
+  /// note (factory-legibility D3): a Retry says what the item continues into.
+  final String? note;
+
   @override
   bool operator ==(Object other) =>
       other is AskAction &&
       other.label == label &&
       other.primary == primary &&
-      other.kind == kind;
+      other.kind == kind &&
+      other.note == note;
 
   @override
-  int get hashCode => Object.hash(label, primary, kind);
+  int get hashCode => Object.hash(label, primary, kind, note);
 
   @override
-  String toString() => 'AskAction("$label"${primary ? ', primary' : ''})';
+  String toString() =>
+      'AskAction("$label"${primary ? ', primary' : ''}'
+      '${note == null ? '' : ', "$note"'})';
 }
 
 /// One option a question offers, as the request carries it: the label a
@@ -1023,7 +1031,11 @@ class InboxModel extends ChangeNotifier {
       }
       for (final item
           in factory?.items(host: host.name) ?? const <FactoryItem>[]) {
-        for (final ask in _factoryAsks(host.name, item)) {
+        for (final ask in _factoryAsks(
+          host.name,
+          item,
+          status: factory?.statusOf(host.name, item.id),
+        )) {
           if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
         }
       }
@@ -1044,8 +1056,12 @@ class InboxModel extends ChangeNotifier {
   /// the decision's headline and opens the item rather than offering the
   /// answer inline: accepting needs the open findings in view, and the list
   /// has none of them (design C5). Every other ask is the thread's own.
-  static List<Ask> _factoryAsks(String host, FactoryItem item) {
-    final asks = asksOf(host, item);
+  static List<Ask> _factoryAsks(
+    String host,
+    FactoryItem item, {
+    FactoryItemStatus? status,
+  }) {
+    final asks = asksOf(host, item, status: status);
     if (!isConvergenceStop(item)) return asks;
     // The stop's own ask is the recovery `asksOf` builds for it, named after
     // the item; a need decision and a worker's question are different asks.

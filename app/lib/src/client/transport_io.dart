@@ -6,7 +6,10 @@ import 'transport.dart';
 
 /// The local daemon's transport: every request goes down [socketPath], whatever
 /// host the base URL names (internal/daemon/client.go does the same).
-Transport unixTransport(String socketPath) => _UnixTransport(socketPath);
+Transport unixTransport(
+  String socketPath, {
+  Duration? connectTimeout = unixConnectTimeout,
+}) => _UnixTransport(socketPath, connectTimeout);
 
 /// The URI one request goes to.
 Uri _uri(Uri base, Request request) => base.replace(
@@ -60,22 +63,27 @@ Future<Response> _read(HttpClientResponse response) async {
 }
 
 class _UnixTransport implements Transport {
-  _UnixTransport(this.socketPath);
+  _UnixTransport(this.socketPath, this.connectTimeout);
 
   final String socketPath;
 
-  /// How long a connection may take to be made before it is given up on. A
-  /// daemon that stopped answering must not leave a reader parked for ever on
-  /// a socket that will never speak: the stream retries instead.
-  static const connectTimeout = Duration(seconds: 15);
+  /// How long a connection may take to be made before it is given up on, or
+  /// null to dial without a bound (see [unixConnectTimeout]).
+  final Duration? connectTimeout;
 
   /// A client whose every connection is the unix socket.
-  HttpClient _client() => HttpClient()
-    ..connectionTimeout = connectTimeout
-    ..connectionFactory = (uri, proxyHost, proxyPort) => Socket.startConnect(
-      InternetAddress(socketPath, type: InternetAddressType.unix),
-      0,
-    );
+  HttpClient _client() {
+    final client = HttpClient()
+      ..connectionFactory = (uri, proxyHost, proxyPort) => Socket.startConnect(
+        InternetAddress(socketPath, type: InternetAddressType.unix),
+        0,
+      );
+    // Left unset when the caller passed null: the platform's own timer cannot
+    // be cancelled from here, so a test that owns a fake clock asks for none.
+    final timeout = connectTimeout;
+    if (timeout != null) client.connectionTimeout = timeout;
+    return client;
+  }
 
   /// The daemon serves one origin over the socket, so the host is arbitrary.
   Uri get _base => Uri.parse('http://localhost');

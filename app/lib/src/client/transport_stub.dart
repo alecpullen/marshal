@@ -9,5 +9,7 @@ const _reason =
     'browser transport';
 
 /// Refused: a unix socket needs a native build.
-Transport unixTransport(String socketPath) =>
-    throw UnsupportedError('unixTransport: $_reason');
+Transport unixTransport(
+  String socketPath, {
+  Duration? connectTimeout = unixConnectTimeout,
+}) => throw UnsupportedError('unixTransport: $_reason');

@@ -265,7 +265,13 @@ class TerminalSession extends ChangeNotifier {
     _stream = null;
     _running = false;
     _terminalId = null;
-    if (client != null && id != null) await client.closeTerminal(agentId, id);
+    if (client != null && id != null) {
+      // A shell the daemon has already dropped needs no report: the terminal
+      // ends either way, and a failure here has nowhere to be shown.
+      try {
+        await client.closeTerminal(agentId, id);
+      } catch (_) {}
+    }
     if (!_output.isClosed) await _output.close();
     if (!_disposed) {
       _disposed = true;

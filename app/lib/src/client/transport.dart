@@ -98,5 +98,18 @@ abstract interface class Transport {
   Stream<String> lines(Request request);
 }
 
+/// How long a connection may take to be made before it is given up on. A
+/// daemon that stopped answering must not leave a reader parked for ever on a
+/// socket that will never speak: the stream retries instead.
+///
+/// A caller may pass `null` for [unixTransport]'s `connectTimeout` to dial
+/// without one. Nothing the app ships does: a test that drives a screen inside
+/// a fake clock is the case, since the socket's real I/O never advances there
+/// and a platform timer would outlive the test.
+const unixConnectTimeout = Duration(seconds: 15);
+
 /// Opens the transport that reaches a local daemon over its unix socket.
-Transport unixTransport(String socketPath) => impl.unixTransport(socketPath);
+Transport unixTransport(
+  String socketPath, {
+  Duration? connectTimeout = unixConnectTimeout,
+}) => impl.unixTransport(socketPath, connectTimeout: connectTimeout);

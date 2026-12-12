@@ -968,7 +968,10 @@ class MarshalModel extends ChangeNotifier {
     if (draft != null) {
       // The draft is the destination now: the task a person came from keeps
       // its reads to itself, and an answer still in flight cannot land here.
+      // A read this supersedes leaves `loading` to here, since it returns
+      // without touching the destination it no longer owns.
       _loadSeq++;
+      _loading = false;
       _leaveTask();
       _adoptTask(null);
       _draft = draft;
@@ -992,10 +995,9 @@ class MarshalModel extends ChangeNotifier {
     try {
       final answer = await _tasks();
       if (_disposed || seq != _loadSeq) {
-        // A newer read (or a draft) owns the destination now: this one must
-        // not leave `loading` set behind it, or a destination that later empties
-        // would read as a read still in flight.
-        if (!_disposed && seq != _loadSeq) _loading = false;
+        // A newer read (or a draft) owns the destination now, and set
+        // `loading` when it took it over: this one leaves the destination
+        // exactly as the newer owner left it.
         return;
       }
       _list = List.unmodifiable([

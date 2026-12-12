@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"marshal/internal/app/session"
@@ -486,8 +487,19 @@ type Runner struct {
 
 	// TitleManager, when set, is invoked at the start of every user turn to
 	// generate the initial title or re-title when the user explicitly starts
-	// a new task. Synchronous and best-effort: failures never block the turn.
+	// a new task. The call is armed at turn start and issued once the main
+	// request is in flight; it is bounded by the turn at the join, and its
+	// failures never block the turn.
 	TitleManager TitleManager
+
+	// titleArm holds this turn's title call until the first stream event proves
+	// the main request is in flight. Swapped to nil by dispatchOffPathTitle.
+	titleArm atomic.Pointer[offPathTitleArm]
+
+	// offPath is this turn's background-work group. Written once at turn start on
+	// the turn's own goroutine and read only from it; the goroutine keeps its own
+	// reference.
+	offPath *offPathGroup
 
 	// Classifier, when set, is consulted once per Run when keyword
 	// classification falls through to ClassQuestion. Intended as a cheap
@@ -1235,18 +1247,23 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	if stopPendingCause != "" {
 		return task, r.failTurn(task, context.Canceled)
 	}
-	// Turn-start titling: initial title on the first turn; later turns
-	// re-title only when the user explicitly starts a new task. Synchronous
-	// by design (single-model safe); failures and timeouts keep the current
-	// title. Top-level sessions only.
+	// One group owns this turn's off-path title work. The deferred join is what
+	// guarantees a title cannot outlive the turn, and the cleared latch keeps a
+	// later call from firing a stale goal.
+	offPath := newOffPathGroup(r.titleGrace())
+	r.offPath = offPath
+	defer func() {
+		r.offPath = nil
+		r.titleArm.Store(nil)
+		offPath.closeAndWait()
+	}()
+	// Turn-start titling is armed, not run: the call is issued once the main
+	// request is in flight (dispatchOffPathTitle, from the first provider
+	// stream event) and joined before this turn returns. Arming costs no I/O;
+	// the span stays so the preflight log keeps its shape.
 	if r.TitleManager != nil && r.State.SubagentDepth() == 0 {
-		// Optional old-intent work: an interruption during titling must cancel
-		// the title call, not the turn. A title that never arrives simply leaves
-		// the current one in place.
 		phases.span("title", func() {
-			r.withSetupOperation(ctx, func(setupCtx context.Context) {
-				r.TitleManager.OnUserTurn(setupCtx, goal)
-			})
+			r.armOffPathTitle(ctx, goal)
 		})
 	}
 	// If the previous turn was interrupted (Esc), surface a one-line note in

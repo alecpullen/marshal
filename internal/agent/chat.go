@@ -1004,6 +1004,9 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 	steeringAbort := false
 	for event := range events {
 		lastEvent.Store(r.Now().UnixNano())
+		// The first event proves the main request is in flight, which is the
+		// condition for issuing the title call. Later events are no-ops.
+		r.dispatchOffPathTitle()
 		if loopSnippet != "" {
 			// Drain rather than break. No backend selects on ctx.Done() in
 			// its stream loop, so the channel closes transitively instead:

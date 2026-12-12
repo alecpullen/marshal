@@ -99,6 +99,7 @@ type countingTitleManager struct {
 }
 
 func (m *countingTitleManager) OnUserTurn(context.Context, string) { m.calls++ }
+func (m *countingTitleManager) TitleTimeout() time.Duration        { return time.Second }
 
 // nilSteeringHandler is the interruption handler every RunTask-level steering
 // test installs: the batch's operations settle without remote side effects.

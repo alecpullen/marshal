@@ -344,14 +344,38 @@ func TestNativeQuestionTimingIncludesHumanWait(t *testing.T) {
 type timingTitle func()
 
 func (f timingTitle) OnUserTurn(context.Context, string) { f() }
+func (f timingTitle) TitleTimeout() time.Duration        { return time.Second }
+
+// timingClock is the injected turn clock. It is mutex-guarded because the title
+// call advances it from its own goroutine now that titling is off-path, while
+// the turn goroutine reads it.
+type timingClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *timingClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *timingClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
 
 func TestTurnTimingIncludesStartup(t *testing.T) {
 	r := NewRunner(&agenttest.ScriptedProvider{Responses: []string{`{"action":{"type":"final","content":"hello"}}`}}, registry.New(), policy.NewEngine(&config.Config{}, nil), newTestState(t), "test")
 	r.SetForceClass(string(ClassQuestion))
-	now := time.Unix(100, 0)
-	r.Now = func() time.Time { return now }
-	r.TitleManager = timingTitle(func() { now = now.Add(11 * time.Millisecond) })
-	r.Snapshotter = timingSnapshot{func(d time.Duration) { now = now.Add(d) }}
+	clock := &timingClock{t: time.Unix(100, 0)}
+	r.Now = clock.now
+	// The title call is off-path (async-title item 1) but still joined before
+	// RunTask returns, so its injected cost reaches the turn total — and never
+	// the preflight total.
+	r.TitleManager = timingTitle(func() { clock.advance(11 * time.Millisecond) })
+	r.Snapshotter = timingSnapshot{clock.advance}
 	m := captureMetrics(r)
 	if _, err := r.RunTask(context.Background(), "hello"); err != nil {
 		t.Fatal(err)

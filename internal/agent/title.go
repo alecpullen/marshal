@@ -12,18 +12,24 @@ import (
 )
 
 const (
-	titleMaxChars      = 50
+	titleMaxChars = 50
+	// titleCallTimeout is the default join grace the turn gives a title call
+	// after its answer completes. It is not a call deadline: the title runs
+	// off the main path and may queue behind a single-backend main request, so
+	// the turn enforces this bound at the join rather than on the call.
 	titleCallTimeout   = 5 * time.Second
 	titleDirectiveText = `Generate a concise title for this conversation, at most 50 characters. No quotes, no markdown, no trailing punctuation. Respond with the title text only.`
 )
 
-// titleGenerator is the default implementation. request() is the shared
-// synchronous core; generate() guards it for the initial title.
+// titleGenerator is the default implementation. request() is the shared core;
+// generate() guards it for the initial title. The call carries no deadline of
+// its own: the turn bounds it at the join (offPathGroup.closeAndWait), because
+// a call-time deadline would expire while the request is queued behind a
+// single-backend main request.
 type titleGenerator struct {
 	provider provider.Provider
 	model    string
 	state    *session.State
-	timeout  time.Duration
 }
 
 // generate stores the initial title for a still-untitled session, derived
@@ -50,15 +56,9 @@ func (t *titleGenerator) generate(ctx context.Context, firstUserMessage string) 
 
 // request asks the title model for a title for the given message and
 // returns it cleaned (whitespace collapse, quote/punctuation trim, 50-char
-// cap). ok is false on error, timeout, or empty reply.
+// cap). ok is false on error, cancellation, or empty reply. The caller's
+// context carries whatever bound applies; there is no deadline here.
 func (t *titleGenerator) request(ctx context.Context, message string) (title string, ok bool) {
-	timeout := t.timeout
-	if timeout <= 0 {
-		timeout = titleCallTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	req := []schema.ChatMessage{
 		{Role: schema.RoleSystem, Content: titleDirectiveText},
 		{Role: schema.RoleUser, Content: message},

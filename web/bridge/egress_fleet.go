@@ -153,6 +153,12 @@ func (f *Fleet) ensureSidecar(ctx context.Context, h *egressHost, rt string) err
 		outside = "podman"
 	}
 	if out, err := f.runRuntime(rt, "network", "connect", outside, egressContainer); err != nil {
+		// The sidecar was started but cannot reach outside, so it can
+		// serve nothing. Remove it rather than leave a `marshal-egress`
+		// container behind under a name every later setup will refuse to
+		// reuse, which would also make the next start fail with a name
+		// conflict.
+		_, _ = f.runRuntime(rt, "rm", "-f", egressContainer)
 		return fmt.Errorf("connect %s to %s: %w (%s)", egressContainer, outside, err, out)
 	}
 	if !f.readPreviewPort(h, rt) {

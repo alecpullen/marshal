@@ -322,6 +322,11 @@ func TestPromptRefusesDotsInsideAName(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
+	// The words say what is wrong with this path. ErrPromptLink's would tell
+	// the person the file is outside the session's directory, which it is not.
+	if body := rec.Body.String(); !strings.Contains(body, "..") {
+		t.Fatalf("refusal %q does not name the two dots", body)
+	}
 	if frames := seenParams(tr, "session/prompt"); len(frames) != 0 {
 		t.Fatalf("the bridge sent %d prompt frames for a dotted link, want none", len(frames))
 	}

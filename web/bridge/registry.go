@@ -696,6 +696,13 @@ func (r *Registry) PromptRequest(ctx context.Context, id string, req contract.Pr
 // is absolute, or one that climbs out of the session's directory.
 var ErrPromptLink = errors.New("bridge: a mentioned file must be a relative path inside the session's directory")
 
+// ErrPromptLinkDots reports a mentioned file whose own name holds two dots in a
+// row. The session refuses such a link regardless (internal/acp/protocol.go's
+// validateResourceLinkScheme), so the bridge must refuse it too — but the words
+// above would be wrong about it: the path is inside the session's directory,
+// its name is what cannot be sent.
+var ErrPromptLinkDots = errors.New(`bridge: a mentioned file cannot have ".." in its name`)
+
 // promptBlocks is one prompt as ACP content blocks: the text, then one text
 // block per attachment, then one resource_link per mentioned file.
 func promptBlocks(cwd AgentPath, req contract.PromptRequest) ([]map[string]any, error) {
@@ -746,12 +753,19 @@ func (r *Registry) CheckPrompt(id string, req contract.PromptRequest) error {
 // "file..txt" that got past this check would be a prompt the bridge
 // acknowledged and the session then failed, losing the person's message with
 // no error shown. A refusal here is a 400 they can read.
+//
+// A name that merely holds the two dots is told so (ErrPromptLinkDots): the
+// path is inside the session's directory, and ErrPromptLink's words would send
+// the person looking in the wrong place.
 func sessionRelative(p string) (string, error) {
-	if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "..") {
+	if p == "" || strings.HasPrefix(p, "/") {
 		return "", ErrPromptLink
 	}
+	if strings.Contains(p, "..") {
+		return "", ErrPromptLinkDots
+	}
 	clean := path.Clean(p)
-	if clean == ".." || strings.HasPrefix(clean, "../") || clean == "." {
+	if clean == "." {
 		return "", ErrPromptLink
 	}
 	return clean, nil

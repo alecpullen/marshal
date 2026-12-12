@@ -885,7 +885,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrOutsideWorkspace):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-	case errors.Is(err, ErrPromptLink):
+	case errors.Is(err, ErrPromptLink), errors.Is(err, ErrPromptLinkDots):
 		// A mentioned file the bridge will not turn into a link: the caller's
 		// own path was wrong, so it is told what a link must be rather than
 		// that the agent failed.

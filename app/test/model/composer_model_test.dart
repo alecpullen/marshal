@@ -592,6 +592,25 @@ void main() {
       expect(model.suggestions, isNull);
     });
 
+    test('a name holding two dots is not offered', () async {
+      // The bridge refuses a link whose path holds "..", as the session does,
+      // so the menu does not list one: a chip the send would be turned away
+      // for is a chip that wasted the person's click.
+      final routes = _MentionRoutes(
+        files: const ['docs/notes.md', 'docs/file..txt', 'a/../b'],
+      );
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      model.draftChanged('look at @');
+      expect(model.suggestions?.source, SuggestionSource.file);
+      expect(
+        [for (final item in model.suggestions!.items) item.title],
+        ['docs/notes.md'],
+      );
+    });
+
     test('a chip added while a prompt is in flight is kept', () async {
       final gate = Completer<void>();
       final sent = <PromptRequest>[];

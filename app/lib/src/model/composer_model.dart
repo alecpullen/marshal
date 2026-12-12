@@ -816,6 +816,11 @@ class ComposerModel extends ChangeNotifier {
     if (paths.isEmpty) return null;
     final ranked = <String, int>{};
     for (final path in paths) {
+      // The bridge refuses a link whose path holds ".." (the session refuses
+      // such a file: URI itself), so offering one would let a person chip a
+      // file and only then be turned away. Paths the work lists cannot
+      // normally contain it; this is the menu agreeing with the bridge.
+      if (path.contains('..')) continue;
       final base = path.split('/').last;
       final rank = base.startsWith(query)
           ? 0

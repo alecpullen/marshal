@@ -9,8 +9,10 @@ D9 and D10's list rows.
 **Runs after:**
 - Plan 1, for `waitingOn` and `waitingSince` in the contract.
 - Plan 2, for tap tips.
-- Factory legibility plans 3 and 5. They edit `floor_screen.dart`, and plan 5
-  adds `attentionLine`. Do not start this plan until both are merged.
+- Factory legibility plans 3 and 5. They edit `floor_screen.dart`, legibility
+  3 adds `nowOf` and the activity sentences, and legibility 5 adds
+  `attentionLine` and the "work item" naming. This item needs both: it starts
+  once both are ready, on a branch that holds their work.
 
 ## Goal
 
@@ -99,6 +101,7 @@ class FloorListGroup {
     required this.rows,
     this.blockerLine,
     this.progress = const [],
+    this.mergedLine,
   });
   final String key;
   final String title;

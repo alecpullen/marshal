@@ -86,6 +86,23 @@ class FleetStore extends ChangeNotifier {
     ];
   }
 
+  /// Who holds [agentID] on [host], and whether it is held at all (agent
+  /// control, decision 6). A host that has sent no hold delta has nobody
+  /// holding it.
+  ({bool held, String by}) holdOf(String host, String agentID) =>
+      _state(host).holds[agentID] ?? (held: false, by: '');
+
+  /// Sets the person's hold on [agentID] and answers when the bridge has it.
+  ///
+  /// The fleet's own delta is what updates the screen: a hold the bridge
+  /// combined with a terminal's says so, and a refused one leaves the state
+  /// as it was.
+  Future<void> setHold(String host, String agentID, {required bool on}) async {
+    final owner = _ownerOf(host);
+    if (owner == null) return;
+    await owner.client.hold(agentID, on: on);
+  }
+
   /// The per-agent cap [host]'s budget report names, or 0 when it named none.
   double agentCap(String host) => budgets(host)?.budgets.perAgentUSD ?? 0;
 
@@ -458,6 +475,15 @@ class FleetStore extends ChangeNotifier {
 
   /// The in-turn deltas: what one agent's session reports as it works.
   void _applyFleetDelta(String host, _HostState state, FleetDelta delta) {
+    // A hold delta names who holds the agent now — the person, a terminal,
+    // both, or nobody — and is kept even for a session this build does not
+    // list as an agent (agent control, decision 6).
+    if (delta.kind == DeltaKind.deltaHold) {
+      state.holds[delta.sessionID] = (
+        held: delta.held ?? false,
+        by: delta.by ?? '',
+      );
+    }
     final index = state.agents.indexWhere(
       (agent) => agent.id == delta.sessionID,
     );
@@ -816,6 +842,10 @@ class _HostState {
 
   BudgetReport? budgets;
   String? failure;
+
+  /// Who holds each agent, by agent id: what the host's last hold delta said
+  /// (agent control, decision 6).
+  final holds = <String, ({bool held, String by})>{};
 
   /// The newest coordinator delta [host] sent: one task's assignments and the
   /// result it reported back (agent-first Studio, task 7). Null until the host

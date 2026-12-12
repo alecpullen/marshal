@@ -112,17 +112,88 @@ type terminalState struct {
 	// unreleased holds agents whose last terminal closed without the agent
 	// acknowledging the hand-back, so the agent is still held.
 	unreleased map[string]bool
-	log        *EventLog
+	// holds is each agent's hold as the bridge holds it: the person's own
+	// want beside every terminal's (agent control, decision 6).
+	holds map[string]*agentHold
+	log   *EventLog
+}
+
+// agentHold is one agent's hold state: the person's want, the terminals that
+// want one, and what the agent last acknowledged.
+//
+// The combined want is the person's hold or any terminal's, and session/hold
+// is sent only when that combined answer changes — so a terminal that stops
+// typing does not release a hold a person made, and a person who resumes does
+// not release one a terminal is still typing under (agent control, decision
+// 6, which is finding 7's bug).
+type agentHold struct {
+	mu sync.Mutex
+	// person is the hold the Studio's route sets.
+	person bool
+	// terminals names, per terminal id, whether it wants the agent held.
+	terminals map[string]bool
+	// sent is what the agent last acknowledged.
+	sent bool
+	// unsupported is set once the agent answers hold with 501; retryAt backs
+	// off after any other failure.
+	unsupported bool
+	retryAt     time.Time
+	// lastBy names who last changed their want, which is what a release's
+	// delta says: who let go.
+	lastBy string
+}
+
+// wantedLocked is the combined want, and who holds it.
+func (h *agentHold) wantedLocked() (on bool, by string) {
+	terminal := false
+	for _, wants := range h.terminals {
+		if wants {
+			terminal = true
+			break
+		}
+	}
+	switch {
+	case h.person && terminal:
+		return true, "person,terminal"
+	case h.person:
+		return true, "person"
+	case terminal:
+		return true, "terminal"
+	default:
+		return false, h.lastBy
+	}
 }
 
 func (f *Fleet) terminals() *terminalState {
 	f.termOnce.Do(func() {
-		f.term = &terminalState{byID: make(map[string][]*terminal), unreleased: make(map[string]bool), log: NewEventLog()}
+		f.term = &terminalState{
+			byID:       make(map[string][]*terminal),
+			unreleased: make(map[string]bool),
+			holds:      make(map[string]*agentHold),
+			log:        NewEventLog(),
+		}
 		if f.done != nil {
 			go f.idleTerminalLoop()
 		}
 	})
 	return f.term
+}
+
+// holdFor is one agent's hold state, created on first use.
+func (f *Fleet) holdFor(agentID string) *agentHold {
+	st := f.terminals()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.holdLocked(agentID)
+}
+
+func (st *terminalState) holdLocked(agentID string) *agentHold {
+	h, ok := st.holds[agentID]
+	if !ok {
+		h = &agentHold{terminals: make(map[string]bool)}
+		st.holds[agentID] = h
+	}
+	return h
 }
 
 // TerminalLog is the event log carrying terminal output, keyed
@@ -151,7 +222,7 @@ func (f *Fleet) releaseIdleTerminals(now time.Time) {
 	for _, ts := range st.byID {
 		for _, t := range ts {
 			t.mu.Lock()
-			if (t.held || t.want) && now.Sub(t.lastInput) >= terminalIdleRelease {
+			if t.want && now.Sub(t.lastInput) >= terminalIdleRelease {
 				idle = append(idle, t)
 			}
 			t.mu.Unlock()
@@ -517,81 +588,146 @@ func (f *Fleet) killTerminal(t *terminal) {
 	}
 }
 
-// callHold sends one session/hold and broadcasts the change. unsupported
-// is true when the agent has no such method.
-func (f *Fleet) callHold(t *terminal, on bool) (ok, unsupported bool) {
+// callHold sends one session/hold. unsupported is true when the agent has no
+// such method.
+func (f *Fleet) callHold(agentID string, on bool) (ok, unsupported bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), terminalHoldTimeout)
 	defer cancel()
 	var err error
 	if f.holdCall != nil {
-		err = f.holdCall(ctx, t.agentID, on)
+		err = f.holdCall(ctx, agentID, on)
 	} else {
-		_, err = f.agentCall(ctx, t.agentID, "session/hold", "hold", map[string]any{"on": on})
+		_, err = f.agentCall(ctx, agentID, "session/hold", "hold", map[string]any{"on": on})
 	}
 	if err != nil {
 		var un ErrUnsupported
 		unsupported = errors.As(err, &un)
 		if !unsupported {
-			slog.Default().Warn("webbridge: terminal hold failed", "agent", t.agentID, "on", on, "err", err)
+			slog.Default().Warn("webbridge: agent hold failed", "agent", agentID, "on", on, "err", err)
 		}
 		return false, unsupported
 	}
-	f.emit(fleetDelta{FleetDelta: contract.FleetDelta{
-		Kind: "hold", SessionID: t.agentID, AgentID: t.agentID, Held: &on, By: "terminal",
-	}})
 	return true, false
 }
 
-// syncHold drives the agent's hold toward the terminal's wanted state, one
-// call at a time. A call that was wanted while another was in flight is
-// made after it, and a stale one is skipped because want is re-read each
-// round. A failure gives up for this attempt; unsupported is remembered for
-// good and other failures back off, so typing never retries per keystroke.
+// syncAgentHold drives one agent toward the combined want of its person and
+// its terminals, one call at a time, and reports whether the agent is where
+// they want it.
+//
+// A call wanted while another is in flight is made after it, and a stale one
+// is skipped because the want is re-read each round. Only a change of the
+// combined answer is sent: a terminal that stops typing under a person's hold
+// sends nothing, and neither does a person resuming under a terminal's
+// (agent control, decision 6 — finding 7's bug).
+func (f *Fleet) syncAgentHold(agentID string) bool {
+	if agentID == "" {
+		return false
+	}
+	h := f.holdFor(agentID)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for {
+		want, by := h.wantedLocked()
+		if want == h.sent {
+			return true
+		}
+		if want && (h.unsupported || f.now().Before(h.retryAt)) {
+			return false
+		}
+		ok, unsupported := f.callHold(agentID, want)
+		if !ok {
+			if unsupported {
+				h.unsupported = true
+			}
+			h.retryAt = f.now().Add(terminalHoldBackoff)
+			return false
+		}
+		h.sent = want
+		held := want
+		st := f.terminals()
+		st.mu.Lock()
+		ts := append([]*terminal(nil), st.byID[agentID]...)
+		st.mu.Unlock()
+		for _, t := range ts {
+			t.mu.Lock()
+			t.held = want
+			t.mu.Unlock()
+		}
+		f.emit(fleetDelta{FleetDelta: contract.FleetDelta{
+			Kind: "hold", SessionID: agentID, AgentID: agentID, Held: &held, By: by,
+		}})
+	}
+}
+
+// SetPersonHold sets a person's hold on one agent and answers what the bridge
+// now holds and who holds it (agent control, decision 6).
+//
+// The hold is the person's own: it lasts until they resume it or the agent's
+// child restarts, and nothing else releases it — a terminal that stops typing
+// releases only its own want, and a person who resumes releases only theirs.
+// An agent whose session has no session/hold answers ErrUnsupported, which the
+// route reports as "This agent cannot be held."
+func (f *Fleet) SetPersonHold(agentID string, on bool) (held bool, by string, err error) {
+	if agentID == "" {
+		return false, "", ErrUnknownAgent
+	}
+	h := f.holdFor(agentID)
+	h.mu.Lock()
+	if h.unsupported {
+		h.mu.Unlock()
+		return false, "", ErrUnsupported{Feature: "hold"}
+	}
+	h.person = on
+	h.lastBy = "person"
+	h.mu.Unlock()
+
+	ok := f.syncAgentHold(agentID)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.unsupported {
+		return false, "", ErrUnsupported{Feature: "hold"}
+	}
+	if on && !ok && !h.sent {
+		return false, "", errors.New("bridge: the agent could not be held")
+	}
+	_, by = h.wantedLocked()
+	return h.sent, by, nil
+}
+
+// syncHold drives the agent's hold after a terminal's own want changed, one
+// call at a time for that terminal.
 func (f *Fleet) syncHold(t *terminal) {
 	if t.agentID == "" {
 		return
 	}
 	t.holdMu.Lock()
 	defer t.holdMu.Unlock()
-	for {
-		t.mu.Lock()
-		want, held, unsupported := t.want, t.held, t.holdUnsupported
-		t.mu.Unlock()
-		if want == held || (want && unsupported) {
-			return
-		}
-		ok, unsup := f.callHold(t, want)
-		t.mu.Lock()
-		switch {
-		case ok:
-			t.held = want
-		default:
-			if unsup {
-				t.holdUnsupported = true
-			}
-			t.holdRetryAt = f.now().Add(terminalHoldBackoff)
-			if want {
-				t.want = false // not held; the next try waits out the backoff
-			}
-		}
-		t.mu.Unlock()
-		if !ok {
-			return
-		}
-	}
+	f.syncAgentHold(t.agentID)
 }
 
-// releaseTerminalHold hands the agent back if the terminal wants or holds
-// it, and waits for that to be acknowledged.
+// releaseTerminalHold hands the terminal's want back and waits for the agent
+// to acknowledge it.
+//
+// With another holder left — a person, or another terminal — nothing is sent,
+// and nothing is marked unreleased: the agent is held because it is still
+// wanted, not because a hand-back failed.
 func (f *Fleet) releaseTerminalHold(t *terminal) {
+	if t.agentID == "" {
+		return
+	}
+	h := f.holdFor(t.agentID)
+	h.mu.Lock()
+	h.terminals[t.id] = false
+	h.lastBy = "terminal"
+	h.mu.Unlock()
 	t.mu.Lock()
 	t.want = false
 	t.mu.Unlock()
-	f.syncHold(t)
-	t.mu.Lock()
-	stillHeld := t.held && !t.holdUnsupported
-	t.mu.Unlock()
-	if stillHeld {
+	if f.syncAgentHold(t.agentID) {
+		return
+	}
+	if f.agentHeld(t.agentID) {
 		st := f.terminals()
 		st.mu.Lock()
 		st.unreleased[t.agentID] = true
@@ -600,24 +736,24 @@ func (f *Fleet) releaseTerminalHold(t *terminal) {
 	}
 }
 
-// agentHeld reports whether a terminal is holding the agent: one holds it
-// now, or a closed one's hand-back has not gone through yet.
+// agentHeld reports whether the bridge is holding the agent: what the agent
+// last acknowledged, or a closed terminal's hand-back that has not gone
+// through yet.
 func (f *Fleet) agentHeld(agentID string) bool {
 	st := f.terminals()
 	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.unreleased[agentID] {
+	unreleased := st.unreleased[agentID]
+	h := st.holds[agentID]
+	st.mu.Unlock()
+	if unreleased {
 		return true
 	}
-	for _, t := range st.byID[agentID] {
-		t.mu.Lock()
-		held := t.held
-		t.mu.Unlock()
-		if held {
-			return true
-		}
+	if h == nil {
+		return false
 	}
-	return false
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sent
 }
 
 func (f *Fleet) clearUnreleased(agentID string) {
@@ -654,18 +790,21 @@ func (f *Fleet) retryRelease(t *terminal) {
 			// The agent is still held. Hand that hold to the open
 			// terminals, so release, close or the idle timer sends the
 			// hand-back even if nobody types again.
+			h := f.holdFor(t.agentID)
+			h.mu.Lock()
 			for _, o := range others {
+				h.terminals[o.id] = true
 				o.mu.Lock()
 				o.want, o.held = true, true
 				o.mu.Unlock()
 			}
+			h.lastBy = "terminal"
+			h.mu.Unlock()
 			f.clearUnreleased(t.agentID)
 			return
 		}
 		f.syncHold(t)
-		t.mu.Lock()
-		held := t.held
-		t.mu.Unlock()
+		held := f.agentHeld(t.agentID)
 		if !held {
 			f.clearUnreleased(t.agentID)
 			return
@@ -694,11 +833,21 @@ func (f *Fleet) TerminalInput(owner, tid string, data []byte) error {
 	// The first byte after a hand back holds the agent, in the background:
 	// a slow or hung agent must not delay the keystroke.
 	t.mu.Lock()
-	startHold := t.agentID != "" && !t.want && !t.holdUnsupported && !f.now().Before(t.holdRetryAt)
-	if startHold {
-		t.want = true
-	}
+	startHold := t.agentID != "" && !t.want
 	t.mu.Unlock()
+	if startHold {
+		h := f.holdFor(t.agentID)
+		h.mu.Lock()
+		startHold = !h.unsupported && !f.now().Before(h.retryAt)
+		if startHold {
+			h.terminals[t.id] = true
+			h.lastBy = "terminal"
+			t.mu.Lock()
+			t.want = true
+			t.mu.Unlock()
+		}
+		h.mu.Unlock()
+	}
 	if startHold {
 		go f.syncHold(t)
 	}

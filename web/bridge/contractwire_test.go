@@ -312,7 +312,7 @@ func deltaRecordings() []wireRecording {
 		{name: "delta_hold", record: func(t *testing.T) []byte {
 			f := testFleet(t)
 			f.holdCall = func(context.Context, string, bool) error { return nil }
-			ok, unsupported := f.callHold(&terminal{agentID: "a1"}, true)
+			ok, unsupported := f.callHold("a1", true)
 			if !ok || unsupported {
 				t.Fatalf("callHold = %v %v, want a hold delta", ok, unsupported)
 			}

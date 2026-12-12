@@ -168,6 +168,13 @@ type SubagentCancelResult struct {
 	Cancelled bool `json:"cancelled"`
 }
 
+// HoldRequest is POST /api/agents/{id}/hold's body: the person's hold on one
+// agent. It is one of the holds the bridge combines, beside each terminal's
+// (agent control, decision 6).
+type HoldRequest struct {
+	On bool `json:"on"`
+}
+
 // SubagentSteerRequest is POST /api/sessions/{id}/subagents/{subagentId}/steer's
 // body. The route names the session and the child; the body carries the one
 // instruction and the ID that makes a retry the same delivery.

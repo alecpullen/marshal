@@ -2103,6 +2103,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onSessionDeleted: (deletedHost, deletedID) =>
               widget.store.forgetSession(deletedHost, deletedID),
           onNotice: (words) => setState(() => _notice = words),
+          held: widget.store.holdOf(thread.host, thread.id).held,
+          holdBy: widget.store.holdOf(thread.host, thread.id).by,
+          onHold: () => unawaited(
+            widget.store.setHold(
+              thread.host,
+              thread.id,
+              on: !widget.store.holdOf(thread.host, thread.id).held,
+            ),
+          ),
           composerFor: widget.composerFor,
           density: widget.density,
           // The thread's own ⌘N opens the Studio's one dialog, naming the
@@ -3675,6 +3684,9 @@ class _ThreadPlace extends StatefulWidget {
     this.deleteSessionFor,
     this.onSessionDeleted,
     this.onNotice,
+    this.held = false,
+    this.holdBy = '',
+    this.onHold,
   });
 
   final model.ThreadRef thread;
@@ -3690,6 +3702,14 @@ class _ThreadPlace extends StatefulWidget {
 
   /// What the shell says after leaving: `Conversation deleted`.
   final void Function(String notice)? onNotice;
+
+  /// Whether the bridge is holding this thread now, and who holds it (agent
+  /// control, decision 6). The store's own hold delta is the only source.
+  final bool held;
+  final String holdBy;
+
+  /// Holds the thread, or resumes it. Null on a host with no route to hold it.
+  final VoidCallback? onHold;
 
   /// The subagent this place shows instead of the parent's conversation, or
   /// null for the parent's own thread (agent control, decision 1).
@@ -3965,6 +3985,11 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
                 subagent: subagentId,
               ),
             ),
+      // The hold the bridge reports, and the person's own toggle (agent
+      // control, decision 6).
+      held: widget.held,
+      holdBy: widget.holdBy,
+      onHold: widget.onHold,
       // Deleting is the shell's: it deletes on the host, drops the thread from
       // the fleet, and leaves for the project (agent control, decision 5).
       onDelete: widget.deleteSessionFor == null

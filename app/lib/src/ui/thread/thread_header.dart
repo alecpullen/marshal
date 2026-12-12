@@ -23,6 +23,7 @@ class ThreadHeader extends StatelessWidget {
     this.onShare,
     this.onStop,
     this.onHold,
+    this.held = false,
     this.onCancelSubagent,
     this.onDelete,
     this.deleteWhy,
@@ -47,8 +48,13 @@ class ThreadHeader extends StatelessWidget {
   /// Stops the thread. Null hides the action.
   final VoidCallback? onStop;
 
-  /// Holds the thread, keeping its work. Null hides the action.
+  /// Holds the thread, keeping its work — or resumes it when [held]. Null
+  /// hides the action.
   final VoidCallback? onHold;
+
+  /// Whether the bridge is holding this thread now, which makes the item say
+  /// Resume (agent control, decision 6).
+  final bool held;
 
   /// Asks the live subagent this screen shows to stop (agent control, decision
   /// 2). Null hides the action: a parent's thread has no child to cancel, and a
@@ -203,8 +209,10 @@ class ThreadHeader extends StatelessWidget {
                   MenuChoice('Stop', 'End the turn now', onSelect: onStop!),
                 if (onHold != null)
                   MenuChoice(
-                    'Hold',
-                    'Pause work and keep everything',
+                    held ? 'Resume' : 'Hold',
+                    held
+                        ? 'Let it carry on from where it stopped'
+                        : 'Pause before its next step. Its work is kept.',
                     onSelect: onHold!,
                   ),
                 // A live subagent is cancelled from this menu too (agent

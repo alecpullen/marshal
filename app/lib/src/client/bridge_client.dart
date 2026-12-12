@@ -1310,6 +1310,17 @@ class BridgeClient {
   Future<void> overrideBudget(String agentId) =>
       _post('/api/agents/${Uri.encodeComponent(agentId)}/budget/override', null);
 
+  /// POST /api/agents/{id}/hold: the person's hold on one agent (agent control,
+  /// decision 6).
+  ///
+  /// The bridge combines it with each terminal's, and sends `session/hold` only
+  /// when the combined answer changes; the answer's `by` names who holds it.
+  /// A person's hold lasts until they resume it or the agent's child restarts.
+  Future<void> hold(String agentId, {required bool on}) => _post(
+    '/api/agents/${Uri.encodeComponent(agentId)}/hold',
+    HoldRequest(on: on),
+  );
+
   /// DELETE /api/sessions/{id}: removes the conversation and its history for
   /// good.
   Future<void> deleteSession(String sessionId) async {

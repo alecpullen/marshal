@@ -610,6 +610,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/terminal/{tid}/resize", s.terminalResize)
 	s.mux.HandleFunc("POST /api/agents/{id}/terminal/{tid}/release", s.terminalRelease)
 	s.mux.HandleFunc("DELETE /api/agents/{id}/terminal/{tid}", s.terminalClose)
+	// The person's hold beside the terminals' (agent control, decision 6).
+	s.mux.HandleFunc("POST /api/agents/{id}/hold", s.holdAgent)
 	s.mux.HandleFunc("POST /api/agents/{id}/merge", s.agentMerge)
 	s.mux.HandleFunc("POST /api/agents/{id}/discard", s.agentDiscard)
 	s.mux.HandleFunc("POST /api/agents/{id}/exit", s.agentExit)
@@ -1252,6 +1254,39 @@ func (s *Server) agentGate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, rec)
+}
+
+// holdAgent sets the person's hold on one agent (agent control, decision 6).
+//
+// The hold lives beside each terminal's, and the combined answer is what the
+// agent is sent: a person's hold is not released by a terminal that stops
+// typing, and a terminal's is not released by a person who resumes. An agent
+// whose session has no session/hold answers 501 with the sentence its screen
+// shows.
+func (s *Server) holdAgent(w http.ResponseWriter, r *http.Request) {
+	var body contract.HoldRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if s.fleet == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error": "This agent cannot be held.",
+		})
+		return
+	}
+	held, by, err := s.fleet.SetPersonHold(s.fleet.agentIDOf(r.PathValue("id")), body.On)
+	if err != nil {
+		var unsupported ErrUnsupported
+		if errors.As(err, &unsupported) {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{
+				"error": "This agent cannot be held.",
+			})
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"held": held, "by": by})
 }
 
 func (s *Server) agentMerge(w http.ResponseWriter, r *http.Request) {

@@ -139,6 +139,9 @@ class ThreadScreen extends StatefulWidget {
     this.onRetryAssignment,
     this.onHandToFactory,
     this.onDelete,
+    this.onHold,
+    this.held = false,
+    this.holdBy = '',
     this.child,
     this.parentTitle,
     this.onBack,
@@ -247,6 +250,17 @@ class ThreadScreen extends StatefulWidget {
   /// (agent control, decision 5). Null on a screen whose host offers no way to
   /// delete one.
   final Future<void> Function()? onDelete;
+
+  /// Holds this thread, or resumes it when [held] (agent control, decision 6).
+  /// Null hides the action.
+  final VoidCallback? onHold;
+
+  /// Whether the bridge is holding this thread now.
+  final bool held;
+
+  /// Who holds it: `person`, `terminal`, `person,terminal`, or empty when
+  /// nobody does. The thread says so under its header.
+  final String holdBy;
 
   /// The subagent this screen is showing instead of the parent's conversation
   /// (agent control, decision 1). Null is the parent's own thread.
@@ -479,6 +493,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
           handToFactoryWhy: _handToFactoryWhy,
           // Deleting is for an idle conversation (agent control, decision 5):
           // while a turn runs the item says what to do first.
+          onHold: widget.onHold,
+          // Resume is the person's own hold to release: a terminal's is not
+          // this control's to resume (agent control, decision 6).
+          held: widget.holdBy.contains('person'),
           onDelete: widget.onDelete == null
               ? null
               : () => unawaited(_deleteConversation()),
@@ -487,6 +505,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
           // here (decision 3).
           onInspect: _inspectorBelowBreakpoint ? _openInspector : null,
         ),
+        if (widget.held) _heldLine(),
         if (_deleteFailure != null) _deleteFailureLine(_deleteFailure!),
         const Hairline(),
         if (widget.child != null) _childBand(widget.child!),
@@ -733,6 +752,31 @@ class _ThreadScreenState extends State<ThreadScreen> {
   bool get _hasVisibleAsks {
     final now = widget.now ?? DateTime.now();
     return widget.asks.any((ask) => ask.since.isBefore(now));
+  }
+
+  /// Who holds this thread, in words (agent control, decision 6): the person,
+  /// a terminal they are typing in, or both. The bridge's delta is the only
+  /// source, so the words cannot claim a hold nobody asked for.
+  Widget _heldLine() {
+    final e = Ember.of(context);
+    final by = widget.holdBy;
+    final person = by.contains('person');
+    final terminal = by.contains('terminal');
+    final words = switch ((person, terminal)) {
+      (true, true) => 'Held by you, and while you type in its terminal',
+      (true, false) => 'Held by you',
+      (false, true) => 'Held while you type in its terminal',
+      (false, false) => 'Held',
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s4,
+        Layout.pageSide,
+        Space.s8,
+      ),
+      child: Text(words, style: e.small.tint(e.warn)),
+    );
   }
 
   /// Whether the thread's agent is mid-turn, which is what makes deleting it

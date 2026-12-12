@@ -28,6 +28,7 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/agents/X/file` | file |  |
 | GET | `/api/agents/X/files` | files |  |
 | GET | `/api/agents/X/gate` | gate |  |
+| POST | `/api/agents/X/hold` | hold | agent control, decision 6: the person’s hold beside each terminal’s |
 | POST | `/api/agents/X/merge` | mergeAgent |  |
 | GET | `/api/agents/X/patch` | patch |  |
 | POST | `/api/agents/X/pause` | pauseAgent |  |

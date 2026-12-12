@@ -23279,6 +23279,29 @@ class SubagentCancelResult {
   }
 }
 
+/// HoldRequest is POST /api/agents/{id}/hold's body: the person's hold on one
+/// agent. It is one of the holds the bridge combines, beside each terminal's
+/// (agent control, decision 6).
+class HoldRequest {
+  const HoldRequest({
+    required this.on,
+  });
+
+  final bool on;
+
+  factory HoldRequest.fromJson(Map<String, dynamic> json) {
+    return HoldRequest(
+      on: json['on'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['on'] = on;
+    return json;
+  }
+}
+
 /// SubagentSteerRequest is POST /api/sessions/{id}/subagents/{subagentId}/steer's
 /// body. The route names the session and the child; the body carries the one
 /// instruction and the ID that makes a retry the same delivery.

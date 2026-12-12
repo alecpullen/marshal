@@ -51,6 +51,10 @@ The request map keeps, per request ID:
 A retried request reads its one record back from disk and returns the item it
 holds, as today. Retries are rare, and the record is checksummed.
 
+**Done** in `web/bridge/factory_store.go`: the entry is `factoryRequestEntry`,
+`FactoryStore.requests` holds one per request, and `readRecordAt` reads a
+record back by its offset.
+
 ### J2. Compaction
 
 When the journal is more than four times the size of its live records, and

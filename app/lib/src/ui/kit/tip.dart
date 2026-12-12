@@ -8,19 +8,43 @@ import '../tokens.dart';
 /// behind a relative one (§8).
 ///
 /// It names the control or states the consequence, and does not repeat
-/// visible text. It appears after a short hover and does not animate (§9:
-/// only the running dot moves).
+/// visible text. It appears after a short hover or on a touch screen, where
+/// there is no hover: a tap opens it, or a long press where [onTapOwned].
+/// A tap anywhere else closes it. It does not animate (§9: only the running
+/// dot moves).
 class Tip extends StatelessWidget {
-  const Tip({super.key, required this.message, required this.child});
+  const Tip({
+    super.key,
+    required this.message,
+    required this.child,
+    this.onTapOwned = true,
+  });
 
   final String message;
   final Widget child;
+
+  /// Whether [child] already acts on a tap, so the tip must open on a long
+  /// press instead and leave the tap to it.
+  ///
+  /// True by default, and that is the safe way round: a pressable child wins
+  /// the tap against a tap-mode tooltip — the press reaches the button and the
+  /// bubble never draws — so a tap-mode default would leave every control with
+  /// no tip at all on a touch screen, and a tip inside a pressable row would
+  /// take the row's tap instead of opening it. Most tips sit on or inside a
+  /// control (`IconBtn`, `PrCard`'s buttons, a `ThreadRow`'s icon). Pass false
+  /// for a target that does not act on a tap — plain text, a `Dot`, a `Chart`
+  /// bar, a `TimeTrack` span without an `onTap` — which then opens its tip on
+  /// the tap itself (§9).
+  final bool onTapOwned;
 
   @override
   Widget build(BuildContext context) {
     return RawTooltip(
       semanticsTooltip: message,
       hoverDelay: const Duration(milliseconds: 500),
+      triggerMode: onTapOwned
+          ? TooltipTriggerMode.longPress
+          : TooltipTriggerMode.tap,
       animationStyle: AnimationStyle.noAnimation,
       tooltipBuilder: (context, animation) => _Bubble(message),
       child: child,

@@ -437,6 +437,13 @@ abstract final class Sizes {
 
   /// The least a control measures on the narrow layout.
   static const double touch = 44;
+
+  /// A `TimeTrack` row's thickness.
+  static const double track = 12;
+
+  /// The least a `TimeTrack` span is drawn wide, so one short step stays
+  /// visible on a range of hours.
+  static const double span = 4;
 }
 
 /// §4 — the layout widths.

@@ -159,6 +159,7 @@ Rules:
 | Icon | 11 inline, 13 in a button or row, 15 in navigation |
 | Control height | 28 button and icon button, 30 navigation row and input |
 | Touch target | At least 44 on the narrow layout |
+| Track height | 12 for a `TimeTrack` row; a span in it is at least 4 wide |
 
 | Layout | Value |
 |---|---|
@@ -206,6 +207,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `ActivityRow` | One entry of a thread's activity | Who acted, in words, and what they did, with the event's own kind small beneath it and its age at the right. A timeline, not a transcript. Its age may carry the exact time in a `Tip` (§8) |
 | `Meter` | A labelled bar | Capacity and quota. Bar is `muted` unless it reports a fault |
 | `Spark` | A small line | One series, `fg`, no axes |
+| `TimeTrack` | One item's time by kind on a shared axis | A fill per kind, a now line, and a label on every span. `person` and `lost` are hatched as well as coloured, `queued` is a dashed line and `merged` a diamond, so the kinds differ by more than hue. The range is the caller's: no scrolling, pinching or zooming inside it. Never a progress bar (`Segments`, `Meter`) or a chart of counts (`Chart`) — see §10 |
 | `CheckStrip` | One block per CI check | Order is the forge's order; tooltip names each check |
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
@@ -469,7 +471,15 @@ rebuilds never reaches it:
 ## 9. Behaviour
 
 - **Tooltips.** Every icon-only control, status dot, chip with an icon, bar
-  and strip has one.
+  and strip has one. On a touch screen, where there is no hover, a tip opens on
+  a tap when its target does not itself act on a tap — plain text, a dot, a bar
+  — and on a long press when it does: a button, a link, a row, so the tip never
+  takes the press that answers an ask. The kit's default is the second case,
+  `Tip(…, onTapOwned: true)`, because a pressable child wins the tap against a
+  tap-mode tooltip — the press reaches the button and the bubble never draws —
+  and a tip inside a pressable row would take the row's tap. A caller whose
+  target does not act opts into the tap with `onTapOwned: false`. A tap
+  anywhere else closes it and the tip never draws a second bubble.
 - **Keyboard.** Everything reachable by mouse is reachable by keyboard, with
   one visible focus ring in `accent`. Shortcuts are listed in one place and
   shown in tooltips.
@@ -599,6 +609,39 @@ What it must not be used for:
   sidebar's (`NavRow`).
 - Children as workers. A child never becomes a `RackSlotData` of its own and
   never changes a lane's fill.
+
+### `TimeTrack` (added for the Floor's attention list)
+
+What it is: one row of an item's time by kind on a shared axis — a span for
+each stretch of the item's time, coloured by what it was spent on, with a now
+line. Every span carries one label in words, which is its tip and its name for
+assistive technology.
+
+When to use it: an item's timeline, in the item's own panel and in the Floor's
+Timeline view (floor-attention D8). The spans come from the bridge's timeline
+route, so the Studio draws what the journal records and never infers a span
+from the gaps between timestamps.
+
+Its kinds and their tokens: `working` is `active`, `reviewing` `fg`,
+`checks` `muted`, `person` `warn` hatched, `lost` `err` hatched, `queued` a
+dashed `faint` line at mid-height, and `merged` a diamond in `ok` at its start.
+No kind is filled in `accent`, which is the now line's own colour: a span that
+shared it would erase the line drawn across it. `fg` is the palette's neutral
+data mark, as `Chart`'s emphasised bar uses it.
+The hatching is a painted stripe, in the track's own ground, so it needs no
+image and no second colour. The track's ground is `surface`, with a `border`
+hairline and `Radii.bar`. Its height is `Sizes.track` and a span is never
+narrower than `Sizes.span`, so a short step stays visible on a range of hours.
+
+What it must not be used for:
+
+- A progress bar, which is `Segments` (steps done) or `Meter` (capacity).
+  A track says where time went, not how much of something is finished.
+- A chart of counts, which is `Chart`. A track's axis is time, and its spans
+  never overlap.
+- A range the person can pan or zoom. The range belongs to the caller — a
+  range control, not a gesture — so a track never scrolls a page sideways and
+  never needs a pinch (§4, D10).
 
 ## 11. Enforcement
 

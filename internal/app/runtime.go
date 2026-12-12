@@ -303,6 +303,12 @@ type Runtime struct {
 
 	workCtx    context.Context
 	workCancel context.CancelFunc
+	// studioAttachJoin waits for this session's background Studio attach
+	// worker, or is nil when none was started. Quiesce calls it after
+	// cancelling workCtx, and the resourceClosers entry the worker was started
+	// with cancels and waits as well; a WaitGroup's Wait is safe from both, so
+	// a worker can neither outlive Quiesce nor outlive Close.
+	studioAttachJoin func()
 	// snapshotMaintenanceDone is closed when the startup snapshot sweep
 	// finishes; nil when none was started. Quiesce waits on it.
 	snapshotMaintenanceDone chan struct{}
@@ -1366,6 +1372,12 @@ func (rt *Runtime) Quiesce(ctx context.Context) error {
 		if rt.workCancel != nil {
 			rt.workCancel()
 		}
+		// The Studio attach worker derives from workCtx, so the cancellation
+		// above stops it; joining it here is what keeps a quiesced runtime from
+		// having one still running. It writes nothing once cancelled.
+		if rt.studioAttachJoin != nil {
+			rt.studioAttachJoin()
+		}
 		// The startup snapshot sweep holds the store lock and may run Git;
 		// it stops on the cancellation above and must be gone before
 		// persistence closes.
@@ -2332,6 +2344,11 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// presents the credential owns that.
 	marshalStudio.onStatus = rt.recordMarshalStatus
 	rt.recordMarshalStatus(marshalStudio.status())
+	// The build's one enrollment attempt is over; if it failed in a way waiting
+	// could fix, this session retries the attach in the background, off its
+	// start. rt.work and the closers exist by now, so the worker has an owner
+	// and a join.
+	rt.startStudioAttach(marshalStudio, mcpMgr, toolReg, state)
 	// Exit analysis: the exit postmortem's optional agent pass. It is installed
 	// here, in the build every composition root shares — the embedded TUI, the
 	// daemon's ACP children and every other host — rather than in Embedded
@@ -2404,17 +2421,25 @@ var marshalEnrollTimeout = 3 * time.Second
 // The credential the daemon issues is returned to the caller that will present
 // it and is never recorded here: it does not reach session content, a prompt, a
 // tool result, a log line, a project file or the child's environment.
-func enrollMarshalStudio(homeDir, projectRoot, sessionID string) daemon.MarshalEnrollment {
+//
+// The second return value is whether waiting could change this outcome — a
+// daemon that was not listening yet. It is derived from the error the client
+// returned, not from the state after normalisation: "unavailable" is reachable
+// from four different outcomes and only one of them is a race.
+func enrollMarshalStudio(homeDir, projectRoot, sessionID string) (daemon.MarshalEnrollment, bool) {
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(projectRoot) == "" {
+		// Nothing to bind: there is no session or project for a later attempt
+		// to enroll.
 		return daemon.MarshalEnrollment{Status: daemon.MarshalStatus{
 			State:     daemon.MarshalStateUnavailable,
 			SessionID: sessionID,
-		}}
+		}}, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), marshalEnrollTimeout)
 	defer cancel()
 	client := daemon.NewClient(daemon.PathsFor(homeDir).Socket)
 	enrollment, err := client.EnrollMarshal(ctx, projectRoot, sessionID)
+	retryable := errors.Is(err, daemon.ErrMarshalUnavailable)
 	if enrollment.Status.State == "" {
 		enrollment.Status = daemon.MarshalStatus{
 			State:     daemon.MarshalStateUnavailable,
@@ -2434,8 +2459,12 @@ func enrollMarshalStudio(homeDir, projectRoot, sessionID string) daemon.MarshalE
 	// provoked by a client that was never built — nothing would correct it.
 	if enrollment.Status.State == daemon.MarshalStateConnected && enrollment.Token == "" {
 		enrollment.Status.State = daemon.MarshalStateUnavailable
+		// The daemon *answered*: the answer is a protocol mismatch, not a
+		// race, and the downgrade above makes it indistinguishable from
+		// unavailable. Retrying it would turn that mismatch into a busy loop.
+		retryable = false
 	}
-	return enrollment
+	return enrollment, retryable
 }
 
 // marshalStudioCredential is one session's built-in Studio binding: the
@@ -2455,6 +2484,11 @@ type marshalStudioCredential struct {
 
 	mu         sync.RWMutex
 	enrollment daemon.MarshalEnrollment
+	// retryable is whether the recorded outcome is one a later attempt could
+	// change — a daemon that was not listening yet. It is derived from the
+	// enrollment's error, not from its state: a token-less "connected" answer
+	// is normalised to unavailable and must not be retried.
+	retryable bool
 	// onStatus is set once, by the Runtime this credential belongs to, so a
 	// revalidation updates the recorded status and the session's association
 	// instead of leaving a stale one behind.
@@ -2479,19 +2513,22 @@ func (c *marshalStudioCredential) enroll() daemon.MarshalEnrollment {
 	if c == nil {
 		return daemon.MarshalEnrollment{}
 	}
-	enrollment := enrollMarshalStudio(c.homeDir, c.projectRoot, c.sessionID)
-	c.record(enrollment)
+	enrollment, retryable := enrollMarshalStudio(c.homeDir, c.projectRoot, c.sessionID)
+	c.record(enrollment, retryable)
 	return enrollment
 }
 
 // record stores one enrollment and reports its status. The callback runs
-// outside the lock, so a listener can read the cell back.
-func (c *marshalStudioCredential) record(enrollment daemon.MarshalEnrollment) {
+// outside the lock, so a listener can read the cell back. retryable is what the
+// attempt's error said about waiting, and travels with the enrollment so
+// willRetry needs no second attempt to answer.
+func (c *marshalStudioCredential) record(enrollment daemon.MarshalEnrollment, retryable bool) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	c.enrollment = enrollment
+	c.retryable = retryable
 	notify := c.onStatus
 	c.mu.Unlock()
 	if notify != nil {
@@ -2517,6 +2554,23 @@ func (c *marshalStudioCredential) connected() bool {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.enrollment.Status.State == daemon.MarshalStateConnected && c.enrollment.Token != ""
+}
+
+// willRetry reports whether this session's recorded outcome is worth another
+// attempt: not connected, and not a decision that waiting cannot change.
+func (c *marshalStudioCredential) willRetry() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return !c.connectedLocked() && c.retryable
+}
+
+// connectedLocked is connected's body for a caller that already holds mu (the
+// read lock, or the write lock from record).
+func (c *marshalStudioCredential) connectedLocked() bool {
 	return c.enrollment.Status.State == daemon.MarshalStateConnected && c.enrollment.Token != ""
 }
 

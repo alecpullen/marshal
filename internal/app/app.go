@@ -1340,7 +1340,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	// other — never hand-written here. studioOpts is nil when the session holds
 	// no usable enrollment, which leaves the manager exactly as it was.
 	studioOpts, studioAttached := studio.mcpOptions(state)
-	if len(cfg.MCP.Servers) > 0 || studioAttached {
+	if len(cfg.MCP.Servers) > 0 || studioAttached || studio.willRetry() {
 		// The manager's OAuth token store comes from the runtime's selected
 		// resolver, so a remote MCP server's tokens land where the rest of
 		// this runtime reads them — and a test runtime never reaches the

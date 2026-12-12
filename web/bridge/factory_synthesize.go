@@ -1,0 +1,571 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// factorySynthesizeMethod is the host-level ACP method that turns a factory
+// worker's finished turn into the canonical FactoryReport (factory report
+// synthesis, plan 1). web/ is standard-library-only and cannot import
+// acpwire, so the method name and the wire shapes below are mirrored here; a
+// field this forgets is absent from the request, never wrong.
+const factorySynthesizeMethod = "host/synthesize_report"
+
+// factorySynthesizeTimeout bounds one host/synthesize_report call. It sits just
+// above the host's own 60s bound so a host-side timeout surfaces as the host's
+// error rather than as this caller's deadline hiding it.
+const factorySynthesizeTimeout = 65 * time.Second
+
+// The bounds a synthesis request carries. They are rune counts, so a message a
+// provider tokenized into multi-byte characters is still cut at a character
+// boundary and never mid-rune.
+const (
+	// factorySynthPlanMaxRunes caps the approved plan a synthesis request
+	// carries: scope context without the whole document (8 KiB).
+	factorySynthPlanMaxRunes = 8_192
+	// factorySynthGitMaxRunes caps each local git read (4 KiB).
+	factorySynthGitMaxRunes = 4_096
+	// factorySynthTailMaxRunes caps the assistant messages a short final
+	// message is completed with (24 KiB).
+	factorySynthTailMaxRunes = 24_576
+	// factorySynthShortFinalRunes is the length below which a final message
+	// is treated as a stub ("Done.") and the turn's own assistant messages
+	// are added to the request.
+	factorySynthShortFinalRunes = 200
+	// factorySynthRecentMax is how many of those assistant messages are used.
+	factorySynthRecentMax = 2
+)
+
+// factorySynthRequest is host/synthesize_report's params, as the bridge sends
+// them. The machine-owned identifiers a report carries (operationId,
+// continuationId, baseSha, headSha) are deliberately absent: the bridge stamps
+// them, so the model can neither invent nor copy them from an earlier round.
+type factorySynthRequest struct {
+	Role                    string                     `json:"role"`
+	TaskTitle               string                     `json:"taskTitle,omitempty"`
+	Plan                    string                     `json:"plan,omitempty"`
+	FinalMessage            string                     `json:"finalMessage"`
+	RecentAssistantMessages []string                   `json:"recentAssistantMessages,omitempty"`
+	GitContext              *factorySynthGitContext    `json:"gitContext,omitempty"`
+	ReviewContext           *factorySynthReviewContext `json:"reviewContext,omitempty"`
+	Routing                 json.RawMessage            `json:"routing,omitempty"`
+}
+
+// factorySynthGitContext is the round's committed changes, between the round's
+// base and its head. It grounds an implementer's narration in what was really
+// committed rather than in what the turn says it did.
+type factorySynthGitContext struct {
+	BaseSHA  string `json:"baseSha,omitempty"`
+	HeadSHA  string `json:"headSha,omitempty"`
+	Commits  string `json:"commits,omitempty"`
+	DiffStat string `json:"diffStat,omitempty"`
+}
+
+// factorySynthReviewContext is the round under review plus the findings earlier
+// rounds of the same approval reported, so a re-reported finding keeps the
+// title it was first given.
+type factorySynthReviewContext struct {
+	BaseSHA         string   `json:"baseSha,omitempty"`
+	HeadSHA         string   `json:"headSha,omitempty"`
+	EarlierFindings []string `json:"earlierFindings,omitempty"`
+}
+
+// factorySynthResponse is host/synthesize_report's result: the canonical report
+// fields, without the identifiers the caller stamps.
+type factorySynthResponse struct {
+	Outcome          string                 `json:"outcome"`
+	Summary          string                 `json:"summary"`
+	Question         string                 `json:"question"`
+	Reason           string                 `json:"reason"`
+	InputsAccessible *bool                  `json:"inputsAccessible"`
+	Findings         []factorySynthFinding  `json:"findings"`
+	Narration        *factorySynthNarration `json:"narration"`
+	Model            string                 `json:"model"`
+	Attempts         int                    `json:"attempts"`
+}
+
+// factorySynthFinding is one reviewer finding as the synthesizer reported it.
+type factorySynthFinding struct {
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	Path     string `json:"path"`
+	Line     int    `json:"line"`
+	Body     string `json:"body"`
+}
+
+// factorySynthNarration is a completed implementer's account of the change.
+type factorySynthNarration struct {
+	Issue             string                `json:"issue"`
+	Approach          string                `json:"approach"`
+	ExistingBehaviour string                `json:"existingBehaviour"`
+	Alternatives      string                `json:"alternatives"`
+	Tradeoffs         string                `json:"tradeoffs"`
+	Choice            string                `json:"choice"`
+	Verification      string                `json:"verification"`
+	Limitations       string                `json:"limitations"`
+	Excerpts          []factorySynthExcerpt `json:"excerpts"`
+}
+
+// factorySynthExcerpt is one code excerpt under a narration section.
+type factorySynthExcerpt struct {
+	Path string `json:"path"`
+	Lang string `json:"lang"`
+	Code string `json:"code"`
+}
+
+// factoryReportSynthesizer is the optional seam a factory effects adapter
+// offers when it can synthesize a report from a recovered turn's text. A
+// controller whose adapter has none stays conservative: a recovered report that
+// does not parse is simply not accepted.
+type factoryReportSynthesizer interface {
+	SynthesizeRecoveredReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, text string) (FactoryReport, error)
+}
+
+// SynthesizeRecoveredReport is the adapter's half of a recovered continuation's
+// synthesis: the same seam a live turn uses, over the text a crash left behind.
+func (f *factoryEffects) SynthesizeRecoveredReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, text string) (FactoryReport, error) {
+	if f == nil || f.workers == nil {
+		return FactoryReport{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return f.workers.synthesizeRecoveredReport(ctx, item, effect, worker, text)
+}
+
+// synthesizeRecoveredReport turns the final text a crash recovered into the
+// canonical report. There is no turn stack to read, so the evidence is the text
+// itself: a recovered turn that wrote its analysis in several messages is
+// outside what the transcript proves, and the caller falls back to the
+// conservative answer rather than guessing.
+func (w *factoryWorkers) synthesizeRecoveredReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, text string) (FactoryReport, error) {
+	return w.synthesizeReport(ctx, item, effect, worker, factoryTurnOutput{FinalMessage: text})
+}
+
+// factoryTurnOutput is what one finished turn contributes to synthesis: the new
+// final node's identity and text, the turn it belongs to, and — when the final
+// message is a stub — the turn's own assistant messages.
+type factoryTurnOutput struct {
+	FinalID      string
+	TurnID       string
+	FinalMessage string
+	Recent       []string
+}
+
+// factoryTurnEvidence extracts a turn's output from the post-turn stack: the
+// new final node, and up to the last two non-empty assistant messages of the
+// same turn when that final message is too short to be the work ("Done.").
+//
+// Only the same turn's messages are used: an earlier turn's analysis says
+// nothing about what this turn did, and mixing them would let a previous
+// round's words describe this one.
+func factoryTurnEvidence(afterStack json.RawMessage, oldFinalID string) factoryTurnOutput {
+	var tree struct {
+		Nodes []struct {
+			ID      string `json:"id"`
+			Kind    string `json:"kind"`
+			Parent  string `json:"parent"`
+			Message *struct {
+				Content string `json:"content"`
+				Role    string `json:"role"`
+			} `json:"message"`
+		} `json:"nodes"`
+	}
+	if json.Unmarshal(afterStack, &tree) != nil {
+		return factoryTurnOutput{}
+	}
+	var out factoryTurnOutput
+	for i := len(tree.Nodes) - 1; i >= 0; i-- {
+		node := tree.Nodes[i]
+		if node.Kind != "final" || node.ID == "" || node.ID == oldFinalID {
+			continue
+		}
+		out.FinalID, out.TurnID = node.ID, node.Parent
+		if node.Message != nil {
+			out.FinalMessage = node.Message.Content
+		}
+		break
+	}
+	if out.FinalID == "" {
+		return out
+	}
+	if len([]rune(strings.TrimSpace(out.FinalMessage))) >= factorySynthShortFinalRunes {
+		return out
+	}
+	// Walking backwards keeps the newest messages when the turn wrote more than
+	// the request carries; they are reversed afterwards so the request reads in
+	// the order the turn ran.
+	var tail []string
+	total := 0
+	for i := len(tree.Nodes) - 1; i >= 0 && len(tail) < factorySynthRecentMax; i-- {
+		node := tree.Nodes[i]
+		if node.Kind != "message" || node.Parent != out.TurnID || node.Message == nil || node.Message.Role != "assistant" {
+			continue
+		}
+		body := strings.TrimSpace(node.Message.Content)
+		if body == "" {
+			continue
+		}
+		if room := factorySynthTailMaxRunes - total; room <= 0 {
+			break
+		} else if len([]rune(body)) > room {
+			body = factoryCapRunes(body, room)
+		}
+		tail = append(tail, body)
+		total += len([]rune(body))
+	}
+	for i, j := 0, len(tail)-1; i < j; i, j = i+1, j-1 {
+		tail[i], tail[j] = tail[j], tail[i]
+	}
+	out.Recent = tail
+	return out
+}
+
+// factoryCapRunes truncates s to at most max runes, so a capped value never
+// ends mid-character.
+func factoryCapRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max])
+}
+
+// synthesizeReport turns one finished turn into its canonical report: it builds
+// the request from the item, the effect and the turn, asks the synthesizer, and
+// validates and stamps the answer.
+func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput) (FactoryReport, error) {
+	call := w.synthesize
+	if call == nil {
+		call = w.fleet.synthesizeFactoryReport
+	}
+	res, err := call(ctx, w.factorySynthRequest(ctx, item, effect, worker, turn))
+	if err != nil {
+		return FactoryReport{}, err
+	}
+	return factoryReportFromSynthesis(res, effect, worker.Role)
+}
+
+// synthesizeFactoryReport is the production synthesizer: one stateless request
+// to the control agent, which resolves a provider from the user config and runs
+// the synthesis engine.
+//
+// A bridge with no control agent to ask — a fleet built without a marshal
+// binary and without an injected control child — answers ErrUnsupported, which
+// is also what an older marshal binary answers: there is nothing to synthesize
+// with, so the caller keeps the legacy JSON report path.
+func (f *Fleet) synthesizeFactoryReport(ctx context.Context, req factorySynthRequest) (factorySynthResponse, error) {
+	if f == nil || (f.newControl == nil && strings.TrimSpace(f.marshalBin) == "") {
+		return factorySynthResponse{}, ErrUnsupported{Feature: "synthesize_report"}
+	}
+	params, err := factorySynthParams(req)
+	if err != nil {
+		return factorySynthResponse{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, factorySynthesizeTimeout)
+	defer cancel()
+	raw, err := f.controlCall(ctx, factorySynthesizeMethod, params, false)
+	if err != nil {
+		return factorySynthResponse{}, err
+	}
+	var res factorySynthResponse
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return factorySynthResponse{}, fmt.Errorf("decode host/synthesize_report result: %w", err)
+	}
+	return res, nil
+}
+
+// factorySynthParams renders a request as the params object controlCall sends.
+func factorySynthParams(req factorySynthRequest) (map[string]any, error) {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return nil, err
+	}
+	return params, nil
+}
+
+// factorySynthRequest assembles what the synthesizer is told. The plan is
+// capped, git context grounds an implementer, and earlier findings keep a
+// reviewer's re-reported titles. Routing is always the item's implementer route
+// with the implementer role named, for both roles: synthesis is transcription,
+// and it runs on the tier the work item was approved to run on (decision D2).
+func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput) factorySynthRequest {
+	req := factorySynthRequest{
+		Role:                    worker.Role,
+		TaskTitle:               item.Title,
+		FinalMessage:            turn.FinalMessage,
+		RecentAssistantMessages: turn.Recent,
+	}
+	if len(item.Approvals) > 0 {
+		approval := item.Approvals[len(item.Approvals)-1]
+		req.Plan = factoryCapRunes(approval.Plan, factorySynthPlanMaxRunes)
+		req.Routing = factoryWorkerRoute(approval.Config.ImplementerRouting, "implementer")
+	}
+	if worker.Role == "reviewer" {
+		req.ReviewContext = factorySynthReviewContextOf(item, effect)
+	} else {
+		req.GitContext = w.factorySynthGitContext(ctx, item, effect, worker)
+	}
+	return req
+}
+
+// factorySynthReviewContextOf states the range under review and the findings
+// earlier reviews of this approval reported, in the same "round N [severity]
+// title (path)" shape the repair prompt renders them.
+func factorySynthReviewContextOf(item FactoryItem, effect FactoryEffect) *factorySynthReviewContext {
+	out := &factorySynthReviewContext{BaseSHA: effect.ExpectedBase, HeadSHA: effect.ExpectedHead}
+	evidence, ok := factoryRepairEvidenceOf(item, effect)
+	if !ok {
+		return out
+	}
+	findings := evidence.Findings
+	if len(findings) > factoryRepairFindingsMax {
+		findings = findings[len(findings)-factoryRepairFindingsMax:]
+	}
+	for _, earlier := range findings {
+		line := fmt.Sprintf("round %d [%s] %s", earlier.Round, earlier.Finding.Severity, earlier.Finding.Title)
+		if earlier.Finding.Path != "" {
+			line += " (" + earlier.Finding.Path + ")"
+		}
+		out.EarlierFindings = append(out.EarlierFindings, line)
+	}
+	return out
+}
+
+// factorySynthGitContext reads the round's committed changes from the worker's
+// retained checkout: the commits and the diffstat between the round's base and
+// HEAD. It is best-effort: a round that answered needs_input before committing,
+// or a checkout git cannot describe, simply omits the context rather than
+// failing a turn whose report is otherwise sound.
+func (w *factoryWorkers) factorySynthGitContext(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker) *factorySynthGitContext {
+	if w == nil || w.fleet == nil || w.fleet.git == nil {
+		return nil
+	}
+	base := effect.ExpectedBase
+	if base == "" {
+		base = item.BaseSHA
+	}
+	if base == "" {
+		return nil
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.Project == "" {
+		return nil
+	}
+	head := effect.ExpectedHead
+	if head == "" {
+		head = "HEAD"
+	}
+	rng := base + ".." + head
+	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	out := &factorySynthGitContext{BaseSHA: base}
+	if head != "HEAD" {
+		out.HeadSHA = head
+	}
+	if raw, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "log", "--format=%h %s", rng); err == nil {
+		out.Commits = factoryCapRunes(strings.TrimSpace(string(raw)), factorySynthGitMaxRunes)
+	}
+	if raw, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "diff", "--stat", rng); err == nil {
+		out.DiffStat = factoryCapRunes(strings.TrimSpace(string(raw)), factorySynthGitMaxRunes)
+	}
+	if out.Commits == "" && out.DiffStat == "" {
+		return nil
+	}
+	return out
+}
+
+// factoryReviewInputsQuestion is what a person is asked when a reviewer could
+// not read an input its review needs. It is the same question a parsed report's
+// inputsAccessible false produces, so a synthesized review asks it identically.
+const factoryReviewInputsQuestion = "The reviewer could not read an input it needs to review this change. Should it review against what it can read (for example the plan alone), or can you make the input available?"
+
+// factoryReportFromSynthesis turns a synthesized answer into the canonical
+// report: it stamps the operation the model never sees, enforces the safety
+// invariants, and validates the fields a downstream reader depends on. An
+// incomplete answer is never coerced into a finished one.
+func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, role string) (FactoryReport, error) {
+	report := FactoryReport{OperationID: effect.ID, Summary: res.Summary, Question: res.Question, Reason: res.Reason}
+	switch res.Outcome {
+	case "incomplete":
+		reason := strings.TrimSpace(res.Reason)
+		if reason == "" {
+			reason = "the synthesizer could not tell whether the turn finished"
+		}
+		return FactoryReport{}, fmt.Errorf("factory: synthesizer reported an incomplete turn: %s", reason)
+	case "complete", "needs_input":
+		report.Outcome = res.Outcome
+	default:
+		return FactoryReport{}, fmt.Errorf("factory: synthesized report outcome %q is not complete or needs_input", res.Outcome)
+	}
+	if report.Outcome == "needs_input" && (strings.TrimSpace(report.Question) == "" || strings.TrimSpace(report.Reason) == "") {
+		return FactoryReport{}, fmt.Errorf("factory: needs_input requires question and reason")
+	}
+	if report.Outcome == "complete" && strings.TrimSpace(report.Summary) == "" {
+		return FactoryReport{}, fmt.Errorf("factory: completed report requires summary")
+	}
+	// inputsAccessible is a reviewer's report of whether it could read every
+	// input it needed. An implementer is never asked for it, so a synthesizer
+	// that volunteers one cannot make an implementer's report claim it.
+	if role == "reviewer" && res.InputsAccessible != nil {
+		report.InputsAccessible = *res.InputsAccessible
+	}
+	switch role {
+	case "reviewer":
+		if report.Outcome == "complete" && res.InputsAccessible != nil && !*res.InputsAccessible {
+			// A reviewer that says it could not read an input has not reviewed
+			// the change. It is the question it is, exactly as a parsed report
+			// turns it into one (factory_prompts.go's ParseFactoryReport).
+			reason := strings.TrimSpace(res.Reason)
+			if reason == "" {
+				return FactoryReport{}, fmt.Errorf("factory: review reported inputsAccessible false without a reason naming the input it could not read")
+			}
+			report.Outcome, report.Reason, report.Question = "needs_input", reason, factoryReviewInputsQuestion
+		}
+		if report.Outcome == "complete" {
+			if res.InputsAccessible == nil || !*res.InputsAccessible {
+				return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
+			}
+			// The range is the bridge's fact, never the model's: it is stamped
+			// from the effect, which is what the checkout is checked against
+			// immediately afterwards.
+			if effect.ExpectedBase == "" || effect.ExpectedHead == "" {
+				return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
+			}
+			report.BaseSHA, report.HeadSHA = effect.ExpectedBase, effect.ExpectedHead
+			kept, err := factorySynthFindings(res.Findings)
+			if err != nil {
+				return FactoryReport{}, err
+			}
+			report.Findings = kept
+		}
+	case "implementer":
+		if report.Outcome == "complete" {
+			if res.Narration == nil {
+				return FactoryReport{}, fmt.Errorf("factory: completed implementer report requires a narration")
+			}
+			narration := factorySynthNarrationOf(res.Narration)
+			if strings.TrimSpace(narration.Issue) == "" {
+				return FactoryReport{}, fmt.Errorf("factory: narration issue is required")
+			}
+			if strings.TrimSpace(narration.Approach) == "" {
+				return FactoryReport{}, fmt.Errorf("factory: narration approach is required")
+			}
+			if err := validateFactoryNarration(narration); err != nil {
+				return FactoryReport{}, err
+			}
+			report.Narration = narration
+		}
+	default:
+		return FactoryReport{}, fmt.Errorf("factory: unknown worker role")
+	}
+	// A narration that arrives on a needs_input report is kept and validated
+	// like any other, so an oversized one never reaches the store.
+	if report.Narration == nil && res.Narration != nil {
+		narration := factorySynthNarrationOf(res.Narration)
+		if err := validateFactoryNarration(narration); err != nil {
+			return FactoryReport{}, err
+		}
+		report.Narration = narration
+	}
+	return report, nil
+}
+
+// factorySynthFindings normalizes a reviewer's synthesized findings with the
+// same rules a parsed report gets: a finding with no title takes one from its
+// body, a nameless nit is dropped, and a nameless blocking or should-fix
+// finding — or one with an unknown severity — rejects the report, because
+// dropping it would let the change pass unreviewed.
+func factorySynthFindings(findings []factorySynthFinding) ([]ReviewFinding, error) {
+	kept := make([]ReviewFinding, 0, len(findings))
+	for _, finding := range findings {
+		out := ReviewFinding{Severity: finding.Severity, Title: finding.Title, Path: finding.Path, Line: finding.Line, Body: finding.Body}
+		if strings.TrimSpace(out.Title) == "" {
+			out.Title = factoryFindingTitleFromBody(out.Body)
+		}
+		if out.Title == "" {
+			if out.Severity == "nit" {
+				continue
+			}
+			return nil, fmt.Errorf("factory: review finding requires title")
+		}
+		switch out.Severity {
+		case "blocking", "should-fix", "nit":
+		default:
+			return nil, fmt.Errorf("factory: invalid review finding severity")
+		}
+		kept = append(kept, out)
+	}
+	return kept, nil
+}
+
+// factorySynthNarrationOf converts a synthesized narration to the narration the
+// report carries.
+func factorySynthNarrationOf(n *factorySynthNarration) *FactoryNarration {
+	out := &FactoryNarration{
+		Issue:             n.Issue,
+		Approach:          n.Approach,
+		ExistingBehaviour: n.ExistingBehaviour,
+		Alternatives:      n.Alternatives,
+		Tradeoffs:         n.Tradeoffs,
+		Choice:            n.Choice,
+		Verification:      n.Verification,
+		Limitations:       n.Limitations,
+	}
+	for _, excerpt := range n.Excerpts {
+		out.Excerpts = append(out.Excerpts, FactoryExcerpt{Path: excerpt.Path, Lang: excerpt.Lang, Code: excerpt.Code})
+	}
+	return out
+}
+
+// factoryResolvedReport is one finished turn's report and where it came from.
+// A synthesized report is the canonical path; a parsed one is the legacy
+// fallback the bridge keeps for an older control agent.
+type factoryResolvedReport struct {
+	Report      FactoryReport
+	Turn        factoryTurnOutput
+	Synthesized bool
+}
+
+// resolveTurnReport turns the turn a worker just ran into its report. A turn
+// that produced nothing new is rejected outright; otherwise the report is
+// synthesized, and an ErrUnsupported answer — an older control agent, or a
+// bridge with no control agent at all — falls back to the legacy JSON report the
+// worker used to write.
+func (w *factoryWorkers) resolveTurnReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, afterStack json.RawMessage, oldFinalID string) (factoryResolvedReport, error) {
+	turn := factoryTurnEvidence(afterStack, oldFinalID)
+	if turn.FinalID == "" || turn.FinalID == oldFinalID {
+		return factoryResolvedReport{}, fmt.Errorf("%w: no new final report in turn", ErrFactoryInvalidResult)
+	}
+	if strings.TrimSpace(turn.FinalMessage) == "" && len(turn.Recent) == 0 {
+		return factoryResolvedReport{}, fmt.Errorf("%w: no new final report in turn", ErrFactoryInvalidResult)
+	}
+	report, err := w.synthesizeReport(ctx, item, effect, worker, turn)
+	if err == nil {
+		return factoryResolvedReport{Report: report, Turn: turn, Synthesized: true}, nil
+	}
+	var unsupported ErrUnsupported
+	if !errors.As(err, &unsupported) {
+		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+	}
+	parsed, perr := ParseFactoryReport(turn.FinalMessage, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead)
+	if perr != nil {
+		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, perr)
+	}
+	return factoryResolvedReport{Report: parsed, Turn: turn}, nil
+}
+
+// resolveReport is resolveTurnReport for a caller that only needs the report.
+func (w *factoryWorkers) resolveReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, afterStack json.RawMessage, oldFinalID string) (FactoryReport, error) {
+	resolved, err := w.resolveTurnReport(ctx, item, effect, worker, afterStack, oldFinalID)
+	return resolved.Report, err
+}

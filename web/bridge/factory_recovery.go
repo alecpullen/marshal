@@ -305,9 +305,21 @@ func (c *FactoryController) recoveryContinuationOutcome(ctx context.Context, ite
 	if worker == nil || worker.SessionID != d.SessionID || worker.Role != e.Worker.Role {
 		return out, false
 	}
+	// A recovered report is accepted on its own terms when it already parses as
+	// a legacy JSON report — that costs no extra call. A turn that reported in
+	// plain markdown is synthesized through the same seam a live turn uses, and
+	// a synthesis that fails or is unavailable leaves the effect uncertain
+	// rather than guessing: recovery never fabricates a result.
 	report, err := ParseFactoryReport(proof.Report, e.ID, worker.Role, e.ExpectedBase, e.ExpectedHead)
 	if err != nil {
-		return out, false
+		synthesizer, ok := c.effects.(factoryReportSynthesizer)
+		if !ok {
+			return out, false
+		}
+		report, err = synthesizer.SynthesizeRecoveredReport(ctx, item, e, *worker, proof.Report)
+		if err != nil {
+			return out, false
+		}
 	}
 	out.Report = &report
 	out.Worker = worker

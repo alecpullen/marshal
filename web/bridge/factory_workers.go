@@ -13,7 +13,13 @@ import (
 	"time"
 )
 
-type factoryWorkers struct{ fleet *Fleet }
+type factoryWorkers struct {
+	fleet *Fleet
+	// synthesize turns a finished turn into its canonical FactoryReport. Nil
+	// means the production call (host/synthesize_report on the control
+	// agent); a test states the answer instead of standing up a provider.
+	synthesize func(ctx context.Context, req factorySynthRequest) (factorySynthResponse, error)
+}
 
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
 
@@ -279,13 +285,12 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		result.Delegated = delegated
 		return result, nil
 	}
-	final, message, hasMessage := factoryFinal(after)
-	if final == "" || final == oldFinal || !hasMessage || strings.TrimSpace(message) == "" {
-		return result, fmt.Errorf("%w: no new final report in turn", ErrFactoryInvalidResult)
-	}
-	report, err := ParseFactoryReport(message, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead)
+	// The turn's report is synthesized from what the turn actually wrote, and
+	// only an older control agent — or a bridge with none — falls back to the
+	// JSON block workers used to serialize themselves.
+	report, err := w.resolveReport(ctx, item, effect, worker, after, oldFinal)
 	if err != nil {
-		return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		return result, err
 	}
 	result.Report = &report
 	result.Worker = &worker
@@ -868,17 +873,21 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 		result.Delegated = delegated
 		return result, nil
 	}
-	final, message, hasMessage := factoryFinal(after)
-	if final == "" || final == oldFinal || !hasMessage || strings.TrimSpace(message) == "" {
-		return result, fmt.Errorf("%w: no new final report in the continuation turn", ErrFactoryInvalidResult)
-	}
-	if got := factoryReportContinuationID(message); got != d.ContinuationID {
-		return result, fmt.Errorf("%w: continuation report names %q, want %q", ErrFactoryInvalidResult, got, d.ContinuationID)
-	}
-	report, err := ParseFactoryReport(message, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead)
+	// A synthesized report is this continuation's by construction: the turn was
+	// sent synchronously and its final message is newer than the pre-turn one,
+	// which is what proves it answers this iteration, and the continuation
+	// identity is stamped below. Only the legacy JSON fallback — an older
+	// control agent — is still read for the identity it names.
+	resolved, err := w.resolveTurnReport(ctx, item, effect, worker, after, oldFinal)
 	if err != nil {
-		return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		return result, err
 	}
+	if !resolved.Synthesized {
+		if got := factoryReportContinuationID(resolved.Turn.FinalMessage); got != d.ContinuationID {
+			return result, fmt.Errorf("%w: continuation report names %q, want %q", ErrFactoryInvalidResult, got, d.ContinuationID)
+		}
+	}
+	report := resolved.Report
 	result.Report = &report
 	result.Worker = &worker
 	result.Continuation = d.ContinuationID
@@ -986,6 +995,7 @@ func (w *factoryWorkers) continuationEvidence(ctx context.Context, item FactoryI
 			Parent  string `json:"parent"`
 			Message *struct {
 				Content string `json:"content"`
+				Role    string `json:"role"`
 			} `json:"message"`
 		} `json:"nodes"`
 	}
@@ -1000,19 +1010,44 @@ func (w *factoryWorkers) continuationEvidence(ctx context.Context, item FactoryI
 			ev.Dispatched = true
 		}
 	}
+	// The continuation turn is identified by the bridge's own line in its user
+	// message, not by anything the worker wrote (decision D9). The prompt still
+	// carries "Continuation ID: <id>", so the turn that answered it is a fact of
+	// the transcript even when the worker reported in plain markdown.
+	continuationTurns := make(map[string]bool)
+	marker := "Continuation ID: " + d.ContinuationID
 	for _, node := range tree.Nodes {
-		if node.Kind != "final" || node.Message == nil {
+		if node.Kind != "message" || node.Message == nil || node.Message.Role != "user" {
 			continue
 		}
-		if factoryReportContinuationID(node.Message.Content) != d.ContinuationID {
+		if !strings.Contains(node.Message.Content, marker) {
+			continue
+		}
+		if node.Parent == "" || node.Parent == d.ParentTurnID {
+			continue
+		}
+		continuationTurns[node.Parent] = true
+	}
+	if len(continuationTurns) > 0 {
+		ev.Dispatched = true
+	}
+	for _, node := range tree.Nodes {
+		if node.Kind != "final" || node.Message == nil || strings.TrimSpace(node.Message.Content) == "" {
+			continue
+		}
+		if node.Parent == "" || node.Parent == d.ParentTurnID {
+			continue
+		}
+		// Structural binding first: the final node belongs to a turn whose own
+		// prompt named this continuation. The JSON continuationId is kept as the
+		// backwards-compatible answer for a turn dispatched before the upgrade.
+		if !continuationTurns[node.Parent] && factoryReportContinuationID(node.Message.Content) != d.ContinuationID {
 			continue
 		}
 		ev.Dispatched = true
-		if node.Parent != "" && node.Parent != d.ParentTurnID {
-			ev.Accepted = true
-			ev.Report = node.Message.Content
-			ev.Turn = node.Parent
-		}
+		ev.Accepted = true
+		ev.Report = node.Message.Content
+		ev.Turn = node.Parent
 	}
 	return ev, nil
 }

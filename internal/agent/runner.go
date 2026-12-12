@@ -1869,6 +1869,26 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	r.turnBudget = budget
 	defer func() { r.turnBudget = nil }()
 	countIterations := func() { r.withStats(func(s *turnStats) { s.m.Iterations = budget.total() }) }
+	// chargeRejectedAction accounts one model turn whose parsed action was
+	// refused before anything ran — an unsupported action type, an ask the
+	// runner may not use, an actions[] batch that failed validation. Nothing
+	// executed, so the turn is charged to overhead in addition to the work
+	// charge the loop made when the envelope parsed: the iteration count must
+	// keep advancing (a violation that cost nothing is a violation the loop can
+	// repeat forever) and the overhead cap is what ends the repetition.
+	//
+	// This is the envelope path's only bound on a remote route (maxTools == 0).
+	// Charging nothing meant every refusal was free, and a model that kept
+	// emitting the same refused action looped forever.
+	chargeRejectedAction := func(reason string) {
+		budget.overhead++
+		consecutiveParseFailures++
+		r.withStats(func(s *turnStats) { s.m.ParseFailures++ })
+		countIterations()
+		r.trackerMu.Lock()
+		r.tracker.recordIdle(reason)
+		r.trackerMu.Unlock()
+	}
 	effortDeferredNotice := ""
 	turnEndContinued := false
 	runTurnEnd := func(messages []schema.ChatMessage, task *Task) ([]schema.ChatMessage, bool, error) {
@@ -2354,6 +2374,14 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				countIterations()
 			}
 			messages = append(messages, resultMsgs...)
+			// The turn was stopped while the batch was running. The remaining
+			// calls were settled without being launched, and nothing else this
+			// turn produces has a reader: exit here with the stop cause rather
+			// than starting a model request on a dead context (and rather than
+			// letting a cancelled call be mistaken for a compaction trigger).
+			if cerr := ctx.Err(); cerr != nil && !steeringStopped(ctx, cerr) {
+				return task, r.failTurn(task, cerr)
+			}
 			var finalized *Task
 			messages, finalized, err = r.checkStall(ctx, turnProvider, turnModel, messages, task, effectiveRF, steeringArrived)
 			if finalized != nil {
@@ -2479,14 +2507,12 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				// F-SEC-11: the violation is a parse failure for budget
 				// purposes. Without this, a model that keeps emitting
 				// non-read-only actions loops forever. Nothing executed, so
-				// it is charged to overhead. `budget` and
-				// `consecutiveParseFailures` are local to RunTask; update
-				// them directly, the same way the parse-failure branch above
-				// does.
-				budget.overhead++
-				consecutiveParseFailures++
-				r.withStats(func(s *turnStats) { s.m.ParseFailures++ })
+				// it is charged to overhead rather than work.
+				chargeRejectedAction("actions array rejected: not all read-only")
 				messages = append(messages, BuildCorrectionMessage(err))
+				if consecutiveParseFailures >= maxConsecutiveParseFailures {
+					break
+				}
 				continue
 			}
 			narrate()
@@ -2499,6 +2525,11 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			}
 			toolCallCountThisTurn += len(action.Actions)
 			messages = append(messages, resultMsgs...)
+			// Same rule as the native batch above: a turn stopped during the
+			// batch ends here instead of issuing another model request.
+			if cerr := ctx.Err(); cerr != nil && !steeringStopped(ctx, cerr) {
+				return task, r.failTurn(task, cerr)
+			}
 			var finalized *Task
 			messages, finalized, err = r.checkStall(ctx, turnProvider, turnModel, messages, task, effectiveRF, steeringArrived)
 			if finalized != nil {
@@ -2585,11 +2616,19 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			}
 		case ActionAskUser:
 			if r.role() != RoleGeneral {
+				chargeRejectedAction("ask_user rejected: role")
 				messages = append(messages, BuildCorrectionMessage(fmt.Errorf("ask_user is not available for the %s role; proceed with your best judgment or report findings", r.role())))
+				if consecutiveParseFailures >= maxConsecutiveParseFailures {
+					break
+				}
 				continue
 			}
 			if r.State != nil && r.State.InteractionState().Auto {
+				chargeRejectedAction("ask_user rejected: auto mode")
 				messages = append(messages, BuildCorrectionMessage(fmt.Errorf("ask_user is not available in auto mode; proceed with your best judgment and state the assumption you made")))
+				if consecutiveParseFailures >= maxConsecutiveParseFailures {
+					break
+				}
 				continue
 			}
 			opCtx, finish := r.withToolOperationScope(ctx)
@@ -2635,15 +2674,27 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			}
 		case ActionQuestionAsk:
 			if r.role() != RoleGeneral {
+				chargeRejectedAction("question.ask rejected: role")
 				messages = append(messages, BuildCorrectionMessage(fmt.Errorf("question.ask is not available for the %s role; proceed with your best judgment or report findings", r.role())))
+				if consecutiveParseFailures >= maxConsecutiveParseFailures {
+					break
+				}
 				continue
 			}
 			if r.State != nil && r.State.InteractionState().Auto {
+				chargeRejectedAction("question.ask rejected: auto mode")
 				messages = append(messages, BuildCorrectionMessage(fmt.Errorf("question.ask is not available in auto mode; proceed with your best judgment and state the assumption you made")))
+				if consecutiveParseFailures >= maxConsecutiveParseFailures {
+					break
+				}
 				continue
 			}
 			if len(action.Questions) == 0 {
+				chargeRejectedAction("question.ask rejected: empty questions")
 				messages = append(messages, BuildCorrectionMessage(fmt.Errorf("question.ask requires a non-empty questions array")))
+				if consecutiveParseFailures >= maxConsecutiveParseFailures {
+					break
+				}
 				continue
 			}
 			opCtx, finish := r.withToolOperationScope(ctx)
@@ -2692,7 +2743,11 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				messages = append(messages, schema.ChatMessage{Role: schema.RoleUser, Content: "User answers: " + strings.Join(parts, ", ")})
 			}
 		default:
+			chargeRejectedAction("unsupported action type " + string(action.Type))
 			messages = append(messages, BuildCorrectionMessage(fmt.Errorf("unsupported action type %q", action.Type)))
+			if consecutiveParseFailures >= maxConsecutiveParseFailures {
+				break
+			}
 		}
 	}
 

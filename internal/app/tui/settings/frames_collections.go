@@ -75,13 +75,23 @@ func providersFrame(s *state) *frame {
 						if v == k {
 							return nil
 						}
+						// Rename the model cache first: a failure here must
+						// leave the provider under its old name, with the drill
+						// frame still keyed by it, instead of a config renamed
+						// behind a cache that still answers to the old name.
+						if s.host != nil {
+							ctx, cancel := context.WithTimeout(context.Background(), settingsSaveTimeout)
+							defer cancel()
+							if err := s.host.RenameModels(ctx, k, v); err != nil {
+								return fmt.Errorf("rename model cache: %w", err)
+							}
+						}
 						if err := config.RenameProvider(&s.cfg, k, v, s.discovered); err != nil {
 							return err
 						}
 						// Record the association as soon as the config carries
-						// it: a later failure (the model-cache rename below)
-						// must not leave a flush writing a mask it cannot
-						// trace back to the key's original name.
+						// it, so a later flush can trace the key back to its
+						// original name.
 						original := k
 						if prev, ok := s.renamed[k]; ok {
 							original = prev
@@ -89,11 +99,6 @@ func providersFrame(s *state) *frame {
 						}
 						if v != original {
 							s.renamed[v] = original
-						}
-						if s.host != nil {
-							if err := s.host.RenameModels(context.Background(), k, v); err != nil {
-								return fmt.Errorf("rename model cache: %w", err)
-							}
 						}
 						k = v
 						return nil

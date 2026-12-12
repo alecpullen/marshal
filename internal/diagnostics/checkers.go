@@ -60,6 +60,13 @@ func (c *Checker) Check(dir string, files []string, language string) (string, er
 			return "", nil
 		}
 	}
+	// An empty or whitespace-only command is a disabled checker, not a
+	// command whose name is the empty string: indexing parts[0] below would
+	// panic.
+	fields := strings.Fields(tmpl)
+	if len(fields) == 0 {
+		return "", nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -71,14 +78,19 @@ func (c *Checker) Check(dir string, files []string, language string) (string, er
 	}
 	var outputs []string
 	for _, pkg := range pkgs {
-		cmdStr := strings.ReplaceAll(tmpl, "{package}", pkg)
-		parts := strings.Fields(cmdStr)
-		out, err := c.runner(ctx, dir, parts[0], parts[1:]...)
+		// Substitute into the already-split template rather than splitting
+		// after substitution: a package path containing a space must stay one
+		// argument.
+		args := make([]string, len(fields))
+		for i, f := range fields {
+			args[i] = strings.ReplaceAll(f, "{package}", pkg)
+		}
+		out, err := c.runner(ctx, dir, args[0], args[1:]...)
 		if ctx.Err() == context.DeadlineExceeded {
 			return "diagnostics skipped (timeout)", nil
 		}
 		if err != nil && len(out) == 0 {
-			return "", fmt.Errorf("checker %s: %w", parts[0], err)
+			return "", fmt.Errorf("checker %s: %w", args[0], err)
 		}
 		if trimmed := strings.TrimSpace(string(out)); trimmed != "" {
 			outputs = append(outputs, trimmed)

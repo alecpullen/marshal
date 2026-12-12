@@ -38,5 +38,11 @@ func cosine(a, b []float32) float64 {
 	if na == 0 || nb == 0 {
 		return 0
 	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+	res := dot / (math.Sqrt(na) * math.Sqrt(nb))
+	// A non-finite score would sort arbitrarily and could put an unrelated
+	// chunk first (NaN compares false against everything).
+	if math.IsNaN(res) || math.IsInf(res, 0) {
+		return 0
+	}
+	return res
 }

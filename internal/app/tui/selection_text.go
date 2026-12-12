@@ -260,7 +260,14 @@ func dedentPieces(pieces []copyPiece) {
 		if !p.dedent {
 			continue
 		}
-		if n, ok := common[key{p.segment, p.bare}]; ok && len(p.text) >= n {
+		n, ok := common[key{p.segment, p.bare}]
+		if !ok || n == 0 {
+			continue
+		}
+		// Strip the prefix only when it really is n ASCII spaces. A row whose
+		// indentation is a multi-byte Unicode space (U+3000, for one) shares no
+		// such prefix, and slicing n bytes would cut that rune in half.
+		if strings.HasPrefix(p.text, strings.Repeat(" ", n)) {
 			pieces[i].text = p.text[n:]
 		}
 	}

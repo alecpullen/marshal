@@ -593,6 +593,46 @@ func (g *factoryGit) descends(ctx context.Context, dir, expectedRemote, head str
 	return err == nil
 }
 
+// factoryCommitPattern is a full commit name, SHA-1 or SHA-256. Only a full
+// name is handed to git as a revision here, so nothing a forge reports can be
+// read as an option or a revision expression.
+var factoryCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
+
+// BaseAdvanced reports whether newBase descends from oldBase in the repository
+// as the remote has it now: the target branch moved forward from the base the
+// journal recorded for a delivery PR, rather than being rewritten or swapped
+// for another branch. It reads the repository's mirror, refreshed from the
+// remote, because the target's new tip is on the remote and in no worker's
+// checkout, and the question needs no worker at all.
+//
+// Every failure answers false: a commit the remote does not have, a refresh
+// that failed, or a name that is not a full commit. That is no proof of
+// descent, and the caller keeps treating the base as changed.
+func (g *factoryGit) BaseAdvanced(ctx context.Context, item FactoryItem, oldBase, newBase string) bool {
+	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil {
+		return false
+	}
+	if oldBase == newBase || !factoryCommitPattern.MatchString(oldBase) || !factoryCommitPattern.MatchString(newBase) {
+		return false
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return false
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return false
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return false
+	}
+	if _, err := g.git(ctx, mirror, "cat-file", "-e", newBase+"^{commit}"); err != nil {
+		return false
+	}
+	return g.descends(ctx, mirror, oldBase, newBase)
+}
+
 // factoryRestackNotOnBase is the refusal Restack answers, before it changes
 // anything, when the checkout does not descend from the base the restack
 // replays from. Recovery reads the journalled text of that refusal back
@@ -664,6 +704,72 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", nil, fmt.Errorf("factory: restack did not produce a clean rebased branch")
 	}
 	return head, tree, nil, nil
+}
+
+// MergeTarget merges target — the head of the item's target branch — into the
+// item's published head in the implementer's checkout, and publishes nothing:
+// the update effect pushes the merge (factory_merge_target.go). A checkout that
+// is not clean, not on the item's branch or not at the published head is
+// refused before anything changes, so the merge is always of the factory's own
+// branch. A head that already contains the target needs no merge and is
+// answered as it is.
+//
+// A merge git cannot make is aborted, which leaves the checkout exactly as it
+// was, and answers the paths that conflicted so the implementer's conflict
+// repair can resolve them.
+func (g *factoryGit) MergeTarget(ctx context.Context, item FactoryItem, worker FactoryWorker, head, target string) (newHead, tree string, conflicts []string, err error) {
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if worker.Role != "implementer" {
+		return "", "", nil, fmt.Errorf("factory: only implementer can update")
+	}
+	if head == "" || target == "" {
+		return "", "", nil, fmt.Errorf("factory: an update needs the published head and the target")
+	}
+	current, tree, branch, dirty, err := g.state(ctx, a.Project)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if branch != item.Branch || dirty {
+		return "", "", nil, fmt.Errorf("factory: update requires clean owned branch")
+	}
+	if current != head {
+		return "", "", nil, fmt.Errorf("factory: the checkout is at %s, not the published head %s", factorySeedShortSHA(current), factorySeedShortSHA(head))
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return "", "", nil, ErrUnknownRepo
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if err = g.restackHave(ctx, a.Project, item, cred, target); err != nil {
+		return "", "", nil, err
+	}
+	if _, err := g.git(ctx, a.Project, "merge-base", "--is-ancestor", target, "HEAD"); err == nil {
+		return current, tree, nil, nil
+	}
+	message := fmt.Sprintf("Merge %s %s into %s", factoryTargetBranch(item), factorySeedShortSHA(target), item.Branch)
+	if _, err := g.git(ctx, a.Project, factoryGitArgs("merge", "--no-ff", "--no-edit", "-m", message, target)...); err != nil {
+		unmerged, _ := g.raw(ctx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
+		_, _ = g.git(ctx, a.Project, "merge", "--abort")
+		paths := factoryPathList(unmerged)
+		if len(paths) == 0 {
+			return "", "", nil, err
+		}
+		return "", "", paths, nil
+	}
+	newHead, tree, branch, dirty, err = g.state(ctx, a.Project)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if branch != item.Branch || dirty || newHead == head {
+		return "", "", nil, fmt.Errorf("factory: update did not produce a clean merge")
+	}
+	return newHead, tree, nil, nil
 }
 
 // factoryPathList splits git's NUL-separated path output into whole paths. A

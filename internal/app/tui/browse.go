@@ -364,6 +364,13 @@ func (m *Model) queueBrowse(name string, ids []nodeID, apply func(m *Model) tea.
 		missing = append(missing, browseWant{key: id.Key, version: w.Version, subagent: m.drilledSheetID()})
 	}
 	if len(missing) == 0 {
+		// The answers are already cached, so this action applies at once — but
+		// it still supersedes any gather in flight. Advancing the sequence (and
+		// recording it as applied) makes an older StackNode answer stale, so it
+		// can no longer land after this action and overwrite what it applied.
+		m.browseSeq++
+		m.browseApplied = m.browseSeq
+		m.browsePending = ""
 		return apply(m)
 	}
 	m.browseSeq++

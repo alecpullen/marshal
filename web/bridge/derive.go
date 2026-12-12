@@ -41,10 +41,18 @@ func derivedTag(baseDigest, version string) string {
 // runRuntime executes one container-runtime command through the seam.
 // f.runner is nil in production (use exec.Command); tests inject a fake.
 func (f *Fleet) runRuntime(runtime string, args ...string) ([]byte, error) {
+	return f.runRuntimeCtx(context.Background(), runtime, args...)
+}
+
+// runRuntimeCtx is runRuntime for a command that must die with ctx: a
+// request-scoped build or setup step whose caller may go away while the
+// runtime is still working. Without it, a cancelled spawn leaves the
+// runtime subprocess running and the request goroutine blocked in it.
+func (f *Fleet) runRuntimeCtx(ctx context.Context, runtime string, args ...string) ([]byte, error) {
 	if f.runner != nil {
 		return f.runner(runtime, args...)
 	}
-	cmd := exec.Command(runtime, args...)
+	cmd := exec.CommandContext(ctx, runtime, args...)
 	cmd.Env = clientEnv()
 	return cmd.CombinedOutput()
 }
@@ -56,7 +64,7 @@ func (f *Fleet) runRuntime(runtime string, args ...string) ([]byte, error) {
 // bridge's working directory is never serialized and uploaded to the
 // daemon. The runner seam cannot carry stdin, so the production path
 // (nil runner) uses exec.Command directly.
-func (f *Fleet) buildDerived(runtime, tag, base, dockerfile string) error {
+func (f *Fleet) buildDerived(ctx context.Context, runtime, tag, base, dockerfile string) error {
 	if f.runner != nil {
 		_, err := f.runner(runtime, "build", "-t", tag, "-f", "-", ".")
 		return err
@@ -66,7 +74,7 @@ func (f *Fleet) buildDerived(runtime, tag, base, dockerfile string) error {
 		return fmt.Errorf("bridge: create build context: %w", err)
 	}
 	defer os.RemoveAll(ctxDir)
-	cmd := exec.Command(runtime, "build", "-t", tag, "-f", "-", ctxDir)
+	cmd := exec.CommandContext(ctx, runtime, "build", "-t", tag, "-f", "-", ctxDir)
 	cmd.Env = clientEnv()
 	cmd.Stdin = strings.NewReader(dockerfile)
 	out, err := cmd.CombinedOutput()
@@ -124,7 +132,7 @@ func (f *Fleet) ensureDerivedImage(ctx context.Context, base string) (string, er
 	}
 
 	agentImage := defaultAgentImageFor(f.buildVersion)
-	if err := f.buildDerived(runtime, tag, base, derivedDockerfile(base, agentImage)); err != nil {
+	if err := f.buildDerived(ctx, runtime, tag, base, derivedDockerfile(base, agentImage)); err != nil {
 		return "", fmt.Errorf("bridge: derive %s: %w", base, err)
 	}
 	return tag, nil

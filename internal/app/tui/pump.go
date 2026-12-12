@@ -54,15 +54,23 @@ func (g *fleetQuitGate) release() {
 
 // pumpFleetChanged blocks until the fleet signals that its state may have
 // changed, then returns a fleetChangedMsg carrying the channel it read. It is
-// released by done, which the program closes on the way out, so the wait never
-// outlives the program. A closed channel gives a nil message, which ends the
-// pump: there is nothing more to read.
-func pumpFleetChanged(ch, done <-chan struct{}) tea.Cmd {
+// released by done, which the program closes on the way out, and by ctx, so a
+// program ended by its context (the daemon's connection closing, a signal)
+// leaves no wait armed: Bubble Tea stops running commands without an Update,
+// so no other path would release this one. A closed channel gives a nil
+// message, which ends the pump: there is nothing more to read.
+func pumpFleetChanged(ctx context.Context, ch, done <-chan struct{}) tea.Cmd {
 	if ch == nil {
 		return nil
 	}
+	var cancel <-chan struct{}
+	if ctx != nil {
+		cancel = ctx.Done()
+	}
 	return func() tea.Msg {
 		select {
+		case <-cancel:
+			return nil
 		case <-done:
 			return nil
 		case _, ok := <-ch:

@@ -3236,3 +3236,60 @@ func TestFileWriteSteeringBeforeAndDuringCommit(t *testing.T) {
 		}
 	})
 }
+
+// TestFileEditNeverReadErrorGuidesToFileRead pins the error text a production
+// postmortem showed models retrying verbatim: the refusal keeps the phrase
+// "was never read this session" (postmortem matchers and the agent's repeat
+// coach key on it) and now names the exact file.read that unblocks the retry.
+func TestFileEditNeverReadErrorGuidesToFileRead(t *testing.T) {
+	root := t.TempDir()
+	filePath := filepath.Join(root, "app.txt")
+	writeFile(t, filePath, "alpha\nbeta\n")
+
+	reg := registry.New()
+	if err := RegisterAll(reg, Options{
+		WorkspaceRoot: root,
+		CommandRunner: &fakeRunner{},
+		FileTracker:   testFileLedger(t),
+	}); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+
+	_, err := invokeTool(t, reg, "file.edit", editArgs("app.txt", "beta", "BETA"))
+	if err == nil {
+		t.Fatal("file.edit succeeded on a file that was never read this session")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "was never read this session") {
+		t.Fatalf("the matched failure phrase is gone: %v", msg)
+	}
+	if !strings.Contains(msg, "call file.read on app.txt first") {
+		t.Fatalf("the error does not name the file.read that unblocks the retry: %v", msg)
+	}
+	if !strings.Contains(msg, "retry the edit") {
+		t.Fatalf("the error does not name the retry it unblocks: %v", msg)
+	}
+
+	// The guidance is real: the read the error names is the whole remedy.
+	mustInvoke(t, reg, "file.read", `{"path":"app.txt"}`)
+	mustInvoke(t, reg, "file.edit", editArgs("app.txt", "beta", "BETA"))
+	got, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(got) != "alpha\nBETA\n" {
+		t.Fatalf("file content = %q, want the edit applied after the named read", got)
+	}
+
+	// file.write carries the same directive against its own tool name.
+	other := filepath.Join(root, "other.txt")
+	writeFile(t, other, "one\n")
+	_, writeErr := invokeTool(t, reg, "file.write", `{"path":"other.txt","content":"two\n"}`)
+	if writeErr == nil {
+		t.Fatal("file.write succeeded on a file that was never read this session")
+	}
+	if !strings.Contains(writeErr.Error(), "was never read this session") ||
+		!strings.Contains(writeErr.Error(), "call file.read on other.txt first, then retry file.write") {
+		t.Fatalf("file.write error = %v, want the read-first directive naming file.write", writeErr)
+	}
+}

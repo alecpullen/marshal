@@ -281,9 +281,9 @@ func TestRunContentBudgetKeepsChunksOfOmittedFiles(t *testing.T) {
 	if rep.FilesEmbedded != 1 {
 		t.Fatalf("FilesEmbedded = %d, want 1: only the file inside the content budget can be embedded", rep.FilesEmbedded)
 	}
-	state, err := database.ChunkedFiles(pid)
+	state, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	if _, ok := state["a.go"]; !ok {
 		t.Fatalf("a.go has no chunks after the first pass: %#v", state)
@@ -302,9 +302,9 @@ func TestRunContentBudgetKeepsChunksOfOmittedFiles(t *testing.T) {
 	if rep2.FilesEmbedded != 0 {
 		t.Errorf("second pass embedded %d files, want 0", rep2.FilesEmbedded)
 	}
-	after, err := database.ChunkedFiles(pid)
+	after, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles after second pass: %v", err)
+		t.Fatalf("ChunkFileStates after second pass: %v", err)
 	}
 	if len(after) != len(state) {
 		t.Fatalf("chunk state changed across an unchanged pass: before %#v after %#v", state, after)

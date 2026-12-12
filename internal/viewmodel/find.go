@@ -35,8 +35,14 @@ type StepDiff struct {
 func StepDiffs(turns []*Node) []StepDiff {
 	var out []StepDiff
 	for _, turn := range turns {
+		if turn == nil {
+			continue
+		}
 		var walk func(n *Node)
 		walk = func(n *Node) {
+			if n == nil {
+				return
+			}
 			switch n.Kind {
 			case KindStep:
 				if d, ok := stepDiff(n); ok {

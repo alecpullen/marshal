@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -175,6 +176,39 @@ func (r *Rooted) Enabled() bool                                  { return r.svc(
 // ColdCapture reports whether the active root's next capture is likely its
 // first. See Service.ColdCapture.
 func (r *Rooted) ColdCapture() bool { return r.svc().ColdCapture() }
+
+// SealWorkspace seals the snapshot store of root, whether or not it is this
+// snapshotter's active root.
+//
+// It exists for the lifecycle paths that remove a checkout: a subagent worktree
+// that has just been cleaned up leaves a store nothing will ever capture into
+// again, and an active generation is never reclaimable. Sealing it here keeps
+// every rollback point the store already holds while making the store eligible
+// for oldest-first reclamation.
+//
+// A root with no store is a no-op, and no store is created just to seal one.
+func (r *Rooted) SealWorkspace(ctx context.Context, root string) error {
+	if r == nil || r.dataDir == "" || !gitAvailable() {
+		return nil
+	}
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The fast path is two Lstats: a worktree that never captured has no store,
+	// and sealing must not be the reason one appears.
+	if !r.newService(root).hasStore() {
+		return nil
+	}
+	m, err := NewManager(r.dataDir, r.managerOptions()...)
+	if err != nil {
+		return err
+	}
+	return m.SealWorkspace(ctx, root)
+}
 
 // LookupSnapshot resolves a hash against the active root's workspace, across
 // every v2 generation and any pending legacy repository.

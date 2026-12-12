@@ -47,6 +47,51 @@ func TestPumpChangedEndsOnClose(t *testing.T) {
 }
 
 // TestHandleChangedIgnoresAReplacedSession pins that a message from a pump
+// TestPumpFleetChangedExitsOnContextCancel pins that a cancelled context ends
+// the fleet's wait. A program ended by its context — the daemon's connection
+// closing, a signal — is stopped by Bubble Tea without an Update, so the release
+// at quit never runs: the wait has to hear the context itself, or its goroutine
+// outlives the program.
+func TestPumpFleetChangedExitsOnContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := make(chan struct{})
+	done := make(chan struct{}) // never closed: the quit release is not what ends it
+
+	cmd := pumpFleetChanged(ctx, ch, done)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		cancel()
+	}()
+	msg := runCmdOnce(cmd, 2*time.Second)
+	if _, timedOut := msg.(cmdTimeout); timedOut {
+		t.Fatal("the fleet's wait did not end when the context was cancelled")
+	}
+	if msg != nil {
+		t.Fatalf("got %#v, want nil on a cancelled context", msg)
+	}
+}
+
+// TestPumpFleetChangedStillCarriesItsChannel pins that adding the context did
+// not cost the wait its signal: a change still arrives as a fleetChangedMsg
+// carrying the channel it read.
+func TestPumpFleetChangedStillCarriesItsChannel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := make(chan struct{}, 1)
+	ch <- struct{}{}
+
+	msg := runCmdOnce(pumpFleetChanged(ctx, ch, make(chan struct{})), time.Second)
+	got, ok := msg.(fleetChangedMsg)
+	if !ok {
+		t.Fatalf("got %T, want fleetChangedMsg", msg)
+	}
+	if got.ch != ch {
+		t.Fatal("fleetChangedMsg did not carry the channel the wait read")
+	}
+}
+
+// TestHandleChangedIgnoresAReplacedSession pins that a message from a pump
 // belonging to a replaced session is dropped and not re-armed.
 func TestHandleChangedIgnoresAReplacedSession(t *testing.T) {
 	m := newTestModel(t)

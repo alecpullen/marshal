@@ -619,3 +619,89 @@ func TestSyncSendsTheSessionsMethod(t *testing.T) {
 		t.Fatal("the failing Sync did not return")
 	}
 }
+
+// TestSheetConcurrentCallersWaitForInitialFetch pins that a read arriving while
+// a sheet's first fetch is in flight waits for that fetch instead of answering
+// the empty entry the fetch has not filled in yet, and that it sends nothing of
+// its own.
+func TestSheetConcurrentCallersWaitForInitialFetch(t *testing.T) {
+	host, a := dialScripted(t, DialOptions{})
+	session := attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B"})
+
+	first := startSheet(session, 0)
+	fetch := a.next(t)
+	if got := string(fetch.Method); got != acpwire.MethodSheet {
+		t.Fatalf("the first read sent %q, want %q", got, acpwire.MethodSheet)
+	}
+
+	// The second read arrives while the fetch is unanswered. The wait is what
+	// the fix is for, so give it time to reach it before the answer lands.
+	second := startSheet(session, 0)
+	time.Sleep(50 * time.Millisecond)
+
+	a.answer(t, fetch, sheet(0, 2))
+
+	if got := awaitSheet(t, first); got.StartedAt != 2 {
+		t.Fatalf("the fetching read answered %+v, want the fetched sheet", got)
+	}
+	if got := awaitSheet(t, second); got.StartedAt != 2 {
+		t.Fatalf("the concurrent read answered %+v, want the sheet the fetch installed", got)
+	}
+	// The waiting read sent no request of its own: the next frame is the ping's.
+	pingScripted(t, host, a)
+}
+
+// TestSheetDoesNotOverwriteOrDeleteAConcurrentRefreshSheet pins the ordering
+// rule between a first read and a refresh: the response the agent computed
+// first must neither replace nor drop the newer refresh.
+func TestSheetDoesNotOverwriteOrDeleteAConcurrentRefreshSheet(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fetchErr bool
+	}{
+		{name: "a stale response"},
+		{name: "a failed response", fetchErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host, a := dialScripted(t, DialOptions{})
+			session := attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B"})
+
+			first := startSheet(session, 0)
+			fetch := a.next(t)
+			if got := string(fetch.Method); got != acpwire.MethodSheet {
+				t.Fatalf("the first read sent %q, want %q", got, acpwire.MethodSheet)
+			}
+
+			// A refresh answers with the newer sheet while the first read is
+			// still in flight.
+			out := make(chan error, 1)
+			go func() {
+				out <- session.RefreshSheet(context.Background(), acpwire.SheetRefresh{Changed: true})
+			}()
+			refresh := a.next(t)
+			if got := string(refresh.Method); got != acpwire.MethodSheet {
+				t.Fatalf("RefreshSheet sent %q, want %q", got, acpwire.MethodSheet)
+			}
+			a.answer(t, refresh, sheet(0, 7))
+			if err := awaitCall(t, out); err != nil {
+				t.Fatalf("RefreshSheet: %v", err)
+			}
+
+			if tc.fetchErr {
+				a.send(t, `{"jsonrpc":"2.0","id":`+string(fetch.ID)+`,"error":{"code":-32603,"message":"no runtime"}}`)
+			} else {
+				a.answer(t, fetch, sheet(0, 2))
+			}
+
+			if got := awaitSheet(t, first); got.StartedAt != 7 {
+				t.Fatalf("the first read answered %+v, want the newer refresh's 7", got)
+			}
+			// The entry the refresh wrote is still the mirror's, and reading it
+			// asks the agent nothing.
+			if got := session.Sheet(0); got.StartedAt != 7 {
+				t.Fatalf("the mirror holds %+v, want the refresh's 7", got)
+			}
+			pingScripted(t, host, a)
+		})
+	}
+}

@@ -62,10 +62,20 @@ func (a *factoryAPI) factoryWorkerProgress(ctx context.Context, item FactoryItem
 		return unknown("the item has no implementer yet")
 	}
 	agent, ok := a.fleet.ws.Agent(worker.AgentID)
-	if !ok || strings.TrimSpace(agent.Root) == "" {
+	if !ok {
 		return unknown("the implementer has no retained checkout")
 	}
-	if info, err := os.Stat(agent.Root); err != nil || !info.IsDir() {
+	// Isolated local agents record their worktree in Root (with Project pointing
+	// at the main repository); factory git agents leave Root empty and store
+	// their retained checkout in Project.
+	dir := strings.TrimSpace(agent.Root)
+	if dir == "" {
+		dir = strings.TrimSpace(agent.Project)
+	}
+	if dir == "" {
+		return unknown("the implementer has no retained checkout")
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return unknown("the implementer's checkout is not on disk")
 	}
 	if strings.TrimSpace(item.BaseSHA) == "" {
@@ -73,7 +83,7 @@ func (a *factoryAPI) factoryWorkerProgress(ctx context.Context, item FactoryItem
 	}
 	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
 	defer cancel()
-	raw, err := a.fleet.git.runCtx(ctx, agent.Root, Credential{}, "log", "--format=%s", item.BaseSHA+"..HEAD")
+	raw, err := a.fleet.git.runCtx(ctx, dir, Credential{}, "log", "--format=%s", item.BaseSHA+"..HEAD")
 	if err != nil {
 		return unknown("the checkout's commits could not be read")
 	}

@@ -7,6 +7,29 @@ import (
 	"testing"
 )
 
+// TestValidateProjectRootIgnoresRootCwd: a service manager can start the bridge
+// in "/". Trusting the working directory there would make every absolute path a
+// "trusted root" and silently empty the allowlist, so the filesystem root is
+// never a base.
+func TestValidateProjectRootIgnoresRootCwd(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(string(filepath.Separator)); err != nil {
+		t.Skipf("cannot chdir to the filesystem root: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+
+	if err := ValidateProjectRoot("/etc"); err == nil {
+		t.Fatal("a bridge run from / trusted /etc as a project")
+	}
+	// The other bases still work: a temp directory is under TMPDIR.
+	if err := ValidateProjectRoot(t.TempDir()); err != nil {
+		t.Fatalf("temp project from / = %v, want it trusted", err)
+	}
+}
+
 // gitCheckout returns a temporary directory that reads as the top of a git
 // checkout: the project gate and the isolation check look only for a .git
 // entry, so a fixture project needs no git binary and no commit.

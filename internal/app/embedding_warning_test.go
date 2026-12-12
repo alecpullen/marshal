@@ -48,6 +48,9 @@ func TestEmbeddingStartupWarningSaysNotConfiguredWhenNothingSet(t *testing.T) {
 	if !strings.Contains(msg, "no embedding model is configured") {
 		t.Fatalf("warning = %q, want it to say no embedding model is configured", msg)
 	}
+	if !strings.Contains(msg, "using lexical matching") {
+		t.Fatalf("warning = %q, want it to say code search still works", msg)
+	}
 }
 
 // TestEmbeddingStartupWarningNamesUnresolvablePreset pins the regression
@@ -72,6 +75,9 @@ func TestEmbeddingStartupWarningNamesUnresolvablePreset(t *testing.T) {
 	if !strings.Contains(msg, "ollama") {
 		t.Fatalf("warning = %q, want it to point at the missing provider entry", msg)
 	}
+	if !strings.Contains(msg, "using lexical matching") {
+		t.Fatalf("warning = %q, want it to say code search still works", msg)
+	}
 }
 
 func TestEmbeddingStartupWarningMentionsRemoteGate(t *testing.T) {
@@ -88,5 +94,7 @@ func TestEmbeddingStartupWarningMentionsRemoteGate(t *testing.T) {
 	if !strings.Contains(msg, "remote_providers_allowed") {
 		t.Fatalf("warning = %q, want it to name the privacy.remote_providers_allowed gate", msg)
 	}
+	if !strings.Contains(msg, "using lexical matching") {
+		t.Fatalf("warning = %q, want it to say code search still works", msg)
+	}
 }
-

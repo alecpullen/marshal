@@ -37,18 +37,37 @@ func mustCreateProject(t *testing.T, database *db.DB, path string) int64 {
 	return pid
 }
 
+// putChunks writes chunk rows for a file and then their vectors, the way the
+// indexer does in two steps. It returns the chunk ids it wrote.
+func putChunks(t *testing.T, database *db.DB, pid int64, path, hash, model string, chunks []db.Chunk, vectors [][]float32) []int64 {
+	t.Helper()
+	if err := database.ReplaceFileChunks(pid, path, hash, chunks); err != nil {
+		t.Fatalf("ReplaceFileChunks(%q): %v", path, err)
+	}
+	rows, err := database.FileChunkRows(pid, path)
+	if err != nil {
+		t.Fatalf("FileChunkRows(%q): %v", path, err)
+	}
+	ids := make([]int64, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	if err := database.SetVectors(pid, model, ids, vectors); err != nil {
+		t.Fatalf("SetVectors(%q): %v", path, err)
+	}
+	return ids
+}
+
 func TestSemanticRetrieveOrdersByCosine(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
 	// near = aligned with query {1,0}; far = orthogonal.
-	if err := database.ReplaceFileChunks(pid, "far.go", "h", []db.ChunkWithVector{{
-		Chunk: db.Chunk{FilePath: "far.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "far", TokenCount: 1}, Model: "m", Dim: 2, Vector: []float32{0, 1}}}); err != nil {
-		t.Fatalf("ReplaceFileChunks far.go: %v", err)
-	}
-	if err := database.ReplaceFileChunks(pid, "near.go", "h", []db.ChunkWithVector{{
-		Chunk: db.Chunk{FilePath: "near.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "near", TokenCount: 1}, Model: "m", Dim: 2, Vector: []float32{1, 0}}}); err != nil {
-		t.Fatalf("ReplaceFileChunks near.go: %v", err)
-	}
+	putChunks(t, database, pid, "far.go", "h", "m",
+		[]db.Chunk{{FilePath: "far.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "far", TokenCount: 1}},
+		[][]float32{{0, 1}})
+	putChunks(t, database, pid, "near.go", "h", "m",
+		[]db.Chunk{{FilePath: "near.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "near", TokenCount: 1}},
+		[][]float32{{1, 0}})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 	got, err := src.Retrieve(context.Background(), Query{Text: "q", Limit: 1})
@@ -64,12 +83,9 @@ func TestVectorsFullReloadOnModelChange(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
 
-	if err := database.ReplaceFileChunks(pid, "a.go", "h", []db.ChunkWithVector{{
-		Chunk: db.Chunk{FilePath: "a.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1},
-		Model: "modelA", Dim: 2, Vector: []float32{1, 0},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks: %v", err)
-	}
+	putChunks(t, database, pid, "a.go", "h", "modelA",
+		[]db.Chunk{{FilePath: "a.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1}},
+		[][]float32{{1, 0}})
 
 	// Use modelA embedder — first load populates cache.
 	src := NewSemanticSource(database, modelEmbedder{"modelA"}, pid)
@@ -102,12 +118,9 @@ func TestVectorsNoChangesReturnsCache(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
 
-	if err := database.ReplaceFileChunks(pid, "a.go", "h", []db.ChunkWithVector{{
-		Chunk: db.Chunk{FilePath: "a.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1},
-		Model: "m", Dim: 2, Vector: []float32{1, 0},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks: %v", err)
-	}
+	putChunks(t, database, pid, "a.go", "h", "m",
+		[]db.Chunk{{FilePath: "a.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1}},
+		[][]float32{{1, 0}})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
@@ -143,12 +156,9 @@ func TestVectorsFileReplace(t *testing.T) {
 	pid := mustCreateProject(t, database, "/tmp/p")
 
 	// Insert a.go with content "a".
-	if err := database.ReplaceFileChunks(pid, "a.go", "h1", []db.ChunkWithVector{{
-		Chunk: db.Chunk{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1},
-		Model: "m", Dim: 2, Vector: []float32{1, 0},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks: %v", err)
-	}
+	putChunks(t, database, pid, "a.go", "h1", "m",
+		[]db.Chunk{{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1}},
+		[][]float32{{1, 0}})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
@@ -159,12 +169,9 @@ func TestVectorsFileReplace(t *testing.T) {
 	}
 
 	// Replace a.go with different content (gets new chunk IDs > old max).
-	if err := database.ReplaceFileChunks(pid, "a.go", "h2", []db.ChunkWithVector{{
-		Chunk: db.Chunk{FilePath: "a.go", FileHash: "h2", Kind: "code", StartLine: 1, EndLine: 1, Content: "a-replaced", TokenCount: 1},
-		Model: "m", Dim: 2, Vector: []float32{1, 1},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks: %v", err)
-	}
+	putChunks(t, database, pid, "a.go", "h2", "m",
+		[]db.Chunk{{FilePath: "a.go", FileHash: "h2", Kind: "code", StartLine: 1, EndLine: 1, Content: "a-replaced", TokenCount: 1}},
+		[][]float32{{1, 1}})
 
 	// Second load — old a.go entry should be removed, new one present.
 	rows, err = src.vectors()
@@ -184,18 +191,12 @@ func TestVectorsDeletedChunks(t *testing.T) {
 	pid := mustCreateProject(t, database, "/tmp/p")
 
 	// Insert two files.
-	if err := database.ReplaceFileChunks(pid, "a.go", "h", []db.ChunkWithVector{{
-		Chunk: db.Chunk{FilePath: "a.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1},
-		Model: "m", Dim: 2, Vector: []float32{1, 0},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks a.go: %v", err)
-	}
-	if err := database.ReplaceFileChunks(pid, "b.go", "h", []db.ChunkWithVector{{
-		Chunk: db.Chunk{FilePath: "b.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "b", TokenCount: 1},
-		Model: "m", Dim: 2, Vector: []float32{0, 1},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks b.go: %v", err)
-	}
+	putChunks(t, database, pid, "a.go", "h", "m",
+		[]db.Chunk{{FilePath: "a.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1}},
+		[][]float32{{1, 0}})
+	putChunks(t, database, pid, "b.go", "h", "m",
+		[]db.Chunk{{FilePath: "b.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "b", TokenCount: 1}},
+		[][]float32{{0, 1}})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
@@ -225,12 +226,9 @@ func TestVectorsDeleteWithNetZeroCount(t *testing.T) {
 	pid := mustCreateProject(t, database, "/tmp/p")
 
 	// Start with one file.
-	if err := database.ReplaceFileChunks(pid, "a.go", "h", []db.ChunkWithVector{{
-		Chunk: db.Chunk{FilePath: "a.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1},
-		Model: "m", Dim: 2, Vector: []float32{1, 0},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks a.go: %v", err)
-	}
+	putChunks(t, database, pid, "a.go", "h", "m",
+		[]db.Chunk{{FilePath: "a.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1}},
+		[][]float32{{1, 0}})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
@@ -245,12 +243,9 @@ func TestVectorsDeleteWithNetZeroCount(t *testing.T) {
 	if err := database.DeleteFileChunks(pid, "a.go"); err != nil {
 		t.Fatalf("DeleteFileChunks: %v", err)
 	}
-	if err := database.ReplaceFileChunks(pid, "b.go", "h", []db.ChunkWithVector{{
-		Chunk: db.Chunk{FilePath: "b.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "b", TokenCount: 1},
-		Model: "m", Dim: 2, Vector: []float32{0, 1},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks b.go: %v", err)
-	}
+	putChunks(t, database, pid, "b.go", "h", "m",
+		[]db.Chunk{{FilePath: "b.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "b", TokenCount: 1}},
+		[][]float32{{0, 1}})
 
 	rows, err = src.vectors()
 	if err != nil {
@@ -258,5 +253,39 @@ func TestVectorsDeleteWithNetZeroCount(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].FilePath != "b.go" {
 		t.Fatalf("second vectors() = %#v, want only b.go", rows)
+	}
+}
+
+// TestSemanticRetrieveSeesVectorsForUnchangedChunkIds pins the one write
+// pattern the semantic source's cache cannot detect: chunk ids stay the same
+// and only their vectors are written. A fresh source must still see them.
+func TestSemanticRetrieveSeesVectorsForUnchangedChunkIds(t *testing.T) {
+	database := newTestDB(t)
+	pid := mustCreateProject(t, database, "/tmp/p")
+
+	// Chunk rows with no vectors at all.
+	if err := database.ReplaceFileChunks(pid, "a.go", "h", []db.Chunk{
+		{FilePath: "a.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1},
+	}); err != nil {
+		t.Fatalf("ReplaceFileChunks: %v", err)
+	}
+	rows, err := database.FileChunkRows(pid, "a.go")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("FileChunkRows = %#v err=%v", rows, err)
+	}
+
+	// Then vectors for those same ids — no chunk row is rewritten, so neither
+	// the chunk count nor the maximum chunk id moves.
+	if err := database.SetVectors(pid, "m", []int64{rows[0].ID}, [][]float32{{1, 0}}); err != nil {
+		t.Fatalf("SetVectors: %v", err)
+	}
+
+	src := NewSemanticSource(database, fakeEmbedder{}, pid)
+	got, err := src.Retrieve(context.Background(), Query{Text: "q", Limit: 10})
+	if err != nil {
+		t.Fatalf("Retrieve: %v", err)
+	}
+	if len(got) != 1 || got[0].FilePath != "a.go" {
+		t.Fatalf("Retrieve = %#v, want one a.go hit from the vector-only write", got)
 	}
 }

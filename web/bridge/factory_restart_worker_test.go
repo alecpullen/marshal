@@ -384,10 +384,11 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			// The check parks an unparked worker, resumes it and sends the step
-			// again; a worker the earlier build had already parked only resumes
-			// and runs. Wait for every one of them, so the adapter has recorded
-			// the implement the test asks about.
+			// The implement runs off the tick, so the count is what the test
+			// waits on: a worker still recorded live is parked first, and one the
+			// journal already parked resumes straight away. Wait for every
+			// effect, so the adapter has recorded the implement the test asks
+			// about.
 			want := 2
 			if !parked {
 				want = 3

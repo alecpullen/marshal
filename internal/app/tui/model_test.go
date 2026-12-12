@@ -6685,7 +6685,10 @@ func TestConnectRoutesOAuthCompletion(t *testing.T) {
 			if !strings.Contains(m.connectModel.View(100, 30), "Waiting for you") {
 				t.Fatal("expected OAuth sign-in panel")
 			}
-			msg := connect.OAuthDoneMsg{Provider: "openai-codex"}
+			// Stamp the attempt the wizard is waiting on, as the login command
+			// does: a result carrying another generation is deliberately
+			// dropped.
+			msg := connect.OAuthDoneMsg{Provider: "openai-codex", Gen: m.connectModel.OAuthGenForTest()}
 			if failed {
 				msg.Err = errors.New("test exchange failure")
 			}

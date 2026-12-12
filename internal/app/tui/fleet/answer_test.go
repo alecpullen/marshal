@@ -485,3 +485,90 @@ func TestActionsAreRefusedWhileDown(t *testing.T) {
 		t.Fatalf("answers while down: permissions %+v, questions %+v", f.permissions, f.questions)
 	}
 }
+
+// TestQuestionModalFinalRetryDoesNotDuplicateAnswer pins that a refused
+// submission leaves no final answer behind in the modal: submitting again sends
+// it once, not twice.
+func TestQuestionModalFinalRetryDoesNotDuplicateAnswer(t *testing.T) {
+	f := newFakeFleet()
+	p := questionRequest(`{"questions":[{"question":"Name it"}]}`)
+	m := openApproval(t, answering(t, f, p, clock()))
+	m = typeText(t, m, "blue")
+
+	// The connection drops while the modal is open, so the submit is refused
+	// and the modal keeps what the user typed.
+	down := parkedState(p)
+	down.Conn = acpclient.FleetDown
+	down.ConnErr = "dial tcp 127.0.0.1:7700: connect: connection refused"
+	m = sized(t, f.change(t, m, down))
+
+	if _, cmd := press(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}); cmd != nil {
+		t.Fatal("the refused submit returned a command")
+	}
+	if len(f.questions) != 0 {
+		t.Fatalf("question answers = %+v, want none", f.questions)
+	}
+	q, ok := m.modal.(*questionModal)
+	if !ok {
+		t.Fatalf("the modal is %T, want it still open with its answer", m.modal)
+	}
+	if len(q.answers) != 0 {
+		t.Fatalf("the refused submit kept %+v in the modal, want nothing: a retry would send the last answer twice", q.answers)
+	}
+
+	// Back up, the same answer is submitted once.
+	m = sized(t, f.change(t, m, parkedState(p)))
+	m, cmd := press(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = answer(t, m, cmd)
+
+	if len(f.questions) != 1 {
+		t.Fatalf("question answers = %+v, want one", f.questions)
+	}
+	want := []contract.Answer{{Question: "Name it", Answer: "blue"}}
+	got := f.questions[0].a.Answers
+	if len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("answers = %+v, want %+v", got, want)
+	}
+}
+
+// TestInlineApprovalClearedWhenPendingIDChanges pins the prompt's binding to the
+// request it was drawn for: a new request on the same agent closes it, so y
+// cannot approve something the user never saw.
+func TestInlineApprovalClearedWhenPendingIDChanges(t *testing.T) {
+	f := newFakeFleet()
+	m := openApproval(t, answering(t, f, approvalRequest(), clock()))
+	if m.answer != "a1" || m.answerPendingID != "p1" {
+		t.Fatalf("prompt on %q/%q, want the agent a1's request p1", m.answer, m.answerPendingID)
+	}
+
+	// The agent answered the first request and is parked on a second one: the
+	// prompt was drawn for p1, and nothing on screen describes p2.
+	second := &contract.PendingRequest{
+		Kind:   contract.PendingApproval,
+		ID:     "p2",
+		Params: approvalRequest().Params,
+	}
+	m = sized(t, f.change(t, m, parkedState(second)))
+
+	if m.answer != "" {
+		t.Fatalf("the prompt stayed open on a request it was not drawn for: %q", m.answer)
+	}
+	if _, cmd := press(t, m, tea.KeyPressMsg{Code: 'y', Text: "y"}); cmd != nil {
+		t.Fatal("y answered a request the user never saw")
+	}
+	if len(f.permissions) != 0 {
+		t.Fatalf("permission answers = %+v, want none", f.permissions)
+	}
+
+	// The new request opens with a, bound to its own ID, and its y answers it.
+	m = openApproval(t, m)
+	m, cmd := press(t, m, tea.KeyPressMsg{Code: 'y', Text: "y"})
+	m = answer(t, m, cmd)
+
+	if len(f.permissions) != 1 {
+		t.Fatalf("permission answers = %+v, want one", f.permissions)
+	}
+	if got := f.permissions[0].id; got != "p2" {
+		t.Fatalf("answered %q, want the request the prompt was reopened on, p2", got)
+	}
+}

@@ -148,7 +148,7 @@ func (m *CommandManager) mcpAuth(ctx context.Context, sessionID string, rt *Comm
 		// have failed long before this goroutine was started.
 		rt.State.ClearNotice(session.NoticeProvider)
 		rt.State.ClearNotice(session.NoticeConfig)
-		disp.finishConnected(rt.ReloadConfig(rt.State.Config))
+		disp.finishConnected(rt.ReloadConfig(rt.State.ConfigSnapshot()))
 	}()
 
 	return commands.Text(fmt.Sprintf(
@@ -163,7 +163,7 @@ func mcpServers(rt *CommandRuntime) map[string]config.MCPServerConfig {
 	if rt == nil || rt.State == nil {
 		return nil
 	}
-	return rt.State.Config.MCP.Servers
+	return rt.State.ConfigSnapshot().MCP.Servers
 }
 
 // openCredentialStore opens the credential store for the headless auth flow,

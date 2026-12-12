@@ -193,7 +193,7 @@ func (s *Server) coordinatorAuthorizeSteering(task contract.CoordinatorTask, tar
 		// The receipt covers exactly this task's steering of exactly this thread.
 		operation := strings.Join([]string{"coordinator.steer", task.ID, target.ProjectID, target.ThreadID}, "\x00")
 		if _, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(
-			binding, "", factoryCapabilityApproveAndQueue, receiptID, operation, requestID,
+			binding, "", factoryCapabilityApproveAndQueue, receiptID, operation, requestID, "",
 			func(factoryPrincipal) (FactoryItem, error) { return FactoryItem{}, nil },
 		); err != nil {
 			return err
@@ -781,7 +781,25 @@ func (s *Server) coordinatorResolveAssignment(ctx context.Context, task contract
 		}); uerr != nil {
 			return rec, uerr
 		}
-		s.fleet.deliverInstruction(agentID, rec.Assignment.Instruction)
+		// The claim is durable so a crash cannot send the instruction twice. A
+		// delivery that fails while this daemon runs is not that crash: the claim
+		// is taken back, so the next pass sends the instruction rather than
+		// leaving the worker with a task it never received.
+		s.fleet.deliverInstructionThen(agentID, rec.Assignment.Instruction, func(derr error) {
+			if derr == nil {
+				return
+			}
+			if _, uerr := svc.store.UpdateAssignment(task.ID, rec.Assignment.ID, func(r *coordinatorAssignmentRecord) bool {
+				if !r.Prompted {
+					return false
+				}
+				r.Prompted = false
+				return true
+			}); uerr != nil {
+				slog.Default().Warn("webbridge: coordinator delivery claim could not be released",
+					"task", task.ID, "assignment", rec.Assignment.ID, "err", uerr)
+			}
+		})
 	}
 	if agentID == "" {
 		// The reason is shown in the handoff band and kept in the store, and a
@@ -848,7 +866,24 @@ func (s *Server) coordinatorLinkThread(task contract.CoordinatorTask, rec coordi
 			return rec, err
 		}
 		rec.Prompted = true
-		s.fleet.deliverInstruction(thread.ID, rec.Assignment.Instruction)
+		// The claim is taken back when the direction does not reach the thread,
+		// so a later pass directs it instead of the person's own words being
+		// recorded as handed over when nothing was sent.
+		s.fleet.deliverInstructionThen(thread.ID, rec.Assignment.Instruction, func(derr error) {
+			if derr == nil {
+				return
+			}
+			if _, uerr := svc.store.UpdateAssignment(task.ID, rec.Assignment.ID, func(r *coordinatorAssignmentRecord) bool {
+				if !r.Prompted {
+					return false
+				}
+				r.Prompted = false
+				return true
+			}); uerr != nil {
+				slog.Default().Warn("webbridge: coordinator steering claim could not be released",
+					"task", task.ID, "assignment", rec.Assignment.ID, "err", uerr)
+			}
+		})
 	}
 	observed, err := s.coordinatorObserveAssignment(context.Background(), task, rec)
 	if err != nil {
@@ -1867,6 +1902,13 @@ func (s *Server) coordinatorRetryAssignment(ctx context.Context, task contract.C
 	if err != nil {
 		return contract.CoordinatorAssignment{}, err
 	}
+	// One assignment's dispatch attempts are serialized: a retry resets the
+	// record to dispatching, and a stop (or another retry) racing it must see
+	// either side of that reset whole rather than reading a state the other is
+	// halfway through rewriting. The lock is taken around the reset itself and
+	// not held across the dispatch that follows: the dispatch takes the same
+	// assignment's lock, and a lock held by the same goroutine twice never comes
+	// back.
 	if task.Status != contract.CoordinatorTaskOpen {
 		return contract.CoordinatorAssignment{}, ErrCoordinatorConflict
 	}
@@ -1899,19 +1941,25 @@ func (s *Server) coordinatorRetryAssignment(ctx context.Context, task contract.C
 	if err := s.coordinatorAuthorizeSteering(task, []contract.CoordinatorAssignTarget{target}, assignmentID+"-retry", receiptID); err != nil {
 		return contract.CoordinatorAssignment{}, err
 	}
-	reset, err := svc.store.UpdateAssignment(task.ID, rec.Assignment.ID, func(r *coordinatorAssignmentRecord) bool {
-		if r.Assignment.State != contract.CoordinatorAssignmentFailed &&
-			r.Assignment.State != contract.CoordinatorAssignmentExpired {
-			return false
-		}
-		r.Assignment.State = contract.CoordinatorAssignmentDispatching
-		r.Assignment.Failure, r.Assignment.Reason, r.Assignment.IntakeID = "", "", ""
-		r.IntakeExpiresAt = time.Time{}
-		// The attempt that failed delivered nothing, so the resumed dispatch
-		// may hand the instruction over once.
-		r.Prompted = false
-		return true
-	})
+	reset, err := func() (coordinatorAssignmentRecord, error) {
+		// The check-and-reset is one step under the assignment's lock, so a stop
+		// settling the same record sees it whole either side of the reset.
+		unlock := svc.lockAssignment(assignmentID)
+		defer unlock()
+		return svc.store.UpdateAssignment(task.ID, rec.Assignment.ID, func(r *coordinatorAssignmentRecord) bool {
+			if r.Assignment.State != contract.CoordinatorAssignmentFailed &&
+				r.Assignment.State != contract.CoordinatorAssignmentExpired {
+				return false
+			}
+			r.Assignment.State = contract.CoordinatorAssignmentDispatching
+			r.Assignment.Failure, r.Assignment.Reason, r.Assignment.IntakeID = "", "", ""
+			r.IntakeExpiresAt = time.Time{}
+			// The attempt that failed delivered nothing, so the resumed dispatch
+			// may hand the instruction over once.
+			r.Prompted = false
+			return true
+		})
+	}()
 	if err != nil {
 		return contract.CoordinatorAssignment{}, err
 	}
@@ -2171,7 +2219,24 @@ func (s *Server) coordinatorPeerResolve(ctx context.Context, rec coordinatorPeer
 		}); uerr == nil {
 			rec = updated
 		}
-		s.fleet.deliverInstruction(agentID, rec.Instruction)
+		// A delivery that fails here is not the crash the claim protects
+		// against: the claim is taken back so the origin's next pass sends the
+		// instruction instead of the worker waiting on one that never arrived.
+		s.fleet.deliverInstructionThen(agentID, rec.Instruction, func(derr error) {
+			if derr == nil {
+				return
+			}
+			if _, uerr := svc.store.UpdateReceipt(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID, func(r *coordinatorPeerReceiptRecord) bool {
+				if !r.Prompted {
+					return false
+				}
+				r.Prompted = false
+				return true
+			}); uerr != nil {
+				slog.Default().Warn("webbridge: coordinator peer delivery claim could not be released",
+					"origin", rec.Receipt.Origin, "task", rec.Receipt.TaskID, "assignment", rec.Receipt.AssignmentID, "err", uerr)
+			}
+		})
 	}
 	if agentID == "" {
 		// A spawn's error carries host paths, repository URLs and credential
@@ -2221,7 +2286,21 @@ func (s *Server) coordinatorPeerLinkThread(rec coordinatorPeerReceiptRecord) (co
 			return rec, uerr
 		}
 		rec = updated
-		s.fleet.deliverInstruction(thread.ID, rec.Instruction)
+		s.fleet.deliverInstructionThen(thread.ID, rec.Instruction, func(derr error) {
+			if derr == nil {
+				return
+			}
+			if _, uerr := svc.store.UpdateReceipt(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID, func(r *coordinatorPeerReceiptRecord) bool {
+				if !r.Prompted {
+					return false
+				}
+				r.Prompted = false
+				return true
+			}); uerr != nil {
+				slog.Default().Warn("webbridge: coordinator peer steering claim could not be released",
+					"origin", rec.Receipt.Origin, "task", rec.Receipt.TaskID, "assignment", rec.Receipt.AssignmentID, "err", uerr)
+			}
+		})
 	}
 	return s.coordinatorPeerRefresh(rec)
 }

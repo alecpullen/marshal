@@ -91,7 +91,7 @@ func readUncached(workingDir string) Info {
 		}
 		return Info{Branch: truncateBranch(branch), InRepo: true}
 	default:
-		// Linked worktree: .git is a file containing "gitdir: <abspath>".
+		// Linked worktree: .git is a file containing "gitdir: <path>".
 		raw, err := os.ReadFile(gitPath)
 		if err != nil {
 			return Info{}
@@ -100,6 +100,12 @@ func readUncached(workingDir string) Info {
 		if gitdir == "" {
 			return Info{}
 		}
+		// A relative gitdir is relative to the directory holding the .git
+		// file, as git resolves it — not to this process's working directory.
+		if !filepath.IsAbs(gitdir) {
+			gitdir = filepath.Join(filepath.Dir(gitPath), gitdir)
+		}
+		gitdir = filepath.Clean(gitdir)
 		branch, ok := parseHead(filepath.Join(gitdir, "HEAD"))
 		if !ok {
 			return Info{}

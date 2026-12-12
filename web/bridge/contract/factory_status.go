@@ -53,6 +53,14 @@ type FactoryItemStatus struct {
 	// WaitingSince is when the item began waiting on WaitingOn, or zero when
 	// it is not known.
 	WaitingSince time.Time `json:"waitingSince"`
+	// Actions is the command kinds this item admits now, in a fixed order
+	// (factory-manager design D4). It is derived by probing each kind against
+	// the same rules the controller refuses by, so an action offered here is
+	// never refused for the item's state, and an action absent here is one the
+	// item does not take. The vocabulary is closed and shared with the
+	// controller: retry, stop, reconcile, drop_need, adopt_head, recover,
+	// discard, approve, answer, accept.
+	Actions []string `json:"actions,omitempty"`
 }
 
 // Who has a factory item's next move (floor attention spec D2). The vocabulary

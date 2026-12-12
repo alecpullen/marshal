@@ -1189,6 +1189,11 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 		if (toolName == "file.write_patch" || toolName == "file.edit") && tier >= failedRepeatInject {
 			msg.Content += failedPatchTargetHint(r, toolName, args, execErr)
 		}
+		// A write tool refused for an unread file gets its own directive. The
+		// tool's error already names the read; this states it as the next call,
+		// because a model that re-sends the same edit instead of reading is the
+		// loop this costs one line of context to break.
+		msg.Content += neverReadEditHint(toolName, args, execErr, tier)
 		return []schema.ChatMessage{msg}, nil
 	}
 

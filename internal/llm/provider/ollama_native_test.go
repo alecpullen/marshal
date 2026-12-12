@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/internal/llm/schema"
 )
@@ -947,5 +948,114 @@ func TestOllamaModelsReportsProbedNoToolCalling(t *testing.T) {
 	}
 	if len(models) != 1 || models[0].ToolCalling == nil || *models[0].ToolCalling {
 		t.Fatalf("ToolCalling = %v, want false from the probe", models[0].ToolCalling)
+	}
+}
+
+// A first-event peek cancelled before any event arrives must not strand the
+// NDJSON producer goroutine with the HTTP body open.
+func TestOllamaFirstEventCancelDoesNotLeakGoroutineOrBody(t *testing.T) {
+	gate := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+	defer close(gate)
+
+	transport := &trackingTransport{base: http.DefaultTransport}
+	p, err := NewOllamaNative(Options{
+		Name:       "leak-ollama",
+		BaseURL:    server.URL,
+		HTTPClient: &http.Client{Transport: transport},
+	})
+	if err != nil {
+		t.Fatalf("NewOllamaNative: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Chat(ctx, schema.ChatRequest{
+			Model:    "test-model",
+			Stream:   true,
+			Messages: []schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}},
+		})
+		done <- err
+	}()
+
+	transport.waitBody(t)
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Chat error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Chat did not return after the context was cancelled")
+	}
+	transport.waitBodyClosed(t)
+}
+
+// bufio.Scanner's 1 MiB cap failed an NDJSON stream whose single chunk — a
+// large tool call, or a model echoing a big blob — exceeded it.
+func TestOllamaStreamReadsLineOver1MiB(t *testing.T) {
+	big := strings.Repeat("y", 2*1024*1024)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		writeLine := func(v any) {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Errorf("marshal chunk: %v", err)
+				return
+			}
+			_, _ = w.Write(append(raw, '\n'))
+		}
+		writeLine(map[string]any{"message": map[string]any{"content": big}, "done": false})
+		writeLine(map[string]any{"done": true, "done_reason": "stop"})
+	}))
+	defer server.Close()
+
+	p := newTestOllama(t, server.URL)
+	events, err := p.Chat(t.Context(), schema.ChatRequest{
+		Model:    "test-model",
+		Stream:   true,
+		Messages: []schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+
+	var answer string
+	var done schema.ChatEvent
+	for {
+		ev, ok := recvEvent(t, events)
+		if !ok {
+			t.Fatal("channel closed before a Done event")
+		}
+		if ev.Type == schema.ChatEventError {
+			t.Fatalf("unexpected error event: %v", ev.Err)
+		}
+		if ev.Type == schema.ChatEventDelta && ev.Kind == schema.DeltaAnswer {
+			answer += ev.Delta
+		}
+		if ev.Type == schema.ChatEventDone {
+			done = ev
+			break
+		}
+	}
+	if len(answer) != len(big) {
+		t.Fatalf("answer length = %d, want %d (truncated or errored)", len(answer), len(big))
+	}
+	if done.FinishReason != "stop" {
+		t.Errorf("FinishReason = %q, want stop", done.FinishReason)
 	}
 }

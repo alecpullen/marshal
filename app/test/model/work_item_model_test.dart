@@ -134,6 +134,106 @@ void main() {
     expect(activity[1].detail, 'implement_started');
   });
 
+  group('activity in sentences', () {
+    /// One effect as a sentence test writes one: the kind is the only field
+    /// read for the words.
+    FactoryEffect effectOfKind(String kind) => FactoryEffect.fromJson({
+      'id': 'effect-1',
+      'kind': kind,
+      'status': 'completed',
+      'workerRole': 'implementer',
+      'round': 1,
+      'approvalRevision': 1,
+      'worker': null,
+      'expectedHead': 'head-1',
+      'expectedBase': 'base-1',
+      'createdAt': '2026-11-17T09:10:00Z',
+    });
+
+    /// The single entry one event of [kind] reads as.
+    ActivityEntry entryOf(
+      String kind,
+      String message, {
+      String effectId = '',
+      List<FactoryEffect> effects = const [],
+    }) => activityOf(
+      factoryItem(
+        effects: effects,
+        history: [factoryEvent(1, kind, message, effectId: effectId)],
+      ),
+    ).single;
+
+    test('an effect completion reads as a sentence', () {
+      final entry = entryOf(
+        'effect_completed',
+        'publish',
+        effectId: 'effect-1',
+        effects: [effectOfKind('publish')],
+      );
+      expect(entry.text, 'Publishing the work finished');
+      expect(
+        entry.detail,
+        'publish',
+        reason: 'the bridge’s own words stay as the entry’s evidence',
+      );
+      expect(entry.who, 'The implementer');
+    });
+
+    test('a conflicting pull request names the target', () {
+      final entry = entryOf(
+        'pr_conflicting',
+        'delivery PR #412 conflicts with main; resuming the implementer to '
+            'merge main',
+      );
+      expect(
+        entry.text,
+        'The pull request conflicts with main; the implementer will merge it',
+      );
+      expect(entry.detail, contains('delivery PR #412'));
+    });
+
+    test('a decision kind reads as its stop title', () {
+      final entry = entryOf(
+        'exhausted',
+        'every allowed round finished without a clean review',
+      );
+      expect(entry.text, 'The repair rounds are used up');
+      expect(entry.detail, contains('every allowed round'));
+    });
+
+    test('a decision kind whose title needs the cause keeps the bridge’s '
+        'words', () {
+      // `ci_unavailable` has no title of its own: D3 words it from the cause
+      // (a forge it cannot reach, or checks that cannot pass), which a history
+      // entry does not carry. So the entry keeps the bridge's sentence rather
+      // than guessing one of the two.
+      final entry = entryOf('ci_unavailable', 'forge API returned 502');
+      expect(entry.text, 'forge API returned 502');
+      expect(entry.detail, 'ci_unavailable');
+    });
+
+    test('the waiting kinds say what they are', () {
+      expect(
+        entryOf('parked_waiting', 'publish').text,
+        'The worker was parked while the item waits',
+      );
+      expect(
+        entryOf('operator_attestation', 'previous worker agent-1 stopped: done')
+            .text,
+        'You said the worker had stopped',
+      );
+    });
+
+    test('an unknown kind keeps the bridge’s words', () {
+      final entry = entryOf(
+        'a_kind_from_a_newer_bridge',
+        'something new happened',
+      );
+      expect(entry.text, 'something new happened');
+      expect(entry.detail, 'a_kind_from_a_newer_bridge');
+    });
+  });
+
   /// One effect as a worker-state test writes one: only the fields the state
   /// is read from are varied.
   FactoryEffect effect({

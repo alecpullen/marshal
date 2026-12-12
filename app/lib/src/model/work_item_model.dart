@@ -267,13 +267,58 @@ List<ActivityEntry> activityOf(FactoryItem item) {
     });
   return List.unmodifiable([
     for (final event in events)
-      ActivityEntry(
-        who: whoActed(item, event),
-        text: event.message.trim().isEmpty ? event.kind : event.message.trim(),
-        detail: event.kind,
-        at: DateTime.tryParse(event.at),
-      ),
+      () {
+        final message = event.message.trim();
+        final sentence = activitySentence(item, event);
+        return ActivityEntry(
+          who: whoActed(item, event),
+          text: sentence ?? (message.isEmpty ? event.kind : message),
+          // The bridge's own words stay beside a sentence as its evidence;
+          // with no sentence they are the entry, so the kind is the detail.
+          detail: sentence != null && message.isNotEmpty ? message : event.kind,
+          at: DateTime.tryParse(event.at),
+        );
+      }(),
   ]);
+}
+
+/// One history entry in a sentence (factory-legibility D7), or null when this
+/// build has no words for its kind.
+///
+/// The bridge's message is kept as the entry's detail rather than dropped: a
+/// sentence is what a person reads first, and the bridge's own words are what
+/// they read when it is wrong.
+String? activitySentence(FactoryItem item, FactoryEvent event) {
+  final kind = event.kind;
+  switch (kind) {
+    case 'effect_completed':
+      for (final effect in item.effects) {
+        if (effect.id == event.effectID) {
+          return '${_capitalise(stepWords(effect.kind))} finished';
+        }
+      }
+      return null;
+    case 'pr_conflicting':
+      final target = _targetBranchOf(item);
+      return 'The pull request conflicts with '
+          '${target.isEmpty ? 'its base' : target}; '
+          'the implementer will merge it';
+    case 'parked_waiting':
+      return 'The worker was parked while the item waits';
+    case 'operator_attestation':
+      return 'You said the worker had stopped';
+  }
+  // A decision's kind reads as the title its card gives it (D3). One the table
+  // does not name has no words of its own and keeps the bridge's.
+  final copy = stopCopyOf(kind, '');
+  return copy.title == failedAskTitle ? null : copy.title;
+}
+
+/// The branch [item]'s pull request lands on, as its approved revision froze
+/// it, or "" when the record names none.
+String _targetBranchOf(FactoryItem item) {
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  return (approval?.config ?? item.draft.config).targetBranch.trim();
 }
 
 /// An exact time for the tooltip behind a relative one (design-system.md §8).

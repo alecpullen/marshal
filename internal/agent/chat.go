@@ -171,7 +171,7 @@ func (r *Runner) chatWithRetryNoNativeTools(ctx context.Context, p provider.Prov
 	// reconnect wait (retrying would start a second wait), a thinking loop,
 	// and a prompt the provider rejected as too long — resending that
 	// identical wire cannot succeed, and the runner compacts instead.
-	if !sentTools || isCancellation(err) || isNetworkError(err) || errors.Is(err, errThinkingLoop) || errors.Is(err, errContextOverflow) || errors.Is(err, errStreamInterrupted) || (err == nil && len(res.ToolCalls) == 0) {
+	if !sentTools || isCancellation(err) || isNetworkError(err) || errors.Is(err, errThinkingLoop) || errors.Is(err, errContextOverflow) || errors.Is(err, errStreamInterrupted) || errors.Is(err, errRequestCeiling) || (err == nil && len(res.ToolCalls) == 0) {
 		return res, err
 	}
 	// The provider failed the request, or the model called a tool
@@ -960,10 +960,25 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 		if retryMsgs, ok := withoutImages(req.Messages); ok {
 			retryReq := req
 			retryReq.Messages = retryMsgs
-			if retryEvents, retryErr := p.Chat(ctx, retryReq); retryErr == nil {
+			retryEvents, retryErr := p.Chat(ctx, retryReq)
+			if retryErr == nil {
+				// Latch the decision for the REST of this turn. The images that
+				// triggered the refusal are still on the wire (this turn's own
+				// tool results, a later screenshot), so without the latch every
+				// subsequent step re-sends them, re-pays the refusal and re-runs
+				// this retry. visionOff is what gateRequestImages reads to drop
+				// image-bearing tool results before the request goes out.
+				r.turnRequestOptions.visionOff = true
 				r.recordVisionRejection(p.Name(), model) // persist the fact
 				r.noteVisionRetry()                      // a user-visible notice
 				events, err = retryEvents, nil
+			} else if !isVisionRejection(retryErr) {
+				// The text-only retry failed for an unrelated reason — a bad
+				// key, a dead endpoint, a cancelled context. Surface THAT error
+				// instead of the image refusal: the refusal no longer explains
+				// the failure, and reporting it would send the user looking for
+				// a vision setting that is not the problem.
+				err = retryErr
 			}
 		}
 	}

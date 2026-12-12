@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"marshal/internal/app/session"
+	"marshal/internal/llm/provider"
 	"marshal/internal/llm/schema"
 	"marshal/internal/rollover"
 )
@@ -124,14 +125,20 @@ func (r *Runner) hasTool(name string) bool {
 // but not due (seedDigest is empty), it also falls back to
 // summarizeAndContinue so the prior wire is not silently discarded.
 //
+// p, model and rf are THIS TURN's provider, model and response format, passed
+// in by the caller rather than read off the runner: the runner's fields are the
+// reloadable defaults, and a config reload that lands mid-turn would summarize
+// through a provider this turn was never routed to. The fallback path must use
+// exactly the model the turn was talking to.
+//
 // turnThreshold is the per-turn-derived compaction threshold (see
 // Runner.effectiveTurnThreshold). It is passed in rather than read from the
 // runner so the same threshold that triggered compaction bounds the
 // archival decision — otherwise a small-window turn can roll over too
 // aggressively and a big-window turn can hold past its real ceiling.
-func rolloverAndContinue(ctx context.Context, r *Runner, wire []schema.ChatMessage, goal string, turnThreshold int) ([]schema.ChatMessage, error) {
+func rolloverAndContinue(ctx context.Context, r *Runner, p provider.Provider, model string, wire []schema.ChatMessage, goal string, turnThreshold int, rf *schema.ResponseFormat) ([]schema.ChatMessage, error) {
 	if r == nil || r.Rollover == nil || r.Rollover.Controller == nil {
-		return r.summarizeAndContinue(ctx, r.Provider, r.Model, wire, goal, r.ResponseFormat)
+		return r.summarizeAndContinue(ctx, p, model, wire, goal, rf)
 	}
 	seedDigest, err := r.Rollover.compactContext(ctx, wire, turnThreshold)
 	if err != nil {
@@ -140,7 +147,7 @@ func rolloverAndContinue(ctx context.Context, r *Runner, wire []schema.ChatMessa
 	if seedDigest == "" {
 		// Rollover is enabled but not due — fall back to summarizeAndContinue
 		// so the prior wire is not silently discarded.
-		return r.summarizeAndContinue(ctx, r.Provider, r.Model, wire, goal, r.ResponseFormat)
+		return r.summarizeAndContinue(ctx, p, model, wire, goal, rf)
 	}
 	// Rebuild the full window matching summarizeAndContinue's shape.
 	r.contextPackMsgIndex = -1

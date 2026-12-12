@@ -2035,7 +2035,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				// T13: unified intra-turn compaction — rollover when enabled,
 				// fall back to summarizeAndContinue when disabled.
 				beforeMsgs, beforeTokens := len(messages), r.calibratedEstimate(messages)
-				if fresh, cerr := rolloverAndContinue(ctx, r, messages, goal, turnThreshold); cerr == nil {
+				if fresh, cerr := rolloverAndContinue(ctx, r, turnProvider, turnModel, messages, goal, turnThreshold, effectiveRF); cerr == nil {
 					// Recorded after the call: rolloverAndContinue is what
 					// advances the generation, so Generation().Seq is only
 					// correct once it has returned.
@@ -2089,7 +2089,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				if !overflowRetried {
 					overflowRetried = true
 					beforeMsgs, beforeTokens := len(messages), r.calibratedEstimate(messages)
-					fresh, cerr := rolloverAndContinue(ctx, r, messages, goal, turnThreshold)
+					fresh, cerr := rolloverAndContinue(ctx, r, turnProvider, turnModel, messages, goal, turnThreshold, effectiveRF)
 					if cerr == nil {
 						r.State.RecordCompaction(session.CompactionInfo{
 							MessagesBefore: beforeMsgs,
@@ -2187,6 +2187,12 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 					res.ToolCalls = calls
 				}
 			}
+			// Every native tool call needs a unique ID before it reaches the
+			// wire. The results are keyed by it, and a provider that pairs
+			// assistant tool_calls with tool messages rejects a request whose
+			// IDs are missing or duplicated — some OpenAI-compatible backends
+			// omit the field entirely.
+			r.assignNativeCallIDs(res.ToolCalls)
 			if len(res.ToolCalls) == 0 {
 				if strings.TrimSpace(res.Text) == "" {
 					// Empty response: the model went silent. Charge it to the
@@ -2213,7 +2219,10 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 							// through the checkpoint instead of ending the turn.
 							continue
 						}
-						return res, ferr
+						// finalize failed: that failure IS the turn's ending, so
+						// it is reported through failTurn (status and notice)
+						// rather than returned as a bare error.
+						return res, r.failTurn(task, ferr)
 					}
 					var finalized *Task
 					messages, finalized, err = r.checkStall(ctx, turnProvider, turnModel, messages, task, effectiveRF, steeringArrived)
@@ -2764,6 +2773,10 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				// the turn's steering is retained for the next one.
 				return res, ferr
 			}
+			// A finalize that failed on its own account ends the turn through
+			// failTurn, so the failure carries a status and a notice instead of
+			// silently becoming ErrModelOutputMalformed.
+			return res, r.failTurn(task, ferr)
 		}
 		task.Status = TaskStatusFailed
 		r.State.AddMessage(session.RoleSystem, "Agent stopped: model output could not be parsed after consecutive attempts.", session.ContentTypePlain)
@@ -2784,6 +2797,9 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			// by the turn's close, and the stale answer is not published.
 			return res, ferr
 		}
+		// finalize's own failure is the turn's failure: report it through
+		// failTurn so it is not swallowed by the exhaustion branch below.
+		return res, r.failTurn(task, ferr)
 	}
 	task.Status = TaskStatusFailed
 	if exhaustionReason == reasonOverhead {
@@ -2838,6 +2854,12 @@ func (r *Runner) maybeFinalizeOnStall(ctx context.Context, p provider.Provider, 
 		reason = reasonRepeatFailure
 	}
 	res, ferr := r.finalize(ctx, p, model, messages, task, reason, responseFormat)
+	if ferr != nil && !errors.Is(ferr, session.ErrSendNow) {
+		// A finalize that failed on its own account is the turn's failure, not
+		// an ending: report it through failTurn so the task status and the
+		// user-facing notice describe what actually happened.
+		return true, res, r.failTurn(task, ferr), ""
+	}
 	return true, res, ferr, ""
 }
 

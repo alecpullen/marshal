@@ -22,6 +22,32 @@ import (
 	"marshal/internal/tools/registry"
 )
 
+// TestChatWithRetryNoNativeToolsDoesNotRetryRequestCeiling pins that a request
+// that blew its total ceiling is not re-sent without tool definitions. The
+// ceiling says nothing about tool_choice, so retrying cannot succeed — and
+// latching the provider to tool-less calls because a slow request timed out
+// would cost the prompt cache for the rest of the session.
+func TestChatWithRetryNoNativeToolsDoesNotRetryRequestCeiling(t *testing.T) {
+	p := &agenttest.ScriptedProvider{Errs: []error{errRequestCeiling, errRequestCeiling}}
+	state := newTestState(t)
+	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	// Native mode is what makes the tool_choice fallback reachable at all.
+	r.NativeTools = true
+	r.MaxRetries = 2
+
+	_, err := r.chatWithRetryNoNativeTools(context.Background(), p, "test-model",
+		[]schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}}, nil)
+	if !errors.Is(err, errRequestCeiling) {
+		t.Fatalf("err = %v, want errRequestCeiling", err)
+	}
+	if p.Calls != 1 {
+		t.Fatalf("provider calls = %d, want 1 (a ceiling is not a tool_choice problem)", p.Calls)
+	}
+	if r.toolChoiceNoneRejected(p.Name()) {
+		t.Fatal("errRequestCeiling must not latch the provider to tool-less calls")
+	}
+}
+
 func TestChatWithRetryStopsOnNonRetryable4xx(t *testing.T) {
 	p := &agenttest.ScriptedProvider{
 		Errs: []error{&provider.ProviderError{Provider: "test", StatusCode: 400, Body: "bad request"}},

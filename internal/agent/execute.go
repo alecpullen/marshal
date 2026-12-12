@@ -389,11 +389,31 @@ func (r *Runner) handlePolicyDecision(ctx context.Context, tool registry.Tool, t
 						r.countToolCall(true, false)
 						return policyLoopResult{Messages: []schema.ChatMessage{r.buildToolErrorMessage(toolName, "denied by user", toolCallID)}}, nil
 					}
-					approvedEditProof, editApproveErr := r.Authorizer.ApproveExact(editedProof, editKey.ID)
-					if editApproveErr != nil {
-						return policyLoopResult{}, editApproveErr
+					if r.State.InteractionState().Auto {
+						// Auto may have been enabled while this second prompt was
+						// waiting — the same race the first approval handles. The
+						// prompt's proof names the pre-Auto revision, so binding it
+						// would leave the edited command approved by a rule the
+						// session no longer runs under. Admit fresh facts instead.
+						freshCall, callErr := r.policyCall(ctx, invocationID, toolName, argsMap)
+						if callErr != nil {
+							return policyLoopResult{}, callErr
+						}
+						fresh, ev, evalErr := r.Authorizer.Evaluate(ctx, freshCall)
+						if evalErr != nil {
+							return policyLoopResult{}, evalErr
+						}
+						if ev.Decision != policy.DecisionAllow {
+							return policyLoopResult{Messages: []schema.ChatMessage{r.buildToolErrorMessage(toolName, "not started: "+evaluationReason(ev), toolCallID)}}, nil
+						}
+						editedProof = fresh
+					} else {
+						approvedEditProof, editApproveErr := r.Authorizer.ApproveExact(editedProof, editKey.ID)
+						if editApproveErr != nil {
+							return policyLoopResult{}, editApproveErr
+						}
+						editedProof = approvedEditProof
 					}
-					editedProof = approvedEditProof
 				} else {
 					// A non-shell edit IS the consent: the user typed the new
 					// arguments in the approval dialog, so bind that prompt's

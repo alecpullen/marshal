@@ -10,6 +10,51 @@ import (
 	"marshal/internal/tools/registry"
 )
 
+// TestFinalizeEmptyRetrySubstitutesPlaceholder pins the empty-assistant guard on
+// finalize's own retries. A model whose output went entirely to the reasoning
+// channel returns empty text; replaying that verbatim as a role:assistant
+// message makes several providers reject the NEXT request ("message with role
+// 'assistant' must not be empty"), which turned a finalize retry into a failed
+// turn.
+func TestFinalizeEmptyRetrySubstitutesPlaceholder(t *testing.T) {
+	state := newTestState(t)
+	prov := &agenttest.ScriptedProvider{Responses: []string{
+		"", // nothing to replay verbatim
+		`{"rationale":"done","action":{"type":"final","content":"Recovered answer."}}`,
+	}}
+	r := NewRunner(prov, nil, nil, state, "test-model")
+
+	task := NewTask("do the thing", r.Now())
+	msgs := []schema.ChatMessage{{Role: schema.RoleUser, Content: "do the thing"}}
+
+	got, err := r.finalize(context.Background(), prov, "test-model", msgs, task, reasonExhausted, nil)
+	if err != nil {
+		t.Fatalf("finalize err = %v, want nil", err)
+	}
+	if got.Summary != "Recovered answer." {
+		t.Fatalf("Summary = %q, want the recovered answer", got.Summary)
+	}
+	if len(prov.Requests) < 2 {
+		t.Fatalf("requests = %d, want the empty answer retried", len(prov.Requests))
+	}
+	sawAssistant := false
+	for i, m := range prov.Requests[1].Messages {
+		if m.Role != schema.RoleAssistant {
+			continue
+		}
+		sawAssistant = true
+		if strings.TrimSpace(m.Content) == "" {
+			t.Fatalf("retry request message %d is an empty assistant message; providers reject that", i)
+		}
+		if m.Content != emptyModelResponsePlaceholder {
+			t.Fatalf("replayed assistant content = %q, want the placeholder", m.Content)
+		}
+	}
+	if !sawAssistant {
+		t.Fatal("the retry request carried no assistant message")
+	}
+}
+
 func TestFinalizeProducesFlaggedCompletion(t *testing.T) {
 	state := newTestState(t)
 	prov := &agenttest.ScriptedProvider{Responses: []string{

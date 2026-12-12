@@ -467,12 +467,18 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 				// both need consent would otherwise overwrite each other and
 				// strand the first caller's ResponseChan.
 				cfg.consentMu.Lock()
-				approved, denied := requestSubagentConsent(ctx, state, fmt.Sprintf("Subagent will use %s @ %s (different model/provider/cost than parent %s @ %s). Approve?", preview.Model, preview.Provider, cfg.parentModel, cfg.parentProvider))
+				approved, denied, consentErr := requestSubagentConsent(ctx, state, fmt.Sprintf("Subagent will use %s @ %s (different model/provider/cost than parent %s @ %s). Approve?", preview.Model, preview.Provider, cfg.parentModel, cfg.parentProvider))
 				cfg.consentMu.Unlock()
 				if !approved {
 					state.ExitSubagentWork(workID)
 					if denied {
 						return registry.ToolResult{}, fmt.Errorf("agent.run: user denied subagent model change to %s @ %s", preview.Model, preview.Provider)
+					}
+					if consentErr != nil {
+						// Wrapping preserves errors.Is, so a steering
+						// interruption of this wait reaches the caller as the
+						// steering signal instead of a plain consent failure.
+						return registry.ToolResult{}, fmt.Errorf("agent.run: consent request cancelled: %w", consentErr)
 					}
 					return registry.ToolResult{}, fmt.Errorf("agent.run: consent request cancelled")
 				}
@@ -925,12 +931,12 @@ func modelChangeNeedsConsent(parentModel, parentProvider, childModel, childProvi
 // context is cancelled (e.g. shutdown). The approval uses the existing
 // PendingToolCall mechanism so the TUI renders the standard approve/deny
 // panel — the consent reason is displayed as the approval reason.
-func requestSubagentConsent(ctx context.Context, state *session.State, reason string) (approved, denied bool) {
-	if ctx.Err() != nil {
-		return false, false
+func requestSubagentConsent(ctx context.Context, state *session.State, reason string) (approved, denied bool, err error) {
+	if cause := consentCancelCause(ctx); cause != nil {
+		return false, false, cause
 	}
 	if state.InteractionState().Auto {
-		return true, false
+		return true, false, nil
 	}
 	ch := make(chan session.UserApprovalDecision, 1)
 	tc := &session.PendingToolCall{
@@ -946,15 +952,33 @@ func requestSubagentConsent(ctx context.Context, state *session.State, reason st
 	for {
 		changed := state.InteractionChanged()
 		if state.InteractionState().Auto {
-			return true, false
+			return true, false, nil
 		}
 		select {
 		case d := <-ch:
-			return d.Approved, !d.Approved
+			return d.Approved, !d.Approved, nil
 		case <-ctx.Done():
-			return false, false
+			// Report WHY the wait ended. A steering interruption must come back
+			// as the steering signal, not as a generic "consent cancelled", so
+			// the caller's steeringStopped check recognises the user's own
+			// keystroke and settles the call the way every other interrupted
+			// call is settled.
+			return false, false, consentCancelCause(ctx)
 		case <-changed:
 			continue
 		}
 	}
+}
+
+// consentCancelCause reports why a consent wait must not continue: the steering
+// signal when the user's own interruption cancelled it, otherwise the context's
+// own error. Nil means the wait may run.
+func consentCancelCause(ctx context.Context) error {
+	if err := session.CheckSteering(ctx); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
 }

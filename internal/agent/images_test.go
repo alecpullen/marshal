@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -8,6 +9,33 @@ import (
 	"marshal/internal/llm/schema"
 	"marshal/internal/tools/registry"
 )
+
+// TestMidTurnVisionRejectionLatchesVisionOffForRemainingSteps pins the latch a
+// mid-turn vision rejection must leave behind. The images that triggered the
+// refusal are still on the wire (this turn's tool results, a later screenshot),
+// so without the latch every later step re-sends them, re-pays the refusal and
+// re-runs the text-only retry. The retry itself must carry no images.
+func TestMidTurnVisionRejectionLatchesVisionOffForRemainingSteps(t *testing.T) {
+	p := &visionFailProvider{name: "vision-fake", errs: []error{visionRejectionErr()}}
+	r, _, _ := visionRunner(t, p)
+
+	res, err := r.chatOnce(context.Background(), p, "vision-model", imageMessages(), nil, false)
+	if err != nil {
+		t.Fatalf("chatOnce err = %v, want the text-only retry to succeed", err)
+	}
+	if !strings.Contains(res.Text, "hello") {
+		t.Fatalf("res.Text = %q, want the retried answer", res.Text)
+	}
+	if !r.turnRequestOptions.visionOff {
+		t.Fatal("a mid-turn vision rejection did not latch visionOff")
+	}
+	if len(p.reqs) < 2 {
+		t.Fatalf("requests = %d, want the image request and its text-only retry", len(p.reqs))
+	}
+	if carriesImages(p.reqs[1].Messages) {
+		t.Fatal("the text-only retry still carried images")
+	}
+}
 
 // imgRef builds an ImageRef for the tests below. The hash is padded so
 // shortHash's 8-character truncation is observable, and the MIME is the

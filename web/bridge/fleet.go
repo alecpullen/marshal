@@ -3823,8 +3823,11 @@ func (f *Fleet) drainOwnerProcessGone(id string) {
 // unreachable: an agent's own child whose runtime the fleet no longer has is
 // gone — every path that drops one stops the process first, or never created it
 // — and so is one whose runtime was retained only to record that its spawn never
-// produced a child. A project owner is never proved gone this way, because a
-// shared child with no process is a child that is recycling.
+// produced a child. A project owner is proved gone the same way once its shared
+// child is absent (projectChildAbsent): the idle linger, a failed start and a
+// failed restart all leave an owner registered with no process behind it, and
+// only a child that is recycling is excluded, because that process is coming
+// back and is asked for its gate when it does.
 //
 // A start in flight is excluded by the reservation it took: the fleet registers
 // an owner before its process exists, and the reservation is released only once
@@ -3834,17 +3837,48 @@ func (f *Fleet) drainOwnerExited(owner string) bool {
 	if f == nil || owner == "" {
 		return false
 	}
-	id, ok := strings.CutPrefix(owner, drainOwnerAgentPrefix)
-	if !ok {
-		return false
-	}
 	if f.drainOwners().holdsReservation(owner) {
 		return false
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	rt := f.runtimes[id]
-	return rt == nil || rt.child == nil
+	if id, ok := strings.CutPrefix(owner, drainOwnerAgentPrefix); ok {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		rt := f.runtimes[id]
+		return rt == nil || rt.child == nil || rt.child.ended()
+	}
+	if root, ok := strings.CutPrefix(owner, drainOwnerProjectPrefix); ok {
+		return f.projectChildAbsent(root)
+	}
+	return false
+}
+
+// projectChildAbsent reports whether the fleet holds no running process for one
+// project's shared child: it was never started, it was stopped (the idle linger,
+// a failed start, a failed restart), or its supervisor gave up respawning it.
+//
+// A child that is recycling is not absent. Its process is on its way back, its
+// replacement will be bound and asked for its gate before it is exposed, and
+// concluding anything in between would be reading a restart as an exit.
+//
+// An absent child holds no work and admits none, so for a drain it is accounted
+// for the way a sealed one is. The state is read, not remembered: a start that
+// begins afterwards registers the owner again and is gated through the same path
+// as the first child of a project (begin, bind, install), and one that is already
+// in flight is excluded by the reservation the caller checked first.
+func (f *Fleet) projectChildAbsent(root string) bool {
+	f.projMu.Lock()
+	pc := f.projects[filepath.Clean(root)]
+	f.projMu.Unlock()
+	if pc == nil {
+		return true
+	}
+	pc.mu.Lock()
+	child, recycling := pc.child, pc.recycling
+	pc.mu.Unlock()
+	if recycling != nil {
+		return false
+	}
+	return child == nil || child.ended()
 }
 
 // holdsReservation reports whether the fleet has admitted work for one owner
@@ -3878,6 +3912,48 @@ func (d *fleetDrain) exit(owner string) {
 	o.running, o.waiting = 0, 0
 	o.terminals = map[string]struct{}{}
 	d.ackLocked(owner, o)
+}
+
+// exitIf is exit for an owner whose absence was read before this call: it only
+// records the exit when the owner is still the generation the reader saw and no
+// reservation has been taken for it since.
+//
+// The read of the fleet's processes and this write are not one step, and a start
+// can run entirely between them — registering the owner again, installing its
+// gate, accounting for work. An exit recorded over that start would report a
+// live, gated child as gone, which is the one answer a drain must never be given
+// wrongly. A start that interleaves is not lost, because it is what the owner is
+// now, and the next pass reads it.
+func (d *fleetDrain) exitIf(owner string, generation uint64) {
+	if d == nil || owner == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.owners[owner]
+	if o == nil || o.generation != generation || len(o.reservations) > 0 {
+		return
+	}
+	o.gone = true
+	o.gate, o.reportGate = drainGateExited, drainGateExited
+	o.detail, o.reportDetail = "", ""
+	o.running, o.waiting = 0, 0
+	o.terminals = map[string]struct{}{}
+	d.ackLocked(owner, o)
+}
+
+// generationOf is the generation the coordinator last gave one owner, 0 when the
+// fleet has none registered.
+func (d *fleetDrain) generationOf(owner string) uint64 {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if o := d.owners[owner]; o != nil {
+		return o.generation
+	}
+	return 0
 }
 
 // install asks one live owner's process to enter the operation in flight and
@@ -4227,7 +4303,7 @@ func (f *Fleet) drainChildFor(owner string) *Child {
 	if id, ok := strings.CutPrefix(owner, drainOwnerAgentPrefix); ok {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if rt := f.runtimes[id]; rt != nil {
+		if rt := f.runtimes[id]; rt != nil && rt.child != nil && !rt.child.ended() {
 			return rt.child
 		}
 		return nil
@@ -4244,6 +4320,11 @@ func (f *Fleet) drainChildFor(owner string) *Child {
 	}
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
+	// A child whose supervisor has finished is a process that is not coming
+	// back: asking it can only fail, and a failure is not an answer.
+	if pc.child != nil && pc.child.ended() {
+		return nil
+	}
 	return pc.child
 }
 
@@ -4464,8 +4545,11 @@ func (f *Fleet) drainOwnerUnreachable(owner string) {
 	if d == nil || owner == "" {
 		return
 	}
+	// The generation is read before the fleet's processes are, so a start that
+	// registers the owner again in between is seen by exitIf and not overwritten.
+	generation := d.generationOf(owner)
 	if f.drainOwnerExited(owner) {
-		d.exit(owner)
+		d.exitIf(owner, generation)
 		return
 	}
 	d.unreachable(owner)

@@ -56,6 +56,10 @@ const (
 	factoryToolQueue    = "factory_queue"
 	factoryToolRank     = "factory_rank"
 	factoryToolSetEdges = "factory_set_edges"
+	// factoryToolDiscard ends one or more drafts that were never approved. It
+	// is the one tool for work that will never run: it cannot be undone, and a
+	// draft the caller needs again is made with a new request id.
+	factoryToolDiscard = "factory_discard"
 )
 
 // factoryAuthorityDelegated is the one answer authority that is not a stored
@@ -164,7 +168,7 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		factoryToolAccept, factoryToolAnswerQuestion, factoryToolRevisionPending,
 		factoryToolRevisionClaim, factoryToolRevisionAssess, factoryToolBacklogList,
 		factoryToolBacklogAdd, factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank,
-		factoryToolSetEdges:
+		factoryToolSetEdges, factoryToolDiscard:
 	default:
 		return false
 	}
@@ -211,6 +215,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolRank(w, r, c, id, args)
 	case factoryToolSetEdges:
 		s.factoryToolSetEdges(w, r, c, id, args)
+	case factoryToolDiscard:
+		s.factoryToolDiscard(w, c, id, args)
 	}
 	return true
 }
@@ -263,9 +269,12 @@ func (s *Server) factoryToolProjects(w http.ResponseWriter, c MCPClient, id json
 	writeFactoryToolResult(w, id, map[string]any{"projects": projects})
 }
 
-// factoryToolList returns this project's item summaries.
+// factoryToolList returns this project's item summaries. A discarded draft is in
+// no list unless the call asks for it, which is what IncludeDiscarded is for: a
+// client can see what it threw away without the default list carrying it
+// (spec 1 D4).
 func (s *Server) factoryToolList(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
-	var a factoryToolProjectArgs
+	var a factoryToolListArgs
 	if err := decodeFactoryToolArgs(args, &a); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -275,8 +284,16 @@ func (s *Server) factoryToolList(w http.ResponseWriter, c MCPClient, id json.Raw
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	listed := s.factory.List()
+	if a.IncludeDiscarded {
+		// The include option is asked of the concrete service: a transport that
+		// only serves the read surface answers the default list.
+		if reader, ok := s.factory.(factoryListAllReader); ok {
+			listed = reader.ListAll()
+		}
+	}
 	items := []factoryToolItemSummary{}
-	for _, item := range s.factory.List() {
+	for _, item := range listed {
 		if item.ProjectRoot != root {
 			continue
 		}
@@ -800,6 +817,14 @@ func (s *Server) factoryToolSubmissionPrincipal(c MCPClient, projectID string, p
 // while a submission is one operation with its own lock and its own identity.
 type factorySubmitter interface {
 	SubmitAuthorized(factorySubmission, factoryPrincipal) ([]FactoryItem, error)
+}
+
+// factoryDiscarder is the part of the factory service a multi-item discard
+// needs: the durable, authorized end of a whole call. It is kept apart from
+// FactoryAPI for the same reason factorySubmitter is — a discard is one
+// operation with its own lock and its own request identity.
+type factoryDiscarder interface {
+	DiscardAuthorized(FactoryDiscardRequest, factoryPrincipal) ([]FactoryItem, error)
 }
 
 // factoryToolUpdateDraft replaces one unapproved draft's content.
@@ -1633,6 +1658,97 @@ func (s *Server) factoryToolSetEdges(w http.ResponseWriter, r *http.Request, c M
 		return
 	}
 	writeFactoryToolResult(w, id, s.factoryToolQueueStored(a.ProjectID, s.factoryToolLink(saved.ID), saved))
+}
+
+// factoryToolDiscard ends one or more drafts that were never approved.
+//
+// It is the tool for work that will never run: a draft thrown away before it was
+// approved, and a discard cannot be undone. Every item is checked before any is
+// written — this project's, a draft, never approved, and not needed by a live
+// item outside the call — so a refusal leaves the journal exactly as it was and
+// names the item that blocked it (spec 1 D3).
+//
+// The client needs editDraft on every repository the call names: a client that
+// can replace a draft's whole content, edges included, can already make it say
+// anything, so a separate capability would add a grant step without adding
+// protection (spec 1 §4.2).
+func (s *Server) factoryToolDiscard(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolDiscardArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.ProjectID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "projectId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case len(a.Items) == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "items is required"})
+		return
+	}
+	root, err := s.factoryToolMutationRoot(a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	discarder, ok := s.factory.(factoryDiscarder)
+	if !ok {
+		writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+		return
+	}
+	// Every item has to be this project's, which is answered here rather than
+	// from the refusal's prose: an id in another project is not found, exactly
+	// as the single-item tools answer it. The repositories the call names are
+	// collected so the whole call is authorized under one policy lock.
+	req := FactoryDiscardRequest{RequestID: a.RequestID, Reason: a.Reason}
+	repos := make([]string, 0, len(a.Items))
+	seen := make(map[string]bool, len(a.Items))
+	for at, entry := range a.Items {
+		if strings.TrimSpace(entry.ItemID) == "" {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: fmt.Sprintf("items[%d].itemId is required", at)})
+			return
+		}
+		if entry.ExpectedVersion == 0 {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: fmt.Sprintf("items[%d].expectedVersion is required", at)})
+			return
+		}
+		if err := s.factoryToolProjectItem(entry.ItemID, root); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		item, err := s.factory.Get(entry.ItemID)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		if !seen[item.RepoID] {
+			seen[item.RepoID] = true
+			repos = append(repos, item.RepoID)
+		}
+		req.Items = append(req.Items, FactoryDiscardItem{ID: entry.ItemID, ExpectedVersion: entry.ExpectedVersion})
+	}
+	items, err := s.withAuthorizedToolDiscard(c, a.ProjectID, a.RequestID, repos, func(p factoryPrincipal) ([]FactoryItem, error) {
+		p.RequestID = a.RequestID
+		return discarder.DiscardAuthorized(req, p)
+	})
+	if err != nil {
+		// A refusal states why — the item is queued, this draft is still needed,
+		// the version moved on — and that reason is the answer a client can act
+		// on, as the queue tools answer theirs.
+		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+		return
+	}
+	result := factoryToolDiscardResult{ProjectID: a.ProjectID, Items: make([]factoryToolDiscardedItem, 0, len(items))}
+	for _, item := range items {
+		result.Items = append(result.Items, factoryToolDiscardedItem{
+			ItemID: item.ID, Version: item.Version, State: item.State,
+			Link: s.factoryToolLink(item.ID),
+		})
+	}
+	writeFactoryToolResult(w, id, result)
 }
 
 // factoryToolQueueCommand runs one queue command for an item of the client's
@@ -2532,6 +2648,33 @@ type factoryToolSetEdgesArgs struct {
 	NotAlongside    []string `json:"notAlongside"`
 }
 
+// factoryToolListArgs is the argument shape factory_list takes. IncludeDiscarded
+// is the one option: a discarded draft is in no list by default, and a client
+// that wants to see what it threw away asks for it (spec 1 D4).
+type factoryToolListArgs struct {
+	ProjectID        string `json:"projectId"`
+	IncludeDiscarded bool   `json:"includeDiscarded"`
+}
+
+// factoryToolDiscardArgs is the argument shape factory_discard takes: the
+// drafts it ends, each at the version the caller read it at, and an optional
+// reason journalled with the discard.
+//
+// One request id identifies the whole call, so a repeat after a lost response
+// answers the same items instead of discarding anything twice.
+type factoryToolDiscardArgs struct {
+	ProjectID string                      `json:"projectId"`
+	RequestID string                      `json:"requestId"`
+	Items     []factoryToolDiscardItemArg `json:"items"`
+	Reason    string                      `json:"reason"`
+}
+
+// factoryToolDiscardItemArg is one draft of a discard call.
+type factoryToolDiscardItemArg struct {
+	ItemID          string `json:"itemId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+}
+
 type factoryToolApproveArgs struct {
 	ProjectID       string `json:"projectId"`
 	ItemID          string `json:"itemId"`
@@ -2626,6 +2769,23 @@ type factoryToolSubmittedPlan struct {
 	State   string `json:"state"`
 	Refused string `json:"refused,omitempty"`
 	Link    string `json:"link"`
+}
+
+// factoryToolDiscardResult is one discard call's answer: the items it ended, in
+// the call's order.
+type factoryToolDiscardResult struct {
+	ProjectID string                     `json:"projectId"`
+	Items     []factoryToolDiscardedItem `json:"items"`
+}
+
+// factoryToolDiscardedItem is one draft a discard call ended. State is the
+// terminal `discarded`, and the version is the one the discard wrote, so a
+// client can read the item again or refer to it from the journal.
+type factoryToolDiscardedItem struct {
+	ItemID  string `json:"itemId"`
+	Version uint64 `json:"version"`
+	State   string `json:"state"`
+	Link    string `json:"link,omitempty"`
 }
 
 type factoryToolAnswerArgs struct {
@@ -2886,10 +3046,13 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolList,
-			"description": "List one project's work items and their versions. Requires the read capability.",
+			"description": "List one project's work items and their versions. A discarded draft is left out unless includeDiscarded is set. Requires the read capability.",
 			"inputSchema": map[string]any{
-				"type":                 "object",
-				"properties":           map[string]any{"projectId": projectID},
+				"type": "object",
+				"properties": map[string]any{
+					"projectId":        projectID,
+					"includeDiscarded": map[string]any{"type": "boolean", "description": "List the drafts that were discarded too; the default list leaves them out"},
+				},
 				"required":             []string{"projectId"},
 				"additionalProperties": false,
 			},
@@ -3143,6 +3306,32 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"notAlongside":    draftArgs["notAlongside"],
 				},
 				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolDiscard,
+			"description": "Discard one or more drafts that were never approved, in one all-or-nothing call. Only a draft can be discarded: an item that has started or finished is stopped, not discarded, and a discard cannot be undone — a draft you need again is made with a new request id. A draft a live item still needs must be discarded together with that item, or the request is refused naming it. Requires the editDraft capability on every item's repository. Answers each item's id, version and state.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID, "requestId": requestID,
+					"reason": map[string]any{"type": "string", "description": "Why the drafts were thrown away; optional, at most 500 characters, journalled with the discard"},
+					"items": map[string]any{
+						"type":        "array",
+						"description": "The drafts to discard, each at the version it was read at; all of them end or none does",
+						"items": map[string]any{
+							"type":                 "object",
+							"additionalProperties": false,
+							"properties": map[string]any{
+								"itemId":          itemID,
+								"expectedVersion": expectedVersion,
+							},
+							"required": []string{"itemId", "expectedVersion"},
+						},
+					},
+				},
+				"required":             []string{"projectId", "requestId", "items"},
 				"additionalProperties": false,
 			},
 		},

@@ -476,6 +476,30 @@ func (a *factoryAPI) ReplaceDraftAuthorized(id string, candidate FactoryCreate, 
 	return a.store.ReplaceDraft(id, request, expectedVersion, candidate, p, time.Now().UTC())
 }
 
+// DiscardAuthorized ends a set of drafts on behalf of an authenticated MCP
+// client: one durable write of the whole call, or none of it.
+//
+// The caller holds the policy lock and has authorized editDraft on every item's
+// repository, so the store's own checks — present, version, draft, unapproved,
+// no live dependents outside the set — run in the append that commits them.
+// The request identity is namespaced by the principal, so two principals naming
+// one request id stay two operations and a repeat of one call finishes it.
+func (a *factoryAPI) DiscardAuthorized(req FactoryDiscardRequest, p factoryPrincipal) ([]FactoryItem, error) {
+	if a.store == nil {
+		return nil, ErrFactoryUnavailable
+	}
+	if strings.TrimSpace(p.Action) == "" ||
+		(strings.TrimSpace(p.ClientID) == "" && strings.TrimSpace(p.SessionID) == "") {
+		return nil, fmt.Errorf("%w: authenticated principal and action required", errFactoryInput)
+	}
+	if strings.TrimSpace(req.RequestID) == "" {
+		return nil, fmt.Errorf("%w: requestId required", errFactoryInput)
+	}
+	p.RequestID = req.RequestID
+	req.RequestID = p.scoped(req.RequestID)
+	return a.store.Discard(req, &p, time.Now().UTC())
+}
+
 // CommandAuthorized applies an approval or an answer on behalf of an
 // authenticated MCP client. It is the durable half of an authorized command:
 // the caller holds the policy lock, has authorized the capability and has

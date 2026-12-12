@@ -93,6 +93,66 @@ func (db *DB) ReplaceFileChunks(projectID int64, filePath, fileHash string, chun
 	return tx.Commit()
 }
 
+// ReplaceFileChunksWithVectors replaces a file's chunk rows, their lexical
+// index entries and their vectors in one transaction, and returns the ids the
+// chunk rows were given. ids[i] holds chunks[i]'s id and vectors[i] its vector.
+//
+// It is the atomic form of ReplaceFileChunks followed by SetVectors. That pair
+// leaves a window in which a file's chunks are visible but carry no vectors,
+// which ChunkGeneration cannot see: a reader that loads its rows inside the
+// window caches the file as vectorless and the fast path will not reload it,
+// because writing vectors does not move the chunk generation. A caller that
+// holds a file's vectors at chunk-write time should use this instead. Per-project
+// locked.
+func (db *DB) ReplaceFileChunksWithVectors(projectID int64, filePath, fileHash, model string, chunks []Chunk, vectors [][]float32) ([]int64, error) {
+	if len(chunks) != len(vectors) {
+		return nil, fmt.Errorf("replace chunks with vectors: %d chunks but %d vectors", len(chunks), len(vectors))
+	}
+	unlock := db.locks.Lock(projectID)
+	defer unlock()
+
+	tx, err := db.sqlDB.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("begin replace chunks: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM chunks WHERE project_id = ? AND file_path = ?`, projectID, filePath); err != nil {
+		return nil, fmt.Errorf("delete file chunks: %w", err)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	ids := make([]int64, len(chunks))
+	for i, c := range chunks {
+		res, err := tx.Exec(
+			`INSERT INTO chunks (project_id, file_path, file_hash, kind, symbol_name, start_line, end_line, content, token_count, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			projectID, filePath, fileHash, c.Kind, c.SymbolName, c.StartLine, c.EndLine, c.Content, c.TokenCount, now)
+		if err != nil {
+			return nil, fmt.Errorf("insert chunk: %w", err)
+		}
+		chunkID, err := res.LastInsertId()
+		if err != nil {
+			return nil, fmt.Errorf("chunk id: %w", err)
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO chunk_fts(rowid, search_text) VALUES (?, ?)`,
+			chunkID, deriveSearchText(c.Content)); err != nil {
+			return nil, fmt.Errorf("insert chunk_fts row: %w", err)
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO embeddings (chunk_id, model, dim, vector) VALUES (?, ?, ?, ?)`,
+			chunkID, model, len(vectors[i]), encodeVector(vectors[i])); err != nil {
+			return nil, fmt.Errorf("insert vector for chunk %d: %w", chunkID, err)
+		}
+		ids[i] = chunkID
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit replace chunks: %w", err)
+	}
+	return ids, nil
+}
+
 // DeleteFileChunks removes a file's chunks (embeddings cascade).
 func (db *DB) DeleteFileChunks(projectID int64, filePath string) error {
 	unlock := db.locks.Lock(projectID)

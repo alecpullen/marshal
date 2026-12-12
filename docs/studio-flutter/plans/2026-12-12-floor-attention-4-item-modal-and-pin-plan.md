@@ -87,6 +87,8 @@ class FloorItemView extends StatelessWidget {
     required this.pinned,
     required this.onTogglePin,
     required this.onClose,
+    this.twoColumns = false,
+    this.scrollToAsk = false,
     this.timeline,
   });
 }

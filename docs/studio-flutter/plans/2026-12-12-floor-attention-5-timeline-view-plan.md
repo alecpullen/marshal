@@ -113,12 +113,19 @@ refreshes them.
 3. Timelines refresh on the store's existing poll only while something shows
    them: the Timeline view, or an open item view. Never for every item on
    every poll.
+4. A refresh asks only for what can still change (D8). Keep the closed spans
+   already read. Ask again with `since` set to the start of the earliest span
+   that was open in the last read, or to the last read's `until` when none
+   was open. Merge the answer over the kept spans, replacing any span with
+   the same start and kind. The totals are recomputed from the merged spans,
+   clipped to the range.
 
 **Tests:**
 - `a timeline is read with an encoded id and a UTC since`.
 - `a host without the route gives an empty timeline`.
 - `a failed read keeps the last timeline as stale`.
 - `reads run four at a time`.
+- `a refresh asks only from the earliest open span, and keeps closed ones`.
 
 **Verify:** `cd app && flutter test test/client test/model/factory_store_test.dart`
 passes.

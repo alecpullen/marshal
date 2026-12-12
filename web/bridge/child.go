@@ -478,6 +478,27 @@ func (c *Child) spawn() error {
 	return nil
 }
 
+// ended reports whether this Child's process is gone for good: it was started
+// and its supervision has finished, because Stop ended it or because a respawn
+// after an unexpected exit failed. A Child that has not been started, or whose
+// supervisor is still restarting it, has not ended: a restart in flight is a
+// process that is coming back, and what asks about it waits for the new
+// generation rather than concluding anything.
+func (c *Child) ended() bool {
+	c.mu.Lock()
+	done := c.done
+	c.mu.Unlock()
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
 // Generation reports which spawned process is live, counting from 1, and 0
 // before the first spawn. It is bumped inside spawn, before OnRestart is
 // called, so a caller comparing it never sees a live replacement under the old

@@ -1,7 +1,9 @@
 # Preflight phase timing and async candidates
 
-Status: instrumentation landed; the async changes below are analysis only — none
-are implemented yet.
+Status: instrumentation landed. Title generation — candidate #1 below — has
+since moved off the critical path; see
+[`async-title-design.md`](async-title-design.md). The other async candidates are
+still analysis only.
 
 ## The gap this closes
 
@@ -24,7 +26,7 @@ whichever phase ran next.
 | Phase | Covers | Runs every turn |
 |---|---|---|
 | `register` | steering-turn registration, prompt publish, stop-group registration | yes |
-| `title` | `TitleManager.OnUserTurn` — a synchronous model call on turn 1 | when a title manager is wired and the session is top-level |
+| `title` | arming the turn's title call — no I/O since async-title item 1; the call itself is measured as off-path work (below) | when a title manager is wired and the session is top-level |
 | `snapshot` | turn-start workspace capture (`SnapshotPhaseTurnStart`) | when a snapshotter is configured |
 | `classify` | local `Classify`, plus the optional classifier model call on a keyword miss | yes (the model call only on a miss) |
 | `route` | route, provider, credential and base-URL resolution | yes |
@@ -64,6 +66,10 @@ no preflight omits the field entirely, because an absent section means
     {"phase": "history", "count": 12, "total_ms": 410, "max_ms": 96, "max_turn": 3},
     {"phase": "snapshot", "count": 12, "total_ms": 5210, "max_ms": 980, "max_turn": 1}
   ],
+  "offpath": [
+    {"name": "title", "count": 12, "total_ms": 4180, "max_ms": 2100, "max_turn": 1,
+     "outcomes": [{"outcome": "applied", "count": 2}, {"outcome": "kept", "count": 10}]}
+  ],
   "examples": [
     {"turn": 1, "prompt_ready_ms": 1180,
      "unattributed_ms": 200,
@@ -82,6 +88,12 @@ no preflight omits the field entirely, because an absent section means
 - `examples` holds at most 32 of the slowest retained turns, slowest first, and
   each reports `unattributed_ms` — the part of `prompt_ready_ms` no phase span
   covered — rather than folding it into a phase.
+- `offpath` aggregates the work that used to sit on the critical path and now
+  finishes after it, keyed by name (today only `title`), with the per-outcome
+  counts. Its durations are deliberately **not** part of `prompt_ready_ms` and
+  are not folded into any phase: a `duration_ms` above the join grace is queue
+  time on a serializing provider — the title waiting behind the main answer —
+  not a broken bound. A session that recorded no off-path call omits the field.
 - The collector keeps at most 64 detailed samples; evicted samples only reduce
   detail (`dropped` counts them), never the aggregates. The serialized section
   is capped at 64 KiB.
@@ -95,25 +107,35 @@ The constraint that decides each one is *what the phase feeds*: anything that
 contributes to the prompt cannot outlive prompt assembly, only overlap with
 other independent work.
 
-### 1. Title generation — best payoff, blocked by a design decision
+### 1. Title generation — moved off the path (implemented)
 
-`TitleManager.OnUserTurn` writes only the session title, which is not part of the
-prompt. On a cold session it is a full model round-trip on the critical path and
-the only phase here whose result is never read by the turn.
+This was the best payoff and the one blocked on a product decision. The decision
+has been taken and implemented; the full design is
+[`async-title-design.md`](async-title-design.md).
 
-Two obstacles, both real:
+The decision: *concurrent, but only once the main request is in flight.* The
+title call is armed at turn start (no I/O), issued when the turn's first provider
+stream event proves the main request is being served, and joined before
+`RunTask` returns. A single-backend local model therefore sees the title queue
+behind the answer instead of racing it at turn start.
 
-- The call is synchronous **by design** (`runner.go`, "single-model safe"). Two
-  concurrent model calls against a single-backend local model is exactly the
-  thrash that comment is avoiding, so moving it off-path is a product decision
-  about concurrent requests to one model, not a mechanical change.
-- It runs inside `withSetupOperation`, whose lifecycle is a steering operation
-  joined when the scope returns. A background title needs its own lifecycle and
-  a guarantee it cannot outlive the turn or land after the session closes.
+The bound moved with the call. The old 5 s `titleCallTimeout` was a call
+deadline whose only job was to stop titling blocking turn start; once the call no
+longer blocks, such a deadline would expire *while queued* on a single-backend
+model and lose titles on exactly the backends this change is for. Instead the
+manager reports its bound (`TitleManager.TitleTimeout()`, from
+`[titling] timeout_ms`) and the turn enforces it as a **join grace** measured
+from the moment the answer completes.
 
-Lowest-risk version: fire it after the prompt is built, still within the turn,
-and abandon the result if the turn ends first. Worth doing, but it needs an
-explicit decision on concurrent model calls.
+The `title` phase keeps its name and its place in the log, but now measures
+arming — a latch write, sub-millisecond. The wait it used to report is not
+hidden: it is recorded as off-path work (the `offpath` array above, plus one
+`title off-path duration_ms=… outcome=…` line per turn that issued a call), with
+the outcome vocabulary `applied`, `kept`, `timeout`, `error`, `cancelled`.
+`timeout` is the join grace expiring — the turn stopped waiting; `cancelled` is
+the turn itself being interrupted or shut down; `error` is the provider failing
+on its own. So `prompt_ready_ms` contains no title time, and no metric pretends
+the wait disappeared.
 
 ### 2. Turn-start snapshot — biggest payoff, medium risk
 

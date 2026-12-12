@@ -1,0 +1,1 @@
+The design is docs/latency-diagnostics/async-title-design.md at HEAD (commit ec9825634), committed with these plans. Read it before starting: §§1-3 and §5 are this item's contract, and the item's plan names the sections it owns.

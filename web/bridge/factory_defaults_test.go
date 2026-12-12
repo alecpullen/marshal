@@ -765,3 +765,196 @@ func TestProjectWithoutDefaultsBehavesExactlyAsToday(t *testing.T) {
 		})
 	}
 }
+
+// resolveWithSources runs resolution and answers, beside the resolved
+// configuration, the layer each inheritable field came from.
+func (f *factoryDefaultsFixture) resolveWithSources(t *testing.T, req FactoryCreate) (FactoryConfig, map[string]string) {
+	t.Helper()
+	concrete, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("factory API is %T, not *factoryAPI", f.api)
+	}
+	resolved, sources, err := concrete.factoryResolveDefaultsWithSources(req)
+	if err != nil {
+		t.Fatalf("resolve defaults: %v", err)
+	}
+	return resolved.Config, sources
+}
+
+// assertFactorySources pins one source map against the layers the case
+// expects: every inheritable field is reported, every source is one of the
+// four the contract names, and a field the case leaves out is `unset`.
+func assertFactorySources(t *testing.T, sources map[string]string, want map[string]string) {
+	t.Helper()
+	known := map[string]bool{
+		factorySourceRequest:                true,
+		factorySourceProjectFactoryDefaults: true,
+		factorySourceProjectAgentDefaults:   true,
+		factorySourceUnset:                  true,
+	}
+	if len(sources) != len(factoryInheritableFields) {
+		t.Fatalf("sources holds %d fields, want one per inheritable field (%d): %v", len(sources), len(factoryInheritableFields), sources)
+	}
+	for _, field := range factoryInheritableFields {
+		source, ok := sources[field.name]
+		if !ok {
+			t.Fatalf("field %q has no source", field.name)
+		}
+		if !known[source] {
+			t.Fatalf("field %q came from %q, which is not one of the four layers", field.name, source)
+		}
+		wanted, ok := want[field.name]
+		if !ok {
+			wanted = factorySourceUnset
+		}
+		if source != wanted {
+			t.Fatalf("field %q came from %q, want %q (all sources: %v)", field.name, source, wanted, sources)
+		}
+	}
+}
+
+// TestResolveReportsEachFieldsSource pins decision 1's answer: resolution
+// reports, per inheritable field, the layer that supplied the value — the
+// request itself, the project's factory defaults, the project's agent
+// defaults, or nothing at all.
+//
+// The three projects are the ones the plan names: factory defaults only, agent
+// defaults only, and neither. Each states one field of its own, so the
+// `request` source is pinned beside the two inherited ones.
+func TestResolveReportsEachFieldsSource(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+
+	defaultsOnly := t.TempDir()
+	if err := f.fleet.ws.AddProject(defaultsOnly); err != nil {
+		t.Fatal(err)
+	}
+	f.putSettings(t, defaultsOnly, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		TargetBranch:         "develop",
+		HostID:               "local",
+		ImplementerRouting:   json.RawMessage(`{"model":"test/model"}`),
+		ReviewerRouting:      json.RawMessage(`{"model":"test/model"}`),
+		ReviewerInstructions: "review the diff",
+		ExpectedChecks:       []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
+		MaxRounds:            4,
+		CIPollSeconds:        20,
+		CIWaitSeconds:        60,
+	}})
+
+	agentOnly := t.TempDir()
+	if err := f.fleet.ws.AddProject(agentOnly); err != nil {
+		t.Fatal(err)
+	}
+	f.putSettings(t, agentOnly, ProjectSettings{
+		Workspace: "published",
+		Routing:   json.RawMessage(`{"model":"test/model"}`),
+	})
+
+	neither := t.TempDir()
+	if err := f.fleet.ws.AddProject(neither); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		root string
+		// config is the request's own configuration: the fields it states are
+		// the ones report `request`.
+		config FactoryConfig
+		want   map[string]string
+	}{
+		{
+			name: "factory defaults only",
+			root: defaultsOnly,
+			// Native, so the lower level's workspace fallback is suppressed
+			// rather than being the source of an inherited workspace: the
+			// fixture's factory defaults state none, so workspace is `unset`.
+			config: FactoryConfig{Native: true},
+			want: map[string]string{
+				"targetBranch":         factorySourceProjectFactoryDefaults,
+				"hostId":               factorySourceProjectFactoryDefaults,
+				"implementerRouting":   factorySourceProjectFactoryDefaults,
+				"reviewerRouting":      factorySourceProjectFactoryDefaults,
+				"reviewerInstructions": factorySourceProjectFactoryDefaults,
+				"expectedChecks":       factorySourceProjectFactoryDefaults,
+				"maxRounds":            factorySourceProjectFactoryDefaults,
+				"ciPollSeconds":        factorySourceProjectFactoryDefaults,
+				"ciWaitSeconds":        factorySourceProjectFactoryDefaults,
+			},
+		},
+		{
+			name: "agent defaults only",
+			root: agentOnly,
+			// The request states its target branch and no native flag, so the
+			// project's workspace and route are the agent-defaults layer's.
+			config: FactoryConfig{TargetBranch: "main"},
+			want: map[string]string{
+				"targetBranch":       factorySourceRequest,
+				"workspace":          factorySourceProjectAgentDefaults,
+				"implementerRouting": factorySourceProjectAgentDefaults,
+				"reviewerRouting":    factorySourceProjectAgentDefaults,
+			},
+		},
+		{
+			name:   "neither",
+			root:   neither,
+			config: FactoryConfig{Native: true, TargetBranch: "main"},
+			want: map[string]string{
+				"targetBranch": factorySourceRequest,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := FactoryCreate{
+				RequestID: "sources-" + tc.name,
+				Title:     "Add the thing",
+				Plan:      "implement the thing",
+				Config:    tc.config,
+			}
+			req.Config.RepoID = "repo-1"
+			req.Config.ProjectRoot = tc.root
+			req.Config.NoRequiredCIAcknowledged = true
+			_, sources := f.resolveWithSources(t, req)
+			assertFactorySources(t, sources, tc.want)
+		})
+	}
+}
+
+// TestResolveWithoutSourcesIsUnchanged pins that the sources variant and the
+// plain resolver are one resolver: the resolved configuration is the same
+// value, and the map is the only thing the variant adds. The existing
+// resolver tests drive factoryResolveDefaults and pass unedited, which is the
+// other half of the same property.
+func TestResolveWithoutSourcesIsUnchanged(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	f.putSettings(t, f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		TargetBranch: "develop",
+		MaxRounds:    4,
+	}})
+	concrete, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("factory API is %T, not *factoryAPI", f.api)
+	}
+	req := f.handoff("resolve-unchanged", f.root)
+	plain, err := concrete.factoryResolveDefaults(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withSources, sources, err := concrete.factoryResolveDefaultsWithSources(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(plain, withSources) {
+		t.Fatalf("the sources variant resolved %+v, want the plain resolver's %+v", withSources, plain)
+	}
+	// The layers the project's defaults filled are reported as theirs; every
+	// field the request stated or nobody stated is not.
+	assertFactorySources(t, sources, map[string]string{
+		"targetBranch": factorySourceProjectFactoryDefaults,
+		"maxRounds":    factorySourceProjectFactoryDefaults,
+	})
+	// And the request keeps its own bytes: resolution records sources, it does
+	// not rewrite the configuration the journal hashes.
+	if req.Config.TargetBranch != "" || req.Config.MaxRounds != 0 {
+		t.Fatalf("resolution rewrote the request it was given: %+v", req.Config)
+	}
+}

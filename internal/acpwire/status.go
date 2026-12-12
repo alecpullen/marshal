@@ -9,6 +9,11 @@ package acpwire
 // carries it.
 type SessionStatus struct {
 	WorkingDir string `json:"workingDir"`
+	// Title is the session's name: the model-generated title, or the one
+	// /rename set. It is carried in the status frame rather than its own
+	// notification, so a session titled mid-turn renames itself on a client
+	// that is already showing it. Empty while the session is still untitled.
+	Title string `json:"title,omitempty"`
 	// GenerationSeq and LeafID carry omitempty per the plan's contract, so a
 	// legitimate zero — the first generation, the first leaf — encodes
 	// exactly like an unset field. The struct is always carried whole, so a

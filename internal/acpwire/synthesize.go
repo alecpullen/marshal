@@ -1,0 +1,152 @@
+package acpwire
+
+// MethodHostSynthesizeReport is the stateless host-level method that turns a
+// factory worker's plain-markdown turn output into the canonical
+// FactoryReport shape: a coding or reviewing model is asked to serialize one
+// small report, never to run the work and serialize at once.
+//
+// It is served on the supervising bridge's connection only: a viewer and a
+// containerized agent are refused it, and it is deliberately absent from
+// contract.ContainerViewerMethods.
+const MethodHostSynthesizeReport = "host/synthesize_report"
+
+// The roles a synthesis request may name.
+const (
+	SynthesizeRoleImplementer = "implementer"
+	SynthesizeRoleReviewer    = "reviewer"
+)
+
+// The outcomes a synthesized report may carry. Incomplete is the honest answer
+// for a turn that was cut off or abandoned: a caller rejects it rather than
+// treating a guess as a finished round.
+const (
+	SynthesizeOutcomeComplete   = "complete"
+	SynthesizeOutcomeNeedsInput = "needs_input"
+	SynthesizeOutcomeIncomplete = "incomplete"
+)
+
+// The severities a reviewer finding carries. They are the bridge's own, so a
+// synthesized finding needs no translation.
+const (
+	FindingBlocking  = "blocking"
+	FindingShouldFix = "should-fix"
+	FindingNit       = "nit"
+)
+
+// SynthesizeReportParams is host/synthesize_report's params: everything the
+// synthesizer knows about the finished turn.
+//
+// The machine-owned identifiers a report carries (operationId,
+// continuationId, baseSha, headSha) are deliberately absent: the caller stamps
+// them, so the model can neither invent nor copy them from an earlier round.
+type SynthesizeReportParams struct {
+	// Role is SynthesizeRoleImplementer or SynthesizeRoleReviewer and selects
+	// the schema, the prompt and the shape of the answer.
+	Role string `json:"role"`
+	// TaskTitle is the work item's title, for grounding only.
+	TaskTitle string `json:"taskTitle,omitempty"`
+	// Plan is the round's plan excerpt, already truncated by the caller.
+	Plan string `json:"plan,omitempty"`
+	// FinalMessage is the worker's turn-final message. Empty is allowed when
+	// RecentAssistantMessages carries the turn instead.
+	FinalMessage string `json:"finalMessage"`
+	// RecentAssistantMessages are the turn's last assistant messages, used
+	// when the final message is short ("Done.").
+	RecentAssistantMessages []string `json:"recentAssistantMessages,omitempty"`
+	// GitContext grounds an implementer's narration in what was actually
+	// committed. Populated for implementers only.
+	GitContext *SynthesizeGitContext `json:"gitContext,omitempty"`
+	// ReviewContext tells a reviewer synthesis which earlier findings must
+	// keep their exact titles. Populated for reviewers only.
+	ReviewContext *SynthesizeReviewContext `json:"reviewContext,omitempty"`
+	// Routing names the model to synthesize on. May be omitted or empty, in
+	// which case the host resolves its configured implementer slot.
+	Routing *SynthesizeRouting `json:"routing,omitempty"`
+}
+
+// SynthesizeGitContext is the round's committed changes, between the round's
+// base and its head.
+type SynthesizeGitContext struct {
+	BaseSHA  string `json:"baseSha,omitempty"`
+	HeadSHA  string `json:"headSha,omitempty"`
+	Commits  string `json:"commits,omitempty"`
+	DiffStat string `json:"diffStat,omitempty"`
+}
+
+// SynthesizeReviewContext is the round under review plus the findings earlier
+// rounds reported, so a re-reported finding keeps its title.
+type SynthesizeReviewContext struct {
+	BaseSHA         string   `json:"baseSha,omitempty"`
+	HeadSHA         string   `json:"headSha,omitempty"`
+	EarlierFindings []string `json:"earlierFindings,omitempty"`
+}
+
+// SynthesizeRouting is the caller's model preference: the work item's
+// implementer routing, as the caller resolved it.
+type SynthesizeRouting struct {
+	Model    string `json:"model,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
+	Role     string `json:"role,omitempty"`
+}
+
+// SynthesizeReportResult is host/synthesize_report's result: the canonical
+// report fields, without the identifiers the caller stamps.
+//
+// Which optional fields are present follows the role and the outcome:
+// Findings and InputsAccessible belong to a reviewer, Narration to a completed
+// implementer, Question and Reason to the outcomes that need one.
+type SynthesizeReportResult struct {
+	Outcome string `json:"outcome"`
+	Summary string `json:"summary,omitempty"`
+	// Question is what the worker needs answered on needs_input.
+	Question string `json:"question,omitempty"`
+	// Reason explains a needs_input or incomplete outcome.
+	Reason string `json:"reason,omitempty"`
+	// InputsAccessible is a reviewer's report of whether it could read every
+	// input it needed. Nil for every other role.
+	InputsAccessible *bool `json:"inputsAccessible,omitempty"`
+	// Findings is a reviewer's findings, an empty slice when the review
+	// genuinely found nothing. It carries no omitempty: encoding/json drops an
+	// empty slice, which would make "reviewed, found nothing" indistinguishable
+	// on the wire from "there was no review at all". A non-reviewer result
+	// leaves it nil, which encodes as null — the shape a caller already reads
+	// as "no findings reported".
+	Findings []SynthesizeFinding `json:"findings"`
+	// Narration is a completed implementer's account of the change.
+	Narration *SynthesizeNarration `json:"narration,omitempty"`
+	// Model and Attempts are diagnostics: which model answered, and how many
+	// attempts the bounded repair retry took.
+	Model    string `json:"model,omitempty"`
+	Attempts int    `json:"attempts,omitempty"`
+}
+
+// SynthesizeFinding is one reviewer finding, preserving the severity the
+// reviewer reported.
+type SynthesizeFinding struct {
+	Severity string `json:"severity"`
+	Title    string `json:"title,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Body     string `json:"body,omitempty"`
+}
+
+// SynthesizeNarration is a completed implementer's structured account of the
+// change, as the Studio's narration panel shows it.
+type SynthesizeNarration struct {
+	Issue             string              `json:"issue,omitempty"`
+	Approach          string              `json:"approach,omitempty"`
+	ExistingBehaviour string              `json:"existingBehaviour,omitempty"`
+	Alternatives      string              `json:"alternatives,omitempty"`
+	Tradeoffs         string              `json:"tradeoffs,omitempty"`
+	Choice            string              `json:"choice,omitempty"`
+	Verification      string              `json:"verification,omitempty"`
+	Limitations       string              `json:"limitations,omitempty"`
+	Excerpts          []SynthesizeExcerpt `json:"excerpts,omitempty"`
+}
+
+// SynthesizeExcerpt is one code excerpt under a narration section.
+type SynthesizeExcerpt struct {
+	Path string `json:"path"`
+	Lang string `json:"lang,omitempty"`
+	Code string `json:"code"`
+}

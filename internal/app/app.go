@@ -1324,7 +1324,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	// other — never hand-written here. studioOpts is nil when the session holds
 	// no usable enrollment, which leaves the manager exactly as it was.
 	studioOpts, studioAttached := studio.mcpOptions(state)
-	if len(cfg.MCP.Servers) > 0 || studioAttached {
+	if len(cfg.MCP.Servers) > 0 || studioAttached || studio.willRetry() {
 		// The manager's OAuth token store comes from the runtime's selected
 		// resolver, so a remote MCP server's tokens land where the rest of
 		// this runtime reads them — and a test runtime never reaches the
@@ -3167,6 +3167,15 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 
 	// Cleanup old resources outside the lock.
 	var cleanupErr error
+	// The Studio attach worker still holds the registry and manager this reload
+	// just replaced. Stopping it here — cancel and join — is what retires that
+	// target before the old manager closes below: an attach in flight appends to
+	// the manager's client list, which carries no lock of its own, while Close
+	// walks the same list. Left running, the retry would also have registered
+	// the recovered tools into a registry no turn reads, leaving the live
+	// session connected and tool-less — the state this worker exists to remove.
+	// A worker is armed against the live pair once the old generation is gone.
+	rt.stopStudioAttach()
 	if oldMCP != nil {
 		// Check that the old interface holds a non-nil concrete pointer.
 		if err := oldMCP.Close(); err != nil {
@@ -3200,6 +3209,11 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	if oldDesktopCloser != nil {
 		oldDesktopCloser()
 	}
+	// The retry belongs to the live generation now: the rebuild above made its
+	// own enrollment attempt, and this is the registry and manager its turns
+	// read. willRetry() is false when that attempt connected (or reached a
+	// decision), so this arms nothing then.
+	rt.startStudioAttach(rt.marshalStudio, newMCP, newReg, rt.State)
 	// The server set may have changed: re-point the LSP handle (the pool
 	// keeps the running manager when it did not), and give the host the new
 	// config for its index passes.

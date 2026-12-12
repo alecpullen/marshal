@@ -1,0 +1,713 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"marshal/internal/acpwire"
+	"marshal/internal/llm/provider"
+	"marshal/internal/llm/schema"
+)
+
+// synthStep is one scripted answer: what the fake provider streams for one
+// Chat call.
+type synthStep struct {
+	text     string
+	thinking string
+	toolName string
+	toolArgs json.RawMessage
+	// err is delivered as a ChatEventError, or returned from Chat itself when
+	// errAtOpen is set (the shape of a non-streaming HTTP 4xx).
+	err       error
+	errAtOpen bool
+	// interrupted ends the stream before any completion signal; done false does
+	// the same without an event.
+	interrupted bool
+	noDone      bool
+}
+
+// synthProvider is a scripted provider.Provider: it records every request and
+// answers the nth call with the nth step (repeating the last one).
+type synthProvider struct {
+	caps  schema.ProviderCapabilities
+	steps []synthStep
+	reqs  []schema.ChatRequest
+}
+
+func (p *synthProvider) Name() string { return "fake" }
+
+func (p *synthProvider) Models(context.Context) ([]schema.ModelInfo, error) { return nil, nil }
+
+func (p *synthProvider) Capabilities(context.Context) schema.ProviderCapabilities { return p.caps }
+
+func (p *synthProvider) Chat(_ context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
+	idx := len(p.reqs)
+	p.reqs = append(p.reqs, req)
+	step := synthStep{}
+	if len(p.steps) > 0 {
+		step = p.steps[len(p.steps)-1]
+		if idx < len(p.steps) {
+			step = p.steps[idx]
+		}
+	}
+	if step.errAtOpen && step.err != nil {
+		return nil, step.err
+	}
+	ch := make(chan schema.ChatEvent, 8)
+	go func() {
+		defer close(ch)
+		if step.thinking != "" {
+			ch <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: step.thinking}
+		}
+		if step.text != "" {
+			ch <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: step.text}
+		}
+		if step.err != nil {
+			ch <- schema.ChatEvent{Type: schema.ChatEventError, Err: step.err}
+			return
+		}
+		if step.interrupted {
+			ch <- schema.ChatEvent{Type: schema.ChatEventInterrupted}
+			return
+		}
+		if step.noDone {
+			return
+		}
+		done := schema.ChatEvent{Type: schema.ChatEventDone}
+		if step.toolName != "" {
+			done.ToolCalls = []schema.ToolCall{{ID: "call_1", Name: step.toolName, Args: step.toolArgs}}
+		}
+		ch <- done
+	}()
+	return ch, nil
+}
+
+// The three provider shapes the engine dispatches on.
+var (
+	// synthCapsStructured is an OpenAI-compatible endpoint: structured output.
+	synthCapsStructured = schema.ProviderCapabilities{ToolCalling: true, JSONMode: true, StructuredOutput: true, Reasoning: true}
+	// synthCapsTool is Anthropic or ollama.com: ResponseFormat is ignored, a
+	// required tool call is honoured.
+	synthCapsTool = schema.ProviderCapabilities{ToolCalling: true, StructuredOutput: false, Reasoning: true}
+	// synthCapsPlain is a backend with neither guarantee.
+	synthCapsPlain = schema.ProviderCapabilities{}
+)
+
+const synthImplementerComplete = `{
+  "outcome": "complete",
+  "summary": "Added the retry guard.",
+  "question": "",
+  "reason": "",
+  "narration": {
+    "issue": "The upload retried after the token expired.",
+    "approach": "Refresh the token before each attempt.",
+    "existingBehaviour": "",
+    "alternatives": "",
+    "tradeoffs": "",
+    "choice": "",
+    "verification": "go test ./internal/upload",
+    "limitations": "Discarded subagent 'scan' after it failed twice.",
+    "excerpts": [{"path": "internal/upload/client.go", "lang": "go", "code": "if err := refresh(); err != nil {\n\treturn err\n}"}]
+  }
+}`
+
+const synthReviewerComplete = `{
+  "outcome": "complete",
+  "summary": "One blocker in the token refresh.",
+  "question": "",
+  "reason": "",
+  "inputsAccessible": true,
+  "findings": [
+    {"severity": "blocking", "title": "Refresh error is ignored", "path": "internal/upload/client.go", "line": 42, "body": "The returned error is dropped, so an expired token still retries."},
+    {"severity": "nit", "title": "", "path": "", "line": 0, "body": ""}
+  ]
+}`
+
+// newSynthProvider builds a fake with the given capabilities and steps.
+func newSynthProvider(caps schema.ProviderCapabilities, steps ...synthStep) *synthProvider {
+	return &synthProvider{caps: caps, steps: steps}
+}
+
+// mustSynth runs the engine and fails the test on error.
+func mustSynth(t *testing.T, p provider.Provider, params acpwire.SynthesizeReportParams) acpwire.SynthesizeReportResult {
+	t.Helper()
+	res, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params)
+	if err != nil {
+		t.Fatalf("SynthesizeFactoryReport: %v", err)
+	}
+	return res
+}
+
+// wantError runs the engine and fails the test unless it errors.
+func wantSynthError(t *testing.T, p provider.Provider, params acpwire.SynthesizeReportParams) error {
+	t.Helper()
+	_, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params)
+	if err == nil {
+		t.Fatalf("SynthesizeFactoryReport: want an error")
+	}
+	return err
+}
+
+func TestSynthesizeFactoryReportTier1Implementer(t *testing.T) {
+	p := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerComplete})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Implemented the retry guard and ran the package tests."})
+
+	if res.Outcome != acpwire.SynthesizeOutcomeComplete || res.Summary != "Added the retry guard." {
+		t.Fatalf("outcome/summary = %q/%q", res.Outcome, res.Summary)
+	}
+	if res.Attempts != 1 {
+		t.Fatalf("Attempts = %d, want 1", res.Attempts)
+	}
+	if res.Model != "" {
+		t.Fatalf("Model = %q: the engine must leave it to the caller to stamp", res.Model)
+	}
+	if res.Narration == nil || res.Narration.Issue == "" || res.Narration.Approach == "" {
+		t.Fatalf("narration = %+v, want issue and approach", res.Narration)
+	}
+	if got := res.Narration.Limitations; !strings.Contains(got, "Discarded subagent 'scan'") {
+		t.Fatalf("limitations = %q, want the discarded subagent kept verbatim", got)
+	}
+	if len(res.Narration.Excerpts) != 1 || res.Narration.Excerpts[0].Path != "internal/upload/client.go" {
+		t.Fatalf("excerpts = %+v", res.Narration.Excerpts)
+	}
+
+	if len(p.reqs) != 1 {
+		t.Fatalf("requests = %d, want 1", len(p.reqs))
+	}
+	req := p.reqs[0]
+	if !req.Stream {
+		t.Error("Stream = false, want true: every Marshal provider streams")
+	}
+	if req.Thinking != "off" {
+		t.Errorf("Thinking = %q, want %q", req.Thinking, "off")
+	}
+	if req.Temperature == nil || *req.Temperature != 0 {
+		t.Errorf("Temperature = %v, want 0", req.Temperature)
+	}
+	if req.ResponseFormat == nil || req.ResponseFormat.Type != "json_schema" {
+		t.Fatalf("ResponseFormat = %+v, want json_schema", req.ResponseFormat)
+	}
+	if req.ResponseFormat.JSONSchema == nil || !req.ResponseFormat.JSONSchema.Strict || req.ResponseFormat.JSONSchema.Name != "factory_report" {
+		t.Fatalf("JSONSchema = %+v", req.ResponseFormat.JSONSchema)
+	}
+	if len(req.Tools) != 0 || req.ToolChoice != "" {
+		t.Errorf("tier 1 sent tools (%d) / tool choice %q", len(req.Tools), req.ToolChoice)
+	}
+	if req.Messages[0].Role != acpwire.RoleSystem || !strings.Contains(req.Messages[0].Content, "Never report \"complete\"") {
+		t.Errorf("system prompt missing its prohibitions: %q", req.Messages[0].Content)
+	}
+	if !strings.Contains(req.Messages[1].Content, "Implemented the retry guard") {
+		t.Errorf("user prompt does not carry the turn output: %q", req.Messages[1].Content)
+	}
+}
+
+func TestSynthesizeFactoryReportTier1ReviewerPreservesFindings(t *testing.T) {
+	p := newSynthProvider(synthCapsStructured, synthStep{text: synthReviewerComplete})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "Reviewed: one blocker (token refresh ignores the error)."})
+
+	if res.InputsAccessible == nil || !*res.InputsAccessible {
+		t.Fatalf("InputsAccessible = %v, want true", res.InputsAccessible)
+	}
+	if len(res.Findings) != 1 {
+		t.Fatalf("findings = %+v, want exactly the one blocker (the nameless nit is dropped)", res.Findings)
+	}
+	if got := res.Findings[0]; got.Severity != "blocking" || got.Title != "Refresh error is ignored" || got.Line != 42 || got.Path != "internal/upload/client.go" {
+		t.Fatalf("finding = %+v, want the reviewer's own severity, title, path and line", got)
+	}
+	if res.Narration != nil {
+		t.Fatalf("Narration = %+v: a review is never asked for one", res.Narration)
+	}
+	schema := string(p.reqs[0].ResponseFormat.JSONSchema.Schema)
+	if strings.Contains(schema, "narration") {
+		t.Error("reviewer schema asks for a narration")
+	}
+	if !strings.Contains(schema, `"blocking"`) || !strings.Contains(schema, `"should-fix"`) || !strings.Contains(schema, `"nit"`) {
+		t.Error("reviewer schema does not pin the three severities")
+	}
+}
+
+func TestSynthesizeFactoryReportReviewerEmptyFindings(t *testing.T) {
+	payload := `{"outcome":"complete","summary":"Reviewed; nothing to report.","question":"","reason":"","inputsAccessible":true}`
+	p := newSynthProvider(synthCapsStructured, synthStep{text: payload})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "LGTM."})
+	if res.Findings == nil {
+		t.Fatal("Findings = nil, want the empty slice a completed review reports")
+	}
+	if len(res.Findings) != 0 {
+		t.Fatalf("Findings = %+v, want none", res.Findings)
+	}
+	// The empty slice is only useful if it survives the wire: encoding/json
+	// drops a nil or empty slice behind omitempty, and a caller reading the
+	// reply would then see a completed review with no findings key at all —
+	// the shape it reads as "no review". The bridge's own parser treats that
+	// as incomplete evidence.
+	encoded := string(mustMarshal(t, res))
+	if !strings.Contains(encoded, `"findings":[]`) {
+		t.Fatalf("encoded result = %s, want an explicit empty findings array", encoded)
+	}
+}
+
+// The strict json_schema shapes. A provider honouring the schema must fill
+// every required property, so an implementer's needs_input or incomplete
+// answer always arrives with a narration object of empty strings, and a
+// reviewer's always arrives with a findings array. The engine must drop what
+// the role and outcome do not own rather than hand an empty narration to the
+// caller as if the turn had written one.
+const (
+	synthStrictNeedsInput = `{
+  "outcome": "needs_input",
+  "summary": "",
+  "question": "Which branch should this land on?",
+  "reason": "The plan names two integration branches.",
+  "narration": {
+    "issue": "", "approach": "", "existingBehaviour": "", "alternatives": "",
+    "tradeoffs": "", "choice": "", "verification": "", "limitations": "", "excerpts": []
+  }
+}`
+
+	synthStrictIncomplete = `{
+  "outcome": "incomplete",
+  "summary": "",
+  "question": "",
+  "reason": "The turn was cut off mid-edit.",
+  "narration": {
+    "issue": "", "approach": "", "existingBehaviour": "", "alternatives": "",
+    "tradeoffs": "", "choice": "", "verification": "", "limitations": "", "excerpts": []
+  }
+}`
+)
+
+func TestSynthesizeFactoryReportDropsFieldsOutsideTheOutcome(t *testing.T) {
+	implementer := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+
+	t.Run("implementer needs_input carries no narration", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{text: synthStrictNeedsInput})
+		res := mustSynth(t, p, implementer)
+		if res.Outcome != acpwire.SynthesizeOutcomeNeedsInput {
+			t.Fatalf("Outcome = %q", res.Outcome)
+		}
+		if res.Narration != nil {
+			t.Fatalf("Narration = %+v: only a completed implementation narrates", res.Narration)
+		}
+	})
+
+	t.Run("implementer incomplete carries no narration", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{text: synthStrictIncomplete})
+		res := mustSynth(t, p, implementer)
+		if res.Outcome != acpwire.SynthesizeOutcomeIncomplete {
+			t.Fatalf("Outcome = %q", res.Outcome)
+		}
+		if res.Narration != nil {
+			t.Fatalf("Narration = %+v: an incomplete turn has no write-up to report", res.Narration)
+		}
+	})
+
+	t.Run("implementer result carries no reviewer fields", func(t *testing.T) {
+		// A provider that is not held to the strict schema can volunteer the
+		// other role's fields; they must not leak through.
+		payload := `{"outcome":"complete","summary":"Added the guard.","question":"","reason":"",
+			"inputsAccessible":true,
+			"findings":[{"severity":"blocking","title":"invented","body":"no review happened"}],
+			"narration":{"issue":"The upload retried.","approach":"Refresh first.","excerpts":[]}}`
+		p := newSynthProvider(synthCapsPlain, synthStep{text: payload})
+		res := mustSynth(t, p, implementer)
+		if res.Findings != nil {
+			t.Fatalf("Findings = %+v: an implementation reports no review findings", res.Findings)
+		}
+		if res.InputsAccessible != nil {
+			t.Fatalf("InputsAccessible = %v: only a reviewer answers it", *res.InputsAccessible)
+		}
+		if res.Narration == nil {
+			t.Fatal("Narration = nil, want the completed implementation's write-up kept")
+		}
+	})
+
+	t.Run("reviewer result carries no narration", func(t *testing.T) {
+		payload := `{"outcome":"complete","summary":"LGTM.","question":"","reason":"","inputsAccessible":true,
+			"findings":[],"narration":{"issue":"invented","approach":"no implementation happened"}}`
+		p := newSynthProvider(synthCapsPlain, synthStep{text: payload})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "LGTM."})
+		if res.Narration != nil {
+			t.Fatalf("Narration = %+v: a review is never asked for a write-up", res.Narration)
+		}
+	})
+}
+
+func TestSynthesizeFactoryReportNeedsInputAndIncomplete(t *testing.T) {
+	t.Run("needs_input", func(t *testing.T) {
+		payload := `{"outcome":"needs_input","summary":"","question":"Which branch should this land on?","reason":"The plan names two integration branches."}`
+		p := newSynthProvider(synthCapsStructured, synthStep{text: payload})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "I need to know which branch before I open the PR."})
+		if res.Outcome != acpwire.SynthesizeOutcomeNeedsInput {
+			t.Fatalf("Outcome = %q", res.Outcome)
+		}
+		if res.Question == "" || res.Reason == "" {
+			t.Fatalf("question/reason = %q/%q", res.Question, res.Reason)
+		}
+	})
+
+	t.Run("incomplete", func(t *testing.T) {
+		payload := `{"outcome":"incomplete","summary":"","question":"","reason":"The turn was cut off mid-edit."}`
+		p := newSynthProvider(synthCapsStructured, synthStep{text: payload})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "I was in the middle of"})
+		if res.Outcome != acpwire.SynthesizeOutcomeIncomplete || res.Reason == "" {
+			t.Fatalf("outcome/reason = %q/%q", res.Outcome, res.Reason)
+		}
+		if res.Narration != nil {
+			t.Fatalf("Narration = %+v: an incomplete turn has no narration to give", res.Narration)
+		}
+	})
+}
+
+func TestSynthesizeFactoryReportDowngradesOnSchemaRejection(t *testing.T) {
+	p := newSynthProvider(synthCapsStructured,
+		synthStep{err: errors.New("400 Bad Request: response_format json_schema is not supported by this model"), errAtOpen: true},
+		synthStep{text: synthImplementerComplete},
+	)
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Done: guard added."})
+
+	if res.Attempts != 2 {
+		t.Fatalf("Attempts = %d, want 2 (the downgrade spends the single retry)", res.Attempts)
+	}
+	if len(p.reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(p.reqs))
+	}
+	if rf := p.reqs[1].ResponseFormat; rf == nil || rf.Type != "json_object" || rf.JSONSchema != nil {
+		t.Fatalf("retry ResponseFormat = %+v, want json_object", rf)
+	}
+	// The downgrade must not lose the conversation, only change the mechanism.
+	if got, want := len(p.reqs[1].Messages), len(p.reqs[0].Messages); got != want {
+		t.Fatalf("retry messages = %d, want %d unchanged", got, want)
+	}
+}
+
+func TestSynthesizeFactoryReportTier2ToolCall(t *testing.T) {
+	args := json.RawMessage(synthImplementerComplete)
+	p := newSynthProvider(synthCapsTool, synthStep{toolName: "emit_factory_report", toolArgs: args})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added, tests pass."})
+
+	if res.Outcome != acpwire.SynthesizeOutcomeComplete || res.Narration == nil {
+		t.Fatalf("result = %+v", res)
+	}
+	req := p.reqs[0]
+	if req.ResponseFormat != nil {
+		t.Errorf("ResponseFormat = %+v: a tool-tier provider ignores it", req.ResponseFormat)
+	}
+	if len(req.Tools) != 1 || req.Tools[0].Name != "emit_factory_report" {
+		t.Fatalf("Tools = %+v, want the synthetic emit_factory_report definition", req.Tools)
+	}
+	if req.ToolChoice != "required" {
+		t.Fatalf("ToolChoice = %q, want %q", req.ToolChoice, "required")
+	}
+	if len(req.Tools[0].Parameters) == 0 || !json.Valid(req.Tools[0].Parameters) {
+		t.Fatalf("tool parameters are not the role schema: %q", req.Tools[0].Parameters)
+	}
+}
+
+func TestSynthesizeFactoryReportTier2TextFallback(t *testing.T) {
+	// A provider that ignores ToolChoice and writes the JSON as text anyway.
+	p := newSynthProvider(synthCapsTool, synthStep{text: "Here is the report:\n" + synthReviewerComplete})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "One blocker, see above."})
+	if len(res.Findings) != 1 || res.Findings[0].Severity != "blocking" {
+		t.Fatalf("findings = %+v", res.Findings)
+	}
+}
+
+func TestSynthesizeFactoryReportTier3Extraction(t *testing.T) {
+	fenced := "Sure.\n```json\n" + synthImplementerComplete + "\n```\n"
+	raw := synthImplementerComplete
+
+	for name, text := range map[string]string{"fenced": fenced, "raw": raw} {
+		t.Run(name, func(t *testing.T) {
+			p := newSynthProvider(synthCapsPlain, synthStep{text: text})
+			res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Done."})
+			if res.Outcome != acpwire.SynthesizeOutcomeComplete || res.Narration == nil {
+				t.Fatalf("result = %+v", res)
+			}
+			if rf := p.reqs[0].ResponseFormat; rf != nil {
+				t.Errorf("ResponseFormat = %+v: neither capability is available", rf)
+			}
+			if p.reqs[0].ToolChoice != "" || len(p.reqs[0].Tools) != 0 {
+				t.Errorf("tier 3 sent tools")
+			}
+		})
+	}
+}
+
+func TestSynthesizeFactoryReportRepairRetry(t *testing.T) {
+	// Attempt 1 is complete but has no narration.issue: a semantic failure, not
+	// a parse one.
+	first := `{"outcome":"complete","summary":"Done.","narration":{"issue":"","approach":"Added the guard."}}`
+	p := newSynthProvider(synthCapsStructured,
+		synthStep{text: first},
+		synthStep{text: synthImplementerComplete},
+	)
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."})
+
+	if res.Attempts != 2 {
+		t.Fatalf("Attempts = %d, want 2", res.Attempts)
+	}
+	if len(p.reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(p.reqs))
+	}
+	repair := p.reqs[1].Messages
+	if len(repair) != 4 {
+		t.Fatalf("repair conversation has %d messages, want system+user+assistant+user", len(repair))
+	}
+	if repair[2].Role != acpwire.RoleAssistant || !strings.Contains(repair[2].Content, `"issue":""`) {
+		t.Fatalf("the rejected answer is not in the repair conversation: %+v", repair[2])
+	}
+	if repair[3].Role != acpwire.RoleUser || !strings.Contains(repair[3].Content, `narration "issue" is required`) {
+		t.Fatalf("the repair turn does not name the exact error: %q", repair[3].Content)
+	}
+}
+
+func TestSynthesizeFactoryReportRepairExhausted(t *testing.T) {
+	bad := `{"outcome":"complete","summary":"Done."}`
+	p := newSynthProvider(synthCapsStructured, synthStep{text: bad}, synthStep{text: bad})
+	err := wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."})
+	if !strings.Contains(err.Error(), `narration`) {
+		t.Fatalf("error = %v, want the narration failure named", err)
+	}
+	if len(p.reqs) != 2 {
+		t.Fatalf("requests = %d, want exactly 2 attempts", len(p.reqs))
+	}
+}
+
+func TestSynthesizeFactoryReportInvalidSeverityIsRepaired(t *testing.T) {
+	first := `{"outcome":"complete","summary":"Reviewed.","inputsAccessible":true,"findings":[{"severity":"critical","title":"Token refresh ignores the error","body":"x"}]}`
+	second := `{"outcome":"complete","summary":"Reviewed.","inputsAccessible":true,"findings":[{"severity":"blocking","title":"Token refresh ignores the error","body":"x"}]}`
+	p := newSynthProvider(synthCapsStructured, synthStep{text: first}, synthStep{text: second})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "One critical finding."})
+	if res.Attempts != 2 || len(res.Findings) != 1 || res.Findings[0].Severity != "blocking" {
+		t.Fatalf("result = %+v", res)
+	}
+	if !strings.Contains(p.reqs[1].Messages[3].Content, `"critical"`) {
+		t.Fatalf("the repair turn does not name the bad severity: %q", p.reqs[1].Messages[3].Content)
+	}
+}
+
+func TestSynthesizeFactoryReportClampsNarration(t *testing.T) {
+	long := strings.Repeat("x", 9_000)
+	src := acpwire.SynthesizeReportResult{
+		Outcome: acpwire.SynthesizeOutcomeComplete,
+		Summary: "Clamped.",
+		Narration: &acpwire.SynthesizeNarration{
+			Issue:    long,
+			Approach: "Refresh before each attempt.",
+			Excerpts: []acpwire.SynthesizeExcerpt{
+				{Path: "/etc/passwd", Lang: "go", Code: "nope"},
+				{Path: "../escape.go", Lang: "go", Code: "nope"},
+				{Path: "a.go", Lang: "go`", Code: "nope"},
+				{Path: "ok.go", Lang: "go", Code: string(synthRepeatRunes('c', 5_000))},
+				{Path: "b.go", Lang: "go", Code: "b"},
+				{Path: "c.go", Lang: "go", Code: "c"},
+				{Path: "d.go", Lang: "go", Code: "d"},
+				{Path: "e.go", Lang: "go", Code: "e"},
+			},
+		},
+	}
+	payload, err := json.Marshal(src)
+	if err != nil {
+		t.Fatalf("marshal fixture: %v", err)
+	}
+	p := newSynthProvider(synthCapsStructured, synthStep{text: string(payload)})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: long})
+
+	n := res.Narration
+	if got := len([]rune(n.Issue)); got > synthesizeMaxSectionRunes {
+		t.Fatalf("issue is %d runes, at most %d allowed", got, synthesizeMaxSectionRunes)
+	}
+	if len(n.Excerpts) > synthesizeMaxExcerpts {
+		t.Fatalf("excerpts = %d, at most %d allowed", len(n.Excerpts), synthesizeMaxExcerpts)
+	}
+	if len(n.Excerpts) == 0 {
+		t.Fatal("every usable excerpt was dropped")
+	}
+	for _, excerpt := range n.Excerpts {
+		if excerpt.Path == "ok.go" {
+			if got := len([]rune(excerpt.Code)); got > synthesizeMaxExcerptRunes {
+				t.Fatalf("excerpt code is %d runes, at most %d allowed", got, synthesizeMaxExcerptRunes)
+			}
+		}
+		if strings.HasPrefix(excerpt.Path, "/") || strings.Contains(excerpt.Path, "..") || strings.Contains(excerpt.Lang, "`") {
+			t.Fatalf("unsafe excerpt survived clamping: %+v", excerpt)
+		}
+	}
+	if n.Excerpts[0].Path != "ok.go" {
+		t.Fatalf("first kept excerpt = %q, want ok.go: the three unsafe ones are dropped in order", n.Excerpts[0].Path)
+	}
+}
+
+func TestSynthesizeFactoryReportClampsTotal(t *testing.T) {
+	long := strings.Repeat("y", 8_000)
+	src := acpwire.SynthesizeReportResult{
+		Outcome: acpwire.SynthesizeOutcomeComplete,
+		Summary: "Long.",
+		Narration: &acpwire.SynthesizeNarration{
+			Issue: long, Approach: long, ExistingBehaviour: long, Alternatives: long,
+			Tradeoffs: long, Choice: long, Verification: long, Limitations: long,
+		},
+	}
+	payload, err := json.Marshal(src)
+	if err != nil {
+		t.Fatalf("marshal fixture: %v", err)
+	}
+	p := newSynthProvider(synthCapsStructured, synthStep{text: string(payload)})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Very long turn."})
+
+	n := res.Narration
+	total := len([]rune(n.Issue)) + len([]rune(n.Approach)) + len([]rune(n.ExistingBehaviour)) +
+		len([]rune(n.Alternatives)) + len([]rune(n.Tradeoffs)) + len([]rune(n.Choice)) +
+		len([]rune(n.Verification)) + len([]rune(n.Limitations))
+	if total > synthesizeMaxTotalRunes {
+		t.Fatalf("narration total is %d runes, at most %d allowed", total, synthesizeMaxTotalRunes)
+	}
+	if total == 0 || n.Issue == "" {
+		t.Fatal("clamping starved the narration entirely")
+	}
+}
+
+func TestSynthesizeFactoryReportReviewerInputsInaccessible(t *testing.T) {
+	payload := `{"outcome":"complete","summary":"Could not read the diff.","reason":"git diff returned nothing for the range.","inputsAccessible":false,"findings":[]}`
+	p := newSynthProvider(synthCapsStructured, synthStep{text: payload})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "I cannot read the diff at this range."})
+	if res.InputsAccessible == nil || *res.InputsAccessible {
+		t.Fatalf("InputsAccessible = %v, want false preserved", res.InputsAccessible)
+	}
+	if !strings.Contains(res.Reason, "git diff") {
+		t.Fatalf("Reason = %q, want the reviewer's own reason", res.Reason)
+	}
+}
+
+func TestSynthesizeFactoryReportTemperatureLockedAndThinkingIgnored(t *testing.T) {
+	caps := synthCapsStructured
+	caps.TemperatureLocked = true
+	step := synthStep{
+		thinking: "Let me think about which outcome fits. The worker said it finished.",
+		text:     synthImplementerComplete,
+	}
+	p := newSynthProvider(caps, step)
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."})
+
+	if p.reqs[0].Temperature != nil {
+		t.Fatalf("Temperature = %v, want it omitted when the backend locks it", *p.reqs[0].Temperature)
+	}
+	if !strings.Contains(string(mustMarshal(t, res)), "complete") {
+		t.Fatal("the answer was not parsed")
+	}
+	// The thinking text is not JSON, so a parse that included it would fail;
+	// reaching a result at all proves the delta was ignored.
+	if strings.Contains(p.reqs[0].Messages[1].Content, "Let me think") {
+		t.Fatal("thinking text leaked into the prompt")
+	}
+}
+
+func TestSynthesizeFactoryReportRejects(t *testing.T) {
+	valid := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "done"}
+	cases := []struct {
+		name   string
+		p      provider.Provider
+		model  string
+		params acpwire.SynthesizeReportParams
+		want   string
+	}{
+		{
+			name: "no provider", model: "m", params: valid, want: "no provider",
+		},
+		{
+			name: "no model", p: newSynthProvider(synthCapsStructured), model: "", params: valid, want: "no model",
+		},
+		{
+			name: "unknown role", p: newSynthProvider(synthCapsStructured), model: "m",
+			params: acpwire.SynthesizeReportParams{Role: "planner", FinalMessage: "done"}, want: "unknown role",
+		},
+		{
+			name: "no turn output", p: newSynthProvider(synthCapsStructured), model: "m",
+			params: acpwire.SynthesizeReportParams{Role: "implementer"}, want: "no output",
+		},
+		{
+			name: "needs_input without question", p: newSynthProvider(synthCapsStructured, synthStep{
+				text: `{"outcome":"needs_input","reason":"blocked"}`,
+			}), model: "m", params: valid, want: `requires a non-empty "question"`,
+		},
+		{
+			name: "complete without summary", p: newSynthProvider(synthCapsStructured, synthStep{
+				text: `{"outcome":"complete","summary":"  "}`,
+			}), model: "m", params: valid, want: `requires a non-empty "summary"`,
+		},
+		{
+			name: "reviewer without inputsAccessible", p: newSynthProvider(synthCapsStructured, synthStep{
+				text: `{"outcome":"complete","summary":"ok","findings":[]}`,
+			}), model: "m", params: acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "reviewed"},
+			want: `"inputsAccessible"`,
+		},
+		{
+			name: "reviewer inputsAccessible false without reason", p: newSynthProvider(synthCapsStructured, synthStep{
+				text: `{"outcome":"complete","summary":"ok","inputsAccessible":false,"findings":[]}`,
+			}), model: "m", params: acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "reviewed"},
+			want: `"reason" naming the input`,
+		},
+		{
+			name: "answer is not json", p: newSynthProvider(synthCapsStructured, synthStep{text: "I finished the task."}),
+			model: "m", params: valid, want: "no JSON object",
+		},
+		{
+			name: "stream error", p: newSynthProvider(synthCapsStructured, synthStep{err: errors.New("connection reset")}),
+			model: "m", params: valid, want: "connection reset",
+		},
+		{
+			name: "stream interrupted", p: newSynthProvider(synthCapsStructured, synthStep{text: `{"outcome":"com`, interrupted: true}),
+			model: "m", params: valid, want: "interrupted",
+		},
+		{
+			name: "stream without completion", p: newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerComplete, noDone: true}),
+			model: "m", params: valid, want: "without a completion signal",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			model := tc.model
+			if model == "" && tc.name != "no model" {
+				model = "m"
+			}
+			_, err := SynthesizeFactoryReport(context.Background(), tc.p, model, tc.params)
+			if err == nil {
+				t.Fatalf("want an error")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSynthesizeFactoryReportStreamsThinkingOnly(t *testing.T) {
+	// A provider that answers entirely in thinking text must not be read as an
+	// answer.
+	p := newSynthProvider(synthCapsStructured, synthStep{thinking: synthImplementerComplete})
+	wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "done"})
+}
+
+// mustMarshal renders v as JSON, failing the test on error.
+func mustMarshal(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return b
+}
+
+// synthRepeatRunes builds a string of n copies of r.
+func synthRepeatRunes(r rune, n int) []rune {
+	out := make([]rune, n)
+	for i := range out {
+		out[i] = r
+	}
+	return out
+}

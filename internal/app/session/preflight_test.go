@@ -1,6 +1,7 @@
 package session
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -113,5 +114,121 @@ func TestPreflightCollectorClampsAndCopies(t *testing.T) {
 	_, again := s.PreflightDiagnostics()
 	if again[0].PromptReadyMs != 0 || again[0].Phases[0].DurationMs != 0 {
 		t.Errorf("mutating a snapshot changed session state: %+v", again[0])
+	}
+}
+
+// TestOffPathCollectorBoundsSamplesKeepsAggregates holds the off-path collector
+// to the preflight collector's two halves: detail is a bounded ring, while the
+// per-name aggregates stay complete. A reader who sees the detail truncated must
+// still be able to trust the totals.
+func TestOffPathCollectorBoundsSamplesKeepsAggregates(t *testing.T) {
+	s := preflightTestState()
+	total := maxPreflightSamples + 3
+	var wantTotal int64
+	for i := 1; i <= total; i++ {
+		// One preflight per turn is what gives the off-path sample its turn:
+		// the turn joins its off-path work before RunTask returns.
+		s.RecordPreflightTiming(int64(i), nil)
+		s.RecordOffPathTiming("title", int64(i), "applied")
+		wantTotal += int64(i)
+	}
+
+	aggs, samples := s.OffPathDiagnostics()
+	if len(samples) != maxPreflightSamples {
+		t.Fatalf("retained samples = %d, want %d", len(samples), maxPreflightSamples)
+	}
+	if samples[0].Turn != total-maxPreflightSamples+1 {
+		t.Errorf("oldest retained turn = %d, want %d", samples[0].Turn, total-maxPreflightSamples+1)
+	}
+	if last := samples[len(samples)-1]; last.Turn != total || last.DurationMs != int64(total) || last.Outcome != "applied" {
+		t.Errorf("newest retained sample = %+v, want turn %d at %dms applied", last, total, total)
+	}
+	if len(aggs) != 1 {
+		t.Fatalf("aggregates = %+v, want one", aggs)
+	}
+	agg := aggs[0]
+	if agg.Name != "title" || agg.Count != total || agg.TotalMs != wantTotal {
+		t.Errorf("aggregate = %+v, want title count %d total %d", agg, total, wantTotal)
+	}
+	if agg.MaxMs != int64(total) || agg.MaxTurn != total {
+		t.Errorf("max = %d@%d, want %d@%d", agg.MaxMs, agg.MaxTurn, total, total)
+	}
+	if got := agg.Outcomes["applied"]; got != total {
+		t.Errorf("applied count = %d, want %d", got, total)
+	}
+}
+
+// TestOffPathCollectorClampsAndCopies covers the input guards and the copy
+// contract: names and outcomes are length-capped, a nameless sample is dropped
+// rather than written, negative durations clamp to zero, and a caller mutating
+// what it read cannot reach session state.
+func TestOffPathCollectorClampsAndCopies(t *testing.T) {
+	s := preflightTestState()
+	long := strings.Repeat("n", maxPhaseNameLen*2)
+	longOutcome := strings.Repeat("o", maxPhaseNameLen*2)
+	s.RecordPreflightTiming(10, nil)
+	s.RecordOffPathTiming("   ", 5, "applied")
+	s.RecordOffPathTiming(long, -4, longOutcome)
+
+	aggs, samples := s.OffPathDiagnostics()
+	if len(samples) != 1 {
+		t.Fatalf("samples = %+v, want only the named sample", samples)
+	}
+	got := samples[0]
+	if len(got.Name) != maxPhaseNameLen {
+		t.Errorf("name length = %d, want %d", len(got.Name), maxPhaseNameLen)
+	}
+	if len(got.Outcome) != maxPhaseNameLen {
+		t.Errorf("outcome length = %d, want %d", len(got.Outcome), maxPhaseNameLen)
+	}
+	if got.DurationMs != 0 {
+		t.Errorf("DurationMs = %d, want clamped 0", got.DurationMs)
+	}
+	if got.Turn != 1 {
+		t.Errorf("Turn = %d, want 1", got.Turn)
+	}
+	if len(aggs) != 1 || aggs[0].Name != got.Name || aggs[0].Outcomes[got.Outcome] != 1 {
+		t.Fatalf("aggregates = %+v, want one for the truncated name", aggs)
+	}
+
+	aggs[0].Outcomes[got.Outcome] = 99
+	aggs[0].Count = 99
+	samples[0].DurationMs = 99
+	againAggs, againSamples := s.OffPathDiagnostics()
+	if againAggs[0].Count != 1 || againAggs[0].Outcomes[got.Outcome] != 1 {
+		t.Errorf("mutating an aggregate snapshot changed session state: %+v", againAggs[0])
+	}
+	if againSamples[0].DurationMs != 0 {
+		t.Errorf("mutating a sample snapshot changed session state: %+v", againSamples[0])
+	}
+}
+
+// TestOffPathDiagnosticsOrderedByName keeps the report's shape stable: map
+// iteration order must not leak into the aggregates a reader groups by name.
+func TestOffPathDiagnosticsOrderedByName(t *testing.T) {
+	s := preflightTestState()
+	for _, name := range []string{"snapshot", "title", "classify"} {
+		s.RecordOffPathTiming(name, 1, "applied")
+	}
+
+	aggs, _ := s.OffPathDiagnostics()
+	got := make([]string, 0, len(aggs))
+	for _, agg := range aggs {
+		got = append(got, agg.Name)
+	}
+	want := []string{"classify", "snapshot", "title"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("aggregate order = %v, want %v", got, want)
+	}
+}
+
+// TestOffPathCollectorNilReceiver: recording is best effort by contract, so a
+// nil state must tolerate it exactly as the preflight collector does.
+func TestOffPathCollectorNilReceiver(t *testing.T) {
+	var s *State
+	s.RecordOffPathTiming("title", 5, "applied")
+	aggs, samples := s.OffPathDiagnostics()
+	if aggs != nil || samples != nil {
+		t.Fatalf("nil state diagnostics = %+v, %+v, want nil", aggs, samples)
 	}
 }

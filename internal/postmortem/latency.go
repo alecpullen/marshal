@@ -45,6 +45,29 @@ type Latency struct {
 	// Examples is the slowest retained turns with their full breakdown,
 	// slowest first.
 	Examples []LatencyExample `json:"examples"`
+	// OffPath is the session-wide aggregate for each turn-start cost that was
+	// moved off the critical path. It is additive and optional: a session that
+	// recorded no off-path call omits it, because an absent array means "not
+	// measured", never "zero". Duration here is not part of PromptReadyMs.
+	OffPath []LatencyOffPath `json:"offpath,omitempty"`
+}
+
+// LatencyOffPath is one off-path phase's session-wide aggregate.
+type LatencyOffPath struct {
+	Name    string `json:"name"`
+	Count   int    `json:"count"`
+	TotalMs int64  `json:"total_ms"`
+	MaxMs   int64  `json:"max_ms"`
+	MaxTurn int    `json:"max_turn,omitempty"`
+	// Outcomes is how that name's calls ended, ordered by outcome so the shape
+	// is stable across reports.
+	Outcomes []LatencyOutcome `json:"outcomes,omitempty"`
+}
+
+// LatencyOutcome is how many of a name's calls ended one way.
+type LatencyOutcome struct {
+	Outcome string `json:"outcome"`
+	Count   int    `json:"count"`
 }
 
 // LatencyPhase is one preflight phase's session-wide aggregate.
@@ -77,10 +100,13 @@ type LatencyPhaseTiming struct {
 
 // buildLatency renders the optional preflight section from the session's
 // in-memory collector. It returns nil when nothing was measured: an absent
-// section means "unavailable", never "zero latency".
+// section means "unavailable", never "zero latency". An off-path sample alone is
+// measurement enough to describe the session, so it does not get dropped for
+// want of a preflight row.
 func buildLatency(state *session.State, sessionTurns int) *Latency {
 	stats, samples := state.PreflightDiagnostics()
-	if stats.Turns == 0 {
+	offPathAggs, _ := state.OffPathDiagnostics()
+	if stats.Turns == 0 && len(offPathAggs) == 0 {
 		return nil
 	}
 
@@ -100,6 +126,35 @@ func buildLatency(state *session.State, sessionTurns int) *Latency {
 			MaxMs:   agg.MaxMs,
 			MaxTurn: agg.MaxTurn,
 		})
+	}
+	// Off-path work is reported separately from the phases: it is the cost the
+	// change moved off the critical path, so folding it into a phase or into
+	// prompt_ready_ms would hide exactly what the section exists to show.
+	// Aggregates need no trimming of their own — the name vocabulary bounds them
+	// — and the section's byte cap still applies below.
+	if len(offPathAggs) > 0 {
+		lat.OffPath = make([]LatencyOffPath, 0, len(offPathAggs))
+	}
+	for _, agg := range offPathAggs {
+		op := LatencyOffPath{
+			Name:    agg.Name,
+			Count:   agg.Count,
+			TotalMs: agg.TotalMs,
+			MaxMs:   agg.MaxMs,
+			MaxTurn: agg.MaxTurn,
+		}
+		if len(agg.Outcomes) > 0 {
+			names := make([]string, 0, len(agg.Outcomes))
+			for outcome := range agg.Outcomes {
+				names = append(names, outcome)
+			}
+			sort.Strings(names)
+			op.Outcomes = make([]LatencyOutcome, 0, len(names))
+			for _, outcome := range names {
+				op.Outcomes = append(op.Outcomes, LatencyOutcome{Outcome: outcome, Count: agg.Outcomes[outcome]})
+			}
+		}
+		lat.OffPath = append(lat.OffPath, op)
 	}
 
 	// Slowest first: that is the turn a reader chases. Ties break on the

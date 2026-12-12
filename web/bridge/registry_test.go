@@ -1068,8 +1068,11 @@ type captureTransport struct {
 	stackError  *rpcError
 	// results and errs answer other methods by name, for tests of the
 	// session proxy routes.
-	results   map[string]json.RawMessage
-	errs      map[string]*rpcError
+	results map[string]json.RawMessage
+	errs    map[string]*rpcError
+	// rawErrs answers a method with this JSON as its error object, data and all:
+	// the way an owner's typed refusal (daemon_draining) reaches the bridge.
+	rawErrs   map[string]json.RawMessage
 	onRequest func(string) error
 	signalErr error
 }
@@ -1109,6 +1112,13 @@ func (t *captureTransport) serve(r io.Reader, w io.WriteCloser) {
 			}
 		}
 		var result any
+		t.mu.Lock()
+		raw := t.rawErrs[req.Method]
+		t.mu.Unlock()
+		if raw != nil {
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": raw})
+			continue
+		}
 		if e := t.errs[req.Method]; e != nil {
 			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": e})
 			continue

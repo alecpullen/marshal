@@ -343,8 +343,8 @@ func TestNativeQuestionTimingIncludesHumanWait(t *testing.T) {
 
 type timingTitle func()
 
-func (f timingTitle) OnUserTurn(context.Context, string) { f() }
-func (f timingTitle) TitleTimeout() time.Duration        { return time.Second }
+func (f timingTitle) OnUserTurn(context.Context, string) TitleOutcome { f(); return TitleKept }
+func (f timingTitle) TitleTimeout() time.Duration                     { return time.Second }
 
 // timingClock is the injected turn clock. It is mutex-guarded because the title
 // call advances it from its own goroutine now that titling is off-path, while

@@ -367,14 +367,13 @@ func TestLatencyProbe(t *testing.T) {
 				t.Fatal("no provider request")
 			}
 			if tc.title > 0 {
-				// async-title item 1: the title call is armed at turn start and
-				// issued on the first provider stream event, so its cost can
-				// only appear at the turn's join — never in prompt_ready_ms.
-				// The title phase is arm-only. The bound is a fraction of the
-				// injected delay rather than an exact 0: the probe reads the
-				// real clock, so a stray millisecond of preemption between the
-				// span's two reads must not fail the case, while a synchronous
-				// call — the whole tc.title — still would.
+				// async-title item 2: the title phase is arm-only, and the wait
+				// it used to carry must be visible as an off-path sample
+				// instead of vanishing. The bound is a fraction of the injected
+				// delay rather than an exact 0: the probe reads the real clock,
+				// so a stray millisecond of preemption between the span's two
+				// reads must not fail the case, while a synchronous call — the
+				// whole tc.title — still would.
 				limit := tc.title.Milliseconds() / 4
 				if got := probePhaseMs(metrics.Phases, "title"); got >= limit {
 					t.Fatalf("case %s: title phase = %dms, want well under the injected %s (arm only)", tc.name, got, tc.title)
@@ -384,6 +383,22 @@ func TestLatencyProbe(t *testing.T) {
 				}
 				if got := st.Title(); got == "" {
 					t.Fatalf("case %s: no title produced; the off-path call must still land", tc.name)
+				}
+				// The injected 80 ms must appear in the off-path title sample,
+				// with the outcome the call reached, and nowhere else: the wait
+				// moved, it did not disappear.
+				aggs, samples := st.OffPathDiagnostics()
+				if len(samples) != 1 {
+					t.Fatalf("case %s: off-path samples = %+v, want one title sample", tc.name, samples)
+				}
+				if s := samples[0]; s.Name != "title" || s.Outcome != string(TitleApplied) || s.DurationMs < tc.title.Milliseconds() || s.Turn != 1 {
+					t.Fatalf("case %s: off-path sample = %+v, want title/%s of at least %s on turn 1", tc.name, s, TitleApplied, tc.title)
+				}
+				if len(aggs) != 1 || aggs[0].Name != "title" || aggs[0].Count != 1 {
+					t.Fatalf("case %s: off-path aggregates = %+v, want one title aggregate", tc.name, aggs)
+				}
+				if got := aggs[0].Outcomes[string(TitleApplied)]; got != 1 {
+					t.Fatalf("case %s: applied count = %d, want 1", tc.name, got)
 				}
 				probeLog(t, latencyProbeRow{Kind: "turn", Case: tc.name + "_prompt_ready_ms", MetricsMS: metrics.PromptReadyMs})
 			}

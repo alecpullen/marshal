@@ -44,13 +44,37 @@ import (
 // The retry path never calls this function: a retry replacement is an
 // explicit, operator-authored configuration and is taken as written.
 func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, error) {
+	resolved, _, err := a.factoryResolveDefaultsWithSources(req)
+	return resolved, err
+}
+
+// factoryResolveDefaultsWithSources is factoryResolveDefaults with, for each
+// inheritable field, the layer that filled it: the request itself, the
+// project's factory defaults, the project's agent defaults, or nothing at all
+// (factorySourceUnset).
+//
+// It is the one resolver: factoryResolveDefaults is this function with the map
+// dropped, so the value a dry run reports and the value a real call stores
+// cannot disagree. The map is keyed by the field's JSON name, because it is a
+// wire answer (a dry run answers it) and because plan 4's defaults surface
+// reads the same names.
+//
+// The sources are derived from the layers' own effects rather than recorded at
+// each fill site: a layer's contribution is exactly the fields that were unset
+// before it ran and are set after, so wrapping the two merge steps in a before
+// and after comparison cannot drift from what they do. A field the request
+// states is `request` even when a layer would also have supplied it, because
+// resolution never rewrites a stated value.
+func (a *factoryAPI) factoryResolveDefaultsWithSources(req FactoryCreate) (FactoryCreate, map[string]string, error) {
 	// A route the request wrote as JSON null states no route, so it inherits
 	// exactly as an omitted one does. req is a copy, so the request the
 	// journal hashed for a replay keeps its own bytes.
 	req.Config.ImplementerRouting = factoryUnsetRoute(req.Config.ImplementerRouting)
 	req.Config.ReviewerRouting = factoryUnsetRoute(req.Config.ReviewerRouting)
+	// What the request states itself, recorded once, before any layer runs.
+	sources := factoryRequestSources(req.Config)
 	if a == nil || a.fleet == nil || a.fleet.ws == nil {
-		return req, nil
+		return req, sources, nil
 	}
 	root := req.Config.ProjectRoot
 	if root == "" {
@@ -59,7 +83,7 @@ func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, e
 		root = a.fleet.ws.ProjectRootByRepo(req.Config.RepoID)
 	}
 	if root == "" {
-		return req, nil
+		return req, sources, nil
 	}
 	// One read of the settings serves both precedence levels, so resolution
 	// never mixes a factory default from one snapshot with an agent default
@@ -75,7 +99,7 @@ func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, e
 			// log with the request id instead.
 			slog.Default().Warn("webbridge: project factory defaults are invalid",
 				"request", req.RequestID, "root", root, "err", err)
-			return FactoryCreate{}, factoryConfigRefusal("config", "project factory defaults are invalid: "+err.Error(), err)
+			return FactoryCreate{}, nil, factoryConfigRefusal("config", "project factory defaults are invalid: "+err.Error(), err)
 		}
 		// The only cross-source conflict is a project default workspace
 		// against a handoff that asks for a native run. Native is the only
@@ -91,13 +115,81 @@ func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, e
 			// fixed without knowing the workspace came from the project. The
 			// root is not named: it is the path of the project the caller is
 			// already creating in.
-			return FactoryCreate{}, factoryInputRefusal("config.workspace",
+			return FactoryCreate{}, nil, factoryInputRefusal("config.workspace",
 				"factory configuration conflict: workspace and native are mutually exclusive (project defaults set workspace; handoff sets native)")
 		}
+		before := req.Config
 		req.Config = factoryMergeDefaults(req.Config, defaults)
+		factoryRecordFilledSources(sources, before, req.Config, factorySourceProjectFactoryDefaults)
 	}
+	before := req.Config
 	req.Config = factoryApplyProjectAgentDefaults(req.Config, settings)
-	return req, nil
+	factoryRecordFilledSources(sources, before, req.Config, factorySourceProjectAgentDefaults)
+	return req, sources, nil
+}
+
+// The layers a resolved configuration field can come from. They are wire
+// values: a dry run reports them, so their spelling is part of the answer.
+const (
+	factorySourceRequest                = "request"
+	factorySourceProjectFactoryDefaults = "projectFactoryDefaults"
+	factorySourceProjectAgentDefaults   = "projectAgentDefaults"
+	factorySourceUnset                  = "unset"
+)
+
+// factoryInheritableFields names every field resolution can fill, by its JSON
+// name, with the test for whether a configuration states it. The test is the
+// same per-type "unset" rule the merge layers apply (§4.3): an empty string, a
+// zero int, a nil or zero-length raw message, and a nil check list. Native is
+// not here because it is non-inheritable: resolution never fills it, so its
+// source is always the request's own.
+//
+// The order is the order a source map reads in, and it is fixed so an answer
+// is deterministic.
+var factoryInheritableFields = []struct {
+	name string
+	set  func(FactoryConfig) bool
+}{
+	{"targetBranch", func(c FactoryConfig) bool { return c.TargetBranch != "" }},
+	{"workspace", func(c FactoryConfig) bool { return c.Workspace != "" }},
+	{"hostId", func(c FactoryConfig) bool { return c.HostID != "" }},
+	{"implementerRouting", func(c FactoryConfig) bool { return len(c.ImplementerRouting) != 0 }},
+	{"reviewerRouting", func(c FactoryConfig) bool { return len(c.ReviewerRouting) != 0 }},
+	{"reviewerInstructions", func(c FactoryConfig) bool { return c.ReviewerInstructions != "" }},
+	{"expectedChecks", func(c FactoryConfig) bool { return c.ExpectedChecks != nil }},
+	{"maxRounds", func(c FactoryConfig) bool { return c.MaxRounds != 0 }},
+	{"ciPollSeconds", func(c FactoryConfig) bool { return c.CIPollSeconds != 0 }},
+	{"ciWaitSeconds", func(c FactoryConfig) bool { return c.CIWaitSeconds != 0 }},
+}
+
+// factoryRequestSources answers, for every inheritable field, whether the
+// request states it: `request` when it does and `unset` when nobody has stated
+// it yet. The layers below replace `unset` with their own name when they fill
+// a field, and never replace `request`, because resolution never rewrites a
+// value the request stated.
+func factoryRequestSources(c FactoryConfig) map[string]string {
+	sources := make(map[string]string, len(factoryInheritableFields))
+	for _, field := range factoryInheritableFields {
+		if field.set(c) {
+			sources[field.name] = factorySourceRequest
+		} else {
+			sources[field.name] = factorySourceUnset
+		}
+	}
+	return sources
+}
+
+// factoryRecordFilledSources records the fields one layer filled: those that
+// were unset before it ran and are set after. It is what keeps the answer
+// honest without a second copy of the layers' rules — a field the layer left
+// alone is not attributed to it, and a field the request stated keeps `request`.
+func factoryRecordFilledSources(sources map[string]string, before, after FactoryConfig, source string) {
+	for _, field := range factoryInheritableFields {
+		if field.set(before) || !field.set(after) {
+			continue
+		}
+		sources[field.name] = source
+	}
 }
 
 // factoryApplyProjectAgentDefaults is resolution's lower precedence level: it

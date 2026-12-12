@@ -17,6 +17,7 @@ import (
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/pubsub"
 )
 
 // statusSession is the session every status test serves.
@@ -95,6 +96,10 @@ func startStatusAgent(t *testing.T, delay time.Duration, marshal bool) (*rpc.Con
 	t.Helper()
 
 	state := session.New(config.Default(), t.TempDir(), time.Unix(100, 0), session.Persistence{SessionID: statusSession})
+	// The broker is what a title write publishes on; the forwarder subscribes
+	// to it so a mid-turn title is sent at once (plan 3 task 2).
+	broker := pubsub.NewBroker[session.Event]()
+	state.SetEventBroker(broker)
 	_, sess := service.New(service.Deps{State: state})
 	a := &statusAgent{state: state}
 	a.lookup.Store(true)
@@ -120,6 +125,12 @@ func startStatusAgent(t *testing.T, delay time.Duration, marshal bool) (*rpc.Con
 		},
 		Notify:  notify,
 		Marshal: srv.marshalClient,
+		Events: func(id string) *pubsub.Broker[session.Event] {
+			if id != statusSession {
+				return nil
+			}
+			return broker
+		},
 	})
 	registerStatus(srv, a.statuses)
 	srv.SetResponseBarrier(responseBarrier(nil, nil, nil, a.statuses))
@@ -231,6 +242,67 @@ func TestAStatusChangeIsSentWithinTheInterval(t *testing.T) {
 	time.Sleep(3*statusInterval + 50*time.Millisecond)
 	if after := a.count(); after != quiet {
 		t.Fatalf("an unchanged status sent %d further updates", after-quiet)
+	}
+}
+
+// TestATitleWrittenMidTurnReachesTheClient pins the item's promise: a title
+// produced while the turn is still running is pushed to a client already
+// showing the session, on the status frame it already reads, so it renames
+// without waiting for the next turn boundary.
+func TestATitleWrittenMidTurnReachesTheClient(t *testing.T) {
+	conn, a := startStatusAgent(t, 0, true)
+	readStatus(t, conn)
+
+	// A turn is streaming: the client has its status and the session is busy.
+	a.state.SetActivity(session.Activity{Kind: session.ActivityThinking})
+	// The title lands mid-turn, exactly as an off-path title write does.
+	if !a.state.SetTitleIfNotManual("Off-path titling") {
+		t.Fatal("SetTitleIfNotManual refused an untitled session")
+	}
+
+	waitForStatus(t, 500*time.Millisecond, "an update carrying the new title", func() bool {
+		for _, u := range a.recorded() {
+			if u.Status.Title == "Off-path titling" {
+				return true
+			}
+		}
+		return false
+	})
+	// The turn is still running: no boundary carried it, the event did.
+	if got := a.state.Activity().Kind; got != session.ActivityThinking {
+		t.Fatalf("activity = %q, want the turn still streaming", got)
+	}
+}
+
+// TestARefusedTitleWriteSendsNoUpdate pins the quiet case at the transport: the
+// write that loses to a manual title publishes nothing, so the client receives
+// no frame for it.
+func TestARefusedTitleWriteSendsNoUpdate(t *testing.T) {
+	conn, a := startStatusAgent(t, 0, true)
+	readStatus(t, conn)
+
+	a.state.SetTitleManual("Mine")
+	waitForStatus(t, 500*time.Millisecond, "an update carrying the manual title", func() bool {
+		for _, u := range a.recorded() {
+			if u.Status.Title == "Mine" {
+				return true
+			}
+		}
+		return false
+	})
+
+	if a.state.SetTitleIfNotManual("Theirs") {
+		t.Fatal("SetTitleIfNotManual overwrote a manual title")
+	}
+	quiet := a.count()
+	time.Sleep(3*statusInterval + 50*time.Millisecond)
+	for _, u := range a.recorded()[quiet:] {
+		if u.Status.Title != "Mine" {
+			t.Fatalf("a refused write sent %q, want no frame for it", u.Status.Title)
+		}
+	}
+	if got := a.state.Title(); got != "Mine" {
+		t.Fatalf("title = %q, want the manual one", got)
 	}
 }
 

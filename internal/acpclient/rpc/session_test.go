@@ -280,6 +280,31 @@ func TestAnUpdateReplacesTheStatusAndFiresChanged(t *testing.T) {
 	}
 }
 
+// TestAStatusUpdateCarriesANewTitle pins the TUI's only path to a mid-turn
+// title: it reads Status(), and the update that replaces the whole status
+// carries the title, so the rendered name changes without a turn boundary and
+// without a second notification type.
+func TestAStatusUpdateCarriesANewTitle(t *testing.T) {
+	host, a := dialScripted(t, DialOptions{})
+	session := attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B", Title: "Before"})
+	if got := session.Status().Title; got != "Before" {
+		t.Fatalf("Status().Title = %q, want Before", got)
+	}
+
+	changed := session.Changed()
+	drainChanged(t, changed)
+
+	a.send(t, statusFrame(t, "s1", acpwire.SessionStatus{WorkingDir: "B", Title: "Off-path titling"}))
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Changed did not fire for the title update")
+	}
+	if got := session.Status().Title; got != "Off-path titling" {
+		t.Fatalf("Status().Title = %q, want Off-path titling", got)
+	}
+}
+
 func TestAnUpdateForAnotherSessionIsDropped(t *testing.T) {
 	host, a := dialScripted(t, DialOptions{})
 	session := attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B"})

@@ -50,7 +50,11 @@ const (
 	EventStepChanged             = "step_changed"
 	EventHoldChanged             = "hold_changed"
 	EventEffortChanged           = "effort_changed"
-	EventJobExit                 = "job_exit"
+	// EventTitleChanged carries a session's new title (Event.Title) so a client
+	// that is already showing the session updates without waiting for the next
+	// turn boundary. It is published only when the write succeeded.
+	EventTitleChanged = "title_changed"
+	EventJobExit      = "job_exit"
 	// EventSteeringState carries a steering snapshot (queue depth, active
 	// turn, current operation, pending count). EventSteeringReceipt carries
 	// one request's settled receipt. Both are additive: a client that does
@@ -103,6 +107,9 @@ type Event struct {
 	SteeringReceipt *SteeringReceipt
 	// Effort carries an effort override or application (EventEffortChanged).
 	Effort *EffortChange
+	// Title carries the session's title after a successful automatic or manual
+	// change (EventTitleChanged). It is a copy, never a pointer into State.
+	Title *string
 	// ApprovalSource tags an approval event forwarded from a child actor.
 	// Root turn collectors skip these; a child-only collector settles them
 	// through the owning registry.
@@ -335,14 +342,20 @@ type State struct {
 	preflightTurns   int
 	preflightDropped int
 	preflightAgg     map[string]PhaseAggregate
-	activeRoute      RouteInfo
-	turnToolCache    map[string]registry.ToolResult
-	toolCacheOrder   []string
-	toolCacheBytes   int
-	activity         Activity
-	plan             []string
-	todos            []db.TodoItem
-	activeSkills     map[string]bool
+	// offPathSamples and offPathAgg are the off-path-timing collector (see
+	// preflight.go): work that used to sit on the critical path and now
+	// finishes after it. Guarded by the same mu and in-memory only, so they
+	// follow the preflight collector's coverage rules.
+	offPathSamples []OffPathTiming
+	offPathAgg     map[string]*OffPathAggregate
+	activeRoute    RouteInfo
+	turnToolCache  map[string]registry.ToolResult
+	toolCacheOrder []string
+	toolCacheBytes int
+	activity       Activity
+	plan           []string
+	todos          []db.TodoItem
+	activeSkills   map[string]bool
 	// skillOrder records activation sequence per skill so eviction can pick
 	// the least-recently-activated. Kept separate from activeSkills because
 	// ActiveSkills() must stay alphabetically sorted for prefix caching —
@@ -878,6 +891,7 @@ func (s *State) SetTitleManual(title string) {
 	s.title = title
 	s.titleSet = true
 	s.mu.Unlock()
+	s.publishEvent(EventTitleChanged, Event{Title: &title})
 }
 
 // SetTitleIfNotManual sets the title only if it has not been manually set
@@ -887,11 +901,17 @@ func (s *State) SetTitleManual(title string) {
 // where a /rename arrives between the check and the set.
 func (s *State) SetTitleIfNotManual(title string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.titleSet {
+		s.mu.Unlock()
 		return false
 	}
 	s.title = title
+	s.mu.Unlock()
+	// Published with the lock released: publishEvent takes it itself, and a
+	// subscriber that reads the state back must not deadlock against the
+	// writer. A refused write publishes nothing (it is the /rename race loser).
+	t := title
+	s.publishEvent(EventTitleChanged, Event{Title: &t})
 	return true
 }
 

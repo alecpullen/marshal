@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"marshal/internal/app/session"
+	"marshal/internal/llm/provider"
 	"marshal/internal/llm/schema"
 )
 
@@ -182,4 +183,168 @@ type requestCaptureProvider struct {
 func (p *requestCaptureProvider) Chat(ctx context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
 	*p.capture = req
 	return p.recordingProvider.Chat(ctx, req)
+}
+
+// renamingProvider models a /rename landing while the title request is in
+// flight: the manual guard must win, so the attempt reports "kept" rather than
+// overwriting the person's title.
+type renamingProvider struct {
+	recordingProvider
+	state *session.State
+}
+
+func (p *renamingProvider) Chat(ctx context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
+	p.state.SetTitleManual("raced")
+	return p.recordingProvider.Chat(ctx, req)
+}
+
+// ctxErrProvider fails the way a provider gives up when the caller's context is
+// already done: an expired deadline must read as "timeout" and a cancelled turn
+// as "cancelled", never as a generic error.
+type ctxErrProvider struct{ recordingProvider }
+
+func (p *ctxErrProvider) Chat(ctx context.Context, _ schema.ChatRequest) (<-chan schema.ChatEvent, error) {
+	return nil, ctx.Err()
+}
+
+// callCount lets the outcome table assert how many title requests a situation
+// made. It is promoted through embedding by every provider used there.
+func (r *recordingProvider) callCount() int64 { return r.calls.Load() }
+
+// TestTitleManagerReportsOutcome pins the outcome vocabulary the off-path sample
+// is built on: one row per situation in the design's table, so a behaviour
+// change shows up as a changed outcome instead of a silently different title.
+func TestTitleManagerReportsOutcome(t *testing.T) {
+	type row struct {
+		name string
+		seed func(*session.State)
+		goal string
+		mk   func(*session.State) provider.Provider
+		ctx  func() (context.Context, context.CancelFunc)
+		want TitleOutcome
+		// title is the session title expected after the attempt.
+		title   string
+		calls   int64
+		propose bool
+	}
+	tests := []row{
+		{
+			name:  "untitled applies",
+			goal:  "where is the parser?",
+			mk:    func(*session.State) provider.Provider { return &recordingProvider{responses: []string{"Fresh title"}} },
+			want:  TitleApplied,
+			title: "Fresh title",
+			calls: 1,
+		},
+		{
+			name: "rename wins keeps",
+			goal: "where is the parser?",
+			mk: func(s *session.State) provider.Provider {
+				return &renamingProvider{state: s, recordingProvider: recordingProvider{responses: []string{"Fresh title"}}}
+			},
+			want:  TitleKept,
+			title: "raced",
+			calls: 1,
+		},
+		{
+			name:  "ordinary turn on a titled session keeps",
+			seed:  func(s *session.State) { s.SetTitle("Keep me") },
+			goal:  "more of the same",
+			mk:    func(*session.State) provider.Provider { return &recordingProvider{responses: []string{"Unused"}} },
+			want:  TitleKept,
+			title: "Keep me",
+			calls: 0,
+		},
+		{
+			name:  "new task applies",
+			seed:  func(s *session.State) { s.SetTitle("Old") },
+			goal:  "new task: fix the auth flow",
+			mk:    func(*session.State) provider.Provider { return &recordingProvider{responses: []string{"Fix auth bug"}} },
+			want:  TitleApplied,
+			title: "Fix auth bug",
+			calls: 1,
+		},
+		{
+			name:    "new task on a manual title proposes",
+			seed:    func(s *session.State) { s.SetTitleManual("Mine") },
+			goal:    "new task: fix the auth flow",
+			mk:      func(*session.State) provider.Provider { return &recordingProvider{responses: []string{"Better"}} },
+			want:    TitleKept,
+			title:   "Mine",
+			calls:   1,
+			propose: true,
+		},
+		{
+			name:  "provider error",
+			seed:  func(s *session.State) { s.SetTitle("Old") },
+			goal:  "new task: fix the auth flow",
+			mk:    func(*session.State) provider.Provider { return &failProvider{} },
+			want:  TitleError,
+			title: "Old",
+			calls: 0,
+		},
+		{
+			name: "expired deadline times out",
+			goal: "where is the parser?",
+			mk:   func(*session.State) provider.Provider { return &ctxErrProvider{} },
+			ctx: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+				return ctx, cancel
+			},
+			want:  TitleTimeout,
+			title: "",
+		},
+		{
+			name: "cancelled turn cancels",
+			goal: "where is the parser?",
+			mk:   func(*session.State) provider.Provider { return &ctxErrProvider{} },
+			ctx: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				return ctx, cancel
+			},
+			want:  TitleCancelled,
+			title: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state := newTestState(t)
+			if tt.seed != nil {
+				tt.seed(state)
+			}
+			p := tt.mk(state)
+			tm := NewTitleManager(p, "tiny", state, time.Second)
+
+			ctx, cancel := context.Background(), context.CancelFunc(func() {})
+			if tt.ctx != nil {
+				ctx, cancel = tt.ctx()
+			}
+			defer cancel()
+
+			if got := tm.OnUserTurn(ctx, tt.goal); got != tt.want {
+				t.Fatalf("outcome = %q, want %q", got, tt.want)
+			}
+			if got := state.Title(); got != tt.title {
+				t.Fatalf("title = %q, want %q", got, tt.title)
+			}
+			if c, ok := p.(interface{ callCount() int64 }); ok {
+				if got := c.callCount(); got != tt.calls {
+					t.Fatalf("title requests = %d, want %d", got, tt.calls)
+				}
+			}
+			if tt.propose {
+				found := false
+				for _, m := range state.Messages() {
+					if m.Role == session.RoleSystem && strings.Contains(m.Content, "Suggested title") {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatal("transcript did not gain a system message suggesting a title")
+				}
+			}
+		})
+	}
 }

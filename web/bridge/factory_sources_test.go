@@ -611,3 +611,62 @@ func TestApprovalHashIgnoresTheSourceRecord(t *testing.T) {
 		t.Fatalf("the record did not survive the round trip: %+v", back.PlanFrom)
 	}
 }
+
+// sourceSubmitFixture is the MCP tool harness over a repository whose remote is
+// a local bare repository, so a plan of a submission can name a file to read.
+type sourceSubmitFixture struct {
+	*mcpFactoryToolFixture
+	remote *sourceFixture
+}
+
+func newSourceSubmitFixture(t *testing.T) *sourceSubmitFixture {
+	t.Helper()
+	remote := newSourceFixtureFor(t)
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	// The same repository, but reachable: the mirror clone reads a local path,
+	// while the forge preflight keeps the constructed credential and never
+	// calls it.
+	if err := f.fleet.ws.PutRepo(Repo{
+		ID: "repo-1", URL: remote.bare, Branch: "main", OwnerID: DefaultOwnerID,
+		Forge: "github", CredRef: "test-pat",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return &sourceSubmitFixture{mcpFactoryToolFixture: f, remote: remote}
+}
+
+// TestSubmissionPlanReadsItsSource proves a plan of a submission may name a file
+// instead of sending its text, through the same read-only half a create and a
+// dry run share: the stored draft carries the file's text and the record of
+// where it came from.
+func TestSubmissionPlanReadsItsSource(t *testing.T) {
+	fx := newSourceSubmitFixture(t)
+	commit := fx.remote.commit(t, "docs/x", map[string]string{
+		"docs/plan.md": "implement the sourced plan\n",
+	})
+
+	plan := fx.submittedPlan("api", map[string]any{"config": fx.submitConfig()})
+	delete(plan, "plan")
+	plan["planSource"] = map[string]any{"ref": "docs/x", "path": "docs/plan.md"}
+
+	result := factoryToolOK(t, fx.srv, fx.token, factoryToolSubmitPlans, fx.submitArgs("sourced-set", plan))
+	plans := submittedPlans(t, result)
+	if len(plans) != 1 {
+		t.Fatalf("the call answered %d plans, want 1", len(plans))
+	}
+	itemID, _ := plans[0]["itemId"].(string)
+	item, err := fx.api.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Draft.Plan != "implement the sourced plan\n" {
+		t.Fatalf("stored plan = %q, want the file's text", item.Draft.Plan)
+	}
+	from := item.Draft.PlanFrom
+	if from == nil {
+		t.Fatal("the draft recorded no source for its plan")
+	}
+	if from.Ref != "docs/x" || from.Path != "docs/plan.md" || from.Commit != commit {
+		t.Fatalf("record = %+v, want the ref, path and commit that were read", *from)
+	}
+}

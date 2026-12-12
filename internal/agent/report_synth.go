@@ -1,0 +1,891 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"marshal/internal/acpwire"
+	"marshal/internal/llm/provider"
+	"marshal/internal/llm/schema"
+)
+
+// Factory report synthesis turns a factory worker's finished turn — plain
+// markdown an implementer or reviewer wrote — into the canonical report the
+// bridge stores, without asking the working model to serialize JSON at the end
+// of a long tool loop. The worker keeps doing engineering; this call does the
+// serialization.
+//
+// The engine is deliberately stateless: it takes a provider and a model, sends
+// one small conversation (plus at most one repair turn), and answers with the
+// report fields alone. The identifiers a report carries — operationId,
+// continuationId, baseSha, headSha — are stamped by the caller, so nothing the
+// model writes can invent or resurrect them.
+
+// The bounds synthesized narration is clamped to. They mirror the bridge's
+// factoryNarrationMax* validation, tightened: the synthesizer clamps rather
+// than fails, so a verdict is never lost to verbosity (design D8). A tighter
+// bound here always passes the bridge's own check.
+const (
+	// synthesizeMaxSectionRunes bounds each narration section.
+	synthesizeMaxSectionRunes = 8_000
+	// synthesizeMaxExcerptRunes bounds one excerpt's code.
+	synthesizeMaxExcerptRunes = 4_000
+	// synthesizeMaxExcerpts bounds how many excerpts one narration carries.
+	synthesizeMaxExcerpts = 6
+	// synthesizeMaxTotalRunes bounds the whole narration.
+	synthesizeMaxTotalRunes = 24_000
+	// synthesizeMaxPathRunes bounds one excerpt's path.
+	synthesizeMaxPathRunes = 260
+	// synthesizeMaxLangRunes bounds one excerpt's language tag.
+	synthesizeMaxLangRunes = 32
+	// synthesizeMaxAttempts is the whole budget: the first attempt and one
+	// bounded repair retry.
+	synthesizeMaxAttempts = 2
+	// synthesizeFindingTitleMaxRunes bounds a title derived from a finding's
+	// body, the ellipsis included.
+	synthesizeFindingTitleMaxRunes = 80
+	// synthesizeToolName is the synthetic tool a Tier 2 provider is required to
+	// call, for backends that ignore ResponseFormat but honour ToolChoice.
+	synthesizeToolName = "emit_factory_report"
+)
+
+// synthesizeImplementerSchema is the implementer's structured-output schema.
+//
+// Every property is required and additionalProperties is false because that is
+// what a strict json_schema (OpenAI, Codex) demands; a field the turn has
+// nothing for is simply an empty string, and the post-parse validation decides
+// what the outcome actually needs.
+const synthesizeImplementerSchema = `{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["outcome", "summary", "question", "reason", "narration"],
+  "properties": {
+    "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
+    "summary": {"type": "string"},
+    "question": {"type": "string"},
+    "reason": {"type": "string"},
+    "narration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issue", "approach", "existingBehaviour", "alternatives", "tradeoffs", "choice", "verification", "limitations", "excerpts"],
+      "properties": {
+        "issue": {"type": "string"},
+        "approach": {"type": "string"},
+        "existingBehaviour": {"type": "string"},
+        "alternatives": {"type": "string"},
+        "tradeoffs": {"type": "string"},
+        "choice": {"type": "string"},
+        "verification": {"type": "string"},
+        "limitations": {"type": "string"},
+        "excerpts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "lang", "code"],
+            "properties": {
+              "path": {"type": "string"},
+              "lang": {"type": "string"},
+              "code": {"type": "string"}
+            }
+          }
+        }
+      }
+    }
+  }
+}`
+
+// synthesizeReviewerSchema is the reviewer's structured-output schema. It
+// never asks for a narration, so a review can never be mistaken for an
+// implementation's write-up.
+const synthesizeReviewerSchema = `{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["outcome", "summary", "question", "reason", "inputsAccessible", "findings"],
+  "properties": {
+    "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
+    "summary": {"type": "string"},
+    "question": {"type": "string"},
+    "reason": {"type": "string"},
+    "inputsAccessible": {"type": "boolean"},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "title", "path", "line", "body"],
+        "properties": {
+          "severity": {"type": "string", "enum": ["blocking", "should-fix", "nit"]},
+          "title": {"type": "string"},
+          "path": {"type": "string"},
+          "line": {"type": "integer"},
+          "body": {"type": "string"}
+        }
+      }
+    }
+  }
+}`
+
+// SynthesizeFactoryReport turns one finished factory turn into the report
+// fields the caller stamps and stores.
+//
+// It validates the request, picks the strongest structured-output mechanism
+// the provider actually honours, drains one streaming answer, and normalizes
+// and semantically validates the result. A failure to parse or validate gets
+// exactly one repair turn that names the error; if that fails too, the error
+// is returned and the caller decides what the turn is worth.
+func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model string, params acpwire.SynthesizeReportParams) (acpwire.SynthesizeReportResult, error) {
+	if p == nil {
+		return acpwire.SynthesizeReportResult{}, errors.New("report synthesis: no provider")
+	}
+	if strings.TrimSpace(model) == "" {
+		return acpwire.SynthesizeReportResult{}, errors.New("report synthesis: no model")
+	}
+	role := strings.TrimSpace(params.Role)
+	if role != acpwire.SynthesizeRoleImplementer && role != acpwire.SynthesizeRoleReviewer {
+		return acpwire.SynthesizeReportResult{}, fmt.Errorf("report synthesis: unknown role %q", params.Role)
+	}
+	if !synthesizeHasTurnOutput(params) {
+		return acpwire.SynthesizeReportResult{}, errors.New("report synthesis: the turn has no output to synthesize")
+	}
+
+	roleSchema := synthesizeRoleSchema(role)
+	conv := []schema.ChatMessage{
+		{Role: acpwire.RoleSystem, Content: synthesizeSystemPrompt(role)},
+		{Role: acpwire.RoleUser, Content: synthesizeUserPrompt(params)},
+	}
+
+	caps := p.Capabilities(ctx)
+	tier := synthesizeTierFor(caps)
+
+	var lastErr error
+	for attempt := 1; attempt <= synthesizeMaxAttempts; attempt++ {
+		out, err := synthesizeCall(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier))
+		if err != nil {
+			// A provider that rejects json_schema outright is downgraded once,
+			// on the same conversation: nothing the model said is being
+			// repaired, only the mechanism it answered through.
+			if attempt == 1 && tier == synthesizeTierSchema && synthesizeSchemaRejected(err) {
+				tier = synthesizeDowngrade(caps)
+				lastErr = err
+				continue
+			}
+			return acpwire.SynthesizeReportResult{}, fmt.Errorf("report synthesis: %w", err)
+		}
+
+		raw := out.jsonBytes()
+		res, verr := synthesizeParse(raw, role)
+		if verr == nil {
+			res.Attempts = attempt
+			return res, nil
+		}
+		lastErr = verr
+		if attempt == synthesizeMaxAttempts {
+			break
+		}
+		// The repair turn continues the same conversation: the rejected answer
+		// stays in it, and the model is told exactly what was wrong with it.
+		conv = append(conv,
+			schema.ChatMessage{Role: acpwire.RoleAssistant, Content: string(raw)},
+			schema.ChatMessage{Role: acpwire.RoleUser, Content: synthesizeRepairPrompt(verr)},
+		)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no answer after retries")
+	}
+	return acpwire.SynthesizeReportResult{}, fmt.Errorf("report synthesis: %w", lastErr)
+}
+
+// synthesizeHasTurnOutput reports whether the request carries anything to
+// synthesize: a final message, or at least one earlier assistant message from
+// the same turn.
+func synthesizeHasTurnOutput(params acpwire.SynthesizeReportParams) bool {
+	if strings.TrimSpace(params.FinalMessage) != "" {
+		return true
+	}
+	for _, msg := range params.RecentAssistantMessages {
+		if strings.TrimSpace(msg) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// synthesizeRoleSchema is the role's structured-output schema.
+func synthesizeRoleSchema(role string) json.RawMessage {
+	if role == acpwire.SynthesizeRoleReviewer {
+		return json.RawMessage(synthesizeReviewerSchema)
+	}
+	return json.RawMessage(synthesizeImplementerSchema)
+}
+
+// synthesizeTier is the strongest mechanism a provider honours for a
+// guaranteed-JSON answer.
+type synthesizeTier int
+
+const (
+	// synthesizeTierSchema is native structured output: a json_schema response
+	// format (OpenAI-compatible, Codex, Ollama with structured output opted in).
+	synthesizeTierSchema synthesizeTier = iota
+	// synthesizeTierObject is json_object mode: what a provider that rejected
+	// json_schema is asked for on the retry.
+	synthesizeTierObject
+	// synthesizeTierTool is a synthetic tool the model is required to call. It
+	// is the only reliable mechanism on Anthropic and on ollama.com's cloud
+	// endpoint, which both silently ignore ResponseFormat but honour
+	// ToolChoice: "required".
+	synthesizeTierTool
+	// synthesizeTierText is a JSON-only prompt and nothing else.
+	synthesizeTierText
+)
+
+// synthesizeTierFor picks the tier the provider's reported capabilities
+// support.
+func synthesizeTierFor(caps schema.ProviderCapabilities) synthesizeTier {
+	switch {
+	case caps.StructuredOutput:
+		return synthesizeTierSchema
+	case caps.ToolCalling:
+		return synthesizeTierTool
+	default:
+		return synthesizeTierText
+	}
+}
+
+// synthesizeDowngrade is the tier a provider is retried with after it rejected
+// json_schema outright.
+func synthesizeDowngrade(caps schema.ProviderCapabilities) synthesizeTier {
+	switch {
+	case caps.StructuredOutput:
+		return synthesizeTierObject
+	case caps.ToolCalling:
+		return synthesizeTierTool
+	default:
+		return synthesizeTierText
+	}
+}
+
+// synthesizeRequest builds one synthesis request for the given tier.
+//
+// Streaming is unconditional: every Marshal provider implements Chat as a
+// stream, and the Codex backend refuses a non-streaming one. Thinking is off
+// (synthesis is transcription, not reasoning) and temperature is zero so the
+// same turn always yields the same report — unless the backend locks its own
+// sampling temperature, in which case the field is omitted rather than fought.
+func synthesizeRequest(model string, conv []schema.ChatMessage, roleSchema json.RawMessage, caps schema.ProviderCapabilities, tier synthesizeTier) schema.ChatRequest {
+	zero := 0.0
+	req := schema.ChatRequest{
+		Model:    model,
+		Messages: conv,
+		Stream:   true,
+		Thinking: "off",
+	}
+	if !caps.TemperatureLocked {
+		req.Temperature = &zero
+	}
+	switch tier {
+	case synthesizeTierSchema:
+		req.ResponseFormat = &schema.ResponseFormat{
+			Type:       "json_schema",
+			JSONSchema: &schema.JSONSchemaSpec{Name: "factory_report", Strict: true, Schema: roleSchema},
+		}
+	case synthesizeTierObject:
+		req.ResponseFormat = &schema.ResponseFormat{Type: "json_object"}
+	case synthesizeTierTool:
+		req.Tools = []schema.ToolDefinition{{
+			Name:        synthesizeToolName,
+			Description: "Emit the synthesized factory report. Call this exactly once with the whole report.",
+			Parameters:  roleSchema,
+		}}
+		req.ToolChoice = "required"
+	}
+	return req
+}
+
+// synthesizeAnswer is what one synthesis exchange produced.
+type synthesizeAnswer struct {
+	// text is the accumulated answer text, thinking deltas excluded.
+	text string
+	// toolArgs is the emit_factory_report tool call's arguments, when the
+	// provider answered through the synthetic tool.
+	toolArgs json.RawMessage
+}
+
+// jsonBytes is the payload to parse: the synthetic tool call's arguments when
+// there is one, else whatever JSON the answer text carries, fenced or raw.
+func (a synthesizeAnswer) jsonBytes() []byte {
+	if len(a.toolArgs) > 0 {
+		return a.toolArgs
+	}
+	return synthesizeExtractJSON(a.text)
+}
+
+// synthesizeCall drains one streaming synthesis exchange.
+//
+// Thinking deltas are ignored: a reasoning model's narration is not the report.
+// A truncated stream is an error, never a partial report: an answer that was
+// cut off says nothing trustworthy about a finished turn.
+func synthesizeCall(ctx context.Context, p provider.Provider, req schema.ChatRequest) (synthesizeAnswer, error) {
+	var out synthesizeAnswer
+	events, err := p.Chat(ctx, req)
+	if err != nil {
+		return out, err
+	}
+	var b strings.Builder
+	done := false
+	for ev := range events {
+		switch ev.Type {
+		case schema.ChatEventDelta:
+			if ev.Kind == schema.DeltaThinking {
+				continue
+			}
+			b.WriteString(ev.Delta)
+		case schema.ChatEventError:
+			if ev.Err == nil {
+				return out, errors.New("provider reported an error with no detail")
+			}
+			return out, ev.Err
+		case schema.ChatEventInterrupted:
+			if ev.Err != nil {
+				return out, ev.Err
+			}
+			return out, errors.New("the answer stream was interrupted before it finished")
+		case schema.ChatEventDone:
+			done = true
+			b.WriteString(ev.Delta)
+			for _, call := range ev.ToolCalls {
+				if call.Name == synthesizeToolName && len(call.Args) > 0 {
+					out.toolArgs = call.Args
+				}
+			}
+		}
+	}
+	if !done {
+		return out, fmt.Errorf("the answer stream ended without a completion signal (%d bytes received)", b.Len())
+	}
+	out.text = b.String()
+	return out, nil
+}
+
+// synthesizeSchemaRejected reports whether err is a provider refusing the
+// json_schema response format itself — an endpoint or proxy that does not
+// implement it rather than a transient failure. Only that kind of error is
+// worth spending the single retry on a weaker mechanism.
+func synthesizeSchemaRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"400",
+		"json_schema",
+		"json schema",
+		"response_format",
+		"response format",
+		"structured output",
+		"invalid schema",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// synthesizeExtractJSON finds the JSON object in an answer that may be raw,
+// fenced, or wrapped in the model's prose. It scans for the first '{' and
+// returns the balanced object that ends it, respecting string literals and
+// escapes so a brace inside an excerpt's code cannot end it early. It returns
+// nil when the text holds no object.
+func synthesizeExtractJSON(text string) []byte {
+	start := strings.IndexByte(text, '{')
+	if start < 0 {
+		return nil
+	}
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < len(text); i++ {
+		c := text[i]
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return []byte(text[start : i+1])
+			}
+		}
+	}
+	return nil
+}
+
+// synthesizeParse unmarshals and normalizes one answer, returning the report or
+// the exact reason it is not usable. The reason is what the repair turn is told
+// and what a caller sees after the retry, so it names the field that is wrong.
+func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, error) {
+	var res acpwire.SynthesizeReportResult
+	if len(raw) == 0 {
+		return res, errors.New("the answer carried no JSON object")
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return res, fmt.Errorf("the answer is not one JSON object of the expected shape: %v", err)
+	}
+	// Diagnostics belong to the caller, never to the model.
+	res.Model = ""
+	res.Attempts = 0
+
+	outcome := strings.TrimSpace(res.Outcome)
+	switch outcome {
+	case acpwire.SynthesizeOutcomeComplete, acpwire.SynthesizeOutcomeNeedsInput, acpwire.SynthesizeOutcomeIncomplete:
+	case "":
+		return res, errors.New(`"outcome" is required and must be "complete", "needs_input" or "incomplete"`)
+	default:
+		return res, fmt.Errorf(`"outcome" is %q, which is not "complete", "needs_input" or "incomplete"`, res.Outcome)
+	}
+	res.Outcome = outcome
+
+	res.Summary = strings.TrimSpace(res.Summary)
+	res.Question = strings.TrimSpace(res.Question)
+	res.Reason = strings.TrimSpace(res.Reason)
+
+	switch outcome {
+	case acpwire.SynthesizeOutcomeNeedsInput:
+		if res.Question == "" {
+			return res, errors.New(`outcome "needs_input" requires a non-empty "question": what the person must answer`)
+		}
+		if res.Reason == "" {
+			return res, errors.New(`outcome "needs_input" requires a non-empty "reason": why the turn stopped there`)
+		}
+	case acpwire.SynthesizeOutcomeComplete:
+		if res.Summary == "" {
+			return res, errors.New(`outcome "complete" requires a non-empty "summary"`)
+		}
+	case acpwire.SynthesizeOutcomeIncomplete:
+		if res.Reason == "" {
+			res.Reason = "the turn did not finish the task, so it cannot be reported as complete"
+		}
+	}
+
+	if role == acpwire.SynthesizeRoleReviewer {
+		if err := synthesizeNormalizeReview(&res, outcome); err != nil {
+			return res, err
+		}
+	} else {
+		if err := synthesizeNormalizeNarration(&res, outcome); err != nil {
+			return res, err
+		}
+	}
+	synthesizeDropForeignFields(&res, role, outcome)
+	return res, nil
+}
+
+// synthesizeDropForeignFields removes whatever the answer reported outside its
+// role and outcome, after the role's own normalization has read what it needs.
+//
+// A strict json_schema requires every property it lists, so a structured-output
+// provider fills the fields its role has no use for with empty values: an
+// implementer's needs_input answer arrives with an empty narration, and a
+// reviewer's arrives with an empty findings array. Passing those through would
+// claim a write-up the turn never gave. Only a completed implementer carries a
+// narration, and only a reviewer carries findings and the accessibility answer.
+func synthesizeDropForeignFields(res *acpwire.SynthesizeReportResult, role, outcome string) {
+	if role != acpwire.SynthesizeRoleReviewer {
+		res.Findings = nil
+		res.InputsAccessible = nil
+	}
+	if role != acpwire.SynthesizeRoleImplementer || outcome != acpwire.SynthesizeOutcomeComplete {
+		res.Narration = nil
+	}
+}
+
+// synthesizeNormalizeNarration validates and clamps an implementer's narration.
+//
+// A completed implementation must say what problem it solved and how. Bound
+// violations are clamped rather than rejected: a finished, tested round must
+// never be lost because its write-up was long (design D8).
+func synthesizeNormalizeNarration(res *acpwire.SynthesizeReportResult, outcome string) error {
+	if outcome == acpwire.SynthesizeOutcomeComplete {
+		if res.Narration == nil {
+			return errors.New(`a completed implementation requires a "narration" object`)
+		}
+		if strings.TrimSpace(res.Narration.Issue) == "" {
+			return errors.New(`narration "issue" is required: the problem the change solves`)
+		}
+		if strings.TrimSpace(res.Narration.Approach) == "" {
+			return errors.New(`narration "approach" is required: what the change does about it`)
+		}
+	}
+	if res.Narration != nil {
+		synthesizeClampNarration(res.Narration)
+	}
+	return nil
+}
+
+// synthesizeNormalizeReview validates and normalizes a reviewer's report.
+//
+// A completed review must say whether it could read what it reviewed: a review
+// with no accessibility answer, or one that admits it could not read an input
+// and gives no reason, is not a verdict a person can act on. A finding is never
+// dropped for being inconvenient: a nameless nit is dropped because it says
+// nothing, but a blocking or should-fix finding with no text at all rejects the
+// report, since silently losing it would let the change pass unreviewed.
+func synthesizeNormalizeReview(res *acpwire.SynthesizeReportResult, outcome string) error {
+	if outcome != acpwire.SynthesizeOutcomeComplete {
+		return nil
+	}
+	if res.InputsAccessible == nil {
+		return errors.New(`a completed review requires "inputsAccessible": whether it could read every input it needed`)
+	}
+	if !*res.InputsAccessible {
+		if res.Reason == "" {
+			return errors.New(`"inputsAccessible" is false, so a "reason" naming the input the reviewer could not read is required`)
+		}
+		return nil
+	}
+	kept := make([]acpwire.SynthesizeFinding, 0, len(res.Findings))
+	for _, finding := range res.Findings {
+		finding.Severity = strings.TrimSpace(finding.Severity)
+		finding.Title = strings.TrimSpace(finding.Title)
+		finding.Path = strings.TrimSpace(finding.Path)
+		if finding.Title == "" {
+			finding.Title = synthesizeTitleFromBody(finding.Body)
+		}
+		if finding.Title == "" {
+			if finding.Severity == acpwire.FindingNit {
+				continue
+			}
+			return fmt.Errorf("a %q finding needs a title, or a body to take one from", finding.Severity)
+		}
+		switch finding.Severity {
+		case acpwire.FindingBlocking, acpwire.FindingShouldFix, acpwire.FindingNit:
+		default:
+			return fmt.Errorf("finding severity %q is not one of %q, %q or %q", finding.Severity, acpwire.FindingBlocking, acpwire.FindingShouldFix, acpwire.FindingNit)
+		}
+		kept = append(kept, finding)
+	}
+	// A completed review genuinely found nothing: the empty slice says so, and a
+	// consumer can tell it from "there was no review".
+	res.Findings = kept
+	return nil
+}
+
+// synthesizeClampNarration applies the fixed bounds to a narration in place: it
+// truncates overlong sections and excerpts, drops an excerpt whose path is not
+// repository-relative or whose language tag could break a fence, and keeps the
+// whole under the total budget.
+func synthesizeClampNarration(n *acpwire.SynthesizeNarration) {
+	for _, section := range []*string{
+		&n.Issue, &n.Approach, &n.ExistingBehaviour, &n.Alternatives,
+		&n.Tradeoffs, &n.Choice, &n.Verification, &n.Limitations,
+	} {
+		*section = synthesizeTruncateRunes(strings.TrimSpace(*section), synthesizeMaxSectionRunes)
+	}
+
+	kept := make([]acpwire.SynthesizeExcerpt, 0, len(n.Excerpts))
+	for _, excerpt := range n.Excerpts {
+		if len(kept) == synthesizeMaxExcerpts {
+			break
+		}
+		excerpt.Path = synthesizeTruncateRunes(strings.TrimSpace(excerpt.Path), synthesizeMaxPathRunes)
+		excerpt.Lang = synthesizeTruncateRunes(strings.TrimSpace(excerpt.Lang), synthesizeMaxLangRunes)
+		if !synthesizeExcerptPathOK(excerpt.Path) || !synthesizeExcerptLangOK(excerpt.Lang) {
+			continue
+		}
+		excerpt.Code = synthesizeTruncateRunes(excerpt.Code, synthesizeMaxExcerptRunes)
+		kept = append(kept, excerpt)
+	}
+	if len(kept) == 0 {
+		kept = nil
+	}
+	n.Excerpts = kept
+	synthesizeTrimToTotal(n)
+}
+
+// synthesizeTrimToTotal cuts a narration down to the total budget by finding
+// the largest per-part cap the whole fits under and applying it to every part.
+//
+// A shared cap keeps the narration's shape: one long section cannot starve the
+// others, and a section that is already short is untouched. Binary search over
+// the cap keeps this linear in the number of parts, not in their length.
+func synthesizeTrimToTotal(n *acpwire.SynthesizeNarration) {
+	parts := []*string{
+		&n.Issue, &n.Approach, &n.ExistingBehaviour, &n.Alternatives,
+		&n.Tradeoffs, &n.Choice, &n.Verification, &n.Limitations,
+	}
+	for i := range n.Excerpts {
+		parts = append(parts, &n.Excerpts[i].Code)
+	}
+	sizes := make([]int, len(parts))
+	total, longest := 0, 0
+	for i, part := range parts {
+		sizes[i] = utf8.RuneCountInString(*part)
+		total += sizes[i]
+		if sizes[i] > longest {
+			longest = sizes[i]
+		}
+	}
+	if total <= synthesizeMaxTotalRunes {
+		return
+	}
+	// totalAt(cap) is monotonic, so the largest cap that fits is found by
+	// bisection between 0 (fits: the narration is empty) and longest.
+	totalAt := func(cap int) int {
+		sum := 0
+		for _, size := range sizes {
+			if size < cap {
+				sum += size
+			} else {
+				sum += cap
+			}
+		}
+		return sum
+	}
+	lo, hi := 0, longest
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if totalAt(mid) <= synthesizeMaxTotalRunes {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	for i, part := range parts {
+		if sizes[i] > lo {
+			*part = synthesizeTruncateRunes(*part, lo)
+		}
+	}
+	for i := range n.Excerpts {
+		if n.Excerpts[i].Code == "" {
+			n.Excerpts = append(n.Excerpts[:i], n.Excerpts[i+1:]...)
+			i--
+		}
+	}
+}
+
+// synthesizeExcerptPathOK reports whether a path is repository-relative. A
+// truncated path can only lose its last segments, so this check after the
+// truncation is the shape rule alone.
+func synthesizeExcerptPathOK(path string) bool {
+	if path == "" || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") || strings.Contains(path, `\`) {
+		return false
+	}
+	if synthesizeHasControlRune(path) || synthesizeHasDrivePrefix(path) {
+		return false
+	}
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// synthesizeExcerptLangOK reports whether a language tag can be rendered on a
+// fence's opening line: no backtick and no control character, either of which
+// could close the fence or break the line.
+func synthesizeExcerptLangOK(lang string) bool {
+	return !synthesizeHasControlRune(lang) && !strings.Contains(lang, "`")
+}
+
+// synthesizeHasControlRune reports a control character: anything below U+0020,
+// plus U+007F.
+func synthesizeHasControlRune(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// synthesizeHasDrivePrefix reports a Windows drive prefix: one ASCII letter,
+// a ':', then a separator or the end of the path.
+func synthesizeHasDrivePrefix(path string) bool {
+	if len(path) < 2 || path[1] != ':' {
+		return false
+	}
+	if c := path[0]; !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') {
+		return false
+	}
+	return len(path) == 2 || path[2] == '/' || path[2] == '\\'
+}
+
+// synthesizeTitleFromBody derives a finding's title from its body: the first
+// non-empty line, trimmed, cut at a word boundary to the title bound with a
+// trailing ellipsis. This mirrors the bridge's own fallback, so a title the
+// synthesizer derives is the title the bridge would have derived.
+func synthesizeTitleFromBody(body string) string {
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) <= synthesizeFindingTitleMaxRunes {
+			return line
+		}
+		cut := runes[:synthesizeFindingTitleMaxRunes-1]
+		if !unicode.IsSpace(runes[synthesizeFindingTitleMaxRunes-1]) {
+			if at := strings.LastIndexFunc(string(cut), unicode.IsSpace); at > 0 {
+				cut = []rune(string(cut)[:at])
+			}
+		}
+		return strings.TrimRightFunc(string(cut), unicode.IsSpace) + "…"
+	}
+	return ""
+}
+
+// synthesizeTruncateRunes returns s cut to at most n runes, on a rune boundary.
+func synthesizeTruncateRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:n])
+}
+
+// synthesizeSystemPrompt is the role's instruction: what the report is, what it
+// must never claim, and which identifiers it must not write.
+//
+// The two prohibitions that matter most are stated for both roles. A model that
+// invents a "complete" outcome turns an abandoned turn into a fake finished
+// round, and a model that drops or downgrades a reviewer finding turns a
+// rejected change into an approved one.
+func synthesizeSystemPrompt(role string) string {
+	common := `Answer with one JSON object only — no prose before or after it, no markdown fence.
+
+Never write operationId, continuationId, baseSha, headSha or any other identifier: the caller stamps those from its own state, and anything you write there is discarded.`
+
+	if role == acpwire.SynthesizeRoleReviewer {
+		return `You turn a code reviewer's finished turn into one JSON report. The reviewer already read the change; you are transcribing its verdict, not reviewing anything yourself.
+
+` + common + `
+
+Rules:
+- Use outcome "complete" only when the review actually finished. It needs a summary, an inputsAccessible flag, and the reviewer's findings.
+- Report every finding the reviewer reported, with the severity the reviewer gave it: "blocking", "should-fix" or "nit". Never drop a finding, never merge two into one, and never downgrade or upgrade a severity — a "blocking" finding stays "blocking".
+- Quote the reviewer's own title, or use its first line; keep its path, line and body. Do not invent a finding, a file or a line number.
+- When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
+- findings is an empty array only when the reviewer completed the review and found nothing.
+- Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a reason when the review was cut off or never reached a verdict. Never report "incomplete" work as "complete".`
+	}
+
+	return `You turn a coding agent's finished turn into one JSON report. The agent already did the work; you are transcribing what it did, not doing it and not re-checking it.
+
+` + common + `
+
+Rules:
+- Use outcome "complete" only when the turn finished the task. It needs a summary of what changed and a narration: issue (the problem the change solves) and approach (what the change does about it), plus existingBehaviour, alternatives, tradeoffs, choice, verification and limitations wherever the turn shows them.
+- Never report "complete" for a turn that was cut off, stopped early, abandoned the task, or handed work back. Use "incomplete" with a reason saying which.
+- Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something or waiting on a decision.
+- Ground every field in the turn's own messages and the supplied git context. Do not invent files, commands, tests, results or commit subjects.
+- Copy any mention of a discarded or abandoned subagent into narration.limitations verbatim; the caller checks that accounting.
+- excerpts: at most 6, each with a repository-relative path exactly as the turn wrote it, an optional language tag, and the code itself. Leave out an excerpt whose path you are unsure of rather than guessing.`
+}
+
+// synthesizeUserPrompt is the single user message the synthesizer reads: the
+// turn's own output, the evidence around it, and the scope it was given.
+func synthesizeUserPrompt(params acpwire.SynthesizeReportParams) string {
+	var b strings.Builder
+	role := strings.TrimSpace(params.Role)
+	fmt.Fprintf(&b, "Role: %s\n", role)
+	if title := strings.TrimSpace(params.TaskTitle); title != "" {
+		fmt.Fprintf(&b, "Task: %s\n", title)
+	}
+
+	b.WriteString("\n## The turn's final message\n")
+	final := strings.TrimSpace(params.FinalMessage)
+	if final == "" {
+		final = "(empty: the agent's output is in the earlier messages below)"
+	}
+	b.WriteString(final)
+	b.WriteString("\n")
+
+	var earlier []string
+	for _, msg := range params.RecentAssistantMessages {
+		if msg = strings.TrimSpace(msg); msg != "" {
+			earlier = append(earlier, msg)
+		}
+	}
+	if len(earlier) > 0 {
+		b.WriteString("\n## Earlier assistant messages from the same turn (oldest first)\n")
+		for i, msg := range earlier {
+			fmt.Fprintf(&b, "\n--- message %d ---\n%s\n", i+1, msg)
+		}
+	}
+
+	if g := params.GitContext; g != nil && (g.Commits != "" || g.DiffStat != "" || g.BaseSHA != "" || g.HeadSHA != "") {
+		b.WriteString("\n## What this round committed\n")
+		if g.BaseSHA != "" || g.HeadSHA != "" {
+			fmt.Fprintf(&b, "Range: %s..%s\n", orNone(g.BaseSHA), orNone(g.HeadSHA))
+		}
+		if commits := strings.TrimSpace(g.Commits); commits != "" {
+			fmt.Fprintf(&b, "\nCommits:\n%s\n", commits)
+		}
+		if stat := strings.TrimSpace(g.DiffStat); stat != "" {
+			fmt.Fprintf(&b, "\nDiff stat:\n%s\n", stat)
+		}
+	}
+
+	if r := params.ReviewContext; r != nil && (r.BaseSHA != "" || r.HeadSHA != "" || len(r.EarlierFindings) > 0) {
+		b.WriteString("\n## The change under review\n")
+		if r.BaseSHA != "" || r.HeadSHA != "" {
+			fmt.Fprintf(&b, "Range: %s..%s\n", orNone(r.BaseSHA), orNone(r.HeadSHA))
+		}
+		if len(r.EarlierFindings) > 0 {
+			b.WriteString("\nFindings earlier rounds reported, as they were worded then. A finding the reviewer reports again keeps the title it has here:\n")
+			for _, finding := range r.EarlierFindings {
+				if finding = strings.TrimSpace(finding); finding != "" {
+					fmt.Fprintf(&b, "- %s\n", finding)
+				}
+			}
+		}
+	}
+
+	if plan := strings.TrimSpace(params.Plan); plan != "" {
+		b.WriteString("\n## The plan this task comes from (excerpt)\n")
+		b.WriteString(plan)
+		b.WriteString("\n")
+	}
+
+	b.WriteString("\nNow answer with the report JSON object.")
+	return b.String()
+}
+
+// orNone renders an empty identifier as "unknown" rather than as a bare gap, so
+// a prompt never shows "Range: ..abc".
+func orNone(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "unknown"
+	}
+	return s
+}
+
+// synthesizeRepairPrompt is the follow-up turn that names the exact error. It
+// stays short: the rejected answer is already in the conversation.
+func synthesizeRepairPrompt(err error) string {
+	return "That answer could not be used: " + err.Error() +
+		".\n\nAnswer again with one JSON object only, in the same shape, correcting exactly that problem and keeping every other field's content."
+}

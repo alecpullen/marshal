@@ -191,6 +191,15 @@ factory worker turns.
 
 ### R6. The factory keeps moving during a drain
 
+> **Done** (fast restart 6). The bridge-run effect kinds take a shorter admission:
+> `drainCoordinator.ReserveBridge` decides and reserves under one lock,
+> `FactoryEffects.admitDispatch` routes `seed`, `publish`, `create_pr`, `stack`
+> and `restack` through it, and `spawn` and every worker turn keep the ordinary
+> gate. Tests: `TestPublishRunsWhileAWorkerTurnHoldsTheDrain`,
+> `TestCreatePRRunsWhileAWorkerTurnHoldsTheDrain`,
+> `TestBridgeEffectsAreRefusedOnceOnlyBridgeWorkRemains`,
+> `TestSpawnIsStillRefusedDuringADrain`, `TestAdmissionAndActivationDoNotRace`.
+
 CI polls and ready-item reads already continue during a drain: they run in the
 controller's loop, not as effects. What the drain holds is every effect,
 including the short ones the bridge runs itself: `seed`, `publish`,
@@ -208,6 +217,18 @@ wait an item has.
 - **Worker turns are still held** in a full drain, as today.
 
 ### R7. A newer build takes over a waiting drain
+
+> **Done** (fast restart 6). `drainCoordinator.Supersede` retargets a waiting
+> operation in one durable commit, keeping every gate closed and every owner
+> acknowledgement valid; `POST /api/daemon/drain/supersede` (socket-only) serves
+> it, `marshal daemon restart --drain --target P --supersede D` asks for it, and
+> `scripts/dev-daemon.sh` supersedes a waiting drain with the pair it just
+> staged. R8's `SupersededFrom` records what was replaced. Tests:
+> `TestSupersedeKeepsGatesClosedAndAcknowledgementsValid`,
+> `TestSupersedeFromTargetChanged`, `TestSupersedeOfAnActivatingDrainIsRefused`,
+> `TestSupersedeValidatesTheNewPair`, `TestSupersedeSurvivesADaemonRestart`,
+> `TestRestartSupersedeFlagCallsTheRoute`, the drain-socket route test, and the
+> helper's `supersede` fixture case.
 
 A second staged pair during a drain no longer has to wait for a manual
 retarget.

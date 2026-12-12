@@ -426,6 +426,12 @@ class StackStore extends ChangeNotifier {
 
   /// Drops every node the roots do not reach, so a removed subtree leaves
   /// nothing behind (the Svelte store's rule, stack.ts).
+  ///
+  /// The band is kept whether or not a root reaches it: the agent pins it out
+  /// of the roots because it is a projection rather than a transcript row, and
+  /// a client reads it — the active todo, and the running cards a live
+  /// subagent appears in as `sub:<id>`. Dropping it made a snapshot and a
+  /// patch disagree about what the store holds.
   static void _collect(Map<String, WireNode> nodes, List<String> roots) {
     final seen = <String>{};
     final stack = <String>[...roots];
@@ -436,7 +442,7 @@ class StackStore extends ChangeNotifier {
         stack.add(child);
       }
     }
-    nodes.removeWhere((id, _) => !seen.contains(id));
+    nodes.removeWhere((id, node) => !seen.contains(id) && node.band == null);
   }
 
   void _onEvent(StreamEvent event) {

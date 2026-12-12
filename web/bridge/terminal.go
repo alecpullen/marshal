@@ -205,15 +205,52 @@ func (st *terminalState) holdLocked(agentID string) *agentHold {
 // never took — the fleet's Held, and the Studio's last delta — and a person
 // pressing Hold again would send nothing, because the want matched what the
 // old child acknowledged (agent control, decision 6).
+//
+// The Studio is told the hold ended. Without a delta it would keep the last
+// one it saw: its thread would still say "Held by you" and offer a Resume that
+// sends nothing, because a fresh record already wants what the old process
+// acknowledged.
 func (f *Fleet) forgetHold(agentID string) {
 	if agentID == "" {
 		return
 	}
 	st := f.terminals()
 	st.mu.Lock()
-	defer st.mu.Unlock()
+	h := st.holds[agentID]
+	unreleased := st.unreleased[agentID]
 	delete(st.holds, agentID)
 	delete(st.unreleased, agentID)
+	terminals := append([]*terminal(nil), st.byID[agentID]...)
+	st.mu.Unlock()
+
+	// Clear the record itself, not just the map entry: a sync already holding
+	// the pointer must find nothing to send, or it would hand the new process
+	// a want nobody has.
+	wasHeld := unreleased
+	if h != nil {
+		h.mu.Lock()
+		wasHeld = wasHeld || h.sent || h.person
+		for id, wants := range h.terminals {
+			wasHeld = wasHeld || wants
+			h.terminals[id] = false
+		}
+		h.person, h.sent, h.lastBy = false, false, ""
+		h.mu.Unlock()
+	}
+	// An open terminal believed it held the old process. Reset its own want so
+	// the next keystroke takes a fresh hold on the replacement rather than
+	// typing into an agent it believes is already held.
+	for _, t := range terminals {
+		t.mu.Lock()
+		t.want, t.held = false, false
+		t.mu.Unlock()
+	}
+	if wasHeld {
+		held := false
+		f.emit(fleetDelta{FleetDelta: contract.FleetDelta{
+			Kind: "hold", SessionID: agentID, AgentID: agentID, Held: &held,
+		}})
+	}
 }
 
 // TerminalLog is the event log carrying terminal output, keyed

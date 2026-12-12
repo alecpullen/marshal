@@ -3198,9 +3198,11 @@ Widget _threadScreen({
   composer: composer,
 );
 
-/// The parent's transcript with one row that started subagent 7, and — once
+/// The parent's transcript with the finished `agent.run` row that started
+/// subagent 7, the band's running card for it while it is live, and — once
 /// the child is past running — the completion that ended it (agent control,
-/// decision 2: a child's state is read from the parent's tree).
+/// decision 2: a child's state is read from the parent's tree, and the row
+/// cannot say it — the call returned when the child started).
 StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
   sessionID: 's-1',
   rev: 4,
@@ -3215,29 +3217,41 @@ StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
           'completion:9',
       ],
     ),
-    WireNode(
+    const WireNode(
       id: 'tool:9',
       kind: 'tool',
       parent: 'turn:9',
-      live: state == ChildState.running || state == ChildState.stopping,
       tool: WireTool(
-        name: 'subagent',
+        name: 'agent.run',
         display: 'Subagent',
         verb: 'ran',
         subagentID: 7,
-        // A child is live while its starting row is running and no completion
-        // names it, so the row carries the bridge's `running` while it does
-        // (agent control, decision 2).
-        running: state == ChildState.running || state == ChildState.stopping
-            ? const contract.WireRunning(target: 'the callers scan')
-            : null,
-        calls: const [
+        calls: [
           WireCall(
             callID: 'c1',
             target: 'the callers scan',
-            summaryLine: 'running the scan',
+            summaryLine: 'started as subagent 7',
           ),
         ],
+      ),
+    ),
+    // The band lists the work still running; `sub:<id>` is a live child's
+    // card. It is a projection, so it is deliberately not a root.
+    WireNode(
+      id: 'band',
+      kind: 'band',
+      band: contract.WireBand(
+        done: 0,
+        total: 0,
+        entities: state == ChildState.running || state == ChildState.stopping
+            ? const [
+                contract.WireBandEntity(
+                  ref: 'sub:7',
+                  label: '#7 Subagent',
+                  detail: 'Reading the callers',
+                ),
+              ]
+            : null,
       ),
     ),
     if (state == ChildState.finished || state == ChildState.failed)

@@ -7,10 +7,15 @@ import 'package:marshal_app/src/model/child_thread_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 
-/// A parent transcript with one row that started subagent 7, and — when
-/// [completion] is not null — the completion that ended it. [live] says
-/// whether the row itself is still running, which is one of the two things a
-/// live child needs.
+/// A parent transcript with one row that started subagent 7 — a finished
+/// `agent.run` call, which is what the agent writes once the child is
+/// dispatched — and, while [live], the band's running card for that child.
+/// [completion] is the completion that ended it.
+///
+/// The band is the agent's pinned list of running cards, and it is not in the
+/// roots: it is a projection, not a transcript row. `sub:<id>` is how a live
+/// child appears in it, and it is the only thing that says the child is still
+/// working — the row cannot, because the call returned when the child started.
 StackSnapshot parentFixture({WireCompletion? completion, bool live = true}) =>
     StackSnapshot(
       sessionID: 's-1',
@@ -22,26 +27,39 @@ StackSnapshot parentFixture({WireCompletion? completion, bool live = true}) =>
           kind: 'turn',
           children: ['tool:1', if (completion != null) 'completion:1'],
         ),
-        WireNode(
+        const WireNode(
           id: 'tool:1',
           kind: 'tool',
           parent: 'turn:1',
-          live: live,
           tool: WireTool(
-            name: 'subagent',
+            name: 'agent.run',
             display: 'Subagent',
             verb: 'ran',
             subagentID: 7,
-            running: live
-                ? const WireRunning(target: 'the callers scan')
-                : null,
-            calls: const [
+            calls: [
               WireCall(
                 callID: 'c1',
                 target: 'the callers scan',
-                summaryLine: 'running the scan',
+                summaryLine: 'started as subagent 7',
               ),
             ],
+          ),
+        ),
+        WireNode(
+          id: 'band',
+          kind: 'band',
+          band: WireBand(
+            done: 0,
+            total: 0,
+            entities: live
+                ? const [
+                    WireBandEntity(
+                      ref: 'sub:7',
+                      label: '#7 Subagent',
+                      detail: 'Reading the callers',
+                    ),
+                  ]
+                : null,
           ),
         ),
         if (completion != null)
@@ -110,6 +128,10 @@ void main() {
   test('a child no completion names is running, and can be steered', () {
     final model = build();
 
+    // The row that started the child is a finished `agent.run` call: the agent
+    // dispatched the child and returned, so the row cannot say the child is
+    // live — the band can, and that is what the state reads.
+    expect(model.startingRow?.tool?.running, isNull);
     expect(model.state, ChildState.running);
     expect(model.canSteer, isTrue);
     expect(model.stateWords, 'Running');
@@ -118,10 +140,10 @@ void main() {
     expect(model.label, 'Subagent');
   });
 
-  test('a row that stopped without a completion is not live', () async {
-    // A cancelled parent turn or a bridge restart leaves the row's `running`
-    // absent and no completion behind: Steer and Cancel would be sent to a
-    // child nothing is working on (agent control, decision 2).
+  test('a child the band no longer lists is not live', () async {
+    // A cancelled parent turn or a bridge restart drops the child from the
+    // agent's running cards: Steer and Cancel would be sent to a child nothing
+    // is working on (agent control, decision 2).
     final model = ChildThreadModel(
       sessionId: 's-1',
       subagentId: 7,
@@ -143,7 +165,7 @@ void main() {
     expect(cancels, isEmpty);
   });
 
-  test('a child whose starting row was compacted away is not live', () {
+  test('a child whose transcript no longer carries the band is not live', () {
     final model = ChildThreadModel(
       sessionId: 's-1',
       subagentId: 7,

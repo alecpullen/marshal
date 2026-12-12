@@ -22,57 +22,75 @@ void main() {
     lastActive: DateTime.utc(2026, 11, 17, 4, 10),
   );
 
-  /// The parent's transcript: one step, one tool row that started subagent 7.
-  /// [live] says whether that row still runs, which a live child needs.
-  StackSnapshot parentSnapshot({
-    WireCompletion? done,
-    bool live = true,
-  }) => StackSnapshot(
-    sessionID: 's-1',
-    rev: 4,
-    roots: const ['turn:1'],
-    nodes: [
-      WireNode(
-        id: 'turn:1',
-        kind: 'turn',
-        children: ['step:1', if (done != null) 'completion:1'],
-      ),
-      const WireNode(
-        id: 'step:1',
-        kind: 'step',
-        parent: 'turn:1',
-        children: ['tool:1'],
-        step: WireStep(headline: 'Fanned out to a subagent', startedAt: 1000),
-      ),
-      WireNode(
-        id: 'tool:1',
-        kind: 'tool',
-        parent: 'step:1',
-        live: live,
-        tool: WireTool(
-          name: 'subagent',
-          display: 'Subagent',
-          verb: 'ran',
-          subagentID: 7,
-          running: live ? const WireRunning(target: 'the callers scan') : null,
-          calls: const [
-            WireCall(
-              callID: 'c1',
-              target: 'the callers scan',
-              summaryLine: 'running the scan',
+  /// The parent's transcript: one step and the finished `agent.run` row that
+  /// started subagent 7, plus — while [live] — the band's running card for it.
+  /// The row cannot say the child is working: the call returned when the child
+  /// started, and the band is the agent's own list of what is still running.
+  StackSnapshot parentSnapshot({WireCompletion? done, bool live = true}) =>
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 4,
+        roots: const ['turn:1'],
+        nodes: [
+          WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['step:1', if (done != null) 'completion:1'],
+          ),
+          const WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            children: ['tool:1'],
+            step: WireStep(
+              headline: 'Fanned out to a subagent',
+              startedAt: 1000,
             ),
-          ],
-        ),
-      ),
-      if (done != null)
-        WireNode(
-          id: 'completion:1',
-          kind: 'completion',
-          parent: 'turn:1',
-          completion: done,
-        ),
-    ],
-  );
+          ),
+          const WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'agent.run',
+              display: 'Subagent',
+              verb: 'ran',
+              subagentID: 7,
+              calls: [
+                WireCall(
+                  callID: 'c1',
+                  target: 'the callers scan',
+                  summaryLine: 'started as subagent 7',
+                ),
+              ],
+            ),
+          ),
+          WireNode(
+            id: 'band',
+            kind: 'band',
+            band: WireBand(
+              done: 0,
+              total: 0,
+              entities: live
+                  ? const [
+                      WireBandEntity(
+                        ref: 'sub:7',
+                        label: '#7 Subagent',
+                        detail: 'Reading the callers',
+                      ),
+                    ]
+                  : null,
+            ),
+          ),
+          if (done != null)
+            WireNode(
+              id: 'completion:1',
+              kind: 'completion',
+              parent: 'turn:1',
+              completion: done,
+            ),
+        ],
+      );
 
   StackSnapshot childSnapshot() => const StackSnapshot(
     sessionID: 's-1',
@@ -140,9 +158,7 @@ void main() {
     expect(opened, [7]);
   });
 
-  testWidgets('back returns to the row that started the subagent', (
-    tester,
-  ) async {
+  testWidgets('back returns to the starting row', (tester) async {
     var back = 0;
     await pump(
       tester,
@@ -170,9 +186,7 @@ void main() {
     expect(back, 1);
   });
 
-  testWidgets('a finished subagent says so, and offers no steer', (
-    tester,
-  ) async {
+  testWidgets('a finished subagent offers neither', (tester) async {
     await pump(
       tester,
       ThreadScreen(
@@ -198,9 +212,7 @@ void main() {
     expect(find.text('Running'), findsNothing);
   });
 
-  testWidgets('the composer steers the subagent, and says it was queued', (
-    tester,
-  ) async {
+  testWidgets('a steer is queued, not done', (tester) async {
     final steered = <String>[];
     await pump(
       tester,
@@ -267,9 +279,7 @@ void main() {
     expect(find.byType(EditableText), findsNothing);
   });
 
-  testWidgets('cancel is offered while running, and stopping takes it away', (
-    tester,
-  ) async {
+  testWidgets('cancel shows stopping until the completion', (tester) async {
     var cancels = 0;
     await pump(
       tester,

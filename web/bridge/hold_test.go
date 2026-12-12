@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"marshal/web/bridge/contract"
 )
 
 // holdRecorder records every session/hold the bridge sends, and can refuse
@@ -194,9 +196,73 @@ func TestPersonHoldEndsWhenTheChildRestarts(t *testing.T) {
 	if e.f.agentHeld(e.id) {
 		t.Fatal("a restarted child is still reported held")
 	}
+	// The Studio is told, or it would keep the last delta it saw: its thread
+	// would still say "Held by you" and offer a Resume that sends nothing.
+	deltas := holdDeltas(e.f)
+	if len(deltas) == 0 {
+		t.Fatal("the restart told nobody the hold ended")
+	}
+	last := deltas[len(deltas)-1]
+	if last.Held == nil || *last.Held {
+		t.Fatalf("last hold delta = held %v, want held false", last.Held)
+	}
 	if held, by, err := e.f.SetPersonHold(e.id, true); err != nil || !held || by != "person" {
 		t.Fatalf("hold after the restart = held %v by %q err %v, want a fresh hold", held, by, err)
 	}
+	if got := r.all(); len(got) != 2 || !got[0] || !got[1] {
+		t.Fatalf("hold calls = %v, want [true true]", got)
+	}
+}
+
+// holdDeltas is every hold delta the fleet published, oldest first.
+func holdDeltas(f *Fleet) []contract.FleetDelta {
+	var out []contract.FleetDelta
+	for _, e := range f.fleetLog.Tail(fleetStreamKey) {
+		var d contract.FleetDelta
+		if json.Unmarshal(e.Data, &d) == nil && d.Kind == "hold" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// TestRestartResetsAnOpenTerminalsWant pins the other half of the restart: an
+// open terminal believed it held the old process, so its own want is cleared
+// with the record, and the next keystroke takes a hold on the replacement
+// rather than typing into an agent it believes is already held.
+func TestRestartResetsAnOpenTerminalsWant(t *testing.T) {
+	e, r := newHoldEnv(t)
+
+	// The terminal is open and holding, as it is after someone typed.
+	t0 := &terminal{id: "t-1", owner: e.id, agentID: e.id, want: true, held: true}
+	st := e.f.terminals()
+	st.mu.Lock()
+	st.byID[e.id] = append(st.byID[e.id], t0)
+	st.mu.Unlock()
+	// A fake shell has no process, so it leaves the registry before the
+	// fleet's own cleanup closes every real one.
+	t.Cleanup(func() { st.remove(t0) })
+	h := e.f.holdFor(e.id)
+	h.mu.Lock()
+	h.terminals["t-1"] = true
+	h.lastBy = "terminal"
+	h.mu.Unlock()
+	e.f.syncAgentHold(e.id)
+	if got := r.all(); len(got) != 1 || !got[0] {
+		t.Fatalf("hold calls = %v, want [true]", got)
+	}
+
+	e.f.forgetHold(e.id)
+
+	t0.mu.Lock()
+	want, held := t0.want, t0.held
+	t0.mu.Unlock()
+	if want || held {
+		t.Fatalf("the terminal still holds the old process: want=%v held=%v", want, held)
+	}
+	// The next keystroke's own path: its want is taken again and the new
+	// process is told, because the fresh record has acknowledged nothing.
+	terminalWants(t, e, "t-1")
 	if got := r.all(); len(got) != 2 || !got[0] || !got[1] {
 		t.Fatalf("hold calls = %v, want [true true]", got)
 	}

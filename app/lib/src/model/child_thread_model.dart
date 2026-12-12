@@ -109,26 +109,38 @@ class ChildThreadModel extends ChangeNotifier {
 
   /// Where the child stands.
   ///
-  /// A child is live while the row that started it is running and no
-  /// completion names it (agent control, decision 2). A row that stopped
-  /// without a completion — a cancelled parent turn, a bridge restart, or a
-  /// parent whose transcript was compacted away — is not live: offering Steer
-  /// and Cancel there would send them to a child nothing is running.
+  /// A child is live while the agent still lists it as a running card and no
+  /// completion names it (agent control, decision 2). The band is that list —
+  /// the same one the TUI's pinned cards read — and it is the only evidence
+  /// the agent reports: the row that started the child is a finished
+  /// `agent.run` call from the moment the child is dispatched, so it says
+  /// nothing about whether the child is still working.
   ChildState get state {
     final done = completion;
     if (done != null) {
       return done.failed == true ? ChildState.failed : ChildState.finished;
     }
     // A cancel was acknowledged and its completion has not arrived: the child
-    // is stopping, never stopped, whatever the row says.
+    // is stopping, never stopped, whatever the band says.
     if (_cancelRequested) return ChildState.stopping;
     return _live ? ChildState.running : ChildState.finished;
   }
 
-  /// Whether the row that started the child still says it is running. The
-  /// bridge reports that on the row (`WireTool.running`), so its absence is
-  /// the only evidence there is that nothing is working on the child.
-  bool get _live => startingRow?.tool?.running != null;
+  /// Whether the agent still lists the child as a running card.
+  ///
+  /// The band's entities are `sub:<id>` for a running child
+  /// (`internal/viewmodel/band.go`), so a child the agent has stopped
+  /// listing — finished, cancelled, or lost with the parent turn — is not
+  /// live, and neither is one whose parent transcript no longer carries the
+  /// band at all.
+  bool get _live {
+    for (final node in parent.nodes) {
+      for (final entity in node.band?.entities ?? const <WireBandEntity>[]) {
+        if (entity.ref == 'sub:$subagentId') return true;
+      }
+    }
+    return false;
+  }
 
   /// The state as the words the screen shows under the breadcrumb.
   String get stateWords => switch (state) {

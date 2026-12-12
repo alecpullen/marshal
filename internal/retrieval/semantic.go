@@ -18,6 +18,7 @@ type SemanticSource struct {
 	cache       []db.VectorRow
 	cacheGen    int64  // maxID last loaded
 	cacheN      int    // count last loaded
+	cacheVecs   int    // embeddings for cacheModel last loaded
 	cacheModel  string // embedder model when cache was built
 	cacheLoaded bool   // true once cache has been populated (even if empty)
 	embedder    embedding.Embedder
@@ -65,13 +66,25 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 
 	model := s.embedder.Model()
 
-	// Full reload on first load or model change.
+	// Vector writes move no chunk generation: the indexer writes a file's
+	// chunks first and its embeddings second, so the embeddings can land after
+	// a reader has already stamped the cache with the new chunk generation.
+	// Counting them makes that window visible — and a change forces the full
+	// reload the incremental path cannot give, because LoadVectorsSince skips
+	// the very ids that were inserted before their vectors arrived.
+	vectors, err := s.db.CountModelVectors(s.projectID, model)
+	if err != nil {
+		return nil, err
+	}
+
+	// Full reload on first load, model change, or embeddings that landed after
+	// the cache was built.
 	//
 	// Note: LoadVectorsSince relies on chunks.id being monotonically increasing
 	// (enforced by the chunks table's AUTOINCREMENT primary key), so changed
 	// files always receive IDs greater than the previous max and the incremental
 	// path can safely load only rows with id > cacheGen.
-	if !s.cacheLoaded || model != s.cacheModel {
+	if !s.cacheLoaded || model != s.cacheModel || vectors != s.cacheVecs {
 		rows, err := s.db.LoadVectors(s.projectID, model)
 		if err != nil {
 			return nil, err
@@ -79,6 +92,7 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 		s.cache = rows
 		s.cacheN = count
 		s.cacheGen = maxID
+		s.cacheVecs = vectors
 		s.cacheModel = model
 		s.cacheLoaded = true
 		return s.cacheCopy(), nil
@@ -131,6 +145,7 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 	s.cache = append(filtered, newRows...)
 	s.cacheN = count
 	s.cacheGen = maxID
+	s.cacheVecs = vectors
 	s.cacheModel = model
 	return s.cacheCopy(), nil
 }

@@ -82,9 +82,10 @@ Future<void> showApproveTogetherSheet(
 /// happened to each order as the programme ran.
 ///
 /// A submission's drafts are one group under its title, in the submission's
-/// order, with **Approve all** — the same programme over that group. A group
-/// that holds fewer drafts than the submission carried says how many of them
-/// remain, because a draft deleted elsewhere is a fact the person needs.
+/// order. The sheet offers **Approve all** for every remaining unapproved draft
+/// (and **Approve group** per submission when more than one group is shown). A
+/// group that holds fewer drafts than the submission carried says how many of
+/// them remain, because a draft deleted elsewhere is a fact the person needs.
 ///
 /// The programme is the model's: it approves needs first, stops at the first
 /// refusal and leaves the rest waiting, so a partial result says how many were
@@ -163,7 +164,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
     super.didUpdateWidget(oldWidget);
     // The caller's list is the source of truth: a poll, or an approval the
     // sheet did not run, replaces what the rows show. A row the programme
-    // decided stays with its step, though approving it took it out of the
+    // approved stays with its step, though approving it took it out of the
     // drafts: that is the receipt of what the person asked for.
     if (!identical(oldWidget.drafts, widget.drafts)) {
       final fresh = {for (final draft in widget.drafts) draft.id: draft};
@@ -171,22 +172,27 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
         for (final held in _drafts)
           if (fresh.remove(held.id) case final draft?)
             draft
-          else if (_steps.containsKey(held.id))
+          else if (_isApproved(held.id))
             held,
         ...fresh.values,
       ];
       _drafts = next;
-      _selected.removeWhere((id) => !_ids.contains(id));
+      _selected.removeWhere((id) => !_ids.contains(id) || _isApproved(id));
     }
   }
 
   Set<String> get _ids => {for (final draft in _drafts) draft.id};
 
+  bool _isApproved(String id) =>
+      _steps[id]?.state == ProgrammeStepState.approved;
+
   /// Selects one submission's drafts, which is how an ask opens the sheet.
   void _select(String? submissionID) {
     if (submissionID == null) return;
     for (final draft in _drafts) {
-      if (draft.submission?.id == submissionID) _selected.add(draft.id);
+      if (draft.submission?.id == submissionID && !_isApproved(draft.id)) {
+        _selected.add(draft.id);
+      }
     }
   }
 
@@ -210,29 +216,75 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
     return groups;
   }
 
-  /// The selected ids in the order the sheet lists them.
+  /// All unapproved draft ids in the order the sheet lists them.
+  List<String> get _unapprovedInOrder => [
+    for (final group in _groups)
+      for (final draft in group.drafts)
+        if (!_isApproved(draft.id)) draft.id,
+  ];
+
+  /// The selected unapproved ids in the order the sheet lists them.
   List<String> get _selectedInOrder => [
     for (final group in _groups)
       for (final draft in group.drafts)
-        if (_selected.contains(draft.id)) draft.id,
+        if (_selected.contains(draft.id) && !_isApproved(draft.id)) draft.id,
   ];
 
   /// Runs the programme: one step per order as the bridge decides it.
   Future<void> _run(List<String> ids) async {
     if (_running || ids.isEmpty) return;
+    final plan = List.of(ids);
     setState(() {
       _running = true;
-      _ran = List.of(ids);
-      _steps.clear();
+      _ran = plan;
       _error = null;
+      _steps.removeWhere(
+        (_, step) => step.state != ProgrammeStepState.approved,
+      );
+      for (final id in plan) {
+        if (!_isApproved(id)) {
+          _steps[id] = ProgrammeStep(
+            itemID: id,
+            state: ProgrammeStepState.waiting,
+          );
+        }
+      }
     });
     try {
-      await for (final step in widget.approve(ids)) {
+      await for (final step in widget.approve(plan)) {
         if (!mounted) return;
-        setState(() => _steps[step.itemID] = step);
+        setState(() {
+          _steps[step.itemID] = step;
+          if (step.state == ProgrammeStepState.approved) {
+            _selected.remove(step.itemID);
+          }
+        });
+      }
+      if (!mounted) return;
+      final hasRefused = plan.any(
+        (id) => _steps[id]?.state == ProgrammeStepState.refused,
+      );
+      final hasWaiting = plan.any(
+        (id) => _steps[id]?.state == ProgrammeStepState.waiting,
+      );
+      if (!hasRefused && hasWaiting) {
+        setState(() {
+          _steps.removeWhere(
+            (id, step) =>
+                plan.contains(id) && step.state == ProgrammeStepState.waiting,
+          );
+          _error = 'Approval did not finish for all selected drafts.';
+        });
       }
     } catch (error) {
-      if (mounted) setState(() => _error = describeFailure(error));
+      if (mounted) {
+        setState(() {
+          _steps.removeWhere(
+            (_, step) => step.state == ProgrammeStepState.waiting,
+          );
+          _error = describeFailure(error);
+        });
+      }
     } finally {
       if (mounted) setState(() => _running = false);
     }
@@ -298,6 +350,9 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
         ),
       );
     }
+    final groups = _groups;
+    final selected = _selectedInOrder;
+    final unapproved = _unapprovedInOrder;
     final result = _result(context);
     final error = _error;
     return Column(
@@ -319,16 +374,34 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
         if (result != null) ...[const SizedBox(height: Space.s12), result],
         if (error != null) ...[
           const SizedBox(height: Space.s8),
-          Text(error, style: e.small.tint(e.err)),
+          Box(
+            tone: BoxTone.failing,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s2),
+                  child: Icon(
+                    Glyphs.xmark_circle_fill,
+                    size: Sizes.iconInline,
+                    color: e.err,
+                  ),
+                ),
+                const SizedBox(width: Space.s8),
+                Expanded(child: Text(error, style: e.small.tint(e.err))),
+              ],
+            ),
+          ),
         ],
-        for (final group in _groups) ...[
+        for (final group in groups) ...[
           const SizedBox(height: Space.s16),
-          _group(context, group),
+          _group(context, group, multiGroup: groups.length > 1),
         ],
         const SizedBox(height: Space.s16),
         // The sheet's actions sit with the programme's progress they report
-        // to: a run in flight is acknowledged at once, and a partial result
-        // keeps the sheet open on the rows it decided.
+        // to: a run in flight is acknowledged at once, already-approved drafts
+        // are excluded, and a partial result keeps the sheet open on the rows
+        // it decided.
         Wrap(
           spacing: Space.s8,
           runSpacing: Space.s8,
@@ -336,12 +409,16 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
             Btn.primary(
               _running
                   ? 'Approving…'
-                  : (_selected.isEmpty
+                  : (selected.isEmpty
                         ? 'Approve the selected'
-                        : 'Approve the ${_selected.length} selected'),
-              onTap: _running || _selected.isEmpty
+                        : 'Approve the ${selected.length} selected'),
+              onTap: _running || selected.isEmpty ? null : () => _run(selected),
+            ),
+            Btn(
+              'Approve all',
+              onTap: _running || unapproved.isEmpty
                   ? null
-                  : () => _run(_selectedInOrder),
+                  : () => _run(unapproved),
             ),
             Btn(
               'Close',
@@ -353,8 +430,9 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
     );
   }
 
-  /// What a programme that stopped part way says: how many were approved, and
-  /// the action that starts the same programme again to continue.
+  /// What a finished or interrupted programme says: how many were approved,
+  /// why it stopped when refused, and the action that starts an interrupted
+  /// programme again to continue.
   ///
   /// A refusal is what makes it partial (spec §5.3), even when it came first
   /// and nothing was approved: a programme that stopped at its first item is
@@ -362,35 +440,97 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   Widget? _result(BuildContext context) {
     final e = Ember.of(context);
     final ran = _ran;
-    if (ran == null || ran.isEmpty) return null;
-    final approved = _steps.values
-        .where((step) => step.state == ProgrammeStepState.approved)
-        .length;
-    final refused = _steps.values.any(
-      (step) => step.state == ProgrammeStepState.refused,
-    );
-    if (!refused || approved == ran.length) return null;
-    return Column(
+    if (_running || ran == null || ran.isEmpty) return null;
+    final approved = [
+      for (final id in ran)
+        if (_steps[id]?.state == ProgrammeStepState.approved) id,
+    ].length;
+    final refusedStep = ran
+        .map((id) => _steps[id])
+        .whereType<ProgrammeStep>()
+        .where((step) => step.state == ProgrammeStepState.refused)
+        .firstOrNull;
+    if (refusedStep != null) {
+      final reason = refusedStep.failure?.trim();
+      final detail = (reason == null || reason.isEmpty)
+          ? 'Approval stopped: the bridge refused it.'
+          : 'Approval stopped: $reason';
+      final retryIds = [
+        for (final id in ran)
+          if (_ids.contains(id)) id,
+      ];
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$approved of ${ran.length} approved',
+            style: e.bodyStrong.tint(approved > 0 ? e.ok : e.err),
+          ),
+          const SizedBox(height: Space.s4),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s2),
+                child: Icon(
+                  Glyphs.xmark_circle_fill,
+                  size: Sizes.iconInline,
+                  color: e.err,
+                ),
+              ),
+              const SizedBox(width: Space.s4),
+              Expanded(child: Text(detail, style: e.small.tint(e.err))),
+            ],
+          ),
+          if (retryIds.any((id) => !_isApproved(id))) ...[
+            const SizedBox(height: Space.s8),
+            Btn(
+              'Approve the rest',
+              onTap: _running ? null : () => _run(retryIds),
+            ),
+          ],
+        ],
+      );
+    }
+    if (approved == 0) return null;
+    return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          '$approved of ${ran.length} approved',
-          style: e.bodyStrong.tint(e.ok),
+        Padding(
+          padding: const EdgeInsets.only(top: Space.s2),
+          child: Icon(
+            Glyphs.checkmark_circle_fill,
+            size: Sizes.iconInline,
+            color: e.ok,
+          ),
         ),
-        const SizedBox(height: Space.s8),
-        Btn('Approve the rest', onTap: _running ? null : () => _run(ran)),
+        const SizedBox(width: Space.s8),
+        Expanded(
+          child: Text(
+            '$approved of ${ran.length} approved',
+            style: e.bodyStrong.tint(e.ok),
+          ),
+        ),
       ],
     );
   }
 
   /// One group: a submission's drafts under its title, or the drafts made
-  /// alone. A submission group offers **Approve all**, which is the programme
-  /// over the group in the submission's order.
-  Widget _group(BuildContext context, _DraftGroup group) {
+  /// alone. When more than one group is shown, a submission group offers
+  /// **Approve group** over its remaining unapproved drafts in position order.
+  Widget _group(
+    BuildContext context,
+    _DraftGroup group, {
+    required bool multiGroup,
+  }) {
     final e = Ember.of(context);
     final submission = group.submission;
     final missing = submission != null && group.drafts.length < submission.size;
+    final groupUnapproved = [
+      for (final draft in group.drafts)
+        if (!_isApproved(draft.id)) draft.id,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -418,15 +558,15 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
             ],
           ),
         ),
-        if (submission != null) ...[
+        if (submission != null && multiGroup) ...[
           const SizedBox(height: Space.s8),
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: Btn(
-              'Approve all',
-              onTap: _running
+              'Approve group',
+              onTap: _running || groupUnapproved.isEmpty
                   ? null
-                  : () => _run([for (final draft in group.drafts) draft.id]),
+                  : () => _run(groupUnapproved),
             ),
           ),
         ],
@@ -441,7 +581,8 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   /// at twice its size a second button would leave the title no room.
   Widget _row(BuildContext context, ApproveDraft draft) {
     final e = Ember.of(context);
-    final chosen = _selected.contains(draft.id);
+    final approved = _isApproved(draft.id);
+    final chosen = !approved && _selected.contains(draft.id);
     final step = _steps[draft.id];
     final edges = _edgesWords(draft);
     final edit = widget.onEditEdges;
@@ -457,18 +598,20 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Btn(
-                chosen ? 'Selected' : 'Select',
-                icon: chosen ? Glyphs.checkmark : null,
-                onTap: _running
-                    ? null
-                    : () => setState(() {
-                        if (!_selected.remove(draft.id)) {
-                          _selected.add(draft.id);
-                        }
-                      }),
-              ),
-              const SizedBox(width: Space.s12),
+              if (!approved) ...[
+                Btn(
+                  chosen ? 'Selected' : 'Select',
+                  icon: chosen ? Glyphs.checkmark : null,
+                  onTap: _running
+                      ? null
+                      : () => setState(() {
+                          if (!_selected.remove(draft.id)) {
+                            _selected.add(draft.id);
+                          }
+                        }),
+                ),
+                const SizedBox(width: Space.s12),
+              ],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -487,7 +630,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
               ),
             ],
           ),
-          if (step != null || edit != null) ...[
+          if (step != null || (edit != null && !approved)) ...[
             const SizedBox(height: Space.s4),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -497,7 +640,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                       ? const SizedBox.shrink()
                       : _step(context, step),
                 ),
-                if (edit != null) ...[
+                if (edit != null && !approved) ...[
                   const SizedBox(width: Space.s8),
                   Btn(
                     'Edges',
@@ -516,6 +659,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   /// mark: waiting its turn, approved, or refused in the bridge's words.
   Widget _step(BuildContext context, ProgrammeStep step) {
     final e = Ember.of(context);
+    final reason = step.failure?.trim();
     final (icon, ink, words) = switch (step.state) {
       ProgrammeStepState.waiting => (null, e.muted, 'Waiting its turn'),
       ProgrammeStepState.approved => (
@@ -526,7 +670,9 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
       ProgrammeStepState.refused => (
         Glyphs.xmark_circle_fill,
         e.err,
-        'Refused: ${step.failure ?? 'the bridge refused it'}',
+        (reason == null || reason.isEmpty)
+            ? 'Refused: the bridge refused it'
+            : 'Refused: $reason',
       ),
     };
     return Row(

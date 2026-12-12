@@ -1,0 +1,933 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/event_stream.dart';
+import 'package:marshal_app/src/client/transport.dart';
+
+import 'client_calls.dart';
+
+/// Every route the client builds, recorded from the client itself.
+///
+/// The record is the input of `web/bridge/studio_requests_test.go`, which
+/// replays each one against the routes the bridge actually registers. A path,
+/// a method or a body that no route accepts fails there, before a person
+/// reaches it — the class of fault a fake bridge cannot catch, because a fake
+/// answers what the client expects rather than what the bridge serves.
+void main() {
+  test('every client request is recorded', () async {
+    final transport = RecordingTransport();
+    final recorder = Recorder(transport);
+    await callEveryMethod(recorder, BridgeClient(transport));
+
+    final records = recorder.records
+      ..sort((a, b) {
+        final byMethod = (a['method'] as String).compareTo(
+          b['method'] as String,
+        );
+        if (byMethod != 0) return byMethod;
+        final byHttp = (a['http'] as String).compareTo(b['http'] as String);
+        if (byHttp != 0) return byHttp;
+        return (a['path'] as String).compareTo(b['path'] as String);
+      });
+    final encoded = '${const JsonEncoder.withIndent('  ').convert(records)}\n';
+
+    final file = File(requestsFile);
+    if (Platform.environment['UPDATE_STUDIO_REQUESTS'] == '1') {
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(encoded);
+      return;
+    }
+    if (!file.existsSync()) {
+      fail(
+        '$requestsFile is missing; regenerate it with '
+        'UPDATE_STUDIO_REQUESTS=1 flutter test test/client/requests_test.dart',
+      );
+    }
+    expect(
+      file.readAsStringSync(),
+      encoded,
+      reason:
+          'the client\'s requests moved. Regenerate the record with '
+          'UPDATE_STUDIO_REQUESTS=1 flutter test test/client/requests_test.dart '
+          'and read the diff: every changed line is a route the bridge must '
+          'still accept.',
+    );
+  });
+
+  test('every client method is listed', () {
+    final source = File('lib/src/client/bridge_client.dart').readAsStringSync();
+    final declared = {
+      for (final match in RegExp(
+        r'^  (?:Future<.+>|EventStream) ([A-Za-z][A-Za-z0-9_]*)\(',
+        multiLine: true,
+      ).allMatches(source))
+        match.group(1)!,
+    };
+
+    final unlisted = declared.difference(clientCalls.keys.toSet());
+    expect(
+      unlisted,
+      isEmpty,
+      reason:
+          'these client methods are in no entry of client_calls.dart: '
+          '${unlisted.join(', ')}. Say how the live suite covers each one, or '
+          'why it cannot.',
+    );
+    final stale = clientCalls.keys.toSet().difference(declared);
+    expect(
+      stale,
+      isEmpty,
+      reason:
+          'these client_calls.dart entries name no method on BridgeClient: '
+          '${stale.join(', ')}',
+    );
+  });
+
+  test('every call is covered or explained', () {
+    final unexplained = clientCalls.entries
+        .where((entry) => entry.value.trim().isEmpty)
+        .map((entry) => entry.key)
+        .toList();
+    expect(
+      unexplained,
+      isEmpty,
+      reason: 'these calls say nothing about their coverage: $unexplained',
+    );
+    final bare = clientCalls.entries
+        .where(
+          (entry) =>
+              !entry.value.startsWith('live/') &&
+              !entry.value.startsWith('requests only: '),
+        )
+        .map((entry) => '${entry.key}: ${entry.value}')
+        .toList();
+    expect(
+      bare,
+      isEmpty,
+      reason:
+          'a coverage entry is either the live test file that calls it or a '
+          'reason beginning "requests only: " (decision 3): $bare',
+    );
+  });
+}
+
+/// The record's path, relative to the app directory `flutter test` runs in.
+const requestsFile = '../web/bridge/testdata/studio_requests.json';
+
+/// A transport that keeps every request and answers a status no route uses,
+/// so a call stops before it decodes and the record is all the test needs.
+class RecordingTransport implements Transport {
+  final List<Request> requests = [];
+
+  @override
+  Future<Response> send(Request request) async {
+    requests.add(request);
+    return const Response(status: 599, body: 'recorded');
+  }
+
+  @override
+  Stream<String> lines(Request request) async* {
+    requests.add(request);
+    throw bridgeFailure(599, 'recorded');
+  }
+}
+
+/// Attributes each request to the client method that made it.
+class Recorder {
+  Recorder(this.transport);
+
+  final RecordingTransport transport;
+  final List<Map<String, dynamic>> records = [];
+
+  /// Calls one client method and records the requests it made.
+  Future<void> call(String name, Future<Object?> Function() run) async {
+    final before = transport.requests.length;
+    try {
+      await run();
+    } catch (_) {
+      // Every call fails at the recorded status: the request is the point,
+      // not the answer the client would have decoded.
+    }
+    _collect(name, transport.requests.sublist(before));
+  }
+
+  /// Starts one stream long enough to record its request, then stops it.
+  Future<void> stream(String name, EventStream events) async {
+    final before = transport.requests.length;
+    events.start();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    events.stop();
+    _collect(name, transport.requests.sublist(before));
+  }
+
+  void _collect(String name, List<Request> made) {
+    expect(made, isNotEmpty, reason: '$name sent no request');
+    for (final request in made) {
+      records.add({
+        'method': name,
+        'http': request.method,
+        'path': request.path,
+        'query': request.query.keys.toList()..sort(),
+        'body': _bodyKeys(request.body),
+      });
+    }
+  }
+
+  /// A body's top-level keys, as they reach the wire. A route reads the body,
+  /// so the record names what the client states rather than how it built it.
+  static List<String> _bodyKeys(Object? body) {
+    if (body == null) return const [];
+    final decoded = jsonDecode(jsonEncode(body));
+    if (decoded is Map<String, dynamic>) return decoded.keys.toList()..sort();
+    return const ['<not an object>'];
+  }
+}
+
+/// Calls every method [BridgeClient] declares once, with placeholder
+/// arguments: the values only have to be encoded, not to exist on a host.
+Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
+  const root = '/root';
+  const id = 'id-1';
+
+  // The daemon and its hosts.
+  await r.call('daemon', c.daemon);
+  await r.call('startDrain', () => c.startDrain('inst-1', 'target-1', 1));
+  await r.call('withdrawDrain', () => c.withdrawDrain('inst-1', 'drain-1'));
+  await r.call('hosts', c.hosts);
+  await r.call(
+    'addHost',
+    () => c.addHost(const HostAdd(name: 'host-1', ssh: 'me@host-1')),
+  );
+  await r.call('removeHost', () => c.removeHost('host-1'));
+
+  // Projects and the needs-you queue.
+  await r.call('agents', c.agents);
+  await r.call('projects', c.projects);
+  await r.call('newProjectOptions', c.newProjectOptions);
+  await r.call(
+    'createProject',
+    () => c.createProject(
+      const NewProjectRequest(kind: NewProjectKind.newProjectBlank, root: root),
+    ),
+  );
+  await r.call('projectCreation', () => c.projectCreation(id));
+  await r.call('inbox', c.inbox);
+  await r.call('pending', c.pending);
+  await r.call(
+    'answerPermission',
+    () => c.answerPermission('tool-1', const Decision(approved: true)),
+  );
+  await r.call(
+    'answerQuestion',
+    () => c.answerQuestion('question-1', const Answers()),
+  );
+  await r.call('approveIntake', () => c.approveIntake(id));
+  await r.call('denyIntake', () => c.denyIntake(id));
+
+  // Budgets, usage and the state directory.
+  await r.call('budgets', c.budgets);
+  await r.call('usage', c.usage);
+  await r.call('audit', c.audit);
+  await r.call('disk', c.disk);
+  await r.call('prune', c.prune);
+
+  // Notifications and Web Push.
+  await r.call('notifications', c.notifications);
+  await r.call(
+    'saveNotifications',
+    () => c.saveNotifications(const NotifyConfig(webhooks: [])),
+  );
+  await r.call('testNotifications', c.testNotifications);
+  await r.call('notificationTest', () => c.notificationTest('test-1'));
+  await r.call('notificationOccurrences', c.notificationOccurrences);
+  await r.call(
+    'notificationOccurrence',
+    () => c.notificationOccurrence('occurrence-1'),
+  );
+  await r.call('pushConfig', c.pushConfig);
+  await r.call(
+    'subscribePush',
+    () => c.subscribePush(
+      const PushRegistration(
+        subscription: PushSubscription(
+          endpoint: 'https://push.invalid/device-1',
+          keys: PushKey(p256DH: 'key', auth: 'auth'),
+        ),
+        name: 'laptop',
+        events: [],
+      ),
+    ),
+  );
+  await r.call(
+    'savePushDevice',
+    () => c.savePushDevice(
+      'device-1',
+      const PushDeviceEdit(name: 'laptop', events: []),
+    ),
+  );
+  await r.call('removePushDevice', () => c.removePushDevice('device-1'));
+  await r.call('testPushDevice', () => c.testPushDevice('device-1'));
+  await r.call('rotatePushKey', c.rotatePushKey);
+
+  // Status links and recent prompts.
+  await r.call('statusLinks', c.statusLinks);
+  await r.call('createStatusLink', () => c.createStatusLink('agent-1'));
+  await r.call('revokeStatusLink', () => c.revokeStatusLink('link-1'));
+  await r.call('recentPrompts', c.recentPrompts);
+
+  // Recipes, issues and the fleet stream.
+  await r.call('recipes', c.recipes);
+  await r.call('issues', () => c.issues('repo-1'));
+  await r.stream('fleetEvents', c.fleetEvents());
+
+  // Pull requests.
+  await r.call('pulls', c.pulls);
+  await r.call('pull', () => c.pull('pull-1'));
+  await r.call(
+    'fixPull',
+    () => c.fixPull('pull-1', const PullFixRequest(check: 'lint')),
+  );
+  await r.call('stopPullFix', () => c.stopPullFix('pull-1'));
+  await r.call('mergeAgent', () => c.mergeAgent('agent-1'));
+
+  // The factory and the working drafts (F6).
+  await r.call(
+    'createFactoryItem',
+    () => c.createFactoryItem(_factoryCreate()),
+  );
+  await r.call('setProjectAutoFix', () => c.setProjectAutoFix(root, true));
+
+  // Schedules, recipes and watches.
+  await r.call('schedules', c.schedules);
+  await r.call(
+    'saveSchedule',
+    () => c.saveSchedule(
+      const Schedule(
+        id: 'schedule-1',
+        name: 'nightly',
+        recipe: 'review',
+        cron: '0 3 * * *',
+        enabled: true,
+        ownerID: 'owner-1',
+      ),
+    ),
+  );
+  await r.call('deleteSchedule', () => c.deleteSchedule('schedule-1'));
+  await r.call('runSchedule', () => c.runSchedule('schedule-1'));
+  await r.call(
+    'saveRecipe',
+    () => c.saveRecipe(
+      const Recipe(name: 'review', kind: 'prompt', prompt: 'review it'),
+    ),
+  );
+  await r.call('deleteRecipe', () => c.deleteRecipe('review'));
+  await r.call('copyRecipe', () => c.copyRecipe('review', 'review-copy'));
+  await r.call(
+    'runRecipe',
+    () => c.runRecipe(
+      'review',
+      const RecipeRun(project: root, repoID: '', ref: '', inputs: {}),
+    ),
+  );
+  await r.call('watches', c.watches);
+  await r.call(
+    'createWatch',
+    () => c.createWatch(
+      const WatchCreate(
+        spec: WatchSpec(
+          name: 'build',
+          kind: 'command',
+          command: 'go build ./...',
+          mode: 'once',
+          intervalMs: 1000,
+        ),
+      ),
+    ),
+  );
+  await r.call('stopWatch', () => c.stopWatch('bridge', 'watch-1'));
+  await r.call('undoReroute', () => c.undoReroute('reroute-1'));
+
+  // Bots: the review bot and the CI fixer (F7).
+  await r.call('projectDocument', () => c.projectDocument(root));
+  await r.call(
+    'putProjectDocument',
+    () =>
+        c.putProjectDocument(root, const ProjectDocument({'automations': {}})),
+  );
+  await r.call('reviewDrafts', c.reviewDrafts);
+  await r.call('reviewDraft', () => c.reviewDraft('draft-1'));
+  await r.call(
+    'editReviewDraft',
+    () => c.editReviewDraft('draft-1', findings: const [], summary: 'looks ok'),
+  );
+  await r.call('postReviewDraft', () => c.postReviewDraft('draft-1'));
+  await r.call('discardReviewDraft', () => c.discardReviewDraft('draft-1'));
+  await r.call('sendDraftToAuthor', () => c.sendDraftToAuthor('draft-1'));
+  await r.call(
+    'runReviewBot',
+    () => c.runReviewBot(repoID: 'repo-1', number: 7),
+  );
+  await r.call('ciHistory', c.ciHistory);
+  await r.call('ciHistoryEntry', () => c.ciHistoryEntry('entry-1'));
+  await r.call('issueWebhookSecret', () => c.issueWebhookSecret('repo-1'));
+
+  // Skills, plugins and memory.
+  await r.call('skills', () => c.skills(scope: 'user'));
+  await r.call(
+    'previewSkill',
+    () => c.previewSkill(const SkillStage(source: '/staged/skill')),
+  );
+  await r.call(
+    'confirmSkill',
+    () => c.confirmSkill(const SkillConfirm(stagingToken: 'stage-1')),
+  );
+  await r.call('discardSkill', () => c.discardSkill('stage-1'));
+  await r.call('removeSkill', () => c.removeSkill('skill-1', scope: 'user'));
+  await r.call('plugins', () => c.plugins(scope: 'user'));
+  await r.call(
+    'scanPlugin',
+    () => c.scanPlugin(const PluginStage(source: '/staged/plugin')),
+  );
+  await r.call(
+    'confirmPlugin',
+    () => c.confirmPlugin(const PluginConfirm(scanToken: 'scan-1')),
+  );
+  await r.call('discardPlugin', () => c.discardPlugin('scan-1'));
+  await r.call('removePlugin', () => c.removePlugin('plugin-1', scope: 'user'));
+  await r.call('memory', () => c.memory(project: root));
+  await r.call('deleteMemory', () => c.deleteMemory(1, project: root));
+  await r.call('memorySuggestions', () => c.memorySuggestions(project: root));
+  await r.call(
+    'promoteMemory',
+    () => c.promoteMemory(
+      1,
+      const MemoryPromote(scope: 'project'),
+      project: root,
+    ),
+  );
+  await r.call(
+    'setMemoryConfidence',
+    () => c.setMemoryConfidence(
+      1,
+      const MemoryConfidence(confidence: 'high'),
+      project: root,
+    ),
+  );
+
+  // MCP clients and the factory grants.
+  await r.call('clients', c.clients);
+  await r.call(
+    'createClient',
+    () => c.createClient(const CreateClientRequest(name: 'client-1')),
+  );
+  await r.call('deleteClient', () => c.deleteClient('client-1'));
+  await r.call('factoryGrant', () => c.factoryGrant('client-1', root));
+  await r.call(
+    'putFactoryGrant',
+    () => c.putFactoryGrant(
+      'client-1',
+      root,
+      const PutGrantRequest(
+        grant: MCPFactoryProjectGrant(
+          projectID: root,
+          read: true,
+          createDraft: true,
+          editDraft: true,
+          answerQuestion: true,
+          approveAndQueue: false,
+          approvalAuthority: ApprovalAuthority.approvalAuthorityUserDirected,
+        ),
+        version: '1',
+      ),
+    ),
+  );
+
+  // Repositories, credentials and models.
+  await r.call('repos', c.repos);
+  await r.call(
+    'registerRepo',
+    () => c.registerRepo(
+      const Repo(
+        id: 'repo-1',
+        url: 'https://example.invalid/repo.git',
+        ownerID: 'owner-1',
+      ),
+    ),
+  );
+  await r.call('removeRepo', () => c.removeRepo('repo-1'));
+  await r.call('credentials', c.credentials);
+  await r.call(
+    'putCredential',
+    () => c.putCredential(const CredentialInput(id: 'cred-1', kind: 'pat')),
+  );
+  await r.call('deleteCredential', () => c.deleteCredential('cred-1'));
+  await r.call('models', c.models);
+  await r.call(
+    'setProviders',
+    () => c.setProviders(const ProvidersUpdate(providers: {})),
+  );
+  await r.call('setProviderKey', () => c.setProviderKey('provider-1', 'key'));
+  await r.call('setRouting', () => c.setRouting(const RoutingUpdate()));
+  await r.call(
+    'setModelOverrides',
+    () => c.setModelOverrides(const ModelOverridesUpdate(overrides: {})),
+  );
+  await r.call('probeProvider', () => c.probeProvider('provider-1'));
+  await r.call(
+    'saveBudgets',
+    () => c.saveBudgets(
+      const Budgets(
+        dailyUSD: 10,
+        perAgentUSD: 2,
+        onDailyCap: 'pause',
+        onAgentCap: 'pause',
+      ),
+    ),
+  );
+
+  // External agents.
+  await r.call('externalAgents', c.externalAgents);
+  await r.call(
+    'setExternalAgents',
+    () => c.setExternalAgents(const ExternalAgentsUpdate(agents: {})),
+  );
+  await r.call(
+    'probeExternalAgent',
+    () => c.probeExternalAgent(const AgentProbeRequest()),
+  );
+  await r.call(
+    'allowExternalAgents',
+    () => c.allowExternalAgents(
+      const ExternalAgentsAllow(root: root, allowed: true),
+    ),
+  );
+  await r.call(
+    'setExternalAgentSecret',
+    () => c.setExternalAgentSecret('agent-1', 'TOKEN', 'value'),
+  );
+  await r.call(
+    'deleteExternalAgentSecret',
+    () => c.deleteExternalAgentSecret('agent-1', 'TOKEN'),
+  );
+  await r.call('agentRegistry', c.agentRegistry);
+  await r.call('fetchAgentRegistry', c.fetchAgentRegistry);
+  await r.call(
+    'installExternalAgent',
+    () => c.installExternalAgent(
+      const AgentInstallRequest(
+        id: 'agent-1',
+        version: '1.0.0',
+        archive: '/tmp/agent.tar.gz',
+        sha256: 'abc',
+      ),
+    ),
+  );
+  await r.call('agentInstall', c.agentInstall);
+  await r.call('cancelAgentInstall', c.cancelAgentInstall);
+  await r.call(
+    'rollbackExternalAgent',
+    () => c.rollbackExternalAgent('agent-1'),
+  );
+
+  // Secrets.
+  await r.call('secretsStatus', c.secretsStatus);
+  await r.call('secrets', c.secrets);
+  await r.call('putSecret', () => c.putSecret('vault:git/token', 'value'));
+  await r.call('deleteSecret', () => c.deleteSecret('vault:git/token'));
+
+  // The agent network.
+  await r.call('networkHosts', c.networkHosts);
+  await r.call('networkRequests', c.networkRequests);
+  await r.call('networkAgents', c.networkAgents);
+  await r.call('networkPending', c.networkPending);
+  await r.call(
+    'networkDecision',
+    () => c.networkDecision(
+      const NetDecision(
+        agentID: 'agent-1',
+        host: 'example.invalid',
+        decision: NetDecisionKind.netDecisionAllowAgent,
+      ),
+    ),
+  );
+
+  // Environments.
+  await r.call('environments', c.environments);
+  await r.call('environment', () => c.environment('env-1'));
+  await r.call(
+    'createEnvironment',
+    () => c.createEnvironment('env-1', 'blank'),
+  );
+  await r.call(
+    'saveEnvironmentDraft',
+    () => c.saveEnvironmentDraft('env-1', 'packages = []'),
+  );
+  await r.call('publishEnvironment', () => c.publishEnvironment('env-1'));
+  await r.call('deleteEnvironment', () => c.deleteEnvironment('env-1'));
+  await r.call('environmentBuilds', () => c.environmentBuilds('env-1'));
+  await r.call('startEnvironmentBuild', () => c.startEnvironmentBuild('env-1'));
+  await r.stream('environmentBuildLog', c.environmentBuildLog('env-1', 1));
+
+  // Sessions and the fleet's own screen.
+  await r.call('stack', () => c.stack('session-1'));
+  await r.stream('sessionEvents', c.sessionEvents('session-1'));
+  await r.call(
+    'prompt',
+    () => c.prompt('session-1', const PromptRequest(text: 'hi')),
+  );
+  await r.call(
+    'steer',
+    () => c.steer('session-1', const SteerRequest(text: 'hi')),
+  );
+  await r.call(
+    'recordPrompt',
+    () => c.recordPrompt(
+      'session-1',
+      const PromptRequest(text: 'hi', requestID: 'request-1'),
+    ),
+  );
+  await r.call(
+    'recordSteer',
+    () => c.recordSteer('session-1', const SteerRequest(text: 'hi')),
+  );
+  await r.call(
+    'sendReceipt',
+    () => c.sendReceipt(
+      'session-1',
+      SendOperation.sendOperationPrompt,
+      'request-1',
+    ),
+  );
+  await r.call('recordsSends', c.recordsSends);
+  await r.call('cancel', () => c.cancel('session-1'));
+  await r.call(
+    'setMode',
+    () => c.setMode('session-1', const ModeRequest(mode: 'build')),
+  );
+  await r.call('access', () => c.access('session-1'));
+  await r.call('sessionRoster', () => c.sessionRoster('session-1'));
+  await r.call('sessionIndex', c.sessionIndex);
+  await r.call('openSession', () => c.openSession('session-1'));
+  await r.call('spawn', () => c.spawn(const SpawnRequest(project: root)));
+
+  // The inspector, the ask queue's actions and the agent's own operations.
+  await r.call('diff', () => c.diff('agent-1'));
+  await r.call('gate', () => c.gate('agent-1'));
+  await r.call('verify', () => c.verify('agent-1'));
+  await r.call('files', () => c.files('agent-1', ''));
+  await r.call('file', () => c.file('agent-1', 'README.md'));
+  await r.call('commitDraft', () => c.commitDraft('agent-1'));
+  await r.call('stepDiffs', () => c.stepDiffs('session-1'));
+  await r.call('node', () => c.node('session-1', 'node-1'));
+  await r.call('lastRequest', () => c.lastRequest('session-1'));
+  await r.call('reviewComments', () => c.reviewComments('agent-1'));
+  await r.call(
+    'addReviewComment',
+    () => c.addReviewComment(
+      'agent-1',
+      const ReviewCommentRequest(
+        path: 'README.md',
+        line: 1,
+        side: 'new',
+        quote: 'text',
+        body: 'why?',
+      ),
+    ),
+  );
+  await r.call(
+    'resolveReviewComment',
+    () => c.resolveReviewComment('agent-1', 'comment-1'),
+  );
+  await r.call('preview', () => c.preview('agent-1', 3000));
+  await r.call(
+    'exit',
+    () => c.exit('agent-1', const ExitRequest(commitMessage: '')),
+  );
+  await r.call('discard', () => c.discard('agent-1'));
+  await r.call('pauseAgent', () => c.pauseAgent('agent-1'));
+  await r.call('resumeAgent', () => c.resumeAgent('agent-1'));
+  await r.call('patch', () => c.patch('agent-1'));
+  await r.call(
+    'openTerminal',
+    () => c.openTerminal('agent-1', cols: 80, rows: 24),
+  );
+  await r.stream('terminalEvents', c.terminalEvents('agent-1', 'terminal-1'));
+  await r.call(
+    'terminalInput',
+    () => c.terminalInput('agent-1', 'terminal-1', 'ls\n'),
+  );
+  await r.call(
+    'terminalResize',
+    () => c.terminalResize('agent-1', 'terminal-1', 80, 24),
+  );
+  await r.call(
+    'terminalRelease',
+    () => c.terminalRelease('agent-1', 'terminal-1'),
+  );
+  await r.call('closeTerminal', () => c.closeTerminal('agent-1', 'terminal-1'));
+
+  // The factory's own screen.
+  await r.call('factoryItems', c.factoryItems);
+  await r.call('factoryStatuses', c.factoryStatuses);
+  await r.call('factoryHealth', c.factoryHealth);
+  await r.call('factoryItem', () => c.factoryItem('item-1'));
+  await r.call('factoryCommand', () => c.factoryCommand('item-1', _approve()));
+  await r.call('factoryHostSettings', c.factoryHostSettings);
+  await r.call(
+    'putFactoryHostSettings',
+    () =>
+        c.putFactoryHostSettings(const FactoryHostSettings(lanes: 2), 'etag-1'),
+  );
+  await r.call('factoryQueue', c.factoryQueue);
+  await r.call(
+    'factoryWorkerProgress',
+    () => c.factoryWorkerProgress('item-1'),
+  );
+  await r.call(
+    'factoryWorkerTranscript',
+    () => c.factoryWorkerTranscript('agent-1'),
+  );
+
+  // The backlog and the project settings.
+  await r.call('backlog', () => c.backlog(root));
+  await r.call(
+    'createBacklogEntry',
+    () => c.createBacklogEntry(
+      const BacklogEntryCreate(
+        requestID: 'request-1',
+        projectRoot: root,
+        title: 'tidy',
+      ),
+    ),
+  );
+  await r.call(
+    'updateBacklogEntry',
+    () => c.updateBacklogEntry(
+      'entry-1',
+      const BacklogEntryUpdate(requestID: 'request-1', expectedVersion: 1),
+    ),
+  );
+  await r.call(
+    'deleteBacklogEntry',
+    () => c.deleteBacklogEntry('entry-1', 'request-1', 1),
+  );
+  await r.call(
+    'startBacklogEntry',
+    () => c.startBacklogEntry('entry-1', 'request-1', 1),
+  );
+  await r.call('factorySettingsVersion', () => c.factorySettingsVersion(root));
+  await r.call('projectSettings', () => c.projectSettings(root));
+  await r.call(
+    'putProjectSettings',
+    () => c.putProjectSettings(
+      root,
+      const ProjectSettings(intake: ProjectIntake()),
+    ),
+  );
+  await r.call('projectHealth', () => c.projectHealth(root));
+  await r.call('discoverRepo', () => c.discoverRepo('repo-1'));
+
+  // Runs and the coordinator's tasks.
+  await r.call('runs', c.runs);
+  await r.call('answerRun', () => c.answerRun('agent-1', 'yes'));
+  await r.call('coordinatorTasks', c.coordinatorTasks);
+  await r.call('coordinatorTask', () => c.coordinatorTask('task-1'));
+  await r.call(
+    'createCoordinatorTask',
+    () => c.createCoordinatorTask(
+      const CoordinatorCreateRequest(requestID: 'request-1'),
+    ),
+  );
+  await r.call('coordinatorAttention', () => c.coordinatorAttention('task-1'));
+  await r.call(
+    'coordinatorAssignments',
+    () => c.coordinatorAssignments('task-1'),
+  );
+  await r.call(
+    'retryCoordinatorAssignment',
+    () => c.retryCoordinatorAssignment('task-1', 'assignment-1'),
+  );
+  await r.call(
+    'coordinatorSourceView',
+    () => c.coordinatorSourceView(root, 'thread-1'),
+  );
+  await r.call('stopCoordinatorTask', () => c.stopCoordinatorTask('task-1'));
+
+  // Working drafts (F6).
+  await r.call(
+    'createWorkingDraft',
+    () => c.createWorkingDraft(
+      const WorkingDraftCreateRequest(
+        projectRoot: root,
+        requestID: 'request-1',
+        content: _draftContent,
+      ),
+    ),
+  );
+  await r.call('workingDrafts', () => c.workingDrafts(root));
+  await r.call('workingDraft', () => c.workingDraft('draft-1'));
+  await r.call(
+    'saveWorkingDraft',
+    () => c.saveWorkingDraft(
+      'draft-1',
+      const WorkingDraftSaveRequest(
+        requestID: 'request-1',
+        expectedVersion: 1,
+        content: _draftContent,
+      ),
+    ),
+  );
+  await r.call(
+    'deleteWorkingDraft',
+    () => c.deleteWorkingDraft(
+      'draft-1',
+      const WorkingDraftDeleteRequest(
+        requestID: 'request-1',
+        expectedVersion: 1,
+      ),
+    ),
+  );
+  await r.call(
+    'convertWorkingDraft',
+    () => c.convertWorkingDraft(
+      'draft-1',
+      const WorkingDraftConvertRequest(
+        requestID: 'request-1',
+        expectedVersion: 1,
+        settingsVersion: 'settings-1',
+      ),
+    ),
+  );
+
+  // The operator's own state (remote Studio plan 3 task 2).
+  await r.call('operatorState', () => c.operatorState('daemon-1'));
+  await r.call(
+    'saveOperatorDraft',
+    () => c.saveOperatorDraft(
+      const OperatorDraftSaveRequest(
+        daemon: 'daemon-1',
+        workKind: 'agent',
+        workID: 'agent-1',
+        requestID: 'request-1',
+        expectedRevision: 0,
+        text: 'hello',
+      ),
+    ),
+  );
+  await r.call(
+    'deleteOperatorDraft',
+    () => c.deleteOperatorDraft(
+      const OperatorDraftDeleteRequest(
+        daemon: 'daemon-1',
+        workKind: 'agent',
+        workID: 'agent-1',
+        requestID: 'request-1',
+        expectedRevision: 0,
+      ),
+    ),
+  );
+  await r.call(
+    'dismissOperatorAsk',
+    () => c.dismissOperatorAsk(
+      const OperatorDismissalSaveRequest(
+        daemon: 'daemon-1',
+        occurrence: 'occurrence-1',
+        requestID: 'request-1',
+        expectedRevision: 0,
+        dismissed: true,
+      ),
+    ),
+  );
+  await r.call(
+    'rememberOperatorDestination',
+    () => c.rememberOperatorDestination(
+      const OperatorDestinationSaveRequest(
+        daemon: 'daemon-1',
+        kind: 'agent',
+        id: 'agent-1',
+        project: root,
+        title: 'agent',
+      ),
+      requestID: 'request-1',
+    ),
+  );
+
+  // The planner's handoff (retired by docs/external-agents/, still served).
+  await r.call(
+    'freezePlan',
+    () => c.freezePlan(
+      'agent-1',
+      const PlannerSnapshotRequest(plan: 'plan', spec: 'spec', paths: []),
+    ),
+  );
+  await r.call('planSnapshot', () => c.planSnapshot('agent-1', 'snapshot-1'));
+  await r.call(
+    'handOffPlan',
+    () => c.handOffPlan('agent-1', 'snapshot-1', _factoryCreate()),
+  );
+}
+
+/// The draft one factory create states, as a reviewer's sheet builds it.
+FactoryCreate _factoryCreate() => const FactoryCreate(
+  requestID: 'request-1',
+  title: 'Tidy the parser',
+  plan: 'Do it in two steps.',
+  spec: 'The parser accepts the new form.',
+  config: FactoryConfig(
+    repoID: 'repo-1',
+    projectRoot: '/root',
+    hostID: 'host-1',
+    targetBranch: 'main',
+    workspace: 'worktree',
+    native: false,
+    implementerRouting: {'model': 'test/model'},
+    reviewerRouting: {'model': 'test/model'},
+    reviewerInstructions: '',
+    implementerAuto: true,
+    expectedChecks: [],
+    noRequiredCIAcknowledged: false,
+    maxRounds: 2,
+    ciPollSeconds: 30,
+    ciWaitSeconds: 300,
+  ),
+);
+
+/// The working draft one review saves, before it is converted.
+const _draftContent = WorkingDraftContent(
+  title: 'Tidy the parser',
+  plan: 'Do it in two steps.',
+  spec: 'The parser accepts the new form.',
+  repoID: 'repo-1',
+  targetBranchOverride: '',
+  workspaceOverride: '',
+  implementerOverride: '',
+  reviewerOverride: '',
+  reviewerInstructions: '',
+  maxRoundsOverride: '',
+  ciPollOverride: '',
+  ciWaitOverride: '',
+  checksMode: 'inherit',
+  expectedChecksText: '',
+  native: false,
+  nativeChosen: false,
+  implementerAuto: true,
+  noRequiredCIAcknowledged: false,
+);
+
+/// The approve command the factory's store builds for a draft on screen.
+FactoryCommand _approve() => const FactoryCommand(
+  requestID: 'request-1',
+  kind: 'approve',
+  decisionID: '',
+  answer: '',
+  reason: '',
+  expectedVersion: 1,
+  additionalRounds: 0,
+  implementerRouting: null,
+  reviewerRouting: null,
+  confirmPreviousWorkerStopped: false,
+);

@@ -454,6 +454,26 @@ func (s *FactoryStore) Get(id string) (FactoryItem, error) {
 	}
 	return factoryCopy(i), nil
 }
+
+// GetWithJournal answers one item together with every item the journal holds,
+// as copies, read under one lock.
+//
+// A reader that must count the item's submission needs both, and reading them
+// in two calls would let the count describe a journal the item had already
+// left. One lock, one copy of each, so the two always agree.
+func (s *FactoryStore) GetWithJournal(id string) (FactoryItem, []FactoryItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found, ok := s.items[id]
+	if !ok {
+		return FactoryItem{}, nil, ErrFactoryNotFound
+	}
+	all := make([]FactoryItem, 0, len(s.items))
+	for _, stored := range s.items {
+		all = append(all, factoryCopy(stored))
+	}
+	return factoryCopy(found), all, nil
+}
 func (s *FactoryStore) List() []FactoryItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -639,7 +659,7 @@ func factoryNormalize(r *FactoryCreate) error {
 }
 func validateFactoryItem(i FactoryItem) error {
 	switch i.State {
-	case "draft", "queued", "preparing", "implementing", "checking", "reviewing", "repairing", "needs_input", "stopping", "stopped", "recovering", "ready", "closed":
+	case "draft", "queued", "preparing", "implementing", "checking", "reviewing", "repairing", "needs_input", "stopping", "stopped", "recovering", "ready", "closed", "discarded":
 	default:
 		return fmt.Errorf("invalid state")
 	}

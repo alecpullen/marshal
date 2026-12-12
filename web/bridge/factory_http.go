@@ -83,25 +83,60 @@ func (a *factoryAPI) priorRequest(id string) bool {
 	_, ok := a.store.requests[id]
 	return ok
 }
+
+// Get answers one item, with its submission's size counted over the journal as
+// it stands: a discarded member leaves the count, and the stored field stays
+// what the call wrote (spec 4 D6). A discarded item is still returned here, by
+// its id, so links and request-id replays resolve.
 func (a *factoryAPI) Get(id string) (FactoryItem, error) {
 	if a.store == nil {
 		return FactoryItem{}, ErrFactoryUnavailable
 	}
-	item, err := a.store.Get(id)
+	item, all, err := a.store.GetWithJournal(id)
 	if err != nil {
 		return FactoryItem{}, err
 	}
-	return withAssessmentFreshness(item), nil
+	return withAssessmentFreshness(factorySizedItem(item, factorySubmissionSizes(all))), nil
 }
+
+// factoryListAllReader is what the items route needs of the factory service when
+// a caller asks for the discarded items too. It is asked of the concrete API for
+// the same reason factoryStatusReader is asked of it: a transport that only
+// serves the journal routes — and every fake that stands in for one — keeps
+// implementing FactoryAPI unchanged, and answers the default list.
+type factoryListAllReader interface {
+	ListAll() []FactoryItem
+}
+
+// List answers the project's live items: a discarded draft was thrown away
+// before it was approved, so it is in no list.
 func (a *factoryAPI) List() []FactoryItem {
+	return a.factoryList(false)
+}
+
+// ListAll answers every item the journal holds, discarded ones included. It is
+// what `?include=discarded` on the items route and includeDiscarded on the MCP
+// list read (spec 1 D4).
+func (a *factoryAPI) ListAll() []FactoryItem {
+	return a.factoryList(true)
+}
+
+// factoryList renders the items one caller asked for, with each submission's
+// size counted over the whole journal rather than over the slice returned.
+func (a *factoryAPI) factoryList(includeDiscarded bool) []FactoryItem {
 	if a.store == nil {
 		return []FactoryItem{}
 	}
 	items := a.store.List()
-	for n := range items {
-		items[n] = withAssessmentFreshness(items[n])
+	sizes := factorySubmissionSizes(items)
+	out := make([]FactoryItem, 0, len(items))
+	for _, item := range items {
+		if item.State == "discarded" && !includeDiscarded {
+			continue
+		}
+		out = append(out, withAssessmentFreshness(factorySizedItem(item, sizes)))
 	}
-	return items
+	return out
 }
 func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 	if a.store == nil {
@@ -112,7 +147,11 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 	// therefore not deterministic, while the replay identity is the request the
 	// operator sent.
 	if a.priorRequest(req.RequestID) {
-		return a.store.Create(req, time.Now().UTC())
+		item, err := a.store.Create(req, time.Now().UTC())
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		return a.factoryCurrent(item), nil
 	}
 	resolved, err := a.factoryResolveDefaults(req)
 	if err != nil {
@@ -125,6 +164,24 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 		return FactoryItem{}, err
 	}
 	return a.store.CreateResolved(req, resolved, time.Now().UTC())
+}
+
+// factoryCurrent answers the item a replay produced as the journal holds it
+// now, or the replayed value when the journal no longer holds it.
+//
+// The store's replay is recognised by the request record, which froze the item
+// as that append left it. A client retrying a spent request id needs the item,
+// not the snapshot: an item edited, approved or discarded since reads as it is
+// now, so a replay cannot be mistaken for a live draft (spec 1 D5).
+func (a *factoryAPI) factoryCurrent(replayed FactoryItem) FactoryItem {
+	if a.store == nil || replayed.ID == "" {
+		return replayed
+	}
+	current, err := a.store.Get(replayed.ID)
+	if err != nil {
+		return replayed
+	}
+	return current
 }
 
 // PrepareFrozen resolves, normalizes and preflights one handoff without
@@ -352,7 +409,18 @@ func (a *factoryAPI) CreateDraftAuthorized(req, resolved FactoryCreate, p factor
 	scoped := p.scoped(req.RequestID)
 	req.RequestID = scoped
 	resolved.RequestID = scoped
-	return a.store.CreateAuthorized(req, resolved, p, time.Now().UTC())
+	replay := a.priorRequest(scoped)
+	item, err := a.store.CreateAuthorized(req, resolved, p, time.Now().UTC())
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	if replay {
+		// The request was already spent, so this is a retry answering the item
+		// it made: an item edited or discarded since reads as it is now, so the
+		// client cannot mistake a spent request id for a live draft (spec 1 D5).
+		return a.factoryCurrent(item), nil
+	}
+	return item, nil
 }
 
 // SubmitAuthorized journals one MCP client's submission: a feature's plans as
@@ -406,6 +474,49 @@ func (a *factoryAPI) ReplaceDraftAuthorized(id string, candidate FactoryCreate, 
 	p.RequestID = candidate.RequestID
 	request := p.scoped(candidate.RequestID)
 	return a.store.ReplaceDraft(id, request, expectedVersion, candidate, p, time.Now().UTC())
+}
+
+// DiscardAuthorized ends a set of drafts on behalf of an authenticated MCP
+// client: one durable write of the whole call, or none of it.
+//
+// The caller holds the policy lock and has authorized editDraft on every item's
+// repository, so the store's own checks — present, version, draft, unapproved,
+// no live dependents outside the set — run in the append that commits them.
+// The request identity is namespaced by the principal, so two principals naming
+// one request id stay two operations and a repeat of one call finishes it.
+func (a *factoryAPI) DiscardAuthorized(req FactoryDiscardRequest, p factoryPrincipal) ([]FactoryItem, error) {
+	if a.store == nil {
+		return nil, ErrFactoryUnavailable
+	}
+	if strings.TrimSpace(p.Action) == "" ||
+		(strings.TrimSpace(p.ClientID) == "" && strings.TrimSpace(p.SessionID) == "") {
+		return nil, fmt.Errorf("%w: authenticated principal and action required", errFactoryInput)
+	}
+	if strings.TrimSpace(req.RequestID) == "" {
+		return nil, fmt.Errorf("%w: requestId required", errFactoryInput)
+	}
+	p.RequestID = req.RequestID
+	req.RequestID = p.scoped(req.RequestID)
+	items, err := a.store.Discard(req, &p, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	a.noteDiscarded(items)
+	return items, nil
+}
+
+// noteDiscarded reports each item a multi-item discard stored to the
+// controller's item observer, so the backlog entry a discarded draft started
+// reopens at the time of the discard rather than at the bridge's next start-up
+// pass (spec 1 D6). A controller command notes its own item after its append;
+// a discard request writes through the store, so it notes them here.
+func (a *factoryAPI) noteDiscarded(items []FactoryItem) {
+	if a.controller == nil {
+		return
+	}
+	for _, item := range items {
+		a.controller.noteItem(item)
+	}
 }
 
 // CommandAuthorized applies an approval or an answer on behalf of an
@@ -647,7 +758,65 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 	// it here keeps a server whose factory routes were installed directly
 	// working too; the planner service reads it when a handoff runs.
 	s.factory = api
-	s.mux.HandleFunc("GET /api/factory/items", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]any{"items": api.List()}) })
+	// The items list is the live work by default. A discarded draft is readable
+	// by its id but is in no list, so `?include=discarded` is the one way to
+	// ask for it (spec 1 D4). The flag is asked of the concrete service, so a
+	// transport that only serves the journal routes still answers the default
+	// list.
+	s.mux.HandleFunc("GET /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
+		include := strings.TrimSpace(r.URL.Query().Get("include"))
+		items := api.List()
+		switch include {
+		case "":
+		case "discarded":
+			if reader, ok := api.(factoryListAllReader); ok {
+				items = reader.ListAll()
+			}
+		default:
+			factoryWriteError(w, fmt.Errorf("%w: include takes discarded", errFactoryInput), "", 0)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
+	})
+	// Several drafts end in one request, all or nothing: a feature's whole plan
+	// set that went wrong is thrown away together, and a refusal writes nothing
+	// and names the item that blocked it (spec 1 D3). It is behind the web
+	// listener's existing guards like every other state-changing factory route.
+	s.mux.HandleFunc("POST /api/factory/discard", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body FactoryDiscardRequest
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		items, err := concrete.store.Discard(body, nil, time.Now().UTC())
+		if err != nil {
+			// A refusal about one item names it, beside the version it is at
+			// now, so a client can say which one to drop or include instead of
+			// searching the reason's prose.
+			id := ""
+			if named := (*factoryDiscardItemError)(nil); errors.As(err, &named) {
+				id = named.itemID
+			}
+			current := uint64(0)
+			if id != "" {
+				if stored, getErr := concrete.store.Get(id); getErr == nil {
+					current = stored.Version
+				}
+			}
+			factoryWriteError(w, err, id, current)
+			return
+		}
+		// The backlog entry a discarded draft started reopens at the time of the
+		// discard, exactly as it does through the single-item command route
+		// (spec 1 D6): this path writes through the store, so it reports the
+		// items itself.
+		concrete.noteDiscarded(items)
+		writeJSON(w, http.StatusOK, FactoryDiscardResult{Items: items})
+	})
 	s.mux.HandleFunc("POST /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
 		var body FactoryCreate
 		if !factoryDecode(w, r, &body) {

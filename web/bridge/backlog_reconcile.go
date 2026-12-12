@@ -23,6 +23,7 @@ import (
 const backlogReconcileDraftDeleted = "Its working draft was deleted on "
 const backlogReconcileItemClosed = "Its item was closed on "
 const backlogReconcileItemStopped = "Its item was stopped on "
+const backlogReconcileItemDiscarded = "Its item was discarded on "
 
 // backlogReconcileDay is how a note states a day: date only, in UTC, so the
 // same correction written twice reads the same and settles nothing.
@@ -146,7 +147,9 @@ func (r *backlogReconciler) adopt(item FactoryItem) error {
 		return r.settle(entry, start, backlogDone, "")
 	}
 	switch item.State {
-	case "closed", "stopped":
+	case "closed", "stopped", "discarded":
+		// A discarded draft never ran, so the link is not repaired: the entry
+		// stays open, exactly as it does for a closed or stopped item.
 		return nil
 	}
 	return r.settle(entry, start, backlogStarted, "")
@@ -212,6 +215,11 @@ func (r *backlogReconciler) follow(entry BacklogEntry) error {
 		return r.settle(entry, BacklogStart{}, backlogOpen, backlogReconcileItemClosed+r.day(item.UpdatedAt))
 	case item.State == "stopped":
 		return r.settle(entry, BacklogStart{}, backlogOpen, backlogReconcileItemStopped+r.day(item.UpdatedAt))
+	case item.State == "discarded":
+		// A discarded draft never ran, so the work it claimed is not done: the
+		// entry goes back to open with the note that says which piece ended
+		// (spec 1 D6).
+		return r.settle(entry, BacklogStart{}, backlogOpen, backlogReconcileItemDiscarded+r.day(item.UpdatedAt))
 	}
 	return nil
 }

@@ -90,7 +90,7 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 		return ErrFactoryUnavailable
 	}
 	for _, item := range c.store.List() {
-		if item.State == "draft" || item.State == "closed" || item.State == "stopped" {
+		if item.State == "draft" || item.State == "closed" || item.State == "stopped" || item.State == "discarded" {
 			continue
 		}
 		if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {

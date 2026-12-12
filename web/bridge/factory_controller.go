@@ -498,7 +498,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 		factoryBeginClosure(&i, *observed.PR, now, factoryDeliveryMergeContinued(i, *observed.PR))
 		return i, nil, nil
 	}
-	if i.Decision != nil || i.State == "draft" || i.State == "stopped" || i.State == "stopping" || i.State == "recovering" || i.State == "closed" {
+	if i.Decision != nil || i.State == "draft" || i.State == "stopped" || i.State == "stopping" || i.State == "recovering" || i.State == "closed" || i.State == "discarded" {
 		return i, nil, nil
 	}
 	for _, e := range i.Effects {
@@ -1998,7 +1998,7 @@ func (c *FactoryController) RequestRepair(itemID, requestID, reason string) (Fac
 	granted := false
 	saved, err := c.internalUpdate(item, "requested_repair", func(dst *FactoryItem) error {
 		switch dst.State {
-		case "draft", "closed", "stopped":
+		case "draft", "closed", "stopped", "discarded":
 			return fmt.Errorf("%w: item %s is %s", ErrFactoryConflict, dst.ID, dst.State)
 		}
 		if len(dst.Rounds) >= factoryAllowance(*dst) {
@@ -4055,6 +4055,19 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// describes, never instead of it.
 			i.History = append(i.History, p.event("approve", "draft approved and queued", "", now))
 		}
+	case "discard":
+		// A discard ends an unapproved draft in a new terminal state (spec 1
+		// D1). Its checks are answered here rather than at the transport, so
+		// every surface — the Studio's command route, the MCP tool and a
+		// multi-item request's own per-item check — applies one rule.
+		reason, err := factoryDiscardReason(c.Reason)
+		if err != nil {
+			return err
+		}
+		if err := factoryDiscardRefusal(*i, items); err != nil {
+			return err
+		}
+		factoryApplyDiscardState(i, reason, p, now)
 	case "answer":
 		if i.Decision == nil {
 			return fmt.Errorf("%w: the decision was already answered; the item is %s and asks nothing now", ErrFactoryConflict, i.State)
@@ -4095,7 +4108,11 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		i.Decision = nil
 		i.State = "repairing"
 	case "stop":
-		if i.State == "draft" || i.State == "closed" {
+		// A discarded draft is terminal in the same sense a closed item is: it
+		// never ran, so it has nothing to stop. Refusing it here keeps it out of
+		// `stopping`, which the stop pass would settle to `stopped` and every
+		// reader would then list again (spec 1 D1, D4).
+		if i.State == "draft" || i.State == "closed" || i.State == "discarded" {
 			return fmt.Errorf("%w: the item is %s and has nothing running to stop", ErrFactoryConflict, i.State)
 		}
 		if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "prepared" {

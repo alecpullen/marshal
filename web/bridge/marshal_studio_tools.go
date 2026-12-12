@@ -650,6 +650,28 @@ func (s *Server) withAuthorizedToolMutation(c MCPClient, projectID, repoID, capa
 	})
 }
 
+// withAuthorizedToolDiscard is withAuthorizedToolMutation for the one tool that
+// writes several items in one call: editDraft is checked on every repository the
+// call names, under the policy lock the append commits under.
+//
+// The single-item wrapper's shape cannot carry it — it authorizes one repository
+// and answers one item — and checking the repositories one at a time outside the
+// lock would let a grant change land between two of them.
+func (s *Server) withAuthorizedToolDiscard(c MCPClient, projectID, requestID string, repoIDs []string, fn func(factoryPrincipal) ([]FactoryItem, error)) ([]FactoryItem, error) {
+	if binding, ok := s.marshalBindingFor(c.ID); ok {
+		if projectID != binding.ProjectID {
+			return nil, errFactoryDenied
+		}
+		return s.factoryAuth.WithAuthorizedMarshalDiscard(binding, func(p factoryPrincipal) ([]FactoryItem, error) {
+			p.RequestID = requestID
+			return fn(p)
+		})
+	}
+	return s.factoryAuth.WithAuthorizedDiscard(c.ID, projectID, repoIDs, func(authority string) ([]FactoryItem, error) {
+		return fn(factoryToolPrincipal(c.ID, projectID, factoryCapabilityEditDraft, requestID, authority))
+	})
+}
+
 // factoryToolProjectsBuiltin lists the one project a verified built-in session
 // acts on and the capabilities its effective access holds there.
 //

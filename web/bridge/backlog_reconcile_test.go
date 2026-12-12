@@ -248,6 +248,27 @@ func TestBacklogEntryReopensWhenItsItemCloses(t *testing.T) {
 	})
 }
 
+// TestBacklogEntryReopensWhenItsItemIsDiscarded covers the draft thrown away
+// before it ran: the work it claimed is not done, so the entry is open again
+// with the note that says which piece of work ended.
+func TestBacklogEntryReopensWhenItsItemIsDiscarded(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	entry := env.startWithItem("entry-1", "Ship the backlog", "item-1")
+	env.item(FactoryItem{ID: "item-1", State: "discarded"})
+	env.reconcile()
+
+	reopened := env.entry(entry.ID)
+	if reopened.State != backlogOpen {
+		t.Fatalf("entry is %s after its item was discarded, want open", reopened.State)
+	}
+	if reopened.Started != nil {
+		t.Fatalf("entry start = %+v, want none on a reopened entry", reopened.Started)
+	}
+	if want := "Its item was discarded on " + backlogTestTime.Format(backlogReconcileDay); reopened.Note != want {
+		t.Fatalf("entry note = %q, want %q", reopened.Note, want)
+	}
+}
+
 // TestBacklogEntryReopensWhenItsDraftIsDeleted covers the work that never became
 // an item: a deleted draft is work the person still has to do.
 func TestBacklogEntryReopensWhenItsDraftIsDeleted(t *testing.T) {
@@ -359,7 +380,7 @@ func TestBacklogEntryAdoptsACompletedItemAsDone(t *testing.T) {
 // the work being done: the entry is work again, which is the state it already
 // has, so a pass leaves it open rather than starting it only to reopen it.
 func TestBacklogEntryIsNotAdoptedByAnEndedItem(t *testing.T) {
-	for _, state := range []string{"closed", "stopped"} {
+	for _, state := range []string{"closed", "stopped", "discarded"} {
 		t.Run(state, func(t *testing.T) {
 			env := newBacklogReconcileEnv(t)
 			entry := env.open("entry-1", "Ship the backlog")

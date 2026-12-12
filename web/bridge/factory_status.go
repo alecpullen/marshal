@@ -276,6 +276,11 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 	}
 	now := a.statusNow()
 	for _, item := range a.store.List() {
+		if item.State == "discarded" {
+			// A discarded draft never ran, so there is no step, worker or
+			// checkout to describe. It has no status line (spec 1 D4).
+			continue
+		}
 		next := factoryResumeTo(item, now)
 		st := FactoryItemStatus{
 			ItemID:           item.ID,

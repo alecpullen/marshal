@@ -735,6 +735,12 @@ func (a *startupAdmission) commitActiveBy(reachedBy string) error {
 	next.Error = ""
 	next.ReachedBy = reachedBy
 	next.UpdatedAt = time.Now().UTC()
+	if next.ActivatedAt.IsZero() {
+		// The wait ended when this process came up on the requested pair, whichever
+		// way it got there: a drain's own activation records this on its
+		// `activating` commit, and a start somebody else caused records it here.
+		next.ActivatedAt = next.UpdatedAt
+	}
 	if err := a.store.CompareAndSave(a.rec.Revision, next); err != nil {
 		return fmt.Errorf("webbridge: record the activation of pair %s as active: %w; admission stays closed; %s",
 			a.rec.Target.ID, err, a.remedy())

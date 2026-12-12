@@ -6255,6 +6255,9 @@ class DrainStatus {
     this.reason,
     this.action,
     this.blockers,
+    this.activatedAt,
+    this.longestBlocker,
+    this.supersededFrom,
     this.rawEnums = const {},
   });
 
@@ -6294,6 +6297,17 @@ class DrainStatus {
   /// own order. It is empty when no owner reported one, which is not the same
   /// as every owner being sealed: see DrainBlocker.
   final List<DrainBlocker>? blockers;
+  /// ActivatedAt is when the operation's activation committed, in Unix
+  /// milliseconds, and is zero while it has not. With ObservedAt and the
+  /// record's request time it is what makes a deploy's cost measurable.
+  final int? activatedAt;
+  /// LongestBlocker is the work that held this operation longest, and for how
+  /// long. It is display-only, and it survives the process that measured it.
+  final DrainBlockerHeld? longestBlocker;
+  /// SupersededFrom names the earlier targets this operation was retargeted
+  /// away from, newest last: one restart that installed three fixes can say
+  /// what it replaced.
+  final List<String>? supersededFrom;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -6330,6 +6344,15 @@ class DrainStatus {
         json['blockers'],
         (value) => _object(value, DrainBlocker.fromJson),
       ),
+      activatedAt: (json['activatedAt'] as num?)?.toInt(),
+      longestBlocker: _objectOrNull(
+        json['longestBlocker'],
+        DrainBlockerHeld.fromJson,
+      ),
+      supersededFrom: _listOrNull(
+        json['supersededFrom'],
+        (value) => value as String,
+      ),
       rawEnums: rawEnums,
     );
   }
@@ -6362,6 +6385,52 @@ class DrainStatus {
       json['blockers'] = [
         for (final value in blockers!) value.toJson(),
       ];
+    }
+    if (activatedAt != null) {
+      json['activatedAt'] = activatedAt;
+    }
+    if (longestBlocker != null) {
+      json['longestBlocker'] = longestBlocker!.toJson();
+    }
+    if (supersededFrom != null) {
+      json['supersededFrom'] = supersededFrom!;
+    }
+    return json;
+  }
+}
+
+/// DrainBlockerHeld is the work that held a drain longest: what kind of hold it
+/// was ("owner", or the reservation kind for bridge-admitted work), its name for
+/// a reader, and how many seconds it lasted.
+class DrainBlockerHeld {
+  const DrainBlockerHeld({
+    this.kind,
+    this.name,
+    this.seconds,
+  });
+
+  final String? kind;
+  final String? name;
+  final int? seconds;
+
+  factory DrainBlockerHeld.fromJson(Map<String, dynamic> json) {
+    return DrainBlockerHeld(
+      kind: json['kind'] as String?,
+      name: json['name'] as String?,
+      seconds: (json['seconds'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (kind != null) {
+      json['kind'] = kind;
+    }
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (seconds != null) {
+      json['seconds'] = seconds;
     }
     return json;
   }

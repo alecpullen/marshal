@@ -320,6 +320,21 @@ type drainCoordinator struct {
 	// ownerSeq hands out owner generations from one sequence, so a generation is
 	// never reused in this process even by a recycled owner.
 	ownerSeq uint64
+	// blockerSince is when each blocker currently holding the operation was first
+	// seen holding it, and longest is the longest hold this operation has known.
+	// Both are this process's clock and this process's memory: a restarted
+	// daemon resumes the last recorded value and starts measuring again, which is
+	// what "a snapshot, not a proof" means for the timing (R8).
+	blockerSince map[string]blockerHold
+	longest      *drainstate.HeldBlocker
+}
+
+// blockerHold is one blocker as the timing sees it: what kind of hold it is, its
+// name for a reader, and when it started holding.
+type blockerHold struct {
+	kind  string
+	name  string
+	since time.Time
 }
 
 // newDrainCoordinator restores one instance's intent from its journal and
@@ -349,6 +364,7 @@ func newDrainCoordinator(cfg drainCoordinatorConfig) (*drainCoordinator, error) 
 		verifyTarget: cfg.VerifyTarget,
 		owners:       map[string]*drainOwner{},
 		reservations: map[string]*drainReservation{},
+		blockerSince: map[string]blockerHold{},
 	}
 	if c.now == nil {
 		c.now = time.Now
@@ -363,6 +379,12 @@ func newDrainCoordinator(cfg drainCoordinatorConfig) (*drainCoordinator, error) 
 		return nil, fmt.Errorf("%w: %w", ErrDrainCommit, err)
 	default:
 		c.rec, c.held = rec, true
+		// The longest hold is a display fact that survives the process that
+		// measured it: a restarted daemon reports what the operation cost before
+		// the restart too, and measures its own holds from now on.
+		if rec.LongestBlocker != nil {
+			c.longest = rec.LongestBlocker
+		}
 	}
 	return c, nil
 }
@@ -656,12 +678,91 @@ func (c *drainCoordinator) applyWithdrawnLocked(drainstate.Record) {
 
 // nextRecordLocked is the committed record prepared for a new phase, with this
 // process generation as its owner and the caller's clock as its time.
+//
+// It is also where the operation's timing is kept current: the blockers are
+// measured as this transition sees them, the longest hold so far travels with the
+// record, and the activating commit is the moment the wait ended (R8).
 func (c *drainCoordinator) nextRecordLocked(phase string) drainstate.Record {
+	now := c.now().UTC()
+	c.trackBlockersLocked(now)
 	next := c.rec
 	next.Phase = phase
 	next.SourceBootID = c.bootID
-	next.UpdatedAt = c.now().UTC()
+	next.UpdatedAt = now
+	next.LongestBlocker = c.longest
+	if phase == drainstate.PhaseActivating && next.ActivatedAt.IsZero() {
+		next.ActivatedAt = now
+	}
 	return next
+}
+
+// currentBlockerHoldsLocked is the set of blockers holding admission right now,
+// keyed as the status lists them, with the kind and name the timing records.
+//
+// It is the same rule blockersLocked applies — an owner that has not sealed or
+// exited holds, and a reservation whose owner is not registered is its own
+// blocker — so the timing measures exactly what the operator sees.
+func (c *drainCoordinator) currentBlockerHoldsLocked() map[string]blockerHold {
+	out := make(map[string]blockerHold, len(c.owners)+len(c.reservations))
+	for _, o := range c.owners {
+		switch o.gate {
+		case drainGateSealed, drainGateExited, drainGateThawed:
+			continue
+		}
+		out[o.id] = blockerHold{kind: drainBlockerOwner, name: o.name}
+	}
+	for _, r := range c.reservations {
+		if _, ok := c.owners[r.Owner]; ok {
+			continue
+		}
+		out[r.ID] = blockerHold{kind: r.Kind, name: "admission reservation"}
+	}
+	return out
+}
+
+// drainBlockerOwner is the kind the timing records for a registered work owner.
+const drainBlockerOwner = "owner"
+
+// trackBlockersLocked updates when each blocker started holding, and remembers
+// the longest hold that has ended.
+//
+// A blocker that is still holding keeps the moment it was first seen; one that
+// stopped holding is settled, and its duration is what the record may report. It
+// is called from every transition and from the status read, which is what keeps
+// the measurement following the work rather than a timer of its own.
+func (c *drainCoordinator) trackBlockersLocked(now time.Time) {
+	current := c.currentBlockerHoldsLocked()
+	for key, hold := range c.blockerSince {
+		if _, ok := current[key]; ok {
+			continue
+		}
+		c.recordHoldLocked(hold, now)
+		delete(c.blockerSince, key)
+	}
+	for key, hold := range current {
+		if seen, ok := c.blockerSince[key]; ok {
+			// The name can change under a blocker — an owner registered with a
+			// later name, say — and the start of the hold is what is kept.
+			seen.kind, seen.name = hold.kind, hold.name
+			c.blockerSince[key] = seen
+			continue
+		}
+		hold.since = now
+		c.blockerSince[key] = hold
+	}
+}
+
+// recordHoldLocked keeps hold as the longest this operation has known, when it
+// is.
+func (c *drainCoordinator) recordHoldLocked(hold blockerHold, now time.Time) {
+	seconds := int64(now.Sub(hold.since) / time.Second)
+	if seconds < 0 {
+		seconds = 0
+	}
+	if c.longest != nil && seconds < c.longest.Seconds {
+		return
+	}
+	c.longest = &drainstate.HeldBlocker{Kind: hold.kind, Name: hold.name, Seconds: seconds}
 }
 
 // Status is the coordinator's projection of the operation for a status line,
@@ -675,15 +776,30 @@ func (c *drainCoordinator) Status() contract.DrainStatus {
 
 // statusLocked is Status for callers that already hold the lock.
 func (c *drainCoordinator) statusLocked() contract.DrainStatus {
+	now := c.now().UTC()
+	// The read is also what settles a hold that has ended, so a status line never
+	// shows a blocker the operation has already got past.
+	c.trackBlockersLocked(now)
 	st := contract.DrainStatus{
 		InstanceID: c.instanceID,
-		ObservedAt: c.now().UTC().UnixMilli(),
+		ObservedAt: now.UnixMilli(),
 	}
 	if c.held {
 		st.OperationID = c.rec.RequestID
 		st.Revision = c.rec.Revision
 		st.Phase = contract.DrainPhase(c.rec.Phase)
 		st.Target = &contract.DrainPair{ID: c.rec.Target.ID, Version: c.rec.Target.Version}
+		if !c.rec.ActivatedAt.IsZero() {
+			st.ActivatedAt = c.rec.ActivatedAt.UTC().UnixMilli()
+		}
+		st.SupersededFrom = c.rec.SupersededFrom
+	}
+	if c.longest != nil {
+		st.LongestBlocker = &contract.DrainBlockerHeld{
+			Kind:    c.longest.Kind,
+			Name:    c.longest.Name,
+			Seconds: c.longest.Seconds,
+		}
 	}
 	st.Blockers = c.blockersLocked()
 	return st
@@ -905,6 +1021,9 @@ func (c *drainCoordinator) Supersede(instanceID, drainID string, target drainsta
 	next.Target = target
 	next.Error = ""
 	next.LaunchAttempt = false
+	// The pair it was waiting for is recorded as superseded, so the one restart
+	// that installed three fixes can say what it replaced.
+	next.SupersededFrom = append(append([]string(nil), c.rec.SupersededFrom...), c.rec.Target.ID)
 	// No effects: the owners keep the gates they installed and the answers they
 	// gave, because a different pair does not change anyone's work.
 	if err := c.commitLocked(c.rec.Revision, next, nil); err != nil {

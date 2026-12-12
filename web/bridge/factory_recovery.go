@@ -712,7 +712,27 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			return nil
 		})
 	}
+	if saved, settled, err := c.settleRestartRefusal(item, obs); settled || err != nil {
+		return saved, err
+	}
 	for _, w := range item.Workers {
+		if factoryWorkerRestartLost(item, obs, w) {
+			// A restart took this worker's process, and nothing the journal holds
+			// is in flight: the worker was idle, and its saved session is
+			// intact. That is not unconfirmed work, so no recovery question is
+			// raised for it. A step already refused for want of it, or waiting
+			// to be sent to it, is settled by parking the worker so the
+			// derivation resumes it; with nothing owed it is left as it is, and
+			// the first step that needs it settles the same way when it is
+			// dispatched.
+			if last := factoryLastEffect(item); item.Decision == nil && last.Status == "prepared" && (last.Kind == "implement" || last.Kind == "review") && last.Delegated == nil && last.Worker != nil && last.Worker.AgentID == w.AgentID {
+				step := *last
+				return c.internalUpdate(item, "worker_restarted", func(dst *FactoryItem) error {
+					return factorySettleRestartedWorker(dst, step, w, c.now())
+				})
+			}
+			continue
+		}
 		if !w.Parked && factoryWorkerAbsent(item, obs, w) && item.Decision != nil && item.Decision.Kind != "recovery" {
 			// A restart took this worker's process and the item is stopped for
 			// the person with a decision of its own. Replacing that decision

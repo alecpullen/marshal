@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
@@ -458,6 +461,85 @@ void main() {
       expect(model.offersMentions, isFalse);
       model.draftChanged('@');
       expect(model.suggestions, isNull);
+    });
+  });
+
+  group('attachments', () {
+    test('a text file attaches', () async {
+      final routes = _MentionRoutes();
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      final attached = model.attach(
+        'notes.txt',
+        Uint8List.fromList(utf8.encode('cold starts only')),
+      );
+      expect(attached, isTrue);
+      expect(model.attachments.single.name, 'notes.txt');
+      expect(model.attachments.single.text, 'cold starts only');
+      expect(model.failure, isNull);
+    });
+
+    test('a binary file is refused', () async {
+      final routes = _MentionRoutes();
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      // A NUL byte, or bytes that are not UTF-8 at all: either is a file the
+      // turn cannot carry, and the words say what can be.
+      expect(model.attach('blob.bin', Uint8List.fromList([1, 0, 2])), isFalse);
+      expect(model.attachments, isEmpty);
+      expect(model.failure, ComposerModel.notTextWords);
+
+      expect(model.attach('latin1.txt', Uint8List.fromList([0xff, 0xfe])), isFalse);
+      expect(model.failure, ComposerModel.notTextWords);
+    });
+
+    test('the limits are enforced', () async {
+      final routes = _MentionRoutes();
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      final one = Uint8List(ComposerModel.attachmentLimit + 1)
+        ..fillRange(0, ComposerModel.attachmentLimit + 1, 0x61);
+      expect(model.attach('big.txt', one), isFalse);
+      expect(model.failure, contains('256 KiB'));
+
+      final chunk = Uint8List(ComposerModel.attachmentLimit)
+        ..fillRange(0, ComposerModel.attachmentLimit, 0x61);
+      for (var i = 0; i < 4; i++) {
+        expect(model.attach('part$i.txt', chunk), isTrue);
+      }
+      // Four files of 256 KiB are exactly 1 MiB; a fifth crosses the total.
+      expect(model.attach('fifth.txt', chunk), isFalse);
+      expect(model.failure, contains('1 MiB'));
+      expect(model.attachments, hasLength(4));
+    });
+
+    test('attachments are sent', () async {
+      final routes = _MentionRoutes();
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      model.attach(
+        'notes.txt',
+        Uint8List.fromList(utf8.encode('cold starts only')),
+      );
+      // The draft is the text being sent: a send only takes what it
+      // acknowledged, so a newer sentence leaves the chips where they are.
+      view.draft = 'summarise this';
+      await model.send('summarise this');
+
+      final sent = routes.sent.single;
+      expect(sent.text, 'summarise this');
+      expect(sent.attachments!.single.name, 'notes.txt');
+      expect(sent.attachments!.single.text, 'cold starts only');
+      // A send takes what it carried, so the next one starts with none.
+      expect(model.attachments, isEmpty);
     });
   });
 }

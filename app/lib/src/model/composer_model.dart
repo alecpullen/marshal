@@ -4,6 +4,7 @@
 // ignore_for_file: prefer_initializing_formals
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -221,6 +222,7 @@ class ComposerModel extends ChangeNotifier {
     Future<void> Function(PromptRequest request)? promptRequest,
     Future<SendReply> Function(PromptRequest request, String requestID)?
     recordPromptRequest,
+    Future<({String name, Uint8List bytes})?> Function()? pick,
   }) : _prompt = prompt,
        _steer = steer,
        _cancel = cancel,
@@ -236,6 +238,7 @@ class ComposerModel extends ChangeNotifier {
        _filesRoute = files,
        _promptRequestRoute = promptRequest,
        _recordPromptRequestRoute = recordPromptRequest,
+       _pickRoute = pick,
        _host = host,
        _running = running,
        _readOnly = readOnly,
@@ -261,6 +264,7 @@ class ComposerModel extends ChangeNotifier {
     bool running = false,
     String host = '',
     Iterable<String> Function()? files,
+    Future<({String name, Uint8List bytes})?> Function()? pick,
   }) {
     // The thread's draft is kept on the daemon too, so the same reply can be
     // finished on another device (remote Studio plan 3 task 2). A daemon
@@ -307,6 +311,7 @@ class ComposerModel extends ChangeNotifier {
       commands: () => client.commands(sessionId),
       runCommand: (name, args) => client.runCommand(sessionId, name, args),
       files: files,
+      pick: pick,
       view: view,
       running: running,
       host: host,
@@ -417,6 +422,13 @@ class ComposerModel extends ChangeNotifier {
   /// The files the person mentioned, as paths relative to the session's
   /// directory, in the order they were chosen.
   final List<String> _mentions = [];
+
+  /// The picker the host supplies, or null on a build with none: a test and a
+  /// build without a file dialog both still attach by name and bytes.
+  final Future<({String name, Uint8List bytes})?> Function()? _pickRoute;
+
+  /// The text files this send will carry, in the order they were attached.
+  final List<PromptFile> _attachments = [];
 
   /// The commands this session offers. Asked once per thread, the first time
   /// the command menu opens.
@@ -539,6 +551,98 @@ class ComposerModel extends ChangeNotifier {
   void removeMention(String path) {
     if (!_mentions.remove(path)) return;
     notifyListeners();
+  }
+
+  /// The most one attached file may be: 256 KiB of text.
+  static const int attachmentLimit = 256 * 1024;
+
+  /// The most all attached files may be together: 1 MiB of text.
+  static const int attachmentsLimit = 1024 * 1024;
+
+  /// What a person reads when the file they chose is not text (decision 4).
+  static const String notTextWords =
+      'Only text files can be attached. Images come with external agents.';
+
+  /// The text files this send will carry, in the order they were attached.
+  List<PromptFile> get attachments => List.unmodifiable(_attachments);
+
+  /// Removes one attachment by its place in the list, which is what its chip
+  /// stands for: two files may be attached under one name.
+  void removeAttachment(int index) {
+    if (index < 0 || index >= _attachments.length) return;
+    _attachments.removeAt(index);
+    notifyListeners();
+  }
+
+  /// Attaches one chosen file, or refuses it and says why in [failure].
+  ///
+  /// A text file is one whose bytes decode as UTF-8 and hold no NUL: a binary
+  /// that happened to decode would still put a NUL into the turn. The limits
+  /// keep a turn a prompt rather than an upload — 256 KiB for one file and
+  /// 1 MiB for all of them — and a refusal names the one it crossed.
+  bool attach(String name, Uint8List bytes) {
+    _failure = null;
+    if (bytes.contains(0)) return _refuseAttachment(notTextWords);
+    final String text;
+    try {
+      text = utf8.decode(bytes);
+    } on FormatException {
+      return _refuseAttachment(notTextWords);
+    }
+    if (bytes.length > attachmentLimit) {
+      return _refuseAttachment(
+        '$name is ${_size(bytes.length)}; a file may be at most '
+        '${_size(attachmentLimit)}.',
+      );
+    }
+    final total = _attachedBytes + bytes.length;
+    if (total > attachmentsLimit) {
+      return _refuseAttachment(
+        'Attachments may total at most ${_size(attachmentsLimit)}; $name would '
+        'make ${_size(total)}.',
+      );
+    }
+    _attachments.add(PromptFile(name: name, text: text));
+    notifyListeners();
+    return true;
+  }
+
+  /// Opens the host's file dialog and attaches what it chose. A cancelled
+  /// dialog attaches nothing and says nothing.
+  Future<void> pickAndAttach() async {
+    final pick = _pickRoute;
+    if (pick == null || _readOnly) return;
+    try {
+      final chosen = await pick();
+      if (chosen == null) return;
+      attach(chosen.name, chosen.bytes);
+    } catch (error) {
+      _failure = _words(error);
+      notifyListeners();
+    }
+  }
+
+  /// The bytes the attachments hold, which is what the total limit counts.
+  int get _attachedBytes =>
+      _attachments.fold(0, (sum, file) => sum + utf8.encode(file.text).length);
+
+  bool _refuseAttachment(String words) {
+    _failure = words;
+    notifyListeners();
+    return false;
+  }
+
+  /// A size in the words a person reads: KiB under a mebibyte, MiB above it.
+  static String sizeWords(int bytes) => _size(bytes);
+
+  static String _size(int bytes) {
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MiB';
+    }
+    if (bytes >= 1024) return '${(bytes / 1024).round()} KiB';
+    // A file smaller than a kibibyte is counted in bytes: "0 KiB" would be a
+    // size nobody can act on.
+    return '$bytes B';
   }
 
   /// Reads the session's commands, once per thread.
@@ -862,6 +966,7 @@ class ComposerModel extends ChangeNotifier {
     // The mentions and attachments travelled with the send, so the composer
     // starts the next one with none of them.
     _mentions.clear();
+    _attachments.clear();
     unawaited(view.clearSharedDraft());
   }
 
@@ -913,6 +1018,7 @@ class ComposerModel extends ChangeNotifier {
   PromptRequest _requestFor(String text) => PromptRequest(
     text: text,
     links: [for (final path in _mentions) PromptLink(path: path)],
+    attachments: [for (final file in _attachments) file],
   );
 
   /// Records what the bridge's answer to one send means for the draft.

@@ -324,7 +324,7 @@ class _GalleryState extends State<Gallery> {
         tooltip: 'Projects and threads',
         onTap: () {},
       ),
-      const IconBtn(Glyphs.mic, tooltip: 'Talking it through is planned'),
+      const IconBtn(Glyphs.paperclip, tooltip: 'Attach a text file'),
     ]),
   ];
 

@@ -57,6 +57,7 @@ class Composer extends StatelessWidget {
     this.onSuggestionChoose,
     this.onSuggestionDismiss,
     this.chips = const [],
+    this.onAttach,
   });
 
   final TextEditingController controller;
@@ -116,6 +117,12 @@ class Composer extends StatelessWidget {
   /// above the field, so a mentioned file is visible as a reference rather
   /// than a word in the sentence.
   final List<ComposerChip> chips;
+
+  /// Opens the host's file dialog. Null leaves the paperclip disabled, which is
+  /// what a build with no picker shows. There is no dictation control: the
+  /// system's own dictation works in the field on macOS, iOS and in a browser,
+  /// and a button that does nothing is worse than none.
+  final VoidCallback? onAttach;
 
   /// A chip that opens a menu when it has one: the kit's one clickable, so an
   /// actionable chip behaves like every other control.
@@ -299,13 +306,10 @@ class Composer extends StatelessWidget {
                           ),
                           onModel,
                         ),
-                      const IconBtn(
+                      IconBtn(
                         Glyphs.paperclip,
-                        tooltip: 'Attach: not in this phase',
-                      ),
-                      const IconBtn(
-                        Glyphs.mic,
-                        tooltip: 'Dictate: not in this phase',
+                        tooltip: 'Attach a text file',
+                        onTap: onAttach,
                       ),
                     ],
                   ),

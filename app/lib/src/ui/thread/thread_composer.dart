@@ -180,12 +180,21 @@ class _ThreadComposerState extends State<ThreadComposer> {
                   unawaited(model.chooseSuggestion(menu.selected));
                 },
                 onSuggestionDismiss: model.dismissSuggestions,
+                onAttach: model.pickAndAttach,
                 chips: [
                   for (final path in model.mentions)
                     ComposerChip(
                       label: path,
                       tooltip: 'Mentioned file',
                       onRemove: () => model.removeMention(path),
+                    ),
+                  for (final (index, file) in model.attachments.indexed)
+                    ComposerChip(
+                      label:
+                          '${file.name} · '
+                          '${ComposerModel.sizeWords(file.text.length)}',
+                      tooltip: 'Attached text file',
+                      onRemove: () => model.removeAttachment(index),
                     ),
                 ],
               ),

@@ -7,7 +7,7 @@ The factory commits the design it was submitted with beside the plan, so the
 design of record is
 [`70e19fc8828c912ae59822e3aee9e1ea/spec.md`](70e19fc8828c912ae59822e3aee9e1ea/spec.md),
 "Restarting without stopping the work" — the marks for R6 and R7 are written
-there, above each decision.
+there, in the first blockquote under each decision's heading.
 
 This file exists so the plan's relative link resolves, and to say in one place
 which of the cited decisions are in the tree:

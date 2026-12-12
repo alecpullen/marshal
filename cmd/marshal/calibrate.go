@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -70,7 +71,11 @@ func runCalibrateTokens(args []string, stdout io.Writer) error {
 	project, err := database.GetProjectByRoot(root)
 	if err != nil {
 		// No project row yet: nothing has been recorded, and GetProjectByRoot
-		// never creates one.
+		// never creates one. Any other failure is a real database error and
+		// must not be reported as an empty calibration report.
+		if !errors.Is(err, db.ErrProjectNotFound) {
+			return fmt.Errorf("load project: %w", err)
+		}
 		fmt.Fprintln(stdout, "No calibration samples recorded for this project.")
 		fmt.Fprintln(stdout, "Enable [session.rollover.calibration] and run sessions to record samples.")
 		return nil

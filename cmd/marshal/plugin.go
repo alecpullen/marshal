@@ -357,14 +357,16 @@ func updateOne(ctx context.Context, inst *plugins.Installer, scope scopePaths, l
 	if !plugins.ValidName(entry.Name) {
 		return fmt.Errorf("update %s: invalid plugin name in the lockfile", entry.Name)
 	}
-	// The lockfile source is re-cloned here, so re-validate it against the
-	// workspace root (the same base used at install time) to prevent a
-	// tampered lockfile from cloning an arbitrary local path.
+	// The lockfile source is re-cloned here with nobody typing it, so it needs
+	// the strict check: a plain local path in a tampered lockfile must not
+	// clone an arbitrary directory into the store (where the plugin loads and
+	// can run hooks). Interactive installs keep ValidateCloneSource, which
+	// allows a path the user chose.
 	wd, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("get working directory: %w", err)
 	}
-	if err := plugins.ValidateCloneSource(entry.Source, wd); err != nil {
+	if err := plugins.ValidateLockedSource(entry.Source, wd); err != nil {
 		return fmt.Errorf("update %s: %w", entry.Name, err)
 	}
 

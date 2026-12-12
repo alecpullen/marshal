@@ -57,26 +57,52 @@ func ValidName(name string) bool {
 	return !strings.ContainsAny(name, `/\`)
 }
 
-// ValidateCloneSource validates that a local clone source — a file:// URL or a
-// plain filesystem path — is contained within the workspace root, after
-// resolving symlinks. Remote sources always pass: git handles URLs with its
-// own transport security.
+// ValidateCloneSource validates that a file:// clone source is contained
+// within the workspace root, after resolving symlinks. Remote sources, and
+// plain filesystem paths the user typed at a prompt, always pass: git handles
+// remote URLs with its own transport security, and a plain path is a supported
+// interactive install source (the user explicitly provides it, so installing
+// from a directory outside the workspace is their choice).
 //
-// Local sources are gated because a source is not always the user's own
-// argument: a lockfile's entry.Source is re-cloned by `plugin update`, and an
-// ACP or config-supplied source is not typed at a prompt either. Without this
-// check a tampered lockfile could clone any directory on the disk (a private
-// repository, a directory of secrets) into the plugin store, where it is
-// loaded and can run hooks. Local development and testing clone from a path
-// inside the workspace.
+// The file:// form is gated because it is the one that arrives from somewhere
+// other than the user's own keystrokes (an ACP request, a config value): this
+// prevents a malicious config or request from cloning arbitrary local paths
+// (file:///etc/passwd) or a workspace-internal symlink pointing outside it.
+//
+// A source that is re-cloned without anyone typing it — a lockfile's
+// entry.Source, which `plugin update` replays — needs the stricter
+// ValidateLockedSource.
 func ValidateCloneSource(source, workspaceRoot string) error {
-	local, err := localSourcePath(source)
+	local, fromFileURL, err := localSourcePath(source)
+	if err != nil {
+		return err
+	}
+	if local == "" || !fromFileURL {
+		return nil
+	}
+	return validateLocalContainment(local, workspaceRoot)
+}
+
+// ValidateLockedSource validates a clone source a lockfile names, which
+// `plugin update` re-clones with nobody typing it. It is ValidateCloneSource
+// plus containment for plain filesystem paths: a tampered lockfile must not be
+// able to clone any directory on the disk (a private repository, a directory
+// of secrets) into the plugin store, where the plugin is loaded and can run
+// hooks. Local development and testing clone from a path inside the workspace.
+func ValidateLockedSource(source, workspaceRoot string) error {
+	local, _, err := localSourcePath(source)
 	if err != nil {
 		return err
 	}
 	if local == "" {
 		return nil // a remote source; git owns its transport security
 	}
+	return validateLocalContainment(local, workspaceRoot)
+}
+
+// validateLocalContainment reports whether the local clone source local lies
+// inside workspaceRoot, after resolving symlinks on both.
+func validateLocalContainment(local, workspaceRoot string) error {
 	// Make the path absolute (relative to the process cwd) so symlink
 	// resolution and containment compare against a consistent base.
 	abs, err := filepath.Abs(local)
@@ -115,31 +141,32 @@ func ValidateCloneSource(source, workspaceRoot string) error {
 // localSourcePath classifies a clone source: it returns the local filesystem
 // path the source names, or "" when the source is remote (an https://, ssh://
 // or git:// URL, the github: shorthand, or an scp-style git@host:path remote).
-// A file:// URL naming a non-local host is an error: that is a remote file
-// share, never a legitimate plugin source here.
-func localSourcePath(source string) (string, error) {
+// fromFileURL reports that the path came from a file:// URL rather than from a
+// plain path the user typed. A file:// URL naming a non-local host is an
+// error: that is a remote file share, never a legitimate plugin source here.
+func localSourcePath(source string) (path string, fromFileURL bool, err error) {
 	u, err := url.Parse(source)
 	if err != nil {
 		// Malformed sources fail later in git clone; treat as remote so this
 		// function never becomes the thing that rejects an unusual URL.
-		return "", nil
+		return "", false, nil
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "":
 		if isScpStyleRemote(source) {
-			return "", nil
+			return "", false, nil
 		}
-		return source, nil
+		return source, false, nil
 	case "file":
 		// Only an empty host or "localhost" is a local file URL. A non-empty
 		// host (file://attacker-host/path) is a remote file share and must be
 		// rejected outright.
 		if u.Host != "" && u.Host != "localhost" {
-			return "", fmt.Errorf("file:// source %q has a non-local host %q", source, u.Host)
+			return "", true, fmt.Errorf("file:// source %q has a non-local host %q", source, u.Host)
 		}
-		return u.Path, nil
+		return u.Path, true, nil
 	default:
-		return "", nil
+		return "", false, nil
 	}
 }
 

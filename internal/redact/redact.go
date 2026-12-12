@@ -132,12 +132,17 @@ var assignmentHead = regexp.MustCompile(`(?i)\b"?([A-Za-z0-9_]+)"?\s*([:=])\s*"?
 // are prose ("Bearer token"), not credentials.
 const minOpaqueBearerLen = 8
 
+// minOpaqueBearerProseLen is the length at which a run of letters after
+// `Bearer` is masked even though it carries no digit or separator: a bare
+// word that long is a credential, not prose.
+const minOpaqueBearerProseLen = 20
+
 // bearerToken matches `Bearer <token>` whatever the token's shape: a JWT's
 // three dot-separated segments, and an opaque access token with none. The
 // three-segment-only pattern it replaces left an opaque token — the common
-// shape for a service credential — in the clear. The quantifier is
-// minOpaqueBearerLen (8).
-var bearerToken = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`)
+// shape for a service credential — in the clear. The token is a capture group
+// so maskBearerTokens can tell a credential from an ordinary word.
+var bearerToken = regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{8,})`)
 
 // privateKeyBlock matches PEM-encoded private-key blocks (including RSA, EC,
 // DSA, and OpenSSH variants). The (?s) flag lets `.` match newlines so the
@@ -224,9 +229,39 @@ func maskRegisteredSecrets(text string) string {
 func Secrets(text string) string {
 	text = maskAssignments(text)
 	text = highEntropyToken.ReplaceAllString(text, MaskToken)
-	text = bearerToken.ReplaceAllString(text, MaskToken)
+	text = maskBearerTokens(text)
 	text = privateKeyBlock.ReplaceAllString(text, MaskToken)
 	return maskRegisteredSecrets(text)
+}
+
+// maskBearerTokens masks the token after every `Bearer` that looks like a
+// credential. An ordinary word is left alone: "Bearer authentication is
+// required" is prose, not a token.
+func maskBearerTokens(text string) string {
+	return bearerToken.ReplaceAllStringFunc(text, func(match string) string {
+		sub := bearerToken.FindStringSubmatch(match)
+		if len(sub) < 2 || !looksLikeOpaqueToken(sub[1]) {
+			return match
+		}
+		return strings.Replace(match, sub[1], MaskToken, 1)
+	})
+}
+
+// looksLikeOpaqueToken reports whether tok is credential-shaped rather than an
+// ordinary word: it carries a digit or a separator, or is long enough that a
+// bare word is implausible prose.
+func looksLikeOpaqueToken(tok string) bool {
+	if len(tok) >= minOpaqueBearerProseLen {
+		return true
+	}
+	for _, r := range tok {
+		letter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if !letter {
+			// A digit or one of the separator characters after "Bearer".
+			return true
+		}
+	}
+	return false
 }
 
 // maskAssignments runs the assignment pass over each line of text. The pass is
@@ -262,9 +297,10 @@ func maskLineAssignments(line string) string {
 	var b strings.Builder
 	b.Grow(len(line))
 	pos := 0
-	for i, h := range heads {
+	for _, h := range heads {
 		keyStart, keyEnd := h[2], h[3]
-		opStart, opEnd := h[4], h[5]
+		// The head match ends after the operator and any spaces, plus the
+		// opening quote of a quoted value.
 		valueStart := h[1]
 		if valueStart < pos {
 			// A previous value already covered this head.
@@ -275,10 +311,17 @@ func maskLineAssignments(line string) string {
 			// and the value is left exactly as written.
 			continue
 		}
-		valueEnd := valueSpanEnd(line, valueStart, nextHeadStart(heads, i))
-		b.WriteString(line[pos:keyStart])
-		b.WriteString(line[keyStart:keyEnd])
-		b.WriteString(line[opStart:opEnd])
+		quoted := valueStart > 0 && line[valueStart-1] == '"'
+		valueEnd := valueSpanEnd(line, valueStart, quoted)
+		if valueEnd <= valueStart {
+			// An assignment with no value at all ("DB_PASSWORD=") gains no
+			// mask: the base scanner required a value too.
+			continue
+		}
+		// Everything from the last masked value to this one is copied
+		// verbatim — key, quotes, operator, spacing — so a JSON object or a
+		// .env line stays well formed around the mask.
+		b.WriteString(line[pos:valueStart])
 		b.WriteString(MaskToken)
 		pos = valueEnd
 	}
@@ -286,33 +329,25 @@ func maskLineAssignments(line string) string {
 	return b.String()
 }
 
-// nextHeadStart returns where the head after heads[i] begins, or the end of the
-// line when there is none: a value cannot run past the next assignment.
-func nextHeadStart(heads [][]int, i int) int {
-	if i+1 < len(heads) {
-		return heads[i+1][0]
-	}
-	return -1
-}
-
-// valueSpanEnd returns the end of the value that starts at valueStart and may
-// not run past limit (-1 means "to the end of the line").
+// valueSpanEnd returns the end of the value that begins at valueStart.
 //
 // A quoted value ends at its closing quote, so a JSON object stays well formed
-// around the mask. An unquoted one is bounded to maxSecretWords so trailing
-// prose survives; the caller masks only that prefix and keeps the rest.
-func valueSpanEnd(line string, valueStart, limit int) int {
-	if limit < 0 || limit > len(line) {
-		limit = len(line)
+// around the mask; a backslash-escaped quote inside it is part of the value.
+// An unquoted one is bounded by boundValue, so trailing prose survives and a
+// URL or DSN value — whose own "postgres:" or "arn:" prefix looks like an
+// assignment — is still masked whole: boundValue ignores an assignment that
+// starts the value, so the value's own prefix never bounds it.
+func valueSpanEnd(line string, valueStart int, quoted bool) int {
+	if !quoted {
+		return valueStart + len(boundValue(line[valueStart:]))
 	}
-	if valueStart >= limit {
-		return valueStart
-	}
-	if valueStart > 0 && line[valueStart-1] == '"' {
-		if j := strings.IndexByte(line[valueStart:limit], '"'); j >= 0 {
-			return valueStart + j
+	for i := valueStart; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++ // the escaped byte is part of the value
+		case '"':
+			return i
 		}
-		return limit
 	}
-	return valueStart + len(boundValue(line[valueStart:limit]))
+	return len(line)
 }

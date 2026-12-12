@@ -192,22 +192,23 @@ func TestScopePaths(t *testing.T) {
 	}
 }
 
-// TestValidateCloneSourceRejectsLocalPath: a plain local path is a clone
-// source too, and the dangerous one — a lockfile's entry.Source is re-cloned
-// by `plugin update` without anyone typing it. Only a path inside the
-// workspace may be cloned.
-func TestValidateCloneSourceRejectsLocalPath(t *testing.T) {
+// TestValidateCloneSourceRejectsLocalPath: the interactive install form of a
+// local path is allowed for ValidateCloneSource — the user typed it — but the
+// lockfile form is not. A lockfile's entry.Source is re-cloned by
+// `plugin update` with nobody typing it, so ValidateLockedSource confines it to
+// the workspace.
+func TestValidateLockedSourceRejectsLocalPath(t *testing.T) {
 	ws := t.TempDir()
 
 	// Absolute path outside the workspace.
 	outside := t.TempDir()
-	if err := ValidateCloneSource(outside, ws); err == nil {
-		t.Fatalf("ValidateCloneSource(%q) should reject a local path outside the workspace", outside)
+	if err := ValidateLockedSource(outside, ws); err == nil {
+		t.Fatalf("ValidateLockedSource(%q) should reject a local path outside the workspace", outside)
 	}
 
 	// A relative path that climbs out of the workspace.
-	if err := ValidateCloneSource("../elsewhere", ws); err == nil {
-		t.Fatal("ValidateCloneSource should reject a relative path escaping the workspace")
+	if err := ValidateLockedSource("../elsewhere", ws); err == nil {
+		t.Fatal("ValidateLockedSource should reject a relative path escaping the workspace")
 	}
 
 	// A plain local path inside the workspace is the supported install flow.
@@ -215,8 +216,8 @@ func TestValidateCloneSourceRejectsLocalPath(t *testing.T) {
 	if err := os.MkdirAll(inside, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateCloneSource(inside, ws); err != nil {
-		t.Fatalf("ValidateCloneSource should accept a local path inside the workspace: %v", err)
+	if err := ValidateLockedSource(inside, ws); err != nil {
+		t.Fatalf("ValidateLockedSource should accept a local path inside the workspace: %v", err)
 	}
 
 	// A symlink inside the workspace pointing outside is still outside.
@@ -224,8 +225,28 @@ func TestValidateCloneSourceRejectsLocalPath(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateCloneSource(link, ws); err == nil {
-		t.Fatal("ValidateCloneSource should resolve symlinks before containment")
+	if err := ValidateLockedSource(link, ws); err == nil {
+		t.Fatal("ValidateLockedSource should resolve symlinks before containment")
+	}
+}
+
+// TestValidateCloneSourceAllowsInteractiveLocalPath guards the install path:
+// scanning or installing a plugin from a directory the user names — a checkout
+// in /tmp, a sibling working tree — is the documented interactive flow and must
+// not be refused merely because the directory is outside the workspace. Only
+// the file:// form, which can arrive from a config or an ACP request rather
+// than from the prompt, is confined.
+func TestValidateCloneSourceAllowsInteractiveLocalPath(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	for _, src := range []string{
+		outside,
+		filepath.Join(outside, "checkout"),
+		"./relative-checkout",
+	} {
+		if err := ValidateCloneSource(src, ws); err != nil {
+			t.Errorf("ValidateCloneSource(%q) should allow an interactive local path: %v", src, err)
+		}
 	}
 }
 

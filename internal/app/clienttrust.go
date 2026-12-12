@@ -12,6 +12,7 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/commands"
 	"marshal/internal/llm/provider"
+	"marshal/internal/plugins"
 	"marshal/internal/trust"
 )
 
@@ -168,26 +169,40 @@ func (rt *Runtime) loadTrustedLayers() (config.Layers, error) {
 // session untrusted and its layers as they were.
 func (rt *Runtime) enterTrustedConfig(layers config.Layers, note string) error {
 	rt.State.SetTrusted(true)
+	logger := rt.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	// The project's plugins are a trusted layer too: .marshal/plugins/ and its
 	// lockfile are gated by the config hash, so the trust decision is what
-	// makes their hooks, MCP servers, commands and skills take effect. Load
-	// them before the reload so the rebuilt runner sees plugin hooks and MCP
-	// servers immediately, instead of the decision only becoming real at the
-	// next restart.
+	// makes their hooks, MCP servers, commands and skills take effect.
+	//
+	// Their config-visible parts (hooks, MCP servers, policies) go into the
+	// merged config before the reload, so the rebuilt runner sees plugin hooks
+	// and MCP servers immediately instead of at the next restart. That merge is
+	// into a local value, so a failed reload discards it with the layers.
+	//
+	// The skills and slash commands are live shared state — the session's skill
+	// index and command registry — so they are applied only once the reload has
+	// succeeded. Registering them first would leave an untrusted project's
+	// commands invocable after a reload failure.
+	var loaded []plugins.LoadedPlugin
+	var pluginCommands []commands.Command
 	if rt.SkillIndex != nil {
-		logger := rt.Logger
-		if logger == nil {
-			logger = slog.Default()
-		}
-		pluginCommands := loadPluginContents(&layers.Merged, rt.SkillIndex, rt.HomeDir, rt.WorkingDir, true, logger)
-		rt.registerPluginCommands(pluginCommands, logger)
+		loaded = loadPluginStores(rt.HomeDir, rt.WorkingDir, true, logger)
+		pluginCommands = applyPluginConfig(&layers.Merged, loaded, logger)
 	}
 	if rt.ConfigReloader != nil {
 		if err := rt.ConfigReloader(layers.Merged); err != nil {
-			// The reload changed nothing; the session is untrusted again.
+			// The reload changed nothing; the session is untrusted again and
+			// no plugin state was touched.
 			rt.State.SetTrusted(false)
 			return rt.trustNotApplied(err)
 		}
+	}
+	if rt.SkillIndex != nil {
+		applyPluginSkills(rt.SkillIndex, loaded)
+		rt.registerPluginCommands(pluginCommands, logger)
 	}
 	rt.State.SetLayers(layers)
 	rt.State.AddMessage(session.RoleSystem, note, session.ContentTypePlain)

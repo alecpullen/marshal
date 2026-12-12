@@ -373,6 +373,85 @@ func TestSecretsRedactsJSONKeyAndOpaqueBearer(t *testing.T) {
 	}
 }
 
+// TestSecretsRedactsURLShapedValues guards the blocking regression in the
+// assignment pass: a value whose own prefix looks like an assignment
+// ("postgres://", "arn:aws:...", a key=value DSN) must be masked whole. The
+// pass used to bound a value at the next head it found, and when the value's
+// first token was itself such a head, the span was empty and the entire value
+// was copied through after the mask.
+func TestSecretsRedactsURLShapedValues(t *testing.T) {
+	cases := []struct {
+		name   string
+		input  string
+		secret string
+		kept   string
+	}{
+		{"database url", "DATABASE_URL=postgres://app:s3cret@db:5432/app", "s3cret", "DATABASE_URL="},
+		{"redis url", "REDIS_URL=redis://default:hunter2@cache:6379/0", "hunter2", "REDIS_URL="},
+		{"json database url", `{"database_url":"postgres://app:s3cret@db:5432/app"}`, "s3cret", `"database_url"`},
+		{"arn", "SECRET_ARN=arn:aws:secretsmanager:us-east-1:123:secret:x", "123:secret", "SECRET_ARN="},
+		{"dsn", "DB_PASSWORD=host=db password=hunter2 sslmode=require", "hunter2", "DB_PASSWORD="},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := Secrets(tc.input)
+			if contains(out, tc.secret) {
+				t.Fatalf("secret %q survived redaction: %q", tc.secret, out)
+			}
+			if !contains(out, MaskToken) {
+				t.Fatalf("redaction marker absent: %q", out)
+			}
+			if tc.kept != "" && !contains(out, tc.kept) {
+				t.Fatalf("key %q was lost: %q", tc.kept, out)
+			}
+		})
+	}
+}
+
+// TestSecretsRedactsEscapedQuoteValue: a quoted value containing a
+// backslash-escaped quote is masked whole, not up to the escaped quote.
+func TestSecretsRedactsEscapedQuoteValue(t *testing.T) {
+	in := `{"password": "ab\"cd"}`
+	out := Secrets(in)
+	if contains(out, "cd") {
+		t.Fatalf("escaped-quote value leaked after the escape: %q", out)
+	}
+	if contains(out, `"password": ""`) {
+		t.Fatalf("value not masked: %q", out)
+	}
+}
+
+// TestSecretsKeepsJSONWellFormed: the mask replaces the value between its
+// quotes, so the object still parses.
+func TestSecretsKeepsJSONWellFormed(t *testing.T) {
+	out := Secrets(`{"api_key":"s3cr3t"}`)
+	if out != `{"api_key":"`+MaskToken+`"}` {
+		t.Fatalf("JSON not well formed around the mask: %q", out)
+	}
+}
+
+// TestSecretsLeavesBearerProseAlone guards the over-redaction nit: an ordinary
+// word after "Bearer" is prose, not a token.
+func TestSecretsLeavesBearerProseAlone(t *testing.T) {
+	for _, in := range []string{
+		"Bearer authentication is required",
+		"the Bearer scheme is described below",
+	} {
+		if out := Secrets(in); out != in {
+			t.Errorf("prose altered:\n in  = %q\n out = %q", in, out)
+		}
+	}
+}
+
+// TestSecretsLeavesEmptyAssignmentAlone: a key with no value gains no mask.
+func TestSecretsLeavesEmptyAssignmentAlone(t *testing.T) {
+	for _, in := range []string{"DB_PASSWORD=", "DB_PASSWORD= "} {
+		if out := Secrets(in); out != in {
+			t.Errorf("empty assignment altered:\n in  = %q\n out = %q", in, out)
+		}
+	}
+}
+
 // TestSecretsLinearTimeOnManyAssignments guards the cost of the assignment pass.
 // It used to re-scan the remainder of the line for every assignment, which made
 // one line with many assignments quadratic in the number of assignments — a

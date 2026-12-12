@@ -87,6 +87,29 @@ void main() {
     );
   });
 
+  test('a live claim names a file that makes the call', () {
+    final broken = <String>[];
+    for (final claim in clientCalls.entries.where(
+      (entry) => entry.value.startsWith('live/'),
+    )) {
+      final file = File('test/${claim.value}');
+      if (!file.existsSync()) {
+        broken.add('${claim.key}: test/${claim.value} does not exist');
+        continue;
+      }
+      if (!RegExp('\\.${claim.key}\\(').hasMatch(file.readAsStringSync())) {
+        broken.add('${claim.key}: test/${claim.value} never calls it');
+      }
+    }
+    expect(
+      broken,
+      isEmpty,
+      reason:
+          'a live claim is a promise the suite keeps, not a note: '
+          '${broken.join('; ')}',
+    );
+  });
+
   test('every call is covered or explained', () {
     final unexplained = clientCalls.entries
         .where((entry) => entry.value.trim().isEmpty)

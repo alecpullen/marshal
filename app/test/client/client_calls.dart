@@ -1,10 +1,12 @@
 /// Every [BridgeClient] method, with how the live suite covers it.
 ///
 /// The value is either the live test file that calls the method
-/// (`live/hosts_projects_test.dart`) or the reason the live suite cannot call
-/// it, beginning `requests only: `. `requests_test.dart` fails on a method in
-/// neither this map nor the client's own source, so a new client call is a
-/// test failure rather than a convention someone has to remember.
+/// (`live/hosts_projects_test.dart`) or the reason the live suite does not,
+/// beginning `requests only: `. Two tests in `requests_test.dart` hold this
+/// table to the client: one fails on a method the table does not mention and
+/// on an entry that names no method, and one fails when a claim names a file
+/// that does not exist or does not call the method. Overclaiming is therefore
+/// a test failure, not a comment.
 ///
 /// A method covered here is exercised twice over: `requests_test.dart` sends
 /// its request through a recording transport and `web/bridge` replays that
@@ -14,35 +16,44 @@ const Map<String, String> clientCalls = {
   'access':
       'requests only: a session needs an ACP child the fixture does not start',
   'addHost': 'requests only: writes fleet.toml on the daemon host',
-  'addReviewComment': 'live/inspector_test.dart',
+  'addReviewComment':
+      'requests only: the inspector live test is a later task of this plan',
   'agentInstall': 'requests only: no install is in progress in the fixture',
   'agentRegistry':
       'requests only: the registry is fetched from a network source',
-  'agents': 'live/fleet_test.dart',
+  'agents': 'requests only: the fleet live test is a later task of this plan',
   'allowExternalAgents': 'requests only: writes the trust store',
-  'answerPermission': 'live/fleet_test.dart',
-  'answerQuestion': 'live/fleet_test.dart',
+  'answerPermission':
+      'requests only: the fleet live test is a later task of this plan',
+  'answerQuestion':
+      'requests only: the fleet live test is a later task of this plan',
   'answerRun':
       'requests only: a run is a coordinator delivery the fixture never makes',
   'approveIntake':
       'requests only: intake needs a pending submission from a forge poll',
   'audit': 'requests only: the audit log is written by a turn the fixture never runs',
   'backlog': 'requests only: the backlog store is per-project state the fixture does not seed',
-  'budgets': 'live/settings_test.dart',
-  'cancel': 'live/fleet_test.dart',
+  'budgets':
+      'requests only: the settings live test is a later task of this plan',
+  'cancel': 'requests only: the fleet live test is a later task of this plan',
   'cancelAgentInstall':
       'requests only: no install is in progress in the fixture',
-  'ciHistory': 'live/automations_test.dart',
-  'ciHistoryEntry': 'live/automations_test.dart',
-  'clients': 'live/settings_test.dart',
+  'ciHistory':
+      'requests only: the automations live test is a later task of this plan',
+  'ciHistoryEntry':
+      'requests only: the automations live test is a later task of this plan',
+  'clients':
+      'requests only: the settings live test is a later task of this plan',
   'closeTerminal':
       'requests only: terminals are a live PTY the fixture does not start',
-  'commitDraft': 'live/inspector_test.dart',
+  'commitDraft':
+      'requests only: the inspector live test is a later task of this plan',
   'confirmPlugin':
       'requests only: a plugin scan needs a staged archive on disk',
   'confirmSkill':
       'requests only: a skill stage needs a written staging directory',
-  'convertWorkingDraft': 'live/factory_test.dart',
+  'convertWorkingDraft':
+      'requests only: the factory live test is a later task of this plan',
   'coordinatorAssignments':
       'requests only: coordinator tasks need a source thread and workers',
   'coordinatorAttention':
@@ -51,107 +62,152 @@ const Map<String, String> clientCalls = {
       'requests only: coordinator tasks need a source thread and workers',
   'coordinatorTask':
       'requests only: coordinator tasks need a source thread and workers',
-  'coordinatorTasks': 'live/factory_test.dart',
-  'copyRecipe': 'live/automations_test.dart',
+  'coordinatorTasks':
+      'requests only: the factory live test is a later task of this plan',
+  'copyRecipe':
+      'requests only: the automations live test is a later task of this plan',
   'createBacklogEntry': 'requests only: the backlog store is per-project state the fixture does not seed',
-  'createClient': 'live/settings_test.dart',
+  'createClient':
+      'requests only: the settings live test is a later task of this plan',
   'createCoordinatorTask':
       'requests only: coordinator tasks need a source thread and workers',
-  'createEnvironment': 'live/settings_test.dart',
-  'createFactoryItem': 'live/factory_test.dart',
+  'createEnvironment':
+      'requests only: the settings live test is a later task of this plan',
+  'createFactoryItem':
+      'requests only: the factory live test is a later task of this plan',
   'createProject': 'requests only: a clone runs git against a remote the fixture does not serve',
-  'createStatusLink': 'live/settings_test.dart',
-  'createWatch': 'live/automations_test.dart',
-  'createWorkingDraft': 'live/factory_test.dart',
-  'credentials': 'live/settings_test.dart',
+  'createStatusLink':
+      'requests only: the settings live test is a later task of this plan',
+  'createWatch':
+      'requests only: the automations live test is a later task of this plan',
+  'createWorkingDraft':
+      'requests only: the factory live test is a later task of this plan',
+  'credentials':
+      'requests only: the settings live test is a later task of this plan',
   'daemon': 'live/hosts_projects_test.dart',
   'deleteBacklogEntry': 'requests only: the backlog store is per-project state the fixture does not seed',
-  'deleteClient': 'live/settings_test.dart',
-  'deleteCredential': 'live/settings_test.dart',
-  'deleteEnvironment': 'live/settings_test.dart',
+  'deleteClient':
+      'requests only: the settings live test is a later task of this plan',
+  'deleteCredential':
+      'requests only: the settings live test is a later task of this plan',
+  'deleteEnvironment':
+      'requests only: the settings live test is a later task of this plan',
   'deleteExternalAgentSecret': 'requests only: external agents are user-global configuration the fixture leaves unset',
-  'deleteMemory': 'live/library_test.dart',
+  'deleteMemory':
+      'requests only: the library live test is a later task of this plan',
   'deleteOperatorDraft':
       'requests only: operator state is per person and the fixture has none',
-  'deleteRecipe': 'live/automations_test.dart',
-  'deleteSchedule': 'live/automations_test.dart',
-  'deleteSecret': 'live/settings_test.dart',
-  'deleteWorkingDraft': 'live/factory_test.dart',
+  'deleteRecipe':
+      'requests only: the automations live test is a later task of this plan',
+  'deleteSchedule':
+      'requests only: the automations live test is a later task of this plan',
+  'deleteSecret':
+      'requests only: the settings live test is a later task of this plan',
+  'deleteWorkingDraft':
+      'requests only: the factory live test is a later task of this plan',
   'denyIntake':
       'requests only: intake needs a pending submission from a forge poll',
-  'diff': 'live/inspector_test.dart',
+  'diff': 'requests only: the inspector live test is a later task of this plan',
   'discard': 'requests only: discarding an agent tears down a worktree the fixture still needs',
   'discardPlugin':
       'requests only: a plugin scan needs a staged archive on disk',
-  'discardReviewDraft': 'live/automations_test.dart',
+  'discardReviewDraft':
+      'requests only: the automations live test is a later task of this plan',
   'discardSkill':
       'requests only: a skill stage needs a written staging directory',
   'discoverRepo': 'requests only: repository discovery reads a remote the fixture does not serve',
-  'disk': 'live/settings_test.dart',
+  'disk': 'requests only: the settings live test is a later task of this plan',
   'dismissOperatorAsk':
       'requests only: operator state is per person and the fixture has none',
-  'editReviewDraft': 'live/automations_test.dart',
-  'environment': 'live/settings_test.dart',
+  'editReviewDraft':
+      'requests only: the automations live test is a later task of this plan',
+  'environment':
+      'requests only: the settings live test is a later task of this plan',
   'environmentBuildLog':
       'requests only: an environment build needs a container runtime',
-  'environmentBuilds': 'live/settings_test.dart',
-  'environments': 'live/settings_test.dart',
+  'environmentBuilds':
+      'requests only: the settings live test is a later task of this plan',
+  'environments':
+      'requests only: the settings live test is a later task of this plan',
   'exit': 'requests only: exiting an agent tears down the worktree the fixture inspects',
   'externalAgents': 'requests only: external agents are user-global configuration the fixture leaves unset',
-  'factoryCommand': 'live/factory_test.dart',
-  'factoryGrant': 'live/settings_test.dart',
-  'factoryHealth': 'live/factory_test.dart',
-  'factoryHostSettings': 'live/factory_test.dart',
-  'factoryItem': 'live/factory_test.dart',
-  'factoryItems': 'live/factory_test.dart',
-  'factoryQueue': 'live/factory_test.dart',
+  'factoryCommand':
+      'requests only: the factory live test is a later task of this plan',
+  'factoryGrant':
+      'requests only: the settings live test is a later task of this plan',
+  'factoryHealth':
+      'requests only: the factory live test is a later task of this plan',
+  'factoryHostSettings':
+      'requests only: the factory live test is a later task of this plan',
+  'factoryItem':
+      'requests only: the factory live test is a later task of this plan',
+  'factoryItems':
+      'requests only: the factory live test is a later task of this plan',
+  'factoryQueue':
+      'requests only: the factory live test is a later task of this plan',
   'factorySettingsVersion': 'live/hosts_projects_test.dart',
-  'factoryStatuses': 'live/factory_test.dart',
-  'factoryWorkerProgress': 'live/factory_test.dart',
+  'factoryStatuses':
+      'requests only: the factory live test is a later task of this plan',
+  'factoryWorkerProgress':
+      'requests only: the factory live test is a later task of this plan',
   'factoryWorkerTranscript': 'requests only: a worker transcript needs a factory worker the fixture never starts',
   'fetchAgentRegistry':
       'requests only: the registry is fetched from a network source',
-  'file': 'live/inspector_test.dart',
-  'files': 'live/inspector_test.dart',
+  'file': 'requests only: the inspector live test is a later task of this plan',
+  'files':
+      'requests only: the inspector live test is a later task of this plan',
   'fixPull': 'requests only: fixing a pull request dispatches a worker the fixture does not run',
-  'fleetEvents': 'live/fleet_test.dart',
+  'fleetEvents':
+      'requests only: the fleet live test is a later task of this plan',
   'freezePlan':
       'requests only: the planner was retired by docs/external-agents/',
-  'gate': 'live/inspector_test.dart',
+  'gate': 'requests only: the inspector live test is a later task of this plan',
   'handOffPlan':
       'requests only: the planner was retired by docs/external-agents/',
   'hosts': 'live/hosts_projects_test.dart',
-  'inbox': 'live/fleet_test.dart',
+  'inbox': 'requests only: the fleet live test is a later task of this plan',
   'installExternalAgent': 'requests only: an install downloads and verifies an archive from a network source',
-  'issues': 'live/inspector_test.dart',
+  'issues':
+      'requests only: the inspector live test is a later task of this plan',
   'issueWebhookSecret': 'requests only: the secret is generated by the forge configuration the fixture does not have',
-  'lastRequest': 'live/inspector_test.dart',
-  'memory': 'live/library_test.dart',
-  'memorySuggestions': 'live/library_test.dart',
+  'lastRequest':
+      'requests only: the inspector live test is a later task of this plan',
+  'memory': 'requests only: the library live test is a later task of this plan',
+  'memorySuggestions':
+      'requests only: the library live test is a later task of this plan',
   'mergeAgent': 'requests only: merging needs a git worktree with a committed change and a clean finish',
-  'models': 'live/settings_test.dart',
-  'networkAgents': 'live/settings_test.dart',
+  'models':
+      'requests only: the settings live test is a later task of this plan',
+  'networkAgents':
+      'requests only: the settings live test is a later task of this plan',
   'networkDecision': 'requests only: a network decision answers a pending request the fixture does not raise',
-  'networkHosts': 'live/settings_test.dart',
-  'networkPending': 'live/settings_test.dart',
-  'networkRequests': 'live/settings_test.dart',
+  'networkHosts':
+      'requests only: the settings live test is a later task of this plan',
+  'networkPending':
+      'requests only: the settings live test is a later task of this plan',
+  'networkRequests':
+      'requests only: the settings live test is a later task of this plan',
   'newProjectOptions': 'live/hosts_projects_test.dart',
-  'node': 'live/inspector_test.dart',
+  'node': 'requests only: the inspector live test is a later task of this plan',
   'notificationOccurrence': 'requests only: occurrences come from a daemon that tracks asks for an open Studio',
   'notificationOccurrences': 'requests only: occurrences come from a daemon that tracks asks for an open Studio',
-  'notifications': 'live/settings_test.dart',
+  'notifications':
+      'requests only: the settings live test is a later task of this plan',
   'notificationTest': 'requests only: a test notification needs a webhook receiver the fixture does not serve',
-  'openSession': 'live/fleet_test.dart',
+  'openSession':
+      'requests only: the fleet live test is a later task of this plan',
   'openTerminal':
       'requests only: terminals are a live PTY the fixture does not start',
   'operatorState':
       'requests only: operator state is per person and the fixture has none',
   'patch': 'requests only: the patch is written for a merged worktree the fixture does not make',
-  'pauseAgent': 'live/fleet_test.dart',
-  'pending': 'live/fleet_test.dart',
+  'pauseAgent':
+      'requests only: the fleet live test is a later task of this plan',
+  'pending': 'requests only: the fleet live test is a later task of this plan',
   'planSnapshot':
       'requests only: the planner was retired by docs/external-agents/',
-  'plugins': 'live/library_test.dart',
+  'plugins':
+      'requests only: the library live test is a later task of this plan',
   'postReviewDraft': 'requests only: posting needs a forge pull request the fixture does not serve',
   'preview': 'requests only: a preview needs a listening port inside an agent container',
   'previewSkill':
@@ -163,26 +219,38 @@ const Map<String, String> clientCalls = {
   'projectHealth': 'live/hosts_projects_test.dart',
   'projects': 'live/hosts_projects_test.dart',
   'projectSettings': 'live/hosts_projects_test.dart',
-  'promoteMemory': 'live/library_test.dart',
-  'prompt': 'live/fleet_test.dart',
+  'promoteMemory':
+      'requests only: the library live test is a later task of this plan',
+  'prompt': 'requests only: the fleet live test is a later task of this plan',
   'prune': 'requests only: pruning reclaims mirrors and work directories a fixture does not create',
   'publishEnvironment': 'requests only: publishing needs a container runtime',
-  'pull': 'live/inspector_test.dart',
-  'pulls': 'live/inspector_test.dart',
+  'pull': 'requests only: the inspector live test is a later task of this plan',
+  'pulls':
+      'requests only: the inspector live test is a later task of this plan',
   'pushConfig':
       'requests only: Web Push needs a VAPID key the fixture does not install',
-  'putCredential': 'live/settings_test.dart',
-  'putFactoryGrant': 'live/settings_test.dart',
-  'putFactoryHostSettings': 'live/factory_test.dart',
+  'putCredential':
+      'requests only: the settings live test is a later task of this plan',
+  'putFactoryGrant':
+      'requests only: the settings live test is a later task of this plan',
+  'putFactoryHostSettings':
+      'requests only: the factory live test is a later task of this plan',
   'putProjectDocument': 'live/hosts_projects_test.dart',
   'putProjectSettings': 'live/hosts_projects_test.dart',
-  'putSecret': 'live/settings_test.dart',
-  'recentPrompts': 'live/library_test.dart',
-  'recipes': 'live/automations_test.dart',
-  'recordPrompt': 'live/fleet_test.dart',
-  'recordsSends': 'live/fleet_test.dart',
-  'recordSteer': 'live/fleet_test.dart',
-  'registerRepo': 'live/settings_test.dart',
+  'putSecret':
+      'requests only: the settings live test is a later task of this plan',
+  'recentPrompts':
+      'requests only: the library live test is a later task of this plan',
+  'recipes':
+      'requests only: the automations live test is a later task of this plan',
+  'recordPrompt':
+      'requests only: the fleet live test is a later task of this plan',
+  'recordsSends':
+      'requests only: the fleet live test is a later task of this plan',
+  'recordSteer':
+      'requests only: the fleet live test is a later task of this plan',
+  'registerRepo':
+      'requests only: the settings live test is a later task of this plan',
   'rememberOperatorDestination':
       'requests only: operator state is per person and the fixture has none',
   'removeHost': 'requests only: writes fleet.toml on the daemon host',
@@ -190,70 +258,97 @@ const Map<String, String> clientCalls = {
       'requests only: removing a plugin edits the user\'s plugin directory',
   'removePushDevice':
       'requests only: Web Push needs a VAPID key the fixture does not install',
-  'removeRepo': 'live/settings_test.dart',
+  'removeRepo':
+      'requests only: the settings live test is a later task of this plan',
   'removeSkill':
       'requests only: removing a skill edits the user\'s skill directory',
-  'repos': 'live/settings_test.dart',
-  'resolveReviewComment': 'live/inspector_test.dart',
-  'resumeAgent': 'live/fleet_test.dart',
+  'repos': 'requests only: the settings live test is a later task of this plan',
+  'resolveReviewComment':
+      'requests only: the inspector live test is a later task of this plan',
+  'resumeAgent':
+      'requests only: the fleet live test is a later task of this plan',
   'retryCoordinatorAssignment':
       'requests only: coordinator tasks need a source thread and workers',
-  'reviewComments': 'live/inspector_test.dart',
-  'reviewDraft': 'live/automations_test.dart',
-  'reviewDrafts': 'live/automations_test.dart',
-  'revokeStatusLink': 'live/settings_test.dart',
+  'reviewComments':
+      'requests only: the inspector live test is a later task of this plan',
+  'reviewDraft':
+      'requests only: the automations live test is a later task of this plan',
+  'reviewDrafts':
+      'requests only: the automations live test is a later task of this plan',
+  'revokeStatusLink':
+      'requests only: the settings live test is a later task of this plan',
   'rollbackExternalAgent':
       'requests only: rollback needs an installed external agent',
   'rotatePushKey':
       'requests only: Web Push needs a VAPID key the fixture does not install',
   'runRecipe': 'requests only: running a recipe starts a turn the fixture does not script',
   'runReviewBot': 'requests only: the review bot needs a forge pull request the fixture does not serve',
-  'runs': 'live/factory_test.dart',
+  'runs': 'requests only: the factory live test is a later task of this plan',
   'runSchedule': 'requests only: running a schedule starts a turn the fixture does not script',
-  'saveBudgets': 'live/settings_test.dart',
-  'saveEnvironmentDraft': 'live/settings_test.dart',
-  'saveNotifications': 'live/settings_test.dart',
+  'saveBudgets':
+      'requests only: the settings live test is a later task of this plan',
+  'saveEnvironmentDraft':
+      'requests only: the settings live test is a later task of this plan',
+  'saveNotifications':
+      'requests only: the settings live test is a later task of this plan',
   'saveOperatorDraft':
       'requests only: operator state is per person and the fixture has none',
   'savePushDevice':
       'requests only: Web Push needs a VAPID key the fixture does not install',
-  'saveRecipe': 'live/automations_test.dart',
-  'saveSchedule': 'live/automations_test.dart',
-  'saveWorkingDraft': 'live/factory_test.dart',
+  'saveRecipe':
+      'requests only: the automations live test is a later task of this plan',
+  'saveSchedule':
+      'requests only: the automations live test is a later task of this plan',
+  'saveWorkingDraft':
+      'requests only: the factory live test is a later task of this plan',
   'scanPlugin': 'requests only: a plugin scan needs a staged archive on disk',
-  'schedules': 'live/automations_test.dart',
-  'secrets': 'live/settings_test.dart',
-  'secretsStatus': 'live/settings_test.dart',
+  'schedules':
+      'requests only: the automations live test is a later task of this plan',
+  'secrets':
+      'requests only: the settings live test is a later task of this plan',
+  'secretsStatus':
+      'requests only: the settings live test is a later task of this plan',
   'sendDraftToAuthor': 'requests only: sending to the author needs a forge pull request the fixture does not serve',
-  'sendReceipt': 'live/fleet_test.dart',
-  'sessionEvents': 'live/fleet_test.dart',
-  'sessionIndex': 'live/fleet_test.dart',
-  'sessionRoster': 'live/fleet_test.dart',
+  'sendReceipt':
+      'requests only: the fleet live test is a later task of this plan',
+  'sessionEvents':
+      'requests only: the fleet live test is a later task of this plan',
+  'sessionIndex':
+      'requests only: the fleet live test is a later task of this plan',
+  'sessionRoster':
+      'requests only: the fleet live test is a later task of this plan',
   'setExternalAgents': 'requests only: external agents are user-global configuration the fixture leaves unset',
   'setExternalAgentSecret': 'requests only: external agents are user-global configuration the fixture leaves unset',
-  'setMemoryConfidence': 'live/library_test.dart',
-  'setMode': 'live/fleet_test.dart',
-  'setModelOverrides': 'live/settings_test.dart',
+  'setMemoryConfidence':
+      'requests only: the library live test is a later task of this plan',
+  'setMode': 'requests only: the fleet live test is a later task of this plan',
+  'setModelOverrides':
+      'requests only: the settings live test is a later task of this plan',
   'setProjectAutoFix': 'requests only: writes a project document the fixture does not seed automations in',
   'setProviderKey':
       'requests only: writes the user keychain, which a test must not touch',
-  'setProviders': 'live/settings_test.dart',
-  'setRouting': 'live/settings_test.dart',
-  'skills': 'live/library_test.dart',
-  'spawn': 'live/fleet_test.dart',
-  'stack': 'live/fleet_test.dart',
+  'setProviders':
+      'requests only: the settings live test is a later task of this plan',
+  'setRouting':
+      'requests only: the settings live test is a later task of this plan',
+  'skills': 'requests only: the library live test is a later task of this plan',
+  'spawn': 'requests only: the fleet live test is a later task of this plan',
+  'stack': 'requests only: the fleet live test is a later task of this plan',
   'startBacklogEntry': 'requests only: the backlog store is per-project state the fixture does not seed',
   'startDrain':
       'requests only: draining needs a staged update pair on the daemon',
   'startEnvironmentBuild': 'requests only: a build needs a container runtime',
-  'statusLinks': 'live/settings_test.dart',
-  'steer': 'live/fleet_test.dart',
-  'stepDiffs': 'live/inspector_test.dart',
+  'statusLinks':
+      'requests only: the settings live test is a later task of this plan',
+  'steer': 'requests only: the fleet live test is a later task of this plan',
+  'stepDiffs':
+      'requests only: the inspector live test is a later task of this plan',
   'stopCoordinatorTask':
       'requests only: coordinator tasks need a source thread and workers',
   'stopPullFix':
       'requests only: stopping a fix needs a worker the fixture does not run',
-  'stopWatch': 'live/automations_test.dart',
+  'stopWatch':
+      'requests only: the automations live test is a later task of this plan',
   'subscribePush':
       'requests only: Web Push needs a VAPID key the fixture does not install',
   'terminalEvents':
@@ -269,11 +364,15 @@ const Map<String, String> clientCalls = {
       'requests only: Web Push needs a VAPID key the fixture does not install',
   'undoReroute': 'requests only: undoing a reroute needs a tripped watch that rewrote config',
   'updateBacklogEntry': 'requests only: the backlog store is per-project state the fixture does not seed',
-  'usage': 'live/settings_test.dart',
-  'verify': 'live/inspector_test.dart',
-  'watches': 'live/automations_test.dart',
+  'usage': 'requests only: the settings live test is a later task of this plan',
+  'verify':
+      'requests only: the inspector live test is a later task of this plan',
+  'watches':
+      'requests only: the automations live test is a later task of this plan',
   'withdrawDrain':
       'requests only: withdrawing needs a drain the daemon recorded',
-  'workingDraft': 'live/factory_test.dart',
-  'workingDrafts': 'live/factory_test.dart',
+  'workingDraft':
+      'requests only: the factory live test is a later task of this plan',
+  'workingDrafts':
+      'requests only: the factory live test is a later task of this plan',
 };

@@ -130,6 +130,18 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      # The Studio's client against a real bridge (real-bridge plan, task 2).
+      # The Go test builds and seeds the server, serves it on a unix socket and
+      # runs `flutter test test/live` against it with the socket and the seed
+      # file as --dart-defines. The suite is opt-in by design, so this variable
+      # — not a convention — is what makes it a required check: without it the
+      # Go test skips and a wire mismatch ships.
+      #
+      # It runs from the repository root, where the module is, rather than from
+      # the job's `app` working directory.
+      - name: The Studio's client against a real bridge
+        working-directory: .
+        run: MARSHAL_STUDIO_LIVE=1 go test ./web/bridge -run TestStudioAgainstTheBridge -count=1 -v
       # The two-device Studio drain journey (release acceptance plan 7, task 2)
       # through the real widgets on a device. What it needs is what a GTK
       # desktop build needs — clang, cmake, ninja, pkg-config, the GTK headers,

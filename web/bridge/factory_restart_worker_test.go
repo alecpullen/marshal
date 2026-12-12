@@ -384,8 +384,12 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			if kinds := f.awaitKinds(t, 2); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
-				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
+			want := []string{"park", "resume", "implement"}
+			if parked {
+				want = want[1:]
+			}
+			if kinds := f.awaitKinds(t, len(want)); strings.Join(kinds, ",") != strings.Join(want, ",") {
+				t.Fatalf("ran %v, want %v", kinds, want)
 			}
 		})
 	}

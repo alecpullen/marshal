@@ -905,7 +905,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				kind = "set_ready"
 				role = ""
 				round = 0
-			} else if prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && len(i.Rounds) > 1 && prev.TreeSHA != "" && prev.TreeSHA == i.Rounds[len(i.Rounds)-2].TreeSHA && prev.Review != nil && factoryReviewBlocks(*prev.Review) && factoryNoRoundGrantSince(i, prev.FinishedAt) {
+			} else if factoryNoProgressRepair(i) {
 				factoryDecision(&i, "no_progress", "repair did not change the tracked tree", now)
 				return i, nil, nil
 			}
@@ -1037,6 +1037,38 @@ func factoryConflictResume(i FactoryItem, e FactoryEffect) (string, bool) {
 // it makes does not consume a round of the allowance (spec §4.3).
 func factoryRestackRepair(e *FactoryEffect) bool {
 	return e != nil && e.Kind == "restack" && e.Outcome != nil && e.Outcome.Error != "" && e.Outcome.BaseSHA != ""
+}
+
+// factoryRoundCalledForRepair reports whether r produced a blocking review
+// finding or a failed CI run that the following round was expected to repair.
+func factoryRoundCalledForRepair(i FactoryItem, r FactoryRound) bool {
+	if r.Review != nil && factoryReviewBlocks(*r.Review) {
+		return true
+	}
+	return factoryRoundCIState(i, r) == "failed"
+}
+
+// factoryNoProgressRepair reports whether the newest round failed to make
+// progress as a repair of the immediately preceding round: both rounds must
+// share the current approval revision, the prior round must have called for a
+// repair (blocking review or failed CI), the newest round must leave the
+// tracked tree unchanged while still carrying a blocking review, and no
+// round-granting retry has arrived since the newest round finished.
+func factoryNoProgressRepair(i FactoryItem) bool {
+	if len(i.Rounds) < 2 || len(i.Approvals) == 0 {
+		return false
+	}
+	prev := i.Rounds[len(i.Rounds)-1]
+	prior := i.Rounds[len(i.Rounds)-2]
+	rev := i.Approvals[len(i.Approvals)-1].Revision
+	return prev.ApprovalRevision == rev &&
+		prior.ApprovalRevision == rev &&
+		factoryRoundCalledForRepair(i, prior) &&
+		prev.TreeSHA != "" &&
+		prev.TreeSHA == prior.TreeSHA &&
+		prev.Review != nil &&
+		factoryReviewBlocks(*prev.Review) &&
+		factoryNoRoundGrantSince(i, prev.FinishedAt)
 }
 
 // factoryReviewBlocks reports whether a review blocks the item's readiness: it

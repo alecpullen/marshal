@@ -235,7 +235,7 @@ func TestFactoryLoopLimitsAndNoProgress(t *testing.T) {
 	i.State = "repairing"
 	i.Stage = "resume"
 	i.Effects = []FactoryEffect{{ID: "resume", Kind: "resume", Status: "completed"}}
-	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, TreeSHA: "same"}, {Number: 2, ApprovalRevision: 1, TreeSHA: "same", Review: &FactoryReport{Findings: []ReviewFinding{{Title: "bug", Severity: "blocking"}}}}}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, TreeSHA: "same", Review: &FactoryReport{Findings: []ReviewFinding{{Title: "bug", Severity: "blocking"}}}}, {Number: 2, ApprovalRevision: 1, TreeSHA: "same", Review: &FactoryReport{Findings: []ReviewFinding{{Title: "bug", Severity: "blocking"}}}}}
 	got, e, err = AdvanceFactory(i, FactoryObservation{}, now)
 	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "no_progress" {
 		t.Fatalf("no progress: %+v %+v %v", got.Decision, e, err)
@@ -477,7 +477,7 @@ func TestFactoryLoopNoProgressGrantContinues(t *testing.T) {
 	i := loopItem()
 	i.State = "repairing"
 	i.Effects = []FactoryEffect{{Kind: "resume", Status: "completed"}}
-	i.Rounds = []FactoryRound{{Number: 1, TreeSHA: "same"}, {Number: 2, TreeSHA: "same", FinishedAt: now.Add(-time.Hour), Review: &FactoryReport{Findings: []ReviewFinding{{Title: "bug", Severity: "blocking"}}}}}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, TreeSHA: "same", Review: &FactoryReport{Findings: []ReviewFinding{{Title: "bug", Severity: "blocking"}}}}, {Number: 2, ApprovalRevision: 1, TreeSHA: "same", FinishedAt: now.Add(-time.Hour), Review: &FactoryReport{Findings: []ReviewFinding{{Title: "bug", Severity: "blocking"}}}}}
 	i.Grants = append(i.Grants, FactoryGrant{ID: "retry", AdditionalRounds: 1, At: now})
 	_, e, err := AdvanceFactory(i, FactoryObservation{}, now)
 	if err != nil || e == nil || e.Kind != "implement" || e.Round != 3 {
@@ -1031,7 +1031,7 @@ func TestFactoryNoProgressOnlyAfterABlockingReview(t *testing.T) {
 	now := time.Now().UTC()
 	rounds := func(findings []ReviewFinding) []FactoryRound {
 		return []FactoryRound{
-			{Number: 1, ApprovalRevision: 1, TreeSHA: "same"},
+			{Number: 1, ApprovalRevision: 1, TreeSHA: "same", Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Title: "prior", Severity: "should-fix"}}}},
 			{Number: 2, ApprovalRevision: 1, TreeSHA: "same", Review: &FactoryReport{Outcome: "complete", Findings: findings}},
 		}
 	}

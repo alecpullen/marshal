@@ -107,7 +107,8 @@ func TestFactoryZeroRoundGrantDoesNotHideNoProgress(t *testing.T) {
 	i.State = "repairing"
 	i.Effects = []FactoryEffect{{ID: "item-1", Kind: "resume", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "item-1", Confirmed: true, HeadSHA: "head", TreeSHA: "tree"}}}
 	i.Rounds = []FactoryRound{
-		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", TreeSHA: "tree", StartedAt: finished.Add(-time.Hour), FinishedAt: finished.Add(-30 * time.Minute)},
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", TreeSHA: "tree", StartedAt: finished.Add(-time.Hour), FinishedAt: finished.Add(-30 * time.Minute),
+			Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Title: "the API is broken", Severity: "blocking"}}}},
 		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree", StartedAt: finished.Add(-30 * time.Minute), FinishedAt: finished,
 			Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Title: "the API is still broken", Severity: "blocking"}}}},
 	}

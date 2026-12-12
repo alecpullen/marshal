@@ -538,10 +538,10 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				// the item's own branch with no rebase under way, so the restack
 				// refused on its own precondition and never rewrote the branch.
 				// Record that as the definite failure it is: an uncertain effect
-				// refuses every retry, and this one has no outcome to wait for. Nothing is re-run from here — a restack
-				// failing for any other reason would otherwise re-run on every
-				// recovery pass — so the person's retry is what continues the
-				// item, on a checkout that now satisfies the precondition.
+				// refuses every retry, and this one has no outcome to wait for.
+				// Nothing is re-run from here — a restack failing for any other
+				// reason would otherwise re-run on every recovery pass — so the
+				// person's retry is what continues the item.
 				return c.internalUpdate(item, "restack_not_run", func(dst *FactoryItem) error {
 					last := &dst.Effects[len(dst.Effects)-1]
 					const msg = "the restack did not run: the checkout was not clean on the item's own branch, and it still stands at the head the journal recorded"

@@ -1,6 +1,11 @@
 package policy
 
-import "testing"
+import (
+	"testing"
+
+	"marshal/internal/app/config"
+	"marshal/internal/interaction"
+)
 
 func TestShellRoutineOperationTable(t *testing.T) {
 	cases := []struct {
@@ -168,6 +173,296 @@ func TestClassifyGitConfigReadWriteAndUnknownForms(t *testing.T) {
 		}
 		if op.Effects&ShellUnknown == 0 {
 			t.Fatalf("%q: effects = %b, want unknown", cmd, op.Effects)
+		}
+	}
+}
+
+func newAskEngine(t *testing.T) (*PolicyEngine, interaction.State) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Tools.Shell.Deny.Patterns = nil
+	return NewEngine(&cfg, nil), interaction.State{Mode: interaction.ModeAsk, Revision: 1}
+}
+
+func TestShellReadOnlyGitSubcommandsAndAskPolicy(t *testing.T) {
+	pe, ask := newAskEngine(t)
+
+	reads := []string{
+		"git merge-base --is-ancestor HEAD~1 HEAD",
+		"git ls-tree -r --name-only HEAD",
+		"git rev-list --count HEAD",
+		"git diff-tree --no-commit-id --name-only -r HEAD",
+		"git shortlog -sn",
+		"git for-each-ref refs/heads/",
+		"git check-ignore -v foo",
+		"git show-ref --heads",
+		"git name-rev HEAD",
+		"git cherry main",
+		"git patch-id",
+		"git -C /tmp/repo ls-tree -r --name-only HEAD",
+		"cd internal/tools/policy && git grep ShellRead",
+		"cd internal/tools/policy && git cat-file -e HEAD:shell_classify.go 2>/dev/null",
+		"git grep -n ShellRead | head -5",
+	}
+	for _, cmd := range reads {
+		a := analyze(t, cmd)
+		for _, op := range a.Operations {
+			if op.Effects != ShellRead {
+				t.Fatalf("%q: op %q effects = %b, want ShellRead only", cmd, op.Executable.Value, op.Effects)
+			}
+		}
+		if ev := evalShell(t, pe, ask, cmd); ev.Decision != DecisionAllow {
+			t.Fatalf("%q in Ask: decision = %q, want allow (%+v)", cmd, ev.Decision, ev.Reasons)
+		}
+	}
+}
+
+func TestShellGitBranchAndRemoteClassification(t *testing.T) {
+	pe, ask := newAskEngine(t)
+
+	reads := []string{
+		"git branch",
+		"git branch -a",
+		"git branch -r",
+		"git branch -v",
+		"git branch -vv",
+		"git branch -av",
+		"git branch --all",
+		"git branch --remotes",
+		"git branch --show-current",
+		"git branch --list 'feat/*'",
+		"git branch --contains HEAD",
+		"git branch --merged main",
+		"git branch --no-merged main",
+		"git branch --points-at HEAD",
+		"git -C /repo branch -a",
+		"git remote",
+		"git remote -v",
+		"git remote --verbose",
+		"git remote get-url origin",
+		"git remote get-url --push --all origin",
+		"git remote show -n origin",
+		"git remote show origin",
+	}
+	for _, cmd := range reads {
+		op := analyze(t, cmd).Operations[0]
+		if op.Effects != ShellRead {
+			t.Fatalf("%q: effects = %b, want ShellRead only", cmd, op.Effects)
+		}
+		if ev := evalShell(t, pe, ask, cmd); ev.Decision != DecisionAllow {
+			t.Fatalf("%q in Ask: decision = %q, want allow", cmd, ev.Decision)
+		}
+	}
+
+	nonReads := []struct {
+		cmd  string
+		want ShellEffect
+	}{
+		{"git branch -d x", ShellWrite | ShellDestructive},
+		{"git branch -D x", ShellWrite | ShellDestructive},
+		{"git branch --delete x", ShellWrite | ShellDestructive},
+		{"git branch -df x", ShellWrite | ShellDestructive},
+		{"git branch -m old new", ShellWrite},
+		{"git branch -M old new", ShellWrite},
+		{"git branch -f main HEAD", ShellWrite},
+		{"git branch -c a b", ShellWrite},
+		{"git branch -C a b", ShellWrite},
+		{"git branch -u origin/main main", ShellWrite},
+		{"git branch new-branch", ShellWrite},
+		{"git branch --bogus", ShellUnknown},
+		{"git remote add origin https://example.com/repo.git", ShellWrite},
+		{"git remote remove origin", ShellWrite},
+		{"git remote rm origin", ShellWrite},
+		{"git remote rename origin upstream", ShellWrite},
+		{"git remote set-url origin https://example.com/repo.git", ShellWrite},
+		{"git remote set-head origin -a", ShellWrite},
+		{"git remote set-branches origin main", ShellWrite},
+		{"git remote prune origin", ShellWrite},
+		{"git remote update", ShellWrite},
+		{"git remote --bogus", ShellUnknown},
+		{"git remote get-url --bogus origin", ShellUnknown},
+	}
+	for _, tc := range nonReads {
+		op := analyze(t, tc.cmd).Operations[0]
+		if op.Effects&ShellRead != 0 {
+			t.Fatalf("%q: misclassified as read (%b)", tc.cmd, op.Effects)
+		}
+		if op.Effects&tc.want != tc.want {
+			t.Fatalf("%q: effects = %b, want bits %b", tc.cmd, op.Effects, tc.want)
+		}
+		if ev := evalShell(t, pe, ask, tc.cmd); ev.Decision != DecisionDeny {
+			t.Fatalf("%q in Ask: decision = %q, want deny", tc.cmd, ev.Decision)
+		}
+	}
+}
+
+func TestClassifyGofmt(t *testing.T) {
+	pe, ask := newAskEngine(t)
+
+	reads := []string{
+		"gofmt -l .",
+		"gofmt -d main.go",
+		"gofmt -e main.go",
+		"gofmt -s main.go",
+		"gofmt -s -l .",
+		"gofmt main.go",
+	}
+	for _, cmd := range reads {
+		op := analyze(t, cmd).Operations[0]
+		if op.Effects != ShellRead {
+			t.Fatalf("%q: effects = %b, want ShellRead only", cmd, op.Effects)
+		}
+		if ev := evalShell(t, pe, ask, cmd); ev.Decision != DecisionAllow {
+			t.Fatalf("%q in Ask: decision = %q, want allow", cmd, ev.Decision)
+		}
+	}
+
+	writes := []string{
+		"gofmt -w .",
+		"gofmt -w main.go",
+		"gofmt -sw .",
+		"gofmt -lw .",
+		"gofmt -ws .",
+		"gofmt --write .",
+		"gofmt -cpuprofile=/tmp/p.out main.go",
+	}
+	for _, cmd := range writes {
+		op := analyze(t, cmd).Operations[0]
+		if op.Effects&ShellRead != 0 {
+			t.Fatalf("%q: misclassified as read (%b)", cmd, op.Effects)
+		}
+		if op.Effects&ShellWrite == 0 {
+			t.Fatalf("%q: effects = %b, want ShellWrite", cmd, op.Effects)
+		}
+		if ev := evalShell(t, pe, ask, cmd); ev.Decision != DecisionDeny {
+			t.Fatalf("%q in Ask: decision = %q, want deny", cmd, ev.Decision)
+		}
+	}
+}
+
+func TestClassifyDart(t *testing.T) {
+	pe, ask := newAskEngine(t)
+
+	reads := []string{
+		"dart format --output=none .",
+		"dart format --output none .",
+		"dart format -o none .",
+		"dart format -o=none .",
+		"dart format --output=none --set-exit-if-changed lib/ test/",
+	}
+	for _, cmd := range reads {
+		op := analyze(t, cmd).Operations[0]
+		if op.Effects != ShellRead {
+			t.Fatalf("%q: effects = %b, want ShellRead only", cmd, op.Effects)
+		}
+		if ev := evalShell(t, pe, ask, cmd); ev.Decision != DecisionAllow {
+			t.Fatalf("%q in Ask: decision = %q, want allow", cmd, ev.Decision)
+		}
+	}
+
+	nonReads := []struct {
+		cmd  string
+		want ShellEffect
+	}{
+		{"dart format .", ShellWrite},
+		{"dart format --set-exit-if-changed .", ShellWrite},
+		{"dart format -o write .", ShellWrite},
+		{"dart format -o none --output=write .", ShellWrite},
+		{"dart format -o none --fix .", ShellWrite},
+		{"dart format --output=$OUT .", ShellWrite},
+		{"dart analyze", ShellUnknown},
+		{"dart test", ShellUnknown},
+		{"dart pub get", ShellUnknown},
+		{"dart --version", ShellUnknown},
+	}
+	for _, tc := range nonReads {
+		op := analyze(t, tc.cmd).Operations[0]
+		if op.Effects&ShellRead != 0 {
+			t.Fatalf("%q: misclassified as read (%b)", tc.cmd, op.Effects)
+		}
+		if op.Effects&tc.want == 0 {
+			t.Fatalf("%q: effects = %b, want bit %b", tc.cmd, op.Effects, tc.want)
+		}
+		if ev := evalShell(t, pe, ask, tc.cmd); ev.Decision != DecisionDeny {
+			t.Fatalf("%q in Ask: decision = %q, want deny", tc.cmd, ev.Decision)
+		}
+	}
+}
+
+func TestClassifyInspectionUtilities(t *testing.T) {
+	pe, ask := newAskEngine(t)
+
+	reads := []string{
+		"cd internal/tools/policy",
+		"diff -u a.go b.go",
+		"cmp -s a b",
+		"sort -u file.txt",
+		"sort -rn -k2,2 file.txt",
+		"uniq",
+		"uniq -c",
+		"uniq -c -f 1 file.txt",
+		"cut -d: -f1 /etc/passwd",
+		`tr -d '\r'`,
+		"basename /a/b/c.go",
+		"dirname /a/b/c.go",
+		"file -b --mime-type foo",
+		"tree -L 2 src/",
+		"test -f go.mod",
+		"[ -d internal ]",
+		"ls -la 2>/dev/null | head -5",
+		"git ls-files | cut -d/ -f1 | sort | uniq -c",
+	}
+	for _, cmd := range reads {
+		a := analyze(t, cmd)
+		for _, op := range a.Operations {
+			if op.Effects != ShellRead {
+				t.Fatalf("%q: op %q effects = %b, want ShellRead only", cmd, op.Executable.Value, op.Effects)
+			}
+		}
+		if ev := evalShell(t, pe, ask, cmd); ev.Decision != DecisionAllow {
+			t.Fatalf("%q in Ask: decision = %q, want allow", cmd, ev.Decision)
+		}
+	}
+
+	nonReads := []struct {
+		cmd  string
+		want ShellEffect
+	}{
+		{"sort -o out.txt in.txt", ShellWrite},
+		{"sort --output=out.txt in.txt", ShellWrite},
+		{"sort --output out.txt in.txt", ShellWrite},
+		{"sort -uo out.txt in.txt", ShellWrite},
+		{"sort --compress-program=sh in.txt", ShellUnknown},
+		{"uniq in.txt out.txt", ShellWrite},
+		{"uniq -c in.txt out.txt", ShellWrite},
+		{"uniq - out.txt", ShellWrite},
+		{"uniq $ARGS", ShellUnknown},
+		{"file -C", ShellWrite},
+		{"file --compile", ShellWrite},
+		{"tree -o out.txt", ShellWrite},
+		{"tree -Lo 2 out.txt", ShellWrite},
+	}
+	for _, tc := range nonReads {
+		op := analyze(t, tc.cmd).Operations[0]
+		if op.Effects&ShellRead != 0 {
+			t.Fatalf("%q: misclassified as read (%b)", tc.cmd, op.Effects)
+		}
+		if op.Effects&tc.want == 0 {
+			t.Fatalf("%q: effects = %b, want bit %b", tc.cmd, op.Effects, tc.want)
+		}
+		if ev := evalShell(t, pe, ask, tc.cmd); ev.Decision != DecisionDeny {
+			t.Fatalf("%q in Ask: decision = %q, want deny", tc.cmd, ev.Decision)
+		}
+	}
+
+	// Read commands with non-null write redirects retain ShellWrite and are denied in Ask.
+	for _, cmd := range []string{"ls 2>/tmp/out", "git grep foo > out.txt"} {
+		op := analyze(t, cmd).Operations[0]
+		if op.Effects&ShellWrite == 0 {
+			t.Fatalf("%q: effects = %b, want ShellWrite", cmd, op.Effects)
+		}
+		if ev := evalShell(t, pe, ask, cmd); ev.Decision != DecisionDeny {
+			t.Fatalf("%q in Ask: decision = %q, want deny", cmd, ev.Decision)
 		}
 	}
 }

@@ -33,9 +33,7 @@ void main() {
       'effectId': '',
       'createdAt': '2026-12-12T11:00:00Z',
     }),
-    history: [
-      factoryEvent(1, 'repeated_failure', reason),
-    ],
+    history: [factoryEvent(1, 'repeated_failure', reason)],
   );
 
   Future<void> pump(WidgetTester tester) => pumpKit(

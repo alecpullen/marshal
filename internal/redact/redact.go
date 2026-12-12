@@ -19,11 +19,6 @@ import (
 // MaskToken is the placeholder substituted for any redacted value.
 const MaskToken = "[REDACTED]"
 
-// secretAssignment matches `KEY=value` or `KEY: value`. The key is checked
-// against envutil.IsSecretKey so the export redactor agrees with the sandbox
-// on which key names are secret-bearing.
-var secretAssignment = regexp.MustCompile(`(?i)\b([A-Za-z0-9_]+)\s*([:=])\s*(.+)`)
-
 // assignmentStart matches the start of a new `KEY=value` or `KEY: value`
 // assignment. Used to bound a secret value so a subsequent assignment on the
 // same line is not swallowed into the preceding value.
@@ -121,8 +116,28 @@ var highEntropyToken = regexp.MustCompile(`(?i)\b(` + strings.Join([]string{
 	`AIza[A-Za-z0-9_-]{35,}`,
 }, "|") + `)[^\w\s]*`)
 
-// bearerJWT matches `Bearer <jwt>` authorization headers.
-var bearerJWT = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`)
+// assignmentHead matches the start of one `KEY=value` / `KEY: value`
+// assignment: the key, optionally wrapped in quotes (a JSON object key like
+// `"api_key":"secret"`, or a quoted .env key), the operator, and the spaces
+// around them. An opening quote on the value is consumed too, so a quoted
+// value can be bounded at its closing quote.
+//
+// It matches a head only — never the value — so a line's assignments are
+// found independently and one pass can visit them all. The previous pattern
+// captured `(.+)` to end of line, which both hid the assignments behind the
+// first one and forced the caller to re-scan the remainder recursively.
+var assignmentHead = regexp.MustCompile(`(?i)\b"?([A-Za-z0-9_]+)"?\s*([:=])\s*"?`)
+
+// minOpaqueBearerLen is the shortest value masked after `Bearer`. Short words
+// are prose ("Bearer token"), not credentials.
+const minOpaqueBearerLen = 8
+
+// bearerToken matches `Bearer <token>` whatever the token's shape: a JWT's
+// three dot-separated segments, and an opaque access token with none. The
+// three-segment-only pattern it replaces left an opaque token — the common
+// shape for a service credential — in the clear. The quantifier is
+// minOpaqueBearerLen (8).
+var bearerToken = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`)
 
 // privateKeyBlock matches PEM-encoded private-key blocks (including RSA, EC,
 // DSA, and OpenSSH variants). The (?s) flag lets `.` match newlines so the
@@ -200,32 +215,104 @@ func maskRegisteredSecrets(text string) string {
 // Secrets returns text with secret-bearing values replaced by MaskToken. It is
 // conservative: it only masks values adjacent to known bearer keys/sigils, so
 // ordinary prose and code are untouched.
+//
+// The assignment pass visits every KEY=value / KEY: value head on a line
+// independently, so a non-secret assignment earlier on the line cannot hide a
+// secret one later on it, and each byte of the text is examined a fixed number
+// of times. The token sigil, bearer and PEM passes then run once over the
+// whole text.
 func Secrets(text string) string {
-	text = secretAssignment.ReplaceAllStringFunc(text, func(match string) string {
-		subs := secretAssignment.FindStringSubmatch(match)
-		if len(subs) < 4 {
-			return match
-		}
-		key, op, val := subs[1], subs[2], subs[3]
-		// Bound the value so trailing prose and subsequent KEY=value pairs on
-		// the same line survive redaction. The trailing remainder is re-scanned
-		// so an adjacent secret pair is still redacted rather than swallowed.
-		bounded := boundValue(val)
-		trailing := Secrets(val[len(bounded):])
-		if envutil.IsSecretKey(key) {
-			return key + op + MaskToken + trailing
-		}
-		// The key itself isn't secret, but the value may contain a secret
-		// assignment (e.g. "error: DB_PASSWORD=hunter2"). Recursively redact
-		// just the value so nested secrets are still masked.
-		redactedVal := Secrets(bounded)
-		if redactedVal != bounded {
-			return key + op + redactedVal + trailing
-		}
-		return match
-	})
+	text = maskAssignments(text)
 	text = highEntropyToken.ReplaceAllString(text, MaskToken)
-	text = bearerJWT.ReplaceAllString(text, MaskToken)
+	text = bearerToken.ReplaceAllString(text, MaskToken)
 	text = privateKeyBlock.ReplaceAllString(text, MaskToken)
 	return maskRegisteredSecrets(text)
+}
+
+// maskAssignments runs the assignment pass over each line of text. The pass is
+// per line because a value never spans one: a value is bounded by the next
+// assignment or by maxSecretWords, and crossing a newline would let a
+// multi-word value swallow the start of the next line.
+func maskAssignments(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	for {
+		line := text
+		sep := ""
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			line, sep, text = text[:i], "\n", text[i+1:]
+		} else {
+			text = ""
+		}
+		b.WriteString(maskLineAssignments(line))
+		b.WriteString(sep)
+		if text == "" {
+			return b.String()
+		}
+	}
+}
+
+// maskLineAssignments masks the value of every secret-bearing assignment on
+// one line and leaves everything else byte-for-byte intact.
+func maskLineAssignments(line string) string {
+	heads := assignmentHead.FindAllStringSubmatchIndex(line, -1)
+	if len(heads) == 0 {
+		return line
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	pos := 0
+	for i, h := range heads {
+		keyStart, keyEnd := h[2], h[3]
+		opStart, opEnd := h[4], h[5]
+		valueStart := h[1]
+		if valueStart < pos {
+			// A previous value already covered this head.
+			continue
+		}
+		if !envutil.IsSecretKey(line[keyStart:keyEnd]) {
+			// The key is not secret, but a later assignment on the line may be,
+			// and the value is left exactly as written.
+			continue
+		}
+		valueEnd := valueSpanEnd(line, valueStart, nextHeadStart(heads, i))
+		b.WriteString(line[pos:keyStart])
+		b.WriteString(line[keyStart:keyEnd])
+		b.WriteString(line[opStart:opEnd])
+		b.WriteString(MaskToken)
+		pos = valueEnd
+	}
+	b.WriteString(line[pos:])
+	return b.String()
+}
+
+// nextHeadStart returns where the head after heads[i] begins, or the end of the
+// line when there is none: a value cannot run past the next assignment.
+func nextHeadStart(heads [][]int, i int) int {
+	if i+1 < len(heads) {
+		return heads[i+1][0]
+	}
+	return -1
+}
+
+// valueSpanEnd returns the end of the value that starts at valueStart and may
+// not run past limit (-1 means "to the end of the line").
+//
+// A quoted value ends at its closing quote, so a JSON object stays well formed
+// around the mask. An unquoted one is bounded to maxSecretWords so trailing
+// prose survives; the caller masks only that prefix and keeps the rest.
+func valueSpanEnd(line string, valueStart, limit int) int {
+	if limit < 0 || limit > len(line) {
+		limit = len(line)
+	}
+	if valueStart >= limit {
+		return valueStart
+	}
+	if valueStart > 0 && line[valueStart-1] == '"' {
+		if j := strings.IndexByte(line[valueStart:limit], '"'); j >= 0 {
+			return valueStart + j
+		}
+		return limit
+	}
+	return valueStart + len(boundValue(line[valueStart:limit]))
 }

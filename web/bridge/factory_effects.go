@@ -222,6 +222,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 					o.TargetHead = sha
 				}
 			}
+			o.BaseAdvance = f.baseAdvance(ctx, item, p, o.RemoteHead)
 		}
 	} else if item.Branch != "" {
 		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)
@@ -245,6 +246,29 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 	}
 	return o, nil
+}
+
+// baseAdvance asks the bridge's git whether the base the forge reports for the
+// item's delivery PR descends from the base the journal recorded, when that is
+// the only way the pull request differs from the record
+// (factoryBaseAdvanceCandidate). The question costs a refresh of the
+// repository's mirror, so it is asked only where the answer can be used: on an
+// item that is stopped on nothing and has no step in flight, which is the only
+// state advanceFactory reads the pull request's base in. Once the base is
+// recorded the candidate no longer holds, and nothing is asked again until the
+// target moves under another publish.
+func (f *factoryEffects) baseAdvance(ctx context.Context, item FactoryItem, p FactoryPR, remoteHead string) *FactoryBaseAdvance {
+	if f.git == nil || item.Decision != nil {
+		return nil
+	}
+	if n := len(item.Effects); n > 0 && item.Effects[n-1].Status != "completed" {
+		return nil
+	}
+	from, ok := factoryBaseAdvanceCandidate(item, p, remoteHead)
+	if !ok || !f.git.BaseAdvanced(ctx, item, from, p.BaseSHA) {
+		return nil
+	}
+	return &FactoryBaseAdvance{From: from, To: p.BaseSHA}
 }
 
 // targetHead reads the head of the item's approved target branch from the

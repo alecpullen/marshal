@@ -171,3 +171,42 @@ func TestFactoryWorkerSubagentSettingsRecovery(t *testing.T) {
 		}
 	})
 }
+
+// TestResumeFactoryWorkerFreshReleasesSlotAndRuntimeOnSessionNewError covers the
+// fresh resume an attested worker is brought back with.
+//
+// The runtime starts and then the agent refuses the new session. Nothing owns
+// that runtime, so the slot it took and the process it started have to go back:
+// without this the factory leaked one concurrency slot and one live process per
+// refused recovery.
+func TestResumeFactoryWorkerFreshReleasesSlotAndRuntimeOnSessionNewError(t *testing.T) {
+	fx := newFactorySubagentWorkerFixture(t)
+	fx.silenceSettings()
+	item := fx.item("i-1", fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{}))
+	previous := fx.recoverableWorker(t, item, "implementer", FactoryWorker{})
+	// The runtime starts, but the agent refuses the session it is asked for.
+	fx.f.newRuntime = func(a Agent) (*Child, error) {
+		tr := &captureTransport{
+			results: map[string]json.RawMessage{},
+			errs:    map[string]*rpcError{"session/new": {Code: -32603, Message: "the session could not be created"}},
+		}
+		fx.mu.Lock()
+		fx.runtimes[a.ID] = tr
+		fx.mu.Unlock()
+		return &Child{Transport: tr}, nil
+	}
+	before, _ := fx.f.slots.stats()
+
+	if _, err := fx.f.ResumeFactoryWorkerFresh(context.Background(), item, previous); err == nil {
+		t.Fatal("a refused session/new was accepted as a fresh worker")
+	}
+	if after, _ := fx.f.slots.stats(); after != before {
+		t.Fatalf("the refused fresh resume leaked %d slots", after-before)
+	}
+	if _, err := fx.f.runtimeForAgent(previous.AgentID); err == nil {
+		t.Fatal("the refused fresh resume left a runtime running")
+	}
+	if a, ok := fx.f.ws.Agent(previous.AgentID); !ok || a.SessionID != previous.SessionID {
+		t.Fatalf("the refused fresh resume moved the saved session: %+v", a)
+	}
+}

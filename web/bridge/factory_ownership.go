@@ -341,6 +341,18 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		}
 		return FactoryWorker{}, err
 	}
+	// Past this point the concurrency slot and the runtime are the fresh
+	// worker's, and every failure below has to give them back: a session the
+	// agent refused, an identity it could not confirm, or an agent record that
+	// could not be written would otherwise leave a slot held and a process
+	// running for a worker nothing owns. The retained checkout is untouched —
+	// releaseAgent keeps a factory worker's tree for its item.
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			f.releaseAgent(a.ID, false)
+		}
+	}()
 	cwd, err := rt.agentPath(a.Project)
 	if err != nil {
 		return FactoryWorker{}, err
@@ -384,5 +396,6 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	previous.SessionID = result.SessionID
 	previous.ApprovalRevision = approval.Revision
 	previous.Subagents = subagents
+	succeeded = true
 	return previous, nil
 }

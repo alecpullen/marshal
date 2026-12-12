@@ -65,7 +65,7 @@ In `app/lib/src/model/floor_list_model.dart` (new):
 ```dart
 enum FloorGrouping { waitingOn, programme, stage }
 
-enum FloorWaitGroup { you, working, checks, forge, queued, merged }
+enum FloorWaitGroup { you, working, checks, queued, merged }
 
 @immutable
 class FloorListRow {
@@ -107,6 +107,8 @@ class FloorListGroup {
   final String? blockerLine;
   /// For a programme: one entry per member, in order, for `Segments`.
   final List<ThreadStatus> progress;
+  /// For a programme: "{merged} of {size} merged".
+  final String? mergedLine;
 }
 
 @immutable
@@ -114,9 +116,13 @@ class FloorHealthLine {
   const FloorHealthLine({
     required this.scheduler,
     required this.lostNow,
+    required this.lanesBusy,
+    required this.lanes,
     required this.lostRecent,
   });
   final String scheduler; // running | waiting | stopped
+  final int lanesBusy;
+  final int lanes;
   final int lostNow;      // items whose current span is lost
   final Duration lostRecent;
 }
@@ -148,7 +154,8 @@ in all three groupings.
    - `person` → you;
    - `worker` → working;
    - `checks` → checks;
-   - `forge` → forge;
+   - `forge` → checks too (D3 puts it in *Waiting on checks*), with the
+     forge now line below;
    - `need` and `lane` → queued;
    - `none` on a merged item → merged.
 
@@ -173,13 +180,17 @@ in all three groupings.
    - "Retry" for a stop whose cause is retryable;
    - "Open" otherwise.
 6. Groupings:
-   - **Waiting on:** groups in the order you, working, checks, forge, queued,
-     merged. Rows in each are sorted by `since`, oldest first; merged is
-     newest first.
-   - **Programme:** one group per submission, named by legibility 5's
-     programme name. Rows are in plan order. `progress` is each member's
-     status. `blockerLine` is "Blocked on you: <title> holds <n> more" when a
-     member waits on you and others need it.
+   - **Waiting on:** groups in the order you, working, checks, queued,
+     merged. Rows in each are sorted by `since`, oldest first, except queued,
+     which keeps the queue's rank order, and merged, which is newest first.
+   - **Programme:** one group per submission (`FactorySubmissionRef`), named
+     by the submission's title, in the order the queue ranks each one's first
+     open item. Items with no submission go in a last group, *Other work
+     items*. Rows are in position order.
+     - `progress` is each member's status, merged ones included.
+     - `mergedLine` is "{merged} of {size} merged".
+     - `blockerLine` is "Blocked on you: <title> holds <n> more" when a member
+       waits on you and others in the submission need it.
    - **Stage:** one group per `Stage`, then queued and merged. Rows are
      ordered as in Waiting on.
 7. Empty groups are dropped.
@@ -207,7 +218,8 @@ item time was lost now and in the last twelve hours.
 **Steps:**
 1. `scheduler` comes from the factory health the shell already reads into
    `HealthRow`s. Read the scheduler state the same way `_healthSection` does
-   today.
+   today. `lanesBusy` and `lanes` are the `held` and `lanes` that
+   `buildFloorModel` already takes from the queue.
 2. `lostNow` counts items whose status has an uncertain last effect, or whose
    decision kind is `recovery`.
 3. `lostRecent` sums `lost` seconds from timelines the store has already
@@ -249,12 +261,15 @@ control, folding groups and the health line.
      least 44 tall.
    - **The health line**, always shown and wrapping on narrow:
      - the scheduler `Dot` and its word;
+     - "Lanes <busy> of <lanes>";
      - "Lost now <n>";
      - "Lost in 12h <d>" when known;
      - a "Timeline →" text button, disabled like the tab until plan 5.
 3. **Groups.** Each group heading is a 44-tall button with a chevron, the
    title in the group's status colour (you: warn; working: active; checks:
-   terminal blue; forge: err; others: default) and the count. A tap folds the
+   terminal blue; others: default) and the count. A programme heading also
+   carries its `Segments` bar (full width below `Layout.narrow`), its merged
+   line and its blocker line, which wraps. A tap folds the
    group.
    - The default folded set: queued and merged fold at every width. Below
      `Layout.narrow`, programmes that are not blocked fold too.
@@ -266,10 +281,18 @@ control, folding groups and the health line.
    - the programme line, faint;
    - the now line, one line, ellipsised, with a `Tip` holding all of it;
    - a compact `StageStrip`;
-   - the for label in mono;
-   - the action `Btn` for the you group.
+   - the for label in mono, in warn for the you group, with a `Tip` holding
+     the exact time;
+   - the action `Btn` for the you group, and an open `IconBtn` with a tooltip
+     for every other row.
 
-   The whole row is a tap target that opens the item.
+   The whole row is a tap target that opens the item. The action button
+   never acts from the row: it opens the item (plan 4 shows it at its
+   `AskCard`), because the `AskCard` stays the only way an ask is shown
+   (D3). Until plan 4, it opens the item as a row tap does.
+
+   **Medium** (from `Layout.narrow` to `Layout.medium`): the stage column
+   folds into the item cell, as a compact `StageStrip` under the title.
 5. **Narrow rows** (below `Layout.narrow`) are a full-width `Surface` card, in
    this order:
    - the status dot and word, with the for label at the right;
@@ -278,7 +301,7 @@ control, folding groups and the health line.
    - the now line, up to 2 lines;
    - the `StageStrip`;
    - for the you group, a full-width primary action button, 44 tall, under
-     the card's tap area.
+     the card's tap area. It opens the item, as on wide rows.
 6. In `floor_screen.dart`:
    - replace `_bayLayout` and the empty-bay branch with `FloorList`;
    - keep `_workerRack` under the list at medium and wide widths, and fold it
@@ -299,7 +322,10 @@ control, folding groups and the health line.
 - `a folded group shows its count and no rows`.
 - `the grouping is remembered`: a fake `PreferenceStore`.
 - `narrow rows are cards with a 44-tall action`.
-- `the health line shows lost now`.
+- `the health line shows lanes and lost now`.
+- `the action button opens the item and answers nothing`.
+- `a forge-failing item sits in waiting on checks`.
+- `items without a submission group as other work items`.
 - The enforcement suite passes with the new screens: `design_rules_test`,
   `tooltips_test`, `states_test`, `overflow_test` (390, 800, 1440 and text
   scale 2) and `boundary_test`.

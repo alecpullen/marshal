@@ -70,7 +70,8 @@ In `app/lib/src/ui/kit/sheet.dart`, `Sheet` gains:
 
 ```dart
 /// Below Layout.narrow: fill the height under the safe area, with a drag
-/// handle at the top that is not a dismiss gesture.
+/// handle at the top. A swipe down on the handle closes the sheet; the
+/// Close button always does too.
 final bool fullHeightNarrow;
 ```
 
@@ -98,7 +99,7 @@ const floorPinnedPreference = 'floor.pinned';
 ## Task 1: `Sheet` fills the height on a phone
 
 **Goal:** a `Sheet` can ask for the full height below `Layout.narrow`, with a
-visible handle, and never close on a swipe alone.
+handle a swipe down on closes it, beside a Close button that always stays.
 
 **Files:**
 - `app/lib/src/ui/kit/sheet.dart`
@@ -113,15 +114,20 @@ visible handle, and never close on a swipe alone.
      takes the height under the safe area, less a top gap of `Space.s32`.
    - Its top corners take the large radius token, and it draws a 40 × 5 handle
      in the faint colour above the title.
-2. The handle is decoration. Closing stays on the Close button and the
-   scrim, as today. Record in §9 that a sheet never closes on a swipe alone,
-   because a swipe while reading a long ask must not lose it.
+2. A vertical drag that starts on the handle and moves down past a quarter of
+   the sheet's height closes it. A drag anywhere else scrolls the body and
+   never closes the sheet. The Close button and the scrim close it as today.
+   Record in §9 that a full-height sheet always keeps its Close button, and
+   that only a swipe on the handle closes it, so scrolling a long ask cannot
+   lose it.
 3. Add a gallery entry for a full-height sheet at 390 wide.
 
 **Tests:**
 - `a full-height sheet fills a phone`.
 - `a full-height sheet is centred and sized as before on a wide window`.
-- `the handle does not close the sheet on drag`.
+- `a swipe down on the handle closes the sheet`.
+- `a swipe on the body scrolls and does not close the sheet`.
+- `the close button is always present`.
 
 **Verify:** `cd app && flutter test test/kit/sheet_test.dart
 test/gallery_test.dart` passes (goldens on Linux).
@@ -161,11 +167,18 @@ test/gallery_test.dart` passes (goldens on Linux).
       the same view.
    7. **Latest activity**: legibility 3's five newest sentences, with Show
       all.
-3. The view takes no width decision itself: the host chooses modal, panel
-   or sheet.
+3. **Columns.** When the view is shown as a modal at `Layout.medium` and
+   up, it has two columns: items 1–6 on the left, and the latest activity
+   (item 7) on the right, newest first. Pinned as a panel, and below
+   `Layout.medium`, it is one column in the order above. The host tells the
+   view which, with a `twoColumns` flag; the view takes no other width
+   decision, and the host chooses modal, panel or sheet.
+4. When opened from a row's action button, the view scrolls to the
+   `AskCard`.
 
 **Tests:**
 - `the ask comes first`.
+- `a wide modal puts the activity in a right-hand column`.
 - `answering the ask from the view sends the answer`: a fake client.
 - `the timeline section is absent until a timeline is read`.
 - `a need opens that item`.

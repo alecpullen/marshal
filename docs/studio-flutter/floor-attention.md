@@ -1,12 +1,12 @@
 # The Floor as an attention list
 
-Status: design, 2026-12-12. No plans yet.
+Status: design, 2026-12-12. Plans 28–32 (see Order).
 Authored against `main` at `a734260d`.
 Builds on the [factory legibility design](factory-legibility.md) (draft PR
 #250; the link resolves once it merges) and amends the [Factory Floor redesign](factory-floor.md) §3.
 
-Prototype: the canvas "Factory floor — alternative layouts", its artboard
-*Prototype*. The four layouts it was chosen from are on the same canvas.
+Prototype: the canvas "Factory floor — alternative layouts", its artboards
+*Prototype* (desktop) and *Phone* (390 wide). The four layouts it was chosen from are on the same canvas.
 
 ## Why
 

@@ -29,8 +29,10 @@ import (
 	"marshal/internal/app/tui"
 	"marshal/internal/app/tui/fleet"
 	"marshal/internal/app/tui/reconnect"
+	"marshal/internal/credentials"
 	"marshal/internal/daemon"
 	"marshal/internal/fleetclient"
+	"marshal/internal/llm/provider"
 	"marshal/web/bridge/contract"
 )
 
@@ -235,6 +237,53 @@ func (f *fakeDaemon) serveSessionNext(sessionID string) {
 	f.mu.Lock()
 	f.nextSessionID = sessionID
 	f.mu.Unlock()
+}
+
+// mintSession creates a session on the fake's database and returns its ID, as
+// /new does, so a reconnect asked for it has a session to resume. It uses a
+// throwaway runtime of its own, closed before it returns: creating a session on
+// a runtime that is already serving one races with that session's status
+// forwarding.
+func (f *fakeDaemon) mintSession(t *testing.T, name string) string {
+	t.Helper()
+	opts := append(pipeAppOptions(f.dir, f.home),
+		// A replacement session resolves a route before it opens, so it needs a
+		// model. The provider is never dialled — nothing here runs a turn — and
+		// the credentials are an in-memory store, so a provider build never
+		// reaches the OS keychain.
+		app.WithConfigLoader(func(config.LoadOptions) (config.Config, error) {
+			cfg := config.Default()
+			cfg.Providers = map[string]config.ProviderConfig{
+				"local": {Type: "ollama", BaseURL: "http://127.0.0.1:1"},
+			}
+			cfg.Models.Default = "local/tiny"
+			return cfg, nil
+		}),
+	)
+	store := credentials.NewMemStore()
+	resolver, err := provider.NewAuthResolver(func(string) (credentials.Store, error) { return store, nil })
+	if err != nil {
+		t.Fatalf("NewAuthResolver: %v", err)
+	}
+	opts = append(opts, app.WithAuthResolver(resolver))
+
+	embedded, err := app.NewEmbedded(f.ctx, opts...)
+	if err != nil {
+		t.Fatalf("mint session %q: %v", name, err)
+	}
+	rt, err := embedded.Start(f.ctx)
+	if err != nil {
+		_ = embedded.Close(context.Background())
+		t.Fatalf("mint session %q: %v", name, err)
+	}
+	state, err := rt.NewSession(name)
+	if cerr := embedded.Close(context.Background()); cerr != nil {
+		t.Logf("closing the session's minting runtime: %v", cerr)
+	}
+	if err != nil {
+		t.Fatalf("mint session %q: %v", name, err)
+	}
+	return state.SessionID()
 }
 
 // warnEnv makes every attachment the fake hands back carry warning, as the
@@ -917,6 +966,11 @@ func (s *loopScript) run(ctx context.Context, m tea.Model, _ io.Writer) ProgramR
 		// Decision 5: runProgram reads the screen's draft off the model it
 		// ended with, so the script does too.
 		res.Draft = model.Draft()
+		// A scripted result may name the session `/new` left the screen on;
+		// otherwise the model's own is what runProgram reads.
+		if res.SessionID == "" {
+			res.SessionID = model.SessionID()
+		}
 		return res
 	default:
 		s.t.Fatalf("the daemon loop ran a %T", m)
@@ -2211,4 +2265,170 @@ func TestNotifyOffKeepsTheBell(t *testing.T) {
 			t.Error("notifications on ran no desktop notification")
 		}
 	})
+}
+
+// TestTheNewSessionsIDCarriesTheDraftAndTheReconnect: `/new` retires the
+// session the loop dialled, so the draft the screen keeps and the session the
+// reconnect dials are the ones it ended on.
+func TestTheNewSessionsIDCarriesTheDraftAndTheReconnect(t *testing.T) {
+	home := userConfigHome(t)
+	dir := t.TempDir()
+	fake := newFakeDaemon(t, dir, home)
+
+	var typed tui.Draft
+	var dialled, newID string
+	passes := 0
+	script := &loopScript{t: t}
+	script.sessionEnds = []ProgramResult{
+		{}, // what the screen's /new leaves it on, filled in below
+		{},
+	}
+	script.onSession = func(ctx context.Context, m tui.Model) tui.Model {
+		passes++
+		if passes > 1 {
+			return m
+		}
+		dialled = m.Session().ID()
+		// /new opens a second session and the screen ends on it. The fake's
+		// runtime mints it, so the reconnect has one to resume.
+		newID = fake.mintSession(t, "kept")
+		script.sessionEnds[0].SessionID = newID
+		var screen tui.Model
+		screen, typed = typeDraft(t, m, "keep me")
+		fake.serveSessionNext(newID)
+		fake.drop()
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			t.Error("the screen's context never ended after the daemon closed")
+		}
+		return screen
+	}
+	if err := runOnTheDaemon(t, fake, dir, io.Discard, script, loopFleet(filepath.Clean(dir), "sess-row"),
+		withReconnect(5*time.Second, 10*time.Millisecond, 50*time.Millisecond)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if len(script.sessions) != 2 {
+		t.Fatalf("session screens = %d, want the screen the test replaced and its reconnect", len(script.sessions))
+	}
+	if newID == "" || newID == dialled {
+		t.Fatalf("the replacement session %q is not distinct from the dialled %q", newID, dialled)
+	}
+	calls := fake.attachCalls()
+	if len(calls) != 2 {
+		t.Fatalf("attaches = %d, want the first and the reconnect: %+v", len(calls), calls)
+	}
+	if calls[1].sessionID != newID {
+		t.Errorf("the reconnect attached %q, want the session /new left the screen on %q, not the dialled %q",
+			calls[1].sessionID, newID, dialled)
+	}
+	if got := script.sessions[1].Session().ID(); got != newID {
+		t.Fatalf("the reconnected screen runs session %q, want %q", got, newID)
+	}
+	if got := script.sessions[1].Draft(); !reflect.DeepEqual(got, typed) {
+		t.Errorf("the reconnected screen has draft %+v, want the draft keyed by %q: %+v", got, newID, typed)
+	}
+}
+
+// TestTheFleetOpensOnTheNewSession: a screen that ends with /fleet after /new
+// leaves the fleet's cursor on the session it ended on, not the dialled one.
+func TestTheFleetOpensOnTheNewSession(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFakeDaemon(t, dir, t.TempDir())
+	root := filepath.Clean(dir)
+
+	var dialled string
+	script := &loopScript{t: t, sessionEnds: []ProgramResult{
+		{SessionID: "sess-new", ToFleet: true},
+		{},
+	}}
+	script.onSession = func(_ context.Context, m tui.Model) tui.Model {
+		dialled = m.Session().ID()
+		return m
+	}
+	// The fleet lists the session /new opened, so the cursor has a row to land
+	// on: a selection that named no row would not distinguish the two IDs.
+	if err := runOnTheDaemon(t, fake, dir, io.Discard, script, loopFleet(root, "sess-new")); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if len(script.fleetPasses) != 1 {
+		t.Fatalf("fleet screens = %d, want 1", len(script.fleetPasses))
+	}
+	if got := script.fleetPasses[0].selected; got != "sess-new" {
+		t.Errorf("the fleet opened on %q, want the session /new left the screen on %q, not the dialled %q",
+			got, "sess-new", dialled)
+	}
+}
+
+// TestTheReconnectStopsItsDialsWhenTheProgramEnds: a waiting screen that ends
+// with its own error — a signal, a cancelled context — must not leave the dials
+// retrying for the rest of the window.
+func TestTheReconnectStopsItsDialsWhenTheProgramEnds(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFakeDaemon(t, dir, t.TempDir())
+
+	dropped := false
+	script := &loopScript{t: t, waitEnds: []ProgramResult{{Err: context.Canceled}}}
+	script.onSession = func(ctx context.Context, m tui.Model) tui.Model {
+		if dropped {
+			return m
+		}
+		dropped = true
+		fake.refuseAttaches(errors.New("connect: connection refused"))
+		fake.drop()
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			t.Error("the screen's context never ended after the daemon closed")
+		}
+		return m
+	}
+	start := time.Now()
+	err := runOnTheDaemon(t, fake, dir, io.Discard, script, loopFleet(filepath.Clean(dir), "sess-row"),
+		// The window is long; the program's own end, not the window, has to
+		// stop the dials.
+		withReconnect(30*time.Second, 20*time.Millisecond, 50*time.Millisecond))
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("Run succeeded although the waiting screen ended with an error")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Run error = %v, want the program's own cause", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("Run took %v to end, want the program's end to stop the dials at once", elapsed)
+	}
+}
+
+// TestTheLoopStartsNoScreenAfterItsContextEnds: a step that ends with the
+// context cancelled must not be followed by another screen.
+func TestTheLoopStartsNoScreenAfterItsContextEnds(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFakeDaemon(t, dir, t.TempDir())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	script := &loopScript{t: t, sessionEnds: []ProgramResult{{ToFleet: true}}}
+	script.onSession = func(_ context.Context, m tui.Model) tui.Model {
+		// The daemon going away (or a signal) cancels the loop while the screen
+		// is up; the screen's own end would otherwise go to the fleet.
+		cancel()
+		return m
+	}
+	err := Run(ctx, io.Discard,
+		WithDaemon(loopSocket),
+		withDaemonClient(fake),
+		withWorkingDir(dir),
+		withFleetClient(loopFleet(filepath.Clean(dir), "sess-row")),
+		WithProgramRunner(script.run),
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want the cancelled context", err)
+	}
+	if len(script.fleetPasses) != 0 {
+		t.Errorf("fleet screens = %d, want none after the context ended", len(script.fleetPasses))
+	}
 }

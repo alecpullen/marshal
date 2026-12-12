@@ -1426,7 +1426,7 @@ func (m Model) pumpFleet() tea.Cmd {
 	if m.done != nil {
 		done = m.done.ch
 	}
-	return pumpFleetChanged(m.fleet.Changed(), done)
+	return pumpFleetChanged(m.ctx, m.fleet.Changed(), done)
 }
 
 // handleFleetChanged handles a fleetChangedMsg: the fleet signalled that its
@@ -7197,6 +7197,24 @@ func (m *Model) newSessionEffect(args []string) tea.Cmd {
 // ResumeSession returns the session ID the user chose to resume, or "" if
 // the program ended normally. It is read by the app.Run program runner.
 func (m Model) ResumeSession() string { return m.resumeSession }
+
+// SessionID is the session the model is attached to, or "" when it has none.
+// `/new` replaces the session, so the ID the program was built with is not
+// the one it ends with: runProgram reads this after the program exits, and the
+// daemon loop keys the draft, the reconnect and the fleet selection by it.
+func (m Model) SessionID() string {
+	if m.sess == nil {
+		return ""
+	}
+	return m.sess.ID()
+}
+
+// ReleaseFleetWait releases the fleet's change wait. A program ended by its
+// context — the daemon's connection closing, a signal — leaves through
+// tea.Program without an Update, so finishQuit never runs and the wait would
+// otherwise stay armed. It is safe to call more than once, and a no-op without
+// a fleet.
+func (m Model) ReleaseFleetWait() { m.done.release() }
 
 // Detached is the ID of the session a detach left running, or "" when the
 // program did not end by detaching. The launch loop reads it from the final

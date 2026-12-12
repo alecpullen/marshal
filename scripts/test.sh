@@ -44,6 +44,21 @@ export CGO_ENABLED=1
 readonly latency_tests='^Test(NoticeCallBudget|ControlCallBudget|AnswerCallBudget|ResponseBarrierBudget|SettingsCallBudget|NoteCallBudget|BrowserCallBudget|EndCallBudget|StackBusyFlipBudget|StackPatchApplyBudget|StackRoundTripBudget|AKeyPressOverThePipeBudget)$'
 readonly budget_packages='./internal/acp ./internal/app/tui'
 
+# How many packages `full` and `ci` test at once. The hosted Go job runs on a
+# 4-vCPU ubuntu runner, and this number is what that runner holds; a laptop with
+# more cores is not a reason to hand CI more, because the point is that local
+# and CI runs agree. CI_GO_PARALLELISM overrides it for a measurement.
+readonly parallel_packages_limit=${CI_GO_PARALLELISM:-4}
+
+# The packages that keep `-p=1` while everything else runs in parallel: each
+# one either shares a scarce resource with its siblings or measures time under
+# load, so running it beside another package's tests makes it flaky or wrong.
+# Every entry carries the reason it is here — an entry without one is just a
+# slower suite. Measured on a 4-vCPU emulation of the hosted runner; see
+# docs/testing-ci-audit.md.
+serial_packages=(
+)
+
 # The header comment is the help text: print it up to the first line that is not
 # a comment, so the two cannot drift apart.
 usage() {
@@ -142,6 +157,7 @@ run_changed() {
 	scratch=$(mktemp -d)
 	# The path is baked into the trap: a function-local variable would be gone by
 	# the time the EXIT trap fires.
+	# shellcheck disable=SC2064
 	trap "rm -rf '$scratch'" EXIT
 
 	# A base the caller named must resolve. Degrading to "nothing changed" would
@@ -167,6 +183,8 @@ run_changed() {
 	if [ ! -s "$scratch/direct" ]; then
 		printf 'test.sh: %s file(s) changed against %s, none of them under a Go package\n' \
 			"$(wc -l <"$scratch/files" | tr -d ' ')" "${base:-the working tree}" >&2
+		# The backticks are the text a person reads, not a substitution.
+		# shellcheck disable=SC2016
 		printf 'test.sh: a Go test run cannot cover those; `scripts/test.sh ci` can\n' >&2
 		return 0
 	fi
@@ -184,6 +202,47 @@ run_changed() {
 	# that honest run cheap.
 	# shellcheck disable=SC2046
 	go test -count=1 -timeout 20m "$@" $(cat "$scratch/affected")
+}
+
+# ---------------------------------------------------------------------------
+# The suite, in two phases
+# ---------------------------------------------------------------------------
+
+# The import paths of ./... minus `serial_packages`. They are printed one per
+# line so the caller can hold them in an array; `go test` takes import paths as
+# targets exactly as it takes `./...`.
+packages_for_parallel_phase() {
+	local -A serial_dirs=()
+	local dir pkg pkgdir
+	for dir in ${serial_packages[@]+"${serial_packages[@]}"}; do
+		serial_dirs["$(cd -P "$repo_root/${dir#./}" && pwd -P)"]=1
+	done
+	go list -f '{{.ImportPath}}|{{.Dir}}' ./... | while IFS='|' read -r pkg pkgdir; do
+		[ -n "${serial_dirs[$pkgdir]+x}" ] || printf '%s\n' "$pkg"
+	done
+}
+
+# The whole suite as the Go job runs it: everything the runner holds at once,
+# then the serial group alone. "$@" goes to both phases, so -count=1, -timeout,
+# -run and the CI latency-test exclusion apply to each.
+run_go_suite() {
+	local -a parallel=() serial=()
+	local pkg
+	mapfile -t parallel < <(packages_for_parallel_phase)
+	for pkg in ${serial_packages[@]+"${serial_packages[@]}"}; do
+		serial+=("$pkg")
+	done
+
+	if [ "${#parallel[@]}" -gt 0 ]; then
+		printf 'test.sh: %s package(s) at -p=%s\n' "${#parallel[@]}" "$parallel_packages_limit" >&2
+		go test -p="$parallel_packages_limit" "$@" "${parallel[@]}"
+	fi
+	# Not `if [ ${#serial[@]} ]`: the group is empty for a suite that needs no
+	# serial package at all, and an empty `go test` target list is an error.
+	if [ "${#serial[@]}" -gt 0 ]; then
+		printf 'test.sh: %s serial package(s) at -p=1\n' "${#serial[@]}" >&2
+		go test -p=1 "$@" "${serial[@]}"
+	fi
 }
 
 # ---------------------------------------------------------------------------
@@ -269,7 +328,10 @@ full)
 	if names_packages "$@"; then
 		go test -count=1 -timeout 20m "$@"
 	else
-		go test -count=1 -timeout 20m "$@" ./...
+		# The same two phases as `ci`, so a green local run means what the Go
+		# job means; a named package is run as given, because the caller asked
+		# for exactly that.
+		run_go_suite -count=1 -timeout 20m "$@"
 	fi
 	;;
 budgets)
@@ -282,8 +344,11 @@ budgets)
 	fi
 	;;
 ci)
-	# The Go job, then vet; the remaining two jobs only with the full run.
-	go test -p=1 -count=1 -timeout 20m -skip "$latency_tests" "$@" ./...
+	# The Go job, then vet; the remaining two jobs only with the full run. The
+	# Go job is what `.github/workflows/go-checks.yml` runs: `scripts/test.sh ci
+	# --go-only` there is this same function, so the packages named serial here
+	# are serial in CI too.
+	run_go_suite -count=1 -timeout 20m -skip "$latency_tests" "$@"
 	go vet ./...
 	if $go_only; then
 		exit 0

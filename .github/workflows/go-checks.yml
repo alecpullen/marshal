@@ -23,12 +23,16 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Go tests (excluding laptop latency budgets)
-        run: |
-          CGO_ENABLED=1 go test -p=1 ./... -count=1 -timeout 20m \
-            -skip '^Test(NoticeCallBudget|ControlCallBudget|AnswerCallBudget|ResponseBarrierBudget|SettingsCallBudget|NoteCallBudget|BrowserCallBudget|EndCallBudget|StackBusyFlipBudget|StackPatchApplyBudget|StackRoundTripBudget|AKeyPressOverThePipeBudget)$'
-      - name: Go vet
-        run: CGO_ENABLED=1 go vet ./...
+      # The Go job is `scripts/test.sh ci --go-only`, so this step and a local
+      # run of that command are the same run. It tests the packages four at a
+      # time — what this runner holds — and then the serial group alone, whose
+      # membership and each entry's reason live in scripts/test.sh's
+      # `serial_packages`. The 12 laptop latency budgets stay excluded there by
+      # name, because a shared runner cannot honour an absolute millisecond
+      # threshold. Then it runs vet. docs/testing-ci-audit.md records the
+      # measurement behind the parallelism.
+      - name: Go tests and vet
+        run: scripts/test.sh ci --go-only
       # The operator procedure pins this pattern as a gate to run before any
       # host change, and Go's -run is RE2: escaped alternatives match nothing
       # and `go test` still exits 0, so a gate that proved nothing reads exactly

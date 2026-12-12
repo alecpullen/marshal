@@ -95,6 +95,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('TaskGraph', _graphs()),
         ..._section('Meter', _meters()),
         ..._section('Spark', _spark()),
+        ..._section('TimeTrack', _timeTracks()),
         ..._section('Chart', _charts()),
         ..._section('CheckStrip', _strips()),
         ..._section('DiffView', _diffViews()),
@@ -476,6 +477,99 @@ class _GalleryState extends State<Gallery> {
       5.9,
     ], semanticLabel: 'Spend today, rising to 5.92 dollars'),
   ];
+
+  /// One item's time on an axis: every kind, an open span and the now line,
+  /// then a narrow track holding a one-minute span, for its minimum width.
+  ///
+  /// The times are fixed, never `now`: the goldens record this row and would
+  /// differ on every run otherwise.
+  List<Widget> _timeTracks() {
+    final since = DateTime.utc(2026, 12, 12);
+    final until = since.add(const Duration(hours: 12));
+    DateTime at(int hours, [int minutes = 0]) =>
+        since.add(Duration(hours: hours, minutes: minutes));
+    return [
+      TimeTrack(
+        since: since,
+        until: until,
+        now: at(11),
+        spans: [
+          TimeSpanData(
+            kind: TimeSpanKind.queued,
+            start: at(0),
+            end: at(1),
+            label: 'Queued for a lane, 00:00 to 01:00, 1h',
+          ),
+          TimeSpanData(
+            kind: TimeSpanKind.working,
+            start: at(1),
+            end: at(3, 30),
+            label: 'Implementing, 01:00 to 03:30, 2h 30m',
+          ),
+          TimeSpanData(
+            kind: TimeSpanKind.person,
+            start: at(3, 30),
+            end: at(4),
+            label: 'Waiting on you, 03:30 to 04:00, 30m',
+          ),
+          TimeSpanData(
+            kind: TimeSpanKind.checks,
+            start: at(4),
+            end: at(5, 15),
+            label: 'Waiting on checks, 04:00 to 05:15, 1h 15m',
+          ),
+          TimeSpanData(
+            kind: TimeSpanKind.reviewing,
+            start: at(5, 15),
+            end: at(6),
+            label: 'Reviewing, 05:15 to 06:00, 45m',
+          ),
+          TimeSpanData(
+            kind: TimeSpanKind.lost,
+            start: at(6),
+            end: at(8),
+            label: 'Lost, 06:00 to 08:00, 2h: the factory could not tell',
+          ),
+          TimeSpanData(
+            kind: TimeSpanKind.working,
+            start: at(8),
+            end: at(9, 30),
+            label: 'Restacking, 08:00 to 09:30, 1h 30m',
+          ),
+          TimeSpanData(
+            kind: TimeSpanKind.merged,
+            start: at(9, 30),
+            end: at(9, 35),
+            label: 'Merged, 09:30',
+          ),
+          TimeSpanData(
+            kind: TimeSpanKind.person,
+            start: at(9, 35),
+            end: null,
+            label: 'Waiting on you, 09:35 to now, 1h 25m',
+          ),
+        ],
+      ),
+      // A narrow track: one minute of a twelve hour range is under half a
+      // pixel, so it shows at the minimum span width.
+      _narrow(
+        400,
+        TimeTrack(
+          since: since,
+          until: until,
+          now: at(6),
+          spans: [
+            TimeSpanData(
+              kind: TimeSpanKind.working,
+              start: at(2, 40),
+              end: at(2, 41),
+              label: 'A one-minute step, 02:40 to 02:41',
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
 
   static const _checks = [
     Check('build', CheckState.passed),

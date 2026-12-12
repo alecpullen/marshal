@@ -862,6 +862,11 @@ func factoryReportFieldsPrompt(kind string) string {
 func factoryConflictRepairTarget(item FactoryItem, effect FactoryEffect) (string, bool) {
 	for n := 1; n < len(item.Effects); n++ {
 		if item.Effects[n].ID == effect.ID {
+			// An update whose merge git could not make hands the same repair
+			// to the implementer, on the target it tried to merge.
+			if target, ok := factoryUpdateConflict(&item.Effects[n-1]); ok {
+				return target, true
+			}
 			return factoryConflictResume(item, item.Effects[n-1])
 		}
 	}

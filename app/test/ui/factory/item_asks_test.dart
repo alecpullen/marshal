@@ -787,31 +787,34 @@ void main() {
     prs: [factoryPR()],
   );
 
-  test('an adoption answers the conflict with the reason and the version', () async {
-    final subject = conflicted();
-    final started = await start(subject);
+  test(
+    'an adoption answers the conflict with the reason and the version',
+    () async {
+      final subject = conflicted();
+      final started = await start(subject);
 
-    await started.store.adoptHead(
-      'local',
-      subject.id,
-      'decision-9',
-      'I rebased the branch by hand',
-    );
+      await started.store.adoptHead(
+        'local',
+        subject.id,
+        'decision-9',
+        'I rebased the branch by hand',
+      );
 
-    final body = lastCommand(started.fixture);
-    expect(body['kind'], 'adopt_head');
-    expect(
-      body['decisionId'],
-      'decision-9',
-      reason: 'the adoption answers the conflict the item is stopped on',
-    );
-    expect(body['reason'], 'I rebased the branch by hand');
-    expect(
-      body['expectedVersion'],
-      subject.version,
-      reason: 'the command names the version the person decided against',
-    );
-  });
+      final body = lastCommand(started.fixture);
+      expect(body['kind'], 'adopt_head');
+      expect(
+        body['decisionId'],
+        'decision-9',
+        reason: 'the adoption answers the conflict the item is stopped on',
+      );
+      expect(body['reason'], 'I rebased the branch by hand');
+      expect(
+        body['expectedVersion'],
+        subject.version,
+        reason: 'the command names the version the person decided against',
+      );
+    },
+  );
 
   testWidgets('an ownership conflict offers adopting the head beside retrying, '
       'and no other decision does', (tester) async {
@@ -891,8 +894,7 @@ void main() {
   testWidgets('a refused adoption says why and keeps the reason typed', (
     tester,
   ) async {
-    const refusal =
-        'pull request #412 is closed, so it has no head to adopt';
+    const refusal = 'pull request #412 is closed, so it has no head to adopt';
     final reasons = <String>[];
     await pumpKit(
       tester,

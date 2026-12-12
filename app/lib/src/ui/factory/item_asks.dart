@@ -406,7 +406,8 @@ class _ItemAsksState extends State<ItemAsks> {
     // nothing is worse than one fewer answer (§7), as with the acceptance.
     final offered = [
       for (final action in ask.actions)
-        if (action.label != adoptHeadLabel || widget.onAdoptHead != null) action,
+        if (action.label != adoptHeadLabel || widget.onAdoptHead != null)
+          action,
     ];
     final convergence = _convergenceOf(ask);
     if (convergence == null) return offered;

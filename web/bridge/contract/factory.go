@@ -737,6 +737,63 @@ type FactoryDiscardResult struct {
 	Items []FactoryItem `json:"items"`
 }
 
+// FactoryContentDigest is the size and SHA-256 of one item's plan and
+// specification. It is what a dry run answers instead of the text, and what a
+// real create, replacement or submission answers beside each item it stored,
+// so a client can check that the text it meant to send is the text that
+// arrived without reading it back (factory-authoring 2 §D4).
+//
+// Bytes are bytes, not runes: the limit the import is held to is a byte limit,
+// and a digest is over the stored string as written.
+type FactoryContentDigest struct {
+	PlanBytes  int    `json:"planBytes"`
+	PlanSha256 string `json:"planSha256"`
+	SpecBytes  int    `json:"specBytes"`
+	SpecSha256 string `json:"specSha256"`
+}
+
+// FactoryRefusalView is one refusal as a dry run reports it: the same code and
+// field a tool failure carries, with the bridge's own reason. It names the
+// plan it belongs to through its item rather than in the reason, so a client
+// puts the reason under the control it rendered.
+type FactoryRefusalView struct {
+	Code   string `json:"code"`
+	Field  string `json:"field,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// FactoryDryRunItem is one item a dry run would store. It is never the stored
+// item: a dry run writes nothing, so it has no id and no version, and it
+// carries the text's digest instead of the text.
+//
+// Key is a submission's plan key, and is empty for a create or a replacement.
+// Config is the resolved configuration with the host's project root blanked,
+// and Sources names the layer each inheritable field came from: `request`,
+// `projectFactoryDefaults`, `projectAgentDefaults` or `unset`. Needs and
+// NotAlongside are the edges as they would be written: an item id, or
+// `key:<key>` for another plan of the same submission, which a dry run cannot
+// resolve to an id because nothing has been written.
+//
+// Refusal is present only on a plan of a submission that a dry run refused,
+// because a submission answers every plan's refusal rather than stopping at
+// the first: one dry run lists everything to fix.
+type FactoryDryRunItem struct {
+	Key          string               `json:"key,omitempty"`
+	Title        string               `json:"title"`
+	Digest       FactoryContentDigest `json:"digest"`
+	Config       FactoryConfig        `json:"config"`
+	Sources      map[string]string    `json:"sources"`
+	Needs        []string             `json:"needs,omitempty"`
+	NotAlongside []string             `json:"notAlongside,omitempty"`
+	Refusal      *FactoryRefusalView  `json:"refusal,omitempty"`
+}
+
+// FactoryDryRunResult is what a dry run answers: what each item would be
+// stored as, and nothing about a journal record, because there is none.
+type FactoryDryRunResult struct {
+	Items []FactoryDryRunItem `json:"items"`
+}
+
 // FactorySettingsVersion is GET /api/factory/settings-version's answer: the
 // combined version a factory approval checks against, composed from the
 // project's settings and the control session's reported defaults. It is

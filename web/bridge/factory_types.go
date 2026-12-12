@@ -89,6 +89,19 @@ type (
 	FactoryDiscardRequest = contract.FactoryDiscardRequest
 	// FactoryDiscardResult is contract.FactoryDiscardResult.
 	FactoryDiscardResult = contract.FactoryDiscardResult
+	// FactoryContentDigest is contract.FactoryContentDigest: the size and
+	// digest of one item's plan and specification. A real create, replacement
+	// or submission answers it beside each item and a dry run answers it
+	// instead of the text.
+	FactoryContentDigest = contract.FactoryContentDigest
+	// FactoryRefusalView is contract.FactoryRefusalView: one refusal a dry run
+	// reports on a plan, with the bridge's own reason.
+	FactoryRefusalView = contract.FactoryRefusalView
+	// FactoryDryRunItem is contract.FactoryDryRunItem: what one item of a dry
+	// run would be stored as.
+	FactoryDryRunItem = contract.FactoryDryRunItem
+	// FactoryDryRunResult is contract.FactoryDryRunResult: a dry run's answer.
+	FactoryDryRunResult = contract.FactoryDryRunResult
 )
 
 // factorySubagentFreeze is the resolved pair an approval revision records. It

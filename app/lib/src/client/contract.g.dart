@@ -10412,6 +10412,196 @@ class FactoryDiscardResult {
   }
 }
 
+/// FactoryContentDigest is the size and SHA-256 of one item's plan and
+/// specification. It is what a dry run answers instead of the text, and what a
+/// real create, replacement or submission answers beside each item it stored,
+/// so a client can check that the text it meant to send is the text that
+/// arrived without reading it back (factory-authoring 2 §D4).
+///
+/// Bytes are bytes, not runes: the limit the import is held to is a byte limit,
+/// and a digest is over the stored string as written.
+class FactoryContentDigest {
+  const FactoryContentDigest({
+    required this.planBytes,
+    required this.planSha256,
+    required this.specBytes,
+    required this.specSha256,
+  });
+
+  final int planBytes;
+  final String planSha256;
+  final int specBytes;
+  final String specSha256;
+
+  factory FactoryContentDigest.fromJson(Map<String, dynamic> json) {
+    return FactoryContentDigest(
+      planBytes: (json['planBytes'] as num).toInt(),
+      planSha256: json['planSha256'] as String,
+      specBytes: (json['specBytes'] as num).toInt(),
+      specSha256: json['specSha256'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['planBytes'] = planBytes;
+    json['planSha256'] = planSha256;
+    json['specBytes'] = specBytes;
+    json['specSha256'] = specSha256;
+    return json;
+  }
+}
+
+/// FactoryRefusalView is one refusal as a dry run reports it: the same code and
+/// field a tool failure carries, with the bridge's own reason. It names the
+/// plan it belongs to through its item rather than in the reason, so a client
+/// puts the reason under the control it rendered.
+class FactoryRefusalView {
+  const FactoryRefusalView({
+    required this.code,
+    this.field,
+    required this.reason,
+  });
+
+  final String code;
+  final String? field;
+  final String reason;
+
+  factory FactoryRefusalView.fromJson(Map<String, dynamic> json) {
+    return FactoryRefusalView(
+      code: json['code'] as String,
+      field: json['field'] as String?,
+      reason: json['reason'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['code'] = code;
+    if (field != null) {
+      json['field'] = field;
+    }
+    json['reason'] = reason;
+    return json;
+  }
+}
+
+/// FactoryDryRunItem is one item a dry run would store. It is never the stored
+/// item: a dry run writes nothing, so it has no id and no version, and it
+/// carries the text's digest instead of the text.
+///
+/// Key is a submission's plan key, and is empty for a create or a replacement.
+/// Config is the resolved configuration with the host's project root blanked,
+/// and Sources names the layer each inheritable field came from: `request`,
+/// `projectFactoryDefaults`, `projectAgentDefaults` or `unset`. Needs and
+/// NotAlongside are the edges as they would be written: an item id, or
+/// `key:&lt;key&gt;` for another plan of the same submission, which a dry run cannot
+/// resolve to an id because nothing has been written.
+///
+/// Refusal is present only on a plan of a submission that a dry run refused,
+/// because a submission answers every plan's refusal rather than stopping at
+/// the first: one dry run lists everything to fix.
+class FactoryDryRunItem {
+  const FactoryDryRunItem({
+    this.key,
+    required this.title,
+    required this.digest,
+    required this.config,
+    required this.sources,
+    this.needs,
+    this.notAlongside,
+    this.refusal,
+  });
+
+  final String? key;
+  final String title;
+  final FactoryContentDigest digest;
+  final FactoryConfig config;
+  final Map<String, String> sources;
+  final List<String>? needs;
+  final List<String>? notAlongside;
+  final FactoryRefusalView? refusal;
+
+  factory FactoryDryRunItem.fromJson(Map<String, dynamic> json) {
+    return FactoryDryRunItem(
+      key: json['key'] as String?,
+      title: json['title'] as String,
+      digest: _object(
+        json['digest'],
+        FactoryContentDigest.fromJson,
+      ),
+      config: _object(
+        json['config'],
+        FactoryConfig.fromJson,
+      ),
+      sources: _map(
+        json['sources'],
+        (value) => value as String,
+      ),
+      needs: _listOrNull(
+        json['needs'],
+        (value) => value as String,
+      ),
+      notAlongside: _listOrNull(
+        json['notAlongside'],
+        (value) => value as String,
+      ),
+      refusal: _objectOrNull(
+        json['refusal'],
+        FactoryRefusalView.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (key != null) {
+      json['key'] = key;
+    }
+    json['title'] = title;
+    json['digest'] = digest.toJson();
+    json['config'] = config.toJson();
+    json['sources'] = sources;
+    if (needs != null) {
+      json['needs'] = needs!;
+    }
+    if (notAlongside != null) {
+      json['notAlongside'] = notAlongside!;
+    }
+    if (refusal != null) {
+      json['refusal'] = refusal!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryDryRunResult is what a dry run answers: what each item would be
+/// stored as, and nothing about a journal record, because there is none.
+class FactoryDryRunResult {
+  const FactoryDryRunResult({
+    required this.items,
+  });
+
+  final List<FactoryDryRunItem> items;
+
+  factory FactoryDryRunResult.fromJson(Map<String, dynamic> json) {
+    return FactoryDryRunResult(
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryDryRunItem.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    return json;
+  }
+}
+
 /// FactorySettingsVersion is GET /api/factory/settings-version's answer: the
 /// combined version a factory approval checks against, composed from the
 /// project's settings and the control session's reported defaults. It is

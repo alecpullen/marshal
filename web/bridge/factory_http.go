@@ -367,19 +367,34 @@ func (a *factoryAPI) PrepareDraft(req FactoryCreate) (FactoryCreate, error) {
 	return a.prepareDraft(req)
 }
 
+// PrepareDraftWithSources is PrepareDraft with, per inheritable field, the
+// layer that filled it: what a dry run answers, and the same resolution the
+// real call runs, so the two cannot disagree about a value.
+func (a *factoryAPI) PrepareDraftWithSources(req FactoryCreate) (FactoryCreate, map[string]string, error) {
+	return a.prepareDraftWithSources(req)
+}
+
 // prepareDraft is the shared no-lock half of every create path.
 func (a *factoryAPI) prepareDraft(req FactoryCreate) (FactoryCreate, error) {
-	resolved, err := a.factoryResolveDefaults(req)
+	resolved, _, err := a.prepareDraftWithSources(req)
+	return resolved, err
+}
+
+// prepareDraftWithSources is the one implementation of prepareDraft: resolution
+// with its source map, then normalisation — which is where the import limit is
+// enforced — and preflight.
+func (a *factoryAPI) prepareDraftWithSources(req FactoryCreate) (FactoryCreate, map[string]string, error) {
+	resolved, sources, err := a.factoryResolveDefaultsWithSources(req)
 	if err != nil {
-		return FactoryCreate{}, err
+		return FactoryCreate{}, nil, err
 	}
 	if err = factoryNormalize(&resolved); err != nil {
-		return FactoryCreate{}, factoryInputError(err)
+		return FactoryCreate{}, nil, factoryInputError(err)
 	}
 	if err = a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
-		return FactoryCreate{}, err
+		return FactoryCreate{}, nil, err
 	}
-	return resolved, nil
+	return resolved, sources, nil
 }
 
 // CreateDraftAuthorized journals a draft an authenticated MCP client proposed.
@@ -840,6 +855,13 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if !factoryDecode(w, r, &body) {
 			return
 		}
+		// A dry run answers what this call would store and writes nothing
+		// (factory-authoring 2 D3). It is the same route, so a client checks
+		// the exact call it is about to make.
+		if factoryDryRunAsked(r) {
+			factoryWriteDryRun(w, api, body, body.RequestID, nil)
+			return
+		}
 		replay := false
 		if concrete, ok := api.(*factoryAPI); ok {
 			replay = concrete.priorRequest(body.RequestID)
@@ -853,7 +875,10 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if replay {
 			status = http.StatusOK
 		}
-		writeJSON(w, status, map[string]any{"item": item})
+		// The digest of what was stored rides beside the item, so a client
+		// checks the text it meant to send without reading it back (spec 2 D4).
+		// The item's own JSON is unchanged (decision 5).
+		writeJSON(w, status, map[string]any{"item": item, "digests": factoryDigestOf(item.Draft.Plan, item.Draft.Spec)})
 	})
 	s.mux.HandleFunc("GET /api/factory/items/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")

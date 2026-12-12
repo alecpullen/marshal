@@ -259,7 +259,7 @@ func (a *factoryAPI) statusNow() time.Time {
 	if a.controller != nil && a.controller.now != nil {
 		return a.controller.now()
 	}
-	return time.Now()
+	return time.Now().UTC()
 }
 
 // Statuses derives one status per item the factory holds (legibility spec D1).

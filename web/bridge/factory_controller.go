@@ -847,7 +847,17 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			}
 			if last.WorkerRole == "implementer" {
 				if len(i.Rounds) == 0 {
-					return i, nil, fmt.Errorf("factory: no round for review")
+					// A stacked item is seeded, published and given its draft
+					// pull request on its need's branch before any round, so a
+					// park the implementer made on such an item (after a
+					// restack, or while waiting on a decision) is not a park
+					// after a published round: there is nothing for CI or a
+					// reviewer to read yet. The implementer resumes into its
+					// first round, standing on the base the restack recorded
+					// as the item's own (factoryRoundBase reads it).
+					kind = "implement"
+					role = "implementer"
+					break
 				}
 				r := &i.Rounds[len(i.Rounds)-1]
 				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
@@ -1854,6 +1864,12 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	if now == nil {
 		now = time.Now
 	}
+	// Every instant the controller journals — event times, effect times, a
+	// round's start — is UTC, whatever zone the host's clock reads in. The
+	// derivation normalizes its own now; the controller's other paths (a park
+	// that waits, a retarget, a resume after waiting) take theirs from here.
+	clock := now
+	now = func() time.Time { return clock().UTC() }
 	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After}
 }
 

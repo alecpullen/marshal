@@ -1,4 +1,4 @@
-import '../../client/contract.g.dart';
+import '../../model/composer_model.dart';
 import '../kit/kit.dart';
 
 /// What a command produced, drawn under the composer (composer decision 2).
@@ -18,8 +18,9 @@ class CommandResultView extends StatelessWidget {
   /// The command that ran, without its slash.
   final String name;
 
-  /// What it answered.
-  final CommandResult result;
+  /// What it answered, in the model's own shape: `ui/` reads `model/` and never
+  /// the client contract (design-system.md §11's boundary).
+  final CommandOutput result;
 
   /// Dismisses the output. Null draws no close control.
   final VoidCallback? onDismiss;
@@ -27,8 +28,6 @@ class CommandResultView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    final doc = result.doc;
-    final text = result.text;
     return Box(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -51,25 +50,24 @@ class CommandResultView extends StatelessWidget {
                 ),
             ],
           ),
-          if (text != null && text.isNotEmpty) ...[
+          if (result.hasText) ...[
             const SizedBox(height: Space.s8),
-            for (final paragraph in _paragraphs(text))
+            for (final paragraph in _paragraphs(result.text!))
               Padding(
                 padding: const EdgeInsets.only(bottom: Space.s6),
                 child: Text(paragraph, style: e.body),
               ),
           ],
-          if (doc != null) ...[
-            if (doc.title != null && doc.title!.isNotEmpty) ...[
+          if (result.hasPanel) ...[
+            if (result.title != null && result.title!.isNotEmpty) ...[
               const SizedBox(height: Space.s8),
-              Text(doc.title!, style: e.title),
+              Text(result.title!, style: e.title),
             ],
             const SizedBox(height: Space.s8),
-            for (final row in doc.rows ?? const <WireRow>[])
-              _Row(row: row),
-            if (doc.footer != null && doc.footer!.isNotEmpty) ...[
+            for (final row in result.rows) _Row(row: row),
+            if (result.footer != null && result.footer!.isNotEmpty) ...[
               const SizedBox(height: Space.s8),
-              Text(doc.footer!, style: e.small.tint(e.muted)),
+              Text(result.footer!, style: e.small.tint(e.muted)),
             ],
           ],
         ],
@@ -88,16 +86,15 @@ class CommandResultView extends StatelessWidget {
 class _Row extends StatelessWidget {
   const _Row({required this.row});
 
-  final WireRow row;
+  final CommandOutputRow row;
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    final header = row.header;
-    if (header != null && header.isNotEmpty) {
+    if (row.isHeader) {
       return Padding(
         padding: const EdgeInsets.only(top: Space.s8, bottom: Space.s4),
-        child: Label(header),
+        child: Label(row.header!),
       );
     }
     final text = row.text;

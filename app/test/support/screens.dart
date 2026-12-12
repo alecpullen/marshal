@@ -2778,7 +2778,7 @@ final screens = <ScreenCase>[
     ready: () => _threadScreen(
       composer: _commandComposer(
         command: 'help',
-        result: const contract.CommandResult(
+        result: const CommandOutput(
           text: 'The commands are /help, /review and /model.',
         ),
       ),
@@ -2789,7 +2789,7 @@ final screens = <ScreenCase>[
           state: kind,
           composer: _commandComposer(
             command: 'help',
-            result: const contract.CommandResult(
+            result: const CommandOutput(
               text: 'The commands are /help, /review and /model.',
             ),
           ),
@@ -2801,16 +2801,14 @@ final screens = <ScreenCase>[
     ready: () => _threadScreen(
       composer: _commandComposer(
         command: 'help',
-        result: const contract.CommandResult(
-          doc: contract.WireDoc(
-            title: 'Commands',
-            footer: 'esc closes',
-            rows: [
-              contract.WireRow(header: 'Chat'),
-              contract.WireRow(text: '/help', detail: 'Show the commands'),
-              contract.WireRow(text: '/review', detail: 'Review the working diff'),
-            ],
-          ),
+        result: const CommandOutput(
+          title: 'Commands',
+          footer: 'esc closes',
+          rows: [
+            CommandOutputRow(header: 'Chat'),
+            CommandOutputRow(text: '/help', detail: 'Show the commands'),
+            CommandOutputRow(text: '/review', detail: 'Review the working diff'),
+          ],
         ),
       ),
     ),
@@ -2820,16 +2818,17 @@ final screens = <ScreenCase>[
           state: kind,
           composer: _commandComposer(
             command: 'help',
-            result: const contract.CommandResult(
-              doc: contract.WireDoc(
-                title: 'Commands',
-                footer: 'esc closes',
-                rows: [
-                  contract.WireRow(header: 'Chat'),
-                  contract.WireRow(text: '/help', detail: 'Show the commands'),
-                  contract.WireRow(text: '/review', detail: 'Review the working diff'),
-                ],
-              ),
+            result: const CommandOutput(
+              title: 'Commands',
+              footer: 'esc closes',
+              rows: [
+                CommandOutputRow(header: 'Chat'),
+                CommandOutputRow(text: '/help', detail: 'Show the commands'),
+                CommandOutputRow(
+                  text: '/review',
+                  detail: 'Review the working diff',
+                ),
+              ],
             ),
           ),
         ),
@@ -3261,7 +3260,7 @@ Widget _drainComposer({required DraftPlacement placement}) {
 /// the text it produced, the panel of rows it produced, or the bridge's
 /// refusal — a command sent while a turn is running says to wait.
 Widget _commandComposer({
-  contract.CommandResult? result,
+  CommandOutput? result,
   String? command,
   String? failure,
 }) {

@@ -87,6 +87,50 @@ class DraftReceipt {
       : 'DraftReceipt(kept on $host)';
 }
 
+/// A command's answer as the composer draws it: paragraphs of text, or a panel
+/// with a title, rows and a footer.
+///
+/// It is the model's own shape, not the wire's, because `lib/src/ui` reads
+/// `model/` and never `client/` (`test/boundary_test.dart`). A command's
+/// [CommandResult] is copied into this one when it runs.
+@immutable
+class CommandOutput {
+  const CommandOutput({
+    this.text,
+    this.title,
+    this.footer,
+    this.rows = const [],
+  });
+
+  /// The command's text, if it answered with prose.
+  final String? text;
+
+  /// The panel's title, if it answered with a panel.
+  final String? title;
+
+  /// The panel's closing line.
+  final String? footer;
+
+  /// The panel's rows, in its own order.
+  final List<CommandOutputRow> rows;
+
+  bool get hasText => (text ?? '').trim().isNotEmpty;
+  bool get hasPanel => title != null || footer != null || rows.isNotEmpty;
+}
+
+/// One row of a command's panel: a section header, or a title with its detail.
+/// A row's action and drill-ins are the terminal's and are not carried here.
+@immutable
+class CommandOutputRow {
+  const CommandOutputRow({this.header, this.text, this.detail});
+
+  final String? header;
+  final String? text;
+  final String? detail;
+
+  bool get isHeader => (header ?? '').isNotEmpty;
+}
+
 /// One line typed as a command: its name, without the slash, and the words
 /// that followed it.
 @immutable
@@ -326,7 +370,7 @@ class ComposerModel extends ChangeNotifier {
     bool running = false,
     bool readOnly = false,
     String host = '',
-    CommandResult? lastResult,
+    CommandOutput? lastResult,
     String? lastResultCommand,
     String? failure,
   }) {
@@ -448,7 +492,7 @@ class ComposerModel extends ChangeNotifier {
 
   /// The last command's output, shown under the composer until it is
   /// dismissed or another command runs.
-  CommandResult? _lastResult;
+  CommandOutput? _lastResult;
 
   /// The name of the command [lastResult] belongs to, so a panel can say which
   /// command produced it.
@@ -519,7 +563,7 @@ class ComposerModel extends ChangeNotifier {
 
   /// The last command's output, drawn under the composer until it is
   /// dismissed.
-  CommandResult? get lastResult => _lastResult;
+  CommandOutput? get lastResult => _lastResult;
 
   /// The name of the command [lastResult] belongs to.
   String? get lastResultCommand => _lastResultCommand;
@@ -829,6 +873,24 @@ class ComposerModel extends ChangeNotifier {
     }
   }
 
+  /// A command's answer, as the composer draws it.
+  static CommandOutput _outputOf(CommandResult result) {
+    final doc = result.doc;
+    return CommandOutput(
+      text: result.text,
+      title: doc?.title,
+      footer: doc?.footer,
+      rows: [
+        for (final row in doc?.rows ?? const <WireRow>[])
+          CommandOutputRow(
+            header: row.header,
+            text: row.text,
+            detail: row.detail,
+          ),
+      ],
+    );
+  }
+
   /// The command of this name, or null when the list does not have it.
   CommandInfo? _commandNamed(String name) {
     for (final command in _commands) {
@@ -851,7 +913,7 @@ class ComposerModel extends ChangeNotifier {
     _suggestions = null;
     notifyListeners();
     try {
-      _lastResult = await route(name, args);
+      _lastResult = _outputOf(await route(name, args));
       _lastResultCommand = name;
       // Running a command clears the line that asked for it, so the field is
       // ready for what comes next.

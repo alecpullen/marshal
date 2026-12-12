@@ -188,6 +188,68 @@ func TestEgressContainerTopology(t *testing.T) {
 	}
 }
 
+func TestEnsureSidecarRemovesContainerOnNetworkConnectFailure(t *testing.T) {
+	f, rt := testEgressFleet(t, false)
+	rt.network, rt.image = true, true
+	base := f.runner
+	f.runner = func(name string, args ...string) ([]byte, error) {
+		if len(args) > 1 && args[0] == "network" && args[1] == "connect" {
+			_, _ = base(name, args...) // keep the recorded call
+			return []byte("connect failed"), errors.New("exit 1")
+		}
+		return base(name, args...)
+	}
+	h := newEgressHost(f)
+	if err := f.ensureSidecar(context.Background(), h, "docker"); err == nil {
+		t.Fatal("ensureSidecar succeeded although the sidecar could not reach outside")
+	}
+	// A started sidecar with no route out serves nothing, and leaving it
+	// behind blocks the next start on its name.
+	if got := len(rt.commands("rm -f " + egressContainer)); got != 1 {
+		t.Fatalf("marshal-egress removed %d times after a failed connect, want 1: %v", got, rt.calls)
+	}
+}
+
+func TestEgressSidecarDeduplicatesBlockedReports(t *testing.T) {
+	hits := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/blocked" {
+			var b map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			select {
+			case hits <- b["agentId"]:
+			default:
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	sc, err := NewEgressSidecar("tcp://" + strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.reportBlocked("a1", "example.com")
+	sc.reportBlocked("a1", "example.com") // same pair inside the window: coalesced
+	sc.reportBlocked("a2", "example.com")
+
+	seen := map[string]bool{}
+	deadline := time.After(5 * time.Second)
+	for len(seen) < 2 {
+		select {
+		case id := <-hits:
+			seen[id] = true
+		case <-deadline:
+			t.Fatalf("blocked reports = %v, want one per agent", seen)
+		}
+	}
+	select {
+	case id := <-hits:
+		t.Fatalf("duplicate blocked report for %s was not coalesced", id)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 func TestEgressSidecarRestartsStaleImage(t *testing.T) {
 	f, rt := testEgressFleet(t, false)
 	rt.network, rt.image, rt.running = true, true, true

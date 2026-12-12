@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"testing"
 )
 
@@ -67,5 +68,45 @@ func TestScratchpadLoadOrdersByUpdatedDesc(t *testing.T) {
 	entries, _ := db.LoadScratchpad(sessionID)
 	if entries[0].Key != "new" || entries[1].Key != "old" {
 		t.Fatalf("expected newest first, got %+v", entries)
+	}
+}
+
+// TestDeleteSessionRemovesScratchpadEntries: scratchpad_entries has no foreign
+// key to agent_sessions, so a deleted session's notes used to survive the
+// session for the life of the database and resurface under the same id.
+func TestDeleteSessionRemovesScratchpadEntries(t *testing.T) {
+	db := newTestDB(t)
+	sessionID := createTestSession(t, db)
+
+	if err := db.SaveScratchpadEntry(sessionID, NewScratchpadEntry("audit", "results", "json")); err != nil {
+		t.Fatalf("SaveScratchpadEntry: %v", err)
+	}
+	// A second session's notes must survive its neighbour's deletion.
+	other := "other-session"
+	if err := db.SaveScratchpadEntry(other, NewScratchpadEntry("audit", "keep", "text")); err != nil {
+		t.Fatalf("SaveScratchpadEntry(other): %v", err)
+	}
+
+	deleted, err := db.DeleteSession(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if !deleted {
+		t.Fatal("DeleteSession reported no row deleted")
+	}
+
+	entries, err := db.LoadScratchpad(sessionID)
+	if err != nil {
+		t.Fatalf("LoadScratchpad: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("deleted session still has %d scratchpad entries: %+v", len(entries), entries)
+	}
+	kept, err := db.LoadScratchpad(other)
+	if err != nil {
+		t.Fatalf("LoadScratchpad(other): %v", err)
+	}
+	if len(kept) != 1 {
+		t.Fatalf("another session's scratchpad entries were deleted: %+v", kept)
 	}
 }

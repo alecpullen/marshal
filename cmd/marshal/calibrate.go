@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"marshal/internal/db"
+	"marshal/internal/repo"
 )
 
 // runCalibrateTokens implements `marshal calibrate-tokens`, a read-only
@@ -39,19 +40,42 @@ func runCalibrateTokens(args []string, stdout io.Writer) error {
 			return fmt.Errorf("resolve project dir: %w", err)
 		}
 	}
-	database, err := db.Open(db.Path(dir))
+	// The database and the project row are keyed by the repository root, so a
+	// run from a subdirectory must resolve the root to find the rows recorded
+	// for this project. Keying on the launch directory instead reported "no
+	// samples" for a project that has them.
+	root := repo.Root(dir)
+	dbPath := db.Path(root)
+	// A read-only report must not create or migrate a database: with no project
+	// database there is nothing recorded, and saying so leaves the directory
+	// exactly as it was.
+	if _, err := os.Stat(dbPath); err != nil {
+		if os.IsNotExist(err) {
+			fmt.Fprintln(stdout, "No calibration samples recorded for this project.")
+			fmt.Fprintln(stdout, "No project database exists at "+dbPath+".")
+			return nil
+		}
+		return fmt.Errorf("stat project database: %w", err)
+	}
+	database, err := db.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("open project database: %w", err)
 	}
 	defer database.Close()
+	// The database exists, so bring it up to the current schema as every other
+	// command does; only a missing database is left alone (above).
 	if err := database.Migrate(); err != nil {
-		return fmt.Errorf("migrate: %w", err)
+		return fmt.Errorf("migrate project database: %w", err)
 	}
-
-	pid, err := database.GetOrCreateProject(dir, "")
+	project, err := database.GetProjectByRoot(root)
 	if err != nil {
-		return fmt.Errorf("resolve project: %w", err)
+		// No project row yet: nothing has been recorded, and GetProjectByRoot
+		// never creates one.
+		fmt.Fprintln(stdout, "No calibration samples recorded for this project.")
+		fmt.Fprintln(stdout, "Enable [session.rollover.calibration] and run sessions to record samples.")
+		return nil
 	}
+	pid := project.ID
 
 	sum, err := database.CalibrationSummary(pid, *session)
 	if err != nil {
@@ -64,7 +88,7 @@ func runCalibrateTokens(args []string, stdout io.Writer) error {
 	}
 
 	fmt.Fprintf(stdout, "EstimatorCounter calibration report\n")
-	fmt.Fprintf(stdout, "  project dir: %s\n", dir)
+	fmt.Fprintf(stdout, "  project dir: %s\n", root)
 	if *session != "" {
 		fmt.Fprintf(stdout, "  session:     %s\n", *session)
 	}

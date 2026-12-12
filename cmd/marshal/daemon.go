@@ -211,7 +211,7 @@ func runDaemon(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	case "unpin":
 		return runDaemonPin(ctx, inst, home, rest, false, stdout, stderr)
 	case "spawn":
-		return runDaemonSpawn(ctx, rest, stdout, stderr)
+		return runDaemonSpawn(ctx, inst, rest, stdout, stderr)
 	case "refresh":
 		return runDaemonRefresh(ctx, home, rest, stderr)
 	case "tunnels":
@@ -490,6 +490,9 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	var retired []string
 	var adopted *daemon.AdoptResult
 	var studioSettings daemonStudioConfig
+	// studioPending records that a Studio pair is waiting to be written, and
+	// will be written once the collision check accepts the install.
+	var studioPending bool
 	if *adoptGeneration {
 		// The first adoption migrates the unit that is already running. Every
 		// resource it carries forward — its instance, configuration, collision
@@ -523,13 +526,19 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 		if err != nil {
 			return err
 		}
-		if err := daemonWriteStudio(inst, home, studioSettings); err != nil {
-			return err
+		// Render the unit from the config this install is about to write, and
+		// write config.toml only after the collision check below passes: a
+		// refused install must leave the file as it was, not half-configured
+		// with a web listener another instance already claims.
+		var planned *config.Config
+		if studioSettings.changed() {
+			planned = &studioSettings.cfg
 		}
-		spec, retired, err = daemonUnitSpecInstance(inst, *webbridge, home)
+		spec, retired, err = daemonUnitSpecInstanceWithConfig(inst, *webbridge, home, planned)
 		if err != nil {
 			return err
 		}
+		studioPending = true
 		// The launcher is installed once and stays the unit's entry point, so
 		// a reinstall only rewrites the unit it starts.
 		if launcherInstalled {
@@ -554,6 +563,13 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	// machine as it was.
 	if err := m.CheckCollisions(spec); err != nil {
 		return fmt.Errorf("marshal daemon install: %w", err)
+	}
+	// The Studio pair goes to config.toml only now that the install is
+	// accepted, so the collision refusal above changed no file.
+	if studioPending {
+		if err := daemonWriteStudio(inst, home, studioSettings); err != nil {
+			return err
+		}
 	}
 	// Decision 4: the daemon stores its secrets locally, encrypted, with a key
 	// made at install beside the state directory. The key must be on disk
@@ -866,6 +882,16 @@ func daemonUnitSpec(webbridgeOverride, home string) (daemon.UnitSpec, []string, 
 // paths, location environment and default projects directory, read from the
 // instance's config directory the command scoped to.
 func daemonUnitSpecInstance(inst daemon.Instance, webbridgeOverride, home string) (daemon.UnitSpec, []string, error) {
+	return daemonUnitSpecInstanceWithConfig(inst, webbridgeOverride, home, nil)
+}
+
+// daemonUnitSpecInstanceWithConfig is daemonUnitSpecInstance rendering the unit
+// from override instead of the config on disk when override is non-nil.
+//
+// A plain install uses it to check collisions against the config it is about to
+// write, before it writes it: the unit and the [daemon] web pair must describe
+// the same setup, and a refused install must leave config.toml untouched.
+func daemonUnitSpecInstanceWithConfig(inst daemon.Instance, webbridgeOverride, home string, override *config.Config) (daemon.UnitSpec, []string, error) {
 	webbridge, err := daemon.FindWebbridge(webbridgeOverride)
 	if err != nil {
 		return daemon.UnitSpec{}, nil, err
@@ -880,6 +906,9 @@ func daemonUnitSpecInstance(inst daemon.Instance, webbridgeOverride, home string
 	cfg, err := daemonLoadConfig(inst, home)
 	if err != nil {
 		return daemon.UnitSpec{}, nil, fmt.Errorf("read the user config: %w", err)
+	}
+	if override != nil {
+		cfg = *override
 	}
 	webListen, err := daemonWebListen(cfg.Daemon.WebListen, cfg.Daemon.WebGroup)
 	if err != nil {

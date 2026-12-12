@@ -2098,6 +2098,11 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 			_ = database.Close()
 			return nil, fmt.Errorf("load existing session state: %w", loadErr)
 		}
+		// Restore the generation the transcript was last written under, so the
+		// builder attaches to that row instead of opening a duplicate seq=0 one
+		// and moving the replay boundary onto the newest message (which would
+		// drop the whole conversation from the next turn's history).
+		restoreResumedGeneration(database, state, logger)
 	}
 
 	autoloadSkills(cfg, skillIndex, state, logger)
@@ -4794,6 +4799,47 @@ func lastLine(s string) string {
 }
 
 // ── Bounded display boundaries ──────────────────────────────────────────────
+
+// restoreResumedGeneration attaches a resumed session's State to the rollover
+// generation its transcript was last written under.
+//
+// The generation row is the only durable record of where the current context
+// window begins. Without it the builder would open a fresh seq=0 row and put
+// the replay boundary on the newest message, leaving a resumed session with no
+// history and a duplicate generation alongside the real one.
+//
+// The boundary is reconstructed from the row's start time: every message
+// written before it belongs to an earlier generation and the row's seed digest
+// summarises them. Seq 0 spans the whole transcript, so it has no boundary.
+// A session with no rows at all (rollover newly enabled on an older session)
+// restores nothing, which the builder reads as "start at 0 and hide nothing".
+func restoreResumedGeneration(database *db.DB, state *session.State, logger *slog.Logger) {
+	if database == nil || state == nil {
+		return
+	}
+	generations, err := database.GenerationsForSession(state.SessionID())
+	if err != nil {
+		if logger != nil {
+			logger.Warn("resume: load generations failed; history will replay in full",
+				"error", err, "session_id", state.SessionID())
+		}
+		return
+	}
+	if len(generations) == 0 {
+		return
+	}
+	last := generations[len(generations)-1]
+
+	var startMsgID int64
+	if last.Seq > 0 {
+		for _, m := range state.Messages() {
+			if m.CreatedAt.Before(last.StartedAt) {
+				startMsgID = m.ID
+			}
+		}
+	}
+	state.RestoreGeneration(last.ID, last.Seq, last.SeedDigest, startMsgID)
+}
 
 func cleanWorkLabel(s string) string    { return progress.Clean(s, workLabelRunes, false) }
 func cleanWorkOwner(s string) string    { return progress.Clean(s, workOwnerRunes, false) }

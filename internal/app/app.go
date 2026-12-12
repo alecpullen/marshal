@@ -1661,14 +1661,31 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 			Controller: rolloverCtrl,
 			State:      state,
 		}
-		// Start generation 0.
-		if err := rolloverCtrl.Start(ctx); err != nil {
-			buildErr = err
-			return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("rollover start: %w", err)
+		// A State that already carries a generation is either a session being
+		// resumed or a live session whose runtime is being reloaded. In both
+		// cases the generation row exists (or existed) in SQLite and its
+		// boundary describes history the user can still see: reopening seq 0
+		// would insert a duplicate row and reset the boundary onto the leaf,
+		// dropping the whole transcript from the next turn's replay. Attach the
+		// rebuilt controller to the generation instead.
+		if gen := state.Generation(); gen.ID != "" {
+			// Resume carries the live generation forward: no row is inserted
+			// and the existing boundary is left untouched.
+			rolloverCtrl.Resume(gen.ID, gen.Seq, gen.SeedDigest, 0)
+		} else {
+			// Start generation 0.
+			if err := rolloverCtrl.Start(ctx); err != nil {
+				buildErr = err
+				return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("rollover start: %w", err)
+			}
+			// Record generation 0 in session state with an explicit zero
+			// boundary. BeginGeneration would record the leaf message id, which
+			// is only right for a rollover that just archived everything up to
+			// it; here it would hide every message the session already holds (a
+			// resumed legacy session, or a reload that newly enabled rollover).
+			genID, genSeq, genSeed := rolloverCtrl.Current()
+			state.RestoreGeneration(genID, genSeq, genSeed, 0)
 		}
-		// Record generation 0 in session state.
-		genID, genSeq, genSeed := rolloverCtrl.Current()
-		state.BeginGeneration(genID, genSeq, genSeed)
 	}
 
 	var snapSvc *snapshot.Rooted
@@ -3082,6 +3099,20 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			err = errors.Join(err, newWatchMgr.Close(cleanupCtx))
 			cancel()
+		}
+		// The rebuilt controller is a private resource of the discarded
+		// candidate. Close only when it opened its own generation: a controller
+		// that RESUMED the live generation shares that row with the runner still
+		// in service, and ending it here would close a generation the session
+		// keeps archiving into.
+		if newRunner != nil && newRunner.Rollover != nil && newRunner.Rollover.Controller != nil {
+			liveGenID := ""
+			if rt.Runner != nil && rt.Runner.Rollover != nil && rt.Runner.Rollover.Controller != nil {
+				liveGenID, _, _ = rt.Runner.Rollover.Controller.Current()
+			}
+			if genID, _, _ := newRunner.Rollover.Controller.Current(); genID != "" && genID != liveGenID {
+				err = errors.Join(err, newRunner.Rollover.Close(context.Background()))
+			}
 		}
 		if newDesktopCloser != nil {
 			newDesktopCloser()

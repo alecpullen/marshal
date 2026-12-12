@@ -52,6 +52,29 @@ func (c *Controller) Start(ctx context.Context) error {
 	return c.begin(0, "", "")
 }
 
+// Resume attaches the controller to an existing generation row loaded from
+// SQLite instead of inserting a duplicate seq=0 row. A resumed controller is
+// live for archival and rollover purposes from the moment it is attached: the
+// caller (session resume, config reload) has already established that the
+// generation exists, so Resume never consults the store and never fails.
+//
+// turnsInGen is the number of completed turns the generation had accrued. It
+// is supplied by the caller because it is not derivable from the row (the
+// archived turn rows are wire messages, not user turns); pass 0 when it is
+// unknown, which only delays a turn_count rollover.
+func (c *Controller) Resume(genID string, seq int, seedDigest string, turnsInGen int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.genID = genID
+	c.genSeq = seq
+	c.seedDigest = seedDigest
+	c.turnsInGen = turnsInGen
+	c.turnSeq = 0
+	c.requested = false
+	c.closed = false
+	c.failed = false
+}
+
 // Current returns the current generation ID, sequence number, and seed digest.
 func (c *Controller) Current() (generationID string, seq int, seedDigest string) {
 	c.mu.Lock()

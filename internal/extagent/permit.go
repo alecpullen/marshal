@@ -316,35 +316,37 @@ func (p *permits) locations(call toolCall, root, toolName string) []policy.Call 
 }
 
 // locationTarget places one location the way policy places a write target: a
-// relative path is resolved by the tool against the workspace root, so it is
-// inside by construction; an absolute one is resolved and compared with the
-// root. A location that cannot be placed is unknown, and policy treats that as
-// outside the workspace rather than assuming the best.
+// relative path is joined to the workspace root the tool would resolve it
+// against, and both sides are then resolved and compared. The join is what
+// makes the comparison meaningful for a relative path — taking a relative
+// location as inside the workspace by construction would let "../../.ssh/…"
+// out of the workspace without ever passing the outside-workspace gate. A
+// location that cannot be placed is unknown, and policy treats that as outside
+// the workspace rather than assuming the best.
 func locationTarget(path, root string) policy.ShellTarget {
 	target := policy.ShellTarget{Path: path}
-	switch {
-	case path == "":
+	if path == "" || root == "" {
 		target.Scope = policy.ShellScopeUnknown
-	case !filepath.IsAbs(path):
-		target.Scope = policy.ShellScopeWorkspace
-	case root == "":
-		target.Scope = policy.ShellScopeUnknown
-	default:
-		resolved, err := pathutil.ResolveAbsolute(path)
-		if err != nil {
-			resolved = filepath.Clean(path)
-		}
-		resolvedRoot, rerr := pathutil.ResolveAbsolute(root)
-		if rerr != nil {
-			resolvedRoot = filepath.Clean(root)
-		}
-		rel, relErr := filepath.Rel(resolvedRoot, resolved)
-		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-			target.Scope = policy.ShellScopeWorkspace
-			return target
-		}
-		target.Scope = policy.ShellScopeExternal
+		return target
 	}
+	candidate := path
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(root, candidate)
+	}
+	resolved, err := pathutil.ResolveAbsolute(candidate)
+	if err != nil {
+		resolved = filepath.Clean(candidate)
+	}
+	resolvedRoot, rerr := pathutil.ResolveAbsolute(root)
+	if rerr != nil {
+		resolvedRoot = filepath.Clean(root)
+	}
+	rel, relErr := filepath.Rel(resolvedRoot, resolved)
+	if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+		target.Scope = policy.ShellScopeWorkspace
+		return target
+	}
+	target.Scope = policy.ShellScopeExternal
 	return target
 }
 

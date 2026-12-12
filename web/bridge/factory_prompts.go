@@ -25,6 +25,21 @@ const (
 	factoryNarrationMaxTotalRunes = 64_000
 )
 
+// A needs_input report may offer the person choices (design C1). The list is
+// cleaned, never a reason to reject the report (C2), so these bounds cut what
+// a worker sent rather than failing it.
+const (
+	// factoryChoiceMax is how many choices are kept: more than four is a menu,
+	// not a question.
+	factoryChoiceMax = 4
+	// factoryChoiceLabelMax bounds a choice's label in runes, the ellipsis
+	// included.
+	factoryChoiceLabelMax = 80
+	// factoryChoiceDetailMax bounds a choice's detail in runes, the ellipsis
+	// included.
+	factoryChoiceDetailMax = 280
+)
+
 // factoryReportBlock extracts the final JSON report block from a worker's
 // message and escapes control characters inside its string literals. It
 // prefers the last explicit ```json fence, falls back to the last bare ```
@@ -173,6 +188,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		Summary          string            `json:"summary"`
 		Question         string            `json:"question"`
 		Reason           string            `json:"reason"`
+		Choices          json.RawMessage   `json:"choices"`
 		Narration        *FactoryNarration `json:"narration"`
 		BaseSHA          string            `json:"-"`
 		HeadSHA          string            `json:"-"`
@@ -281,12 +297,19 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			return FactoryReport{}, err
 		}
 	}
+	// Choices belong to the question the worker stopped on (design C1), so a
+	// complete report's choices are ignored. A malformed list is cleaned, never
+	// a reason to refuse the report (C2).
+	var choices []FactoryChoice
+	if wire.Outcome == "needs_input" {
+		choices = factoryDecodeChoices(wire.Choices)
+	}
 	return FactoryReport{OperationID: wire.OperationID, Outcome: wire.Outcome, Summary: wire.Summary, Question: wire.Question, Reason: wire.Reason, BaseSHA: wire.BaseSHA, HeadSHA: wire.HeadSHA, InputsAccessible: wire.InputsAccessible != nil && *wire.InputsAccessible, Findings: func() []ReviewFinding {
 		if wire.Findings == nil {
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration}, nil
+	}(), Narration: wire.Narration, Choices: choices}, nil
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
@@ -303,19 +326,90 @@ func factoryFindingTitleFromBody(body string) string {
 		if line == "" {
 			continue
 		}
-		runes := []rune(line)
-		if len(runes) <= factoryFindingTitleMaxRunes {
-			return line
-		}
-		cut := runes[:factoryFindingTitleMaxRunes-1]
-		if !unicode.IsSpace(runes[factoryFindingTitleMaxRunes-1]) {
-			if at := strings.LastIndexFunc(string(cut), unicode.IsSpace); at > 0 {
-				cut = []rune(string(cut)[:at])
-			}
-		}
-		return strings.TrimRightFunc(string(cut), unicode.IsSpace) + "…"
+		return factoryCutAtWord(line, factoryFindingTitleMaxRunes)
 	}
 	return ""
+}
+
+// factoryCutAtWord trims s and, when it is longer than max runes, cuts it at a
+// word boundary so the result, its trailing "…" included, fits in max runes. A
+// cut with no word to break on keeps the hard cut, so one long unbroken token
+// still fits rather than being rejected.
+func factoryCutAtWord(s string, max int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	cut := runes[:max-1]
+	if !unicode.IsSpace(runes[max-1]) {
+		if at := strings.LastIndexFunc(string(cut), unicode.IsSpace); at > 0 {
+			cut = []rune(string(cut)[:at])
+		}
+	}
+	return strings.TrimRightFunc(string(cut), unicode.IsSpace) + "…"
+}
+
+// factoryCleanChoices applies design C2 to the choices a needs_input report
+// offered: labels are trimmed and an empty one is dropped, a label repeating an
+// earlier one (ignoring case) is dropped, long label or detail text is cut at a
+// word boundary with "…", only the first four survive, and only the first
+// recommendation keeps its mark. Fewer than two choices is no choice at all,
+// so the list is dropped.
+//
+// Nothing here fails the report: a malformed list costs a person the buttons,
+// never the question, which is the whole decision. The result is what the
+// report and the question decision both carry.
+func factoryCleanChoices(in []FactoryChoice) []FactoryChoice {
+	out := make([]FactoryChoice, 0, len(in))
+	recommended := false
+	for _, choice := range in {
+		clean := FactoryChoice{
+			Label:  factoryCutAtWord(choice.Label, factoryChoiceLabelMax),
+			Detail: factoryCutAtWord(choice.Detail, factoryChoiceDetailMax),
+		}
+		if clean.Label == "" {
+			continue
+		}
+		repeated := false
+		for _, kept := range out {
+			if strings.EqualFold(kept.Label, clean.Label) {
+				repeated = true
+				break
+			}
+		}
+		if repeated {
+			continue
+		}
+		if choice.Recommended && !recommended {
+			clean.Recommended = true
+			recommended = true
+		}
+		out = append(out, clean)
+		if len(out) == factoryChoiceMax {
+			break
+		}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+// factoryDecodeChoices reads a report's choices, treating any list it cannot
+// read as none at all. The list is a convenience the worker offers, so a shape
+// the bridge does not understand costs the person the buttons, never the
+// question (design C2): the decode has no error to return, and nothing here
+// can fail the report.
+func factoryDecodeChoices(raw json.RawMessage) []FactoryChoice {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var choices []FactoryChoice
+	if err := json.Unmarshal(raw, &choices); err != nil {
+		return nil
+	}
+	return factoryCleanChoices(choices)
 }
 
 // validateFactoryNarration enforces the fixed bounds, the repository-relative

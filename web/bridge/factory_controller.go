@@ -1776,6 +1776,10 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		if outcome.Report.Outcome == "needs_input" {
 			factoryQuestionDecision(&i, outcome.Report.Question, outcome.Report.Reason, now)
 			i.Decision.EffectID = e.ID
+			// The choices the worker offered travel with the question (design
+			// C3), already cleaned by the parser; a report without them leaves
+			// the decision as it has always been.
+			i.Decision.Choices = outcome.Report.Choices
 			break
 		}
 		if outcome.Report.Outcome != "complete" {

@@ -997,11 +997,13 @@ func factoryReportFieldsPrompt(kind string) string {
 
 // factoryChoicesPrompt is the one sentence both roles' fields list closes with:
 // a worker that knows the ways forward may offer them as choices, so a person
-// answering the question can pick one instead of typing it out. It follows the
-// fields list rather than entering it, because the choices are an addition to
-// the question the worker asked, never something a report is refused for
-// (design C5, C2).
-const factoryChoicesPrompt = "A needs_input report may also carry `choices`: two to four objects with a `label`, an optional one-sentence `detail` and an optional `recommended: true` on your own pick, so offer them when the ways forward are known.\n"
+// answering the question can pick one instead of typing it out. It is worded for
+// the plain-markdown report the worker actually writes — the synthesizer copies
+// the list it writes here into the report's choices — and it follows the fields
+// list rather than entering it, because the choices are an addition to the
+// question the worker asked, never something a report is refused for (design
+// C1, C2, C5).
+const factoryChoicesPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it.\n"
 
 // factoryConflictRepairTarget reports whether the implement effect is a
 // conflict repair's round, and the target branch commit it merges. Such a round

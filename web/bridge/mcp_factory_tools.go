@@ -3058,14 +3058,17 @@ type factoryToolTranscriptView struct {
 
 // factoryToolDecisionView is the get view of the open decision. The question
 // and the reason are worker- and runtime-authored text, so they are bounded
-// like every other string this surface reports.
+// like every other string this surface reports. Choices are already trimmed and
+// bounded by the report's own cleaning, so an MCP client sees the same labels
+// the Studio draws (factory-question-choices C7).
 type factoryToolDecisionView struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	Question  string    `json:"question"`
-	Reason    string    `json:"reason"`
-	EffectID  string    `json:"effectId,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID        string          `json:"id"`
+	Kind      string          `json:"kind"`
+	Question  string          `json:"question"`
+	Reason    string          `json:"reason"`
+	Choices   []FactoryChoice `json:"choices,omitempty"`
+	EffectID  string          `json:"effectId,omitempty"`
+	CreatedAt time.Time       `json:"createdAt"`
 }
 
 // factoryToolDraftView is a stored draft with the server-resolved project root
@@ -3493,6 +3496,7 @@ func factoryToolDecision(d *FactoryDecision) *factoryToolDecisionView {
 		ID: d.ID, Kind: d.Kind,
 		Question: factoryToolClip(d.Question, factoryToolTextLimit),
 		Reason:   factoryToolClip(d.Reason, factoryToolTextLimit),
+		Choices:  d.Choices,
 		EffectID: d.EffectID, CreatedAt: d.CreatedAt,
 	}
 }

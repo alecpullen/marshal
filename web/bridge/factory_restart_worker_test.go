@@ -114,6 +114,26 @@ func (f *restartEffects) awaitKinds(t *testing.T, n int) []string {
 	}
 }
 
+// awaitLastKind waits until the adapter's most recent effect is want, and
+// returns the whole run. A recovery parks the worker, resumes it and only then
+// sends the refused step again, so polling for a fixed count can read the run
+// one effect short; waiting for the effect an assertion is about is the only
+// race-free way to read the tail.
+func (f *restartEffects) awaitLastKind(t *testing.T, want string) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kinds := f.kinds()
+		if len(kinds) > 0 && kinds[len(kinds)-1] == want {
+			return kinds
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the adapter ran %v, want it to end with %q", f.kinds(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func effectKinds(i FactoryItem) string {
 	kinds := make([]string, len(i.Effects))
 	for n, e := range i.Effects {
@@ -384,7 +404,8 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			if kinds := f.awaitKinds(t, 2); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
+			kinds := f.awaitLastKind(t, "implement")
+			if len(kinds) < 2 || kinds[len(kinds)-2] != "resume" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
 			}
 		})

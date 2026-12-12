@@ -41,11 +41,18 @@ A `needs_input` report may carry `choices`: an array of objects, each with:
 
 `choices` is optional. A report without it reads exactly as today.
 
+The worker writes its report as plain markdown, so the choices it offers are a
+short list under its question; the bridge's report synthesizer transcribes that
+list into the report's `choices` (`host/synthesize_report`'s result carries
+them), and the legacy JSON-report fallback reads them from the report itself.
+
 ### C2. Choices are cleaned, never a reason to reject
 
 A malformed choice list must not turn a good question into a `worker_failed`
 stop, which costs a person more than a question without choices. So the
-bridge cleans the list when it parses the report:
+bridge cleans the list when it builds the report — from the synthesizer's
+answer on the path production takes, or from a parsed report on the legacy
+fallback:
 - labels are trimmed; a choice with an empty label is dropped;
 - a label repeating an earlier one (ignoring case) is dropped;
 - a label longer than 80 characters, or a detail longer than 280, is cut at a
@@ -94,9 +101,10 @@ both).
 
 ### C7. MCP readers see them for free
 
-`factory_get` returns the decision from the contract type, so it carries
-`choices` with no change. `factory_answer_question`'s description says that an
-answer may be a choice's label.
+`factory_get` reports the open decision through a bounded view of the contract
+type, and that view now carries `choices` beside the question, so a client sees
+the same labels the Studio taps. `factory_answer_question`'s description says
+that an answer may be a choice's label.
 
 ## Not in this design
 

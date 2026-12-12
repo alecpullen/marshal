@@ -14,6 +14,14 @@ import (
 // checked for exit.
 var processPollInterval = 250 * time.Millisecond
 
+// notListening reports whether a dial error means nothing is listening on the
+// path: the socket file is gone, or it is there and refuses every connection
+// because the process that bound it is gone. A dial that timed out is neither —
+// something is listening and busy — so it proves nothing about a record.
+func notListening(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
+}
+
 // setProcessGroup starts cmd in a process group of its own, so a signal to the
 // daemon's group — a service manager stopping the unit, a Ctrl-C at a terminal
 // — does not reach an agent that is meant to outlive it (fast restart, R1).

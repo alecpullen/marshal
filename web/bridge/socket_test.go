@@ -413,6 +413,48 @@ func TestRecordWithADeadProcessIsRemovedWithItsSocket(t *testing.T) {
 	}
 }
 
+// TestRecordWithALivePIDAndNothingListeningIsRemoved pins the other half of the
+// stale-record rule: a process id can be reused, so a live recorded process
+// proves nothing when the path it names refuses every connection. Left in
+// place, the record would stall every later start on that path behind a dial
+// that can never succeed.
+func TestRecordWithALivePIDAndNothingListeningIsRemoved(t *testing.T) {
+	dir := t.TempDir()
+	tr := startSocketAgent(t, dir, "agent-1")
+
+	// A socket file nothing listens on, the way an agent killed without
+	// unlinking its socket leaves one behind.
+	if err := os.MkdirAll(dir+"/"+agentSocketDir, 0o700); err != nil {
+		t.Fatalf("create the socket dir: %v", err)
+	}
+	l, err := net.Listen("unix", tr.socketPath())
+	if err != nil {
+		t.Fatalf("bind the stale socket: %v", err)
+	}
+	l.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := l.Close(); err != nil {
+		t.Fatalf("close the stale listener: %v", err)
+	}
+
+	// A process that is certainly alive — this one — standing in for a process
+	// that took over the recorded id.
+	if err := writeAgentRecord(tr.recordPath(), agentRecord{
+		Key: "agent-1", PID: os.Getpid(), Token: "t", Socket: tr.socketPath(),
+	}); err != nil {
+		t.Fatalf("write the record: %v", err)
+	}
+
+	if conn, _, err := tr.reattach(); err != nil || conn != nil {
+		t.Fatalf("reattach = %v, %v; want no connection when nothing listens on the path", conn, err)
+	}
+	if _, err := os.Stat(tr.recordPath()); !os.IsNotExist(err) {
+		t.Fatalf("the record outlived the socket nothing listens on (stat: %v)", err)
+	}
+	if _, err := os.Stat(tr.socketPath()); !os.IsNotExist(err) {
+		t.Fatalf("the stale socket was not removed with its record (stat: %v)", err)
+	}
+}
+
 // TestKillEndsTheProcessGroupAndRemovesTheRecord pins R1 decision 5: a kill ends
 // the agent and anything it started, and takes the record and socket with it, so
 // nothing reattaches to a process the daemon chose to end.

@@ -30,6 +30,11 @@ func killProcessGroup(int) error {
 // never trusted here; the socket transport is not selected in the first place.
 func processAlive(int) bool { return false }
 
+// notListening recognises only a missing socket here: there is no portable way
+// to tell a refused connection apart from a busy listener, and the socket
+// transport is not selected on this system anyway.
+func notListening(err error) bool { return errors.Is(err, os.ErrNotExist) }
+
 // processGroupOf cannot tell on this system.
 func processGroupOf(int) int { return -1 }
 

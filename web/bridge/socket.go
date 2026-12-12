@@ -32,9 +32,10 @@ const (
 
 // agentOrphanAfter is how long a socket-served agent lives on with no
 // connection and no work (R1 decision 8). It is passed to the agent as
-// --orphan-after, so an agent whose record was lost does not run forever. It is
-// a var so a test can shorten it.
-var agentOrphanAfter = 10 * time.Minute
+// --orphan-after, so an agent whose record was lost does not run forever. A test
+// that needs a short window passes the flag to the agent it starts; nothing in
+// this process shortens it for every agent.
+const agentOrphanAfter = 10 * time.Minute
 
 // agentRecord is one running socket-served agent, as the daemon remembers it.
 // It is the only route back to a process the daemon did not itself start after
@@ -195,7 +196,9 @@ func (s *socketTransport) streams(conn net.Conn, rec *agentRecord, cmd *exec.Cmd
 // A live process that does not answer is different from a record that is wrong:
 // it proves nothing about the record, so its socket is left alone and the error
 // is returned. Unlinking it would strand an agent that may still answer, and
-// starting a second one on the same path would give the daemon two.
+// starting a second one on the same path would give the daemon two. A recorded
+// process that is alive while nothing listens on its path is the other case: the
+// id was reused, so the record is stale like any other.
 func (s *socketTransport) reattach() (net.Conn, *agentRecord, error) {
 	rec, err := readAgentRecord(s.recordPath())
 	if err != nil {
@@ -206,17 +209,21 @@ func (s *socketTransport) reattach() (net.Conn, *agentRecord, error) {
 		return nil, nil, nil
 	}
 	conn, err := dialAgentSocket(rec.Socket, s.reattachDialWait())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil && !notListening(err) {
 		// A running agent has already bound its socket, so the short reattach
-		// wait is normally enough. A dial that timed out may be an agent busy
-		// with another client: give it the fresh-start wait once before
+		// wait is normally enough. A dial that did not answer may be an agent
+		// busy with another client: give it the fresh-start wait once before
 		// concluding anything.
 		conn, err = dialAgentSocket(rec.Socket, s.dialWait())
 	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			// Nothing is listening on the recorded path, so nothing can be
-			// reattached to and the record is stale.
+		if notListening(err) {
+			// Nothing is listening on the recorded path: the socket is gone, or
+			// it is there and refuses every connection because the process that
+			// bound it has gone and its id was reused. Either way there is
+			// nothing to reattach to, so the record is stale. Replacing it is
+			// what keeps a killed agent that unlinked nothing from stalling
+			// every later start on that path.
 			s.removeRecord(rec)
 			return nil, nil, nil
 		}
@@ -535,6 +542,12 @@ func dialAgentSocket(path string, wait time.Duration) (net.Conn, error) {
 		conn, err := net.Dial("unix", path)
 		if err == nil {
 			return conn, nil
+		}
+		// A missing socket may yet appear, because the agent is still binding
+		// it. One that refuses every connection will not, so waiting on it only
+		// stalls the caller.
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("bridge: dial agent socket %s: %w", path, err)
 		}
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("bridge: dial agent socket %s: %w", path, err)

@@ -124,11 +124,12 @@ func (f *Fleet) factoryRestoreRoute(a Agent) json.RawMessage {
 
 // reattachFactoryWorker brings an exact persisted, unparked factory worker back
 // after a daemon restart. A containerized worker is reattached only to an
-// already running container. A host worker's process died with the daemon, so
-// there is no live turn left to confirm: when no effect of the item is in
-// flight, its saved session is restored on a fresh runtime the way a parked
-// resume restores it (see restoreHostFactoryWorker). A host worker whose turn
-// may have been running stays interrupted for the recovery decision.
+// already running container. A host worker whose socket-served agent is still
+// running is reattached to that process the same way, so the turn it kept is
+// kept. A host worker whose agent is gone kept no turn: when no effect of the
+// item is in flight, its saved session is restored on a fresh runtime the way a
+// parked resume restores it (see restoreHostFactoryWorker), and otherwise the
+// item keeps the recovery decision.
 func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w FactoryWorker) error {
 	if w.Parked {
 		return nil

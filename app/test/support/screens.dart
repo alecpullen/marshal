@@ -3410,10 +3410,7 @@ contract.FactoryItem _workItem({
     // (factory-question-choices C6), which the narrow-width check covers.
     if (decisionKind == 'question')
       'choices': <Object?>[
-        {
-          'label': 'The tree',
-          'detail': 'shows where the work sits',
-        },
+        {'label': 'The tree', 'detail': 'shows where the work sits'},
         {
           'label': 'The activity',
           'detail': 'shows what happened',

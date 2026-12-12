@@ -325,18 +325,19 @@ void main() {
       factoryItem(state: 'implementing', decision: decision),
     ).single;
 
-    expect([for (final action in ask.actions) action.label], [
-      'The tree',
-      'The activity (recommended)',
-      'Neither',
-      'Answer',
-    ]);
-    expect([for (final action in ask.actions) action.kind], [
-      AskActionKind.option,
-      AskActionKind.option,
-      AskActionKind.option,
-      AskActionKind.reply,
-    ]);
+    expect(
+      [for (final action in ask.actions) action.label],
+      ['The tree', 'The activity (recommended)', 'Neither', 'Answer'],
+    );
+    expect(
+      [for (final action in ask.actions) action.kind],
+      [
+        AskActionKind.option,
+        AskActionKind.option,
+        AskActionKind.option,
+        AskActionKind.reply,
+      ],
+    );
     expect(
       ask.actions.where((action) => action.primary),
       isEmpty,
@@ -347,7 +348,8 @@ void main() {
       'the plan names two\n'
       'The tree: shows where the work sits\n'
       'The activity: shows what happened',
-      reason: 'one line per choice that has a detail, under the worker\u2019s '
+      reason:
+          'one line per choice that has a detail, under the worker\u2019s '
           'reason',
     );
   });

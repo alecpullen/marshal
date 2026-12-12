@@ -852,7 +852,7 @@ Rules:
 - When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
 - findings is an empty array only when the reviewer completed the review and found nothing.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a reason when the review was cut off or never reached a verdict. Never report "incomplete" work as "complete".
-- When the question offered the person ways forward — a list of options, one of them the reviewer's own pick — copy each into choices: label (the words the person would tap), an optional one-sentence detail, and recommended true on the reviewer's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.`
+- When the question offered the person ways forward — a list of options, one of them the reviewer's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the reviewer's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.`
 	}
 
 	return `You turn a coding agent's finished turn into one JSON report. The agent already did the work; you are transcribing what it did, not doing it and not re-checking it.
@@ -863,7 +863,7 @@ Rules:
 - Use outcome "complete" only when the turn finished the task. It needs a summary of what changed and a narration: issue (the problem the change solves) and approach (what the change does about it), plus existingBehaviour, alternatives, tradeoffs, choice, verification and limitations wherever the turn shows them.
 - Never report "complete" for a turn that was cut off, stopped early, abandoned the task, or handed work back. Use "incomplete" with a reason saying which.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something or waiting on a decision.
-- When the question offered the person ways forward — a list of options, one of them the worker's own pick — copy each into choices: label (the words the person would tap), an optional one-sentence detail, and recommended true on the worker's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.
+- When the question offered the person ways forward — a list of options, one of them the worker's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the worker's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.
 - Ground every field in the turn's own messages and the supplied git context. Do not invent files, commands, tests, results or commit subjects.
 - Copy any mention of a discarded or abandoned subagent into narration.limitations verbatim; the caller checks that accounting.
 - excerpts: at most 6, each with a repository-relative path exactly as the turn wrote it, an optional language tag, and the code itself. Leave out an excerpt whose path you are unsure of rather than guessing.`

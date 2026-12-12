@@ -523,6 +523,12 @@ func (s *FactoryStore) journalIntact(journal string) bool {
 // away: the temporary file was written and synced first, so it is a complete
 // journal and is promoted; if it is gone, the old journal is still under its
 // kept name.
+//
+// A missing journal with neither file beside it is not necessarily a crash: a
+// journal removed by hand takes this path too, and the store then serves the
+// newest kept journal's state rather than starting empty. That is the intended
+// recovery — the kept journal is the last complete state the store wrote — but
+// it is a restore, not a fresh start.
 func (s *FactoryStore) recoverSwap(journal string) error {
 	tmp := filepath.Join(s.dir, "journal.compact.tmp")
 	if _, e := os.Stat(journal); e == nil {
@@ -628,8 +634,8 @@ func (s *FactoryStore) compact() error {
 	}
 	if e := s.rename(tmp, journal); e != nil {
 		// The old journal is complete under its kept name. Put it back so the
-		// store keeps serving it, and leave the temporary file for the next
-		// open to remove.
+		// store keeps serving it, and drop the temporary file: it never reached
+		// the journal's name, so it is debris.
 		if r := s.rename(kept, journal); r != nil {
 			return fmt.Errorf("renaming the compacted journal into place: %v; restoring the old journal: %v", e, r)
 		}
@@ -1737,8 +1743,10 @@ func (s *FactoryStore) replayRequest(request, id, hash string) (FactoryItem, boo
 
 // ItemForRequest returns the item a journaled request produced, so a durable
 // intent whose association was lost can be reconciled with the record the same
-// request already created instead of creating a second one. It reads that one
-// record, under the store's lock, as a retry does.
+// request already created instead of creating a second one. It answers under
+// the store's lock, as a retry does: a request whose record compaction removed
+// answers the item at its current version rather than the item that request
+// produced.
 //
 // A record the index names but cannot read answers false: there is no item to
 // reconcile with, and the failure is logged. A caller that goes on to create an

@@ -518,6 +518,46 @@ func TestLeftoverTemporaryFileIsRemoved(t *testing.T) {
 	}
 }
 
+// TestMissingJournalRestoresTheKeptJournal covers the recovery branch a swap cut
+// short can leave when the temporary file's directory entry is lost: the
+// journal's name is empty and nothing is beside it but the kept journal, which
+// goes back in its place. A journal deleted by hand takes the same path, so the
+// store serves the newest complete state it wrote rather than starting empty.
+func TestMissingJournalRestoresTheKeptJournal(t *testing.T) {
+	dir, item, _ := compactFixture(t)
+	t.Setenv("MARSHAL_FACTORY_COMPACT", "always")
+	s, e := OpenFactoryStore(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if kept := compactKept(t, dir); len(kept) != 1 {
+		t.Fatalf("kept %v, want the one journal the compaction replaced", kept)
+	}
+	if e := os.Remove(filepath.Join(dir, "journal.jsonl")); e != nil {
+		t.Fatal(e)
+	}
+
+	t.Setenv("MARSHAL_FACTORY_COMPACT", "never")
+	s, e = OpenFactoryStore(dir)
+	if e != nil {
+		t.Fatalf("restoring the kept journal: %v", e)
+	}
+	defer s.Close()
+	got, e := s.Get(item.ID)
+	if e != nil || got.Version != item.Version || got.Title != item.Title {
+		t.Fatalf("the restored store holds %+v, %v; want version %d %q", got, e, item.Version, item.Title)
+	}
+	if _, e := os.Stat(filepath.Join(dir, "journal.jsonl")); e != nil {
+		t.Fatalf("the journal's name is still empty: %v", e)
+	}
+	if kept := compactKept(t, dir); len(kept) != 0 {
+		t.Fatalf("kept %v after the restore, want none: it was renamed back", kept)
+	}
+}
+
 // TestOnlyOnePreviousJournalIsKept checks that each compaction keeps the file
 // it replaced and removes the one before, so the directory does not grow a
 // journal per swap.

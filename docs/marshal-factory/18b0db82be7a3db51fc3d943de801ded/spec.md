@@ -83,6 +83,10 @@ over 64 MiB, the store rewrites it when it opens, before it serves anything.
 compacted request from the live item. `MARSHAL_FACTORY_COMPACT` and the
 `journal.<timestamp>.jsonl` kept file are documented in `docs/DEPLOYMENT.md`.
 
+The plan names the design as `docs/marshal-factory/factory-journal-size-design.md`,
+which is not in this repository: this file is the repository's copy of it, so J2
+is marked done here.
+
 ### J3. A failure that repeats stops for a person
 
 When the factory is about to send an item a step of the same kind as its

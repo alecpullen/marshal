@@ -292,6 +292,15 @@ type FactoryCI struct {
 	ObservedAt time.Time      `json:"observedAt"`
 }
 
+// FactoryChoice is one way forward a worker offers with a needs_input report
+// (factory-question-choices C1). Label is what the person taps; it is also
+// the answer text when chosen.
+type FactoryChoice struct {
+	Label       string `json:"label"`
+	Detail      string `json:"detail,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
 type FactoryReport struct {
 	OperationID      string            `json:"operationId"`
 	Outcome          string            `json:"outcome"`
@@ -303,6 +312,11 @@ type FactoryReport struct {
 	InputsAccessible bool              `json:"inputsAccessible"`
 	Findings         []ReviewFinding   `json:"findings"`
 	Narration        *FactoryNarration `json:"narration,omitempty"`
+	// Choices is what the worker offered the person when it stopped on a
+	// needs_input report: the ways forward it already weighed, cleaned by the
+	// bridge (design C1, C2). It is omitted when empty and appended last, so a
+	// report journalled before it existed replays unchanged.
+	Choices []FactoryChoice `json:"choices,omitempty"`
 }
 
 // FactoryNarration is the engineer's account of the change: the issue and the
@@ -504,6 +518,11 @@ type FactoryDecision struct {
 	// replays unchanged, and a reader that meets one falls back to Reason.
 	NeedID    string    `json:"needId,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Choices is the asking report's choice list, copied here for a `question`
+	// decision (design C3). It is empty for every other kind, and for every
+	// decision journalled before it existed, so replay is unchanged and a
+	// reader that meets none draws the free reply alone.
+	Choices []FactoryChoice `json:"choices,omitempty"`
 }
 
 // FactoryProvenance attributes one journaled factory mutation to the MCP

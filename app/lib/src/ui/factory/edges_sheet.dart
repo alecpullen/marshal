@@ -165,7 +165,7 @@ class _EdgesSheetState extends State<EdgesSheet> {
         StateKind.empty => StateMessage.empty(
           message:
               widget.stateDetail ??
-              'No other orders in this repository to point an edge at.',
+              'No other work items in this repository to point an edge at.',
           action: StateAction(
             'Close',
             onTap: () => Navigator.of(context).maybePop(),
@@ -174,7 +174,7 @@ class _EdgesSheetState extends State<EdgesSheet> {
         StateKind.error => StateMessage.error(
           message:
               widget.stateDetail ??
-              'The orders this one can name could not be read.',
+              'The work items this one can name could not be read.',
           retry: StateAction('Try again', onTap: widget.onRetry ?? () {}),
         ),
         StateKind.unavailable => StateMessage.unavailable(
@@ -199,7 +199,7 @@ class _EdgesSheetState extends State<EdgesSheet> {
       return StateMessage.empty(
         message:
             widget.stateDetail ??
-            'No other orders in this repository to point an edge at.',
+            'No other work items in this repository to point an edge at.',
         action: StateAction(
           'Close',
           onTap: () => Navigator.of(context).maybePop(),
@@ -212,8 +212,8 @@ class _EdgesSheetState extends State<EdgesSheet> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          'A needed order runs first. Not alongside keeps two orders from '
-          'running at the same time.',
+          'A needed work item runs first. Not alongside keeps two work items '
+          'from running at the same time.',
           style: e.small.tint(e.muted),
         ),
         if (state == StateKind.stale) ...[

@@ -978,8 +978,18 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 			}
 			// An item that finished is not waiting for anything: its last
 			// decision is history, and delivering it would ask for an answer
-			// nobody can give.
-			if item.State == "complete" || item.State == "stopped" {
+			// nobody can give — and one that could never resolve, because the
+			// item stays in List() for good.
+			//
+			// These are the item's own terminal states, checked against the
+			// states the writers journal: "closed" (factory_controller.go, the
+			// ordinary close and the stop pass promoting a stopped item) and
+			// "discarded" (factory_discard.go). "complete" is not one of them,
+			// although it reads like one: it is a completion-batch state and a
+			// completion record's status, and factoryApplyCompletion changes
+			// neither State nor any effect.
+			switch item.State {
+			case "closed", "discarded", "stopped":
 				continue
 			}
 			projectID := ""

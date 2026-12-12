@@ -125,6 +125,56 @@ func TestOccurrenceLedgerReadsAFactoryDecision(t *testing.T) {
 	}
 }
 
+// TestOccurrenceLedgerSkipsATerminalFactoryItem covers the guard: an item that
+// finished is not waiting for anything, so a decision it left behind is history
+// rather than an ask.
+//
+// The states are the item's own terminal ones. "complete" is deliberately not
+// among them, although it reads like one: it is a completion-batch state and a
+// completion record's status, and factoryApplyCompletion says in its own words
+// that it changes neither State nor any effect. Naming it here would leave the
+// real terminal states — closed and discarded — delivering asks nobody can
+// answer, and a factory ask on an item that never leaves List() would never
+// resolve.
+func TestOccurrenceLedgerSkipsATerminalFactoryItem(t *testing.T) {
+	for _, state := range []string{"closed", "discarded", "stopped"} {
+		t.Run(state, func(t *testing.T) {
+			rig, store := startFactoryOccurrenceRig(t, "https://home.example/")
+			item := factoryStoppedItem(t, store, "restack-1", "Restack the CLI", "ci_unavailable", rig.f.now())
+			if _, err := store.Update(item.ID, "finish-"+state, item.Version, json.RawMessage(`{}`),
+				func(dst *FactoryItem) error {
+					dst.State = state
+					return nil
+				}, rig.f.now()); err != nil {
+				t.Fatalf("finish %s as %q: %v", item.ID, state, err)
+			}
+			read := rig.s.occurrences.localRead(rig.f.now())
+			if asks := factoryAsks(read); len(asks) != 0 {
+				t.Fatalf("a %q item still holding a decision = %d factory asks, want none: %+v", state, len(asks), asks)
+			}
+		})
+	}
+	// The control: "complete" is not an item state at all, which is why naming
+	// it in the guard was dead. validateFactoryItem's allowlist is the authority,
+	// and it refuses the word outright — so no journal can hold one, and the
+	// guard cannot depend on it either way.
+	t.Run("complete_is_not_an_item_state", func(t *testing.T) {
+		rig, store := startFactoryOccurrenceRig(t, "https://home.example/")
+		item := factoryStoppedItem(t, store, "restack-1", "Restack the CLI", "ci_unavailable", rig.f.now())
+		_, err := store.Update(item.ID, "finish-complete", item.Version, json.RawMessage(`{}`),
+			func(dst *FactoryItem) error {
+				dst.State = "complete"
+				return nil
+			}, rig.f.now())
+		if err == nil {
+			t.Fatal("the store accepted \"complete\" as an item state; the guard's dead half would be live and this test needs rewriting")
+		}
+		if !strings.Contains(err.Error(), "invalid state") {
+			t.Fatalf("refusing \"complete\" answered %v, want an invalid-state refusal", err)
+		}
+	})
+}
+
 // TestOccurrenceLedgerResolvesAnAnsweredFactoryDecision covers the receipt: once
 // the decision is answered, the source carries no such ask, so the occurrence is
 // resolved rather than left pending forever.

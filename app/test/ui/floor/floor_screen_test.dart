@@ -677,48 +677,47 @@ void main() {
     },
   );
 
-  testWidgets(
-    'tapping rack slot prefers onOpenTranscript over onAttachTui',
-    (tester) async {
-      final floor = sampleFloor();
-      (String, String)? openedTranscript;
-      String? attachedCommand;
+  testWidgets('tapping rack slot prefers onOpenTranscript over onAttachTui', (
+    tester,
+  ) async {
+    final floor = sampleFloor();
+    (String, String)? openedTranscript;
+    String? attachedCommand;
 
-      await pumpKit(
-        tester,
-        FloorScreen(
-          model: floor,
-          now: now,
-          onOpenTranscript: (host, id) => openedTranscript = (host, id),
-          onAttachTui: (cmd) => attachedCommand = cmd,
-        ),
-        width: 1440,
-        height: 900,
-      );
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: floor,
+        now: now,
+        onOpenTranscript: (host, id) => openedTranscript = (host, id),
+        onAttachTui: (cmd) => attachedCommand = cmd,
+      ),
+      width: 1440,
+      height: 900,
+    );
 
-      final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
-      expect(
-        rack.hint,
-        'Click a worker to inspect transcript or copy TUI command',
-      );
-      final implSlot = rack.slots.firstWhere((s) => s.role == 'Implementer');
-      expect(
-        implSlot.tooltip,
-        'Implementer on studio-box · Stacked PR DAG & conduits',
-      );
-      expect(find.text('1 need you · 2 running'), findsOneWidget);
+    final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
+    expect(
+      rack.hint,
+      'Click a worker to inspect transcript or copy TUI command',
+    );
+    final implSlot = rack.slots.firstWhere((s) => s.role == 'Implementer');
+    expect(
+      implSlot.tooltip,
+      'Implementer on studio-box · Stacked PR DAG & conduits',
+    );
+    expect(find.text('1 need you · 2 running'), findsOneWidget);
 
-      await tester.tap(
-        find.descendant(
-          of: find.byType(WorkerRack),
-          matching: find.text('Implementer'),
-        ),
-      );
-      await tester.pump();
-      expect(openedTranscript, ('studio-box', 'ag-impl'));
-      expect(attachedCommand, isNull);
-    },
-  );
+    await tester.tap(
+      find.descendant(
+        of: find.byType(WorkerRack),
+        matching: find.text('Implementer'),
+      ),
+    );
+    await tester.pump();
+    expect(openedTranscript, ('studio-box', 'ag-impl'));
+    expect(attachedCommand, isNull);
+  });
 
   testWidgets(
     'a parked worker of an order in flight is on the rack, tappable and tipped',
@@ -799,25 +798,24 @@ void main() {
     },
   );
 
-  testWidgets(
-    'narrow strip displays the attention line when work is running',
-    (tester) async {
-      final floor = sampleFloor();
+  testWidgets('narrow strip displays the attention line when work is running', (
+    tester,
+  ) async {
+    final floor = sampleFloor();
 
-      await pumpKit(
-        tester,
-        FloorScreen(model: floor, now: now, onSelectProject: (_) {}),
-        width: 390,
-        height: 900,
-      );
+    await pumpKit(
+      tester,
+      FloorScreen(model: floor, now: now, onSelectProject: (_) {}),
+      width: 390,
+      height: 900,
+    );
 
-      // The attention line carries the running count: the strip no longer
-      // repeats it in a pill of its own.
-      expect(find.text('1 need you · 2 running'), findsOneWidget);
-      expect(find.text('All projects'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
+    // The attention line carries the running count: the strip no longer
+    // repeats it in a pill of its own.
+    expect(find.text('1 need you · 2 running'), findsOneWidget);
+    expect(find.text('All projects'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   /// One draft of a submission, as the bridge reports a call that carried a
   /// feature's plans: the submission's id and title, and the draft's place.

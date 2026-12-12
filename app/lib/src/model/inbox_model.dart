@@ -366,7 +366,7 @@ class AskLink {
   }
 
   /// The request kind: the part before the ID ("approval", "question",
-  /// "intake", "pull").
+  /// "intake", "pull", "factory").
   String get kind {
     final last = occurrence.lastIndexOf(':');
     if (last <= 0) return '';

@@ -98,6 +98,40 @@ func TestARecordedTemplatedPreviewIsRelayed(t *testing.T) {
 	}
 }
 
+// TestPreviewRelayRefusesUnauthenticatedHostTokenPreview: a request for a
+// host-token preview that presents no credential is not relayed. Guessing an
+// agent ID and port must never reach a host's preview listener, because the
+// host-token relay rewrites the hop's Host to the host's own credential — so a
+// caller that was never given the token must not be given the rewrite either.
+func TestPreviewRelayRefusesUnauthenticatedHostTokenPreview(t *testing.T) {
+	s := templatedRelayServer(t)
+	tok := strings.Repeat("ab", 24)
+	hits := make(chan struct{}, 4)
+	sawPreview := remotePreviewAt(t, "box", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits <- struct{}{}
+		_, _ = io.WriteString(w, "the host's page")
+	}))
+	reportHosts(t, s, sawPreview)
+	s.recordPreviewRelay("box", "https://p"+tok+".preview.example.com/preview/a1/3000/")
+
+	// Neither host is this daemon's preview origin, and neither request
+	// carries ?t= or a preview cookie.
+	for _, host := range []string{"elsewhere.example.com", "localhost:9911"} {
+		rec := previewAs(s, host, "/preview/a1/3000/", nil)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("host %q = %d %s, want 404", host, rec.Code, rec.Body)
+		}
+		if got := rec.Body.String(); strings.Contains(got, "the host's page") {
+			t.Errorf("host %q was served the host's page without a credential", host)
+		}
+	}
+	select {
+	case <-hits:
+		t.Fatal("an unauthenticated request reached the host's preview listener")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 // TestARecordedSharedPreviewIsRelayedWithItsCookie: a ?t= link is relayed with
 // the browser's host, so the host's own cookie and redirect come back to the
 // browser, and the cookie the browser then sends reaches the host too

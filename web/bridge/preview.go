@@ -741,7 +741,12 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 			}
 			http.SetCookie(w, &http.Cookie{
 				Name: name, Value: tok, Path: prefix,
-				HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+				HttpOnly: true, SameSite: http.SameSiteStrictMode,
+				// The daemon is reached through an operator's proxy, and the
+				// request it forwards to us is the plain-HTTP hop, so the
+				// proxy's own statement about the browser's scheme is the
+				// only evidence TLS was ever there.
+				Secure:  r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
 				Expires: s.fleet.now().Add(previewTokenTTL),
 			})
 			q := r.URL.Query()
@@ -805,6 +810,13 @@ func scrubPreviewRequest(h http.Header) {
 	}
 }
 
+// previewForwardTransport carries a local preview's forwards. The target is
+// always this machine, so no ambient HTTP_PROXY is consulted (a proxy in the
+// environment would otherwise take a loopback preview and send it outward), and
+// the wait for the app's first header is bounded while the stream that follows
+// it is not.
+var previewForwardTransport = newPreviewRelayTransport(previewRelayHeaderTimeout)
+
 // forwardPreview reverse-proxies to the agent's port: through the egress
 // sidecar for a container agent, straight to loopback for a process one.
 func (f *Fleet) forwardPreview(w http.ResponseWriter, r *http.Request, agentID string, port int, rest string) {
@@ -830,6 +842,7 @@ func (f *Fleet) forwardPreview(w http.ResponseWriter, r *http.Request, agentID s
 	}
 	_, tokenInHost := hostPreviewToken(r.Host)
 	rp := &httputil.ReverseProxy{
+		Transport: previewForwardTransport,
 		ModifyResponse: func(resp *http.Response) error {
 			if tokenInHost {
 				// The origin holds the credential, so keep it out of the

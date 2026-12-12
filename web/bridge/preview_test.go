@@ -1058,6 +1058,35 @@ func TestPreviewForwardProcessModeReachesThePort(t *testing.T) {
 	}
 }
 
+// TestForwardPreviewIgnoresAmbientProxy: a preview forward dials this machine
+// directly. An HTTP_PROXY in the daemon's environment is for the daemon's own
+// outbound calls, not for a loopback preview: consulting it would send a
+// private page through whatever proxy the environment names (or, as here,
+// fail outright against one that is not there).
+func TestForwardPreviewIgnoresAmbientProxy(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "hello from the app")
+	}))
+	defer up.Close()
+	port, _ := strconv.Atoi(strings.TrimPrefix(up.URL[strings.LastIndex(up.URL, ":"):], ":"))
+
+	// A proxy that never answers: any request routed to it fails rather than
+	// reaching the app.
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("http_proxy", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+
+	p := newPreviewEnv(t, port)
+	tok, _ := p.issue(t, port)
+	rec := p.do("GET", "/preview/"+p.id+"/"+strconv.Itoa(port)+"/a.js", func(r *http.Request) {
+		r.AddCookie(&http.Cookie{Name: "mp_" + p.id + "_" + strconv.Itoa(port), Value: tok})
+	})
+	if rec.Code != http.StatusOK || rec.Body.String() != "hello from the app" {
+		t.Fatalf("forward with an ambient proxy = %d %q, want the app's own answer", rec.Code, rec.Body)
+	}
+}
+
 func TestPreviewOnLocalhostSendsNoReferrer(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Referrer-Policy", "unsafe-url")

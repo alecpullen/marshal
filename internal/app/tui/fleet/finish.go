@@ -7,12 +7,19 @@ package fleet
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 
 	tea "charm.land/bubbletea/v2"
 
 	"marshal/internal/app/tui/textfield"
 	"marshal/web/bridge/contract"
 )
+
+// finishModalSeq numbers the finish modals opened in this process, so an
+// action's answer names the modal that asked for it. Model is a value and a
+// reopened modal is a different instance for the same agent, so the agent's ID
+// alone cannot tell the two apart.
+var finishModalSeq atomic.Uint64
 
 // infoTab is the right panel's Info tab, as plan 3 reserved 2 for the Diff tab.
 // v runs the gate only there (decision 2).
@@ -50,6 +57,10 @@ const (
 
 // finishModal is the finish flow (decision 4). It implements plan 5a's modal.
 type finishModal struct {
+	// id is this modal instance's number. An action's answer carries it back,
+	// so a late answer from a modal the user closed is not applied to a new one
+	// opened on the same agent.
+	id    uint64
 	agent string // the agent being finished
 	name  string // its name, as the screen writes it
 	dest  string // destination(a): "merge", "push" or "patch"
@@ -72,6 +83,7 @@ type finishModal struct {
 // read fills it when its answer lands (decision 4).
 func newFinishModal(a contract.AgentStatus) *finishModal {
 	f := &finishModal{
+		id:      finishModalSeq.Add(1),
 		agent:   a.ID,
 		name:    agentName(a),
 		dest:    destination(a),
@@ -221,8 +233,11 @@ type finishDraftMsg struct {
 }
 
 // finishDoneMsg is one finish action's answer: a merge's, an exit's or a
-// discard's (decisions 6 to 8).
+// discard's (decisions 6 to 8). modalID names the modal instance that asked for
+// it, which is what a late answer is routed by: the same agent's reopened modal
+// has a different one.
 type finishDoneMsg struct {
+	modalID uint64
 	agentID string
 	what    string // the Events line's verb: "merge", "push", "discard"
 	name    string
@@ -243,36 +258,37 @@ func (m Model) finishDraftCmd(agentID string) tea.Cmd {
 	}
 }
 
-// finishMergeCmd merges the agent's branch into its project's, with message.
-func (m Model) finishMergeCmd(a contract.AgentStatus, message string) tea.Cmd {
+// finishMergeCmd merges the agent's branch into its project's, with message. The
+// answer carries modalID, the instance that asked for it.
+func (m Model) finishMergeCmd(a contract.AgentStatus, modalID uint64, message string) tea.Cmd {
 	f, id, name := m.fleet, a.ID, agentName(a)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
 		res, err := f.Merge(ctx, id, contract.MergeRequest{CommitMessage: message})
-		return finishDoneMsg{agentID: id, what: "merge", name: name, merge: res, err: err}
+		return finishDoneMsg{modalID: modalID, agentID: id, what: "merge", name: name, merge: res, err: err}
 	}
 }
 
 // finishExitCmd commits, verifies and pushes the agent, with override when one
 // was given.
-func (m Model) finishExitCmd(a contract.AgentStatus, message string, override *contract.GateOverride) tea.Cmd {
+func (m Model) finishExitCmd(a contract.AgentStatus, modalID uint64, message string, override *contract.GateOverride) tea.Cmd {
 	f, id, name := m.fleet, a.ID, agentName(a)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
 		res, err := f.Exit(ctx, id, contract.ExitRequest{CommitMessage: message, Override: override})
-		return finishDoneMsg{agentID: id, what: "push", name: name, exit: res, err: err}
+		return finishDoneMsg{modalID: modalID, agentID: id, what: "push", name: name, exit: res, err: err}
 	}
 }
 
 // finishDiscardCmd throws the agent's work away.
-func (m Model) finishDiscardCmd(a contract.AgentStatus) tea.Cmd {
+func (m Model) finishDiscardCmd(a contract.AgentStatus, modalID uint64) tea.Cmd {
 	f, id, name := m.fleet, a.ID, agentName(a)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
-		return finishDoneMsg{agentID: id, what: "discard", name: name, err: f.Discard(ctx, id)}
+		return finishDoneMsg{modalID: modalID, agentID: id, what: "discard", name: name, err: f.Discard(ctx, id)}
 	}
 }
 
@@ -293,13 +309,14 @@ func (m Model) handleFinishDraft(msg finishDraftMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// handleFinishDone routes one finish action's answer to the open modal. A
-// failure is an action failure, as plan 5a shows them, and an answer that
-// arrives after the modal closed still happened: its result is an Events line,
-// drawn by a throwaway modal whose result step nothing keeps (decision 8).
+// handleFinishDone routes one finish action's answer to the modal that asked
+// for it. A failure is an action failure, as plan 5a shows them, and an answer
+// that arrives after the modal closed — or after a new one was opened on the
+// same agent — still happened: its result is an Events line, drawn by a
+// throwaway modal whose result step nothing keeps (decision 8).
 func (m Model) handleFinishDone(msg finishDoneMsg) (tea.Model, tea.Cmd) {
 	f, ok := m.modal.(*finishModal)
-	if !ok || f.agent != msg.agentID {
+	if !ok || f.id != msg.modalID {
 		if msg.err != nil {
 			m.actionDone(actionDoneMsg{what: msg.what, name: msg.name, err: msg.err})
 			return m, nil
@@ -406,9 +423,9 @@ func (f *finishModal) ship(m Model) (Model, tea.Cmd) {
 	f.refusal = ""
 	f.busy = true
 	if f.dest == "merge" {
-		return m, m.finishMergeCmd(a, message)
+		return m, m.finishMergeCmd(a, f.id, message)
 	}
-	return m, m.finishExitCmd(a, message, nil)
+	return m, m.finishExitCmd(a, f.id, message, nil)
 }
 
 // override exits again with the reason that overrides the failed gate. An empty
@@ -430,7 +447,7 @@ func (f *finishModal) override(m Model) (Model, tea.Cmd) {
 	f.refusal = ""
 	f.busy = true
 	override := &contract.GateOverride{Reason: reason}
-	return m, m.finishExitCmd(a, strings.TrimSpace(f.message.Value()), override)
+	return m, m.finishExitCmd(a, f.id, strings.TrimSpace(f.message.Value()), override)
 }
 
 // discard throws the agent's work away, once its name is typed exactly.
@@ -449,7 +466,7 @@ func (f *finishModal) discard(m Model) (Model, tea.Cmd) {
 	}
 	f.refusal = ""
 	f.busy = true
-	return m, m.finishDiscardCmd(a)
+	return m, m.finishDiscardCmd(a, f.id)
 }
 
 // merge applies a merge's answer (decisions 6 and 8): a refusal says what to do

@@ -330,6 +330,28 @@ func TestNotifyRoutes(t *testing.T) {
 	}
 }
 
+// TestNotifyRejectsReservedCASecretRef: the bridge keeps the workspace CA private
+// keys under "ca/". A webhook secret is fed to an HMAC and handed to a receiver,
+// so pointing one at the CA would let that receiver derive a MAC from the key
+// that mints every agent's certificate.
+func TestNotifyRejectsReservedCASecretRef(t *testing.T) {
+	f := testFleet(t)
+	f.audit = NewAuditLog(t.TempDir())
+	s := NewServer(f, "https://studio.example")
+	body := map[string]any{"webhooks": []map[string]any{{
+		"id": "w1", "url": "https://example.com/hook", "secretRef": "vault:ca/default",
+		"events": []string{NotifyBudget},
+	}}}
+	if rec := doReq(t, s, http.MethodPut, "/api/notifications", body, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT with a CA secretRef = %d %s, want 400", rec.Code, rec.Body)
+	}
+	// The signing path refuses it too, for a webhook stored before this rule.
+	n := &notifier{f: f}
+	if _, err := n.sign("vault:ca/default", []byte("x")); err == nil {
+		t.Fatal("sign accepted a CA secretRef")
+	}
+}
+
 func TestNotifyEmptyConfigIsAnEmptyList(t *testing.T) {
 	f := testFleet(t)
 	rec := doReq(t, NewServer(f), http.MethodGet, "/api/notifications", nil, nil)

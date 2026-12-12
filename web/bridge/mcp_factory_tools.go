@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -68,6 +69,12 @@ const (
 	// is the one tool for work that will never run: it cannot be undone, and a
 	// draft the caller needs again is made with a new request id.
 	factoryToolDiscard = "factory_discard"
+	// factoryToolAct runs the run controls the status serves for an item:
+	// retry, stop, reconcile, drop a need, adopt a head, recover and discard
+	// (factory-manager design D4). One tool for them keeps the list a
+	// conversation reads short; the bridge, not the schema, says which of them
+	// the item takes now.
+	factoryToolAct = "factory_act"
 	// The manager's read tools (factory-manager design D3). Each is a thin
 	// view over the route the Studio reads: factory_status over the served
 	// statuses, factory_health over the health route, factory_timeline over the
@@ -154,6 +161,12 @@ type factoryToolFailure struct {
 	Field            string `json:"field,omitempty"`
 	Receipt          string `json:"receipt,omitempty"`
 	ReceiptExpiresAt string `json:"receiptExpiresAt,omitempty"`
+	// Summary is the operation in the bridge's own words, present only on a
+	// user_direction_required failure: one sentence naming the action and the
+	// items it acts on, so the confirmation a person reads says what it does
+	// (factory-manager design D5). Every other failure carries none, so those
+	// results marshal exactly as they always did.
+	Summary string `json:"summary,omitempty"`
 }
 
 // factoryFailureOf classifies one service error into the domain failure a
@@ -183,6 +196,7 @@ func factoryFailureOf(err error) factoryToolFailure {
 		if errors.As(err, &challenge) {
 			failure.Receipt = challenge.Receipt
 			failure.ReceiptExpiresAt = challenge.ExpiresAt.UTC().Format(time.RFC3339)
+			failure.Summary = challenge.Summary
 		}
 		return failure
 	case errors.Is(err, errFactoryDenied), errors.Is(err, ErrFactoryNotFound):
@@ -219,7 +233,7 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		factoryToolAccept, factoryToolAnswerQuestion, factoryToolRevisionPending,
 		factoryToolRevisionClaim, factoryToolRevisionAssess, factoryToolBacklogList,
 		factoryToolBacklogAdd, factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank,
-		factoryToolSetEdges, factoryToolDiscard, factoryToolStatus, factoryToolHealth,
+		factoryToolSetEdges, factoryToolDiscard, factoryToolAct, factoryToolStatus, factoryToolHealth,
 		factoryToolActivity, factoryToolTranscript, factoryToolTimeline:
 	default:
 		return false
@@ -271,6 +285,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolSetEdges(w, r, c, id, args)
 	case factoryToolDiscard:
 		s.factoryToolDiscard(w, c, id, args)
+	case factoryToolAct:
+		s.factoryToolAct(w, r, c, id, args)
 	case factoryToolStatus:
 		s.factoryToolStatus(w, r, c, id, args)
 	case factoryToolHealth:
@@ -311,7 +327,7 @@ func (s *Server) factoryToolProjects(w http.ResponseWriter, c MCPClient, id json
 		for _, capability := range []string{
 			factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
 			factoryCapabilityAnswerQuestion, factoryCapabilityApproveAndQueue,
-			factoryCapabilityBacklog,
+			factoryCapabilityBacklog, factoryCapabilityOperate,
 		} {
 			if s.factoryAuth.grantAllows(grant, capability) {
 				capabilities = append(capabilities, capability)
@@ -522,6 +538,7 @@ func (s *Server) factoryToolStatusView(item FactoryItem, status FactoryItemStatu
 		ItemID: item.ID, Title: item.Title, State: item.State,
 		WaitingOn: status.WaitingOn, Cause: status.Cause, Next: status.Next,
 		RetryNeedsRounds: status.RetryNeedsRounds,
+		Actions:          status.Actions,
 		Link:             s.factoryToolLink(item.ID),
 	}
 	// WaitingSince is a pointer so an item that has never waited omits the
@@ -1260,6 +1277,7 @@ func (s *Server) factoryToolSubmissionApprove(r *http.Request, c MCPClient, proj
 		return s.factoryAuth.WithAuthorizedMarshalUserDirection(binding, item.RepoID,
 			factoryCapabilityApproveAndQueue, marshalUserDirectionReceiptID(r),
 			marshalUserDirectionTarget(item.ID, item.Version, ""), requestID,
+			factoryActSummary("approve", []FactoryItem{item}, factorySummaryArgs{}),
 			func(p factoryPrincipal) (FactoryItem, error) {
 				p.RequestID = requestID
 				return s.factory.CommandAuthorized(r.Context(), item.ID, cmd, p)
@@ -1613,6 +1631,18 @@ type factoryDiscarder interface {
 	DiscardAuthorized(FactoryDiscardRequest, factoryPrincipal) ([]FactoryItem, error)
 }
 
+// factoryReplayer answers the item a journalled request already produced.
+//
+// A run control's command carries facts only the item could supply — the
+// decision it answers, the worker it attests — so once the item has moved, a
+// repeat of the same call cannot rebuild the identical bytes the journal
+// replays by. The request id is the operation's identity, and this is how a
+// repeat is answered from the record that identity already made instead of
+// being refused by the admission that follows the move.
+type factoryReplayer interface {
+	ItemForRequest(requestID string) (FactoryItem, bool)
+}
+
 // factoryToolUpdateDraft replaces one unapproved draft's content.
 func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
 	var a factoryToolUpdateArgs
@@ -1740,14 +1770,22 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// One call approves one draft by itemId or a list by items. Naming both is
+	// refused rather than guessed at, so a caller that means the list says so.
 	switch {
-	case strings.TrimSpace(a.ItemID) == "":
-		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "itemId is required"})
-		return
 	case strings.TrimSpace(a.RequestID) == "":
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
 		return
-	case a.ExpectedVersion == 0:
+	case strings.TrimSpace(a.ItemID) != "" && len(a.Items) > 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "name itemId or items, not both"})
+		return
+	case strings.TrimSpace(a.ItemID) == "" && len(a.Items) == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "itemId is required"})
+		return
+	case len(a.Items) == 0 && a.ExpectedVersion == 0:
+		// The single-draft form names one version, and a missing one is a bad
+		// request rather than a stale one: answering it as a version conflict
+		// would describe a race that never happened.
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
 		return
 	}
@@ -1761,12 +1799,71 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
-	item, err := s.factoryToolActionable(a.ItemID, root)
-	if err != nil {
-		writeFactoryToolFailure(w, id, factoryFailureOf(err))
-		return
+	entries := a.entries()
+	items := make([]FactoryItem, 0, len(entries))
+	repos := make([]string, 0, len(entries))
+	seenRepo := make(map[string]bool, len(entries))
+	for at, entry := range entries {
+		item, err := s.factoryToolActionable(entry.ItemID, root)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		// Every draft is checked before the first is written: a list that names
+		// one item it cannot approve is refused whole, so a person's single
+		// confirmation never half applies.
+		//
+		// The checks are about the draft as the caller read it. A version that
+		// has moved is a repeat the journal replays or a stale request it
+		// answers itself, so neither is turned into a state refusal here.
+		if item.Version != entry.ExpectedVersion {
+			items = append(items, item)
+			if !seenRepo[item.RepoID] {
+				seenRepo[item.RepoID] = true
+				repos = append(repos, item.RepoID)
+			}
+			continue
+		}
+		if item.State != "draft" {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeConflict, Field: entries.field(at),
+				Message: fmt.Sprintf("item %s is %s, and only a draft can be approved", item.ID, item.State)})
+			return
+		}
+		if len(item.Draft.Config.ExpectedChecks) == 0 && !item.Draft.Config.NoRequiredCIAcknowledged {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeUnsupported, Field: entries.field(at),
+				Message: "select expected CI checks or acknowledge none are required"})
+			return
+		}
+		items = append(items, item)
+		if !seenRepo[item.RepoID] {
+			seenRepo[item.RepoID] = true
+			repos = append(repos, item.RepoID)
+		}
 	}
-	cmd := FactoryCommand{RequestID: a.RequestID, Kind: "approve", ExpectedVersion: a.ExpectedVersion}
+	// One target over the whole list, so the confirmation a person gives covers
+	// exactly this call (design D5).
+	target := marshalUserDirectionListTarget(entries.ids(), entries.versions(), "approve")
+	apply := func(p factoryPrincipal) ([]FactoryItem, error) {
+		out := make([]FactoryItem, 0, len(items))
+		for n, item := range items {
+			// A call naming one draft keeps the request identity it has always
+			// journalled; a call naming several gives each item its own,
+			// derived from the call's, so one confirmation's operation is still
+			// one replay per item.
+			requestID := a.RequestID
+			if len(a.Items) > 0 {
+				requestID = factoryActRequestID(a.RequestID, item.ID)
+			}
+			cmd := FactoryCommand{RequestID: requestID, Kind: "approve", ExpectedVersion: entries[n].ExpectedVersion}
+			saved, err := s.factory.CommandAuthorized(r.Context(), item.ID, cmd, p)
+			if err != nil {
+				return out, err
+			}
+			out = append(out, saved)
+		}
+		return out, nil
+	}
+	var saved []FactoryItem
 	// A built-in session acts on a person's direction only when the store's own
 	// effective authority says so and, for a user-directed one, a receipt this
 	// bridge minted for exactly this operation is presented. The authority
@@ -1779,36 +1876,73 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,
-			factoryCapabilityApproveAndQueue, marshalUserDirectionReceiptID(r),
-			marshalUserDirectionTarget(a.ItemID, a.ExpectedVersion, ""), a.RequestID,
-			func(p factoryPrincipal) (FactoryItem, error) {
-				p.RequestID = a.RequestID
-				return s.factory.CommandAuthorized(r.Context(), a.ItemID, cmd, p)
+		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(principal.Binding, factoryCapabilityApproveAndQueue,
+			marshalUserDirectionReceiptID(r), target, a.RequestID,
+			factoryActSummary("approve", items, factorySummaryArgs{}), apply)
+	} else {
+		saved, err = s.factoryAuth.WithAuthorizedListMutation(c.ID, a.ProjectID, repos, factoryCapabilityApproveAndQueue,
+			func(stored string) ([]FactoryItem, error) {
+				// An approval is journalled under the authority that admitted
+				// it, so the client's assertion has to be the configured
+				// authority. A mismatch is a denial, not a silent downgrade.
+				if stored != authority {
+					return nil, errFactoryToolAuthority
+				}
+				return apply(factoryToolPrincipal(c.ID, a.ProjectID, factoryCapabilityApproveAndQueue, a.RequestID, stored))
 			})
-		if err != nil {
-			writeFactoryToolFailure(w, id, factoryFailureOf(err))
-			return
-		}
-		writeFactoryToolResult(w, id, factoryToolStored(a.ProjectID, s.factoryToolLink(saved.ID), saved))
-		return
 	}
-	saved, err := s.factoryAuth.WithAuthorizedMutationAuthority(c.ID, a.ProjectID, item.RepoID, factoryCapabilityApproveAndQueue,
-		func(stored string) (FactoryItem, error) {
-			// An approval is journalled under the authority that admitted it,
-			// so the client's assertion has to be the configured authority. A
-			// mismatch is a denial, not a silent downgrade.
-			if stored != authority {
-				return FactoryItem{}, errFactoryToolAuthority
-			}
-			return s.factory.CommandAuthorized(r.Context(), a.ItemID, cmd,
-				factoryToolPrincipal(c.ID, a.ProjectID, factoryCapabilityApproveAndQueue, a.RequestID, stored))
-		})
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
-	writeFactoryToolResult(w, id, factoryToolStored(a.ProjectID, s.factoryToolLink(saved.ID), saved))
+	if len(a.Items) == 0 {
+		// The single-draft call answers exactly as it always did.
+		writeFactoryToolResult(w, id, factoryToolStored(a.ProjectID, s.factoryToolLink(saved[0].ID), saved[0]))
+		return
+	}
+	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: "approve", Items: make([]factoryToolCommandedItem, 0, len(saved))}
+	for _, item := range saved {
+		result.Items = append(result.Items, factoryToolCommandedItemOf(s.factoryToolLink(item.ID), item))
+	}
+	writeFactoryToolResult(w, id, result)
+}
+
+// factoryToolApproveEntries is one approval call's items, however the call named
+// them: the single itemId form and the items list are the same list of one or
+// many from here on.
+type factoryToolApproveEntries []factoryToolApproveItemArg
+
+// entries is the call's items, with the single-draft form read as a list of
+// one. The single form's own version is the one the caller read.
+func (a factoryToolApproveArgs) entries() factoryToolApproveEntries {
+	if len(a.Items) > 0 {
+		return factoryToolApproveEntries(a.Items)
+	}
+	return factoryToolApproveEntries{{ItemID: a.ItemID, ExpectedVersion: a.ExpectedVersion}}
+}
+
+// ids and versions are the entry list in the shape a user-direction target
+// takes.
+func (e factoryToolApproveEntries) ids() []string {
+	out := make([]string, 0, len(e))
+	for _, entry := range e {
+		out = append(out, entry.ItemID)
+	}
+	return out
+}
+
+func (e factoryToolApproveEntries) versions() []uint64 {
+	out := make([]uint64, 0, len(e))
+	for _, entry := range e {
+		out = append(out, entry.ExpectedVersion)
+	}
+	return out
+}
+
+// field names one entry's path in the call's own arguments, so a refusal lands
+// under the control the caller rendered.
+func (e factoryToolApproveEntries) field(at int) string {
+	return fmt.Sprintf("items[%d].itemId", at)
 }
 
 // factoryToolAnswerQuestion answers the open decision on one item. A
@@ -1878,6 +2012,7 @@ func (s *Server) factoryToolAnswerQuestion(w http.ResponseWriter, r *http.Reques
 		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID, capability,
 			marshalUserDirectionReceiptID(r),
 			marshalUserDirectionTarget(a.ItemID, a.ExpectedVersion, a.DecisionID), a.RequestID,
+			factoryActSummary("answer", []FactoryItem{item}, factorySummaryArgs{}),
 			func(p factoryPrincipal) (FactoryItem, error) {
 				p.RequestID = a.RequestID
 				return s.factory.CommandAuthorized(r.Context(), a.ItemID, cmd, p)
@@ -1966,6 +2101,7 @@ func (s *Server) factoryToolAccept(w http.ResponseWriter, r *http.Request, c MCP
 		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,
 			factoryCapabilityApproveAndQueue, marshalUserDirectionReceiptID(r),
 			marshalUserDirectionTarget(a.ItemID, a.ExpectedVersion, a.DecisionID), a.RequestID,
+			factoryActSummary("accept", []FactoryItem{item}, factorySummaryArgs{}),
 			func(p factoryPrincipal) (FactoryItem, error) {
 				p.RequestID = a.RequestID
 				return s.factory.CommandAuthorized(r.Context(), a.ItemID, cmd, p)
@@ -2545,6 +2681,378 @@ func (s *Server) factoryToolDiscard(w http.ResponseWriter, c MCPClient, id json.
 	writeFactoryToolResult(w, id, result)
 }
 
+// factoryToolAct runs the run controls on one or more items: retry, stop,
+// reconcile, drop a need, adopt a head, recover and discard (factory-manager
+// design D4, decision 3).
+//
+// What the item takes now is the bridge's answer, not this tool's schema: the
+// served status carries the admitted actions, and an action it does not name is
+// refused with the status's own cause. Approve, answer and accept keep their own
+// tools — they are the consequences a person decides — so a call naming one of
+// them is refused with the tool that runs it.
+//
+// Several items are one call and one confirmation: the whole list is checked
+// before the first item is written, so a refusal leaves the journal as it was,
+// and each item's command carries a request id derived from the call's, so a
+// repeat replays instead of acting twice.
+func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolActArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	action := strings.TrimSpace(a.Action)
+	switch {
+	case strings.TrimSpace(a.ProjectID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "projectId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case action == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "action is required"})
+		return
+	case len(a.Items) == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "items is required"})
+		return
+	}
+	if !factoryIsRunControl(action) {
+		message := fmt.Sprintf("%q is not an action factory_act runs", action)
+		if tool := factoryActionToolOf(action); tool != "" {
+			// The person's decisions keep their own tools (design D4), so the
+			// refusal says which one instead of only saying no.
+			message = fmt.Sprintf("%s is not an action factory_act runs; use %s for %s", action, tool, action)
+		}
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: message})
+		return
+	}
+	root, err := s.factoryToolMutationRoot(a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+
+	// Every item is resolved and checked before anything is written: the call is
+	// all or nothing at the check.
+	now := time.Now().UTC()
+	all := func() []FactoryItem { return s.factory.List() }
+	items := make([]FactoryItem, 0, len(a.Items))
+	commands := make([]FactoryCommand, 0, len(a.Items))
+	repos := make([]string, 0, len(a.Items))
+	seenItem := make(map[string]bool, len(a.Items))
+	seenRepo := make(map[string]bool, len(a.Items))
+	for at, entry := range a.Items {
+		if strings.TrimSpace(entry.ItemID) == "" {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Field: fmt.Sprintf("items[%d].itemId", at), Message: "itemId is required"})
+			return
+		}
+		if entry.ExpectedVersion == 0 {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Field: fmt.Sprintf("items[%d].expectedVersion", at), Message: "expectedVersion is required"})
+			return
+		}
+		if seenItem[entry.ItemID] {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeConflict, Field: fmt.Sprintf("items[%d].itemId", at),
+				Message: fmt.Sprintf("item %s is named twice in one call", entry.ItemID)})
+			return
+		}
+		seenItem[entry.ItemID] = true
+		if err := s.factoryToolOwned(entry.ItemID, root); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		item, err := s.factory.Get(entry.ItemID)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		// The item's own admission decides, so a refusal says why in the
+		// bridge's words rather than in the caller's.
+		//
+		// It is asked only of the item as the caller read it. Once the version
+		// has moved, the call is either a repeat of one already journalled —
+		// which the journal replays rather than refuses — or a stale request,
+		// which the journal answers with the version it holds. Checking the
+		// moved item here would refuse the repeat the design promises to
+		// replay.
+		if item.Version == entry.ExpectedVersion && !factoryActionOffered(factoryAdmittedActions(item, nil, all, now), action) {
+			writeFactoryToolFailure(w, id, factoryToolFailure{
+				Code:    factoryCodeConflict,
+				Field:   fmt.Sprintf("items[%d].itemId", at),
+				Message: factoryActRefusal(item, action),
+			})
+			return
+		}
+		if failure, refused := factoryActArgsRefusal(action, entry, item, at); refused {
+			writeFactoryToolFailure(w, id, failure)
+			return
+		}
+		commands = append(commands, factoryActCommand(action, entry, item, a.Reason, a.RequestID))
+		items = append(items, item)
+		if !seenRepo[item.RepoID] {
+			seenRepo[item.RepoID] = true
+			repos = append(repos, item.RepoID)
+		}
+	}
+
+	// One target over the whole list: the confirmation the person gives covers
+	// exactly this call and no other. The action's own arguments are part of it,
+	// so a receipt minted for one retry's rounds is no evidence for another's —
+	// the confirmation names what it does, and the receipt binds what it said.
+	ids := make([]string, 0, len(items))
+	versions := make([]uint64, 0, len(items))
+	for n, item := range items {
+		ids = append(ids, item.ID)
+		versions = append(versions, a.Items[n].ExpectedVersion)
+	}
+	target := marshalUserDirectionListTarget(ids, versions, factoryActTargetArguments(action, a)...)
+	// The sentence the person's confirmation shows: the action and the items,
+	// in the bridge's words (design D5). A call naming one item also says how
+	// many rounds it grants and which head it adopts, because those are what the
+	// person is agreeing to.
+	summaryArgs := factorySummaryArgs{}
+	if len(a.Items) == 1 {
+		summaryArgs = factorySummaryArgs{Rounds: a.Items[0].Rounds, Head: a.Items[0].Head}
+	}
+	summary := factoryActSummary(action, items, summaryArgs)
+	apply := func(p factoryPrincipal) ([]FactoryItem, error) {
+		return s.factoryToolActApply(r.Context(), action, a, items, commands, p)
+	}
+	var saved []FactoryItem
+	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
+		if a.ProjectID != principal.Binding.ProjectID {
+			// A session is scoped by the project its binding names; an argument
+			// may not move it to another one.
+			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
+			return
+		}
+		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(principal.Binding, factoryCapabilityOperate,
+			marshalUserDirectionReceiptID(r), target, a.RequestID, summary, apply)
+	} else {
+		saved, err = s.factoryAuth.WithAuthorizedListMutation(c.ID, a.ProjectID, repos, factoryCapabilityOperate,
+			func(authority string) ([]FactoryItem, error) {
+				return apply(factoryToolPrincipal(c.ID, a.ProjectID, factoryCapabilityOperate, a.RequestID, authority))
+			})
+	}
+	if err != nil {
+		// A journal refusal says why — the version moved, a need is still
+		// named — and that reason is the answer a client can act on.
+		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+		return
+	}
+	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: action, Items: make([]factoryToolCommandedItem, 0, len(saved))}
+	for _, item := range saved {
+		result.Items = append(result.Items, factoryToolCommandedItemOf(s.factoryToolLink(item.ID), item))
+	}
+	writeFactoryToolResult(w, id, result)
+}
+
+// factoryToolActApply runs one checked call, under the policy lock the admission
+// holds: a discard as the one set it is, and every other run control item by
+// item, in the call's order.
+func (s *Server) factoryToolActApply(ctx context.Context, action string, a factoryToolActArgs, items []FactoryItem, commands []FactoryCommand, p factoryPrincipal) ([]FactoryItem, error) {
+	if action == "discard" {
+		// Discard ends a whole set in one request, which is the path the
+		// authoring tools use, so a call that discards goes through it rather
+		// than through one command per item.
+		discarder, ok := s.factory.(factoryDiscarder)
+		if !ok {
+			return nil, ErrFactoryUnavailable
+		}
+		req := FactoryDiscardRequest{RequestID: a.RequestID, Reason: a.Reason}
+		for n, item := range items {
+			req.Items = append(req.Items, FactoryDiscardItem{ID: item.ID, ExpectedVersion: a.Items[n].ExpectedVersion})
+		}
+		p.RequestID = a.RequestID
+		return discarder.DiscardAuthorized(req, p)
+	}
+	out := make([]FactoryItem, 0, len(commands))
+	replayer, _ := s.factory.(factoryReplayer)
+	for n, cmd := range commands {
+		if a.Items[n].ExpectedVersion != items[n].Version && replayer != nil {
+			// The item has moved since the caller read it, so this is a repeat of
+			// a call already journalled or a stale request. A request id this
+			// journal already answered is that operation: it is answered again
+			// rather than refused, because the command that produced it cannot be
+			// rebuilt from an item the operation itself changed.
+			if saved, ok := replayer.ItemForRequest(p.scoped(cmd.RequestID)); ok && saved.ID == items[n].ID {
+				out = append(out, saved)
+				continue
+			}
+		}
+		saved, err := s.factory.CommandAuthorized(ctx, items[n].ID, cmd, p)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, saved)
+	}
+	return out, nil
+}
+
+// factoryActRefusal is why an item does not take one run control now, in the
+// words the served status uses: the stop cause it is waiting on.
+func factoryActRefusal(item FactoryItem, action string) string {
+	message := fmt.Sprintf("item %s does not admit %s now", item.ID, action)
+	if cause := factoryStopCause(item); cause != "" {
+		message += fmt.Sprintf(": it stopped for %s", cause)
+	} else if item.State != "" {
+		message += fmt.Sprintf(": it is %s", item.State)
+	}
+	return message
+}
+
+// factoryActionOffered reports whether a served action list names one kind.
+func factoryActionOffered(actions []string, kind string) bool {
+	for _, action := range actions {
+		if action == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryActArgsRefusal refuses the arguments that do not belong to the action,
+// or that the item cannot take. It names the item's field, so a client puts the
+// reason under the control it rendered.
+func factoryActArgsRefusal(action string, entry factoryToolActItemArg, item FactoryItem, at int) (factoryToolFailure, bool) {
+	field := func(name string) string { return fmt.Sprintf("items[%d].%s", at, name) }
+	refuse := func(name, message string) (factoryToolFailure, bool) {
+		return factoryToolFailure{Code: factoryCodeInvalidInput, Field: field(name), Message: message}, true
+	}
+	if entry.Rounds < 0 {
+		return refuse("rounds", "rounds cannot be negative")
+	}
+	if action != "retry" && entry.Rounds != 0 {
+		return refuse("rounds", "rounds is the argument a retry takes")
+	}
+	if action != "drop_need" && strings.TrimSpace(entry.NeedID) != "" {
+		return refuse("needId", "needId is the argument a drop_need takes")
+	}
+	if action != "adopt_head" && strings.TrimSpace(entry.Head) != "" {
+		return refuse("head", "head is the argument an adopt_head takes")
+	}
+	switch action {
+	case "recover":
+		if len(item.Workers) == 0 {
+			return refuse("itemId", "the item has no worker whose stop could be confirmed")
+		}
+	case "adopt_head":
+		if len(item.PRs) == 0 {
+			return refuse("itemId", "the item has no pull request whose head could be adopted")
+		}
+		// The forge remains the authority on the head; a caller that names one
+		// the journal already recorded is asking for the one case the adoption
+		// refuses, so it is answered here rather than after a forge call.
+		if head := strings.TrimSpace(entry.Head); head != "" && item.PRs[len(item.PRs)-1].HeadSHA == head {
+			return refuse("head", "the pull request already stands on the head the journal recorded")
+		}
+	case "drop_need":
+		if need := strings.TrimSpace(entry.NeedID); need == "" && factoryDecisionNeed(item) == "" {
+			return refuse("needId", "the item names no need to drop")
+		}
+	}
+	return factoryToolFailure{}, false
+}
+
+// factoryActCommand renders one item's command for the call's action, with the
+// arguments the action takes and the item supplies.
+func factoryActCommand(action string, entry factoryToolActItemArg, item FactoryItem, reason, requestID string) FactoryCommand {
+	cmd := FactoryCommand{
+		Kind:            action,
+		RequestID:       factoryActRequestID(requestID, item.ID),
+		ExpectedVersion: entry.ExpectedVersion,
+	}
+	if item.Decision != nil {
+		cmd.DecisionID = item.Decision.ID
+	}
+	reason = strings.TrimSpace(reason)
+	switch action {
+	case "retry":
+		cmd.AdditionalRounds = entry.Rounds
+		cmd.Reason = factoryActReason(reason, action)
+	case "adopt_head":
+		// The head the person confirmed travels with the command, so the apply
+		// can refuse an adoption of a head that moved between the status read
+		// and the write (factory-manager design D5).
+		cmd.Head = strings.TrimSpace(entry.Head)
+		cmd.Reason = factoryActReason(reason, action)
+	case "drop_need":
+		need := strings.TrimSpace(entry.NeedID)
+		if need == "" {
+			need = factoryDecisionNeed(item)
+		}
+		cmd.Queue = &FactoryQueueCommand{ItemID: need}
+	case "recover":
+		// The attestation is a person's word that a named worker stopped, so
+		// the reason names it: the controller refuses one that does not, and
+		// the journal records which worker it was about.
+		cmd.ConfirmPreviousWorkerStopped = true
+		cmd.Reason = "The worker " + item.Workers[len(item.Workers)-1].AgentID + " has stopped"
+		if reason != "" {
+			cmd.Reason += ": " + reason
+		}
+	}
+	return cmd
+}
+
+// factoryActRequestID is one item's journal identity in a call that names
+// several: the call's own id and the item. A repeat of the same call replays
+// each item instead of acting twice, and two calls cannot share one identity.
+func factoryActRequestID(callRequestID, itemID string) string {
+	return callRequestID + "/" + itemID
+}
+
+// factoryActTargetArguments is what a user-direction receipt for one call binds
+// beyond the items and their versions: the action, the caller's reason, and
+// each item's own arguments in the call's order. A receipt minted for two more
+// rounds is no evidence for five, nor for another head, so the arguments the
+// confirmation words are the arguments the receipt covers (design D5).
+func factoryActTargetArguments(action string, a factoryToolActArgs) []string {
+	out := make([]string, 0, 2+3*len(a.Items))
+	out = append(out, action, strings.TrimSpace(a.Reason))
+	for _, entry := range a.Items {
+		out = append(out,
+			strconv.Itoa(entry.Rounds),
+			strings.TrimSpace(entry.NeedID),
+			strings.TrimSpace(entry.Head),
+		)
+	}
+	return out
+}
+
+// factoryActReason is the reason a run control journals, for the actions whose
+// command demands one. The caller's own words are kept when it gave them; a
+// call that gave none still records that the person directed this operation.
+func factoryActReason(reason, action string) string {
+	if reason != "" {
+		return reason
+	}
+	return "the person directed this " + action
+}
+
+// factoryToolCommanded is one run-control call's answer: the items it acted on,
+// in the call's order, each in the state the command left it.
+type factoryToolCommanded struct {
+	ProjectID string                     `json:"projectId"`
+	Action    string                     `json:"action"`
+	Items     []factoryToolCommandedItem `json:"items"`
+}
+
+// factoryToolCommandedItem is one item a run-control call moved.
+type factoryToolCommandedItem struct {
+	ItemID  string `json:"itemId"`
+	Title   string `json:"title"`
+	State   string `json:"state"`
+	Version uint64 `json:"version"`
+	Link    string `json:"link,omitempty"`
+}
+
+// factoryToolCommandedItemOf renders one item one call moved.
+func factoryToolCommandedItemOf(link string, item FactoryItem) factoryToolCommandedItem {
+	return factoryToolCommandedItem{
+		ItemID: item.ID, Title: item.Title, State: item.State, Version: item.Version, Link: link,
+	}
+}
+
 // factoryToolQueueCommand runs one queue command for an item of the client's
 // project. Every item the command names — the item itself and the neighbour or
 // edges beside it — has to be one this project holds: the command's own queue
@@ -3014,6 +3522,11 @@ type factoryToolStatusView struct {
 	WorkerRole       string     `json:"workerRole,omitempty"`
 	WorkerState      string     `json:"workerState,omitempty"`
 	Link             string     `json:"link"`
+	// Actions is what the item admits now, always served: it is what a caller
+	// acts on, so it is not a long field a conversation has to ask twice for
+	// (factory-manager design D3, D4). Detail repeats it inside the whole
+	// served status.
+	Actions []string `json:"actions,omitempty"`
 	// Detail is the whole served status, present only when the caller asked
 	// for it.
 	Detail *FactoryItemStatus `json:"detail,omitempty"`
@@ -3714,12 +4227,48 @@ type factoryToolDiscardItemArg struct {
 	ExpectedVersion uint64 `json:"expectedVersion"`
 }
 
+// factoryToolActArgs is the argument shape factory_act takes: one run control,
+// and the items it is applied to. One request id names the whole call, so a
+// repeat replays each item instead of acting twice (factory-manager decision 3).
+//
+// The items carry the arguments the action takes and the item supplies: Rounds
+// for a retry, NeedID for a drop of a need, Head for an adoption. A field the
+// action does not take is refused rather than ignored, so a call that swaps two
+// actions learns that it did.
+type factoryToolActArgs struct {
+	ProjectID string                  `json:"projectId"`
+	RequestID string                  `json:"requestId"`
+	Action    string                  `json:"action"`
+	Reason    string                  `json:"reason"`
+	Items     []factoryToolActItemArg `json:"items"`
+}
+
+// factoryToolActItemArg is one item of a factory_act call, at the version the
+// caller read it at.
+type factoryToolActItemArg struct {
+	ItemID          string `json:"itemId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+	Rounds          int    `json:"rounds"`
+	NeedID          string `json:"needId"`
+	Head            string `json:"head"`
+}
+
 type factoryToolApproveArgs struct {
 	ProjectID       string `json:"projectId"`
 	ItemID          string `json:"itemId"`
 	RequestID       string `json:"requestId"`
 	ExpectedVersion uint64 `json:"expectedVersion"`
 	Authority       string `json:"authority"`
+	// Items approves several drafts in one call, so one confirmation covers the
+	// whole set (factory-manager design D5). It is optional, and naming both it
+	// and itemId is refused rather than guessed at.
+	Items []factoryToolApproveItemArg `json:"items"`
+}
+
+// factoryToolApproveItemArg is one draft of an approval call that names several.
+type factoryToolApproveItemArg struct {
+	ItemID          string `json:"itemId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
 }
 
 // factoryToolBacklogAddArgs is the argument shape factory_backlog_add takes. A
@@ -4441,6 +4990,40 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"notAlongside":    draftArgs["notAlongside"],
 				},
 				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolAct,
+			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, recover or discard. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID, "requestId": requestID,
+					"action": map[string]any{
+						"type":        "string",
+						"enum":        factoryRunControls,
+						"description": "The control to run, named by the item's actions",
+					},
+					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and journalled"},
+					"items": map[string]any{
+						"type":        "array",
+						"description": "The items to act on, each at the version it was read at; all of them are checked before any is written",
+						"items": map[string]any{
+							"type":                 "object",
+							"additionalProperties": false,
+							"properties": map[string]any{
+								"itemId":          itemID,
+								"expectedVersion": expectedVersion,
+								"rounds":          map[string]any{"type": "integer", "minimum": 0, "description": "Additional retry rounds a retry grants"},
+								"needId":          map[string]any{"type": "string", "description": "The need a drop_need drops; omit for the one the decision names"},
+								"head":            map[string]any{"type": "string", "description": "The head an adopt_head adopts: the call is refused if the pull request's head is no longer this one"},
+							},
+							"required": []string{"itemId", "expectedVersion"},
+						},
+					},
+				},
+				"required":             []string{"projectId", "requestId", "action", "items"},
 				"additionalProperties": false,
 			},
 		},

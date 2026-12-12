@@ -14,6 +14,7 @@ import (
 
 	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
+	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 )
 
@@ -90,7 +91,7 @@ func TestAStandingAnswerToAForcedApprovalDenies(t *testing.T) {
 			if rules := state.SessionRules(); len(rules) != 0 {
 				t.Errorf("SessionRules() = %v, want none added by a forced deny", rules)
 			}
-			path := filepath.Join(userConfigDir(), "config.toml")
+			path := filepath.Join(sess.userConfigDir(), "config.toml")
 			if data, err := os.ReadFile(path); err == nil && strings.Contains(string(data), "git push") {
 				t.Errorf("the user config at %s carries a rule for a forced deny:\n%s", path, data)
 			}
@@ -197,7 +198,7 @@ func TestAnAlwaysAnswerSavesAndAppliesTheRule(t *testing.T) {
 	}
 
 	pattern := "go test ./..."
-	path := filepath.Join(userConfigDir(), "config.toml")
+	path := filepath.Join(sess.userConfigDir(), "config.toml")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the saved user config at %s: %v", path, err)
@@ -699,5 +700,67 @@ func TestAClosedSessionAnswersNothing(t *testing.T) {
 	}
 	if state.PendingApproval() == nil {
 		t.Error("the closed session's approval left the state; an answer settled it")
+	}
+}
+
+// TestAlwaysRuleRespectsUserConfigPathAndClonesRulesSlice pins both halves of
+// the always answer: the rule is saved to the user config the runtime was
+// given (Deps.UserConfigPath), not to a path the process happens to compute,
+// and it is appended to a clone of the snapshot's rules so the array the live
+// config shares is never written through.
+func TestAlwaysRuleRespectsUserConfigPathAndClonesRulesSlice(t *testing.T) {
+	state := newState(t, "s1")
+	home := t.TempDir()
+	userConfig := filepath.Join(t.TempDir(), "elsewhere", "config.toml")
+	_, sess := New(Deps{State: state, HomeDir: home, UserConfigPath: userConfig})
+
+	// A live rules slice with room to grow is what makes an in-place append
+	// visible: a snapshot shares its backing array with the state's config.
+	cfg := state.ConfigSnapshot()
+	rules := make([]config.PermissionRule, 0, 4)
+	rules = append(rules, config.PermissionRule{Permission: "shell", Pattern: "git status", Action: "allow"})
+	cfg.Permissions.Rules = rules
+	if _, err := state.RebaseInteractionConfig(cfg); err != nil {
+		t.Fatalf("RebaseInteractionConfig: %v", err)
+	}
+	held := state.ConfigSnapshot().Permissions.Rules
+
+	apply := sess.alwaysRule(&session.PendingToolCall{
+		ID:      "call-1",
+		Name:    "shell.run",
+		Command: "go test ./...",
+		Risk:    "command",
+	})
+	if err := apply(); err != nil {
+		t.Fatalf("alwaysRule: %v", err)
+	}
+
+	// The rule was saved where the runtime reads the user config.
+	data, err := os.ReadFile(userConfig)
+	if err != nil {
+		t.Fatalf("read the user config at %s: %v", userConfig, err)
+	}
+	if !strings.Contains(string(data), "go test ./...") {
+		t.Errorf("the saved user config at %s does not carry the rule:\n%s", userConfig, data)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "marshal", "config.toml")); err == nil {
+		t.Error("the rule was written under the home, not the runtime's user config path")
+	}
+
+	// The state carries the rule...
+	applied := state.ConfigSnapshot().Permissions.Rules
+	if len(applied) != 2 {
+		t.Fatalf("the state has %d permission rules, want the seeded one plus the answer: %+v", len(applied), applied)
+	}
+	if last := applied[len(applied)-1]; last.Pattern != "go test ./..." || last.Action != "allow" {
+		t.Errorf("the applied rule is %+v, want the answered command allowed", last)
+	}
+	// ...and the snapshot taken before the answer still holds what it held. An
+	// append into the shared array would leave the new rule one past its length.
+	if len(held) == cap(held) {
+		t.Fatal("the seeded slice has no spare capacity, so an in-place append would not show")
+	}
+	if grew := held[:len(held)+1]; grew[len(held)].Pattern == "go test ./..." {
+		t.Error("the new rule was appended into the array the snapshot shares, not a clone")
 	}
 }

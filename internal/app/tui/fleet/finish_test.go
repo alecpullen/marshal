@@ -652,3 +652,46 @@ func TestTheFinishModalMatchesItsGoldens(t *testing.T) {
 		})
 	}
 }
+
+// TestStaleFinishDoneDoesNotClobberReopenedModal pins that an action's answer is
+// routed to the modal that asked for it: a late answer from a closed modal
+// becomes an Events line rather than replacing the modal reopened on the same
+// agent.
+func TestStaleFinishDoneDoesNotClobberReopenedModal(t *testing.T) {
+	f := newFakeFleet()
+	m := finishing(t, f, finishState())
+
+	first, m := openedFinish(t, m)
+	stale := first.id
+	// esc closes it without acting.
+	m, _ = press(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.modal != nil {
+		t.Fatalf("esc left %T open", m.modal)
+	}
+
+	second, m := openedFinish(t, m)
+	if second.id == stale {
+		t.Fatalf("the reopened modal reused the closed one's id %d", stale)
+	}
+
+	// The closed modal's merge answers now.
+	next, _ := m.Update(finishDoneMsg{
+		modalID: stale,
+		agentID: "a1",
+		what:    "merge",
+		name:    "Alpha",
+		merge:   contract.MergeResult{Merged: true, Branch: "marshal/alpha", Target: "main"},
+	})
+	m = next.(Model)
+
+	open, ok := m.modal.(*finishModal)
+	if !ok || open.id != second.id {
+		t.Fatalf("the reopened modal is %T, want the instance it was opened as", m.modal)
+	}
+	if open.step == finishResult {
+		t.Fatal("the stale answer replaced the reopened modal's step with its result")
+	}
+	if got, want := lastEvent(m), "15:04 merged marshal/alpha into main"; got != want {
+		t.Fatalf("last event = %q, want %q: the stale answer went to the modal, not Events", got, want)
+	}
+}

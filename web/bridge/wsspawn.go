@@ -45,6 +45,27 @@ var reservedMountTargets = []string{
 	"/var/run/docker.sock", "/run/docker.sock",
 }
 
+// reservedMountAncestors are directories that must not be shadowed even
+// though they are not a reserved target themselves: each holds one, or
+// holds the marshal binary a derived image copies in. Mounting over an
+// ancestor replaces the reserved path wholesale — and everything beside it
+// — which no workspace may do. Only the ancestor itself is refused; a
+// mount deeper inside it (say /usr/local/share/x) shadows nothing the
+// bridge owns.
+var reservedMountAncestors = []string{"/usr", "/usr/local", "/usr/local/bin", "/usr/local/bin/marshal"}
+
+// blockedMountAncestors is reservedMountAncestors with every ancestor
+// directory of a reserved target folded in, computed once at startup.
+var blockedMountAncestors = func() []string {
+	out := append([]string{}, reservedMountAncestors...)
+	for _, r := range reservedMountTargets {
+		for p := path.Dir(r); p != "/" && p != "." && p != ""; p = path.Dir(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}()
+
 // wsExtras is the mounts and environment a workspace adds to a container.
 type wsExtras struct {
 	mounts []string
@@ -74,6 +95,11 @@ func validateMountTarget(target string) error {
 	clean := path.Clean(target)
 	for _, r := range reservedMountTargets {
 		if clean == r || strings.HasPrefix(clean, r+"/") {
+			return fmt.Errorf("%w: target %q collides with %s", ErrWorkspaceMountTarget, target, r)
+		}
+	}
+	for _, r := range blockedMountAncestors {
+		if clean == r {
 			return fmt.Errorf("%w: target %q collides with %s", ErrWorkspaceMountTarget, target, r)
 		}
 	}
@@ -148,7 +174,11 @@ func (f *Fleet) workspaceMounts(ctx context.Context, doc WSDoc, storeName string
 		if err := claim(fm.Target); err != nil {
 			return nil, err
 		}
-		if !fileSourceRe.MatchString(src) || path.IsAbs(src) || path.Clean(src) != src || src == ".." || strings.HasPrefix(src, "../") {
+		// "." (and "./x", which path.Clean folds to "x" and so fails the
+		// clean-path check below) would mount the whole files/ directory:
+		// a template may hand over individual files, never the store.
+		if !fileSourceRe.MatchString(src) || path.IsAbs(src) || path.Clean(src) != src ||
+			src == "." || src == ".." || strings.HasPrefix(src, "../") {
 			return nil, fmt.Errorf("%w: invalid file source %q", ErrWorkspaceMountTarget, src)
 		}
 		args = append(args, stateMount(f.stateDir, fm.Target, "workspaces/"+storeName+"/files/"+src, fm.Readonly)...)
@@ -286,14 +316,31 @@ func tail(s string, n int) string {
 
 // runWorkspaceSetup runs a workspace's [setup] command once in a one-shot
 // container that shares the agent's image, mounts and environment. A
-// non-zero exit aborts the spawn.
+// non-zero exit aborts the spawn. The container is named for the agent, so
+// a setup cancelled by ctx can be force-removed rather than left running
+// against the workspace's mounts.
 func (f *Fleet) runWorkspaceSetup(ctx context.Context, cfg ContainerConfig, run string) error {
 	tr := newContainerTransport(cfg)
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	out, err := f.runRuntime(cfg.RuntimeName, tr.buildSetupArgs(run)...)
+	out, err := f.runRuntimeCtx(ctx, cfg.RuntimeName, tr.buildSetupArgs(run)...)
 	if err != nil {
+		if ctx.Err() != nil {
+			// The request went away mid-setup. The runtime's `run` may
+			// already be gone with the cancelled command, but it may also
+			// have started the container: remove it out of band, so the
+			// next spawn for this agent is not blocked by a leftover
+			// name holding the workspace's mounts.
+			name := setupContainerName(cfg)
+			rt := cfg.RuntimeName
+			go func() {
+				rmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_, _ = f.runRuntimeCtx(rmCtx, rt, "rm", "-f", name)
+			}()
+			return ctx.Err()
+		}
 		return ErrSetupFailed{Output: tail(string(out), setupOutputTail)}
 	}
 	return nil

@@ -1372,6 +1372,148 @@ void main() {
 
     expect(find.text('Complete'), findsNothing);
     expect(find.text('Merge and complete'), findsNothing);
+    expect(find.text('Completed'), findsOneWidget);
+  });
+
+  testWidgets('an active merge batch disables completion actions and says '
+      'Merging', (tester) async {
+    var calls = 0;
+    final active = FactoryCompletion.fromJson({
+      'status': 'open',
+      'links': [],
+      'records': [],
+      'batch': {
+        'id': 'batch-1',
+        'requestId': 'req-1',
+        'state': 'active',
+        'completeAfter': true,
+        'steps': [
+          {
+            'repoId': 'repo-1',
+            'number': 271,
+            'nodeId': 'node-271',
+            'headSha': 'head',
+            'baseRef': 'main',
+            'strategy': 'squash',
+            'state': 'dispatched',
+          },
+        ],
+      },
+    });
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            completion: active,
+            prs: [factoryPR(number: 271)],
+          ),
+        ),
+        now: now,
+        onComplete: () async => calls++,
+        onMergeAndComplete: () async => calls++,
+        onReopen: () async => calls++,
+      ),
+      width: 1000,
+      height: 2200,
+    );
+
+    expect(find.text(mergeActiveAskTitle), findsOneWidget);
+    expect(find.text('Merging #271 and completing (squash)…'), findsOneWidget);
+    expect(find.text('Merging…'), findsOneWidget);
+    for (final label in const ['Complete', 'Merge and complete', 'Reopen']) {
+      final btn = tester.widget<Btn>(find.widgetWithText(Btn, label));
+      expect(btn.onTap, isNull, reason: '$label is disabled while merging');
+      expect(
+        hasTip(tester, find.widgetWithText(Btn, label), mergeActiveNote),
+        isTrue,
+      );
+      await tester.tap(find.text(label));
+    }
+    await tester.pump();
+    expect(calls, 0);
+  });
+
+  testWidgets('a completed merge acknowledges the merge on ready and closed '
+      'work items', (tester) async {
+    final completed = FactoryCompletion.fromJson({
+      'status': 'complete',
+      'links': [],
+      'records': [],
+      'batch': {
+        'id': 'batch-1',
+        'requestId': 'req-1',
+        'state': 'complete',
+        'completeAfter': true,
+        'steps': [
+          {
+            'repoId': 'repo-1',
+            'number': 271,
+            'nodeId': 'node-271',
+            'headSha': 'head',
+            'baseRef': 'main',
+            'strategy': 'squash',
+            'state': 'confirmed',
+            'result': 'merged',
+          },
+        ],
+      },
+    });
+
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            completion: completed,
+            prs: [factoryPR(number: 271, state: 'merged')],
+          ),
+        ),
+        now: now,
+      ),
+      width: 1000,
+      height: 2200,
+    );
+
+    expect(find.text('Merge and complete'), findsNothing);
+    expect(find.text('Merged #271 and completed'), findsOneWidget);
+    expect(
+      find.text('The merge succeeded; closing the work item.'),
+      findsOneWidget,
+    );
+
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'closed',
+            completion: completed,
+            prs: [factoryPR(number: 271, state: 'merged')],
+          ),
+        ),
+        now: now,
+        conflict: 'It was merged and closed.',
+      ),
+      width: 1000,
+      height: 2200,
+    );
+
+    expect(find.text('Merged #271 and completed'), findsOneWidget);
+    expect(
+      find.text('The pull request merged and this work item is closed.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('It was merged and closed.'),
+      findsOneWidget,
+      reason: 'conflict text stays visible even after asks clear',
+    );
   });
 
   testWidgets('a merged pull request does not complete the item by itself', (

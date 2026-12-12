@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -317,4 +318,39 @@ func TestASubagentSheetHasTheSessionsFleetAndRepo(t *testing.T) {
 		t.Errorf("subagent sheet carries session telemetry: changed=%+v turns=%+v totals=%+v",
 			got.Changed, got.Turns, got.Totals)
 	}
+}
+
+// TestSheetConfigSnapshotNoRaceWithRebaseInteractionConfig pins that the sheet
+// reads the session's config through ConfigSnapshot: a reload replaces
+// State.Config wholesale under the session mutex, so an unlocked field read is
+// a data race the detector reports.
+func TestSheetConfigSnapshotNoRaceWithRebaseInteractionConfig(t *testing.T) {
+	state := newState(t, "s1")
+	_, sess := New(Deps{State: state})
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			cfg := state.ConfigSnapshot()
+			cfg.Tools.Shell.AllowNetwork = !cfg.Tools.Shell.AllowNetwork
+			if _, err := state.RebaseInteractionConfig(cfg); err != nil {
+				return
+			}
+		}
+	}()
+
+	for i := 0; i < 100; i++ {
+		// The sandbox section is the sheet's read of the session config.
+		_ = sess.Sheet(0).Sandbox.AllowNetwork
+	}
+	close(stop)
+	wg.Wait()
 }

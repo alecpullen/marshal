@@ -1,0 +1,229 @@
+package bridge
+
+import (
+	"reflect"
+	"time"
+)
+
+// Lane priority (spec §3.1).
+//
+// The factory runs a fixed number of lanes, and a spawn or a resume needs one.
+// Two kinds of item ask for one:
+//
+//   - A started item: one that already has a worker, a round, a pull request,
+//     or has left the queued state (see factoryLaneStarted). It is waiting for
+//     its checks or its reviewer, and it only asks when its forge observation
+//     comes round, which can be minutes apart.
+//   - A queued item starting fresh. It needs no forge read to derive its first
+//     spawn, so it asks on every pass.
+//
+// First come, first served would hand every freed lane to a queued item,
+// because it is always the one asking, and the work already in flight would
+// never be reviewed or merged. A lane is therefore taken only when no item of
+// higher priority is waiting for one: started items before queued items that
+// would start fresh, and within each group by queue rank (factoryRankLess).
+//
+// An item that is not derived on a pass is still known to be waiting. The
+// scheduler remembers the want when a derivation reached a lane effect and no
+// lane was free (noteLaneWant); the want is nothing the journal holds, so it
+// can never count as a lane, and it is forgotten as soon as it stops being
+// true: the item gets a lane, derives something else, changes state, is asked
+// a question, stops being owned, or the want is not renewed within its time
+// limit. A want that is not renewed cannot hold a lane back for ever.
+
+// factoryLaneWantMin is the shortest time a remembered want stands without
+// being renewed. A want lasts four of the item's poll intervals when that is
+// longer, so an item observed on a slow cadence is not forgotten between two
+// reads.
+const factoryLaneWantMin = 5 * time.Minute
+
+// factoryLaneWant is one item's remembered wait for a lane.
+type factoryLaneWant struct {
+	// state is the item's state when the want was made. A want is about the
+	// step that state leads to, so it stops standing when the state moves.
+	state string
+	// at is when the item last found no lane for the step.
+	at time.Time
+}
+
+// factoryLaneStarted reports whether the item has already started: it has a
+// worker, a round or a pull request of its own, or it is past the queued state.
+// A queued item with none of those starts fresh, whatever bookkeeping effects
+// (a recorded stack) it has journalled.
+func factoryLaneStarted(i FactoryItem) bool {
+	return i.State != "queued" || len(i.Workers) > 0 || len(i.Rounds) > 0 || len(i.PRs) > 0
+}
+
+// factoryLaneBefore reports whether a has priority over b for a lane: a
+// started item before a fresh one, and within each group the item the queue
+// reads first.
+func factoryLaneBefore(a, b FactoryItem) bool {
+	if sa, sb := factoryLaneStarted(a), factoryLaneStarted(b); sa != sb {
+		return sa
+	}
+	return factoryRankLess(a, b)
+}
+
+// factoryLaneWantTTL is how long the item's want stands without being renewed.
+func (c *FactoryController) factoryLaneWantTTL(i FactoryItem) time.Duration {
+	ttl := 4 * c.readyPollInterval(i)
+	if ttl < factoryLaneWantMin {
+		ttl = factoryLaneWantMin
+	}
+	return ttl
+}
+
+// factoryLaneWantStands reports whether the remembered want still describes the
+// item as it is now. c.obsMu is not held.
+func (c *FactoryController) factoryLaneWantStands(w factoryLaneWant, i FactoryItem, now time.Time, pauseUntil time.Time) bool {
+	if !factoryOwnsState(i.State) || i.Decision != nil || i.State != w.state {
+		return false
+	}
+	if factoryHoldsLane(i) || factoryEffectInFlight(i) {
+		return false
+	}
+	// While the forge is rate limited no item is observed, so none can renew
+	// its want: the limit's time does not count against it.
+	last := w.at
+	if pauseUntil.After(last) {
+		last = pauseUntil
+	}
+	return now.Before(last.Add(c.factoryLaneWantTTL(i)))
+}
+
+// noteLaneWant remembers that the item's derivation reached a lane step and
+// found no lane free. next is the item as derived, whose state is the one the
+// item is in once the evidence is journalled.
+func (c *FactoryController) noteLaneWant(i, next FactoryItem) {
+	state := i.State
+	if factoryLaneStarted(i) {
+		state = next.State
+	}
+	now := c.now()
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	if c.obs.laneWants == nil {
+		c.obs.laneWants = map[string]factoryLaneWant{}
+	}
+	c.obs.laneWants[i.ID] = factoryLaneWant{state: state, at: now}
+}
+
+// clearLaneWant forgets the item's want.
+func (c *FactoryController) clearLaneWant(id string) {
+	c.obsMu.Lock()
+	delete(c.obs.laneWants, id)
+	c.obsMu.Unlock()
+}
+
+// factoryLaneWanted reports whether the item is known to be waiting for a lane:
+// a derivation found none for it and nothing has made that untrue since.
+func (c *FactoryController) factoryLaneWanted(i FactoryItem) bool {
+	if c == nil {
+		return false
+	}
+	c.obsMu.Lock()
+	w, ok := c.obs.laneWants[i.ID]
+	pause := c.obs.pauseUntil
+	c.obsMu.Unlock()
+	return ok && c.factoryLaneWantStands(w, i, c.now(), pause)
+}
+
+// factoryLaneFree reports whether the item may take a lane now: the lanes every
+// other item holds leave room for it, and for every item of higher priority
+// that is waiting for one too (spec §3.1). The item asking is left out of the
+// count, because the spawn or resume it waits to dispatch is what would be
+// counted against itself, and an item that already holds a lane through a
+// prepared effect is not queued behind anyone.
+//
+// The count is derived from the journal's items and the scheduler's remembered
+// wants every time it is asked; nothing about lanes is journalled.
+func (c *FactoryController) factoryLaneFree(itemID string) bool {
+	if c == nil || c.store == nil {
+		return 0 < c.factoryLanesNow()
+	}
+	items := c.store.List()
+	var self *FactoryItem
+	held := 0
+	for n := range items {
+		if items[n].ID == itemID {
+			self = &items[n]
+			continue
+		}
+		if factoryHoldsLane(items[n]) {
+			held++
+		}
+	}
+	free := c.factoryLanesNow() - held
+	if free <= 0 {
+		return false
+	}
+	if self == nil || factoryHoldsLane(*self) {
+		return true
+	}
+	return free > c.factoryLaneWaitersAhead(*self, items)
+}
+
+// factoryLaneWaitersAhead counts the items that hold no lane, are known to be
+// waiting for one, and have priority over self. An item whose not-alongside
+// partner holds a lane could not use a free lane, so it does not hold one back.
+func (c *FactoryController) factoryLaneWaitersAhead(self FactoryItem, items []FactoryItem) int {
+	c.obsMu.Lock()
+	wants := make(map[string]factoryLaneWant, len(c.obs.laneWants))
+	for id, w := range c.obs.laneWants {
+		wants[id] = w
+	}
+	pause := c.obs.pauseUntil
+	c.obsMu.Unlock()
+	if len(wants) == 0 {
+		return 0
+	}
+	now := c.now()
+	ahead := 0
+	for _, other := range items {
+		w, ok := wants[other.ID]
+		if !ok || other.ID == self.ID || !c.factoryLaneWantStands(w, other, now, pause) || !factoryLaneBefore(other, self) {
+			continue
+		}
+		blocked := false
+		for _, partner := range items {
+			if partner.ID != other.ID && factoryNotAlongsidePartner(other, partner) && factoryHoldsLane(partner) {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			ahead++
+		}
+	}
+	return ahead
+}
+
+// factorySameInSubstance reports whether next says nothing the journal's item
+// does not already say. A fresh read of the same checks carries new observation
+// times and nothing else, and recording it on every pass would write the same
+// item for as long as it waits.
+func factorySameInSubstance(next, i FactoryItem) bool {
+	next = factoryCopy(next)
+	for n := range next.Rounds {
+		if n >= len(i.Rounds) || next.Rounds[n].CI == nil || i.Rounds[n].CI == nil {
+			continue
+		}
+		if factoryCISameInSubstance(*next.Rounds[n].CI, *i.Rounds[n].CI) {
+			next.Rounds[n].CI = i.Rounds[n].CI
+		}
+	}
+	return reflect.DeepEqual(next, i)
+}
+
+// factoryCISameInSubstance compares two readings of a head's checks without the
+// times they were read at.
+func factoryCISameInSubstance(a, b FactoryCI) bool {
+	a, b = factoryCopy(a), factoryCopy(b)
+	for _, c := range []*FactoryCI{&a, &b} {
+		c.ObservedAt = time.Time{}
+		for n := range c.Checks {
+			c.Checks[n].ObservedAt = time.Time{}
+		}
+	}
+	return reflect.DeepEqual(a, b)
+}

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"marshal/internal/app/session"
+	"marshal/internal/pathutil"
 	"marshal/internal/tools/native"
 )
 
@@ -61,6 +62,24 @@ func (m *FilesManager) resolve(params json.RawMessage, method string) (root, rel
 	target, err = native.SafeResolve(root, p.Path)
 	if err != nil {
 		return "", "", "", invalidParamsError("%v", err)
+	}
+	// SafeResolve follows symlinks, so the check above sees the path the client
+	// typed, not the file it lands on: a workspace link to .git/config would
+	// pass it. Compare where the target really is against the real root.
+	resolvedRoot, rerr := pathutil.ResolveAbsolute(root)
+	if rerr != nil {
+		resolvedRoot = filepath.Clean(root)
+	}
+	resolvedTarget, terr := pathutil.ResolveAbsolute(target)
+	if terr != nil {
+		resolvedTarget = filepath.Clean(target)
+	}
+	if rel, rerr := filepath.Rel(resolvedRoot, resolvedTarget); rerr == nil {
+		for _, seg := range strings.FieldsFunc(filepath.ToSlash(rel), func(r rune) bool { return r == '/' }) {
+			if seg == ".git" {
+				return "", "", "", invalidParamsError("path is inside .git")
+			}
+		}
 	}
 	return root, p.Path, target, nil
 }

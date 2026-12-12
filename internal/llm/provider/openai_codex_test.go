@@ -810,3 +810,28 @@ func TestCodexNoItemsWhenReplayOff(t *testing.T) {
 		}
 	}
 }
+
+// "rs_" appears inside ordinary words ("parameters_count"), so a raw substring
+// match turned an unrelated 400 into a reasoning-item rejection and disabled
+// item replay for the whole session. Only a real item id — rs_ at a token
+// boundary — counts.
+func TestCodexReasoningItemRejectionIgnoresUnrelatedSubstring(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"message":"invalid parameters_count","type":"invalid_request_error"}}`,
+		`{"error":{"message":"variant rs_ is not a field","type":"invalid_request_error"}}`,
+	} {
+		if isReasoningItemRejection([]byte(body)) {
+			t.Errorf("isReasoningItemRejection(%s) = true, want false", body)
+		}
+	}
+	for _, body := range []string{
+		`{"error":{"message":"item rs_abc123 not found","type":"invalid_request_error"}}`,
+		`{"error":{"message":"no item with id rs_abc123","type":"invalid_request_error"}}`,
+		`{"error":{"message":"encrypted_content is required"}}`,
+		`{"error":{"message":"reasoning item rejected"}}`,
+	} {
+		if !isReasoningItemRejection([]byte(body)) {
+			t.Errorf("isReasoningItemRejection(%s) = false, want true", body)
+		}
+	}
+}

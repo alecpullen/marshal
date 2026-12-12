@@ -625,6 +625,13 @@ func streamResponsesEvents(body io.ReadCloser, capture *wireCapture, events chan
 					incompleteReason = ev.Response.IncompleteDetails.Reason
 				}
 			}
+			if ev.Type == "response.incomplete" {
+				// The status is the authority on why it stopped: a gateway
+				// that leaves Status empty or reports "completed" in the
+				// body of an incomplete event must not turn a truncated
+				// answer into an apparently finished one.
+				finishReason = "length"
+			}
 		case "response.failed", "error":
 			msg := ev.Message
 			if msg == "" && ev.Error != nil {
@@ -693,8 +700,10 @@ func streamResponsesEvents(body io.ReadCloser, capture *wireCapture, events chan
 	}
 	// A gateway whose completed event omits the output array would leave
 	// finishReason empty despite tool calls; derive it rather than emit
-	// an empty finish.
-	if finishReason == "" && len(toolCalls) > 0 {
+	// an empty finish. "stop" with calls pending is the other shape of that
+	// gap: the response stopped to hand work to the caller, so the caller
+	// must see tool_calls or it will discard the calls and end the turn.
+	if (finishReason == "" || finishReason == "stop") && len(toolCalls) > 0 {
 		finishReason = "tool_calls"
 	}
 	events <- schema.ChatEvent{

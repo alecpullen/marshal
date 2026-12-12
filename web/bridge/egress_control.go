@@ -32,7 +32,23 @@ type EgressSidecar struct {
 
 	mu    sync.Mutex
 	leafs map[string]*tls.Certificate
+
+	// blockedMu guards blockedAt: the last report shipped per
+	// (agent, host) pair. A refused proxy request is cheap to produce and
+	// can arrive thousands of times a second, while each report is an
+	// HTTP POST in its own goroutine; coalescing them keeps a hostile
+	// destination from spawning unbounded work.
+	blockedMu sync.Mutex
+	blockedAt map[string]time.Time
 }
+
+// blockedReportWindow is the minimum interval between two blocked reports
+// for one (agent, host) pair.
+const blockedReportWindow = 30 * time.Second
+
+// blockedReportMaxKeys bounds the dedup map, so a scan across many hosts
+// cannot grow it without limit.
+const blockedReportMaxKeys = 1024
 
 // controlClient returns an HTTP client that reaches the bridge through
 // the control address: "unix:///path" or "tcp://host:port".
@@ -64,7 +80,7 @@ func NewEgressSidecar(control string) (*EgressSidecar, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &EgressSidecar{client: c, base: "http://egress-control", records: make(chan EgressRecord, 1024), leafs: map[string]*tls.Certificate{}}
+	s := &EgressSidecar{client: c, base: "http://egress-control", records: make(chan EgressRecord, 1024), leafs: map[string]*tls.Certificate{}, blockedAt: map[string]time.Time{}}
 	s.proxy = NewEgressProxy(s.leaf, s.records, s.reportBlocked, nil)
 	return s, nil
 }
@@ -141,11 +157,41 @@ func (s *EgressSidecar) post(path string, v any) error {
 }
 
 // reportBlocked tells the bridge about a refused request without
-// holding up the proxy.
+// holding up the proxy. Repeated refusals of the same (agent, host) pair
+// inside blockedReportWindow are coalesced: the bridge only needs to
+// learn that the host is blocked, not once per attempt.
 func (s *EgressSidecar) reportBlocked(agentID, host string) {
+	key := agentID + "\x00" + host
+	now := time.Now()
+	s.blockedMu.Lock()
+	if last, ok := s.blockedAt[key]; ok && now.Sub(last) < blockedReportWindow {
+		s.blockedMu.Unlock()
+		return
+	}
+	if len(s.blockedAt) >= blockedReportMaxKeys {
+		// Drop expired entries first; if the table is still full it is
+		// because a lot of hosts were refused recently, and starting over
+		// is the bounded choice.
+		for k, last := range s.blockedAt {
+			if now.Sub(last) >= blockedReportWindow {
+				delete(s.blockedAt, k)
+			}
+		}
+		if len(s.blockedAt) >= blockedReportMaxKeys {
+			s.blockedAt = make(map[string]time.Time, blockedReportMaxKeys)
+		}
+	}
+	s.blockedAt[key] = now
+	s.blockedMu.Unlock()
+
 	go func() {
 		if err := s.post("/blocked", map[string]string{"agentId": agentID, "host": host}); err != nil {
 			slog.Default().Warn("egress: report blocked failed", "err", err)
+			// Let the next attempt report again rather than wait out the
+			// window for a report that never landed.
+			s.blockedMu.Lock()
+			delete(s.blockedAt, key)
+			s.blockedMu.Unlock()
 		}
 	}()
 }
@@ -261,19 +307,35 @@ func ServeEgress(ctx context.Context, listen, previewListen, control string) err
 		psrv = &http.Server{Handler: sc.PreviewHandler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = psrv.Serve(pln) }()
 	}
-	go sc.Run(ctx)
+	// The record shipper drains its queue when its context ends, so the
+	// sidecar runs under a context this function owns: every exit path
+	// cancels it and waits, and the batches a shutdown produced still
+	// reach the bridge instead of being dropped with the process.
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); sc.Run(runCtx) }()
+
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	select {
 	case <-ctx.Done():
+		cancelRun()
 		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 		if psrv != nil {
 			_ = psrv.Shutdown(shutdown)
 		}
+		wg.Wait()
 		return nil
 	case err := <-errc:
+		cancelRun()
+		if psrv != nil {
+			_ = psrv.Close()
+		}
+		wg.Wait()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}

@@ -4231,10 +4231,18 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     return _backlog;
   }
 
+  /// The last observed item state and merge batch state, so completing a merge
+  /// triggers an immediate pull-request refresh rather than leaving PrCard
+  /// showing the pull request as open until the next pulls poll.
+  String? _lastItemState;
+  String? _lastBatchState;
+
   @override
   void initState() {
     super.initState();
-    widget.factory.addListener(_changed);
+    _syncTrackedItem();
+    widget.factory.addListener(_factoryChanged);
+    widget.pulls?.addListener(_changed);
     final read = widget.readModels;
     if (read != null) {
       unawaited(
@@ -4246,10 +4254,49 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   }
 
   @override
+  void didUpdateWidget(_WorkItemPlace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.factory, widget.factory)) {
+      oldWidget.factory.removeListener(_factoryChanged);
+      widget.factory.addListener(_factoryChanged);
+    }
+    if (!identical(oldWidget.pulls, widget.pulls)) {
+      oldWidget.pulls?.removeListener(_changed);
+      widget.pulls?.addListener(_changed);
+    }
+    if (oldWidget.thread.host != widget.thread.host ||
+        oldWidget.thread.id != widget.thread.id) {
+      _syncTrackedItem();
+    }
+  }
+
+  @override
   void dispose() {
-    widget.factory.removeListener(_changed);
+    widget.factory.removeListener(_factoryChanged);
+    widget.pulls?.removeListener(_changed);
     _backlog?.dispose();
     super.dispose();
+  }
+
+  void _syncTrackedItem() {
+    final item = widget.factory.byId(widget.thread.host, widget.thread.id);
+    _lastItemState = item?.state;
+    _lastBatchState = item?.completion?.batch?.state;
+  }
+
+  void _factoryChanged() {
+    final item = widget.factory.byId(widget.thread.host, widget.thread.id);
+    final state = item?.state;
+    final batchState = item?.completion?.batch?.state;
+    final mergeFinished =
+        (batchState == 'complete' && _lastBatchState != 'complete') ||
+        (state == 'closed' && _lastItemState != 'closed');
+    _lastItemState = state;
+    _lastBatchState = batchState;
+    if (mergeFinished) {
+      unawaited(widget.pulls?.refresh(widget.thread.host));
+    }
+    _changed();
   }
 
   void _changed() {

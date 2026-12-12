@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import 'age.dart';
 import 'attention.dart';
 import 'inbox_model.dart';
 import 'merge_target.dart';
@@ -131,7 +132,11 @@ ThreadStatus statusOfItem(FactoryItem item, {bool held = false}) {
       item.state == 'needs_input') {
     return ThreadStatus.needsYou;
   }
-  if (item.state == 'ready') return ThreadStatus.ready;
+  if (item.state == 'ready') {
+    return activeMergeOf(item) != null
+        ? ThreadStatus.running
+        : ThreadStatus.ready;
+  }
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
@@ -206,8 +211,12 @@ String _headline(FactoryItem item, bool held) {
   if (conflictOfItem(item)?.state == ConflictState.repairing) {
     return conflictRepairingWords;
   }
-  if (item.state == 'ready' && stoppedMergeOf(item) != null) {
-    return 'The merge did not go through';
+  if (item.state == 'ready') {
+    final active = activeMergeOf(item);
+    if (active != null) return active.words;
+    if (stoppedMergeOf(item) != null) return 'The merge did not go through';
+    final receipt = completionReceiptOf(item);
+    if (receipt != null) return receipt.title;
   }
   if (held && endStateWord(item, held: true) == heldForUpdateWords) {
     return heldForUpdateWords;
@@ -267,14 +276,183 @@ List<ActivityEntry> activityOf(FactoryItem item) {
     });
   return List.unmodifiable([
     for (final event in events)
-      ActivityEntry(
-        who: whoActed(item, event),
-        text: event.message.trim().isEmpty ? event.kind : event.message.trim(),
-        detail: event.kind,
-        at: DateTime.tryParse(event.at),
-      ),
+      () {
+        final message = event.message.trim();
+        final sentence = activitySentence(item, event);
+        return ActivityEntry(
+          who: whoActed(item, event),
+          text: sentence ?? (message.isEmpty ? event.kind : message),
+          // The bridge's own words stay beside a sentence as its evidence;
+          // with no sentence they are the entry, so the kind is the detail.
+          detail: sentence != null && message.isNotEmpty ? message : event.kind,
+          at: DateTime.tryParse(event.at),
+        );
+      }(),
   ]);
 }
+
+/// One history entry in a sentence (factory-legibility D7), or null when this
+/// build has no words for its kind.
+///
+/// The bridge's message is kept as the entry's detail rather than dropped: a
+/// sentence is what a person reads first, and the bridge's own words are what
+/// they read when it is wrong.
+String? activitySentence(FactoryItem item, FactoryEvent event) {
+  final kind = event.kind;
+  switch (kind) {
+    case 'effect_completed':
+      for (final effect in item.effects) {
+        if (effect.id == event.effectID) {
+          return '${_capitalise(stepWords(effect.kind))} finished';
+        }
+      }
+      return null;
+    case 'pr_conflicting':
+      final target = _targetBranchOf(item);
+      return 'The pull request conflicts with '
+          '${target.isEmpty ? 'its base' : target}; '
+          'the implementer will merge it';
+    case 'parked_waiting':
+      return 'The worker was parked while the item waits';
+    case 'operator_attestation':
+      return 'You said the worker had stopped';
+  }
+  // A decision's kind reads as the title its card gives it (D3). One the table
+  // does not name has no words of its own and keeps the bridge's.
+  final copy = stopCopyOf(kind, '');
+  return copy.title == failedAskTitle ? null : copy.title;
+}
+
+/// The branch [item]'s pull request lands on, as its approved revision froze
+/// it, or "" when the record names none.
+String _targetBranchOf(FactoryItem item) {
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  return (approval?.config ?? item.draft.config).targetBranch.trim();
+}
+
+/// One line of the Now block: a name, its words, and an optional value.
+@immutable
+class NowRow {
+  const NowRow(this.name, this.description, {this.value});
+
+  final String name;
+  final String description;
+  final String? value;
+}
+
+/// The Now block's label, and the latest-activity block's (factory-legibility
+/// D6). The screen matches on these rather than spelling them again.
+const nowLabel = 'Now';
+const latestActivityLabel = 'Latest activity';
+const showAllActivityLabel = 'Show all';
+
+/// How many history entries the page shows above the fold, newest first
+/// (D6): the rest are behind [showAllActivityLabel].
+const latestActivityCount = 5;
+
+/// What the item is doing now, in the order the Now block draws it
+/// (factory-legibility D6). Rows with nothing to say are left out.
+///
+/// Every row is read from the item record and the bridge's status: the step
+/// the last effect is, the step the item continues into, the pull request it
+/// reached, the work the worker still holds, and the worker itself. [now] is
+/// what the relative ages are measured against.
+List<NowRow> nowOf(FactoryItem item, FactoryItemStatus? status, DateTime now) {
+  final rows = <NowRow>[];
+
+  if (item.effects.isNotEmpty) {
+    final effect = item.effects.last;
+    final at = DateTime.tryParse(effect.createdAt);
+    rows.add(
+      NowRow(
+        'Step',
+        _capitalise(stepWords(effect.kind)),
+        value: [
+          _effectStatusWords(effect.status),
+          if (at != null) relativeAge(at, now),
+        ].join(' · '),
+      ),
+    );
+  }
+
+  final next = status?.next ?? '';
+  if (item.decision != null) {
+    rows.add(const NowRow('Next', 'Nothing until you answer'));
+  } else if (next.isNotEmpty) {
+    final note = nextStepNote(next, status?.nextRound ?? 0);
+    if (note != null) rows.add(NowRow('Next', note));
+  }
+
+  if (item.pRs.isNotEmpty) {
+    final pull = item.pRs.last;
+    final target = _targetBranchOf(item);
+    final checks = _lastRoundChecks(item);
+    rows.add(
+      NowRow(
+        'Pull request',
+        [
+          '#${pull.number}',
+          pull.draft ? 'draft' : 'ready',
+          if (status?.mergeable == 'conflicting')
+            'conflicts with ${target.isEmpty ? 'its base' : target}',
+        ].join(' · '),
+        value: checks.isEmpty
+            ? null
+            : '${_passedChecks(checks)} of ${checks.length} checks passed',
+      ),
+    );
+  }
+
+  final unpushed = status?.unpushed ?? 0;
+  if (status != null && status.unpushedKnown && unpushed > 0) {
+    rows.add(
+      NowRow(
+        'Unpushed work',
+        '$unpushed commit${unpushed == 1 ? '' : 's'} on the worker, '
+            'not on the pull request',
+      ),
+    );
+  }
+
+  final worker = status?.worker;
+  if (worker != null) {
+    rows.add(
+      NowRow(
+        'Worker',
+        roleWords(worker.role),
+        value: _workerStateWords(worker.state),
+      ),
+    );
+  }
+
+  return rows;
+}
+
+/// An effect's status in the words a person reads (D6).
+String _effectStatusWords(String status) => switch (status) {
+  'prepared' => 'queued',
+  'dispatched' => 'running',
+  'completed' => 'done',
+  'uncertain' => 'outcome unknown',
+  _ => status,
+};
+
+/// A worker's state in the words the Now block uses (D6).
+String _workerStateWords(String state) => switch (state) {
+  'live' => 'running',
+  'parked' => 'parked',
+  'stopped' => 'not running',
+  _ => state,
+};
+
+/// The checks of the item's latest round, or none when it has run no round.
+List<FactoryCheck> _lastRoundChecks(FactoryItem item) =>
+    item.rounds.isEmpty ? const [] : (item.rounds.last.ci?.checks ?? const []);
+
+/// How many of [checks] passed: the same classification the Checks tab draws.
+int _passedChecks(List<FactoryCheck> checks) => checks
+    .where((check) => checkStateOf(check) == WorkItemCheckState.passed)
+    .length;
 
 /// An exact time for the tooltip behind a relative one (design-system.md §8).
 String exactTimeLabel(DateTime at) {
@@ -403,8 +581,128 @@ const conflictRepairingWords = 'Resolving a conflict with the base branch';
 /// The title of the ask a conflict the factory cannot resolve builds.
 const conflictAskTitle = 'A conflict needs you';
 
+/// The title of the completion ask while its merge batch is running.
+const mergeActiveAskTitle = 'Merging pull request';
+
+/// The note on disabled completion actions while a merge batch is running.
+const mergeActiveNote = 'A merge is already in progress';
+
 /// The title of the completion ask once its merge failed.
 const mergeFailedAskTitle = 'The merge did not go through';
+
+/// A merge batch currently being driven by the bridge: the pull requests it is
+/// merging, its strategy, and whether it will mark the item complete once
+/// merged.
+class ActiveMerge {
+  const ActiveMerge({
+    required this.numbers,
+    required this.strategy,
+    required this.completeAfter,
+  });
+
+  final List<int> numbers;
+  final String strategy;
+  final bool completeAfter;
+
+  /// One-line description of the active merge for the completion ask and Floor.
+  String get words {
+    final target = numbers.isEmpty
+        ? 'the pull request'
+        : numbers.map((n) => '#$n').join(', ');
+    final action = completeAfter
+        ? 'Merging $target and completing'
+        : 'Merging $target';
+    final trimmed = strategy.trim();
+    return trimmed.isEmpty ? '$action…' : '$action ($trimmed)…';
+  }
+}
+
+/// The active merge batch [item] is running, or null when none is active.
+ActiveMerge? activeMergeOf(FactoryItem item) {
+  final batch = item.completion?.batch;
+  if (batch == null || batch.state != 'active') return null;
+  return ActiveMerge(
+    numbers: List.unmodifiable([for (final step in batch.steps) step.number]),
+    strategy: batch.steps.isEmpty ? '' : batch.steps.first.strategy,
+    completeAfter: batch.completeAfter,
+  );
+}
+
+/// A finished completion or merge batch on an item: what landed, so the screen
+/// acknowledges the merge and completion once the ask card is gone.
+class CompletionReceipt {
+  const CompletionReceipt({
+    required this.title,
+    required this.detail,
+    required this.merged,
+    required this.complete,
+  });
+
+  final String title;
+  final String detail;
+  final bool merged;
+  final bool complete;
+}
+
+/// The completion or merge outcome [item] reached, or null while open with no
+/// completed merge batch.
+CompletionReceipt? completionReceiptOf(FactoryItem item) {
+  final completion = item.completion;
+  if (completion == null) return null;
+  final complete = completion.status == 'complete';
+  final batch = completion.batch;
+  final batchComplete = batch != null && batch.state == 'complete';
+  if (!complete && !batchComplete) return null;
+
+  final mergedNumbers = [
+    if (batchComplete)
+      for (final step in batch.steps)
+        if (step.state == 'confirmed') step.number,
+  ];
+  final merged =
+      batchComplete ||
+      item.pRs.any((pr) => pr.state == 'merged') ||
+      (completion.links ?? const []).any((link) => link.pr.state == 'merged');
+
+  final String title;
+  if (batchComplete && complete) {
+    final prs = mergedNumbers.isEmpty
+        ? 'pull request'
+        : mergedNumbers.map((n) => '#$n').join(', ');
+    title = 'Merged $prs and completed';
+  } else if (batchComplete) {
+    final prs = mergedNumbers.isEmpty
+        ? 'pull request'
+        : mergedNumbers.map((n) => '#$n').join(', ');
+    title = 'Merged $prs';
+  } else if (merged) {
+    title = 'Merged and completed';
+  } else {
+    title = 'Completed';
+  }
+
+  final String detail;
+  if (item.state == 'closed') {
+    detail = merged
+        ? 'The pull request merged and this work item is closed.'
+        : 'This work item is complete and closed.';
+  } else if (item.state == 'stopping') {
+    detail = merged
+        ? 'The pull request merged; finishing cleanup before closing.'
+        : 'Marked complete; finishing cleanup before closing.';
+  } else if (batchComplete) {
+    detail = 'The merge succeeded; closing the work item.';
+  } else {
+    detail = 'Marked complete.';
+  }
+
+  return CompletionReceipt(
+    title: title,
+    detail: detail,
+    merged: merged,
+    complete: complete,
+  );
+}
 
 /// A merge batch that stopped on a step that failed or whose outcome is not
 /// known: the pull request, how it ended and the bridge's own reason.
@@ -818,13 +1116,16 @@ List<Ask> asksOf(
   final completion = item.completion;
   final open = (completion?.status ?? '') != 'complete';
   if (item.state == 'ready' && open) {
+    final activeMerge = activeMergeOf(item);
     asks.add(
       Ask(
         host: host,
         id: '${item.id}:completion',
         kind: AskKind.completion,
         thread: thread,
-        title: stoppedMergeOf(item) == null
+        title: activeMerge != null
+            ? mergeActiveAskTitle
+            : stoppedMergeOf(item) == null
             ? 'The work is ready to finish'
             : mergeFailedAskTitle,
         body: completionDetail(item),
@@ -943,6 +1244,8 @@ String recoveryDetail(FactoryItem item) {
 
 /// The completion assessment in one line: what was judged, and against what.
 String completionDetail(FactoryItem item) {
+  final active = activeMergeOf(item);
+  if (active != null) return active.words;
   // A merge that did not go through comes first: it is what the person pressed,
   // and nothing else on the card says it did not land.
   final stopped = stoppedMergeOf(item);
@@ -1539,10 +1842,13 @@ class WorkItemView {
     required this.hasRound,
     required this.findings,
     required this.activity,
+    required this.now,
     required this.asks,
     required this.proposals,
     this.convergence,
     this.merge,
+    this.activeMerge,
+    this.completionReceipt,
     this.decisionNeedID = '',
     this.needs = const [],
     this.neededBy = const [],
@@ -1572,6 +1878,7 @@ class WorkItemView {
     List<FactoryItem> items = const [],
     bool held = false,
     FactoryItemStatus? status,
+    DateTime? now,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -1627,10 +1934,13 @@ class WorkItemView {
           ),
       ],
       activity: activityOf(item),
+      now: nowOf(item, status, now ?? DateTime.now()),
       conflict: conflictOfItem(item),
       asks: asksOf(host, item, held: held, status: status),
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
+      activeMerge: activeMergeOf(item),
+      completionReceipt: completionReceiptOf(item),
       decisionNeedID: item.decision?.needID ?? '',
       needs: [
         for (final id in item.needs ?? const <String>[]) _needOf(id, byID[id]),
@@ -1743,6 +2053,11 @@ class WorkItemView {
   final List<WorkItemFinding> findings;
   final List<ActivityEntry> activity;
 
+  /// What the item is doing now, in the order the Now block draws it
+  /// (factory-legibility D6): the step, the step it continues into, its pull
+  /// request, the work the worker still holds, and the worker itself.
+  final List<NowRow> now;
+
   /// What it waits on a person for, pinned above its activity.
   final List<Ask> asks;
 
@@ -1750,6 +2065,14 @@ class WorkItemView {
   /// no open one. A merge with no identity is drawn disabled rather than
   /// offered and refused (F6 decision 5).
   final MergeTarget? merge;
+
+  /// The merge batch currently running on the bridge, or null when none is
+  /// active.
+  final ActiveMerge? activeMerge;
+
+  /// The completed merge or completion outcome, or null while open with no
+  /// finished merge batch.
+  final CompletionReceipt? completionReceipt;
 
   /// The need a `need_failed` decision names, or "": what "Drop this need"
   /// takes, read from the decision's own field rather than its prose.
@@ -1822,6 +2145,10 @@ class WorkItemView {
     // checks it waits for after it.
     if (conflict?.state == ConflictState.repairing) {
       return '$words · Resolving a conflict';
+    }
+    if (activeMerge != null) return '$words · Merging';
+    if (completionReceipt != null) {
+      return '$words · ${completionReceipt!.merged ? 'Merged' : 'Complete'}';
     }
     return words;
   }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync/atomic"
 
@@ -200,10 +201,11 @@ func (p *OpenAICodex) Chat(ctx context.Context, req schema.ChatRequest) (<-chan 
 
 	// A 401 on a token the engine still believes is valid means the server
 	// disagrees (revoked, or expired early). Force one refresh and retry
-	// before telling the user to log in again.
+	// before telling the user to log in again — unless another process has
+	// already rotated the pair, in which case that token is used as is.
 	if resp.StatusCode == http.StatusUnauthorized {
 		_ = resp.Body.Close()
-		token, err = p.engine.ForceRefresh(ctx)
+		token, err = p.engine.ForceRefreshAfterRejection(ctx, token)
 		if err != nil {
 			return nil, err
 		}
@@ -274,13 +276,19 @@ func (p *OpenAICodex) Chat(ctx context.Context, req schema.ChatRequest) (<-chan 
 // isReasoningItemRejection reports whether a 400 body names a replayed
 // reasoning item. The accepted field names are not live-verified, so the
 // match is deliberately broad: the opaque payload marker, a plain-language
-// mention, and the reasoning-item id prefix all count.
+// mention, and a reasoning-item id all count. The id is matched at a token
+// boundary — a bare "rs_" substring also occurs inside unrelated words (for
+// example "parameters_count"), and treating that as a reasoning-item
+// rejection would disable item replay for the session over an unrelated 400.
 func isReasoningItemRejection(body []byte) bool {
 	s := string(body)
 	return strings.Contains(s, "encrypted_content") ||
 		strings.Contains(s, "reasoning item") ||
-		strings.Contains(s, "rs_")
+		responsesItemIDPattern.MatchString(s)
 }
+
+// responsesItemIDPattern matches a Responses item id such as rs_abc123.
+var responsesItemIDPattern = regexp.MustCompile(`(^|[^a-zA-Z0-9_])rs_[a-zA-Z0-9]+`)
 
 // post builds and sends one request. The body is rebuilt per attempt so the
 // retry after a forced refresh is byte-identical.

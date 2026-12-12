@@ -176,13 +176,26 @@ func factoryTurnEvidence(afterStack json.RawMessage, oldFinalID string) factoryT
 	if json.Unmarshal(afterStack, &tree) != nil {
 		return factoryTurnOutput{}
 	}
+	// This turn's final node is the newest one in the post-turn stack, read
+	// exactly as factoryFinal reads the pre-turn one. Anything older belongs to
+	// an earlier round: a stack whose newest final is still the pre-turn one
+	// proves this turn wrote none, and taking the one before it would describe
+	// this turn — and, in Continue, stamp it with this continuation — using a
+	// previous round's words. Repair rounds reuse the worker session, so a stack
+	// holding several finals is normal.
 	var out factoryTurnOutput
 	for i := len(tree.Nodes) - 1; i >= 0; i-- {
 		node := tree.Nodes[i]
-		if node.Kind != "final" || node.ID == "" || node.ID == oldFinalID {
+		if node.Kind != "final" || node.ID == "" {
 			continue
 		}
-		out.FinalID, out.TurnID = node.ID, node.Parent
+		out.FinalID = node.ID
+		if node.ID == oldFinalID {
+			// No new final node this turn: nothing is carried, so the caller
+			// rejects the turn instead of synthesizing an older report.
+			return factoryTurnOutput{FinalID: out.FinalID}
+		}
+		out.TurnID = node.Parent
 		if node.Message != nil {
 			out.FinalMessage = node.Message.Content
 		}
@@ -305,8 +318,7 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 		FinalMessage:            turn.FinalMessage,
 		RecentAssistantMessages: turn.Recent,
 	}
-	if len(item.Approvals) > 0 {
-		approval := item.Approvals[len(item.Approvals)-1]
+	if approval, ok := factorySynthApprovalOf(item, effect); ok {
 		req.Plan = factoryCapRunes(approval.Plan, factorySynthPlanMaxRunes)
 		req.Routing = factoryWorkerRoute(approval.Config.ImplementerRouting, "implementer")
 	}
@@ -316,6 +328,24 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 		req.GitContext = w.factorySynthGitContext(ctx, item, effect, worker)
 	}
 	return req
+}
+
+// factorySynthApprovalOf is the approval the turn ran under: the revision the
+// effect carries, and the newest approval when the item holds no matching one.
+// A turn that finishes after a re-approval is transcribed against the plan and
+// the implementer route it actually ran with, not the newer approval's.
+func factorySynthApprovalOf(item FactoryItem, effect FactoryEffect) (FactoryApproval, bool) {
+	if len(item.Approvals) == 0 {
+		return FactoryApproval{}, false
+	}
+	if rev := effect.ApprovalRevision; rev > 0 {
+		for _, approval := range item.Approvals {
+			if approval.Revision == rev {
+				return approval, true
+			}
+		}
+	}
+	return item.Approvals[len(item.Approvals)-1], true
 }
 
 // factorySynthReviewContextOf states the range under review and the findings

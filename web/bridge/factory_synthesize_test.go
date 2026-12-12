@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -339,6 +340,37 @@ func TestFactorySynthesizeShortFinalTakesTheTurnTail(t *testing.T) {
 	}
 }
 
+// TestFactorySynthesizeRejectsAnUnchangedFinal pins the turn's own boundary: a
+// stack that still ends on the pre-turn final proves this turn wrote none, so
+// the turn is refused rather than described — and stamped — with an earlier
+// round's words. Repair rounds reuse the worker session, so a stack holding
+// more than one final message is the normal case.
+func TestFactorySynthesizeRejectsAnUnchangedFinal(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, _, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	stack := synthTurnsStack(t,
+		synthTurnStack(t, "turn:1", "do the work", nil, "the first round's report"),
+		synthTurnStack(t, "turn:2", "keep going", nil, "the second round's report"))
+	// The turn ended without writing a final message: the post-turn stack is
+	// the pre-turn one.
+	fx.dw.script(t, 0, stack, stack, nil)
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base}
+	out, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
+	if err == nil {
+		t.Fatalf("a turn that wrote no final message produced a report: %+v", out)
+	}
+	if !errors.Is(err, ErrFactoryInvalidResult) || !strings.Contains(err.Error(), "no new final report") {
+		t.Fatalf("err = %v, want the turn refused for having no new final", err)
+	}
+	if out.Report != nil {
+		t.Fatalf("an earlier round's final message became this turn's report: %+v", out.Report)
+	}
+	if len(fx.requests) != 0 {
+		t.Fatalf("an earlier round's final message was synthesized: %+v", fx.requests)
+	}
+}
+
 // TestFactorySynthesizeUnsupportedFallsBackToTheReport pins the downgrade: a
 // control agent that does not serve host/synthesize_report — an older marshal
 // binary — leaves the bridge on the legacy JSON report, and only there is the
@@ -553,9 +585,125 @@ func TestFactoryRecoverySynthesizesARecoveredContinuation(t *testing.T) {
 	})
 }
 
-// TestFactorySynthesizeLegacyReportStillParses proves the fallback costs nothing
-// when the control agent is older only in the sense that it has no synthesizer:
-// a turn that wrote a JSON report is read exactly as it was before.
+// TestFactorySynthesizeUsesTheApprovalTheTurnRanUnder pins the request's scope:
+// an effect carries the approval revision it was dispatched under, so a turn
+// that finishes after a re-approval is transcribed against the plan and the
+// implementer route it actually ran with, not the newer approval's.
+func TestFactorySynthesizeUsesTheApprovalTheTurnRanUnder(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, _, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	ran := fx.dw.item.Approvals[0]
+	ran.Revision = 1
+	ran.Plan = "the plan the worker ran under"
+	ran.Config.ImplementerRouting = json.RawMessage(`{"model":"test/ran"}`)
+	reapproved := ran
+	reapproved.Revision = 2
+	reapproved.Plan = "the re-approved plan"
+	reapproved.Config.ImplementerRouting = json.RawMessage(`{"model":"test/reapproved"}`)
+	fx.dw.item.Approvals = []FactoryApproval{ran, reapproved}
+	fx.dw.script(t, 0,
+		synthTurnStack(t, "turn:1", "do the work", nil, ""),
+		synthTurnStack(t, "turn:2", "do the work", nil, "I implemented the approved scope."),
+		nil)
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Round: 1, ApprovalRevision: 1, Worker: &fx.dw.workers[0], ExpectedBase: base}
+	if _, err := fx.workers.Execute(context.Background(), fx.dw.item, effect); err != nil {
+		t.Fatalf("a completed turn was refused: %v", err)
+	}
+	req := fx.lastRequest(t)
+	if req.Plan != "the plan the worker ran under" {
+		t.Fatalf("plan = %q, want the approval the turn ran under", req.Plan)
+	}
+	if routing := fx.routing(t, req); routing["model"] != "test/ran" {
+		t.Fatalf("routing = %v, want the approval the turn ran under", routing)
+	}
+}
+
+// synthControlFleet is the production synthesis path over a fake control agent:
+// a fleet whose control child answers from the test rather than from a marshal
+// binary, so the call itself — the guard, the method, the params and the
+// downgrade — is covered without a model.
+func synthControlFleet(t *testing.T) (*Fleet, *fakeAgent) {
+	t.Helper()
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if _, err := ws.Load(); err != nil {
+		t.Fatalf("load workspace: %v", err)
+	}
+	f := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+	ctl := newFakeAgent()
+	f.newControl = func() (*Child, error) { return &Child{Transport: ctl}, nil }
+	t.Cleanup(f.Close)
+	return f, ctl
+}
+
+// TestFactorySynthesizeReportCallDowngrades pins the production call's downgrade
+// semantics: an older control agent answers the method with -32601, and that
+// becomes ErrUnsupported so the caller keeps the legacy report path.
+func TestFactorySynthesizeReportCallDowngrades(t *testing.T) {
+	f, ctl := synthControlFleet(t)
+	ctl.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method == factorySynthesizeMethod {
+			return nil, &rpcError{Code: -32601, Message: "method not found"}, true
+		}
+		return nil, nil, false
+	}
+	_, err := f.synthesizeFactoryReport(context.Background(), factorySynthRequest{Role: "implementer", FinalMessage: "I did the work."})
+	var unsupported ErrUnsupported
+	if !errors.As(err, &unsupported) || unsupported.Feature != "synthesize_report" {
+		t.Fatalf("err = %v, want ErrUnsupported for synthesize_report", err)
+	}
+}
+
+// TestFactorySynthesizeReportCallSendsTheRequest pins what the production call
+// puts on the wire: the request in the host's own shape, with no session id (it
+// is a host-level method), and the answer decoded from the host's result.
+func TestFactorySynthesizeReportCallSendsTheRequest(t *testing.T) {
+	f, ctl := synthControlFleet(t)
+	ctl.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method != factorySynthesizeMethod {
+			return nil, nil, false
+		}
+		return map[string]any{
+			"outcome": "complete", "summary": "implemented",
+			"narration": map[string]any{"issue": "the issue", "approach": "the approach"},
+			"model":     "test/frontier", "attempts": 1,
+		}, nil, true
+	}
+	res, err := f.synthesizeFactoryReport(context.Background(), factorySynthRequest{
+		Role: "implementer", TaskTitle: "ship it", Plan: "the plan",
+		FinalMessage:            "I did the work.",
+		RecentAssistantMessages: []string{"the analysis"},
+		Routing:                 json.RawMessage(`{"model":"test/frontier","role":"implementer"}`),
+	})
+	if err != nil {
+		t.Fatalf("a synthesis that answered was refused: %v", err)
+	}
+	if res.Outcome != "complete" || res.Summary != "implemented" || res.Narration == nil || res.Narration.Issue != "the issue" {
+		t.Fatalf("decoded result = %+v", res)
+	}
+	calls := ctl.calls(factorySynthesizeMethod)
+	if len(calls) != 1 {
+		t.Fatalf("the control agent saw %d synthesis calls, want 1", len(calls))
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(calls[0]), &params); err != nil {
+		t.Fatalf("params are not an object: %v", err)
+	}
+	if params["role"] != "implementer" || params["taskTitle"] != "ship it" || params["plan"] != "the plan" || params["finalMessage"] != "I did the work." {
+		t.Fatalf("params = %v, want the request's own fields", params)
+	}
+	if _, ok := params["sessionId"]; ok {
+		t.Fatalf("a host-level method was sent a session id: %v", params)
+	}
+	routing, _ := params["routing"].(map[string]any)
+	if routing["model"] != "test/frontier" || routing["role"] != "implementer" {
+		t.Fatalf("routing = %v, want the request's own", routing)
+	}
+}
+
+// TestFactorySynthesizeNeverTrustsTheModelForIdentity pins decision D6: the
+// range and the operation are the bridge's own facts, stamped over whatever the
+// synthesizer answered, and the review is then checked against the checkout.
 func TestFactorySynthesizeNeverTrustsTheModelForIdentity(t *testing.T) {
 	// A synthesizer that answers a complete review must not be able to name the
 	// range: the bridge stamps the effect's own base and head over whatever the

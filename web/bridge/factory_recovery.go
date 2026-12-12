@@ -281,9 +281,10 @@ func (c *FactoryController) recoveryOutcome(ctx context.Context, item FactoryIte
 
 // recoveryContinuationOutcome accepts a continuation's report only when the
 // worker session's own transcript proves the dispatch ran and wrote a fresh
-// report naming this continuation, for this worker and this candidate. A prompt
-// that was sent with no proof stays unknown: it is never accepted and never
-// re-sent.
+// report for this worker and this candidate. The turn is bound by the prompt the
+// bridge sent, with the named continuation ID kept for the legacy fallback. A
+// prompt that was sent with no proof stays unknown: it is never accepted and
+// never re-sent.
 func (c *FactoryController) recoveryContinuationOutcome(ctx context.Context, item FactoryItem, e FactoryEffect, o FactoryObservation, proof factoryContinuationEvidence) (FactoryOutcome, bool) {
 	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
 	d := e.Delegated

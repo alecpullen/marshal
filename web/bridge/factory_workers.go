@@ -802,9 +802,12 @@ func (f *factoryEffects) ContinuationEvidence(ctx context.Context, item FactoryI
 }
 
 // Continue is the worker-turn half of a continuation. Nothing is sent until the
-// continuation's children are proven settled again, and the report is accepted
-// only when it is a new final message that names this iteration, so the turn
-// that wrote the early report can never answer for the continuation.
+// continuation's children are proven settled again. The reply is bound to this
+// iteration by the prompt the bridge sent: the turn is synchronous, its final
+// message is newer than the pre-turn one, and the identity is stamped on the
+// result — so the turn that wrote the early report can never answer for the
+// continuation. Only the legacy JSON fallback — an older control agent — is
+// still read for the identity it names.
 func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect FactoryEffect) (result FactoryOutcome, err error) {
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
@@ -969,7 +972,9 @@ func (w *factoryWorkers) cancelChildren(ctx context.Context, item FactoryItem) e
 
 // continuationEvidence reads what the worker session's own transcript proves
 // about one delegated continuation: whether a turn after the delegated parent
-// turn exists at all, and the fresh final report that names this iteration.
+// turn exists at all, and the fresh final report of the turn this continuation's
+// own prompt opened — with the JSON continuationId kept as the answer for a turn
+// dispatched before the upgrade.
 //
 // A transcript the bridge cannot read proves nothing, and nothing is ever
 // inferred from its absence: the caller marks the turn uncertain instead of

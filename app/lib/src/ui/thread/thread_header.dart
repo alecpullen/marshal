@@ -24,6 +24,8 @@ class ThreadHeader extends StatelessWidget {
     this.onStop,
     this.onHold,
     this.onCancelSubagent,
+    this.onDelete,
+    this.deleteWhy,
     this.onInspect,
     this.onHandToFactory,
     this.handToFactoryWhy,
@@ -52,6 +54,15 @@ class ThreadHeader extends StatelessWidget {
   /// 2). Null hides the action: a parent's thread has no child to cancel, and a
   /// child that has stopped has nothing left to ask.
   final VoidCallback? onCancelSubagent;
+
+  /// Deletes this conversation for good (agent control, decision 5). Null
+  /// hides the action on a screen whose host has no way to delete one.
+  final VoidCallback? onDelete;
+
+  /// Why [onDelete] cannot be taken, in the words its tooltip shows: the
+  /// bridge cancels a running turn rather than refusing, so the control says
+  /// what to do first instead of doing it behind a person's back.
+  final String? deleteWhy;
 
   /// Opens the inspector over the conversation. Null on a wide window, where
   /// the inspector is a column beside it (F4 decision 3).
@@ -167,11 +178,12 @@ class ThreadHeader extends StatelessWidget {
             onTap: onShare,
           ),
           // The menu carries what this thread can do to itself besides Share:
-          // Stop, Hold, a live subagent's Cancel, and a planning thread's
-          // handoff on the narrow layout. A null callback is omitted.
+          // Stop, Hold, a live subagent's Cancel, Delete, and a planning
+          // thread's handoff on the narrow layout. A null callback is omitted.
           if (onStop != null ||
               onHold != null ||
               onCancelSubagent != null ||
+              onDelete != null ||
               (thread.planning && narrow))
             Menu(
               choices: [
@@ -203,6 +215,16 @@ class ThreadHeader extends StatelessWidget {
                     'Cancel subagent',
                     'Ask the subagent to stop; its completion says when it did',
                     onSelect: onCancelSubagent!,
+                  ),
+                // Deleting a conversation is for an idle one (agent control,
+                // decision 5). While a turn runs the item is drawn but does
+                // nothing, and the reason is the item's own second line: the
+                // kit's menu has no disabled state (§7).
+                if (onDelete != null)
+                  MenuChoice(
+                    'Delete conversation',
+                    deleteWhy ?? 'Remove its history for good',
+                    onSelect: deleteWhy == null ? onDelete! : () {},
                   ),
               ],
               anchor: (context, toggle) => IconBtn(

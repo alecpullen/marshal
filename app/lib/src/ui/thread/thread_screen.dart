@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../../model/child_thread_model.dart';
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as asks_model;
 import '../../model/inspector_state.dart';
 import '../../model/place.dart';
@@ -137,6 +138,7 @@ class ThreadScreen extends StatefulWidget {
     this.onOpenAssignment,
     this.onRetryAssignment,
     this.onHandToFactory,
+    this.onDelete,
     this.child,
     this.parentTitle,
     this.onBack,
@@ -241,6 +243,11 @@ class ThreadScreen extends StatefulWidget {
   /// rather than hiding.
   final VoidCallback? onHandToFactory;
 
+  /// Deletes this conversation, with its history, after the confirmation
+  /// (agent control, decision 5). Null on a screen whose host offers no way to
+  /// delete one.
+  final Future<void> Function()? onDelete;
+
   /// The subagent this screen is showing instead of the parent's conversation
   /// (agent control, decision 1). Null is the parent's own thread.
   ///
@@ -268,6 +275,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
   final _focus = FocusNode(debugLabel: 'thread');
   late final TranscriptSelection _selection =
       widget.selection ?? TranscriptSelection(textOf: widget.store.plainText);
+
+  /// The bridge's words for a delete that failed, shown under the header
+  /// (agent control, decision 5), or null.
+  String? _deleteFailure;
 
   @override
   void initState() {
@@ -466,10 +477,17 @@ class _ThreadScreenState extends State<ThreadScreen> {
           // control for any other (external agents plan 5, task 7).
           onHandToFactory: widget.onHandToFactory,
           handToFactoryWhy: _handToFactoryWhy,
+          // Deleting is for an idle conversation (agent control, decision 5):
+          // while a turn runs the item says what to do first.
+          onDelete: widget.onDelete == null
+              ? null
+              : () => unawaited(_deleteConversation()),
+          deleteWhy: _turnRunning ? 'Stop the turn first' : null,
           // Below the medium breakpoint the inspector is a sheet, opened
           // here (decision 3).
           onInspect: _inspectorBelowBreakpoint ? _openInspector : null,
         ),
+        if (_deleteFailure != null) _deleteFailureLine(_deleteFailure!),
         const Hairline(),
         if (widget.child != null) _childBand(widget.child!),
         Expanded(child: _body(context, store)),
@@ -715,6 +733,79 @@ class _ThreadScreenState extends State<ThreadScreen> {
   bool get _hasVisibleAsks {
     final now = widget.now ?? DateTime.now();
     return widget.asks.any((ask) => ask.since.isBefore(now));
+  }
+
+  /// Whether the thread's agent is mid-turn, which is what makes deleting it
+  /// a bad idea (agent control, decision 5): a pending request is a turn
+  /// parked on a person, not a finished one.
+  bool get _turnRunning =>
+      widget.thread.status == model.ThreadStatus.running ||
+      widget.thread.status == model.ThreadStatus.needsYou;
+
+  /// The bridge's words for a delete that failed, under the header: the
+  /// conversation is still there, and the person reads why.
+  Widget _deleteFailureLine(String failure) {
+    final e = Ember.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s4,
+        Layout.pageSide,
+        Space.s8,
+      ),
+      child: Text(failure, style: e.small.tint(e.err)),
+    );
+  }
+
+  /// Confirms deleting this conversation, then deletes it (agent control,
+  /// decision 5). The history is not recoverable, and an agent's branch and
+  /// worktree are not touched: the confirmation says both.
+  Future<void> _deleteConversation() async {
+    final delete = widget.onDelete;
+    if (delete == null) return;
+    final e = Ember.of(context);
+    final worktree = widget.branch != null && widget.branch!.isNotEmpty;
+    final confirmed = await Sheet.show<bool>(
+      context,
+      Sheet(
+        title: 'Delete this conversation?',
+        actions: [
+          Btn.primary(
+            'Delete conversation',
+            onTap: () => Navigator.maybePop(context, true),
+          ),
+          Btn('Keep it', onTap: () => Navigator.maybePop(context, false)),
+        ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'The conversation’s history is removed from this project and '
+              'cannot be recovered.',
+              style: e.body,
+            ),
+            if (worktree) ...[
+              const SizedBox(height: Space.s12),
+              Text(
+                'Its branch and worktree are left as they are. Use Discard to '
+                'remove them.',
+                style: e.small.tint(e.muted),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _deleteFailure = null);
+    try {
+      await delete();
+    } catch (error) {
+      if (!mounted) return;
+      // The bridge's own words, in the model's one reading of a failure: the
+      // conversation is still there, and the person reads why.
+      setState(() => _deleteFailure = describeFailure(error));
+    }
   }
 
   /// The ask this thread's agent raises by being paused at its budget, or null

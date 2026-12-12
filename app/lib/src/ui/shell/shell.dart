@@ -858,6 +858,7 @@ class Studio extends StatefulWidget {
     this.threadStore,
     this.subagentStore,
     this.childThreadFor,
+    this.deleteSessionFor,
     this.parkedTranscriptFor,
     this.composerFor,
     this.newWorkFor,
@@ -937,6 +938,12 @@ class Studio extends StatefulWidget {
   /// Builds the model a subagent's own screen reads (agent control, decision
   /// 1). Null leaves a child place drawn as its parent's thread.
   final ChildThreadBuilder? childThreadFor;
+
+  /// Deletes one conversation on its host (agent control, decision 5). Null
+  /// leaves every thread without the action rather than offering one that
+  /// goes nowhere.
+  final Future<void> Function(String host, String sessionID)?
+  deleteSessionFor;
 
   /// Builds the read of a factory worker's stored transcript, for a worker
   /// with no running agent. The bridge answers it without starting anything,
@@ -2090,6 +2097,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           subagent: place.subagent,
           childStoreFor: widget.subagentStore,
           childThreadFor: widget.childThreadFor,
+          // Deleting the conversation, and leaving for its project once it is
+          // gone (agent control, decision 5).
+          deleteSessionFor: widget.deleteSessionFor,
+          onSessionDeleted: (deletedHost, deletedID) =>
+              widget.store.forgetSession(deletedHost, deletedID),
+          onNotice: (words) => setState(() => _notice = words),
           composerFor: widget.composerFor,
           density: widget.density,
           // The thread's own ⌘N opens the Studio's one dialog, naming the
@@ -3659,10 +3672,24 @@ class _ThreadPlace extends StatefulWidget {
     this.density = Density.comfortable,
     this.handoffFor,
     this.planHandoffFor,
+    this.deleteSessionFor,
+    this.onSessionDeleted,
+    this.onNotice,
   });
 
   final model.ThreadRef thread;
   final StackStore Function(model.ThreadRef thread) buildStore;
+
+  /// Deletes this conversation on its host (agent control, decision 5). Null
+  /// leaves the screen without the action.
+  final Future<void> Function(String host, String sessionID)?
+  deleteSessionFor;
+
+  /// Called once the conversation is deleted, so the fleet stops listing it.
+  final void Function(String host, String sessionID)? onSessionDeleted;
+
+  /// What the shell says after leaving: `Conversation deleted`.
+  final void Function(String notice)? onNotice;
 
   /// The subagent this place shows instead of the parent's conversation, or
   /// null for the parent's own thread (agent control, decision 1).
@@ -3830,6 +3857,28 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
     setState(() => _view.handoff = handoff.handoff);
   }
 
+  /// Deletes this conversation, then leaves for its project (agent control,
+  /// decision 5).
+  ///
+  /// The delete is the bridge's, so a failure is thrown back to the screen that
+  /// asked, which shows the bridge's own words. A success is not undone by the
+  /// fleet: the thread is dropped from it before the next index read, and the
+  /// shell says so where the person lands.
+  Future<void> _deleteConversation() async {
+    final delete = widget.deleteSessionFor;
+    if (delete == null) return;
+    await delete(widget.thread.host, widget.thread.id);
+    widget.onSessionDeleted?.call(widget.thread.host, widget.thread.id);
+    widget.onOpen?.call(
+      Place(
+        PlaceKind.project,
+        host: widget.thread.host,
+        id: widget.thread.project,
+      ),
+    );
+    widget.onNotice?.call('Conversation deleted');
+  }
+
   @override
   void dispose() {
     // The inspector's tab models and its state outlive no thread: they are
@@ -3916,6 +3965,11 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
                 subagent: subagentId,
               ),
             ),
+      // Deleting is the shell's: it deletes on the host, drops the thread from
+      // the fleet, and leaves for the project (agent control, decision 5).
+      onDelete: widget.deleteSessionFor == null
+          ? null
+          : _deleteConversation,
       pull: _pull,
       pullActions: _pullActions(context),
       onMerge: _mergeFor(context),

@@ -119,6 +119,29 @@ class FleetStore extends ChangeNotifier {
     return null;
   }
 
+  /// Drops one session from what [host] lists, after the bridge removed it
+  /// (agent control, decision 5).
+  ///
+  /// The next index read is authoritative again: this only stops a screen
+  /// that has just deleted a conversation from offering it once more before
+  /// the fleet's own list catches up.
+  void forgetSession(String host, String sessionID) {
+    final state = _states[host];
+    if (state == null) return;
+    state.sessions = [
+      for (final group in state.sessions)
+        ProjectSessions(
+          root: group.root,
+          error: group.error,
+          sessions: [
+            for (final row in group.sessions)
+              if (row.sessionID != sessionID) row,
+          ],
+        ),
+    ];
+    notifyListeners();
+  }
+
   /// Why [host]'s listing of [root] failed, or null when it listed or the
   /// index holds no group for [root] yet.
   String? sessionsError(String host, String root) {

@@ -265,6 +265,13 @@ Future<void> main() async {
               cancel: () => client.cancelSubagent(thread.id, subagentId),
             );
           },
+          // Deleting a conversation is the bridge's own route (agent control,
+          // decision 5): the client of the host that holds it removes the
+          // session, and the shell leaves for the project.
+          deleteSessionFor: (host, sessionID) => hosts.hosts
+              .firstWhere((candidate) => candidate.name == host)
+              .client
+              .deleteSession(sessionID),
           // A factory worker with no running agent has no session to follow:
           // the bridge refuses that read so it cannot start the worker behind
           // its item. Its stored transcript is read another way, and starts

@@ -337,7 +337,11 @@ func (c *Child) stopConfirmed() error {
 		_ = stdin.Close()
 	}
 	err := c.signalCurrentResult(syscall.SIGTERM)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		// A missing transport, or one that refuses the signal, is not
+		// confirmable. A process that has already exited is: the signal raced
+		// the exit, and c.done closes on its own, so fall through and wait for
+		// it rather than reporting a stop this runtime cannot confirm.
 		return err
 	}
 	kill := time.AfterFunc(stopGrace, c.killCurrent)
@@ -710,7 +714,7 @@ func (c *Child) readLoop(r io.Reader) {
 				c.inboundMu.Lock()
 				c.inbound[key] = cancel
 				c.inboundMu.Unlock()
-				go c.answerRequest(ctx, key, idRaw, method, probe["params"])
+				go c.answerRequest(ctx, cancel, key, idRaw, method, probe["params"])
 				continue
 			}
 			if c.OnNotification == nil {
@@ -772,7 +776,13 @@ func (c *Child) readLoop(r io.Reader) {
 // the JSON-RPC response back under the request's own raw id, byte for byte.
 // Runs on its own goroutine. It removes its own inbound entry when the
 // handler returns, so a later cancel for this id names nothing.
-func (c *Child) answerRequest(ctx context.Context, key string, id json.RawMessage, method string, params json.RawMessage) {
+//
+// The request's own cancel func is deferred here for the same reason: readLoop
+// registers it for a later $/cancel_request, and nothing else ever releases it,
+// so without this every answered request leaks its context until the child
+// stops.
+func (c *Child) answerRequest(ctx context.Context, cancel context.CancelFunc, key string, id json.RawMessage, method string, params json.RawMessage) {
+	defer cancel()
 	defer func() {
 		c.inboundMu.Lock()
 		delete(c.inbound, key)

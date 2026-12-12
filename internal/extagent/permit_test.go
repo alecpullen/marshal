@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/interaction"
+	"marshal/internal/tools/policy"
 	"marshal/internal/tools/registry"
 )
 
@@ -992,5 +994,55 @@ func TestANestedSchemaDeclines(t *testing.T) {
 	}
 	if pending := f.state.PendingQuestion(); pending != nil {
 		t.Fatalf("a nested schema was asked as a question: %+v", pending)
+	}
+}
+
+// TestLocationTargetRelativeTraversalAndSymlinkAreExternal: a relative location
+// is placed where the tool would resolve it, against the workspace root. A
+// path that climbs out with "..", or one that reaches an outside directory
+// through a workspace symlink, is outside the workspace; only a location that
+// really lands inside it is inside.
+func TestLocationTargetRelativeTraversalAndSymlinkAreExternal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks and path separators differ on Windows")
+	}
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "outside.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	// A link the workspace holds, pointing at a directory that is not in it.
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Skipf("symlinks are unavailable here: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		path string
+		want policy.ShellScope
+	}{
+		{"a file below the root", "sub/file.go", policy.ShellScopeWorkspace},
+		{"the root itself", ".", policy.ShellScopeWorkspace},
+		{"one level up", "../outside.txt", policy.ShellScopeExternal},
+		{"beyond the workspace", "../../.ssh/authorized_keys", policy.ShellScopeExternal},
+		{"through a link out", "escape/outside.txt", policy.ShellScopeExternal},
+		{"an absolute path inside", filepath.Join(root, "sub", "file.go"), policy.ShellScopeWorkspace},
+		{"an absolute path outside", filepath.Join(outside, "outside.txt"), policy.ShellScopeExternal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := locationTarget(tc.path, root).Scope; got != tc.want {
+				t.Errorf("locationTarget(%q) = %q, want %q", tc.path, got, tc.want)
+			}
+		})
+	}
+
+	// A location that cannot be placed at all stays unknown, which policy
+	// treats as outside the workspace rather than assuming the best.
+	if got := locationTarget("sub/file.go", "").Scope; got != policy.ShellScopeUnknown {
+		t.Errorf("locationTarget with no root = %q, want unknown", got)
+	}
+	if got := locationTarget("", root).Scope; got != policy.ShellScopeUnknown {
+		t.Errorf("locationTarget with no path = %q, want unknown", got)
 	}
 }

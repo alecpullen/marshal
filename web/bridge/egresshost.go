@@ -57,12 +57,14 @@ type EgressSpec struct {
 }
 
 // EgressInjectSpec is one injected credential: Ref names the secret and
-// Format wraps its value, with "{value}" standing for it.
+// Format wraps its value, with "{value}" standing for it. AllowHTTP is the
+// workspace's opt-in for cleartext and non-443 injection.
 type EgressInjectSpec struct {
-	Host   string
-	Header string
-	Ref    string // vault:<path>
-	Format string // default "{value}"
+	Host      string
+	Header    string
+	Ref       string // vault:<path>
+	Format    string // default "{value}"
+	AllowHTTP bool
 }
 
 // egressAgent is the proxy's state for one agent.
@@ -452,7 +454,7 @@ func (f *Fleet) buildPolicy(ctx context.Context, spec EgressSpec) (allow []strin
 			slog.Default().Warn("webbridge: egress injection secret unavailable", "host", host, "ref", in.Ref, "err", err)
 			continue
 		}
-		inject[host] = EgressInjection{Header: in.Header, Value: injectionValue(in.Format, v)}
+		inject[host] = EgressInjection{Header: in.Header, Value: injectionValue(in.Format, v), AllowHTTP: in.AllowHTTP}
 	}
 	// Provider keys held in the vault become Authorization headers for the
 	// provider's host, for every workspace; the key never reaches the agent.

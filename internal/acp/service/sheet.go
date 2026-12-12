@@ -243,7 +243,7 @@ func activityOf(st *session.State) acpwire.SessionSheet {
 		// backend isolates even where the config would allow the network.
 		Sandbox: acpwire.SheetSandbox{
 			Backend:      sandbox.Backend,
-			AllowNetwork: st.Config.Tools.Shell.AllowNetwork,
+			AllowNetwork: st.ConfigSnapshot().Tools.Shell.AllowNetwork,
 		},
 	}
 }

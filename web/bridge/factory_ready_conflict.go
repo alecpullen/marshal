@@ -131,6 +131,7 @@ var factoryConflictEvents = map[string]bool{
 	"restack_conflict":           true,
 	factoryEventReadyConflicting: true,
 	factoryEventMergeConflict:    true,
+	factoryEventUpdateConflict:   true,
 }
 
 // factoryConflictStatus reads the item's journal for a conflict the factory

@@ -83,7 +83,7 @@ func bindDetachedResume(rt *app.Runtime, svc *service.Session, sessionID string,
 		if !r.Resume || rt.State == nil {
 			return
 		}
-		if !rt.State.Config.Watch.ResumeEnabled {
+		if !rt.State.ConfigSnapshot().Watch.ResumeEnabled {
 			return
 		}
 		if rt.State.SDDGate().Question != "" {

@@ -1,0 +1,456 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// laneRig is a factory with one lane, an effects double whose observation every
+// item shares, and a clock the test moves.
+type laneRig struct {
+	t     *testing.T
+	s     *FactoryStore
+	f     *loopEffects
+	c     *FactoryController
+	clock *scheduleClock
+}
+
+func newLaneRig(t *testing.T, lanes int) *laneRig {
+	t.Helper()
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: lanes}, ""); err != nil {
+		t.Fatalf("lanes: %v", err)
+	}
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	clock := &scheduleClock{at: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(s, f, clock.now)
+	t.Cleanup(func() { _ = c.Quiesce() })
+	c.admitAfterRecovery()
+	return &laneRig{t: t, s: s, f: f, c: c, clock: clock}
+}
+
+// finishedChecks is what the forge says once a head's checks have finished.
+func finishedChecks(at time.Time) FactoryObservation {
+	return FactoryObservation{BaseSHA: "base", CI: &FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: at}}
+}
+
+func (r *laneRig) tick() {
+	r.t.Helper()
+	if err := r.c.tick(context.Background()); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *laneRig) get(id string) FactoryItem {
+	r.t.Helper()
+	i, err := r.s.Get(id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return i
+}
+
+// holder is an item that holds the lane for as long as the test wants it to:
+// a live worker and an effect whose outcome is not known.
+func (r *laneRig) holder(name string) FactoryItem {
+	return scheduleFixture(r.t, r.c, r.s, name, r.clock.advance(time.Minute), scheduleUncertain)
+}
+
+// release gives the holder's lane back: it stops, and its worker parks.
+func (r *laneRig) release(id string) {
+	r.t.Helper()
+	cur := r.get(id)
+	if _, err := r.s.Update(id, "release", cur.Version, json.RawMessage(`{"release":true}`), func(dst *FactoryItem) error {
+		dst.State = "stopped"
+		for n := range dst.Workers {
+			dst.Workers[n].Parked = true
+		}
+		for n := range dst.Effects {
+			if dst.Effects[n].Status == "uncertain" {
+				dst.Effects[n].Status = "completed"
+			}
+		}
+		return nil
+	}, r.clock.advance(time.Second)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// started is an item whose implementer parked after publishing: when the
+// checks of its head finish it needs a lane to spawn its reviewer.
+func (r *laneRig) started(name string) FactoryItem {
+	return scheduleFixture(r.t, r.c, r.s, name, r.clock.advance(time.Minute), scheduleWaitingOnCI)
+}
+
+// unobserved keeps the item's forge read from happening until the clock moves
+// a day: the item is not derived on the passes in between.
+func (r *laneRig) unobserved(id string) {
+	r.c.obsMu.Lock()
+	defer r.c.obsMu.Unlock()
+	if r.c.obs.failing == nil {
+		r.c.obs.failing = map[string]*factoryObserveFailing{}
+	}
+	r.c.obs.failing[id] = &factoryObserveFailing{since: r.clock.at, count: 1, next: r.clock.at.Add(24 * time.Hour)}
+}
+
+func (r *laneRig) observed(id string) {
+	r.c.obsMu.Lock()
+	defer r.c.obsMu.Unlock()
+	delete(r.c.obs.failing, id)
+}
+
+func (r *laneRig) reviewerSpawned(id string) bool {
+	for _, e := range r.get(id).Effects {
+		if e.Kind == "spawn" && e.WorkerRole == "reviewer" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *laneRig) holdsLive(id string) bool {
+	for _, w := range r.get(id).Workers {
+		if !w.Parked {
+			return true
+		}
+	}
+	return false
+}
+
+// TestFactoryFreedLaneGoesToStartedItemNotQueuedItems is the production
+// starvation: the started item's checks have finished and it needs a lane for
+// its reviewer, but its forge read is not due on the pass a lane frees, while
+// the queued items ask on every pass. The lane must wait for the started item.
+func TestFactoryFreedLaneGoesToStartedItemNotQueuedItems(t *testing.T) {
+	r := newLaneRig(t, 1)
+	// The queued items were approved first, so only priority can put the
+	// started item ahead of them.
+	q1 := queueItem(t, r.c, r.s, "q1", r.clock.advance(time.Minute))
+	q2 := queueItem(t, r.c, r.s, "q2", r.clock.advance(time.Minute))
+	h := r.holder("holder")
+	s := r.started("started")
+	r.f.observation = finishedChecks(r.clock.at)
+
+	r.tick() // everyone asks for the one lane and the holder has it
+	for _, id := range []string{q1.ID, q2.ID, s.ID} {
+		if r.holdsLive(id) {
+			t.Fatalf("%s took a lane the holder had", r.get(id).Title)
+		}
+	}
+
+	// The lane frees on a pass where the started item is not read again.
+	r.release(h.ID)
+	r.unobserved(s.ID)
+	r.tick()
+	r.tick()
+	for _, q := range []FactoryItem{q1, q2} {
+		if got := r.get(q.ID); len(got.Workers) != 0 || len(got.Effects) != 0 {
+			t.Fatalf("%s started on the freed lane while a started item waited for it: %+v", got.Title, got.Effects)
+		}
+	}
+
+	// The started item's read comes round: it takes the lane.
+	r.observed(s.ID)
+	r.tick()
+	if !r.reviewerSpawned(s.ID) {
+		t.Fatalf("started item did not get its reviewer on the freed lane: %+v", r.get(s.ID).Effects)
+	}
+	r.tick()
+	for _, q := range []FactoryItem{q1, q2} {
+		if got := r.get(q.ID); len(got.Workers) != 0 {
+			t.Fatalf("%s started although the lane went to the started item", got.Title)
+		}
+	}
+}
+
+// TestFactoryLaneGoesToHigherRankedStartedItem: among started items the queue's
+// rank decides, even when the better ranked one is not read on this pass.
+func TestFactoryLaneGoesToHigherRankedStartedItem(t *testing.T) {
+	r := newLaneRig(t, 1)
+	h := r.holder("holder")
+	top := r.started("top")
+	low := r.started("low")
+	r.f.observation = finishedChecks(r.clock.at)
+	r.tick()
+
+	r.release(h.ID)
+	r.unobserved(top.ID)
+	r.tick()
+	if r.reviewerSpawned(low.ID) {
+		t.Fatal("the lower ranked started item took the lane the top one waits for")
+	}
+	r.observed(top.ID)
+	r.tick()
+	if !r.reviewerSpawned(top.ID) || r.reviewerSpawned(low.ID) {
+		t.Fatalf("top spawned=%v low spawned=%v, want only the top ranked", r.reviewerSpawned(top.ID), r.reviewerSpawned(low.ID))
+	}
+}
+
+// TestFactoryLaneGoesToHigherRankedQueuedItem: among queued items the rank
+// decides too, when the better ranked one is not read on this pass.
+func TestFactoryLaneGoesToHigherRankedQueuedItem(t *testing.T) {
+	r := newLaneRig(t, 1)
+	h := r.holder("holder")
+	top := queueItem(t, r.c, r.s, "top", r.clock.advance(time.Minute))
+	low := queueItem(t, r.c, r.s, "low", r.clock.advance(time.Minute))
+	r.tick() // both ask and wait
+
+	r.release(h.ID)
+	r.unobserved(top.ID)
+	r.tick()
+	if r.holdsLive(low.ID) {
+		t.Fatal("the lower ranked queued item started ahead of the top one")
+	}
+	r.observed(top.ID)
+	r.tick()
+	if !r.holdsLive(top.ID) || r.holdsLive(low.ID) {
+		t.Fatalf("top live=%v low live=%v, want only the top ranked", r.holdsLive(top.ID), r.holdsLive(low.ID))
+	}
+}
+
+// TestFactoryQueuedItemStartsWhenNoStartedItemWaits: priority is not a hold on
+// the queue. A started item that needs no lane (its checks are still running)
+// leaves the free lane to a queued item.
+func TestFactoryQueuedItemStartsWhenNoStartedItemWaits(t *testing.T) {
+	r := newLaneRig(t, 1)
+	s := r.started("started")
+	q := queueItem(t, r.c, r.s, "q", r.clock.advance(time.Minute))
+	// No CI evidence: the started item waits for checks, not for a lane.
+	r.tick()
+	if !r.holdsLive(q.ID) {
+		t.Fatalf("queued item did not start on a free lane: %+v", r.get(q.ID))
+	}
+	if r.reviewerSpawned(s.ID) {
+		t.Fatal("reviewer spawned without finished checks")
+	}
+}
+
+// TestFactoryLaneWantClearsWhenItStopsBeingTrue: a started item's remembered
+// want holds a lane back only while it stands. It does not outlive the item's
+// decision, a state change, or the time limit it was given.
+func TestFactoryLaneWantClearsWhenItStopsBeingTrue(t *testing.T) {
+	setup := func(t *testing.T) (*laneRig, FactoryItem, FactoryItem, FactoryItem) {
+		r := newLaneRig(t, 1)
+		h := r.holder("holder")
+		s := r.started("started")
+		q := queueItem(t, r.c, r.s, "q", r.clock.advance(time.Minute))
+		r.f.observation = finishedChecks(r.clock.at)
+		r.tick()
+		if !r.c.factoryLaneWanted(r.get(s.ID)) {
+			t.Fatal("the started item's want was not remembered")
+		}
+		r.release(h.ID)
+		r.unobserved(s.ID)
+		r.tick()
+		if r.holdsLive(q.ID) {
+			t.Fatal("queued item started ahead of the started item's want")
+		}
+		return r, h, s, q
+	}
+	t.Run("a decision", func(t *testing.T) {
+		r, _, s, q := setup(t)
+		cur := r.get(s.ID)
+		if _, err := r.s.Update(s.ID, "ask", cur.Version, json.RawMessage(`{"ask":true}`), func(dst *FactoryItem) error {
+			factoryDecision(dst, "question", "which one?", r.clock.at)
+			return nil
+		}, r.clock.advance(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		r.tick()
+		if !r.holdsLive(q.ID) {
+			t.Fatal("a want outlived the decision that stopped the item")
+		}
+	})
+	t.Run("a state change", func(t *testing.T) {
+		r, _, s, q := setup(t)
+		cur := r.get(s.ID)
+		if _, err := r.s.Update(s.ID, "move", cur.Version, json.RawMessage(`{"move":true}`), func(dst *FactoryItem) error {
+			dst.State = "needs_input"
+			return nil
+		}, r.clock.advance(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		r.tick()
+		if !r.holdsLive(q.ID) {
+			t.Fatal("a want outlived the state it was made in")
+		}
+	})
+	t.Run("the time limit", func(t *testing.T) {
+		r, _, s, q := setup(t)
+		r.clock.advance(r.c.factoryLaneWantTTL(r.get(s.ID)) + time.Second)
+		if r.c.factoryLaneWanted(r.get(s.ID)) {
+			t.Fatal("a want that was not renewed still stands after its time limit")
+		}
+		r.tick()
+		if !r.holdsLive(q.ID) {
+			t.Fatal("an expired want still held the lane back")
+		}
+	})
+	t.Run("a different step", func(t *testing.T) {
+		// The checks run again: the item is back to waiting for CI, which is
+		// no lane's business, so the queue may use the free lane.
+		r, _, s, q := setup(t)
+		r.observed(s.ID)
+		r.f.observation = FactoryObservation{BaseSHA: "base", CI: &FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: r.clock.at, Checks: []FactoryCheck{{Key: FactoryCheckKey{Name: "ci"}, SHA: "head", Status: "in_progress"}}}}
+		r.c.obsMu.Lock()
+		r.c.obs.laneWants[s.ID] = factoryLaneWant{state: r.get(s.ID).State, at: r.clock.at}
+		r.c.obsMu.Unlock()
+		r.tick()
+		if r.c.factoryLaneWanted(r.get(s.ID)) {
+			t.Fatal("the want was kept although the item no longer needs a lane")
+		}
+		if !r.holdsLive(q.ID) {
+			t.Fatal("queued item did not start although the started item no longer needs a lane")
+		}
+	})
+	t.Run("the lane taken", func(t *testing.T) {
+		r, _, s, q := setup(t)
+		r.observed(s.ID)
+		r.tick()
+		if !r.reviewerSpawned(s.ID) {
+			t.Fatal("the started item did not take the lane")
+		}
+		if r.c.factoryLaneWanted(r.get(s.ID)) {
+			t.Fatal("the want was kept after the item got its lane")
+		}
+		if r.holdsLive(q.ID) {
+			t.Fatal("queued item started on the lane the started item took")
+		}
+	})
+}
+
+// TestFactoryNotAlongsideStillRefusesAndDoesNotHoldBackOthers: a started item
+// whose partner holds a lane is refused as it always was, and, since it could
+// not use a free lane, its want does not keep the lane from a queued item.
+func TestFactoryNotAlongsideStillRefusesAndDoesNotHoldBackOthers(t *testing.T) {
+	r := newLaneRig(t, 2)
+	partner := r.holder("partner")
+	other := r.holder("other")
+	s := r.started("started")
+	q := queueItem(t, r.c, r.s, "q", r.clock.advance(time.Minute))
+	cur := r.get(s.ID)
+	if _, err := r.s.Update(s.ID, "edge", cur.Version, json.RawMessage(`{"edge":true}`), func(dst *FactoryItem) error {
+		dst.NotAlongside = []string{partner.ID}
+		return nil
+	}, r.clock.advance(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	r.f.observation = finishedChecks(r.clock.at)
+	r.tick() // both lanes are held: the started item wants one
+	if !r.c.factoryLaneWanted(r.get(s.ID)) {
+		t.Fatal("the started item's want was not remembered")
+	}
+
+	// The want stands but cannot be served, because the partner holds a lane.
+	r.release(other.ID)
+	r.unobserved(s.ID)
+	r.tick()
+	if !r.holdsLive(q.ID) {
+		t.Fatal("a want that cannot be served beside its partner held a free lane back from the queue")
+	}
+}
+
+// TestFactoryNotAlongsideStartedItemStillWaitsForItsPartner: a free lane does
+// not let a started item spawn while its not-alongside partner holds one.
+func TestFactoryNotAlongsideStartedItemStillWaitsForItsPartner(t *testing.T) {
+	r := newLaneRig(t, 2)
+	partner := r.holder("partner")
+	s := r.started("started")
+	cur := r.get(s.ID)
+	if _, err := r.s.Update(s.ID, "edge", cur.Version, json.RawMessage(`{"edge":true}`), func(dst *FactoryItem) error {
+		dst.NotAlongside = []string{partner.ID}
+		return nil
+	}, r.clock.advance(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	r.f.observation = finishedChecks(r.clock.at)
+	r.tick()
+	r.tick()
+	if r.reviewerSpawned(s.ID) {
+		t.Fatal("started item spawned beside its not-alongside partner")
+	}
+	r.release(partner.ID)
+	r.tick()
+	if !r.reviewerSpawned(s.ID) {
+		t.Fatalf("started item did not spawn once its partner let go: %+v", r.get(s.ID).Effects)
+	}
+}
+
+// TestFactoryWaitingForALaneRecordsEvidenceOnce: an item whose derived step has
+// no lane keeps the new CI evidence in its round, once, without a prepared lane
+// effect, and says it waits for the lane rather than for its checks.
+func TestFactoryWaitingForALaneRecordsEvidenceOnce(t *testing.T) {
+	r := newLaneRig(t, 1)
+	r.holder("holder")
+	s := r.started("started")
+	r.f.observation = finishedChecks(r.clock.at)
+	before := r.get(s.ID)
+	if before.Rounds[0].CI != nil {
+		t.Fatal("fixture already carries CI evidence")
+	}
+
+	r.tick()
+	first := r.get(s.ID)
+	if first.Rounds[0].CI == nil || !first.Rounds[0].CI.Complete {
+		t.Fatalf("the finished checks were not recorded while waiting for a lane: %+v", first.Rounds[0].CI)
+	}
+	if len(first.Effects) != len(before.Effects) {
+		t.Fatalf("effects = %+v, want no prepared effect while there is no lane", first.Effects)
+	}
+	if factoryHoldsLane(first) {
+		t.Fatal("waiting for a lane counts as holding one")
+	}
+	if first.Version != before.Version+1 {
+		t.Fatalf("version %d -> %d, want one write", before.Version, first.Version)
+	}
+
+	// The same checks read again, later: the item says the same thing, so
+	// nothing is written.
+	for n := 0; n < 3; n++ {
+		r.clock.advance(time.Minute)
+		r.f.observation = finishedChecks(r.clock.at)
+		r.tick()
+	}
+	if again := r.get(s.ID); again.Version != first.Version {
+		t.Fatalf("version %d -> %d, want no write while nothing changed", first.Version, again.Version)
+	}
+
+	if on, _ := r.c.factoryWaitingOn(r.get(s.ID), r.clock.at); on != contract.FactoryWaitingLane {
+		t.Fatalf("waitingOn = %q, want lane", on)
+	}
+	entry := r.c.Queue().Items
+	var found bool
+	for _, e := range entry {
+		if e.ItemID == s.ID {
+			found = true
+			if e.Waiting != "lane" {
+				t.Fatalf("queue says %q, want lane", e.Waiting)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("started item missing from the queue")
+	}
+}
+
+// TestFactoryFreshItemWaitingForALaneRecordsNothing: a queued item that has not
+// started keeps nothing while it waits, so its base is fixed when it starts.
+func TestFactoryFreshItemWaitingForALaneRecordsNothing(t *testing.T) {
+	r := newLaneRig(t, 1)
+	r.holder("holder")
+	q := queueItem(t, r.c, r.s, "q", r.clock.advance(time.Minute))
+	before := r.get(q.ID)
+	r.tick()
+	r.tick()
+	if after := r.get(q.ID); after.Version != before.Version || after.BaseSHA != "" {
+		t.Fatalf("queued item recorded something while waiting: version %d -> %d, base %q", before.Version, after.Version, after.BaseSHA)
+	}
+}

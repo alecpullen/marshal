@@ -3010,6 +3010,36 @@ func TestBuildSubagentFactorySeedsChildSessionContext(t *testing.T) {
 	}
 }
 
+func TestSubagentFactoryPinsAskCeilingWhenParentInAsk(t *testing.T) {
+	cfg := config.Default()
+	cfg.Agent.Mode = interaction.ModeAsk
+	parentState := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
+	if got := parentState.InteractionState().Mode; got != interaction.ModeAsk {
+		t.Fatalf("precondition: parent mode = %q, want ask", got)
+	}
+
+	factory, _ := buildSubagentFactory(cfg, parentState, nil, registry.New(), nil, "m", nil, nil, nil, 0, pricing.ModelPricing{})
+	_, childState, err := factory(agent.SubagentRequest{})
+	if err != nil {
+		t.Fatalf("factory: %v", err)
+	}
+	if got := childState.InteractionState().Mode; got != interaction.ModeAsk {
+		t.Fatalf("child mode = %q, want ask", got)
+	}
+
+	// Even if the parent later grants Act + Auto, an Ask-spawned child must
+	// remain read-only for its lifetime.
+	act := interaction.ModeAct
+	auto := true
+	if _, err := parentState.ApplyInteraction(interaction.Patch{Mode: &act, Auto: &auto}); err != nil {
+		t.Fatalf("ApplyInteraction(act+auto): %v", err)
+	}
+	got := childState.InteractionState()
+	if got.Mode != interaction.ModeAsk || got.Auto {
+		t.Fatalf("Ask-spawned child escalated after parent switched to Act+Auto: %+v", got)
+	}
+}
+
 func TestBuildSubagentFactoryCustomAgentSamplingOverrides(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
@@ -4006,7 +4036,7 @@ func TestPipelineRoleRunnerGetsRollover(t *testing.T) {
 		t.Helper()
 		cfg := config.Default()
 		cfg.Project.Name = "role-runner-rollover-test"
-			cfg.Privacy.RemoteProvidersAllowed = true
+		cfg.Privacy.RemoteProvidersAllowed = true
 		cfg.Providers = map[string]config.ProviderConfig{
 			"local": {Type: "openai_compatible", BaseURL: "http://local/v1", APIKey: "k"},
 		}
@@ -5851,5 +5881,82 @@ func TestNewWorkerActorIDIsUnique(t *testing.T) {
 		if !strings.HasPrefix(id, "pipeline-") {
 			t.Fatalf("newWorkerActorID = %q, want a pipeline- prefix", id)
 		}
+	}
+}
+
+// TestAgentRunFallsBackToBuiltinRoleWhenPassedAsAgentName pins the fix for a
+// production postmortem: agent.run was called with agent="reviewer" (a built-in
+// role, not a configured custom agent) and the whole dispatch was refused with
+// "custom agent not found", even though the caller had simply named the role.
+func TestAgentRunFallsBackToBuiltinRoleWhenPassedAsAgentName(t *testing.T) {
+	cfg := config.Default()
+	root := t.TempDir()
+	parentState := session.New(cfg, root, time.Unix(100, 0), session.Persistence{})
+	router := routing.NewStaticRouter(routing.Config{
+		DefaultModel:  "ollama/default-model",
+		ReviewerModel: "ollama/reviewer-model",
+		// buildModelSpec resolves a "<provider>/<model>" reference only for a
+		// provider whose base URL is known, so the two slots need one.
+		ProviderBaseURLs: map[string]string{"ollama": "http://127.0.0.1:11434"},
+	})
+
+	factory, resolver := buildSubagentFactoryWithLock(cfg, parentState, nil, registry.New(), nil,
+		"ollama/default-model", router, nil, nil, 0, pricing.ModelPricing{}, &swarm.WriteLock{},
+		native.Options{WorkspaceRoot: root}, nil, nil)
+
+	req := subagentRequestForSharing(parentState)
+	req.Agent = "reviewer"
+	req.Role = ""
+
+	// The consent preview resolves the reviewer slot instead of failing the
+	// call before the user is ever asked.
+	preview, err := resolver(req)
+	if err != nil {
+		t.Fatalf("the model preview rejected a built-in role name in agent: %v", err)
+	}
+	if preview.Model != "reviewer-model" {
+		t.Fatalf("preview model = %q, want the reviewer role's model", preview.Model)
+	}
+
+	// The child itself resolves through the same role, rather than aborting the
+	// dispatch with "custom agent not found".
+	child, _, err := factory(req)
+	if err != nil {
+		t.Fatalf("the factory rejected a built-in role name in agent: %v", err)
+	}
+	if child.Model != "reviewer-model" {
+		t.Fatalf("child model = %q, want the reviewer role's model", child.Model)
+	}
+
+	// An unbound role falls back to the factory's default model rather than
+	// failing, which is exactly what an explicit `role` naming an unbound slot
+	// does today.
+	req.Agent = "general"
+	preview, err = resolver(req)
+	if err != nil {
+		t.Fatalf("the model preview rejected the general role: %v", err)
+	}
+	if preview.Model != "ollama/default-model" {
+		t.Fatalf("preview model for general = %q, want the factory default", preview.Model)
+	}
+
+	// A name that is neither a custom agent nor a built-in role still fails
+	// clearly: the fallback must not swallow a real typo.
+	req.Agent = "no-such-agent"
+	if _, err := resolver(req); err == nil || !strings.Contains(err.Error(), "custom agent") {
+		t.Fatalf("preview for an unknown agent = %v, want a custom-agent rejection", err)
+	}
+	if _, _, err := factory(req); err == nil || !strings.Contains(err.Error(), "custom agent") {
+		t.Fatalf("factory for an unknown agent = %v, want a custom-agent rejection", err)
+	}
+
+	// An explicit role keeps `agent` strictly a custom-agent name: the two
+	// parameters are never mixed, so an unresolvable name still fails loudly
+	// instead of being silently reinterpreted as a role.
+	req.Agent = "reviewer"
+	req.Role = routing.RoleImplementer
+	req.Model = ""
+	if _, err := resolver(req); err == nil || !strings.Contains(err.Error(), "custom agent") {
+		t.Fatalf("preview with both agent and role = %v, want the custom-agent rejection", err)
 	}
 }

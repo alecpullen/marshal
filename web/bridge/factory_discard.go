@@ -290,8 +290,10 @@ func (s *FactoryStore) Discard(req FactoryDiscardRequest, p *factoryPrincipal, n
 			if replayErr != nil {
 				return nil, replayErr
 			}
-			// A repeat of this call: this item was already discarded, and its
-			// stored record is the answer.
+			// A repeat of this call: this item was already discarded, and the
+			// item that request answers is the result. Compaction may have
+			// removed the request's record, so that is the item at its current
+			// version, not necessarily the one the request produced.
 			out[at] = written
 			continue
 		}

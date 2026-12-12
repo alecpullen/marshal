@@ -2,14 +2,17 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"marshal/internal/agent/agenttest"
 	"marshal/internal/app/config"
+	"marshal/internal/app/session"
 	"marshal/internal/interaction"
 	"marshal/internal/llm/schema"
+	"marshal/internal/subagentwork"
 	"marshal/internal/tools/native"
 	"marshal/internal/tools/policy"
 	"marshal/internal/tools/registry"
@@ -248,5 +251,267 @@ func TestPlanModeAllowsAskUser(t *testing.T) {
 	}
 	if task.Summary != "Planned." {
 		t.Fatalf("Summary = %q", task.Summary)
+	}
+}
+
+func TestBuildToolDefinitionsAskModeFiltersActOnlyTools(t *testing.T) {
+	state := newTestState(t)
+	ask := interaction.ModeAsk
+	if _, err := state.ApplyInteraction(interaction.Patch{Mode: &ask}); err != nil {
+		t.Fatalf("ApplyInteraction(ask): %v", err)
+	}
+
+	reg := registry.New()
+	webCfg := config.Default()
+	webCfg.Web.Enabled = true
+	webCfg.Web.SearchURL = "https://search.invalid"
+	if err := native.RegisterAll(reg, native.Options{
+		WorkspaceRoot: state.WorkingDir,
+		SessionState:  state,
+		CommandRunner: &fakeCommandRunner{},
+		Config:        webCfg,
+	}); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	noop := func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+		return registry.ToolResult{}, nil
+	}
+	for _, tl := range []registry.Tool{
+		{Name: "skill.load", Risk: registry.RiskReadOnly, Handler: noop},
+		{Name: "agent.run", Risk: registry.RiskWorkspaceWrite, Handler: noop},
+		{Name: "agent.await", Risk: registry.RiskReadOnly, Handler: noop},
+		{Name: "agent.kill", Risk: registry.RiskReadOnly, Handler: noop},
+		{Name: "agent.steer", Risk: registry.RiskReadOnly, Handler: noop},
+		{Name: "agent.integrate", Risk: registry.RiskWorkspaceWrite, Handler: noop},
+		{Name: "agent.discard", Risk: registry.RiskDestructive, Handler: noop},
+		{Name: "mcp.github.create_issue", Risk: registry.RiskWorkspaceWrite, Handler: noop},
+		{Name: "mcp.docs.search", Risk: registry.RiskReadOnly, Handler: noop},
+	} {
+		if err := reg.Register(tl); err != nil {
+			t.Fatalf("register %s: %v", tl.Name, err)
+		}
+	}
+
+	r := NewRunner(&agenttest.ScriptedProvider{}, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.NativeTools = true
+
+	// Even if shell.sudo and config.read are loaded via tools.select, only
+	// read-only config.read may appear in Ask mode.
+	state.AddLoadedToolNames([]string{"config.read", "shell.sudo"})
+
+	defs := r.buildToolDefinitions()
+	seen := make(map[string]bool, len(defs))
+	for _, d := range defs {
+		seen[d.Name] = true
+	}
+
+	for _, want := range []string{
+		"file_read", "repo_search", "git_status", "git_diff", "git_log", "git_blame",
+		"shell_run", "todo_write", "question_ask", "mode_request", "tools_select",
+		"config_read", "skill_load", "agent_run", "agent_await", "agent_kill", "agent_steer",
+		"mcp_docs_search",
+	} {
+		if !seen[want] {
+			t.Errorf("Ask mode buildToolDefinitions missing %q", want)
+		}
+	}
+	for _, notWant := range []string{
+		"file_write", "file_edit", "file_write_patch", "test_run",
+		"workspace_worktree", "workspace_finish",
+		"agent_integrate", "agent_discard",
+		"web_fetch", "web_search", "shell_sudo", "mcp_github_create_issue",
+	} {
+		if seen[notWant] {
+			t.Errorf("Ask mode buildToolDefinitions unexpectedly exposed Act-only tool %q", notWant)
+		}
+	}
+
+	// Switching to Act exposes the Act tools without rebuilding the runner.
+	act := interaction.ModeAct
+	if _, err := state.ApplyInteraction(interaction.Patch{Mode: &act}); err != nil {
+		t.Fatalf("ApplyInteraction(act): %v", err)
+	}
+	actDefs := r.buildToolDefinitions()
+	actSeen := make(map[string]bool, len(actDefs))
+	for _, d := range actDefs {
+		actSeen[d.Name] = true
+	}
+	for _, want := range []string{"file_write", "file_edit", "web_fetch", "agent_integrate", "agent_discard", "mcp_github_create_issue"} {
+		if !actSeen[want] {
+			t.Errorf("Act mode buildToolDefinitions missing %q", want)
+		}
+	}
+}
+
+func TestAskModeAgentRunAllowsSharedAndDeniesIsolated(t *testing.T) {
+	state := newTestState(t)
+	ask := interaction.ModeAsk
+	if _, err := state.ApplyInteraction(interaction.Patch{Mode: &ask}); err != nil {
+		t.Fatalf("ApplyInteraction(ask): %v", err)
+	}
+
+	reg := registry.New()
+	if err := reg.Register(registry.Tool{
+		Name: "file.read", Risk: registry.RiskReadOnly,
+		Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+		Handler: func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+			return registry.ToolResult{Summary: "read", Content: "ok"}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(registry.Tool{
+		Name: "file.write", Risk: registry.RiskWorkspaceWrite,
+		Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+		Handler: func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+			return registry.ToolResult{Summary: "wrote"}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotReqs []SubagentRequest
+	var childModes []interaction.Mode
+	factory := func(req SubagentRequest) (*Runner, *session.State, error) {
+		gotReqs = append(gotReqs, req)
+		childState := session.New(state.Config, state.WorkingDir, time.Now(), session.Persistence{},
+			session.WithDepth(state.SubagentDepth()+1),
+			session.WithInteractionOwner(state, interaction.Ceiling{System: true}))
+		childModes = append(childModes, childState.InteractionState().Mode)
+		return &Runner{}, childState, nil
+	}
+	if err := reg.Register(NewSubagentTool(factory, nil, reg, state,
+		WithSubagentExec(func(context.Context, *Runner, string) (string, string, error) {
+			return "child findings", "", nil
+		}),
+	)); err != nil {
+		t.Fatal(err)
+	}
+
+	pol := policy.NewEngine(&config.Config{}, nil)
+	pol.WithRegistry(reg)
+
+	p := &agenttest.ScriptedProvider{
+		Responses: []string{"", "", "Review complete."},
+		ToolCalls: [][]schema.ToolCall{
+			// 1. Omitted workspace (defaults to isolated) must be denied.
+			{{ID: "c1", Name: "agent_run", Args: json.RawMessage(`{"prompt":"check","description":"isolated attempt"}`)}},
+			// 2. Explicit shared workspace must be admitted.
+			{{ID: "c2", Name: "agent_run", Args: json.RawMessage(`{"prompt":"check","description":"shared attempt","workspace":"shared"}`)}},
+			nil,
+		},
+		FinishReasons: []string{"tool_calls", "tool_calls", "stop"},
+	}
+
+	r := NewRunner(p, reg, pol, state, "test-model")
+	r.NativeTools = true
+	r.SetForceClass(string(ClassQuestion))
+
+	task, err := r.RunTask(context.Background(), "review the repo")
+	if err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if task.Summary != "Review complete." {
+		t.Fatalf("Summary = %q", task.Summary)
+	}
+
+	// Verify file_write was filtered from every Ask-mode request, while agent_run stayed available.
+	for i, req := range p.Requests {
+		for _, td := range req.Tools {
+			if td.Name == "file_write" {
+				t.Fatalf("request %d exposed file_write in Ask mode", i)
+			}
+		}
+	}
+	// Verify prompt prefix stability across Ask-mode steps.
+	assertPrefixStable(t, p.Requests)
+
+	// Verify step 1 was denied and step 2 spawned exactly one shared Ask-mode child.
+	if len(gotReqs) != 1 {
+		t.Fatalf("factory calls = %d, want 1 (only the shared dispatch)", len(gotReqs))
+	}
+	if gotReqs[0].Binding.Mode != subagentwork.ModeShared {
+		t.Fatalf("child binding mode = %q, want %q", gotReqs[0].Binding.Mode, subagentwork.ModeShared)
+	}
+	if len(childModes) != 1 || childModes[0] != interaction.ModeAsk {
+		t.Fatalf("child modes = %v, want [ask]", childModes)
+	}
+	// Verify the denial message reached request 1.
+	var sawDenial bool
+	for _, m := range p.Requests[1].Messages {
+		if strings.Contains(m.Content, "this tool requires Act") {
+			sawDenial = true
+			break
+		}
+	}
+	if !sawDenial {
+		t.Fatal("expected isolated agent.run denial in second provider request")
+	}
+}
+
+func TestAskModeMidTurnSwitchToActUpdatesToolDefinitions(t *testing.T) {
+	state := newTestState(t)
+	ask := interaction.ModeAsk
+	if _, err := state.ApplyInteraction(interaction.Patch{Mode: &ask}); err != nil {
+		t.Fatalf("ApplyInteraction(ask): %v", err)
+	}
+
+	reg := registry.New()
+	if err := reg.Register(registry.Tool{
+		Name: "file.read", Risk: registry.RiskReadOnly,
+		Schema: json.RawMessage(`{"type":"object"}`),
+		Handler: func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+			// Simulate mode.request granting Act mid-turn before next provider call.
+			act := interaction.ModeAct
+			_, _ = state.ApplyInteraction(interaction.Patch{Mode: &act})
+			return registry.ToolResult{Summary: "ok"}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(registry.Tool{
+		Name: "file.write", Risk: registry.RiskWorkspaceWrite,
+		Schema: json.RawMessage(`{"type":"object"}`),
+		Handler: func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+			return registry.ToolResult{Summary: "wrote"}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &agenttest.ScriptedProvider{
+		Responses:     []string{"", "Done."},
+		ToolCalls:     [][]schema.ToolCall{{{ID: "c1", Name: "file_read", Args: json.RawMessage(`{}`)}}, nil},
+		FinishReasons: []string{"tool_calls", "stop"},
+	}
+
+	r := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.NativeTools = true
+	r.SetForceClass(string(ClassQuestion))
+
+	if _, err := r.RunTask(context.Background(), "inspect and switch"); err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if len(p.Requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(p.Requests))
+	}
+
+	hasTool := func(defs []schema.ToolDefinition, name string) bool {
+		for _, d := range defs {
+			if d.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	if hasTool(p.Requests[0].Tools, "file_write") {
+		t.Fatal("request 0 (Ask) should omit file_write")
+	}
+	if !hasTool(p.Requests[1].Tools, "file_write") {
+		t.Fatal("request 1 (after Act grant) should expose file_write")
+	}
+	// System prompt at messages[0] stays byte-identical across the mid-turn switch.
+	if p.Requests[0].Messages[0].Content != p.Requests[1].Messages[0].Content {
+		t.Fatal("mid-turn mode switch rewrote messages[0]")
 	}
 }

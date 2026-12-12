@@ -155,6 +155,16 @@ func factoryPublishExpected(item FactoryItem) string {
 	return expected
 }
 
+// ObserveWorkers reads the item's workers from the fleet alone: which run, and
+// whether their turns and active work are idle. It makes no forge API call, so
+// the scheduler can ask it while the forge is paused.
+func (f *factoryEffects) ObserveWorkers(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
+	if f.fleet == nil || f.workers == nil {
+		return FactoryObservation{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return f.workers.Observe(ctx, item)
+}
+
 func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
 	if f.fleet == nil {
 		return FactoryObservation{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
@@ -217,11 +227,12 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			// conflicts with it, which is the one case that merges it. A read
 			// that fails leaves it empty, and the item waits as it did before
 			// the conflict was known to mean anything.
-			if p.State == "open" && (p.Mergeable == "conflicting" || factoryConflictRepairOwed(item)) && f.fleet.git != nil {
+			if p.State == "open" && (p.Mergeable == "conflicting" || factoryConflictRepairOwed(item) || factoryUpdateAwaited(item)) && f.fleet.git != nil {
 				if sha, e := f.targetHead(ctx, item, repo, cred); e == nil {
 					o.TargetHead = sha
 				}
 			}
+			o.BaseAdvance = f.baseAdvance(ctx, item, p, o.RemoteHead)
 		}
 	} else if item.Branch != "" {
 		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)
@@ -245,6 +256,29 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 	}
 	return o, nil
+}
+
+// baseAdvance asks the bridge's git whether the base the forge reports for the
+// item's delivery PR descends from the base the journal recorded, when that is
+// the only way the pull request differs from the record
+// (factoryBaseAdvanceCandidate). The question costs a refresh of the
+// repository's mirror, so it is asked only where the answer can be used: on an
+// item that is stopped on nothing and has no step in flight, which is the only
+// state advanceFactory reads the pull request's base in. Once the base is
+// recorded the candidate no longer holds, and nothing is asked again until the
+// target moves under another publish.
+func (f *factoryEffects) baseAdvance(ctx context.Context, item FactoryItem, p FactoryPR, remoteHead string) *FactoryBaseAdvance {
+	if f.git == nil || item.Decision != nil {
+		return nil
+	}
+	if n := len(item.Effects); n > 0 && item.Effects[n-1].Status != "completed" {
+		return nil
+	}
+	from, ok := factoryBaseAdvanceCandidate(item, p, remoteHead)
+	if !ok || !f.git.BaseAdvanced(ctx, item, from, p.BaseSHA) {
+		return nil
+	}
+	return &FactoryBaseAdvance{From: from, To: p.BaseSHA}
 }
 
 // targetHead reads the head of the item's approved target branch from the
@@ -512,6 +546,8 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the restack replayed the reviewed patches"}
 			}
 		}
+	case "update":
+		return f.update(ctx, item, e)
 	case "implement", "review":
 		o, err := f.workers.Execute(ctx, item, e)
 		if err != nil {

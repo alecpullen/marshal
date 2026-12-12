@@ -109,7 +109,20 @@ func ResolveProfile(projectDir string, override RuntimeProfile, buildVersion str
 // false when no usable image was found; the string always explains what
 // happened, so the UI can tell the operator why they got the default.
 func devcontainerImage(projectDir string) (image, reason string, ok bool) {
-	path := filepath.Join(projectDir, ".devcontainer", "devcontainer.json")
+	// The checkout is the agent's own working directory, so both the
+	// .devcontainer directory and the file in it are agent-controlled: a
+	// symlink at either must not turn this read into a read of an arbitrary
+	// file on the host. The size is bounded too, because the file is parsed in
+	// memory and a devcontainer.json is small.
+	dir := filepath.Join(projectDir, ".devcontainer")
+	if dfi, err := os.Lstat(dir); err != nil || !dfi.IsDir() {
+		return "", "", false
+	}
+	path := filepath.Join(dir, "devcontainer.json")
+	fi, err := os.Lstat(path)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() || fi.Size() > maxRepoTemplateBytes {
+		return "", "", false
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", "", false

@@ -8480,6 +8480,7 @@ class FactoryConfig {
     required this.ciWaitSeconds,
     this.implementerSubagents,
     this.reviewerSubagents,
+    this.followUpReviewerRouting,
   });
 
   final String repoID;
@@ -8506,6 +8507,11 @@ class FactoryConfig {
   /// keeps its bytes.
   final FactorySubagentOverrides? implementerSubagents;
   final FactorySubagentOverrides? reviewerSubagents;
+  /// FollowUpReviewerRouting is the optional route for second and later
+  /// complete reviews under the same approval revision. When empty or unset,
+  /// follow-up reviews fall back to ReviewerRouting. It is omitted when empty,
+  /// so journals written before it existed keep their bytes.
+  final Object? followUpReviewerRouting;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -8535,6 +8541,7 @@ class FactoryConfig {
         json['reviewerSubagents'],
         FactorySubagentOverrides.fromJson,
       ),
+      followUpReviewerRouting: json['followUpReviewerRouting'],
     );
   }
 
@@ -8562,6 +8569,9 @@ class FactoryConfig {
     }
     if (reviewerSubagents != null) {
       json['reviewerSubagents'] = reviewerSubagents!.toJson();
+    }
+    if (followUpReviewerRouting != null) {
+      json['followUpReviewerRouting'] = followUpReviewerRouting;
     }
     return json;
   }
@@ -10158,6 +10168,8 @@ class FactoryCommand {
     this.completion,
     this.queue,
     this.settingsVersion,
+    this.head,
+    this.followUpReviewerRouting,
   });
 
   final String requestID;
@@ -10196,6 +10208,17 @@ class FactoryCommand {
   /// has changed since review; an approval that omits it — a legacy client,
   /// or a command replayed from an older journal — proceeds as it always did.
   final String? settingsVersion;
+  /// Head is the head an adoption names, when the caller named one: the
+  /// command adopts the head the forge reports, and the apply refuses when
+  /// that is not this one, so a person who confirmed one head never has
+  /// another adopted under it (factory-manager design D5). Every other kind
+  /// leaves it empty, so a command those kinds do not carry marshals as it
+  /// always did.
+  final String? head;
+  /// FollowUpReviewerRouting optionally updates the follow-up reviewer route on
+  /// retry. Every other kind leaves it nil, so commands that do not carry it
+  /// marshal as they always did.
+  final Object? followUpReviewerRouting;
 
   factory FactoryCommand.fromJson(Map<String, dynamic> json) {
     return FactoryCommand(
@@ -10226,6 +10249,8 @@ class FactoryCommand {
         FactoryQueueCommand.fromJson,
       ),
       settingsVersion: json['settingsVersion'] as String?,
+      head: json['head'] as String?,
+      followUpReviewerRouting: json['followUpReviewerRouting'],
     );
   }
 
@@ -10253,6 +10278,12 @@ class FactoryCommand {
     }
     if (settingsVersion != null) {
       json['settingsVersion'] = settingsVersion;
+    }
+    if (head != null) {
+      json['head'] = head;
+    }
+    if (followUpReviewerRouting != null) {
+      json['followUpReviewerRouting'] = followUpReviewerRouting;
     }
     return json;
   }
@@ -10875,10 +10906,12 @@ class FactoryEffectiveRouting {
   const FactoryEffectiveRouting({
     this.implementer,
     this.reviewer,
+    this.followUpReviewer,
   });
 
   final FactoryEffectiveRoute? implementer;
   final FactoryEffectiveRoute? reviewer;
+  final FactoryEffectiveRoute? followUpReviewer;
 
   factory FactoryEffectiveRouting.fromJson(Map<String, dynamic> json) {
     return FactoryEffectiveRouting(
@@ -10888,6 +10921,10 @@ class FactoryEffectiveRouting {
       ),
       reviewer: _objectOrNull(
         json['reviewer'],
+        FactoryEffectiveRoute.fromJson,
+      ),
+      followUpReviewer: _objectOrNull(
+        json['followUpReviewer'],
         FactoryEffectiveRoute.fromJson,
       ),
     );
@@ -10900,6 +10937,9 @@ class FactoryEffectiveRouting {
     }
     if (reviewer != null) {
       json['reviewer'] = reviewer!.toJson();
+    }
+    if (followUpReviewer != null) {
+      json['followUpReviewer'] = followUpReviewer!.toJson();
     }
     return json;
   }
@@ -11946,6 +11986,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.actions,
   });
 
   /// ItemID is the item this status describes.
@@ -11991,6 +12032,14 @@ class FactoryItemStatus {
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// Actions is the command kinds this item admits now, in a fixed order
+  /// (factory-manager design D4). It is derived by probing each kind against
+  /// the same rules the controller refuses by, so an action offered here is
+  /// never refused for the item's state, and an action absent here is one the
+  /// item does not take. The vocabulary is closed and shared with the
+  /// controller: retry, stop, reconcile, drop_need, adopt_head, recover,
+  /// discard, approve, answer, accept.
+  final List<String>? actions;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -12014,6 +12063,10 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      actions: _listOrNull(
+        json['actions'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -12049,6 +12102,9 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (actions != null) {
+      json['actions'] = actions!;
+    }
     return json;
   }
 }
@@ -12144,6 +12200,40 @@ class FactoryStatuses {
   }
 }
 
+/// FactoryProviderPause is one model provider the factory has paused.
+class FactoryProviderPause {
+  const FactoryProviderPause({
+    required this.provider,
+    required this.until,
+    this.reason,
+  });
+
+  /// Provider is the provider's name as the agent's configuration has it.
+  final String provider;
+  /// Until is when the pause lifts and the turns it held are sent again.
+  final String until;
+  /// Reason is the provider's own words for the limit, clipped to a line.
+  final String? reason;
+
+  factory FactoryProviderPause.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPause(
+      provider: json['provider'] as String,
+      until: json['until'] as String,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['provider'] = provider;
+    json['until'] = until;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 /// FactoryHealth is GET /api/factory/health: how the factory's own machinery
 /// is doing, as opposed to any one item.
 ///
@@ -12157,6 +12247,7 @@ class FactoryHealth {
     this.lastError,
     required this.lastErrorAt,
     required this.forgePausedTil,
+    this.providerPauses,
     required this.failingItems,
     this.restart,
   });
@@ -12180,6 +12271,13 @@ class FactoryHealth {
   /// is not paused. It is only ever in the future: a pause that has lifted is
   /// served as no pause at all.
   final String forgePausedTil;
+  /// ProviderPauses are the model providers the factory has paused because
+  /// one refused a worker's turn with a rate, usage or quota limit, the one
+  /// lifting last first. A pause holds the turns on that provider, not the
+  /// items: their workers are parked and give their lanes back, and the turn
+  /// is sent again when the pause lifts. Only pauses still in force are
+  /// served, and none at all is omitted.
+  final List<FactoryProviderPause>? providerPauses;
   /// FailingItems is how many items are in a run of consecutive failed
   /// observations: items the factory cannot read right now but keeps trying.
   final int failingItems;
@@ -12195,6 +12293,10 @@ class FactoryHealth {
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
       forgePausedTil: json['forgePausedUntil'] as String,
+      providerPauses: _listOrNull(
+        json['providerPauses'],
+        (value) => _object(value, FactoryProviderPause.fromJson),
+      ),
       failingItems: (json['failingItems'] as num).toInt(),
       restart: _objectOrNull(
         json['restart'],
@@ -12213,6 +12315,11 @@ class FactoryHealth {
     }
     json['lastErrorAt'] = lastErrorAt;
     json['forgePausedUntil'] = forgePausedTil;
+    if (providerPauses != null) {
+      json['providerPauses'] = [
+        for (final value in providerPauses!) value.toJson(),
+      ];
+    }
     json['failingItems'] = failingItems;
     if (restart != null) {
       json['restart'] = restart!.toJson();
@@ -17836,6 +17943,7 @@ class FactoryDefaults {
     this.ciWaitSeconds,
     this.implementerSubagents,
     this.reviewerSubagents,
+    this.followUpReviewerRouting,
   });
 
   final String? targetBranch;
@@ -17850,6 +17958,7 @@ class FactoryDefaults {
   final int? ciWaitSeconds;
   final FactorySubagentOverrides? implementerSubagents;
   final FactorySubagentOverrides? reviewerSubagents;
+  final Object? followUpReviewerRouting;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -17874,6 +17983,7 @@ class FactoryDefaults {
         json['reviewerSubagents'],
         FactorySubagentOverrides.fromJson,
       ),
+      followUpReviewerRouting: json['followUpReviewerRouting'],
     );
   }
 
@@ -17916,6 +18026,9 @@ class FactoryDefaults {
     }
     if (reviewerSubagents != null) {
       json['reviewerSubagents'] = reviewerSubagents!.toJson();
+    }
+    if (followUpReviewerRouting != null) {
+      json['followUpReviewerRouting'] = followUpReviewerRouting;
     }
     return json;
   }

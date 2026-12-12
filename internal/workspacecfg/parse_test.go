@@ -52,6 +52,30 @@ allow = ["go test *"]
 run = "go mod download"
 `
 
+// TestParseInjectAllowHTTP: [secrets.inject.<host>] allow_http is the workspace's
+// own opt-in for putting a credential on a cleartext or non-443 hop, and it
+// defaults to off.
+func TestParseInjectAllowHTTP(t *testing.T) {
+	src := `
+[workspace]
+name = "api"
+
+[secrets.inject]
+"internal.example.com" = {ref = "vault:tok", header = "Authorization", allow_http = true}
+"api.github.com" = {ref = "vault:gh", header = "Authorization"}
+`
+	d, _, diags := Parse([]byte(src))
+	if len(diags) != 0 {
+		t.Fatalf("diagnostics = %+v", diags)
+	}
+	if !d.Inject["internal.example.com"].AllowHTTP {
+		t.Fatalf("allow_http was not parsed: %+v", d.Inject["internal.example.com"])
+	}
+	if d.Inject["api.github.com"].AllowHTTP {
+		t.Fatalf("allow_http defaulted on: %+v", d.Inject["api.github.com"])
+	}
+}
+
 func TestParseFullExample(t *testing.T) {
 	d, secs, diags := Parse([]byte(fullExample))
 	if len(diags) != 0 {

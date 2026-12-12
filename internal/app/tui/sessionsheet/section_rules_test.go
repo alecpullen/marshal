@@ -373,3 +373,73 @@ func TestRulesDetailOverflowThemes(t *testing.T) {
 		})
 	}
 }
+
+// TestViewRulesDetailFitsViewportNoPanic covers the case the detail view used
+// to panic on: fewer wrapped rules than the body has rows. The window must
+// clamp to the content instead of slicing past the last line, keep every rule
+// on screen, and read a whole-range position indicator.
+func TestViewRulesDetailFitsViewportNoPanic(t *testing.T) {
+	const width, height = 80, 20
+	for _, tc := range []struct {
+		name  string
+		rules []string
+		want  string
+	}{
+		{"one rule", []string{"go test ./..."}, "1–1/1"},
+		{"three short rules", []string{"go test ./...", "gofmt -l .", "go vet ./..."}, "1–3/3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Data{Rules: tc.rules}
+			p := NewPanel([]Section{RulesSection{}}, func() Data { return d })
+			if cmd := p.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd != nil {
+				t.Fatalf("Enter on rules emitted %T, want the detail view", cmd())
+			}
+			if !p.rulesDetail {
+				t.Fatal("Enter on rules did not open the detail view")
+			}
+
+			// A panicking View fails the test outright; the assertions below
+			// pin what the surviving frames actually show.
+			out := StripANSI(p.View(width, height))
+			if got := strings.Count(strings.TrimRight(out, "\n"), "\n") + 1; got > height {
+				t.Fatalf("detail frame rendered %d rows at height %d:\n%s", got, height, out)
+			}
+			for _, rule := range tc.rules {
+				if !strings.Contains(out, rule) {
+					t.Errorf("detail dropped rule %q:\n%s", rule, out)
+				}
+			}
+
+			var pos string
+			for _, row := range frameContentRows(out) {
+				trimmed := strings.TrimSpace(row)
+				if detailPosRow.MatchString(trimmed) {
+					pos = trimmed
+				}
+				if strings.Contains(trimmed, "↑ more") || strings.Contains(trimmed, "↓ more") {
+					t.Errorf("detail drew a scroll marker over content that fits:\n%s", out)
+				}
+			}
+			if pos != tc.want {
+				t.Errorf("position indicator = %q, want %q:\n%s", pos, tc.want, out)
+			}
+		})
+	}
+}
+
+// TestViewRulesDetailEmptyRulesNoPanic pins the other short-content path: the
+// rules can disappear from under an open detail view, which must render its
+// empty state instead of slicing an empty line slice.
+func TestViewRulesDetailEmptyRulesNoPanic(t *testing.T) {
+	d := Data{}
+	p := NewPanel([]Section{RulesSection{}}, func() Data { return d })
+	p.rulesDetail = true
+
+	out := StripANSI(p.View(80, 20))
+	if !strings.Contains(out, "Nothing to show.") {
+		t.Fatalf("empty detail view did not say so:\n%s", out)
+	}
+	if p.rulesOffset != 0 || p.rulesRows != 0 {
+		t.Errorf("empty detail kept offset %d rows %d, want 0/0", p.rulesOffset, p.rulesRows)
+	}
+}

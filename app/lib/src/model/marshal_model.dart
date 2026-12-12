@@ -649,6 +649,11 @@ class MarshalModel extends ChangeNotifier {
   int _drafts = 0;
   bool _disposed = false;
 
+  /// Counts reads of the destination. An answer that arrives after a person
+  /// moved to a draft — or to another task — belongs to the entry they left,
+  /// so it is dropped rather than replacing what is on screen.
+  int _loadSeq = 0;
+
   /// How many attention reads are in flight: [reading] is true while this is
   /// not zero, so a read whose answer arrived too late to keep cannot leave
   /// the screen saying a read still runs.
@@ -963,6 +968,7 @@ class MarshalModel extends ChangeNotifier {
     if (draft != null) {
       // The draft is the destination now: the task a person came from keeps
       // its reads to itself, and an answer still in flight cannot land here.
+      _loadSeq++;
       _leaveTask();
       _adoptTask(null);
       _draft = draft;
@@ -975,6 +981,7 @@ class MarshalModel extends ChangeNotifier {
   /// Reads this host's task list, restoring [select] or the task remembered for
   /// this host when no task is named.
   Future<void> load({String? select}) async {
+    final seq = ++_loadSeq;
     _loading = true;
     _readFailure = null;
     _readError = null;
@@ -984,10 +991,12 @@ class MarshalModel extends ChangeNotifier {
     notifyListeners();
     try {
       final answer = await _tasks();
+      if (_disposed || seq != _loadSeq) return;
       _list = List.unmodifiable([
         for (final task in answer.tasks) MarshalTask.of(task),
       ]);
     } catch (error) {
+      if (_disposed || seq != _loadSeq) return;
       _loading = false;
       _readFailure = describeFailure(error);
       _readError = error;
@@ -997,7 +1006,7 @@ class MarshalModel extends ChangeNotifier {
     _loading = false;
     final id = select ?? _read?.call(taskKey(host));
     final chosen = id == null ? null : _taskNamed(id);
-    if (chosen == null && select == null) {
+    if (chosen == null && select == null && !_disposed) {
       // The remembered task is gone: the memory names nothing, and the entry
       // is the honest place rather than a link that cannot open.
       _save?.call(taskKey(host), '');
@@ -1326,7 +1335,10 @@ class MarshalModel extends ChangeNotifier {
   /// Keeps one stop answer: the task as the daemon left it, the assignments it
   /// settled, and the result it reported back into the source thread.
   void _applyStopResult(CoordinatorStopResult answer) {
-    final stopped = MarshalTask.of(answer.task);
+    // The host is the answer's, not this model's: a stop settles on the host
+    // that ran the task, and a task read back without it names no host, so
+    // every link the destination builds from it would be dead.
+    final stopped = MarshalTask.of(answer.task, host: answer.task.host ?? '');
     _task = stopped;
     _list = List.unmodifiable([
       for (final task in _list) task.id == stopped.id ? stopped : task,

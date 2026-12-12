@@ -341,31 +341,42 @@ class ComposerModel extends ChangeNotifier {
   /// plain routes run exactly as they did before receipts existed.
   Future<void> send(String text) async {
     final message = text.trim();
-    if (message.isEmpty || _readOnly) return;
-    _failure = null;
-    // A new send supersedes the last receipt: what a previous send became is
-    // not what this one did, and a stale "Queued on …" must not outlive the
-    // draft it described.
-    _draftReceipt = null;
-    if (await _records()) {
-      await _sendRecorded(message);
-      return;
-    }
+    // One send at a time. Two taps a frame apart would both read `_running`
+    // false and post two prompts, and the second is not a steer of the first.
+    if (message.isEmpty || _readOnly || _sending) return;
+    _sending = true;
     try {
-      if (_running) {
-        await _steer(message);
-      } else {
-        await _prompt(message);
-        _running = true;
-        // A new turn is not the cancelled one: no request is pending on it.
-        _cancellationRequested = false;
+      _failure = null;
+      // A new send supersedes the last receipt: what a previous send became is
+      // not what this one did, and a stale "Queued on …" must not outlive the
+      // draft it described.
+      _draftReceipt = null;
+      if (await _records()) {
+        await _sendRecorded(message);
+        return;
       }
-      _clearDraft(message);
-    } catch (error) {
-      _failure = _words(error);
+      try {
+        if (_running) {
+          await _steer(message);
+        } else {
+          await _prompt(message);
+          _running = true;
+          // A new turn is not the cancelled one: no request is pending on it.
+          _cancellationRequested = false;
+        }
+        _clearDraft(message);
+      } catch (error) {
+        _failure = _words(error);
+      }
+      notifyListeners();
+    } finally {
+      _sending = false;
     }
-    notifyListeners();
   }
+
+  /// Whether a send is in flight, so a second one is a duplicate rather than a
+  /// steer.
+  bool _sending = false;
 
   /// Clears the draft once the bridge holds the send.
   ///

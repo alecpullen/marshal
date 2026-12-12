@@ -96,6 +96,18 @@ class TerminalSession extends ChangeNotifier {
     final client = _client;
     if (client == null || _terminalId != null) return;
     final opened = await client.openTerminal(agentId, cols: cols, rows: rows);
+    if (_disposed) {
+      // The tab closed while the shell was starting. Nothing will ever read
+      // this pty, so close it rather than leaving a shell running on the agent
+      // for the rest of the session.
+      try {
+        await client.closeTerminal(agentId, opened.terminalID);
+      } catch (_) {
+        // A close that fails leaves the shell to the agent's own idle sweep;
+        // there is no screen left to tell.
+      }
+      return;
+    }
     _terminalId = opened.terminalID;
     _running = true;
     notifyListeners();

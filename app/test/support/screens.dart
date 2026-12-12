@@ -2275,6 +2275,15 @@ final screens = <ScreenCase>[
         kind: () => _stoppedScreen(state: kind),
     },
   ),
+  // A step that failed the same way three times (journal-size design J3).
+  ScreenCase(
+    name: 'work item · failing repeatedly',
+    ready: () => _stoppedScreen(item: _repeatedFailureItem()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind, item: _repeatedFailureItem()),
+    },
+  ),
   // The plan a planning thread hands to the factory (external agents plan 5,
   // task 7): its form, the files it may carry, a newer answer, the paths a
   // capture refused, and a review refused because the branch moved.
@@ -3771,6 +3780,26 @@ contract.FactoryItem _exhaustedOnABlocker() => _stoppedItem(
         'The retry keeps the rounds the item already spent',
         'app/lib/src/ui/factory/recovery_form.dart',
         149,
+      ),
+    ]),
+  ],
+);
+
+/// A step that failed the same way three times in a row (journal-size design
+/// J3): the card names the situation and the body is the bridge's own reason —
+/// the step, the count and the error as the worker reported it.
+contract.FactoryItem _repeatedFailureItem() => _stoppedItem(
+  kind: 'repeated_failure',
+  reason:
+      'restack failed 3 times in a row with the same error: rebasing onto '
+      '1f2e3d4 conflicts in app/lib/src/ui/factory/item_asks.dart',
+  rounds: [
+    _stopRound(1, [
+      _stopFinding(
+        'should-fix',
+        'The loop that restacked the same conflict is not interrupted',
+        'web/bridge/factory_controller.go',
+        475,
       ),
     ]),
   ],

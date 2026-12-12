@@ -565,6 +565,10 @@ StopCopy stopCopyOf(
         'The last repair changed nothing',
         'The repair left the code exactly as the review saw it.',
       );
+    case 'repeated_failure':
+      // The body is the bridge's own reason, which names the step, how many
+      // times it failed and the error itself, so nothing is re-worded here.
+      return const StopCopy('Failing repeatedly', '');
     case 'recovery':
       return StopCopy(
         'The factory lost track of the worker',

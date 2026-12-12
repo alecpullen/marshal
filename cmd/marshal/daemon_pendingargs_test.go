@@ -151,3 +151,78 @@ func TestStatusIsQuietWhenTheUnitMatches(t *testing.T) {
 		t.Errorf("pendingArgs = %+v, want none against a matching unit", status.PendingArgs)
 	}
 }
+
+// TestStatusIsQuietForADaemonThatReportsNoServiceArgs: a daemon older than
+// DaemonInfo.ServiceArgs decodes the field as absent, and status then says
+// nothing at all. Comparing a unit against that silence would name every flag
+// the unit carries a value for, with an empty running side — the "something
+// wrong" the silent case exists to avoid.
+func TestStatusIsQuietForADaemonThatReportsNoServiceArgs(t *testing.T) {
+	home := daemonTestEnv(t)
+	fakeDaemonManagerOS(t, "linux", func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return []byte("LoadState=loaded\nActiveState=active\nMainPID=4242\n"), nil
+	})
+	installLinuxUnit(t, home, "--max-concurrent", "16")
+	// No ServiceArgs: exactly what an older daemon's answer decodes to.
+	fakeDaemonSocket(t, fakeDaemonClient{info: daemon.Info{
+		Version: "1.4.0",
+		Profile: "local",
+		PID:     4242,
+	}})
+
+	var stdout, stderr bytes.Buffer
+	if err := runDaemon(context.Background(), []string{"status"},
+		strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("status: %v\nstderr: %s", err, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "the next restart applies") {
+		t.Errorf("status says what a restart applies against a daemon that reports no arguments:\n%s", stdout.String())
+	}
+
+	stdout.Reset()
+	if err := runDaemon(context.Background(), []string{"status", "--json"},
+		strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("status --json: %v\nstderr: %s", err, stderr.String())
+	}
+	var status daemon.Status
+	if err := json.Unmarshal(stdout.Bytes(), &status); err != nil {
+		t.Fatalf("decode the status document: %v\n%s", err, stdout.String())
+	}
+	if len(status.PendingArgs) != 0 {
+		t.Errorf("pendingArgs = %+v, want none against a daemon that reports no serviceArgs", status.PendingArgs)
+	}
+}
+
+// TestPendingArgsLineNamesBareAndDroppedFlags: a bare flag the unit adds and
+// one it drops have the same two empty sides, and the line must still tell the
+// operator which one the next restart does.
+func TestPendingArgsLineNamesBareAndDroppedFlags(t *testing.T) {
+	cases := []struct {
+		name    string
+		pending []daemon.PendingArg
+		want    string
+	}{
+		{
+			name:    "a value the unit changes",
+			pending: []daemon.PendingArg{{Flag: "--max-concurrent", Running: "8", Installed: "16"}},
+			want:    "the next restart applies: --max-concurrent 16",
+		},
+		{
+			name:    "a bare flag the unit adds",
+			pending: []daemon.PendingArg{{Flag: "--tunnels"}},
+			want:    "the next restart applies: --tunnels",
+		},
+		{
+			name:    "a flag the unit drops",
+			pending: []daemon.PendingArg{{Flag: "--tunnels", Running: "true", Dropped: true}},
+			want:    "the next restart applies: --tunnels (dropped)",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := daemonPendingArgsLine(c.pending); got != c.want {
+				t.Errorf("line = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

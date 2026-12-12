@@ -50,11 +50,17 @@ type Status struct {
 
 // PendingArg is one service flag the installed unit sets differently from the
 // running daemon: the flag, what the process is running with, and what the unit
-// asks for. An empty side means the flag is absent there.
+// asks for. An empty side means the flag is absent there, or — for a bare flag
+// like --tunnels — that it carries no value; Dropped is what tells the two
+// apart when both sides are empty.
 type PendingArg struct {
 	Flag      string `json:"flag"`
 	Running   string `json:"running"`
 	Installed string `json:"installed"`
+	// Dropped is set when the unit no longer names the flag at all, so the next
+	// restart runs without it. A bare flag the unit adds instead has no value on
+	// either side, and only this says which of the two happened.
+	Dropped bool `json:"dropped,omitempty"`
 }
 
 // DrainFromGeneration projects the instance's private generation state into the

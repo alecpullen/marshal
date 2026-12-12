@@ -1320,8 +1320,16 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 		// operator edited while the daemon runs is what they are told about; a
 		// unit that cannot be read, and a daemon older than ServiceArgs, say
 		// nothing rather than something wrong.
-		if installed, ierr := daemon.InstalledServiceArgs(m.GOOS, home, paths.Dir); ierr == nil && len(installed) > 0 {
-			status.PendingArgs = daemon.PendingServiceArgs(installed[1:], info.ServiceArgs)
+		//
+		// An empty ServiceArgs is silence too: the field is omitted when empty,
+		// so a daemon running with no service arguments at all cannot be told
+		// from one that predates the field, and comparing a unit against that
+		// absence would name every flag it carries a value for with an empty
+		// running side.
+		if len(info.ServiceArgs) > 0 {
+			if installed, ierr := daemon.InstalledServiceArgs(m.GOOS, home, paths.Dir); ierr == nil && len(installed) > 0 {
+				status.PendingArgs = daemon.PendingServiceArgs(installed[1:], info.ServiceArgs)
+			}
 		}
 	} else {
 		generation = daemon.ReadGenerationState(paths)
@@ -1730,18 +1738,23 @@ func daemonPrintDrain(stdout io.Writer, st *daemon.DrainStatus) {
 // unit matches the process, so a healthy daemon says nothing new.
 //
 // A flag the unit drops is named too: the next restart runs without it, which
-// is as much a change as a new value.
+// is as much a change as a new value. A bare flag the unit adds has no value to
+// print on either side, so the flag alone is the change — which is why a
+// dropped one is read from PendingArg.Dropped rather than from an empty value.
 func daemonPendingArgsLine(pending []daemon.PendingArg) string {
 	if len(pending) == 0 {
 		return ""
 	}
 	parts := make([]string, 0, len(pending))
 	for _, p := range pending {
-		if p.Installed == "" {
+		switch {
+		case p.Dropped:
 			parts = append(parts, p.Flag+" (dropped)")
-			continue
+		case p.Installed == "":
+			parts = append(parts, p.Flag)
+		default:
+			parts = append(parts, p.Flag+" "+p.Installed)
 		}
-		parts = append(parts, p.Flag+" "+p.Installed)
 	}
 	return "the next restart applies: " + strings.Join(parts, ", ")
 }

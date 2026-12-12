@@ -61,7 +61,10 @@ type DaemonInfo struct {
 	// omitted: what `marshal daemon status` compares the installed unit's own
 	// against, so a flag an operator changed in the unit is reported as what
 	// the next restart applies rather than staying silent (fast-restart R9).
-	// It is absent on a daemon older than the field.
+	// They are the operator's own argv as it reached this process, so they hold
+	// whatever it passed — paths, and the values of flags like --agent-env.
+	// Unlike Checks this field is not sanitized, and it is omitted when the
+	// process was started with no arguments or on a daemon older than it.
 	ServiceArgs []string `json:"serviceArgs,omitempty"`
 }
 

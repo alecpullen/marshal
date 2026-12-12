@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -105,11 +106,27 @@ func serviceArgsFromUnit(path string, argv []string, inst Instance, dir string) 
 }
 
 // restartOwned are the service flags a restart writes itself, so a unit and a
-// running daemon are expected to differ in them: --marshal-bin is rewritten to
-// the verified pair's host marshal, and --studio-dir is pinned to the Studio
-// the retiring daemon resolved. Reporting them would make every managed daemon
-// look permanently out of date.
+// running daemon are expected to differ in them. --marshal-bin is rewritten by
+// the launcher from the verified pair and by a re-exec from the running pair's
+// host marshal, so the unit's own value never applies. --studio-dir is pinned
+// only when the unit names none: a unit that names its own keeps it, and that
+// one a restart does apply.
 var restartOwned = map[string]bool{"--marshal-bin": true, "--studio-dir": true}
+
+// restartWritesIt answers whether the restart sets flag itself, so a difference
+// between the unit and the process in it is expected rather than pending.
+func restartWritesIt(flag string, unit map[string][]string) bool {
+	if !restartOwned[flag] {
+		return false
+	}
+	if flag == "--studio-dir" {
+		// A unit that names its own Studio wins at the restart (PinStudioDir
+		// leaves it alone), so that value is the one to report.
+		_, named := unit[flag]
+		return !named
+	}
+	return true
+}
 
 // PendingServiceArgs compares the arguments an instance's installed unit runs
 // webbridge with against the ones the running daemon was started with, and
@@ -119,6 +136,11 @@ var restartOwned = map[string]bool{"--marshal-bin": true, "--studio-dir": true}
 // Both lists are flags only, without the program: a managed daemon runs the
 // staged pair's copy of webbridge rather than the installed one, so the two
 // name different files by design and the program is not a flag to compare.
+//
+// Presence compares as well as value: a bare flag the unit adds (--tunnels)
+// carries no value on either side, and its values alone would look identical to
+// the flag being absent, so a flag the running process does not have at all is
+// a change even when both sides are empty.
 func PendingServiceArgs(installed, running []string) []PendingArg {
 	unitOrder, unit := serviceFlags(installed)
 	runOrder, run := serviceFlags(running)
@@ -126,22 +148,35 @@ func PendingServiceArgs(installed, running []string) []PendingArg {
 	seen := make(map[string]bool, len(unitOrder))
 	for _, flag := range unitOrder {
 		seen[flag] = true
-		if restartOwned[flag] {
+		if restartWritesIt(flag, unit) {
 			continue
 		}
-		have, want := strings.Join(run[flag], " "), strings.Join(unit[flag], " ")
-		if have != want {
+		runValues, isRunning := run[flag]
+		have, want := serviceFlagValue(runValues), serviceFlagValue(unit[flag])
+		if !isRunning || have != want {
 			pending = append(pending, PendingArg{Flag: flag, Running: have, Installed: want})
 		}
 	}
 	// A flag the unit dropped applies too: the next restart runs without it.
 	for _, flag := range runOrder {
-		if seen[flag] || restartOwned[flag] {
+		if seen[flag] || restartWritesIt(flag, unit) {
 			continue
 		}
-		pending = append(pending, PendingArg{Flag: flag, Running: strings.Join(run[flag], " ")})
+		pending = append(pending, PendingArg{Flag: flag, Running: serviceFlagValue(run[flag]), Dropped: true})
 	}
 	return pending
+}
+
+// serviceFlagValue is one flag's values as status reports them. Repeated values
+// compare as a set: reordering two --project arguments is not a change to what
+// the daemon runs, and reporting it as one would name both.
+func serviceFlagValue(values []string) string {
+	if len(values) < 2 {
+		return strings.Join(values, " ")
+	}
+	sorted := append([]string(nil), values...)
+	sort.Strings(sorted)
+	return strings.Join(sorted, " ")
 }
 
 // serviceFlags parses a service argument list into the flags it names, in the

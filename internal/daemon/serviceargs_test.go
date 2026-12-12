@@ -210,6 +210,77 @@ func TestOtherInstanceUnitIsNotUsed(t *testing.T) {
 	}
 }
 
+// TestPendingArgsNamesABareFlagTheUnitAdds: a flag the unit gains and a flag it
+// loses are both changes the next restart makes, and a bare flag carries no
+// value on either side, so presence alone has to be what is compared.
+func TestPendingArgsNamesABareFlagTheUnitAdds(t *testing.T) {
+	installed := []string{"--socket", "/run/marshal/web.sock", "--tunnels"}
+	running := []string{"--socket", "/run/marshal/web.sock"}
+	pending := PendingServiceArgs(installed, running)
+	if len(pending) != 1 {
+		t.Fatalf("pending = %+v, want just --tunnels", pending)
+	}
+	if got := pending[0]; got.Flag != "--tunnels" || got.Running != "" || got.Installed != "" || got.Dropped {
+		t.Errorf("pending[0] = %+v, want a bare --tunnels the unit adds", got)
+	}
+
+	// The flag on both sides is not a change, and one the unit drops is.
+	if got := PendingServiceArgs(installed, append([]string(nil), installed...)); len(got) != 0 {
+		t.Errorf("pending = %+v, want none when the unit and the process agree on --tunnels", got)
+	}
+	dropped := PendingServiceArgs(running, installed)
+	if len(dropped) != 1 || dropped[0].Flag != "--tunnels" || !dropped[0].Dropped {
+		t.Errorf("pending = %+v, want a dropped --tunnels", dropped)
+	}
+}
+
+// TestPendingArgsNameAUnitStudioDir: the restart pins --studio-dir only when
+// the unit names none. A unit that names its own keeps it, so that one the next
+// restart does apply, and status says so.
+func TestPendingArgsNameAUnitStudioDir(t *testing.T) {
+	// The common managed case: the process carries the pinned Studio and the
+	// unit names none, so there is nothing to report.
+	pinned := []string{"--socket", "/run/marshal/web.sock", "--studio-dir", "/opt/pair/studio"}
+	if got := PendingServiceArgs([]string{"--socket", "/run/marshal/web.sock"}, pinned); len(got) != 0 {
+		t.Errorf("pending = %+v, want none for a Studio the restart pins", got)
+	}
+	// A unit with its own Studio wins at the restart: that is a change.
+	own := []string{"--socket", "/run/marshal/web.sock", "--studio-dir", "/srv/unit/studio"}
+	got := PendingServiceArgs(own, pinned)
+	if len(got) != 1 {
+		t.Fatalf("pending = %+v, want just --studio-dir", got)
+	}
+	if p := got[0]; p.Flag != "--studio-dir" || p.Running != "/opt/pair/studio" || p.Installed != "/srv/unit/studio" {
+		t.Errorf("pending[0] = %+v, want the unit's Studio against the pinned one", p)
+	}
+	// --marshal-bin is rewritten by the launcher from the pair, never from the
+	// unit, so a unit that names a different one is not a change either.
+	withBin := []string{"--socket", "/run/marshal/web.sock", "--marshal-bin", "/opt/install/marshal"}
+	runBin := []string{"--socket", "/run/marshal/web.sock", "--marshal-bin", "/opt/pair/marshal"}
+	if got := PendingServiceArgs(withBin, runBin); len(got) != 0 {
+		t.Errorf("pending = %+v, want none for a --marshal-bin the launcher rewrites", got)
+	}
+}
+
+// TestPendingArgsIgnoreRepeatedFlagOrder: two --project values are a set, so
+// reordering them in the unit is not a change and must not be reported as two.
+func TestPendingArgsIgnoreRepeatedFlagOrder(t *testing.T) {
+	installed := []string{"--project", "/srv/b", "--project", "/srv/a"}
+	running := []string{"--project", "/srv/a", "--project", "/srv/b"}
+	if got := PendingServiceArgs(installed, running); len(got) != 0 {
+		t.Errorf("pending = %+v, want none for the same projects in another order", got)
+	}
+	// A different set is still a change.
+	changed := []string{"--project", "/srv/a", "--project", "/srv/c"}
+	got := PendingServiceArgs(installed, changed)
+	if len(got) != 1 || got[0].Flag != "--project" {
+		t.Fatalf("pending = %+v, want just --project", got)
+	}
+	if want := "/srv/a /srv/c"; got[0].Running != want {
+		t.Errorf("running = %q, want the values in a stable order %q", got[0].Running, want)
+	}
+}
+
 // mustUnitPath is where the manager for inst would look, for the tests that
 // write a unit by hand.
 func mustUnitPath(t *testing.T, goos, home string, inst Instance) string {

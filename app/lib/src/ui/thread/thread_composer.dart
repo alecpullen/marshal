@@ -180,6 +180,14 @@ class _ThreadComposerState extends State<ThreadComposer> {
                   unawaited(model.chooseSuggestion(menu.selected));
                 },
                 onSuggestionDismiss: model.dismissSuggestions,
+                chips: [
+                  for (final path in model.mentions)
+                    ComposerChip(
+                      label: path,
+                      tooltip: 'Mentioned file',
+                      onRemove: () => model.removeMention(path),
+                    ),
+                ],
               ),
               // What a command answered: its text, or its panel of rows, drawn
               // read-only (composer decision 2). It sits under the field it was

@@ -383,6 +383,113 @@ void main() {
       expect(model.suggestions!.error, contains('the agent did not answer'));
     });
   });
+
+  group('mentions', () {
+    test('@ lists the thread’s files', () async {
+      final routes = _MentionRoutes(
+        files: const [
+          'lib/main.dart',
+          'lib/src/theme.dart',
+          'docs/notes.md',
+        ],
+      );
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      // Best match first: a base name that starts with what was typed beats a
+      // base name that merely contains it.
+      model.draftChanged('look at @th');
+      expect(model.suggestions?.source, SuggestionSource.file);
+      expect([for (final item in model.suggestions!.items) item.title], [
+        'lib/src/theme.dart',
+      ]);
+
+      model.draftChanged('look at @.dart');
+      expect([for (final item in model.suggestions!.items) item.title], [
+        'lib/main.dart',
+        'lib/src/theme.dart',
+      ]);
+    });
+
+    test('a chosen file is sent as a link', () async {
+      final routes = _MentionRoutes(files: const ['lib/src/theme.dart']);
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      view.draft = 'tidy @';
+      model.draftChanged('tidy @');
+      await model.chooseSuggestion(0);
+
+      expect(model.mentions, ['lib/src/theme.dart']);
+      // The "@query" that asked for the file is gone from the text: the chip
+      // is the reference, so the sentence keeps its shape.
+      expect(view.draft, 'tidy');
+
+      await model.send('tidy');
+      expect(
+        [for (final link in routes.sent.single.links ?? const []) link.path],
+        ['lib/src/theme.dart'],
+      );
+    });
+
+    test('a removed chip is not sent', () async {
+      final routes = _MentionRoutes(files: const ['lib/src/theme.dart']);
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      model.draftChanged('tidy @');
+      await model.chooseSuggestion(0);
+      model.removeMention('lib/src/theme.dart');
+      expect(model.mentions, isEmpty);
+
+      await model.send('tidy');
+      expect(routes.sent.single.links ?? const [], isEmpty);
+    });
+
+    test('a thread without files types @', () async {
+      final routes = _MentionRoutes(none: true);
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      expect(model.offersMentions, isFalse);
+      model.draftChanged('@');
+      expect(model.suggestions, isNull);
+    });
+  });
+}
+
+/// A composer whose file list and prompt request a test supplies.
+class _MentionRoutes {
+  _MentionRoutes({this.files = const [], this.none = false});
+
+  final List<String> files;
+
+  /// True for a composer built with no file route at all: a thread that offers
+  /// no mentions.
+  final bool none;
+
+  final List<PromptRequest> sent = [];
+  final List<String> prompts = [];
+
+  ComposerModel model(ThreadViewState view) => ComposerModel(
+    prompt: (text) async => prompts.add(text),
+    steer: (_) async {},
+    cancel: () async {},
+    setMode: (_) async {},
+    access: () async => const AccessState(
+      mode: 'act',
+      auto: false,
+      system: false,
+      revision: 1,
+    ),
+    promptRequest: (request) async => sent.add(request),
+    files: none ? null : () => files,
+    view: view,
+  );
 }
 
 /// The command routes a composer posts, recorded so a test can see what ran.

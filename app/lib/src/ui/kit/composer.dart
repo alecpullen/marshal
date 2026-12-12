@@ -10,6 +10,28 @@ import 'pill.dart';
 import 'press.dart';
 import 'vocabulary.dart';
 
+/// One thing a send will carry besides its text — a file the person mentioned,
+/// a text file they attached — drawn as a chip above the field with the
+/// control that takes it off.
+@immutable
+class ComposerChip {
+  const ComposerChip({
+    required this.label,
+    required this.onRemove,
+    this.tooltip,
+  });
+
+  /// What the chip says: a path, a file name.
+  final String label;
+
+  /// What removing it does.
+  final VoidCallback onRemove;
+
+  /// What the chip is, when its label alone does not say. Also the accessible
+  /// name of the control that removes it.
+  final String? tooltip;
+}
+
 /// The one field a thread is driven from (design-system.md §5): the text, the
 /// permission mode and the model, and the button that sends or steers.
 ///
@@ -34,6 +56,7 @@ class Composer extends StatelessWidget {
     this.onSuggestionMove,
     this.onSuggestionChoose,
     this.onSuggestionDismiss,
+    this.chips = const [],
   });
 
   final TextEditingController controller;
@@ -88,6 +111,11 @@ class Composer extends StatelessWidget {
 
   /// Closes the open menu without choosing.
   final VoidCallback? onSuggestionDismiss;
+
+  /// What this send will carry besides its text. Drawn as removable chips
+  /// above the field, so a mentioned file is visible as a reference rather
+  /// than a word in the sentence.
+  final List<ComposerChip> chips;
 
   /// A chip that opens a menu when it has one: the kit's one clickable, so an
   /// actionable chip behaves like every other control.
@@ -159,6 +187,37 @@ class Composer extends StatelessWidget {
           children: [
             if (suggestions != null) ...[
               suggestions!,
+              const SizedBox(height: Space.s8),
+            ],
+            if (chips.isNotEmpty) ...[
+              Wrap(
+                spacing: Space.s8,
+                runSpacing: Space.s6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final chip in chips)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxWidth: Layout.sidebar,
+                          ),
+                          child: Pill(
+                            chip.label,
+                            tooltip: chip.tooltip,
+                            mono: true,
+                          ),
+                        ),
+                        IconBtn(
+                          Glyphs.xmark_circle_fill,
+                          tooltip: 'Remove ${chip.label}',
+                          onTap: chip.onRemove,
+                        ),
+                      ],
+                    ),
+                ],
+              ),
               const SizedBox(height: Space.s8),
             ],
             Material(

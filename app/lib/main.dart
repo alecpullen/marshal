@@ -374,6 +374,9 @@ Future<void> main() async {
               state: InspectorState(),
               body: (tab) => inspectorBody(models, tab),
               start: models.start,
+              // The composer's "@" menu searches the same files this tab
+              // draws, so a mention is a path the person can see.
+              files: () => models.files.knownFiles,
               dispose: () {
                 models.dispose();
               },

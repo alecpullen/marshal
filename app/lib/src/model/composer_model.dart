@@ -217,6 +217,10 @@ class ComposerModel extends ChangeNotifier {
     String Function()? newRequestID,
     Future<CommandList> Function()? commands,
     Future<CommandResult> Function(String name, List<String> args)? runCommand,
+    Iterable<String> Function()? files,
+    Future<void> Function(PromptRequest request)? promptRequest,
+    Future<SendReply> Function(PromptRequest request, String requestID)?
+    recordPromptRequest,
   }) : _prompt = prompt,
        _steer = steer,
        _cancel = cancel,
@@ -229,6 +233,9 @@ class ComposerModel extends ChangeNotifier {
        _newRequestID = newRequestID ?? _mintRequestID,
        _commandsRoute = commands,
        _runCommandRoute = runCommand,
+       _filesRoute = files,
+       _promptRequestRoute = promptRequest,
+       _recordPromptRequestRoute = recordPromptRequest,
        _host = host,
        _running = running,
        _readOnly = readOnly,
@@ -253,6 +260,7 @@ class ComposerModel extends ChangeNotifier {
     required ThreadViewState view,
     bool running = false,
     String host = '',
+    Iterable<String> Function()? files,
   }) {
     // The thread's draft is kept on the daemon too, so the same reply can be
     // finished on another device (remote Studio plan 3 task 2). A daemon
@@ -273,6 +281,18 @@ class ComposerModel extends ChangeNotifier {
       cancel: () => client.cancel(sessionId),
       setMode: (mode) => client.setMode(sessionId, ModeRequest(mode: mode)),
       access: () => client.access(sessionId),
+      // A send that mentions files or carries attachments posts its whole
+      // request; the text-only route stays for a composer wired without them.
+      promptRequest: (request) => client.prompt(sessionId, request),
+      recordPromptRequest: (request, requestID) => client.recordPrompt(
+        sessionId,
+        PromptRequest(
+          text: request.text,
+          requestID: requestID,
+          links: request.links,
+          attachments: request.attachments,
+        ),
+      ),
       recordPrompt: (text, requestID) => client.recordPrompt(
         sessionId,
         PromptRequest(text: text, requestID: requestID),
@@ -286,6 +306,7 @@ class ComposerModel extends ChangeNotifier {
       recordsSends: client.recordsSends,
       commands: () => client.commands(sessionId),
       runCommand: (name, args) => client.runCommand(sessionId, name, args),
+      files: files,
       view: view,
       running: running,
       host: host,
@@ -380,6 +401,22 @@ class ComposerModel extends ChangeNotifier {
   final Future<CommandList> Function()? _commandsRoute;
   final Future<CommandResult> Function(String name, List<String> args)?
   _runCommandRoute;
+
+  /// The paths a mention menu offers, read when the menu opens so a thread
+  /// whose files were read after it opened still offers them. Null on a
+  /// composer with no file list, which types "@" and offers nothing.
+  Iterable<String> Function()? _filesRoute;
+
+  /// The routes that carry a whole prompt — its text, the files the person
+  /// mentioned and the text files they attached. Null on a composer wired only
+  /// for text, which then sends exactly as it did before.
+  final Future<void> Function(PromptRequest request)? _promptRequestRoute;
+  final Future<SendReply> Function(PromptRequest request, String requestID)?
+  _recordPromptRequestRoute;
+
+  /// The files the person mentioned, as paths relative to the session's
+  /// directory, in the order they were chosen.
+  final List<String> _mentions = [];
 
   /// The commands this session offers. Asked once per thread, the first time
   /// the command menu opens.
@@ -478,6 +515,32 @@ class ComposerModel extends ChangeNotifier {
   /// Whether this composer offers a command menu at all.
   bool get offersCommands => _commandsRoute != null;
 
+  /// Whether this composer offers a mention menu at all: a thread with no
+  /// file list types "@" and offers nothing.
+  bool get offersMentions => _filesRoute != null;
+
+  /// Hands the composer the file paths its "@" menu searches.
+  ///
+  /// It is a supplier rather than a list because a thread's files are read
+  /// lazily: the screen that owns the files model passes its own reader, and a
+  /// directory opened after the composer was built is offered without the
+  /// composer hearing about it.
+  void setFiles(Iterable<String> Function()? paths) {
+    _filesRoute = paths;
+    notifyListeners();
+  }
+
+  /// The files the person mentioned, in the order they were chosen, as paths
+  /// relative to the session's directory.
+  List<String> get mentions => List.unmodifiable(_mentions);
+
+  /// Removes one mention. The text is untouched: a chip is a reference to a
+  /// file, not part of the sentence.
+  void removeMention(String path) {
+    if (!_mentions.remove(path)) return;
+    notifyListeners();
+  }
+
   /// Reads the session's commands, once per thread.
   ///
   /// It runs when the command menu first opens rather than when the thread
@@ -553,8 +616,50 @@ class ComposerModel extends ChangeNotifier {
         error: _commandsError,
       );
     }
-    return null;
+    return _fileMenu(text);
   }
+
+  /// The mention menu for one text, or null when the "@" it holds is not being
+  /// typed or there is nothing to offer.
+  ///
+  /// A mention is the last "@" with no whitespace after it, and it has to
+  /// start a word: an address in a sentence is not a mention, and neither is
+  /// an "@" the person has finished typing.
+  Suggestions? _fileMenu(String text) {
+    if (!offersMentions) return null;
+    final at = text.lastIndexOf('@');
+    if (at < 0) return null;
+    if (at > 0 && !RegExp(r'\s').hasMatch(text[at - 1])) return null;
+    final query = text.substring(at + 1);
+    if (query.contains(RegExp(r'\s'))) return null;
+    final paths = _filesRoute?.call() ?? const <String>[];
+    if (paths.isEmpty) return null;
+    final ranked = <String, int>{};
+    for (final path in paths) {
+      final base = path.split('/').last;
+      final rank = base.startsWith(query)
+          ? 0
+          : (base.contains(query) ? 1 : (path.contains(query) ? 2 : -1));
+      if (rank >= 0) ranked[path] = rank;
+    }
+    final ordered = ranked.keys.toList()
+      ..sort((a, b) {
+        final byRank = ranked[a]!.compareTo(ranked[b]!);
+        return byRank != 0 ? byRank : a.compareTo(b);
+      });
+    return Suggestions(
+      source: SuggestionSource.file,
+      items: [
+        for (final path in ordered.take(mentionLimit))
+          SuggestionItem(title: path, value: path),
+      ],
+      query: query,
+    );
+  }
+
+  /// The most paths a mention menu lists, however many match: a list longer
+  /// than this is one the person narrows with another letter.
+  static const int mentionLimit = 50;
 
   /// Rebuilds the open menu after what it lists changed, leaving it closed
   /// when it was closed.
@@ -610,7 +715,13 @@ class ComposerModel extends ChangeNotifier {
         }
         await runCommand(item.value, _argumentsAfter(_menuText, item.value));
       case SuggestionSource.file:
-        break;
+        // A chip is the reference: the "@query" that asked for the file is
+        // removed from the text — the path itself is carried in the request,
+        // so the sentence keeps its shape and the file keeps its path.
+        final at = _menuText.lastIndexOf('@');
+        view.draft = at < 0 ? '' : _menuText.substring(0, at).trimRight();
+        if (!_mentions.contains(item.value)) _mentions.add(item.value);
+        notifyListeners();
     }
   }
 
@@ -703,15 +814,24 @@ class ComposerModel extends ChangeNotifier {
     // not what this one did, and a stale "Queued on …" must not outlive the
     // draft it described.
     _draftReceipt = null;
+    final request = _requestFor(message);
     if (await _records()) {
-      await _sendRecorded(message);
+      await _sendRecorded(request);
       return;
     }
     try {
       if (_running) {
         await _steer(message);
       } else {
-        await _prompt(message);
+        // A prompt that mentions files or carries attachments goes through the
+        // route that sends a whole request; a composer wired only for text
+        // sends the text, exactly as it did before.
+        final route = _promptRequestRoute;
+        if (route != null) {
+          await route(request);
+        } else {
+          await _prompt(message);
+        }
         _running = true;
         // A new turn is not the cancelled one: no request is pending on it.
         _cancellationRequested = false;
@@ -739,6 +859,9 @@ class ComposerModel extends ChangeNotifier {
     // daemon just acknowledged.
     if (view.draft.trim() != acknowledged.trim()) return;
     view.draft = '';
+    // The mentions and attachments travelled with the send, so the composer
+    // starts the next one with none of them.
+    _mentions.clear();
     unawaited(view.clearSharedDraft());
   }
 
@@ -748,16 +871,21 @@ class ComposerModel extends ChangeNotifier {
   /// is what makes the record survive an answer that never arrives: a retry
   /// reuses the ID, so it resolves the send already made instead of making a
   /// second one.
-  Future<void> _sendRecorded(String message) async {
+  Future<void> _sendRecorded(PromptRequest request) async {
     final steer = _running;
     final record = steer ? _recordSteer : _recordPrompt;
-    if (record == null) {
+    // A prompt that mentions files or carries attachments is recorded through
+    // the route that sends a whole request, so the receipt names the send that
+    // was actually made.
+    final recordRequest = steer ? null : _recordPromptRequestRoute;
+    if (record == null && recordRequest == null) {
       // A composer given receipt lookups but no record routes — a partial
       // wiring no screen builds — sends the plain way rather than failing.
       _failure = 'this thread cannot record a send';
       notifyListeners();
       return;
     }
+    final message = request.text;
     final pending = PendingSend(
       requestID: _newRequestID(),
       text: message,
@@ -766,7 +894,9 @@ class ComposerModel extends ChangeNotifier {
     view.pendingSend = pending;
     notifyListeners();
     try {
-      final reply = await record(message, pending.requestID);
+      final reply = recordRequest != null
+          ? await recordRequest(request, pending.requestID)
+          : await record!(message, pending.requestID);
       _takeReply(pending, reply);
     } catch (error) {
       // The answer never arrived. Whether the bridge admitted the send is
@@ -777,6 +907,13 @@ class ComposerModel extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  /// One send's whole request: the text, the files the person mentioned and
+  /// the text files they attached.
+  PromptRequest _requestFor(String text) => PromptRequest(
+    text: text,
+    links: [for (final path in _mentions) PromptLink(path: path)],
+  );
 
   /// Records what the bridge's answer to one send means for the draft.
   void _takeReply(PendingSend pending, SendReply reply) {

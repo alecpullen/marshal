@@ -279,23 +279,25 @@ func TestParseFactoryReportRejectsOversizedNarration(t *testing.T) {
 	}
 }
 
-func TestFactoryPromptNamesNarrationFields(t *testing.T) {
+func TestFactoryPromptNamesNarrationSections(t *testing.T) {
 	i := loopItem()
 	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"narration", "issue", "approach", "existingBehaviour", "alternatives", "tradeoffs", "choice", "verification", "limitations", "excerpts", "path", "lang", "code"} {
-		if !strings.Contains(implement, field) {
-			t.Fatalf("implementer prompt does not name %q: %s", field, implement)
+	for _, want := range []string{"issue", "approach", "existing behaviour", "alternatives and trade-offs", "implementation choice", "verified", "limitations", "code excerpts", "repository-relative file path"} {
+		if !strings.Contains(implement, want) {
+			t.Fatalf("implementer prompt does not name %q: %s", want, implement)
 		}
 	}
 	review, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(review, "narration") || strings.Contains(review, "existingBehaviour") {
-		t.Fatalf("reviewer prompt asks for a narration: %s", review)
+	for _, unwanted := range []string{"narration", "existing behaviour the change alters", "code excerpts"} {
+		if strings.Contains(review, unwanted) {
+			t.Fatalf("reviewer prompt asks for the implementer's %q: %s", unwanted, review)
+		}
 	}
 }
 
@@ -471,7 +473,7 @@ func TestFactoryPromptsSplitReportFieldsByRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, word := range []string{"findings", "severity", "blocking", "should-fix", "nit", "title", "inputsAccessible", "baseSha", "headSha"} {
+	for _, word := range []string{"findings", "severity", "blocking", "should-fix", "nit", "title", "inputsAccessible", "Review base SHA", "Candidate head SHA"} {
 		if !strings.Contains(review, word) {
 			t.Fatalf("reviewer prompt does not name %q: %s", word, review)
 		}
@@ -485,22 +487,23 @@ func TestFactoryPromptsSplitReportFieldsByRole(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Contains(prompt, "findings") && strings.Contains(prompt, "severity"); got != tc.reviewer {
-			t.Fatalf("%s continuation prompt names finding shape=%v, want %v: %s", tc.role, got, tc.reviewer, prompt)
+		if got := strings.Contains(prompt, "severity"); got != tc.reviewer {
+			t.Fatalf("%s continuation prompt names severity=%v, want %v: %s", tc.role, got, tc.reviewer, prompt)
 		}
 		if !tc.reviewer && strings.Contains(prompt, "inputsAccessible") {
 			t.Fatalf("implementer continuation asks for inputsAccessible: %s", prompt)
 		}
+		if !strings.Contains(prompt, "Continuation ID: "+delegated.ContinuationID) {
+			t.Fatalf("%s continuation prompt lost its Continuation ID line: %s", tc.role, prompt)
+		}
 	}
 }
 
-// TestFactoryImplementerPromptPutsNarrationInTheReport pins where the
-// narration goes. A fresh implementer session on plan 22 wrote its narration as
-// markdown above a JSON block that held only operationId, outcome, summary,
-// question and reason, and the report was rejected for a missing narration:
-// the prompt named the fields but never said they form an object inside the
-// block.
-func TestFactoryImplementerPromptPutsNarrationInTheReport(t *testing.T) {
+// TestFactoryImplementerPromptAsksForPlainMarkdown pins the Mode A cutover: the
+// implementer prompt asks for a plain-markdown engineering report and never
+// asks the worker to serialize a fenced JSON block, a narration object, or the
+// identifiers the bridge stamps.
+func TestFactoryImplementerPromptAsksForPlainMarkdown(t *testing.T) {
 	i := loopItem()
 	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
 	if err != nil {
@@ -510,26 +513,46 @@ func TestFactoryImplementerPromptPutsNarrationInTheReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, prompt := range map[string]string{"implement": implement, "continuation": continuation} {
-		for _, want := range []string{
-			"and narration.",
-			"JSON object inside that block, never prose outside it",
-			`"narration": {"issue":`,
-			`"approach"`, `"existingBehaviour"`, `"alternatives"`, `"tradeoffs"`,
-			`"choice"`, `"verification"`, `"limitations"`,
-			`"excerpts": [{"path":`, `"lang"`, `"code"`,
+	review, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewContinuation, err := BuildFactoryContinuationPrompt(i, FactoryEffect{ID: "op-1", Kind: "review"}, FactoryDelegatedTurn{EffectID: "op-1", ContinuationID: "c-1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, prompt := range map[string]string{
+		"implement": implement, "continuation": continuation,
+		"review": review, "review continuation": reviewContinuation,
+	} {
+		for _, unwanted := range []string{
+			"fenced JSON", "```json", "operationId", "continuationId",
+			`"narration": {`, "existingBehaviour", "tradeoffs",
+			"never copy an operation ID from an earlier report",
 		} {
+			if strings.Contains(prompt, unwanted) {
+				t.Fatalf("%s prompt still asks for %q: %s", name, unwanted, prompt)
+			}
+		}
+		if !strings.Contains(prompt, "no JSON block is required") {
+			t.Fatalf("%s prompt does not say the JSON block is gone: %s", name, prompt)
+		}
+	}
+	for name, prompt := range map[string]string{"implement": implement, "continuation": continuation} {
+		if strings.Contains(prompt, "inputsAccessible") {
+			t.Fatalf("%s prompt asks for the reviewer's evidence: %s", name, prompt)
+		}
+		for _, want := range []string{"plain-markdown", "issue", "approach", "limitations"} {
 			if !strings.Contains(prompt, want) {
-				t.Fatalf("%s prompt does not say %q: %s", name, want, prompt)
+				t.Fatalf("%s prompt does not ask for %q: %s", name, want, prompt)
 			}
 		}
 	}
-	// The shape the prompt shows is one the parser accepts.
-	start := strings.Index(implement, `"narration": `) + len(`"narration": `)
-	end := strings.Index(implement[start:], `}]}`) + start + len(`}]}`)
-	report := "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"s\",\"narration\":" + implement[start:end] + "}\n```"
-	if _, err := ParseFactoryReport(report, "op-1", "implementer", "", ""); err != nil {
-		t.Fatalf("the prompt's own narration shape is rejected: %v\n%s", err, report)
+	// The discarded-subagent accounting survives the cutover: the implementer is
+	// told its report's limitations must name every subagent it discarded, which
+	// is what factoryDelegatedIntegration enforces.
+	if !strings.Contains(implement, "naming every subagent you discarded") {
+		t.Fatalf("the implementer prompt lost the discarded-subagent reminder: %s", implement)
 	}
 }
 
@@ -591,7 +614,7 @@ func TestFactoryReviewPromptNamesWhatItBuildsOn(t *testing.T) {
 	if base := strings.Index(prompt, "Reviewer instructions:"); base < 0 || base > section {
 		t.Fatalf("Built on is not after the reviewer instructions: %s", prompt)
 	}
-	if fields := strings.Index(prompt, "Finish with a fenced JSON block"); fields < 0 || fields < section {
+	if fields := strings.Index(prompt, reportFieldsAnchor("review")); fields < 0 || fields < section {
 		t.Fatalf("Built on is not before the report fields: %s", prompt)
 	}
 	// The first need is named before the second: the stack's order is the order
@@ -655,10 +678,26 @@ func TestFactoryReviewPromptCutsLongNarration(t *testing.T) {
 func reviewPromptWithoutRepair(i FactoryItem, e FactoryEffect) string {
 	a := i.Approvals[len(i.Approvals)-1]
 	return "Factory operation ID: " + e.ID + "\nTask: " + i.Title + "\nApproved plan:\n" + a.Plan + "\nApproved spec:\n" + a.Spec + "\n" +
-		"Review base SHA: " + e.ExpectedBase + "\nCandidate head SHA: " + e.ExpectedHead + "\nReviewer instructions:\n" + a.Config.ReviewerInstructions + "\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n" +
+		"Review base SHA: " + e.ExpectedBase + "\nCandidate head SHA: " + e.ExpectedHead + "\nReviewer instructions:\n" + a.Config.ReviewerInstructions + "\n" + reviewInstructionLine(e) + "\n" +
 		factoryReviewSeveritiesPrompt +
 		factoryReviewerNeedsInputPrompt +
-		factoryReportFieldsPrompt("review", e.ID, "")
+		factoryReportFieldsPrompt("review")
+}
+
+// reviewInstructionLine is the sentence a reviewer is given after its own
+// approved instructions: what its plain-markdown report must state.
+func reviewInstructionLine(e FactoryEffect) string {
+	return "Read the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason."
+}
+
+// reportFieldsAnchor is the sentence a role's prompt closes with: what its
+// plain-markdown report must carry, in the place the old JSON-block fields
+// instruction sat.
+func reportFieldsAnchor(kind string) string {
+	if kind == "review" {
+		return "Finish with that review as plain markdown"
+	}
+	return "Finish with that report as plain markdown"
 }
 
 // TestFactoryFirstReviewPromptIsUnchanged pins the first half of decision C2: a
@@ -740,7 +779,7 @@ func TestFactoryRepairReviewNamesEarlierFindings(t *testing.T) {
 	if instructions := strings.Index(prompt, "Reviewer instructions:"); instructions < 0 || instructions > section {
 		t.Fatalf("the repair section is not after the reviewer instructions: %s", prompt)
 	}
-	if fields := strings.Index(prompt, "Finish with a fenced JSON block"); fields < 0 || fields < section {
+	if fields := strings.Index(prompt, reportFieldsAnchor("review")); fields < 0 || fields < section {
 		t.Fatalf("the repair section is not before the report fields: %s", prompt)
 	}
 	if first, second := strings.Index(prompt, "- round 1 [blocking]"), strings.Index(prompt, "- round 2 [should-fix]"); first > second {
@@ -855,9 +894,9 @@ func TestFactoryImplementerPromptHasNoBuiltOn(t *testing.T) {
 // prompt byte for byte, and a role whose snapshot enables them must never get
 // the other role's section.
 const (
-	factoryImplementerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nImplement the approved scope, run relevant tests, and provide a concise engineering report. Do not push or merge. If blocked, return needs_input with a question and reason.\nNarrate the change for the pull request description: the issue and the proposed solution, the approach, the existing behaviour it changes, the alternatives and trade-offs, the implementation choice, how you verified it, and its limitations — with optional code excerpts (path, lang, code). The narration goes in the final JSON report's narration object, described below; prose outside the JSON block is not read.\nFinish with a fenced JSON block containing operationId (\"item-1\": this operation's; never copy an operation ID from an earlier report), outcome (complete or needs_input), summary, question, reason, and narration.\nnarration is a JSON object inside that block, never prose outside it, shaped like \"narration\": {\"issue\": \"...\", \"approach\": \"...\", \"existingBehaviour\": \"...\", \"alternatives\": \"...\", \"tradeoffs\": \"...\", \"choice\": \"...\", \"verification\": \"...\", \"limitations\": \"...\", \"excerpts\": [{\"path\": \"repo/relative/path\", \"lang\": \"go\", \"code\": \"...\"}]}. Every value is a string except excerpts, which is an array (use [] when there are none). A complete report without the narration object is rejected, even when the same narration is written above the block. A needs_input report may leave narration out.\n"
+	factoryImplementerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nImplement the approved scope and run the relevant tests. Do not push or merge. If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.\nWrite a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\nFinish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n"
 
-	factoryReviewerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nReview base SHA: base\nCandidate head SHA: candidate\nReviewer instructions:\n\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\nGrade every finding with one of three severities:\n- blocking: the change breaks something, loses data, or cannot ship.\n- should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.\n- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\nOnly blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\nReport every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\nReturn needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.\nIf an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\nExample: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\nFinish with a fenced JSON block containing operationId (\"item-1\": this operation's; never copy an operation ID from an earlier report), outcome (complete or needs_input), summary, question, reason, baseSha, headSha, inputsAccessible, and findings.\nfindings is an array with one object per finding, each with severity (blocking, should-fix or nit), title, and optionally path, line and body. Use [] when there are none. Never write a finding as a plain string.\n"
+	factoryReviewerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nReview base SHA: base\nCandidate head SHA: candidate\nReviewer instructions:\n\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\nGrade every finding with one of three severities:\n- blocking: the change breaks something, loses data, or cannot ship.\n- should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.\n- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\nOnly blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\nReport every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\nReturn needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.\nIf an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\nExample: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\nFinish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n"
 )
 
 // factoryReviewPromptItem is the item the reviewer golden was captured from:
@@ -914,7 +953,7 @@ func TestFactoryPromptDelegationOnlyWhenEnabled(t *testing.T) {
 		// report fields, so a fast model reads what to do in order.
 		instruction := strings.Index(prompt, "Implement the approved scope")
 		delegation := strings.Index(prompt, "Delegation:")
-		fields := strings.Index(prompt, "Finish with a fenced JSON block")
+		fields := strings.Index(prompt, reportFieldsAnchor("implement"))
 		if instruction < 0 || delegation < instruction || fields < delegation {
 			t.Fatalf("the delegation section is out of order (instruction %d, delegation %d, fields %d)", instruction, delegation, fields)
 		}

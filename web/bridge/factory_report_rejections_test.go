@@ -6,16 +6,13 @@ import (
 	"time"
 )
 
-// operationIDAnchor is the text a report-fields line quotes an ID with.
-func operationIDAnchor(id string) string {
-	return `operationId ("` + id + `"`
-}
-
-// reportFieldsLine returns the line of a prompt that names the report fields.
-func reportFieldsLine(t *testing.T, prompt string) string {
+// reportFieldsLine returns the line of a prompt that closes with what the
+// worker's plain-markdown report must carry.
+func reportFieldsLine(t *testing.T, prompt, kind string) string {
 	t.Helper()
+	anchor := reportFieldsAnchor(kind)
 	for _, line := range strings.Split(prompt, "\n") {
-		if strings.HasPrefix(line, "Finish with a fenced JSON block containing ") {
+		if strings.HasPrefix(line, anchor) {
 			return line
 		}
 	}
@@ -23,10 +20,11 @@ func reportFieldsLine(t *testing.T, prompt string) string {
 	return ""
 }
 
-// A worker resumed for round 2 still holds its round 1 report in context, so
-// the report-fields line must carry this effect's ID, not leave the worker to
-// find it at the top of a long prompt.
-func TestFactoryReportFieldsQuoteTheCurrentOperationID(t *testing.T) {
+// Under Mode A the identifiers a report carries are the bridge's to stamp, so
+// no prompt asks the worker for one — not for a resumed round, a review, or a
+// continuation. The rejection of a stale ID stays in the legacy parser, which
+// is what stops an old JSON report being read as fresh.
+func TestFactoryPromptsAskForNoReportIdentifiers(t *testing.T) {
 	i := loopItem()
 	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, HeadSHA: "head-1"}}
 	round1 := factoryNext(&i, "implement", "implementer", 1, time.Now())
@@ -39,9 +37,8 @@ func TestFactoryReportFieldsQuoteTheCurrentOperationID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line := reportFieldsLine(t, implement)
-	if !strings.Contains(line, operationIDAnchor(round2.ID)) || strings.Contains(line, round1.ID) || !strings.Contains(line, "never copy an operation ID from an earlier report") {
-		t.Fatalf("round 2 implement report line does not quote %q: %s", round2.ID, line)
+	if line := reportFieldsLine(t, implement, "implement"); strings.Contains(line, round1.ID) || strings.Contains(line, round2.ID) || strings.Contains(line, "operationId") {
+		t.Fatalf("round 2 implement report line still quotes an operation ID: %s", line)
 	}
 
 	review := factoryNext(&i, "review", "reviewer", 2, time.Now())
@@ -49,18 +46,29 @@ func TestFactoryReportFieldsQuoteTheCurrentOperationID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if line := reportFieldsLine(t, reviewPrompt); !strings.Contains(line, operationIDAnchor(review.ID)) {
-		t.Fatalf("review report line does not quote %q: %s", review.ID, line)
+	if line := reportFieldsLine(t, reviewPrompt, "review"); strings.Contains(line, "operationId") || strings.Contains(line, review.ID) {
+		t.Fatalf("review report line still quotes an operation ID: %s", line)
 	}
 
+	// The continuation keeps its "Continuation ID:" header line, because crash
+	// recovery matches on it (decision D9), but the report fields ask for none.
 	delegated := FactoryDelegatedTurn{EffectID: round2.ID, ContinuationID: "cont-9"}
 	continuation, err := BuildFactoryContinuationPrompt(i, *round2, delegated, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	line = reportFieldsLine(t, continuation)
-	if !strings.Contains(line, operationIDAnchor(round2.ID)) || !strings.Contains(line, `continuationId ("cont-9")`) {
-		t.Fatalf("continuation report line does not quote %q: %s", round2.ID, line)
+	if !strings.Contains(continuation, "Continuation ID: cont-9\n") {
+		t.Fatalf("the continuation prompt lost its structural Continuation ID line: %s", continuation)
+	}
+	if line := reportFieldsLine(t, continuation, "implement"); strings.Contains(line, "continuationId") || strings.Contains(line, "operationId") {
+		t.Fatalf("continuation report line still quotes identifiers: %s", line)
+	}
+	for _, prompt := range []string{implement, reviewPrompt, continuation} {
+		for _, unwanted := range []string{"fenced JSON", "never copy an operation ID from an earlier report"} {
+			if strings.Contains(prompt, unwanted) {
+				t.Fatalf("a prompt still asks for %q:\n%s", unwanted, prompt)
+			}
+		}
 	}
 }
 

@@ -47,7 +47,25 @@ type FactoryItemStatus struct {
 	// It is nil when nothing holds the item, which is every item on a daemon
 	// with no drain in flight.
 	Held *FactoryHold `json:"held,omitempty"`
+	// WaitingOn is who has the item's next move, from a closed vocabulary:
+	// person, worker, checks, forge, need, lane, none.
+	WaitingOn string `json:"waitingOn,omitempty"`
+	// WaitingSince is when the item began waiting on WaitingOn, or zero when
+	// it is not known.
+	WaitingSince time.Time `json:"waitingSince"`
 }
+
+// Who has a factory item's next move (floor attention spec D2). The vocabulary
+// is closed so a client switches on it and never parses the bridge's prose.
+const (
+	FactoryWaitingPerson = "person"
+	FactoryWaitingWorker = "worker"
+	FactoryWaitingChecks = "checks"
+	FactoryWaitingForge  = "forge"
+	FactoryWaitingNeed   = "need"
+	FactoryWaitingLane   = "lane"
+	FactoryWaitingNone   = "none"
+)
 
 // FactoryHoldDaemonUpdate is the hold a deploy puts on an item: the daemon is
 // draining toward a staged build and admits no new step until it restarts.

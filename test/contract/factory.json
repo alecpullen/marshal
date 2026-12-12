@@ -339,7 +339,9 @@
     "unpushed": 2,
     "unpushedKnown": true,
     "mergeable": "conflicting",
-    "observedAt": "2026-11-17T09:45:00Z"
+    "observedAt": "2026-11-17T09:45:00Z",
+    "waitingOn": "person",
+    "waitingSince": "2026-11-17T09:45:00Z"
   },
   "FactoryStatuses": {
     "statuses": {
@@ -357,7 +359,9 @@
         "unpushed": 2,
         "unpushedKnown": true,
         "mergeable": "conflicting",
-        "observedAt": "2026-11-17T09:45:00Z"
+        "observedAt": "2026-11-17T09:45:00Z",
+        "waitingOn": "person",
+        "waitingSince": "2026-11-17T09:45:00Z"
       },
       "item-2": {
         "itemId": "item-2",
@@ -367,7 +371,9 @@
         "retryNeedsRounds": true,
         "unpushed": 0,
         "unpushedKnown": false,
-        "observedAt": "2026-11-17T09:50:00Z"
+        "observedAt": "2026-11-17T09:50:00Z",
+        "waitingOn": "checks",
+        "waitingSince": "2026-11-17T09:50:00Z"
       }
     }
   },

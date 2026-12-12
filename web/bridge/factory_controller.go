@@ -2394,6 +2394,74 @@ func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string
 	return "", nil
 }
 
+// factoryWaitingOn answers who has the item's next move and since when, in the
+// closed vocabulary a client switches on (floor attention spec D2): person,
+// worker, checks, forge, need, lane or none.
+//
+// It is the queue's own rule read in the order a person reads the item: an item
+// the factory no longer owns waits on nobody, a decision is the person's, an
+// item the forge cannot be read for waits on the forge, a running effect is the
+// worker's, and only then do the scheduler's queue reasons apply, mapped onto
+// the vocabulary. The rule lives here rather than in the route so the list and
+// the queue can never disagree about why an item waits.
+//
+// The time is when that party got the next move: the decision's, the failing
+// observation's, the running effect's, or — for a scheduler reason, which has
+// no moment of its own — the last completed effect's. An item that has
+// completed nothing yet has been waiting since it was approved.
+func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (string, time.Time) {
+	// A merged delivery pull request is over as far as the factory is
+	// concerned, exactly as a closed one is. An item whose own run choice
+	// continued it is the exception: it holds the decision asking what the
+	// continued run does next, which is the person's move, not nobody's.
+	if !factoryOwnsState(i.State) || factoryNeedMerged(i) && i.Decision == nil {
+		return contract.FactoryWaitingNone, time.Time{}
+	}
+	if i.Decision != nil {
+		return contract.FactoryWaitingPerson, i.Decision.CreatedAt
+	}
+	if c != nil {
+		c.obsMu.Lock()
+		failing := c.obs.failing[i.ID]
+		c.obsMu.Unlock()
+		if failing != nil {
+			return contract.FactoryWaitingForge, failing.since
+		}
+	}
+	if e := factoryLastEffect(i); e != nil {
+		// A prepared lane effect holds the item's lane from the moment it is
+		// prepared, so the worker has the next move then too; a prepared
+		// effect with no lane is waiting for the scheduler, below.
+		if e.Status == "dispatched" || e.Status == "prepared" && factoryHoldsLane(i) {
+			return contract.FactoryWaitingWorker, e.CreatedAt
+		}
+	}
+	since := i.ApprovedAt
+	for n := len(i.History) - 1; n >= 0; n-- {
+		if i.History[n].Kind == "effect_completed" {
+			since = i.History[n].At
+			break
+		}
+	}
+	if c != nil {
+		waiting, _ := c.factoryQueueWaiting(i)
+		switch waiting {
+		case "need", "not_alongside":
+			return contract.FactoryWaitingNeed, since
+		case "lane":
+			return contract.FactoryWaitingLane, since
+		case "ci":
+			return contract.FactoryWaitingChecks, since
+		}
+	}
+	// The queue names no reason: the item is either waiting for its checks to
+	// settle, or the scheduler is about to dispatch a step it has derived.
+	if i.State == "checking" {
+		return contract.FactoryWaitingChecks, since
+	}
+	return contract.FactoryWaitingWorker, since
+}
+
 // factoryQueueNotAlongsideBlocked names the items whose lane keeps this item's
 // spawn or resume prepared because the two are joined by not-alongside: exactly
 // the partners dispatchIfLaneFree refuses on (spec §4.2).

@@ -270,6 +270,7 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 			st.Held = a.fleet.factoryHold(item)
 		}
 		if a.controller != nil {
+			st.WaitingOn, st.WaitingSince = a.controller.factoryWaitingOn(item, now)
 			if obs, at, ok := a.controller.LastObservation(item.ID); ok {
 				if obs.PR != nil {
 					st.Mergeable = obs.PR.Mergeable

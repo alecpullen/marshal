@@ -251,9 +251,14 @@ class ThreadScreen extends StatefulWidget {
   /// delete one.
   final Future<void> Function()? onDelete;
 
-  /// Holds this thread, or resumes it when [held] (agent control, decision 6).
-  /// Null hides the action.
-  final VoidCallback? onHold;
+  /// Sets the person's hold on this thread — `on: true` to hold it, `false` to
+  /// resume it — after the header chose which (agent control, decision 6).
+  ///
+  /// It is awaited so a refusal is shown as the bridge's words under the
+  /// header, in the same place a failed delete says why: an agent without
+  /// session/hold answers "This agent cannot be held." rather than the person
+  /// seeing nothing. Null hides the action.
+  final Future<void> Function(bool on)? onHold;
 
   /// Whether the bridge is holding this thread now.
   final bool held;
@@ -293,6 +298,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// The bridge's words for a delete that failed, shown under the header
   /// (agent control, decision 5), or null.
   String? _deleteFailure;
+
+  /// The bridge's words for a hold that failed, shown in the same place
+  /// (agent control, decision 6), or null.
+  String? _holdFailure;
 
   @override
   void initState() {
@@ -493,10 +502,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
           handToFactoryWhy: _handToFactoryWhy,
           // Deleting is for an idle conversation (agent control, decision 5):
           // while a turn runs the item says what to do first.
-          onHold: widget.onHold,
+          onHold: widget.onHold == null ? null : () => unawaited(_toggleHold()),
           // Resume is the person's own hold to release: a terminal's is not
           // this control's to resume (agent control, decision 6).
-          held: widget.holdBy.contains('person'),
+          held: _personHolds,
           onDelete: widget.onDelete == null
               ? null
               : () => unawaited(_deleteConversation()),
@@ -506,7 +515,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
           onInspect: _inspectorBelowBreakpoint ? _openInspector : null,
         ),
         if (widget.held) _heldLine(),
-        if (_deleteFailure != null) _deleteFailureLine(_deleteFailure!),
+        if (_holdFailure != null) _failureLine(_holdFailure!),
+        if (_deleteFailure != null) _failureLine(_deleteFailure!),
         const Hairline(),
         if (widget.child != null) _childBand(widget.child!),
         Expanded(child: _body(context, store)),
@@ -779,6 +789,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
     );
   }
 
+  /// Whether the person's own hold is the one on this thread (agent control,
+  /// decision 6).
+  ///
+  /// The header's control sets only the person's want, so it reads `held`
+  /// with `by`: a terminal's hold reports `terminal` and is not this
+  /// control's to release, and a hold the person just released still names
+  /// them in `by` while `held` is false.
+  bool get _personHolds => widget.held && widget.holdBy.contains('person');
+
   /// Whether the thread's agent is mid-turn, which is what makes deleting it
   /// a bad idea (agent control, decision 5): a pending request is a turn
   /// parked on a person, not a finished one.
@@ -786,9 +805,29 @@ class _ThreadScreenState extends State<ThreadScreen> {
       widget.thread.status == model.ThreadStatus.running ||
       widget.thread.status == model.ThreadStatus.needsYou;
 
-  /// The bridge's words for a delete that failed, under the header: the
-  /// conversation is still there, and the person reads why.
-  Widget _deleteFailureLine(String failure) {
+  /// Holds this thread, or resumes it when the person holds it, and shows the
+  /// bridge's refusal under the header (agent control, decision 6).
+  Future<void> _toggleHold() async {
+    final hold = widget.onHold;
+    if (hold == null) return;
+    // The label and the value are one predicate: a terminal's hold shows Hold,
+    // and pressing it takes the person's hold too rather than releasing it.
+    final on = !_personHolds;
+    setState(() => _holdFailure = null);
+    try {
+      await hold(on);
+    } catch (error) {
+      if (!mounted) return;
+      // The bridge's words, in the model's one reading of a failure: the agent
+      // is where it was, and the person reads why.
+      setState(() => _holdFailure = describeFailure(error));
+    }
+  }
+
+  /// The bridge's words for a hold or a delete that failed, under the header:
+  /// the agent and its conversation are where they were, and the person reads
+  /// why.
+  Widget _failureLine(String failure) {
     final e = Ember.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -992,7 +1031,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // child's steer route, and the parent's composer is not borrowed for it
     // (agent control, decision 3).
     final child = widget.child;
-    final composer = child == null ? widget.composer : ChildComposer(child: child);
+    final composer = child == null
+        ? widget.composer
+        : ChildComposer(child: child);
     if (composer == null) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(

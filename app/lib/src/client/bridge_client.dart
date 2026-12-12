@@ -1307,8 +1307,10 @@ class BridgeClient {
 
   /// POST /api/agents/{id}/budget/override: lets an agent paused at its cap
   /// continue. The override is per agent and lasts until the bridge restarts.
-  Future<void> overrideBudget(String agentId) =>
-      _post('/api/agents/${Uri.encodeComponent(agentId)}/budget/override', null);
+  Future<void> overrideBudget(String agentId) => _post(
+    '/api/agents/${Uri.encodeComponent(agentId)}/budget/override',
+    null,
+  );
 
   /// POST /api/agents/{id}/hold: the person's hold on one agent (agent control,
   /// decision 6).

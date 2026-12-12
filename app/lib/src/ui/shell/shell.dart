@@ -942,8 +942,7 @@ class Studio extends StatefulWidget {
   /// Deletes one conversation on its host (agent control, decision 5). Null
   /// leaves every thread without the action rather than offering one that
   /// goes nowhere.
-  final Future<void> Function(String host, String sessionID)?
-  deleteSessionFor;
+  final Future<void> Function(String host, String sessionID)? deleteSessionFor;
 
   /// Builds the read of a factory worker's stored transcript, for a worker
   /// with no running agent. The bridge answers it without starting anything,
@@ -2089,9 +2088,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // A child is its own screen inside the parent's place, so the key
           // names it: opening one builds its stores, and Back returns to the
           // parent's (agent control, decision 1).
-          key: ValueKey(
-            '${thread.host}/${thread.id}/${place.subagent ?? 0}',
-          ),
+          key: ValueKey('${thread.host}/${thread.id}/${place.subagent ?? 0}'),
           thread: thread,
           buildStore: build,
           subagent: place.subagent,
@@ -2105,13 +2102,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onNotice: (words) => setState(() => _notice = words),
           held: widget.store.holdOf(thread.host, thread.id).held,
           holdBy: widget.store.holdOf(thread.host, thread.id).by,
-          onHold: () => unawaited(
-            widget.store.setHold(
-              thread.host,
-              thread.id,
-              on: !widget.store.holdOf(thread.host, thread.id).held,
-            ),
-          ),
+          // The screen decides whether that is Hold or Resume, and hands the
+          // value back: a terminal's hold shows Hold, and pressing it takes the
+          // person's own hold rather than releasing one nobody made (agent
+          // control, decision 6).
+          onHold: (on) => widget.store.setHold(thread.host, thread.id, on: on),
           composerFor: widget.composerFor,
           density: widget.density,
           // The thread's own ⌘N opens the Studio's one dialog, naming the
@@ -3694,8 +3689,7 @@ class _ThreadPlace extends StatefulWidget {
 
   /// Deletes this conversation on its host (agent control, decision 5). Null
   /// leaves the screen without the action.
-  final Future<void> Function(String host, String sessionID)?
-  deleteSessionFor;
+  final Future<void> Function(String host, String sessionID)? deleteSessionFor;
 
   /// Called once the conversation is deleted, so the fleet stops listing it.
   final void Function(String host, String sessionID)? onSessionDeleted;
@@ -3708,8 +3702,10 @@ class _ThreadPlace extends StatefulWidget {
   final bool held;
   final String holdBy;
 
-  /// Holds the thread, or resumes it. Null on a host with no route to hold it.
-  final VoidCallback? onHold;
+  /// Sets the person's hold on the thread (agent control, decision 6). The
+  /// screen chooses Hold or Resume and passes the value, so the label and what
+  /// is sent cannot disagree. Null on a host with no route to hold it.
+  final Future<void> Function(bool on)? onHold;
 
   /// The subagent this place shows instead of the parent's conversation, or
   /// null for the parent's own thread (agent control, decision 1).
@@ -3794,8 +3790,12 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
   /// controls its screen offers.
   late final ChildThreadModel? _child = switch (widget.subagent) {
     null => null,
-    final id =>
-      widget.childThreadFor?.call(widget.thread, id, _parentStore, _store),
+    final id => widget.childThreadFor?.call(
+      widget.thread,
+      id,
+      _parentStore,
+      _store,
+    ),
   };
 
   late final ThreadViewState _view = ThreadViewState()
@@ -3974,7 +3974,11 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
       onBack: _child == null
           ? null
           : () => widget.onOpen?.call(
-              Place(PlaceKind.thread, host: widget.thread.host, id: widget.thread.id),
+              Place(
+                PlaceKind.thread,
+                host: widget.thread.host,
+                id: widget.thread.id,
+              ),
             ),
       onOpenSubagent: widget.childThreadFor == null
           ? null
@@ -3992,9 +3996,7 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
       onHold: widget.onHold,
       // Deleting is the shell's: it deletes on the host, drops the thread from
       // the fleet, and leaves for the project (agent control, decision 5).
-      onDelete: widget.deleteSessionFor == null
-          ? null
-          : _deleteConversation,
+      onDelete: widget.deleteSessionFor == null ? null : _deleteConversation,
       pull: _pull,
       pullActions: _pullActions(context),
       onMerge: _mergeFor(context),

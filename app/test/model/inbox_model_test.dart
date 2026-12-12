@@ -1679,7 +1679,11 @@ void main() {
         onDailyCap: 'pause',
         onAgentCap: 'pause',
       ),
-      daily: const BudgetDaily(day: '2026-11-17', spentUSD: 2.4, blocked: false),
+      daily: const BudgetDaily(
+        day: '2026-11-17',
+        spentUSD: 2.4,
+        blocked: false,
+      ),
       agents: [
         BudgetAgentSpend(
           agentID: 'a-1',
@@ -1706,9 +1710,10 @@ void main() {
     );
     expect(ask.title, 'Tidy the fixtures stopped at its budget');
     expect(ask.body, 'Spent \$2.40 of \$2.00 per agent.');
-    expect([for (final action in ask.actions) action.label], [
-      'Continue past the budget',
-    ]);
+    expect(
+      [for (final action in ask.actions) action.label],
+      ['Continue past the budget'],
+    );
     // It is not a block: nothing is waiting on the answer but the agent's own
     // next turn.
     expect(ask.blocking, isFalse);

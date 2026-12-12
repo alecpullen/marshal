@@ -89,7 +89,9 @@ void main() {
     expect(find.text('Continue past the budget'), findsOneWidget);
   });
 
-  testWidgets('a thread whose agent is not paused says nothing', (tester) async {
+  testWidgets('a thread whose agent is not paused says nothing', (
+    tester,
+  ) async {
     await pump(tester, const [], (_, _, {reply, answers}) {});
 
     expect(find.textContaining('per agent'), findsNothing);
@@ -98,7 +100,9 @@ void main() {
 
   testWidgets('continuing confirms, then overrides', (tester) async {
     final answered = <String>[];
-    await pump(tester, [budgetAsk()], (ask, action, {reply, answers}) => answered.add(action.label));
+    await pump(tester, [
+      budgetAsk(),
+    ], (ask, action, {reply, answers}) => answered.add(action.label));
 
     await tester.tap(find.text('Continue past the budget'));
     await tester.pump();

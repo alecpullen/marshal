@@ -23,7 +23,11 @@ void main() {
   );
 
   /// The parent's transcript: one step, one tool row that started subagent 7.
-  StackSnapshot parentSnapshot({WireCompletion? done}) => StackSnapshot(
+  /// [live] says whether that row still runs, which a live child needs.
+  StackSnapshot parentSnapshot({
+    WireCompletion? done,
+    bool live = true,
+  }) => StackSnapshot(
     sessionID: 's-1',
     rev: 4,
     roots: const ['turn:1'],
@@ -40,17 +44,18 @@ void main() {
         children: ['tool:1'],
         step: WireStep(headline: 'Fanned out to a subagent', startedAt: 1000),
       ),
-      const WireNode(
+      WireNode(
         id: 'tool:1',
         kind: 'tool',
         parent: 'step:1',
-        live: true,
+        live: live,
         tool: WireTool(
           name: 'subagent',
           display: 'Subagent',
           verb: 'ran',
           subagentID: 7,
-          calls: [
+          running: live ? const WireRunning(target: 'the callers scan') : null,
+          calls: const [
             WireCall(
               callID: 'c1',
               target: 'the callers scan',
@@ -157,7 +162,9 @@ void main() {
     expect(find.textContaining('Subagent'), findsWidgets);
     expect(find.text('Running'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Back to the row that started this subagent'));
+    await tester.tap(
+      find.byTooltip('Back to the row that started this subagent'),
+    );
     await tester.pump();
 
     expect(back, 1);

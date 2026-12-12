@@ -108,16 +108,27 @@ class ChildThreadModel extends ChangeNotifier {
   }
 
   /// Where the child stands.
+  ///
+  /// A child is live while the row that started it is running and no
+  /// completion names it (agent control, decision 2). A row that stopped
+  /// without a completion — a cancelled parent turn, a bridge restart, or a
+  /// parent whose transcript was compacted away — is not live: offering Steer
+  /// and Cancel there would send them to a child nothing is running.
   ChildState get state {
     final done = completion;
     if (done != null) {
       return done.failed == true ? ChildState.failed : ChildState.finished;
     }
+    // A cancel was acknowledged and its completion has not arrived: the child
+    // is stopping, never stopped, whatever the row says.
     if (_cancelRequested) return ChildState.stopping;
-    // No completion names it and no cancel was asked for: the child has not
-    // reported an end, which is the only thing the bridge can be held to.
-    return ChildState.running;
+    return _live ? ChildState.running : ChildState.finished;
   }
+
+  /// Whether the row that started the child still says it is running. The
+  /// bridge reports that on the row (`WireTool.running`), so its absence is
+  /// the only evidence there is that nothing is working on the child.
+  bool get _live => startingRow?.tool?.running != null;
 
   /// The state as the words the screen shows under the breadcrumb.
   String get stateWords => switch (state) {

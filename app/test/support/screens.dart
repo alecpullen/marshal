@@ -3194,12 +3194,18 @@ StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
       kind: 'tool',
       parent: 'turn:9',
       live: state == ChildState.running || state == ChildState.stopping,
-      tool: const WireTool(
+      tool: WireTool(
         name: 'subagent',
         display: 'Subagent',
         verb: 'ran',
         subagentID: 7,
-        calls: [
+        // A child is live while its starting row is running and no completion
+        // names it, so the row carries the bridge's `running` while it does
+        // (agent control, decision 2).
+        running: state == ChildState.running || state == ChildState.stopping
+            ? const contract.WireRunning(target: 'the callers scan')
+            : null,
+        calls: const [
           WireCall(
             callID: 'c1',
             target: 'the callers scan',

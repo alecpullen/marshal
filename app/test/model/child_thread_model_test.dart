@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
@@ -6,48 +8,51 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 
 /// A parent transcript with one row that started subagent 7, and — when
-/// [completion] is not null — the completion that ended it.
-StackSnapshot parentFixture({WireCompletion? completion}) => StackSnapshot(
-  sessionID: 's-1',
-  rev: 4,
-  roots: const ['turn:1'],
-  nodes: [
-    WireNode(
-      id: 'turn:1',
-      kind: 'turn',
-      children: [
-        'tool:1',
-        if (completion != null) 'completion:1',
-      ],
-    ),
-    const WireNode(
-      id: 'tool:1',
-      kind: 'tool',
-      parent: 'turn:1',
-      live: true,
-      tool: WireTool(
-        name: 'subagent',
-        display: 'Subagent',
-        verb: 'ran',
-        subagentID: 7,
-        calls: [
-          WireCall(
-            callID: 'c1',
-            target: 'the callers scan',
-            summaryLine: 'running the scan',
+/// [completion] is not null — the completion that ended it. [live] says
+/// whether the row itself is still running, which is one of the two things a
+/// live child needs.
+StackSnapshot parentFixture({WireCompletion? completion, bool live = true}) =>
+    StackSnapshot(
+      sessionID: 's-1',
+      rev: 4,
+      roots: const ['turn:1'],
+      nodes: [
+        WireNode(
+          id: 'turn:1',
+          kind: 'turn',
+          children: ['tool:1', if (completion != null) 'completion:1'],
+        ),
+        WireNode(
+          id: 'tool:1',
+          kind: 'tool',
+          parent: 'turn:1',
+          live: live,
+          tool: WireTool(
+            name: 'subagent',
+            display: 'Subagent',
+            verb: 'ran',
+            subagentID: 7,
+            running: live
+                ? const WireRunning(target: 'the callers scan')
+                : null,
+            calls: const [
+              WireCall(
+                callID: 'c1',
+                target: 'the callers scan',
+                summaryLine: 'running the scan',
+              ),
+            ],
           ),
-        ],
-      ),
-    ),
-    if (completion != null)
-      WireNode(
-        id: 'completion:1',
-        kind: 'completion',
-        parent: 'turn:1',
-        completion: completion,
-      ),
-  ],
-);
+        ),
+        if (completion != null)
+          WireNode(
+            id: 'completion:1',
+            kind: 'completion',
+            parent: 'turn:1',
+            completion: completion,
+          ),
+      ],
+    );
 
 /// The child's own transcript.
 StackSnapshot childFixture() => const StackSnapshot(
@@ -111,6 +116,48 @@ void main() {
     // The label is the starting row's own display, so the breadcrumb names
     // the child the way the transcript did.
     expect(model.label, 'Subagent');
+  });
+
+  test('a row that stopped without a completion is not live', () async {
+    // A cancelled parent turn or a bridge restart leaves the row's `running`
+    // absent and no completion behind: Steer and Cancel would be sent to a
+    // child nothing is working on (agent control, decision 2).
+    final model = ChildThreadModel(
+      sessionId: 's-1',
+      subagentId: 7,
+      parent: StackStore.seeded(parentFixture(live: false)),
+      store: StackStore.seeded(childFixture()),
+      steer: (message, requestId) => steer(message, requestId),
+      cancel: () => cancel(),
+    );
+
+    expect(model.state, ChildState.finished);
+    expect(model.canSteer, isFalse);
+    expect(model.stateWords, 'Finished');
+
+    // Neither control is offered, so neither is sent.
+    unawaited(model.sendSteer('try the callers test first'));
+    unawaited(model.requestCancel());
+    await pumpEventQueue();
+    expect(steers, isEmpty);
+    expect(cancels, isEmpty);
+  });
+
+  test('a child whose starting row was compacted away is not live', () {
+    final model = ChildThreadModel(
+      sessionId: 's-1',
+      subagentId: 7,
+      parent: StackStore.seeded(
+        const StackSnapshot(sessionID: 's-1', rev: 1, roots: [], nodes: []),
+      ),
+      store: StackStore.seeded(childFixture()),
+      steer: (message, requestId) => steer(message, requestId),
+      cancel: () => cancel(),
+    );
+
+    expect(model.startingRow, isNull);
+    expect(model.state, ChildState.finished);
+    expect(model.canSteer, isFalse);
   });
 
   test('a completion ends the child: finishing is not being stopped', () {
@@ -180,15 +227,18 @@ void main() {
     expect(model.canSteer, isFalse);
   });
 
-  test('a cancel the bridge did not accept says the child had finished', () async {
-    cancel = () async => const SubagentCancelResult(cancelled: false);
-    final model = build();
+  test(
+    'a cancel the bridge did not accept says the child had finished',
+    () async {
+      cancel = () async => const SubagentCancelResult(cancelled: false);
+      final model = build();
 
-    await model.requestCancel();
+      await model.requestCancel();
 
-    expect(model.state, ChildState.running);
-    expect(model.notice, 'The subagent had already finished.');
-  });
+      expect(model.state, ChildState.running);
+      expect(model.notice, 'The subagent had already finished.');
+    },
+  );
 
   test('a finished child offers neither control', () async {
     final model = build(done: completion());

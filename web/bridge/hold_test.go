@@ -165,6 +165,43 @@ func TestTerminalHoldSurvivesPersonResume(t *testing.T) {
 	}
 }
 
+// TestPersonHoldEndsWhenTheChildRestarts pins the other half of decision 6: the
+// hold lives in the agent's own process, so a restarted child is unheld. The
+// bridge must stop reporting the old hold, and the person must be able to take
+// a fresh one — a want equal to what the old process acknowledged would send
+// nothing.
+func TestPersonHoldEndsWhenTheChildRestarts(t *testing.T) {
+	e, r := newHoldEnv(t)
+
+	if held, by := personHold(t, e, true); !held || by != "person" {
+		t.Fatalf("hold on = held %v by %q, want held by person", held, by)
+	}
+	if got := r.all(); len(got) != 1 || !got[0] {
+		t.Fatalf("hold calls = %v, want [true]", got)
+	}
+
+	rt, err := e.f.runtimeForAgent(e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.child.OnRestart == nil {
+		t.Fatal("the agent's child has no restart hook")
+	}
+	// The replacement process never took the hold: the bridge's own restart
+	// hook is what drops the record.
+	rt.child.OnRestart()
+
+	if e.f.agentHeld(e.id) {
+		t.Fatal("a restarted child is still reported held")
+	}
+	if held, by, err := e.f.SetPersonHold(e.id, true); err != nil || !held || by != "person" {
+		t.Fatalf("hold after the restart = held %v by %q err %v, want a fresh hold", held, by, err)
+	}
+	if got := r.all(); len(got) != 2 || !got[0] || !got[1] {
+		t.Fatalf("hold calls = %v, want [true true]", got)
+	}
+}
+
 // TestHoldUnsupported pins the sentence an agent without session/hold answers:
 // the screen shows it rather than offering a control that cannot work.
 func TestHoldUnsupported(t *testing.T) {

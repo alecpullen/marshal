@@ -715,7 +715,10 @@ class InboxModel extends ChangeNotifier {
         // from the bridge's answer rather than from a guess here.
         await _store.overrideBudget(ask.host, budgetAgentOf(ask));
       } catch (error) {
-        _overlays[key] = (state: AskState.failed, error: describeFailure(error));
+        _overlays[key] = (
+          state: AskState.failed,
+          error: describeFailure(error),
+        );
       }
       _reflow();
       _rebuild();
@@ -1304,7 +1307,8 @@ class InboxModel extends ChangeNotifier {
           'Spent \$${paused.spentUSD.toStringAsFixed(2)} of '
           '\$${cap.toStringAsFixed(2)} per agent.',
       actions: _budgetActions,
-      since: thread?.lastActive ??
+      since:
+          thread?.lastActive ??
           DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
       source: AskSource.fleet,
       project: thread?.project ?? '',

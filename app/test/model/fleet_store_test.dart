@@ -1248,7 +1248,10 @@ void main() {
 
   test('a paused agent is offered, an overridden one is not', () async {
     final fixture = await fixtureWith(
-      agents: [agent(id: 'a-1'), agent(id: 'a-2')],
+      agents: [
+        agent(id: 'a-1'),
+        agent(id: 'a-2'),
+      ],
       budget: BudgetReport(
         budgets: const Budgets(
           dailyUSD: 10,
@@ -1282,9 +1285,10 @@ void main() {
     );
     await fixture.refresh();
 
-    expect([for (final a in fixture.store.pausedAgents('local')) a.agentID], [
-      'a-1',
-    ]);
+    expect(
+      [for (final a in fixture.store.pausedAgents('local')) a.agentID],
+      ['a-1'],
+    );
     expect(fixture.store.agentCap('local'), 2);
   });
 }

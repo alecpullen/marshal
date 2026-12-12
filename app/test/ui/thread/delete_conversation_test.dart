@@ -89,11 +89,7 @@ void main() {
 
   testWidgets('delete confirms, then leaves for the project', (tester) async {
     var deleted = 0;
-    await pump(
-      tester,
-      threadRef: thread(),
-      onDelete: () async => deleted++,
-    );
+    await pump(tester, threadRef: thread(), onDelete: () async => deleted++);
 
     await openMenu(tester);
     await tester.tap(find.text('Delete conversation'));

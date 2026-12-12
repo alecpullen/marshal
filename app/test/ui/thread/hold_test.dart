@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
@@ -38,7 +39,7 @@ void main() {
     WidgetTester tester, {
     required bool held,
     required String holdBy,
-    VoidCallback? onHold,
+    Future<void> Function(bool on)? onHold,
   }) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
@@ -69,24 +70,34 @@ void main() {
   testWidgets('hold then resume, from the words the bridge reports', (
     tester,
   ) async {
-    var holds = 0;
-    await pump(tester, held: false, holdBy: '', onHold: () => holds++);
+    final holds = <bool>[];
+    await pump(
+      tester,
+      held: false,
+      holdBy: '',
+      onHold: (on) async => holds.add(on),
+    );
 
     await openMenu(tester);
     expect(find.text('Hold'), findsOneWidget);
     await tester.tap(find.text('Hold'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(holds, 1);
+    expect(holds, [true]);
 
     // The bridge's delta says the person holds it: the same item now resumes.
-    await pump(tester, held: true, holdBy: 'person', onHold: () => holds++);
+    await pump(
+      tester,
+      held: true,
+      holdBy: 'person',
+      onHold: (on) async => holds.add(on),
+    );
     await openMenu(tester);
     expect(find.text('Resume'), findsOneWidget);
     await tester.tap(find.text('Resume'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(holds, 2);
+    expect(holds, [true, false]);
 
     // And the thread says who holds it while it is held.
     await pump(tester, held: true, holdBy: 'person');
@@ -94,7 +105,13 @@ void main() {
   });
 
   testWidgets('a terminal hold is named', (tester) async {
-    await pump(tester, held: true, holdBy: 'terminal', onHold: () {});
+    final holds = <bool>[];
+    await pump(
+      tester,
+      held: true,
+      holdBy: 'terminal',
+      onHold: (on) async => holds.add(on),
+    );
 
     expect(find.text('Held while you type in its terminal'), findsOneWidget);
     // It is not the person's hold, so the header still offers Hold rather than
@@ -102,6 +119,14 @@ void main() {
     await openMenu(tester);
     expect(find.text('Hold'), findsOneWidget);
     expect(find.text('Resume'), findsNothing);
+
+    // And pressing it takes the person's hold: the value follows the label,
+    // not the combined hold, or the person could never hold an agent a
+    // terminal is already holding.
+    await tester.tap(find.text('Hold'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(holds, [true]);
   });
 
   testWidgets('both holders are named', (tester) async {
@@ -114,12 +139,31 @@ void main() {
   });
 
   testWidgets('an agent that cannot be held says so', (tester) async {
+    // The bridge answers 501 "This agent cannot be held.": the person reads
+    // the bridge's own words under the header rather than seeing nothing.
+    await pump(
+      tester,
+      held: false,
+      holdBy: '',
+      onHold: (on) async =>
+          throw BridgeFailure(501, 'This agent cannot be held.'),
+    );
+
+    await openMenu(tester);
+    await tester.tap(find.text('Hold'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('This agent cannot be held.'), findsOneWidget);
+  });
+
+  testWidgets('an agent with no hold route draws no hold item', (tester) async {
     // No `onHold`: the header draws no hold item at all, rather than one that
-    // would be refused (the bridge answers 501 "This agent cannot be held.").
+    // would be refused.
     await pump(tester, held: false, holdBy: '');
 
     // With no hold action and nothing else to do, the header draws no menu at
-    // all rather than one whose hold item would be refused.
+    // all.
     expect(find.byTooltip('More actions'), findsNothing);
   });
 }

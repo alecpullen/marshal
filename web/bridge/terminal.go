@@ -196,6 +196,26 @@ func (st *terminalState) holdLocked(agentID string) *agentHold {
 	return h
 }
 
+// forgetHold drops everything the bridge remembers about one agent's hold: the
+// person's want, every terminal's, what the agent last acknowledged, and a
+// hand-back that had not gone through.
+//
+// A hold lives in the agent's own process (session/hold), so a child that
+// restarted is unheld. Keeping the record would report a hold the new process
+// never took — the fleet's Held, and the Studio's last delta — and a person
+// pressing Hold again would send nothing, because the want matched what the
+// old child acknowledged (agent control, decision 6).
+func (f *Fleet) forgetHold(agentID string) {
+	if agentID == "" {
+		return
+	}
+	st := f.terminals()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.holds, agentID)
+	delete(st.unreleased, agentID)
+}
+
 // TerminalLog is the event log carrying terminal output, keyed
 // "term:<terminalId>".
 func (f *Fleet) TerminalLog() *EventLog { return f.terminals().log }
@@ -686,9 +706,16 @@ func (f *Fleet) SetPersonHold(agentID string, on bool) (held bool, by string, er
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.unsupported {
+		// The agent has no hold to give: the person's want does not stand, or
+		// a later terminal keystroke would try to send it again.
+		h.person = false
 		return false, "", ErrUnsupported{Feature: "hold"}
 	}
 	if on && !ok && !h.sent {
+		// A hold the agent did not take clears the person's want, as a failed
+		// terminal hold clears that terminal's: left standing, a later
+		// keystroke's sync would send a hold the person never saw succeed.
+		h.person = false
 		return false, "", errors.New("bridge: the agent could not be held")
 	}
 	_, by = h.wantedLocked()

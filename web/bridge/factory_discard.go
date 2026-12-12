@@ -317,6 +317,7 @@ func (s *FactoryStore) Discard(req FactoryDiscardRequest, p *factoryPrincipal, n
 		factoryApplyDiscardState(&next, reason, p, now)
 		next.Version++
 		next.UpdatedAt = now.UTC()
+		factoryBoundCheckLogs(&next)
 		if err := validateFactoryItem(next); err != nil {
 			return nil, err
 		}

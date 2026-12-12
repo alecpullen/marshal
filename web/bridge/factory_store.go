@@ -432,6 +432,7 @@ func (s *FactoryStore) replayRecord(line []byte) error {
 		return ErrFactoryCorrupt
 	}
 	old := s.items[p.ItemID]
+	factoryBoundCheckLogs(&p.Item)
 	if p.Item.Version != old.Version+1 || validateFactoryItem(p.Item) != nil {
 		return ErrFactoryCorrupt
 	}
@@ -698,6 +699,29 @@ func factoryNormalize(r *FactoryCreate) error {
 	r.NotAlongside = factoryEdges(r.NotAlongside)
 	return nil
 }
+
+// factoryBoundCheckLogs brings every stored check log to valid UTF-8 within
+// checkLogLimit. CheckLog already returns such a tail, so this changes nothing
+// for a log written now. It exists for the two places a log can be otherwise:
+// an item that carries one a caller built by hand, and a record an earlier
+// build journalled after the store's JSON copy had grown a byte-cut log past
+// the limit (each invalid byte became a three-byte U+FFFD). Bounding the tail
+// repairs that item where it stands; the validator still refuses a log that
+// is over the limit once this has run.
+func factoryBoundCheckLogs(i *FactoryItem) {
+	for n := range i.Rounds {
+		ci := i.Rounds[n].CI
+		if ci == nil {
+			continue
+		}
+		for k := range ci.Checks {
+			if len(ci.Checks[k].LogTail) > 0 {
+				ci.Checks[k].LogTail = tailString(ci.Checks[k].LogTail, checkLogLimit)
+			}
+		}
+	}
+}
+
 func validateFactoryItem(i FactoryItem) error {
 	switch i.State {
 	case "draft", "queued", "preparing", "implementing", "checking", "reviewing", "repairing", "needs_input", "stopping", "stopped", "recovering", "ready", "closed", "discarded":
@@ -1257,6 +1281,7 @@ func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, comm
 	}
 	i.Version++
 	i.UpdatedAt = now.UTC()
+	factoryBoundCheckLogs(&i)
 	if e = validateFactoryItem(i); e != nil {
 		return FactoryItem{}, e
 	}
@@ -1332,6 +1357,9 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 	}, now)
 }
 func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem, error) {
+	// The journal holds exactly what the store will hold: a log bounded here
+	// is the same after the copy below, so replay never meets one it refuses.
+	factoryBoundCheckLogs(&i)
 	p := factoryPayload{1, s.seq + 1, request, i.ID, hash, i}
 	payload, e := json.Marshal(p)
 	if e != nil {

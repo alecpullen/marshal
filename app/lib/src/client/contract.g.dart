@@ -11347,6 +11347,8 @@ class FactoryItemStatus {
     this.mergeable,
     required this.observedAt,
     this.held,
+    this.waitingOn,
+    required this.waitingSince,
   });
 
   /// ItemID is the item this status describes.
@@ -11386,6 +11388,12 @@ class FactoryItemStatus {
   /// It is nil when nothing holds the item, which is every item on a daemon
   /// with no drain in flight.
   final FactoryHold? held;
+  /// WaitingOn is who has the item's next move, from a closed vocabulary:
+  /// person, worker, checks, forge, need, lane, none.
+  final String? waitingOn;
+  /// WaitingSince is when the item began waiting on WaitingOn, or zero when
+  /// it is not known.
+  final String waitingSince;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -11407,6 +11415,8 @@ class FactoryItemStatus {
         json['held'],
         FactoryHold.fromJson,
       ),
+      waitingOn: json['waitingOn'] as String?,
+      waitingSince: json['waitingSince'] as String,
     );
   }
 
@@ -11438,6 +11448,10 @@ class FactoryItemStatus {
     if (held != null) {
       json['held'] = held!.toJson();
     }
+    if (waitingOn != null) {
+      json['waitingOn'] = waitingOn;
+    }
+    json['waitingSince'] = waitingSince;
     return json;
   }
 }

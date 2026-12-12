@@ -365,9 +365,9 @@ func TestAnExpiredPreviewRelayIsDropped(t *testing.T) {
 	}
 	s.relaysMu.Unlock()
 
-	// The agent-keyed path: a request on a shared origin that carries no ?t=
-	// and no cookie is served by the host recorded for its agent and port, and
-	// that recording expires too.
+	// A request that carries no credential is not relayed at all: the
+	// agent-keyed table is bookkeeping, not a credential, and serving from it
+	// is the bypass this relay closed.
 	now = base
 	shared := NewServer(f)
 	if err := shared.SetPreviewURL("https://preview.example.com"); err != nil {
@@ -377,14 +377,21 @@ func TestAnExpiredPreviewRelayIsDropped(t *testing.T) {
 	shared.recordPreviewRelay("box", "https://preview.example.com/preview/b2/3000/?t="+sharedTok)
 	bare := testRequest(http.MethodGet, "/preview/b2/3000/", nil)
 	bare.Host = "preview.example.com"
-	rel, ok := shared.previewRelayFor(bare)
-	if !ok || rel.Token != sharedTok || rel.Host != "box" {
-		t.Fatalf("a live agent-keyed link = %+v (ok %v), want box's", rel, ok)
+	if rel, ok := shared.previewRelayFor(bare); ok {
+		t.Fatalf("a request with no credential was relayed: %+v", rel)
+	}
+
+	// The ?t= form still resolves while the link is live, and expires from both
+	// tables, the agent-keyed one included.
+	withTok := testRequest(http.MethodGet, "/preview/b2/3000/?t="+sharedTok, nil)
+	withTok.Host = "preview.example.com"
+	if rel, ok := shared.previewRelayFor(withTok); !ok || rel.Token != sharedTok || rel.Host != "box" {
+		t.Fatalf("a live ?t= link = %+v (ok %v), want box's", rel, ok)
 	}
 
 	now = base.Add(previewTokenTTL + time.Second)
-	if rel, ok := shared.previewRelayFor(bare); ok {
-		t.Fatalf("an expired agent-keyed link was served: %+v", rel)
+	if rel, ok := shared.previewRelayFor(withTok); ok {
+		t.Fatalf("an expired link was served: %+v", rel)
 	}
 	shared.relaysMu.Lock()
 	defer shared.relaysMu.Unlock()

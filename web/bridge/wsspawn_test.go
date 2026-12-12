@@ -142,6 +142,10 @@ func TestSpawnWorkspaceNotBuilt(t *testing.T) {
 func TestSpawnWorkspaceSetupRunsBeforeTheAgentAndFailureAborts(t *testing.T) {
 	e := newWSSpawnEnv(t)
 	doc := sampleDoc("svc")
+	// This test is about the setup step's ordering, not about network policy:
+	// an open workspace keeps it out of the fail-closed rule for a restricted
+	// workspace on a bridge with no egress proxy.
+	doc.Network.Mode = EgressModeOpen
 	doc.Setup = WSSetup{Run: "make deps"}
 	e.builtTemplate(t, "svc", doc)
 
@@ -409,7 +413,12 @@ func TestSpawnRepoTemplateOnAGitAgentTakesTrustFromTheRegisteredProject(t *testi
 		e := newWSSpawnEnv(t)
 		fakeHome(t)
 		e.f.git = testGitRunner(t)
-		e.builtTemplate(t, "svc", sampleDoc("svc"))
+		// This test is about where the repo template's trust comes from, not
+		// about network policy: its base workspace is open, so the fail-closed
+		// rule for a restricted workspace with no egress proxy does not fire.
+		base := sampleDoc("svc")
+		base.Network.Mode = EgressModeOpen
+		e.builtTemplate(t, "svc", base)
 		if err := e.f.ws.PutRepo(Repo{ID: "r1", URL: gitRepoWithTemplate(t), Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
 			t.Fatal(err)
 		}

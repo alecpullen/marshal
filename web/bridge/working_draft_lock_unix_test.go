@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -102,14 +103,14 @@ func TestFlockIgnoresLeftoverLockContent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open over an unlocked lock file: %v", err)
 			}
-			// The note is replaced by this owner's, so a stale note never
-			// reads as the current owner's.
+			// The note is rewritten by this owner, so a stale note never reads
+			// as the current owner's.
 			raw, err := os.ReadFile(lockPath)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(raw), strings.TrimSpace(content)) {
-				t.Fatalf("the previous owner's note survived: %q", raw)
+			if want := workingDraftLockPIDPrefix + strconv.Itoa(os.Getpid()) + "\n"; !strings.HasPrefix(string(raw), want) {
+				t.Fatalf("the lock note does not name this owner: %q", raw)
 			}
 			if err := s.Close(); err != nil {
 				t.Fatalf("close: %v", err)

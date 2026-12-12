@@ -267,7 +267,7 @@ func TestFactoryPreflightUsesTheSharedRouteRules(t *testing.T) {
 		ImplementerRouting: json.RawMessage(`{"model":"ghost/model"}`),
 		ReviewerRouting:    factoryDefaultsRouting(),
 	}
-	err := api.preflight(context.Background(), conf, true)
+	err := api.preflight(context.Background(), conf, "route-preflight")
 	want := errFactoryConfig.Error() + ": implementer provider unavailable"
 	if !errors.Is(err, errFactoryConfig) || err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)

@@ -83,6 +83,19 @@ func factoryRefusalIn(err error, prefix string) error {
 	return &copied
 }
 
+// factoryRefusalFielded answers err with its field replaced, for the one place
+// a caller knows better than the site that raised it which layer a value came
+// from. An error that is not a refusal is returned untouched.
+func factoryRefusalFielded(err error, field string) error {
+	refusal, ok := factoryRefusalOf(err)
+	if !ok {
+		return err
+	}
+	copied := *refusal
+	copied.Field = field
+	return &copied
+}
+
 // factoryRefusalOf answers the refusal err carries, if any. A caller that only
 // has the error — a transport writing a body, a tool writing a failure — asks
 // this rather than formatting err.Error(), which is how a reason reaches a

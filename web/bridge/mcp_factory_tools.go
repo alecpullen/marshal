@@ -500,7 +500,11 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		}
 		resolved, err := s.factory.PrepareDraft(req)
 		if err != nil {
-			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
+			// One call carries many plans, so the field has to say which one,
+			// and whether the value came from the plan or from the call's
+			// defaults.
+			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key,
+				factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)))
 			return
 		}
 		plans = append(plans, factorySubmissionPlan{
@@ -738,6 +742,41 @@ func factoryToolSubmitRefusal(key string, err error) factoryToolFailure {
 		failure.Message = fmt.Sprintf("plan %q: %s", key, failure.Message)
 	}
 	return failure
+}
+
+// factorySubmissionRefusalField rewrites one plan's refusal so its field names
+// the value where the call wrote it: a plan's own value is plans[<at>].<field>,
+// and a configuration field the call's defaults supplied is defaults.<field>,
+// because that is the layer the caller has to change.
+//
+// An error that names no field, or is not a refusal, is returned untouched.
+func factorySubmissionRefusalField(err error, at int, planConfig, defaults json.RawMessage) error {
+	refusal, ok := factoryRefusalOf(err)
+	if !ok || refusal.Field == "" {
+		return err
+	}
+	name, isConfig := strings.CutPrefix(refusal.Field, "config.")
+	if isConfig && !factoryJSONNamesField(planConfig, name) && factoryJSONNamesField(defaults, name) {
+		return factoryRefusalFielded(err, "defaults."+name)
+	}
+	return factoryRefusalIn(err, fmt.Sprintf("plans[%d]", at))
+}
+
+// factoryJSONNamesField reports whether the JSON object in raw states field. A
+// submission's defaults and each plan's configuration are field maps, so the
+// tool can tell which layer a value came from without decoding either into a
+// configuration.
+func factoryJSONNamesField(raw json.RawMessage, field string) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &fields) != nil {
+		return false
+	}
+	_, ok := fields[field]
+	return ok
 }
 
 // factoryToolSubmitShapeFailure answers a submission the shape check refused.

@@ -590,11 +590,21 @@ func factoryWriteFileAtomic(path string, raw []byte) error {
 }
 
 func factoryNormalize(r *FactoryCreate) error {
-	if strings.TrimSpace(r.RequestID) == "" || strings.TrimSpace(r.Title) == "" || strings.TrimSpace(r.Plan) == "" || strings.TrimSpace(r.Config.RepoID) == "" {
-		return fmt.Errorf("requestId, title, plan and repository required")
+	// The required fields are refused one at a time, in the order a reader
+	// expects them, so the answer names the field that is missing instead of
+	// listing every field that is not.
+	for _, required := range []struct{ value, field, reason string }{
+		{r.RequestID, "requestId", "requestId required"},
+		{r.Title, "title", "title required"},
+		{r.Plan, "plan", "plan required"},
+		{r.Config.RepoID, "config.repoId", "repository required"},
+	} {
+		if strings.TrimSpace(required.value) == "" {
+			return factoryInputRefusal(required.field, required.reason)
+		}
 	}
 	if len(r.Plan)+len(r.Spec) > factoryImportLimit {
-		return fmt.Errorf("plan/spec exceed 1 MiB")
+		return factoryInputRefusal("plan", "plan and spec together exceed 1 MiB")
 	}
 	// The snapshot is copied before it is checked, so the caller's value and
 	// the normalized one never share a selection even when nothing changes.
@@ -604,16 +614,16 @@ func factoryNormalize(r *FactoryCreate) error {
 	}
 	c := &r.Config
 	if c.Native && c.Workspace != "" {
-		return fmt.Errorf("native and workspace are mutually exclusive")
+		return factoryInputRefusal("config.workspace", "native and workspace are mutually exclusive")
 	}
 	if c.HostID == "" {
 		c.HostID = "local"
 	}
 	if c.HostID != "local" {
-		return fmt.Errorf("factory requires local host")
+		return factoryInputRefusal("config.hostId", "factory requires local host")
 	}
 	if c.MaxRounds < 0 || c.CIPollSeconds < 0 || c.CIWaitSeconds < 0 {
-		return fmt.Errorf("limits must be positive")
+		return factoryInputRefusal("config.maxRounds", "limits must be positive")
 	}
 	if c.MaxRounds == 0 {
 		c.MaxRounds = 5
@@ -626,7 +636,7 @@ func factoryNormalize(r *FactoryCreate) error {
 	}
 	for _, k := range c.ExpectedChecks {
 		if k.Name == "" || (k.Kind != "check_run" && k.Kind != "commit_status") || (k.Kind == "check_run" && k.AppID <= 0) || (k.Kind == "commit_status" && k.AppID != 0) {
-			return fmt.Errorf("invalid check identity")
+			return factoryInputRefusal("config.expectedChecks", "invalid check identity")
 		}
 	}
 	// The edges are normalized here, where a draft is made, so a sorted and

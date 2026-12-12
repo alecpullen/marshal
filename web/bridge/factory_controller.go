@@ -312,9 +312,20 @@ func factoryRepairBaseUnrecorded(i FactoryItem, recorded, observed FactoryPR) bo
 // records the merged target as the pull request's base. The check that ties the
 // pull request to its round compares that; the review is tied to the round's
 // own base separately.
+//
+// The same holds for an unstacked item whose target branch moved after the item
+// was seeded: the forge reports the target's tip when the pull request was
+// opened, which is not the commit the round was seeded on. The base the journal
+// recorded for the pull request when it opened or linked it is what the forge
+// keeps reporting, and an observation that names any other commit already stops
+// the item before it reaches the ready step (the moved check in
+// advanceFactory). A stacked item keeps its own rule (factoryStackExplainsBase).
 func factoryRoundPRBase(i FactoryItem, r FactoryRound) string {
-	if len(i.PRs) > 0 && factoryRoundMovedOffBase(i, r) {
-		return i.PRs[len(i.PRs)-1].BaseSHA
+	if len(i.PRs) > 0 {
+		recorded := i.PRs[len(i.PRs)-1].BaseSHA
+		if factoryRoundMovedOffBase(i, r) || i.Stack == nil && recorded != "" {
+			return recorded
+		}
 	}
 	return r.BaseSHA
 }

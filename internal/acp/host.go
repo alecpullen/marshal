@@ -971,7 +971,8 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 			if !ok || rt == nil {
 				return nil, false
 			}
-			return &SkillsRuntime{HomeDir: rt.HomeDir, WorkingDir: rt.WorkingDir, State: rt.State}, true
+			trusted := rt.State != nil && rt.State.Trusted()
+			return &SkillsRuntime{HomeDir: rt.HomeDir, WorkingDir: rt.WorkingDir, State: rt.State, Trusted: trusted}, true
 		},
 	})
 	srv.Handle("session/skills_install_preview", skillsMgr.SkillsInstallPreview)

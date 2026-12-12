@@ -13,6 +13,24 @@ var ErrFactoryWorkerFailed = errors.New("factory worker turn failed")
 var ErrFactoryRefused = errors.New("factory effect refused before dispatch")
 var ErrFactoryUncertain = errors.New("factory effect outcome uncertain")
 
+// ErrFactoryNotStarted marks a dispatch the worker's own process refused before it
+// admitted the turn: the owner's drain gate answered the typed daemon_draining
+// (acpwire.CodeDraining) and ran nothing. It is definite, unlike an error that
+// arrives after the prompt may have been admitted, so the controller returns the
+// effect to the state the scheduler dispatches from instead of calling its
+// outcome uncertain and asking a person (docs/daemon/durable-restart-drain.md,
+// "Work that gets to finish").
+var ErrFactoryNotStarted = errors.New("factory effect not started: the worker's process is draining")
+
+// factoryDrainRefusedWire is the text a worker's refused dispatch carried in the
+// journal before the refusal had a type: the bridge's JSON-RPC error rendering of
+// the daemon_draining refusal (acpwire.DrainRefusalError, sent as code -32000
+// "server error: <message>"). An effect journalled uncertain with this text in
+// its recovery event is that refusal and nothing else, because only the drain
+// gate, before it admits a turn, answers with it. It is the only evidence such an
+// item still holds, so it is matched whole.
+const factoryDrainRefusedWire = "jsonrpc error -32000: server error: the process is draining: new work is refused until the drain is withdrawn"
+
 type FactoryEffects interface {
 	Execute(context.Context, FactoryItem, FactoryEffect) (FactoryOutcome, error)
 	Observe(context.Context, FactoryItem) (FactoryObservation, error)

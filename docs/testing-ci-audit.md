@@ -261,6 +261,48 @@ with `-parallel=2` (9.44–10.32 seconds each). The smaller concurrency limit
 preserves all scenarios and models a shared runner more closely, but it is
 still a laptop measurement rather than a hosted result.
 
+## Parallel package measurement (2026-12-13)
+
+The Go job runs `go test -p=1 ./...`, one package at a time. `-p=1` went in with
+PR 57 to keep package load off the laptop latency budgets, and CI now skips
+those budgets by name (`docs/ci-speed/design.md`, C2), so the serialization
+buys nothing it was added for. The plan asked for the measurement on GitHub
+Actions first. This branch cannot push, so that run has **not** happened; what
+follows is the emulation, and the hosted confirmation is still owed.
+
+The emulation is the runner the job gets, not this machine's 32 cores: the
+whole suite under `taskset -c 0-3`, with `GOMAXPROCS=4` and `-p=4`, uncached,
+and with the 12 latency budgets skipped exactly as CI skips them:
+
+```sh
+taskset -c 0-3 env CGO_ENABLED=1 GOMAXPROCS=4 go test -p=4 ./... -count=1 \
+  -timeout 20m -skip '^Test(NoticeCallBudget|ControlCallBudget|AnswerCallBudget|ResponseBarrierBudget|SettingsCallBudget|NoteCallBudget|BrowserCallBudget|EndCallBudget|StackBusyFlipBudget|StackPatchApplyBudget|StackRoundTripBudget|AKeyPressOverThePipeBudget)$'
+```
+
+Five runs before any fix, each with the Go build cached and the test cache off:
+
+| Run | Wall time | Outcome |
+| --- | ---: | --- |
+| 1 | 156s | 2 failures |
+| 2 | 131s | 1 failure |
+| 3 | 133s | 1 failure |
+| 4 | 122s | 2 failures |
+| 5 | 133s | pass |
+
+Three tests failed, and each reproduces on demand with the same suite pinned to
+two CPUs (`taskset -c 0-1`, 100–200 repetitions), which is how the fixes below
+were verified:
+
+| Test | Failed | Cause |
+| --- | --- | --- |
+| `internal/app/tui` `TestAcceptEndErrorDoesNotDeadlockActiveWorkModal` | 2 of 5 | Its refusal was a cancelled context. The call is on the wire before the caller notices the cancellation, so the test agent answers it anyway: the RPC's select picks whichever case is ready, and a loaded machine schedules the reply first. |
+| `web/bridge` `TestFactoryItemOnARestartRefusalRecoversOnACheck` (`parked=false`) | 3 of 5 | It asserted on "at least two effects ran, and the last two are resume then implement". The effects that precede those depend on the recovery path, and an effect's kind is recorded before it runs, so the sampler could read the run once the resume was in and the implement still being dispatched. |
+| `internal/app` `TestTheHelperReleasesWhenNoProviderIsLeft` | 1 of 5 | It waited on the second *built* worker. A config that changes while it is read is rebuilt and the build it replaced is dropped without anything running it, so the second build can be a worker no one starts — a window a loaded machine widens. |
+
+All three are the test's own setup, not the code under test: the suite's
+subject was unchanged in each fix. Nothing needed the serial group, which is
+what made `-p=4` the step rather than `-p=1` over a list of packages.
+
 ## Performance and security
 
 The default Go suite already contains wall-clock performance budgets. In one

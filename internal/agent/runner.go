@@ -543,16 +543,26 @@ type Runner struct {
 	// reloadApplyMu serialises an install. It is never held across a turn:
 	// applyPendingReload takes reloadMu by TryLock only.
 	reloadApplyMu sync.Mutex
-	// reloadPendingMu guards reloadPending, the rebuilt configuration waiting
-	// for the turn in flight to end.
-	reloadPendingMu sync.Mutex
-	reloadPending   func()
-	promptAccess    interaction.State
-	approvalMu      sync.Mutex
-	tracker         *progressTracker
-	trackerMu       sync.Mutex
-	stats           *turnStats
-	statsMu         sync.Mutex
+	// reloadPendingMu guards the install waiting for the turn in flight to end:
+	// the adoption itself, the generation it will archive into, and the
+	// retirement signals its callers hold.
+	//
+	// reloadLanded holds one channel per install that has not been adopted yet,
+	// closed together when an adoption lands. A superseded install is closed with
+	// its replacement rather than left waiting: the newer configuration is built
+	// from the newer config and carries the whole field set, so nothing ever
+	// adopts the superseded one, and a caller waiting on it would wait for a
+	// boundary that no longer changes anything.
+	reloadPendingMu  sync.Mutex
+	reloadPending    func()
+	reloadPendingGen string
+	reloadLanded     []chan struct{}
+	promptAccess     interaction.State
+	approvalMu       sync.Mutex
+	tracker          *progressTracker
+	trackerMu        sync.Mutex
+	stats            *turnStats
+	statsMu          sync.Mutex
 
 	// steeringOutcomeMu guards steeringOutcomes, the per-operation ledger of
 	// what the user's steering actually settled while a tool batch ran. It is
@@ -772,15 +782,34 @@ func (r *Runner) CopyFrom(other *Runner) {
 // access decision, and resolving that decision takes the runtime gates the
 // reload holds, so a reload that waited for the turn would deadlock with the
 // prompt still on screen.
-func (r *Runner) InstallReload(other *Runner, adopt func()) {
+//
+// The returned channel is closed once the install has actually been adopted —
+// immediately, when no turn was in flight — and is what a caller retiring the
+// resources the previous configuration owned waits on. Those resources include
+// the MCP clients the previous registry's tool handlers dial: the turn in flight
+// still looks tools up in that registry, so closing them at reload time rather
+// than at the boundary fails every such call the turn makes after the reload.
+func (r *Runner) InstallReload(other *Runner, adopt func()) <-chan struct{} {
+	landed := make(chan struct{})
 	if r == nil || other == nil {
-		return
+		close(landed)
+		return landed
+	}
+	// Capture the generation the waiting install archives into, so a later
+	// reload's rollback can tell a candidate it is discarding from a generation
+	// the conversation is about to adopt. other is a fresh rebuild that no turn
+	// reads, so this read needs no lock of its own.
+	genID := ""
+	if other.Rollover != nil && other.Rollover.Controller != nil {
+		genID, _, _ = other.Rollover.Controller.Current()
 	}
 	r.reloadApplyMu.Lock()
 	defer r.reloadApplyMu.Unlock()
 	// A rebuild that arrives before an earlier one was adopted replaces it: the
 	// newest configuration is built from the newest config and carries the whole
-	// set of fields, so the superseded install loses nothing.
+	// set of fields, so the superseded install loses nothing — and its retirement
+	// signal closes with this one, because nothing waits for fields it would have
+	// installed.
 	r.reloadPendingMu.Lock()
 	r.reloadPending = func() {
 		r.copyReloadable(other)
@@ -788,8 +817,45 @@ func (r *Runner) InstallReload(other *Runner, adopt func()) {
 			adopt()
 		}
 	}
+	r.reloadPendingGen = genID
+	r.reloadLanded = append(r.reloadLanded, landed)
 	r.reloadPendingMu.Unlock()
 	r.applyPendingReloadLocked()
+	return landed
+}
+
+// PendingReloadGeneration reports the generation the configuration waiting to be
+// installed will archive into, and "" when no install is waiting.
+func (r *Runner) PendingReloadGeneration() string {
+	if r == nil {
+		return ""
+	}
+	r.reloadPendingMu.Lock()
+	defer r.reloadPendingMu.Unlock()
+	return r.reloadPendingGen
+}
+
+// GenerationIsInUse reports whether genID names a generation this conversation
+// still archives into: the one the runner is live on, or the one a rebuilt
+// configuration waiting to be installed will adopt.
+//
+// A reload that fails after its candidate build opens generation rows has to end
+// the ones nobody else will use — and spare the ones they will. A candidate
+// shares the live generation when it resumed it, and it shares the waiting
+// install's generation when an earlier reload handed that rebuild over: a reload
+// that turned rollover on started the row, and a later failing reload is built on
+// top of it. Ending that row would leave the conversation archiving into an ended
+// generation.
+func (r *Runner) GenerationIsInUse(genID string) bool {
+	if r == nil || genID == "" {
+		return false
+	}
+	if r.Rollover != nil && r.Rollover.Controller != nil {
+		if live, _, _ := r.Rollover.Controller.Current(); live == genID {
+			return true
+		}
+	}
+	return r.PendingReloadGeneration() == genID
 }
 
 // applyPendingReload adopts a waiting install if no turn holds the runner for
@@ -813,10 +879,20 @@ func (r *Runner) applyPendingReloadLocked() {
 	defer r.reloadMu.Unlock()
 	r.reloadPendingMu.Lock()
 	adopt := r.reloadPending
+	landed := r.reloadLanded
 	r.reloadPending = nil
+	r.reloadPendingGen = ""
+	r.reloadLanded = nil
 	r.reloadPendingMu.Unlock()
 	if adopt != nil {
 		adopt()
+	}
+	// Signalled after the adoption, never before: a caller retiring what the
+	// previous configuration owned waits on these channels, and the whole point
+	// is that no turn can still be reading the replaced fields when it closes
+	// them.
+	for _, ch := range landed {
+		close(ch)
 	}
 }
 

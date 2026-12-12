@@ -3013,6 +3013,47 @@ func layerReloaderFor(homeDir, workingDir string, trusted func() bool) func() (c
 	}
 }
 
+// closeWhenLanded retires a resource a reload replaced, at the point the rebuilt
+// configuration has actually been adopted by the live runner.
+//
+// A turn holds the runner's reload lock for its whole duration, so a rebuilt
+// configuration installs at the turn boundary and the turn in flight keeps the
+// pointers it started with — including the tool registry, whose MCP handlers dial
+// the manager the reload replaced. Closing that manager at reload time would fail
+// every MCP call the turn makes for the rest of it, so the close waits for landed,
+// the channel Runner.InstallReload closes on adoption.
+//
+// When no install is pending — there was no live runner, or the rebuild adopted
+// synchronously — the close happens before this returns and its error is the
+// caller's to report. A deferred close cannot be: it reports through the log once
+// it runs, which is the moment the old resource actually goes away.
+func closeWhenLanded(label string, landed <-chan struct{}, closeFn func() error) error {
+	if closeFn == nil {
+		return nil
+	}
+	if landed == nil || channelClosed(landed) {
+		return closeFn()
+	}
+	go func() {
+		<-landed
+		if err := closeFn(); err != nil {
+			slog.Default().Warn("reload: a replaced resource could not be retired after the install landed",
+				"resource", label, "err", err)
+		}
+	}()
+	return nil
+}
+
+// channelClosed reports whether ch has already been closed, without blocking.
+func channelClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
 func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) error {
 	// A reload mutates the runtime in several phases that are not
 	// individually atomic: the dry-run build, the in-place field/pointer
@@ -3117,15 +3158,19 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 		}
 		// The rebuilt controller is a private resource of the discarded
 		// candidate. Close only when it opened its own generation: a controller
-		// that RESUMED the live generation shares that row with the runner still
-		// in service, and ending it here would close a generation the session
-		// keeps archiving into.
+		// that RESUMED a generation shares that row with whoever keeps archiving
+		// into it, and ending it here would close a generation the conversation
+		// still uses.
+		//
+		// Two owners can be archiving into it. One is the live runner. The other is
+		// a rebuilt configuration an EARLIER reload handed over and this one is
+		// replacing before it landed: that install is still waiting for the turn to
+		// end, and its controller may hold the very generation this candidate
+		// resumed (a reload that turned rollover on started the row, and this
+		// failing reload was built on top of it). GenerationIsInUse knows both, so
+		// the row a waiting install is about to adopt is spared.
 		if newRunner != nil && newRunner.Rollover != nil && newRunner.Rollover.Controller != nil {
-			liveGenID := ""
-			if rt.Runner != nil && rt.Runner.Rollover != nil && rt.Runner.Rollover.Controller != nil {
-				liveGenID, _, _ = rt.Runner.Rollover.Controller.Current()
-			}
-			if genID, _, _ := newRunner.Rollover.Controller.Current(); genID != "" && genID != liveGenID {
+			if genID, _, _ := newRunner.Rollover.Controller.Current(); !rt.Runner.GenerationIsInUse(genID) {
 				err = errors.Join(err, newRunner.Rollover.Close(context.Background()))
 			}
 		}
@@ -3199,6 +3244,10 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	// no way out but cancelling the turn. InstallReload adopts the rebuilt fields
 	// at the turn boundary instead: the turn in flight finishes under one
 	// consistent configuration and the reload returns immediately.
+	// reloadLanded is closed by the runner once the rebuilt configuration has
+	// actually been adopted. It gates retiring the resources the previous
+	// configuration owned, which a turn in flight may still be using.
+	var reloadLanded <-chan struct{}
 	if liveRunner != nil {
 		// The re-assertions below run WITH the copy, under the same write lock:
 		// they correct a field the copy carries (ForceClass) and re-point state
@@ -3232,7 +3281,7 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 			// now, so only the runtime-owned re-assertions are left to apply.
 			adopt()
 		} else {
-			liveRunner.InstallReload(newRunner, adopt)
+			reloadLanded = liveRunner.InstallReload(newRunner, adopt)
 		}
 	}
 
@@ -3249,7 +3298,14 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	rt.stopStudioAttach()
 	if oldMCP != nil {
 		// Check that the old interface holds a non-nil concrete pointer.
-		if err := oldMCP.Close(); err != nil {
+		//
+		// The manager is retired only once the rebuilt configuration has landed.
+		// Its clients are what the pre-reload registry's MCP tool handlers dial,
+		// and a turn in flight still holds that registry — the rebuild installs at
+		// the turn boundary — so closing it here would fail every MCP call the turn
+		// makes after the reload. When no turn is in flight the install has already
+		// landed and this closes the manager before returning.
+		if err := closeWhenLanded("MCP manager", reloadLanded, oldMCP.Close); err != nil {
 			cleanupErr = errors.Join(cleanupErr, err)
 		}
 	}

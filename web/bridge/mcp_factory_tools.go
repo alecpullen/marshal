@@ -68,6 +68,30 @@ const (
 	// is the one tool for work that will never run: it cannot be undone, and a
 	// draft the caller needs again is made with a new request id.
 	factoryToolDiscard = "factory_discard"
+	// The manager's read tools (factory-manager design D3). Each is a thin
+	// view over the route the Studio reads: factory_status over the served
+	// statuses, factory_health over the health route, factory_timeline over the
+	// item's timeline route, factory_activity over the journal's own history,
+	// and factory_transcript over the function the worker transcript route
+	// serves. None of them derives a fact the route would not.
+	factoryToolStatus     = "factory_status"
+	factoryToolHealth     = "factory_health"
+	factoryToolActivity   = "factory_activity"
+	factoryToolTranscript = "factory_transcript"
+	factoryToolTimeline   = "factory_timeline"
+)
+
+// Bounds on what a manager read answers. A status list is a navigation
+// surface like factory_list; an activity answer is the newest few entries of a
+// journal that holds up to factoryRecordLimit; a transcript tail is the last
+// few turns of a session that can be megabytes. Compact by default is design
+// D3: a conversation spends context only when it asks for more.
+const (
+	factoryToolActivityDefault    = 5
+	factoryToolActivityLimit      = 50
+	factoryToolTranscriptTurns    = 3
+	factoryToolTranscriptMaxTurns = 20
+	factoryToolTranscriptBytes    = 16 << 10
 )
 
 // factoryAuthorityDelegated is the one answer authority that is not a stored
@@ -195,7 +219,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		factoryToolAccept, factoryToolAnswerQuestion, factoryToolRevisionPending,
 		factoryToolRevisionClaim, factoryToolRevisionAssess, factoryToolBacklogList,
 		factoryToolBacklogAdd, factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank,
-		factoryToolSetEdges, factoryToolDiscard:
+		factoryToolSetEdges, factoryToolDiscard, factoryToolStatus, factoryToolHealth,
+		factoryToolActivity, factoryToolTranscript, factoryToolTimeline:
 	default:
 		return false
 	}
@@ -246,6 +271,16 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolSetEdges(w, r, c, id, args)
 	case factoryToolDiscard:
 		s.factoryToolDiscard(w, c, id, args)
+	case factoryToolStatus:
+		s.factoryToolStatus(w, r, c, id, args)
+	case factoryToolHealth:
+		s.factoryToolHealth(w, c, id, args)
+	case factoryToolActivity:
+		s.factoryToolActivity(w, c, id, args)
+	case factoryToolTranscript:
+		s.factoryToolTranscript(w, r, c, id, args)
+	case factoryToolTimeline:
+		s.factoryToolTimeline(w, r, c, id, args)
 	}
 	return true
 }
@@ -410,6 +445,505 @@ func (s *Server) factoryToolGet(w http.ResponseWriter, c MCPClient, id json.RawM
 		return
 	}
 	writeFactoryToolResult(w, id, s.factoryToolDetail(a.ProjectID, item))
+}
+
+// factoryToolStatus answers one item's or every item's served status: why it
+// stopped, what it continues into, who it waits on and since when, and what its
+// worker holds (factory-manager design D3).
+//
+// It is a thin view over the projection the status route serves, read through
+// the same interface, so the conversation and the Studio cannot describe an
+// item differently. Nothing is re-derived here: the cause, the next step and
+// the waiting party are the bridge's answers, and this tool only drops the
+// fields a manager does not read by default.
+func (s *Server) factoryToolStatus(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolStatusArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	root, err := s.authorizeToolRoot(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	reader, ok := s.factory.(factoryStatusReader)
+	if !ok {
+		// A service that derives no statuses has none to describe. An empty
+		// list would read as "nothing is stopped", so it says what it knows.
+		writeFactoryToolResult(w, id, map[string]any{"unavailable": "factory status is not available"})
+		return
+	}
+	statuses := reader.Statuses(r.Context()).Statuses
+
+	var items []FactoryItem
+	if strings.TrimSpace(a.ItemID) != "" {
+		// One item: another project's is not found, exactly as factory_get
+		// decides, and the repository allowlist is checked with it.
+		item, err := s.factoryToolRead(c.ID, a.ProjectID, root, a.ItemID)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		items = []FactoryItem{item}
+	} else {
+		for _, item := range s.factory.List() {
+			if item.ProjectRoot != root {
+				continue
+			}
+			if err := s.authorizeToolRead(c.ID, a.ProjectID, item.RepoID); err != nil {
+				continue
+			}
+			items = append(items, item)
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if !items[i].UpdatedAt.Equal(items[j].UpdatedAt) {
+				return items[i].UpdatedAt.After(items[j].UpdatedAt)
+			}
+			return items[i].ID < items[j].ID
+		})
+	}
+
+	views := make([]factoryToolStatusView, 0, len(items))
+	for _, item := range items {
+		views = append(views, s.factoryToolStatusView(item, statuses[item.ID], a.Detail))
+	}
+	writeFactoryToolResult(w, id, map[string]any{
+		"projectId": a.ProjectID, "items": views, "total": len(views),
+	})
+}
+
+// factoryToolStatusView is the compact status of one item: the stop card in
+// the words the bridge serves, without the checkout and merge fields a
+// conversation asks for only when it is explaining a stopped item. Detail
+// carries the whole served status when the caller asked for it.
+func (s *Server) factoryToolStatusView(item FactoryItem, status FactoryItemStatus, detail bool) factoryToolStatusView {
+	view := factoryToolStatusView{
+		ItemID: item.ID, Title: item.Title, State: item.State,
+		WaitingOn: status.WaitingOn, Cause: status.Cause, Next: status.Next,
+		RetryNeedsRounds: status.RetryNeedsRounds,
+		Link:             s.factoryToolLink(item.ID),
+	}
+	// WaitingSince is a pointer so an item that has never waited omits the
+	// field: encoding/json does not apply omitempty to a zero time.Time, and a
+	// served zero would read as a wait that began in year one.
+	if !status.WaitingSince.IsZero() {
+		since := status.WaitingSince
+		view.WaitingSince = &since
+	}
+	if status.Worker != nil {
+		view.WorkerRole, view.WorkerState = status.Worker.Role, status.Worker.State
+	}
+	if detail {
+		served := status
+		view.Detail = &served
+	}
+	return view
+}
+
+// factoryToolHealth answers how the factory's own machinery is doing: the
+// scheduler, the forge's pause, the items it cannot read, and the daemon's
+// pending restart (factory-manager design D3, decision 7).
+//
+// A service that derives no health is a fact the conversation can carry on
+// without, so it is answered as an unavailable result rather than as a
+// failure: "this bridge does not say" is not "the factory is healthy", and it
+// is not an error either.
+func (s *Server) factoryToolHealth(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolProjectArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	if _, err := s.authorizeToolRoot(c.ID, a.ProjectID); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	reader, ok := s.factory.(factoryHealthReader)
+	if !ok {
+		writeFactoryToolResult(w, id, map[string]any{"unavailable": "factory health is not available"})
+		return
+	}
+	writeFactoryToolResult(w, id, reader.Health())
+}
+
+// factoryToolActivity answers one item's newest history entries, newest first
+// (factory-manager design D3, decision 4).
+//
+// The entries are served as the facts the journal holds — when, what kind, the
+// bridge's own message, and the effect or decision the entry names. Nothing is
+// reworded: legibility 3 words history in the surface that draws it
+// (activitySentence), and Marshal is a second client doing its own wording from
+// the same facts, never a second copy of the sentences.
+func (s *Server) factoryToolActivity(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolActivityArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	root, err := s.authorizeToolRoot(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	item, err := s.factoryToolRead(c.ID, a.ProjectID, root, a.ItemID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	limit := a.Limit
+	if limit <= 0 {
+		limit = factoryToolActivityDefault
+	}
+	if limit > factoryToolActivityLimit {
+		// A cap rather than a refusal: the newest entries are what the caller
+		// asked for, and a bounded answer still answers.
+		limit = factoryToolActivityLimit
+	}
+	if limit > len(item.History) {
+		limit = len(item.History)
+	}
+	entries := make([]factoryToolActivityEntry, 0, limit)
+	for n := len(item.History) - 1; n >= 0 && len(entries) < limit; n-- {
+		entries = append(entries, factoryToolActivityEntryOf(item, item.History[n]))
+	}
+	writeFactoryToolResult(w, id, map[string]any{
+		"projectId": a.ProjectID, "itemId": item.ID, "title": item.Title,
+		"entries": entries, "total": len(item.History), "link": s.factoryToolLink(item.ID),
+	})
+}
+
+// factoryToolActivityEntryOf projects one history entry as a fact: the time,
+// the kind and the message the bridge wrote, and what the entry names.
+//
+// An entry names an effect when it carries an effect id, and the effect's kind,
+// role and status are read from the item's own journal. One names a decision
+// when it carries no effect and its kind is one the controller journals a
+// decision under — the same closed set the timeline reads — and then the
+// decision's kind is the entry's own kind, said as a fact so a caller does not
+// have to know that convention.
+func factoryToolActivityEntryOf(item FactoryItem, event FactoryEvent) factoryToolActivityEntry {
+	entry := factoryToolActivityEntry{
+		At: event.At, Kind: event.Kind, Message: factoryToolClip(event.Message, factoryToolTextLimit),
+	}
+	if event.EffectID != "" {
+		for n := len(item.Effects) - 1; n >= 0; n-- {
+			if item.Effects[n].ID != event.EffectID {
+				continue
+			}
+			entry.EffectKind = item.Effects[n].Kind
+			entry.EffectRole = item.Effects[n].WorkerRole
+			entry.EffectStatus = item.Effects[n].Status
+			break
+		}
+		return entry
+	}
+	if factoryTimelineDecisionKinds[event.Kind] {
+		entry.DecisionKind = event.Kind
+	}
+	return entry
+}
+
+// factoryToolTranscript answers the tail of the item's worker transcript
+// (factory-manager design D3, decision 5).
+//
+// The worker is the item's current one, or the newest effect's when the status
+// derives none. The transcript is read through the same function the worker
+// transcript route serves, so the two cannot disagree, and it never starts a
+// runtime: a parked worker answers its stored transcript.
+func (s *Server) factoryToolTranscript(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolTranscriptArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	root, err := s.authorizeToolRoot(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	item, err := s.factoryToolRead(c.ID, a.ProjectID, root, a.ItemID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	turns := a.Turns
+	if turns <= 0 {
+		turns = factoryToolTranscriptTurns
+	}
+	if turns > factoryToolTranscriptMaxTurns {
+		turns = factoryToolTranscriptMaxTurns
+	}
+	view := factoryToolTranscriptView{
+		ProjectID: a.ProjectID, ItemID: item.ID, Title: item.Title,
+		Link: s.factoryToolLink(item.ID), Turns: turns,
+	}
+	worker, ok := s.factoryToolTranscriptWorker(item)
+	if !ok {
+		// No worker is a state, not a failure: an item that never spawned one
+		// has no tail to read, and saying so is the honest answer.
+		view.Note = "this item has no worker"
+		writeFactoryToolResult(w, id, view)
+		return
+	}
+	view.Worker, view.Role = worker.AgentID, worker.Role
+	if s.fleet == nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+		return
+	}
+	read, err := s.fleet.FactoryWorkerTranscript(r.Context(), worker.AgentID)
+	if err != nil {
+		if errors.Is(err, ErrUnknownSession) {
+			writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryNotFound))
+			return
+		}
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	view.State, view.Reason, view.ReadAt = read.State, read.Reason, read.ReadAt
+	if read.Stack != nil {
+		view.Stack = factoryToolTranscriptTail(*read.Stack, turns)
+		view.Turns = len(view.Stack.Roots)
+	}
+	writeFactoryToolResult(w, id, view)
+}
+
+// factoryToolTranscriptWorker is the worker whose transcript an item's tail is
+// read from: the current one the status serves, or the newest effect's worker
+// when it derives none (factory-manager design D3, decision 5).
+func (s *Server) factoryToolTranscriptWorker(item FactoryItem) (FactoryWorkerStatus, bool) {
+	if reader, ok := s.factory.(factoryStatusReader); ok {
+		if status, ok := reader.Statuses(context.Background()).Statuses[item.ID]; ok && status.Worker != nil {
+			return *status.Worker, true
+		}
+	}
+	for n := len(item.Effects) - 1; n >= 0; n-- {
+		if w := item.Effects[n].Worker; w != nil && w.AgentID != "" {
+			// The state is the transcript read's to serve, not this fallback's
+			// to guess: an answer that named a state here would be a second
+			// rule for the same fact, and one that said "live" for a parked
+			// worker. Who to read is all this decides.
+			return FactoryWorkerStatus{AgentID: w.AgentID, Role: w.Role}, true
+		}
+	}
+	return FactoryWorkerStatus{}, false
+}
+
+// factoryToolTranscriptTail cuts a stored transcript to its last turns, then
+// to the byte bound from the end (factory-manager design D3, decision 5).
+//
+// A turn is a root of the stack, and the nodes reachable from it are that
+// turn's. Keeping the last roots and their nodes is what "the tail" means for a
+// client that reads the end of a conversation. The byte bound drops the oldest
+// turn first and then the oldest steps of the turn that remains, so what
+// survives is always the newest end and never a row whose turn or parent is
+// gone. A stack whose newest turn alone exceeds the bound is answered empty
+// rather than as half a JSON document.
+func factoryToolTranscriptTail(stack contract.StackSnapshot, turns int) *contract.StackSnapshot {
+	tail := contract.StackSnapshot{SessionID: stack.SessionID, SubagentID: stack.SubagentID, Rev: stack.Rev}
+	roots := stack.Roots
+	if turns > 0 && len(roots) > turns {
+		roots = roots[len(roots)-turns:]
+	}
+	tail.Roots = append([]string{}, roots...)
+	tail.Nodes = factoryToolTranscriptReach(stack, tail.Roots)
+	return factoryToolTranscriptBound(&tail)
+}
+
+// factoryToolTranscriptReach answers the nodes reachable from the given roots,
+// in the stack's own order.
+//
+// A stack may name each node's children or its parent, and both forms are
+// followed: walking only children would keep a parents-form turn's root and
+// discard every step that hangs from it, which is most of the answer.
+func factoryToolTranscriptReach(stack contract.StackSnapshot, roots []string) []contract.WireNode {
+	byID := make(map[string]contract.WireNode, len(stack.Nodes))
+	for _, n := range stack.Nodes {
+		byID[n.ID] = n
+	}
+	kept := make(map[string]bool, len(stack.Nodes))
+	queue := make([]string, 0, len(roots))
+	for _, root := range roots {
+		kept[root] = true
+		queue = append(queue, root)
+	}
+	for len(queue) > 0 {
+		id := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		node, ok := byID[id]
+		if !ok {
+			continue
+		}
+		for _, child := range node.Children {
+			if kept[child] {
+				continue
+			}
+			kept[child] = true
+			queue = append(queue, child)
+		}
+	}
+	for _, n := range stack.Nodes {
+		if kept[n.ID] || n.Parent == "" {
+			continue
+		}
+		// A parents-form node names no chain of children, so it is found by
+		// walking its parent chain up to a node this answer keeps.
+		for parent, hops := n.Parent, 0; parent != "" && hops <= len(stack.Nodes); hops++ {
+			if kept[parent] {
+				kept[n.ID] = true
+				break
+			}
+			next, ok := byID[parent]
+			if !ok {
+				break
+			}
+			parent = next.Parent
+		}
+	}
+	out := make([]contract.WireNode, 0, len(kept))
+	for _, n := range stack.Nodes {
+		if kept[n.ID] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// factoryToolTranscriptSteps splits a turn into the subtrees that hang from its
+// root, oldest first, in the stack's own order.
+//
+// A step is a subtree and not a row: a step dropped on its own would leave its
+// children naming a parent the answer no longer carries, so the bound drops a
+// step together with everything that hangs from it.
+func factoryToolTranscriptSteps(stack contract.StackSnapshot, root string) [][]contract.WireNode {
+	byID := make(map[string]contract.WireNode, len(stack.Nodes))
+	for _, n := range stack.Nodes {
+		byID[n.ID] = n
+	}
+	var kids []string
+	if node, ok := byID[root]; ok && len(node.Children) > 0 {
+		kids = node.Children
+	} else {
+		for _, n := range stack.Nodes {
+			if n.Parent == root {
+				kids = append(kids, n.ID)
+			}
+		}
+	}
+	out := make([][]contract.WireNode, 0, len(kids))
+	for _, kid := range kids {
+		out = append(out, factoryToolTranscriptReach(stack, []string{kid}))
+	}
+	return out
+}
+
+// factoryToolTranscriptKeep answers the nodes a tail holds when it keeps the
+// given turns and has cut the first cut of the last turn's steps. A kept turn's
+// root always stays: a root that no node answers is a row a caller cannot
+// place, so the root is only given up with its whole turn.
+func factoryToolTranscriptKeep(stack contract.StackSnapshot, turns []string, steps [][]contract.WireNode, cut int) []contract.WireNode {
+	dropped := make(map[string]bool, len(stack.Nodes))
+	for n := 0; n < cut && n < len(steps); n++ {
+		for _, node := range steps[n] {
+			dropped[node.ID] = true
+		}
+	}
+	out := make([]contract.WireNode, 0, len(stack.Nodes))
+	for _, node := range factoryToolTranscriptReach(stack, turns) {
+		if !dropped[node.ID] {
+			out = append(out, node)
+		}
+	}
+	return out
+}
+
+// factoryToolTranscriptBound drops the oldest of what a tail holds until it
+// fits the byte bound, which is what "cut to the bound from the end" means: a
+// client that keeps only the tail always keeps the newest end of it.
+//
+// The oldest turn goes whole — its root and every node that hangs from it.
+// When one turn is left, its oldest steps go one at a time, each with the nodes
+// that hang from it, and its root stays until the turn itself is given up. So a
+// root is never left without its node and a step is never left without its
+// parent: either would be a row the caller cannot place. When there is nothing
+// left to give up, the tail is answered empty, because half a node is not a row
+// a caller could read.
+func factoryToolTranscriptBound(tail *contract.StackSnapshot) *contract.StackSnapshot {
+	turns := append([]string{}, tail.Roots...)
+	var steps [][]contract.WireNode
+	cut := 0
+	for {
+		raw, err := json.Marshal(tail)
+		if err != nil || len(raw) <= factoryToolTranscriptBytes {
+			return tail
+		}
+		switch {
+		case len(turns) > 1:
+			turns = turns[1:]
+			steps, cut = nil, 0
+		case len(turns) == 1:
+			if steps == nil {
+				steps = factoryToolTranscriptSteps(*tail, turns[0])
+			}
+			if cut >= len(steps) {
+				return factoryToolTranscriptEmpty(*tail)
+			}
+			cut++
+		default:
+			return factoryToolTranscriptEmpty(*tail)
+		}
+		tail.Roots = append([]string{}, turns...)
+		tail.Nodes = factoryToolTranscriptKeep(*tail, turns, steps, cut)
+	}
+}
+
+// factoryToolTranscriptEmpty is the tail with nothing left in it: the session
+// it came from, and no rows.
+func factoryToolTranscriptEmpty(stack contract.StackSnapshot) *contract.StackSnapshot {
+	return &contract.StackSnapshot{SessionID: stack.SessionID, SubagentID: stack.SubagentID, Rev: stack.Rev, Roots: []string{}}
+}
+
+// factoryToolTimeline answers one item's spans and totals over a window
+// (factory-manager design D3, decision 6).
+//
+// It answers what the timeline route answers, derived by the same function at
+// the same instant, so a conversation and the Floor cannot disagree about where
+// an item's time went. The window is held to three days back, as the route
+// holds it: a span that long is a chart nobody asked for.
+func (s *Server) factoryToolTimeline(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolTimelineArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	root, err := s.authorizeToolRoot(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	item, err := s.factoryToolRead(c.ID, a.ProjectID, root, a.ItemID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	until := s.factoryToolTimelineNow()
+	since, err := factoryTimelineSince(a.Since, until)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "since must be an RFC 3339 time"})
+		return
+	}
+	writeFactoryToolResult(w, id, factoryTimeline(item, since, until))
+}
+
+// factoryToolTimelineNow is the instant a timeline is derived at: the
+// controller's clock whenever this bridge derives statuses, because the route
+// derives at that same instant and the two answers must match. A bridge with no
+// status reader reads the wall clock, which is all it has.
+func (s *Server) factoryToolTimelineNow() time.Time {
+	if api, ok := s.factory.(*factoryAPI); ok {
+		return api.statusNow()
+	}
+	return time.Now().UTC()
 }
 
 // factoryToolCreateDraft proposes a draft. The order is the approved one:
@@ -2459,6 +2993,69 @@ type factoryToolItemSummary struct {
 	Link       string                         `json:"link"`
 }
 
+// factoryToolStatusView is the compact status of one item: the stop card as
+// the bridge serves it. Detail carries the whole served status when the caller
+// asked for it, so the long fields — the checkout head, the unpushed count, the
+// forge's mergeability — are read only by a conversation that needs them
+// (factory-manager design D3).
+//
+// WaitingSince is a pointer so an item that has never waited omits the field:
+// encoding/json does not apply omitempty to a zero time.Time, and a served
+// zero instant would read as a wait that began in year one.
+type factoryToolStatusView struct {
+	ItemID           string     `json:"itemId"`
+	Title            string     `json:"title"`
+	State            string     `json:"state"`
+	WaitingOn        string     `json:"waitingOn,omitempty"`
+	WaitingSince     *time.Time `json:"waitingSince,omitempty"`
+	Cause            string     `json:"cause,omitempty"`
+	Next             string     `json:"next,omitempty"`
+	RetryNeedsRounds bool       `json:"retryNeedsRounds"`
+	WorkerRole       string     `json:"workerRole,omitempty"`
+	WorkerState      string     `json:"workerState,omitempty"`
+	Link             string     `json:"link"`
+	// Detail is the whole served status, present only when the caller asked
+	// for it.
+	Detail *FactoryItemStatus `json:"detail,omitempty"`
+}
+
+// factoryToolActivityEntry is one history entry as a fact: when it was written,
+// the journal's kind, the bridge's own message, and what the entry names.
+// Nothing here is a sentence the bridge composed for a screen.
+type factoryToolActivityEntry struct {
+	At      time.Time `json:"at"`
+	Kind    string    `json:"kind"`
+	Message string    `json:"message"`
+	// The effect the entry names, when it names one.
+	EffectKind   string `json:"effectKind,omitempty"`
+	EffectRole   string `json:"effectRole,omitempty"`
+	EffectStatus string `json:"effectStatus,omitempty"`
+	// DecisionKind is the kind of the decision the entry journals, when it
+	// journals one.
+	DecisionKind string `json:"decisionKind,omitempty"`
+}
+
+// factoryToolTranscriptView is the tail of one worker's transcript, with the
+// state the read answered and what a caller needs to place it.
+type factoryToolTranscriptView struct {
+	ProjectID string `json:"projectId"`
+	ItemID    string `json:"itemId"`
+	Title     string `json:"title"`
+	Worker    string `json:"worker,omitempty"`
+	Role      string `json:"role,omitempty"`
+	// State is the read's own: live, parked or unavailable.
+	State  string `json:"state,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	ReadAt string `json:"readAt,omitempty"`
+	// Turns is how many turns the tail holds after it was cut.
+	Turns int `json:"turns"`
+	// Stack is the cut tail, for a read that answered one.
+	Stack *contract.StackSnapshot `json:"stack,omitempty"`
+	// Note is the bridge's words for an item there is nothing to read for.
+	Note string `json:"note,omitempty"`
+	Link string `json:"link"`
+}
+
 // factoryToolDecisionView is the get view of the open decision. The question
 // and the reason are worker- and runtime-authored text, so they are bounded
 // like every other string this surface reports.
@@ -2986,6 +3583,40 @@ type factoryToolItemArgs struct {
 	ItemID    string `json:"itemId"`
 }
 
+// factoryToolStatusArgs is the argument shape factory_status takes: one
+// project, an optional item, and whether the whole served status is wanted.
+// ItemID is optional so one call answers either question design D3 names.
+type factoryToolStatusArgs struct {
+	ProjectID string `json:"projectId"`
+	ItemID    string `json:"itemId"`
+	Detail    bool   `json:"detail"`
+}
+
+// factoryToolActivityArgs is the argument shape factory_activity takes. Limit
+// is the caller's request for more than the default few entries; the bridge
+// caps it.
+type factoryToolActivityArgs struct {
+	ProjectID string `json:"projectId"`
+	ItemID    string `json:"itemId"`
+	Limit     int    `json:"limit"`
+}
+
+// factoryToolTranscriptArgs is the argument shape factory_transcript takes:
+// how many turns of the tail the caller wants, capped by the bridge.
+type factoryToolTranscriptArgs struct {
+	ProjectID string `json:"projectId"`
+	ItemID    string `json:"itemId"`
+	Turns     int    `json:"turns"`
+}
+
+// factoryToolTimelineArgs is the argument shape factory_timeline takes: the
+// item and the start of a window, RFC 3339.
+type factoryToolTimelineArgs struct {
+	ProjectID string `json:"projectId"`
+	ItemID    string `json:"itemId"`
+	Since     string `json:"since"`
+}
+
 type factoryToolCreateArgs struct {
 	ProjectID string          `json:"projectId"`
 	RequestID string          `json:"requestId"`
@@ -3459,6 +4090,18 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 	}
 	revisionRequired := []string{"projectId", "itemId", "requestId", "expectedVersion", "proposalId", "proposalVersion", "attemptId"}
+	readItem := func(extra map[string]any, required ...string) map[string]any {
+		properties := map[string]any{"projectId": projectID, "itemId": itemID}
+		for name, schema := range extra {
+			properties[name] = schema
+		}
+		return map[string]any{
+			"type":                 "object",
+			"properties":           properties,
+			"required":             append([]string{"projectId", "itemId"}, required...),
+			"additionalProperties": false,
+		}
+	}
 	return []map[string]any{
 		{
 			"name":        factoryToolProjects,
@@ -3501,6 +4144,51 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"required":             []string{"projectId", "itemId"},
 				"additionalProperties": false,
 			},
+		},
+		{
+			"name":        factoryToolStatus,
+			"description": "Read why work items stopped and who has their next move: per item its state, cause, next step, who it waits on and since when, and its worker. Name one item, or none for every item of the project. Set detail to include the checkout and merge fields. Requires the read capability.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID,
+					"itemId":    map[string]any{"type": "string", "description": "Opaque work item id; omit for every item of the project"},
+					"detail":    map[string]any{"type": "boolean", "description": "Include the whole served status: checkout head, unpushed commits, mergeability and the rest"},
+				},
+				"required":             []string{"projectId"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolHealth,
+			"description": "Read how the factory's own machinery is doing: the scheduler, the forge's pause, the items it cannot read, and any pending daemon restart. Requires the read capability. An answer of unavailable means this bridge does not derive it, not that the factory is well.",
+			"inputSchema": map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{"projectId": projectID},
+				"required":             []string{"projectId"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolActivity,
+			"description": "Read the newest of one item's journal entries, newest first: each entry's time, kind, message, and the effect or decision it names. Requires the read capability.",
+			"inputSchema": readItem(map[string]any{
+				"limit": map[string]any{"type": "integer", "minimum": 0, "description": "How many entries to answer, newest first; default 5, at most 50"},
+			}),
+		},
+		{
+			"name":        factoryToolTranscript,
+			"description": "Read the tail of one item's worker transcript: the last turns of the conversation, cut to a bounded size. Requires the read capability. It starts no worker, so a parked worker answers its stored transcript.",
+			"inputSchema": readItem(map[string]any{
+				"turns": map[string]any{"type": "integer", "minimum": 0, "description": "How many of the newest turns to answer; default 3, at most 20"},
+			}),
+		},
+		{
+			"name":        factoryToolTimeline,
+			"description": "Read where one item's time went: the spans its journal accounts for and their totals, over a window of at most three days back. Requires the read capability.",
+			"inputSchema": readItem(map[string]any{
+				"since": map[string]any{"type": "string", "description": "Start of the window as RFC 3339; default 12 hours ago, at most 3 days ago"},
+			}),
 		},
 		{
 			"name":        factoryToolCreateDraft,

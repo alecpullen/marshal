@@ -448,6 +448,12 @@ type CoordinatorAttentionKind string
 const (
 	CoordinatorAttentionAsk    CoordinatorAttentionKind = "ask"
 	CoordinatorAttentionReview CoordinatorAttentionKind = "review"
+	// CoordinatorAttentionDecision is a factory work item whose next move is
+	// the person's: an item stopped on a decision, which the factory's own
+	// status reports as waiting on "person" (factory-manager design D1). Its
+	// text is the item's title and the decision's own words; its destination
+	// opens the item.
+	CoordinatorAttentionDecision CoordinatorAttentionKind = "decision"
 )
 
 // CoordinatorAttentionEntry is one read-only thing Marshal found: the source it

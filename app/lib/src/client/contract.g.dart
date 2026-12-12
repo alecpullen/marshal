@@ -3976,6 +3976,7 @@ class CoordinatorDelta {
 enum CoordinatorAttentionKind {
   coordinatorAttentionAsk('ask'),
   coordinatorAttentionReview('review'),
+  coordinatorAttentionDecision('decision'),
   unknown('unknown');
 
   const CoordinatorAttentionKind(this.wire);

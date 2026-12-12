@@ -124,6 +124,7 @@ class _Ledger {
     String Function()? newRequestID,
     String host = '',
     Iterable<String> Function()? files,
+    List<CommandInfo> commands = const [],
   }) {
     var seq = 0;
     return ComposerModel(
@@ -136,6 +137,7 @@ class _Ledger {
       view: view,
       running: running,
       host: host,
+      commands: () async => CommandList(commands: commands),
       promptRequest: promptRequest,
       recordPrompt: withReceipts ? recordPrompt : null,
       recordPromptRequest: withReceipts ? recordPromptRequest : null,
@@ -430,6 +432,38 @@ void main() {
     expect(request.attachments!.single.name, 'notes.txt');
     expect(model.mentions, isEmpty);
     expect(model.attachments, isEmpty);
+    model.dispose();
+  });
+
+  test('a retried prompt command clears the line it was asked with', () async {
+    final model = ledger.model(
+      view,
+      commands: const [
+        CommandInfo(
+          name: 'review',
+          description: 'Review',
+          kind: 'prompt',
+          promptBody: 'Review the working diff against main.',
+        ),
+      ],
+    );
+    view.draft = '/review main';
+
+    // The first attempt loses its answer, so the send stays pending.
+    ledger.failure = BridgeFailure(502, 'connection lost');
+    await model.send('/review main');
+    expect(view.pendingSend?.standing, SendStanding.unknown);
+
+    ledger.failure = null;
+    await model.retry();
+
+    // The body is what was sent; the slash line is what the field showed, and
+    // it is the line the retry's answer clears.
+    expect(
+      ledger.recordedRequests.last.$1.text,
+      'Review the working diff against main.\n\nmain',
+    );
+    expect(view.draft, isEmpty);
     model.dispose();
   });
 

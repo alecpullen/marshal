@@ -303,23 +303,27 @@ func TestPromptRefusesADotDotSegmentBeforeCleaning(t *testing.T) {
 	}
 }
 
-// TestPromptAcceptsANameThatMerelyContainsDots: refusing ".." segments must not
-// refuse an ordinary file whose name holds two dots.
-func TestPromptAcceptsANameThatMerelyContainsDots(t *testing.T) {
+// TestPromptRefusesDotsInsideAName: ".." is refused wherever it appears, not
+// only as a whole segment. The agent's own rule is a substring one
+// (internal/acp/protocol.go's validateResourceLinkScheme rejects any file: URI
+// holding ".."), so a name like "file..txt" would pass here, be acknowledged,
+// and then fail inside the session's dispatch — losing the prompt with nothing
+// shown to the person who sent it.
+func TestPromptRefusesDotsInsideAName(t *testing.T) {
 	tr := &captureTransport{results: map[string]json.RawMessage{
 		"session/prompt": json.RawMessage(`{"stopReason":"end_turn"}`),
 	}}
-	r := newStackTestRegistry(t, tr)
+	s := newCommandsTestServer(t, tr)
 
-	if _, err := r.PromptRequest(context.Background(), "s-1", contract.PromptRequest{
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt", contract.PromptRequest{
 		Text:  "read this",
 		Links: []contract.PromptLink{{Path: "file..txt"}},
-	}); err != nil {
-		t.Fatalf("PromptRequest refused an ordinary name: %v", err)
+	}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
-	blocks := promptBlocksOf(t, tr)
-	if want := "file:///tmp/work/file..txt"; blocks[1]["uri"] != want {
-		t.Errorf("uri = %q, want %q", blocks[1]["uri"], want)
+	if frames := seenParams(tr, "session/prompt"); len(frames) != 0 {
+		t.Fatalf("the bridge sent %d prompt frames for a dotted link, want none", len(frames))
 	}
 }
 

@@ -738,19 +738,17 @@ func (r *Registry) CheckPrompt(id string, req contract.PromptRequest) error {
 // sessionRelative cleans one mentioned path and refuses the ones with no
 // representation inside the session's directory.
 //
-// A ".." segment is refused before the path is cleaned, not after: "a/../b"
-// cleans to "b", which would let a client name a file by a path that climbs
-// out and back in and still be sent, while the contract (and the person's
-// intent) says a path containing ".." is refused. A name that merely contains
-// two dots — "file..txt" — is an ordinary file and is kept.
+// ".." is refused as a substring, not merely as a segment, and before the path
+// is cleaned. Both halves are the agent's rule: the clean turns "a/../b" into
+// "b", so a segment check afterwards would accept a path that climbs out and
+// back in; and the agent refuses any file: URI whose path contains ".."
+// (internal/acp/protocol.go's validateResourceLinkScheme), so a name such as
+// "file..txt" that got past this check would be a prompt the bridge
+// acknowledged and the session then failed, losing the person's message with
+// no error shown. A refusal here is a 400 they can read.
 func sessionRelative(p string) (string, error) {
-	if p == "" || strings.HasPrefix(p, "/") {
+	if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "..") {
 		return "", ErrPromptLink
-	}
-	for _, segment := range strings.Split(p, "/") {
-		if segment == ".." {
-			return "", ErrPromptLink
-		}
 	}
 	clean := path.Clean(p)
 	if clean == ".." || strings.HasPrefix(clean, "../") || clean == "." {

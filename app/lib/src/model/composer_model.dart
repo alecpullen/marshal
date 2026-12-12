@@ -1166,11 +1166,14 @@ class ComposerModel extends ChangeNotifier {
     final message = request.text;
     // The whole request is kept with the ID: a retry posts what the ID was
     // admitted with, mentions and attachments included, rather than the text
-    // alone with the chips already cleared.
+    // alone with the chips already cleared. The line the field showed is kept
+    // beside it, because a prompt command sends its body while the field holds
+    // the slash line, and a retry must clear the line it can see.
     final pending = PendingSend(
       requestID: _newRequestID(),
       text: message,
       steer: steer,
+      clearLine: clearLine,
       // A steer carries text alone, so its pending send names no chips.
       links: steer ? const [] : request.links ?? const [],
       attachments: steer ? const [] : request.attachments ?? const [],
@@ -1181,14 +1184,17 @@ class ComposerModel extends ChangeNotifier {
       final reply = recordRequest != null
           ? await recordRequest(request, pending.requestID)
           : await record!(message, pending.requestID);
+      if (_disposed) return;
       _takeReply(pending, reply, clearLine: clearLine);
     } catch (error) {
+      if (_disposed) return;
       // The answer never arrived. Whether the bridge admitted the send is
       // exactly what cannot be told from here, so the ID stays with the draft
       // for a retry or a reconcile to resolve.
       _failure = _words(error);
       view.pendingSend = pending.withStanding(SendStanding.unknown);
     }
+    if (_disposed) return;
     notifyListeners();
   }
 
@@ -1323,6 +1329,7 @@ class ComposerModel extends ChangeNotifier {
         _receipt != null &&
         await _records()) {
       await reconcile();
+      if (_disposed) return;
       final settled = view.pendingSend;
       if (settled == null) return;
       if (settled.standing != SendStanding.refused) {
@@ -1338,11 +1345,16 @@ class ComposerModel extends ChangeNotifier {
       final reply = recordRequest != null
           ? await recordRequest(pending.request, pending.requestID)
           : await record!(pending.text, pending.requestID);
-      _takeReply(pending, reply, clearLine: pending.text);
+      if (_disposed) return;
+      // The line the field showed is what this answer may clear, which for a
+      // typed prompt command is the slash line rather than the body it sent.
+      _takeReply(pending, reply, clearLine: pending.clearLine);
     } catch (error) {
+      if (_disposed) return;
       _failure = _words(error);
       view.pendingSend = pending.withStanding(SendStanding.unknown);
     }
+    if (_disposed) return;
     notifyListeners();
   }
 
@@ -1376,8 +1388,9 @@ class ComposerModel extends ChangeNotifier {
         case SendReceiptState.sendAccepted:
         case SendReceiptState.sendCompleted:
         case SendReceiptState.sendDispatched:
-          // Admitted, so the bridge owns the text now.
-          if (view.draft == pending.text) view.draft = '';
+          // Admitted, so the bridge owns the text now. The line cleared is the
+          // one the field showed, which a typed prompt command's body is not.
+          if (view.draft == pending.clearLine) view.draft = '';
           if (!pending.steer) _running = true;
         case SendReceiptState.sendRefused:
           _failure = receipt.reason;

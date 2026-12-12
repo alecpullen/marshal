@@ -243,10 +243,11 @@ class PendingSend {
     required this.requestID,
     required this.text,
     required this.steer,
+    String? clearLine,
     this.links = const [],
     this.attachments = const [],
     this.standing = SendStanding.sending,
-  });
+  }) : clearLine = clearLine ?? text;
 
   /// The ID the draft was posted under. A retry reuses it, which is what makes
   /// the retry resolve the send already made rather than making a second one.
@@ -255,6 +256,12 @@ class PendingSend {
   /// The text that was posted, so a retry sends the payload the ID was
   /// admitted with.
   final String text;
+
+  /// The line the field was showing when this send went out, which is not
+  /// always [text]: a typed prompt command sends its body while the field
+  /// holds the `/name args` line that asked for it. It is what a later answer
+  /// may clear, and is [text] when the two are the same.
+  final String clearLine;
 
   /// Whether this was a steer: one ID may name a prompt and a steer, and
   /// neither receipt answers for the other.
@@ -282,6 +289,7 @@ class PendingSend {
     requestID: requestID,
     text: text,
     steer: steer,
+    clearLine: clearLine,
     links: links,
     attachments: attachments,
     standing: standing,

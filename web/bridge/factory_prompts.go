@@ -173,6 +173,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		Summary          string            `json:"summary"`
 		Question         string            `json:"question"`
 		Reason           string            `json:"reason"`
+		Remaining        []string          `json:"remaining"`
 		Narration        *FactoryNarration `json:"narration"`
 		BaseSHA          string            `json:"-"`
 		HeadSHA          string            `json:"-"`
@@ -207,14 +208,33 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 	if operationID == "" || wire.OperationID != operationID {
 		return FactoryReport{}, fmt.Errorf("factory: report operation does not match")
 	}
-	if wire.Outcome != "complete" && wire.Outcome != "needs_input" {
+	if wire.Outcome != "complete" && wire.Outcome != "needs_input" && wire.Outcome != "partial" {
 		return FactoryReport{}, fmt.Errorf("factory: unknown report outcome")
+	}
+	// A hand-back is an implementer's alone: half a review is no review, so a
+	// reviewer that reported one is refused rather than resumed against it.
+	if wire.Outcome == "partial" && role != "implementer" {
+		return FactoryReport{}, fmt.Errorf("factory: a review is never partial")
 	}
 	if wire.Outcome == "needs_input" && (strings.TrimSpace(wire.Question) == "" || strings.TrimSpace(wire.Reason) == "") {
 		return FactoryReport{}, fmt.Errorf("factory: needs_input requires question and reason")
 	}
 	if wire.Outcome == "complete" && strings.TrimSpace(wire.Summary) == "" {
 		return FactoryReport{}, fmt.Errorf("factory: completed report requires summary")
+	}
+	if wire.Outcome == "partial" {
+		// The same rule the synthesizer enforces: a hand-back says what it
+		// finished and what is left, or it is not a hand-back.
+		if strings.TrimSpace(wire.Summary) == "" {
+			return FactoryReport{}, fmt.Errorf("factory: a partial report requires a summary of what it finished")
+		}
+		wire.Remaining = factorySynthRemaining(wire.Remaining)
+		if len(wire.Remaining) == 0 {
+			return FactoryReport{}, fmt.Errorf("factory: a partial report requires a remaining list")
+		}
+		// The range is the bridge's fact, never the report's: a partial
+		// implementer's report states the round's range the caller named.
+		wire.BaseSHA, wire.HeadSHA = baseSHA, headSHA
 	}
 	if role != "implementer" && role != "reviewer" {
 		return FactoryReport{}, fmt.Errorf("factory: unknown worker role")
@@ -286,7 +306,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration}, nil
+	}(), Narration: wire.Narration, Remaining: wire.Remaining}, nil
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,

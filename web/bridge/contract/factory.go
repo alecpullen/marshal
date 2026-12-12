@@ -303,6 +303,13 @@ type FactoryReport struct {
 	InputsAccessible bool              `json:"inputsAccessible"`
 	Findings         []ReviewFinding   `json:"findings"`
 	Narration        *FactoryNarration `json:"narration,omitempty"`
+	// Remaining is what a partial implementer turn says is left of the plan:
+	// one entry per piece of plan work, in the turn's own words. It is present
+	// only on the `partial` outcome, which is an implementer's deliberate
+	// hand-back — work committed, the rest named — and never a review. It is
+	// omitted otherwise, so a report journalled before hand-backs existed
+	// keeps its bytes.
+	Remaining []string `json:"remaining,omitempty"`
 }
 
 // FactoryNarration is the engineer's account of the change: the issue and the

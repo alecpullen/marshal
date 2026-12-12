@@ -136,3 +136,61 @@ func TestReviewFindingKeepsBothSeverities(t *testing.T) {
 		t.Fatalf("a capped finding wrote %s, want %s", encoded, raw)
 	}
 }
+
+// TestFollowUpReviewerRoutingIsAdditive pins followUpReviewerRouting on
+// FactoryConfig and FactoryCommand so legacy records without it marshal
+// byte-for-byte identically and records with it round-trip cleanly.
+func TestFollowUpReviewerRoutingIsAdditive(t *testing.T) {
+	legacyConfig := `{"repoId":"r1","projectRoot":"/p","hostId":"local","targetBranch":"main","workspace":"","native":true,"implementerRouting":{"model":"test/impl"},"reviewerRouting":{"model":"test/rev"},"reviewerInstructions":"","implementerAuto":false,"expectedChecks":[],"noRequiredCiAcknowledged":true,"maxRounds":5,"ciPollSeconds":15,"ciWaitSeconds":1800}`
+	var cfg FactoryConfig
+	if err := json.Unmarshal([]byte(legacyConfig), &cfg); err != nil {
+		t.Fatalf("decode legacy config: %v", err)
+	}
+	if len(cfg.FollowUpReviewerRouting) != 0 {
+		t.Fatalf("legacy config decoded followUpReviewerRouting = %s", cfg.FollowUpReviewerRouting)
+	}
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != legacyConfig {
+		t.Fatalf("legacy config replay changed bytes:\n got %s\nwant %s", encoded, legacyConfig)
+	}
+	cfg.FollowUpReviewerRouting = json.RawMessage(`{"model":"test/flash"}`)
+	encoded, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip FactoryConfig
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if string(roundTrip.FollowUpReviewerRouting) != `{"model":"test/flash"}` {
+		t.Fatalf("followUpReviewerRouting round-trip = %s, want {\"model\":\"test/flash\"}", roundTrip.FollowUpReviewerRouting)
+	}
+
+	legacyCmd := `{"requestId":"req-1","kind":"retry","decisionId":"d-1","answer":"","reason":"more rounds","expectedVersion":1,"additionalRounds":1,"replacement":null,"implementerRouting":null,"reviewerRouting":null,"confirmPreviousWorkerStopped":false}`
+	var cmd FactoryCommand
+	if err := json.Unmarshal([]byte(legacyCmd), &cmd); err != nil {
+		t.Fatalf("decode legacy command: %v", err)
+	}
+	encoded, err = json.Marshal(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != legacyCmd {
+		t.Fatalf("legacy command replay changed bytes:\n got %s\nwant %s", encoded, legacyCmd)
+	}
+	cmd.FollowUpReviewerRouting = json.RawMessage(`{"model":"test/flash"}`)
+	encoded, err = json.Marshal(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cmdRoundTrip FactoryCommand
+	if err := json.Unmarshal(encoded, &cmdRoundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if string(cmdRoundTrip.FollowUpReviewerRouting) != `{"model":"test/flash"}` {
+		t.Fatalf("command followUpReviewerRouting round-trip = %s", cmdRoundTrip.FollowUpReviewerRouting)
+	}
+}

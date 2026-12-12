@@ -25,6 +25,12 @@ func (e *runEffects) forge(context.Context, FactoryItem) (Repo, Forge, FactoryFo
 	return e.repo, e.base, e.factory, Credential{}, nil
 }
 
+// mergeTargetHead answers the base every delivery pull request here records,
+// so the merge check reads the evidence as current.
+func (e *runEffects) mergeTargetHead(context.Context, FactoryItem) (string, error) {
+	return "base", nil
+}
+
 func (e *runEffects) Cancel(_ context.Context, item FactoryItem) error {
 	e.cancels = append(e.cancels, item.ID)
 	return e.cancelErr

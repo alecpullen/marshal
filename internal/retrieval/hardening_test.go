@@ -35,34 +35,54 @@ func TestCosineNaNAndInfReturnZero(t *testing.T) {
 func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
-	chunk := func(file string) []db.Chunk {
-		return []db.Chunk{{
-			FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1,
-		}}
+	// putChunks writes the rows and then their vectors, the way the indexer
+	// does in two steps.
+	put := func(file string, vec []float32) {
+		putChunks(t, database, pid, file, "h", "m",
+			[]db.Chunk{{FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1}},
+			[][]float32{vec})
 	}
-	putChunks(t, database, pid, "a.go", "h", "m", chunk("a.go"), [][]float32{{1, 0}})
+	put("a.go", []float32{1, 0})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
-	// Warm the cache, then add a chunk while concurrent readers run: every
-	// reader must eventually observe the new row, and none may stamp the old
-	// generation back over it.
+	// Warm the cache, then add a file while concurrent readers run. A reader
+	// must not fail, and one must not drop the row the cache already holds.
+	//
+	// The generation the cache stamps is this model's vectors
+	// (VectorGeneration), not the chunk rows, so the state between the chunk
+	// write and the vector write is not a stamp that sticks: when the vectors
+	// arrive, the generation moves past it and the next read reloads.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 5; j++ {
-				if _, err := src.vectors(); err != nil {
+				rows, err := src.vectors()
+				if err != nil {
 					t.Errorf("vectors: %v", err)
+					return
+				}
+				held := false
+				for _, r := range rows {
+					held = held || r.FilePath == "a.go"
+				}
+				if !held {
+					t.Errorf("reader %d lost a.go: %+v", j, rows)
 					return
 				}
 			}
 		}()
 	}
-	putChunks(t, database, pid, "b.go", "h", "m", chunk("b.go"), [][]float32{{0, 1}})
+	put("b.go", []float32{0, 1})
 	wg.Wait()
 
+	// The warmed cache now sees the file indexed during the concurrent reads:
+	// b.go's vectors moved the generation past the one the readers stamped, so
+	// the incremental load picked it up. While the generation counted chunk
+	// rows, a reader that stamped the state between the two writes left the new
+	// file unsearchable until an unrelated chunk write moved the number.
 	rows, err := src.vectors()
 	if err != nil {
 		t.Fatalf("vectors: %v", err)
@@ -71,7 +91,7 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	for _, r := range rows {
 		files[r.FilePath] = true
 	}
-	if !files["b.go"] {
-		t.Fatalf("vectors = %+v, missing the chunk added during the concurrent reads", files)
+	if !files["a.go"] || !files["b.go"] {
+		t.Fatalf("vectors = %+v, want both files after the write", files)
 	}
 }

@@ -1,0 +1,98 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+
+import 'live_bridge.dart';
+
+/// The inspector, the review threads and the pulls list, against the bridge
+/// `TestStudioAgainstTheBridge` serves.
+///
+/// The diff, the file tree and one file's content are the scripted agent's
+/// answers, because that is where a session's work lives: the bridge proxies
+/// them, and a wrong route or query key fails here before a person opens a
+/// change.
+void main() {
+  final live = liveBridge();
+  final skip = live == null
+      ? 'the live bridge is not running: run '
+            'MARSHAL_STUDIO_LIVE=1 go test ./web/bridge -run TestStudioAgainstTheBridge'
+      : null;
+
+  group('inspector', () {
+    test('diff answers the change the session reports', () async {
+      final diff = await live!.client.diff(live.agent);
+      expect(diff.diff, contains('README.md'));
+    }, skip: skip);
+
+    test('files answers the tree it is asked for', () async {
+      final files = await live!.client.files(live.agent, '');
+      expect(files.root, isNotEmpty);
+      expect(files.entries, isEmpty);
+    }, skip: skip);
+
+    test('file answers one file\'s content', () async {
+      final file = await live!.client.file(live.agent, 'README.md');
+      expect(file.path, 'README.md');
+      expect(file.content, 'one\ntwo\n');
+    }, skip: skip);
+
+    test('commitDraft answers the message the session proposes', () async {
+      final draft = await live!.client.commitDraft(live.agent);
+      expect(draft.message, isNotEmpty);
+    }, skip: skip);
+
+    test('stepDiffs answers the steps envelope', () async {
+      final steps = await live!.client.stepDiffs(live.agent);
+      expect(steps, isNotNull);
+    }, skip: skip);
+
+    test('node answers one node\'s detail', () async {
+      final detail = await live!.client.node(live.agent, 's1');
+      expect(detail.node.id, 's1');
+    }, skip: skip);
+
+    test('lastRequest answers the newest request', () async {
+      // The scripted agent has made none: what this pins is that the route
+      // answers the shape the client decodes.
+      final last = await live!.client.lastRequest(live.agent);
+      expect(last?.request, isNull);
+    }, skip: skip);
+
+    test('gate answers nothing before the gate has run', () async {
+      expect(await live!.client.gate(live.agent), isNull);
+    }, skip: skip);
+
+    test('review comments are added, listed and resolved', () async {
+      final comment = await live!.client.addReviewComment(
+        live.agent,
+        const ReviewCommentRequest(
+          path: 'README.md',
+          line: 2,
+          side: 'new',
+          quote: 'two',
+          body: 'the live suite left this',
+        ),
+      );
+      expect(comment.id, isNotEmpty);
+      expect(comment.body, 'the live suite left this');
+
+      expect(
+        (await live.client.reviewComments(live.agent)).map((c) => c.id),
+        contains(comment.id),
+        reason: 'a comment the bridge stored is not in the list',
+      );
+
+      await live.client.resolveReviewComment(live.agent, comment.id);
+      final resolved = (await live.client.reviewComments(live.agent))
+          .firstWhere((c) => c.id == comment.id);
+      expect(
+        resolved.resolvedAt,
+        isNotNull,
+        reason: 'a resolved comment has to record when it was closed',
+      );
+    }, skip: skip);
+
+    test('pulls answers the envelope, empty', () async {
+      expect(await live!.client.pulls(), isEmpty);
+    }, skip: skip);
+  });
+}

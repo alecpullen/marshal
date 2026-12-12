@@ -96,6 +96,24 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	// mistake this suite exists to catch.
 	child.results["session/agents_roster"] = studioLiveRoster()
 	child.results["session/access_state"] = studioLiveAccess()
+	// The inspector's reads proxy to the agent; these are the answers a
+	// session with one uncommitted change gives.
+	child.results["session/diff"] = map[string]any{
+		"files": []any{},
+		"diff":  "diff --git a/README.md b/README.md\n",
+	}
+	child.results["session/files"] = map[string]any{"root": f.root, "path": "", "entries": []any{}}
+	child.results["session/file"] = map[string]any{
+		"path": "README.md", "size": 8, "binary": false, "truncated": false,
+		"content": "one\ntwo\n",
+	}
+	child.results["session/commit_draft"] = map[string]any{"message": "Update README"}
+	child.results["session/stack_node"] = map[string]any{
+		"node":   map[string]any{"id": "s1", "kind": "step"},
+		"detail": map[string]any{},
+	}
+	child.results["session/last_request"] = map[string]any{}
+	child.results["session/step_diffs"] = map[string]any{"steps": []any{}}
 	f.fleet.newProjectChild = func(root, socket string) (*Child, error) {
 		return &Child{Transport: child}, nil
 	}

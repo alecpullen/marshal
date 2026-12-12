@@ -9,10 +9,12 @@ import (
 	"sync"
 
 	"marshal/internal/app/session"
+	"marshal/internal/interaction"
 	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/subagentwork"
+	"marshal/internal/tools/policy"
 	"marshal/internal/tools/registry"
 	"marshal/internal/watch/watchctx"
 	"marshal/internal/worktree"
@@ -404,6 +406,12 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 		mode, err := resolveSubagentWorkspaceMode(args.Workspace, args.BaseCommit)
 		if err != nil {
 			return registry.ToolResult{}, err
+		}
+		// Defense in depth: when dispatched through policy/Authorizer, an Ask
+		// session permits only shared-workspace delegation. Re-check here in
+		// case the owner switched to Ask while model-cost consent waited.
+		if policy.InvocationID(ctx) != "" && state.InteractionState().Mode == interaction.ModeAsk && mode != subagentwork.ModeShared {
+			return registry.ToolResult{}, errors.New(`agent.run: in Ask mode, "workspace": "shared" is required (isolated worktrees require Act)`)
 		}
 		if cfg.workspaces.wired() && mode == subagentwork.ModeIsolated && !cfg.workspaces.isolatedSupported {
 			return registry.ToolResult{}, errors.New("agent.run: isolated worktrees are unavailable on this execution backend; pass \"workspace\": \"shared\" if the child may work in your checkout")

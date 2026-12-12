@@ -2616,6 +2616,13 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 		// A named custom agent may narrow the child's immutable ceiling. Its
 		// Mode/Auto are restrictions only; the live owner tuple still decides.
 		childCeiling := interaction.Ceiling{Act: true, Auto: true, System: true}
+		if parentState.InteractionState().Mode == interaction.ModeAsk {
+			// A child spawned under Ask (e.g. a shared-workspace read-only
+			// delegation) must stay read-only for its lifetime and never
+			// escalate to Act even if the parent later switches modes.
+			childCeiling.Act = false
+			childCeiling.Auto = false
+		}
 		if req.Agent != "" && router != nil {
 			if route, err := router.ResolveCustomAgent(req.Agent, agent.RoleSubtask); err == nil {
 				childCeiling = narrowAgentCeiling(childCeiling, route.CustomAgent)

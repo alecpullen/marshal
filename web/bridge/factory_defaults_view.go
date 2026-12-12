@@ -307,6 +307,7 @@ func factoryDefaultProblems(d *FactoryDefaults) []string {
 		{"hostId", func() *FactoryDefaults { return &FactoryDefaults{HostID: d.HostID} }},
 		{"implementerRouting", func() *FactoryDefaults { return &FactoryDefaults{ImplementerRouting: d.ImplementerRouting} }},
 		{"reviewerRouting", func() *FactoryDefaults { return &FactoryDefaults{ReviewerRouting: d.ReviewerRouting} }},
+		{"followUpReviewerRouting", func() *FactoryDefaults { return &FactoryDefaults{FollowUpReviewerRouting: d.FollowUpReviewerRouting} }},
 		{"expectedChecks", func() *FactoryDefaults { return &FactoryDefaults{ExpectedChecks: d.ExpectedChecks} }},
 	}
 	problems := []string{}
@@ -361,10 +362,11 @@ func factoryEffectiveRoute(route json.RawMessage, role string, m factoryModelCon
 // current shape, and nothing at all when neither names a route.
 func factoryEffectiveRouting(conf FactoryConfig, m factoryModelConfig) *FactoryEffectiveRouting {
 	routing := &FactoryEffectiveRouting{
-		Implementer: factoryEffectiveRoute(conf.ImplementerRouting, "implementer", m),
-		Reviewer:    factoryEffectiveRoute(conf.ReviewerRouting, "reviewer", m),
+		Implementer:      factoryEffectiveRoute(conf.ImplementerRouting, "implementer", m),
+		Reviewer:         factoryEffectiveRoute(conf.ReviewerRouting, "reviewer", m),
+		FollowUpReviewer: factoryEffectiveRoute(conf.FollowUpReviewerRouting, "reviewer", m),
 	}
-	if routing.Implementer == nil && routing.Reviewer == nil {
+	if routing.Implementer == nil && routing.Reviewer == nil && routing.FollowUpReviewer == nil {
 		return nil
 	}
 	return routing
@@ -405,7 +407,8 @@ func (a *factoryAPI) EffectiveRouting(item FactoryItem) *FactoryEffectiveRouting
 	var m factoryModelConfig
 	if a != nil && a.fleet != nil &&
 		(factoryRouteNeedsDefaultModel(conf.ImplementerRouting, "implementer") ||
-			factoryRouteNeedsDefaultModel(conf.ReviewerRouting, "reviewer")) {
+			factoryRouteNeedsDefaultModel(conf.ReviewerRouting, "reviewer") ||
+			factoryRouteNeedsDefaultModel(conf.FollowUpReviewerRouting, "reviewer")) {
 		ctx, cancel := context.WithTimeout(context.Background(), factoryEffectiveRoutingTimeout)
 		defer cancel()
 		if raw, err := a.fleet.controlCall(ctx, "config/get", nil, false); err == nil {

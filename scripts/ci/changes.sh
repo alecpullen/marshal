@@ -24,10 +24,18 @@
 #     `//go:embed` and `testdata/` are inputs to that package's test result. A
 #     changed file is Go-relevant when walking up from it reaches a directory
 #     that holds a tracked `*.go` file. Nothing here guesses at suffixes.
+#   - A file a package's *tests read* is Go-relevant even though no package
+#     owns it: `docs/tools/*.md` is read by `internal/app`'s drift test and
+#     `.marshal/skills/*.md` by `internal/skills`'s. No walk-up from those
+#     reaches a `.go` file, so they are named here and mapped to their package
+#     in `scripts/test.sh`'s `packages_for_files` — one rule, both ends. This
+#     is not covered by the suffix rule or the walk-up, and a change to one of
+#     them would otherwise pass the Go job without running the test that reads
+#     it.
 #   - Everything that changes what is built or how it is tested asks for
-#     everything: a module file, the workflow, `scripts/test.sh`, and this
-#     selector itself. Over-running costs a few minutes; under-running reports
-#     a green check that proved nothing.
+#     everything: the root module file, the workflow, `scripts/test.sh`, and
+#     this selector itself. Over-running costs a few minutes; under-running
+#     reports a green check that proved nothing.
 #
 # Only the standard library and `git` are used: this runs first, on every pull
 # request, and must not need a marketplace action or a toolchain.
@@ -103,6 +111,12 @@ awk -v gofiles="$scratch/go-files" '
 		if (path == "scripts/ui-shots.sh") a = 1
 		if (path == "scripts/studio-smoke.sh") a = 1
 		if (path == "scripts/e2e" || path ~ /^scripts\/e2e\//) a = 1
+
+		# Files that a package tests read but no package owns: no walk-up from
+		# them reaches a .go file, so they are named here. `scripts/test.sh`
+		# maps the same paths to the packages whose tests read them.
+		if (path == "docs/tools" || path ~ /^docs\/tools\//) g = 1
+		if (path == ".marshal/skills" || path ~ /^\.marshal\/skills\//) g = 1
 
 		# A Go package owns its directory and everything below it.
 		if (path ~ /\.go$/) g = 1

@@ -7,10 +7,13 @@
 # that has stopped selecting fails the pull request instead of quietly running
 # less than it must — the one failure a narrowed CI run must not have.
 #
-# The fixture paths are real ones from this repository, so the cases exercise
-# the walk-up over the tree's actual Go package directories rather than a list
-# of suffixes. A file moving house fails the case that names it, which is the
-# point: the case is a claim about what this repository's diff can reach.
+# The fixture paths are this repository's own, so the cases exercise the
+# walk-up over the tree's actual Go package directories rather than a list of
+# suffixes. A file moving house fails the case that names it, which is the
+# point: the case is a claim about what this repository's diff can reach. The
+# one exception is the built Studio, which no checkout tracks: it is generated
+# by the app job and shipped by every install, so the case names where it is
+# written rather than where it is committed.
 
 set -eu
 
@@ -80,6 +83,16 @@ check 'a docs-only change' "$(expect false false false)" \
 # even though it is not a .go file.
 check 'an embedded file' "$(expect true false false)" \
 	internal/skills/builtin/brainstorming.md
+
+# A file a package's tests read that no package owns. Neither the suffix rule
+# nor the walk-up reaches these — no directory above them holds a .go file — so
+# the selector names them, and `scripts/test.sh` maps them to the package whose
+# test reads them. Without both halves the Go job would pass without running
+# the drift test that can fail on the change.
+check 'the tools documentation' "$(expect true false false)" \
+	docs/tools/git.md
+check 'a project skill' "$(expect true false false)" \
+	.marshal/skills/brainstorming.md
 
 # A script the app job and the acceptance job run.
 check 'the Studio smoke script' "$(expect false true false)" scripts/studio-smoke.sh

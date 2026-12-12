@@ -46,16 +46,23 @@ jobs:
         run: sh scripts/ci/changes_test.sh
       - name: Fetch the pull request's base
         if: github.event_name == 'pull_request'
+        # The branch name arrives through the environment, never spliced into
+        # the script text: it comes from the pull request, so it is data.
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin \
-            "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+            "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
       - name: Select what to run
         id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = 'pull_request' ]; then
-            base="$(git merge-base "origin/${{ github.base_ref }}" HEAD)"
+          if [ "$EVENT_NAME" = 'pull_request' ]; then
+            base="$(git merge-base "origin/$BASE_REF" HEAD)"
             echo "base=$base" >> "$GITHUB_OUTPUT"
             # --no-renames so both sides of a move are named: only the new path
             # would leave the package that just lost a symbol unselected. The

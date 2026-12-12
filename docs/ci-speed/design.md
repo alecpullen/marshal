@@ -1,7 +1,8 @@
 # Faster checks for factory pull requests
 
-Design, 12 December 2026. **C1 is implemented** (`ci-speed-1`, 13 December
-2026); C2–C4 are not started.
+Design, 12 December 2026. C1's **behaviour is implemented** (`ci-speed-1`,
+13 December 2026) and its effect on real pull requests is **not yet measured**
+(task 5 of the plan needs a push); C2–C4 are not started.
 
 ## Order
 
@@ -46,7 +47,7 @@ The factory adds its own serial waits on top:
 
 ## Decisions
 
-### C1. Check what a change can affect — done
+### C1. Check what a change can affect — implemented, measurement pending
 
 - **A first job decides what to run.** It reads the pull request's changed
   files and says which areas they touch.

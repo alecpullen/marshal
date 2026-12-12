@@ -2,10 +2,12 @@
 
 ## What runs
 
-Pull requests and pushes to `main` run seven independent GitHub Actions jobs
-(`.github/workflows/go-checks.yml`). A pull request runs only what its diff can
-reach; a push to `main` and the release run everything. See *What a pull
-request runs* below.
+Pull requests and pushes to `main` run seven GitHub Actions jobs
+(`.github/workflows/go-checks.yml`). The Go, app and remote-operator jobs wait
+for the first — *What this change affects* — and follow the flags it sets; the
+other four start at once and run as before. A pull request runs only what its
+diff can reach; a push to `main` and the release run everything. See *What a
+pull request runs* below.
 
 - **What this change affects** — `scripts/ci/changes.sh` reads the changed
   files and sets the `go`, `app` and `all` flags the other jobs follow.
@@ -41,13 +43,23 @@ every run now decides what the rest run. The rules are
 `docs/ci-speed/design.md` C1; the selector is `scripts/ci/changes.sh` and its
 test is `scripts/ci/changes_test.sh`.
 
-- **Run everything** (`all=true`) when a module file (`go.mod`, `go.sum`,
-  `go.work`), anything under `.github/`, `scripts/test.sh` or `scripts/ci/`
-  changed, and on a push to `main` and on `workflow_call` (the release).
+- **Run everything** (`all=true`) when a module file at the repository root
+  (`go.mod`, `go.sum`, `go.work`, `go.work.sum`), anything under `.github/`,
+  `scripts/test.sh` or `scripts/ci/` changed, and on a push to `main` and on
+  `workflow_call` (the release). A *nested* module — the two usability
+  fixtures — is Go work but does not redraw the build: nothing outside its own
+  directory imports it.
 - **Go work** when a changed file is one a Go package owns: walking up from it
   reaches a directory that holds a tracked `*.go` file. That deliberately
   covers `testdata/`, `//go:embed` sources, cgo files and the package's own
-  non-Go fixtures, and it does not classify by suffix alone. The Go job then
+  non-Go fixtures, and it does not classify by suffix alone. It also covers the
+  files a package's *tests read without owning* — `docs/tools/*.md`, read by
+  `internal/app`'s `TestToolsDocumentationDrift`, and `.marshal/skills/*.md`,
+  read by `internal/skills`'s project-skill tests. No walk-up reaches those, so
+  `scripts/ci/changes.sh` names them and `scripts/test.sh`'s
+  `packages_for_files` maps them back to the package whose test reads them; a
+  change to either otherwise passes the Go job without running the test that
+  can fail on it. The Go job then
   runs `scripts/test.sh changed --base <the pull request's merge base>`, so the
   packages tested are the ones the mode already selects — changed packages
   plus every package that imports them, test variants included.
@@ -65,7 +77,7 @@ test is `scripts/ci/changes_test.sh`.
 The selector is a shell script over `git`, with no marketplace action and no
 toolchain: it reads paths on stdin and prints three `$GITHUB_OUTPUT` lines. It
 takes well under a second here (five runs, `git diff | changes.sh`, each
-reported 0.00s), and its 18-case test takes 0.15s, so the decision costs less
+reported 0.00s), and its 20-case test takes 0.15s, so the decision costs less
 than starting a runner step. The `changes` job needs `fetch-depth: 0` — a
 pull request is diffed against its base, and `git merge-base` needs the history
 that joins the two — and so does the Go job, which hands that base to

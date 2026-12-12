@@ -447,7 +447,7 @@ void main() {
         expect(messages, [StateKind.empty]);
         expect(find.byType(PipelineBay), findsNWidgets(5));
         expect(find.byType(OrderCard), findsNothing);
-        expect(find.text('New work order'), findsOneWidget);
+        expect(find.text('New work item'), findsOneWidget);
       }
     });
   }
@@ -511,9 +511,9 @@ void main() {
 
       final emptyState = tester.widget<StateMessage>(find.byType(StateMessage));
       expect(emptyState.kind, StateKind.empty);
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
 
-      await tester.tap(find.text('New work order'));
+      await tester.tap(find.text('New work item'));
       await tester.pump();
       expect(newWorkOrderTaps, 1);
 
@@ -547,7 +547,7 @@ void main() {
   });
 
   testWidgets(
-    'a populated narrow floor at 390px exposes the host, the filter and New work order',
+    'a populated narrow floor at 390px exposes the host, the filter and New work item',
     (tester) async {
       final floor = sampleFloor();
       String? chosenHost;
@@ -572,12 +572,12 @@ void main() {
       // one primary action.
       expect(find.byType(TelemetryBar), findsNothing);
       expect(find.text('Factory floor'), findsNothing);
-      expect(find.text('4 active orders'), findsOneWidget);
+      expect(find.text('4 active work items'), findsOneWidget);
       expect(find.text('All projects'), findsOneWidget);
       expect(find.text('All hosts'), findsOneWidget);
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
 
-      await tester.tap(find.text('New work order'));
+      await tester.tap(find.text('New work item'));
       await tester.pump();
       expect(newWorkOrders, 1);
 
@@ -650,11 +650,11 @@ void main() {
 
       expect(find.byType(TelemetryBar), findsNothing);
       expect(find.text('Factory floor'), findsNothing);
-      expect(find.text('0 active orders'), findsOneWidget);
+      expect(find.text('0 active work items'), findsOneWidget);
       expect(find.text('1 running'), findsOneWidget);
       expect(find.byType(PipelineBay), findsNothing);
       expect(find.byType(StateMessage), findsOneWidget);
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
       expect(find.byType(WorkerRack), findsOneWidget);
     },
   );
@@ -804,7 +804,7 @@ void main() {
         height: 900,
       );
 
-      expect(find.text('4 active orders'), findsOneWidget);
+      expect(find.text('4 active work items'), findsOneWidget);
       expect(find.text('$expectedRunning running'), findsOneWidget);
       expect(find.text('All projects'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -864,7 +864,7 @@ void main() {
     submittedDraft('wo-b', 'Second plan', 2),
   ]);
 
-  testWidgets('two drafts offer approve together beside the work order', (
+  testWidgets('two drafts offer approve together beside the work item', (
     tester,
   ) async {
     final asked = <String?>[];
@@ -886,7 +886,7 @@ void main() {
     await tester.tap(
       find.byWidgetPredicate(
         (widget) =>
-            widget is IconBtn && widget.tooltip == 'More work order actions',
+            widget is IconBtn && widget.tooltip == 'More work item actions',
       ),
     );
     await tester.pump();
@@ -942,12 +942,12 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
 
       await tester.tap(
         find.byWidgetPredicate(
           (widget) =>
-              widget is IconBtn && widget.tooltip == 'More work order actions',
+              widget is IconBtn && widget.tooltip == 'More work item actions',
         ),
       );
       await tester.pump();

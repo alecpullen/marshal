@@ -87,6 +87,35 @@ void main() {
     );
   });
 
+  test('every listed call is a request the record replays', () {
+    // The two tests above hold the table to the client and the record to what
+    // the client sends, but nothing held the table to the record: a method
+    // added to both and not to `callEveryMethod` would be listed as covered,
+    // and never replayed against the bridge.
+    final file = File(requestsFile);
+    if (!file.existsSync()) {
+      fail(
+        '$requestsFile is missing; regenerate it with '
+        'UPDATE_STUDIO_REQUESTS=1 flutter test test/client/requests_test.dart',
+      );
+    }
+    final records = (jsonDecode(file.readAsStringSync()) as List)
+        .cast<Map<String, dynamic>>();
+    final recorded = {for (final record in records) record['method'] as String};
+    final unrecorded = clientCalls.keys
+        .where((method) => !recorded.contains(method))
+        .toList();
+    expect(
+      unrecorded,
+      isEmpty,
+      reason:
+          'these client_calls.dart entries have no request in '
+          '$requestsFile, so nothing replays them against the bridge: '
+          '${unrecorded.join(', ')}. Teach callEveryMethod to call each one, '
+          'then regenerate the record.',
+    );
+  });
+
   test('a live claim names a file that makes the call', () {
     final broken = <String>[];
     for (final claim in clientCalls.entries.where(

@@ -13,20 +13,21 @@
 /// record against the real routes, and the live suite calls it against a
 /// seeded bridge and asserts what came back.
 const Map<String, String> clientCalls = {
-  'access':
-      'requests only: a session needs an ACP child the fixture does not start',
+  'access': 'live/fleet_test.dart',
   'addHost': 'requests only: writes fleet.toml on the daemon host',
   'addReviewComment':
       'requests only: the inspector live test is a later task of this plan',
   'agentInstall': 'requests only: no install is in progress in the fixture',
   'agentRegistry':
       'requests only: the registry is fetched from a network source',
-  'agents': 'requests only: the fleet live test is a later task of this plan',
+  'agents': 'live/fleet_test.dart',
   'allowExternalAgents': 'requests only: writes the trust store',
   'answerPermission':
-      'requests only: the fleet live test is a later task of this plan',
+      'requests only: the scripted agent never issues a request the bridge '
+      'parks, so there is nothing to answer',
   'answerQuestion':
-      'requests only: the fleet live test is a later task of this plan',
+      'requests only: the scripted agent never issues a request the bridge '
+      'parks, so there is nothing to answer',
   'answerRun':
       'requests only: a run is a coordinator delivery the fixture never makes',
   'approveIntake':
@@ -35,7 +36,7 @@ const Map<String, String> clientCalls = {
   'backlog': 'requests only: the backlog store is per-project state the fixture does not seed',
   'budgets':
       'requests only: the settings live test is a later task of this plan',
-  'cancel': 'requests only: the fleet live test is a later task of this plan',
+  'cancel': 'live/fleet_test.dart',
   'cancelAgentInstall':
       'requests only: no install is in progress in the fixture',
   'ciHistory':
@@ -52,8 +53,7 @@ const Map<String, String> clientCalls = {
       'requests only: a plugin scan needs a staged archive on disk',
   'confirmSkill':
       'requests only: a skill stage needs a written staging directory',
-  'convertWorkingDraft':
-      'requests only: the factory live test is a later task of this plan',
+  'convertWorkingDraft': 'live/factory_test.dart',
   'coordinatorAssignments':
       'requests only: coordinator tasks need a source thread and workers',
   'coordinatorAttention':
@@ -62,8 +62,7 @@ const Map<String, String> clientCalls = {
       'requests only: coordinator tasks need a source thread and workers',
   'coordinatorTask':
       'requests only: coordinator tasks need a source thread and workers',
-  'coordinatorTasks':
-      'requests only: the factory live test is a later task of this plan',
+  'coordinatorTasks': 'live/factory_test.dart',
   'copyRecipe':
       'requests only: the automations live test is a later task of this plan',
   'createBacklogEntry': 'requests only: the backlog store is per-project state the fixture does not seed',
@@ -73,15 +72,13 @@ const Map<String, String> clientCalls = {
       'requests only: coordinator tasks need a source thread and workers',
   'createEnvironment':
       'requests only: the settings live test is a later task of this plan',
-  'createFactoryItem':
-      'requests only: the factory live test is a later task of this plan',
+  'createFactoryItem': 'live/factory_test.dart',
   'createProject': 'requests only: a clone runs git against a remote the fixture does not serve',
   'createStatusLink':
       'requests only: the settings live test is a later task of this plan',
   'createWatch':
       'requests only: the automations live test is a later task of this plan',
-  'createWorkingDraft':
-      'requests only: the factory live test is a later task of this plan',
+  'createWorkingDraft': 'live/factory_test.dart',
   'credentials':
       'requests only: the settings live test is a later task of this plan',
   'daemon': 'live/hosts_projects_test.dart',
@@ -103,8 +100,7 @@ const Map<String, String> clientCalls = {
       'requests only: the automations live test is a later task of this plan',
   'deleteSecret':
       'requests only: the settings live test is a later task of this plan',
-  'deleteWorkingDraft':
-      'requests only: the factory live test is a later task of this plan',
+  'deleteWorkingDraft': 'live/factory_test.dart',
   'denyIntake':
       'requests only: intake needs a pending submission from a forge poll',
   'diff': 'requests only: the inspector live test is a later task of this plan',
@@ -131,25 +127,26 @@ const Map<String, String> clientCalls = {
       'requests only: the settings live test is a later task of this plan',
   'exit': 'requests only: exiting an agent tears down the worktree the fixture inspects',
   'externalAgents': 'requests only: external agents are user-global configuration the fixture leaves unset',
-  'factoryCommand':
-      'requests only: the factory live test is a later task of this plan',
+  'factoryCommand': 'live/factory_test.dart',
   'factoryGrant':
       'requests only: the settings live test is a later task of this plan',
   'factoryHealth':
-      'requests only: the factory live test is a later task of this plan',
+      'requests only: the health report reads a scheduler the fixture does '
+      'not run',
   'factoryHostSettings':
-      'requests only: the factory live test is a later task of this plan',
-  'factoryItem':
-      'requests only: the factory live test is a later task of this plan',
-  'factoryItems':
-      'requests only: the factory live test is a later task of this plan',
+      'requests only: a host settings read needs a factory host the fixture '
+      'does not publish',
+  'factoryItem': 'live/factory_test.dart',
+  'factoryItems': 'live/factory_test.dart',
   'factoryQueue':
-      'requests only: the factory live test is a later task of this plan',
+      'requests only: the queue reads the scheduler the fixture does not run',
   'factorySettingsVersion': 'live/hosts_projects_test.dart',
   'factoryStatuses':
-      'requests only: the factory live test is a later task of this plan',
+      'requests only: statuses need a worker or a retained checkout the '
+      'fixture never starts',
   'factoryWorkerProgress':
-      'requests only: the factory live test is a later task of this plan',
+      'requests only: progress needs a factory worker the fixture never '
+      'starts',
   'factoryWorkerTranscript': 'requests only: a worker transcript needs a factory worker the fixture never starts',
   'fetchAgentRegistry':
       'requests only: the registry is fetched from a network source',
@@ -165,7 +162,7 @@ const Map<String, String> clientCalls = {
   'handOffPlan':
       'requests only: the planner was retired by docs/external-agents/',
   'hosts': 'live/hosts_projects_test.dart',
-  'inbox': 'requests only: the fleet live test is a later task of this plan',
+  'inbox': 'live/fleet_test.dart',
   'installExternalAgent': 'requests only: an install downloads and verifies an archive from a network source',
   'issues':
       'requests only: the inspector live test is a later task of this plan',
@@ -194,16 +191,16 @@ const Map<String, String> clientCalls = {
   'notifications':
       'requests only: the settings live test is a later task of this plan',
   'notificationTest': 'requests only: a test notification needs a webhook receiver the fixture does not serve',
-  'openSession':
-      'requests only: the fleet live test is a later task of this plan',
+  'openSession': 'live/fleet_test.dart',
   'openTerminal':
       'requests only: terminals are a live PTY the fixture does not start',
   'operatorState':
       'requests only: operator state is per person and the fixture has none',
   'patch': 'requests only: the patch is written for a merged worktree the fixture does not make',
   'pauseAgent':
-      'requests only: the fleet live test is a later task of this plan',
-  'pending': 'requests only: the fleet live test is a later task of this plan',
+      'requests only: pausing holds the agent for a terminal the fixture '
+      'does not open',
+  'pending': 'live/fleet_test.dart',
   'planSnapshot':
       'requests only: the planner was retired by docs/external-agents/',
   'plugins':
@@ -221,7 +218,7 @@ const Map<String, String> clientCalls = {
   'projectSettings': 'live/hosts_projects_test.dart',
   'promoteMemory':
       'requests only: the library live test is a later task of this plan',
-  'prompt': 'requests only: the fleet live test is a later task of this plan',
+  'prompt': 'live/fleet_test.dart',
   'prune': 'requests only: pruning reclaims mirrors and work directories a fixture does not create',
   'publishEnvironment': 'requests only: publishing needs a container runtime',
   'pull': 'requests only: the inspector live test is a later task of this plan',
@@ -244,11 +241,14 @@ const Map<String, String> clientCalls = {
   'recipes':
       'requests only: the automations live test is a later task of this plan',
   'recordPrompt':
-      'requests only: the fleet live test is a later task of this plan',
+      'requests only: a send admission needs the receipt ledger the fixture '
+      'does not configure',
   'recordsSends':
-      'requests only: the fleet live test is a later task of this plan',
+      'requests only: the fixture daemon advertises no send-receipt '
+      'capability, so there is nothing to read',
   'recordSteer':
-      'requests only: the fleet live test is a later task of this plan',
+      'requests only: a steer admission needs the receipt ledger the fixture '
+      'does not configure',
   'registerRepo':
       'requests only: the settings live test is a later task of this plan',
   'rememberOperatorDestination':
@@ -266,7 +266,7 @@ const Map<String, String> clientCalls = {
   'resolveReviewComment':
       'requests only: the inspector live test is a later task of this plan',
   'resumeAgent':
-      'requests only: the fleet live test is a later task of this plan',
+      'requests only: resuming releases a hold the fixture never takes',
   'retryCoordinatorAssignment':
       'requests only: coordinator tasks need a source thread and workers',
   'reviewComments':
@@ -310,18 +310,17 @@ const Map<String, String> clientCalls = {
       'requests only: the settings live test is a later task of this plan',
   'sendDraftToAuthor': 'requests only: sending to the author needs a forge pull request the fixture does not serve',
   'sendReceipt':
-      'requests only: the fleet live test is a later task of this plan',
+      'requests only: no send is admitted under a request id in the fixture',
   'sessionEvents':
-      'requests only: the fleet live test is a later task of this plan',
-  'sessionIndex':
-      'requests only: the fleet live test is a later task of this plan',
-  'sessionRoster':
-      'requests only: the fleet live test is a later task of this plan',
+      'requests only: an event stream needs a turn that emits updates, and the '
+      'fixture runs none',
+  'sessionIndex': 'live/fleet_test.dart',
+  'sessionRoster': 'live/fleet_test.dart',
   'setExternalAgents': 'requests only: external agents are user-global configuration the fixture leaves unset',
   'setExternalAgentSecret': 'requests only: external agents are user-global configuration the fixture leaves unset',
   'setMemoryConfidence':
       'requests only: the library live test is a later task of this plan',
-  'setMode': 'requests only: the fleet live test is a later task of this plan',
+  'setMode': 'live/fleet_test.dart',
   'setModelOverrides':
       'requests only: the settings live test is a later task of this plan',
   'setProjectAutoFix': 'requests only: writes a project document the fixture does not seed automations in',
@@ -332,15 +331,15 @@ const Map<String, String> clientCalls = {
   'setRouting':
       'requests only: the settings live test is a later task of this plan',
   'skills': 'requests only: the library live test is a later task of this plan',
-  'spawn': 'requests only: the fleet live test is a later task of this plan',
-  'stack': 'requests only: the fleet live test is a later task of this plan',
+  'spawn': 'live/fleet_test.dart',
+  'stack': 'live/fleet_test.dart',
   'startBacklogEntry': 'requests only: the backlog store is per-project state the fixture does not seed',
   'startDrain':
       'requests only: draining needs a staged update pair on the daemon',
   'startEnvironmentBuild': 'requests only: a build needs a container runtime',
   'statusLinks':
       'requests only: the settings live test is a later task of this plan',
-  'steer': 'requests only: the fleet live test is a later task of this plan',
+  'steer': 'live/fleet_test.dart',
   'stepDiffs':
       'requests only: the inspector live test is a later task of this plan',
   'stopCoordinatorTask':

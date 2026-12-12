@@ -28,8 +28,10 @@ type studioSeeds struct {
 	// Credential is the PAT credential the fixture registered, on the RFC 2606
 	// reserved example.invalid host.
 	Credential string `json:"credential"`
-	// Agent, Session and FactoryItem name what the fleet, factory and
-	// inspector tasks seed. They are empty where the fixture has none.
+	// Agent is the scripted agent seeded on the project, and Session the id
+	// every session route of that agent answers to. The bridge resolves a
+	// session by agent id too (sessions.go:51), so the two are the same value
+	// here and the Dart side may use either.
 	Agent       string `json:"agent"`
 	Session     string `json:"session"`
 	FactoryItem string `json:"factoryItem"`
@@ -37,8 +39,18 @@ type studioSeeds struct {
 	Extra map[string]string `json:"extra"`
 }
 
-// studioSeedsName is the file beside the socket the seeds are written to.
-const studioSeedsName = "seeds.json"
+const (
+	// studioSeedsName is the file beside the socket the seeds are written to.
+	studioSeedsName = "seeds.json"
+	// studioAckName is the file the Dart suite writes once it has opened the
+	// bridge. A green `flutter test` that never reached the bridge therefore
+	// leaves no ack, and the Go test fails instead of passing vacuously.
+	studioAckName = "ack"
+	// studioAgentCallsPath is the fixture's own read of what reached the
+	// scripted agent. It is served by the fixture's mux, never by NewServer,
+	// so the routes a person reaches are unchanged.
+	studioAgentCallsPath = "/test/agent-calls"
+)
 
 // serveStudioFixture builds a seeded server and serves it on a unix socket
 // under a short temporary directory, answering the socket path and the seeds.
@@ -52,17 +64,68 @@ const studioSeedsName = "seeds.json"
 func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	t.Helper()
 	f := studioFactoryFixture(t)
-	seeds = studioSeeds{
-		Project:    f.root,
-		Repo:       "alpha",
-		Credential: "test-pat",
-		Extra:      map[string]string{},
-	}
 
 	// The daemon's project list offers only git checkouts (isGitProjectRoot),
 	// so the seeded project is one: a project the bridge holds but never
 	// lists is exactly what a naive seed gets wrong.
 	initStudioCheckout(t, f.root)
+
+	// The project's factory defaults, which a draft that leaves a field blank
+	// follows at conversion: without a target branch a conversion is refused
+	// ("target branch required"), and that refusal is the project's, not the
+	// draft's.
+	f.putSettings(t, f.root, ProjectSettings{
+		Intake: ProjectIntake{RepoID: "alpha"},
+		FactoryDefaults: &FactoryDefaults{
+			TargetBranch: "main",
+			MaxRounds:    3,
+		},
+	})
+
+	// One scripted agent behind the seeded project's child: the fleet, the
+	// thread and the roster are read from it, and every write the Studio sends
+	// is checked against what it received (the fixture's own
+	// /test/agent-calls route below).
+	child := newFakeAgent()
+	child.results["session/status"] = map[string]any{}
+	child.results["session/stack"] = studioLiveStack()
+	// The roster is proxied from session/agents_roster, not session/roster
+	// (registry.go:891): a fixture that answered the guessed method would leave
+	// the route answering an empty envelope, which is exactly the class of
+	// mistake this suite exists to catch.
+	child.results["session/agents_roster"] = studioLiveRoster()
+	child.results["session/access_state"] = studioLiveAccess()
+	f.fleet.newProjectChild = func(root, socket string) (*Child, error) {
+		return &Child{Transport: child}, nil
+	}
+	f.fleet.newRuntime = func(a Agent) (*Child, error) {
+		return &Child{Transport: child}, nil
+	}
+	agent, err := f.fleet.Spawn(context.Background(), f.root, SpawnOptions{Name: "studio-live"})
+	if err != nil {
+		t.Fatalf("spawn the live fixture's agent: %v", err)
+	}
+
+	seeds = studioSeeds{
+		Project:    f.root,
+		Repo:       "alpha",
+		Credential: "test-pat",
+		Agent:      agent,
+		Session:    agent,
+		Extra:      map[string]string{},
+	}
+	// A client session on the seeded project, which is what the Studio's
+	// openSession opens: an agent's own session needs a cwd the client does not
+	// send, and a project session is answered from the child's log tail.
+	rt, err := f.fleet.runtimeForRoot(f.root)
+	if err != nil {
+		t.Fatalf("start the seeded project's child: %v", err)
+	}
+	clientSession, err := rt.reg.New(context.Background(), AgentPath(f.root), "")
+	if err != nil {
+		t.Fatalf("open a client session on the seeded project: %v", err)
+	}
+	seeds.Extra["clientSession"] = clientSession
 
 	dir, err := os.MkdirTemp("", "msl")
 	if err != nil {
@@ -88,10 +151,67 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	if err != nil {
 		t.Fatalf("listen on %s: %v", socket, err)
 	}
-	server := &http.Server{Handler: f.srv}
+	// The fixture's own mux in front of the bridge: one read of what the
+	// scripted agent received, for the tests that assert a write landed.
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+studioAgentCallsPath, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"calls": studioAgentCalls(child)})
+	})
+	mux.Handle("/", f.srv)
+	server := &http.Server{Handler: mux}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Close() })
 	return socket, seeds
+}
+
+// studioLiveStack is the transcript the scripted agent answers session/stack
+// with: the two turns a thread shows, in the wire shape the app decodes.
+func studioLiveStack() map[string]any {
+	return map[string]any{
+		"sessionId": "studio-live",
+		"rev":       1,
+		"roots":     []string{"t1"},
+		"nodes": []any{
+			map[string]any{"id": "t1", "kind": "turn"},
+			map[string]any{"id": "s1", "kind": "step", "step": map[string]any{"headline": "Reading the config"}},
+			map[string]any{"id": "m1", "kind": "final", "message": map[string]any{"role": "assistant", "content": "Done."}},
+			map[string]any{"id": "t2", "kind": "turn"},
+			map[string]any{"id": "s2", "kind": "step", "step": map[string]any{"headline": "Running the tests"}},
+		},
+	}
+}
+
+// studioLiveRoster is the role binding the scripted agent answers
+// session/roster with, so a roster read that decoded an empty envelope fails.
+func studioLiveRoster() map[string]any {
+	return map[string]any{
+		"roles": []any{
+			map[string]any{"role": "implementer", "provider": "test", "model": "test/model", "localOnly": false},
+		},
+		"swarmBudget": map[string]any{"maxFixRounds": 2, "maxTotalTokens": 100000},
+		"sddBudget":   map[string]any{"maxFixRounds": 3, "maxTotalTokens": 200000},
+	}
+}
+
+// studioLiveAccess is the committed tuple the scripted agent reports, so an
+// access read that answered an empty envelope fails.
+func studioLiveAccess() map[string]any {
+	return map[string]any{"mode": "ask", "auto": false, "system_access": false, "access_revision": 1}
+}
+
+// studioAgentCall is one frame the scripted agent received.
+type studioAgentCall struct {
+	Method string `json:"method"`
+	Params string `json:"params"`
+}
+
+// studioAgentCalls reads what the scripted agent received, in arrival order.
+func studioAgentCalls(child *fakeAgent) []studioAgentCall {
+	out := []studioAgentCall{}
+	for _, rec := range child.record() {
+		out = append(out, studioAgentCall{Method: rec.frame.method, Params: rec.frame.params})
+	}
+	return out
 }
 
 // initStudioCheckout makes root the top of a git checkout, which is the only
@@ -135,15 +255,22 @@ func TestStudioAgainstTheBridge(t *testing.T) {
 	}
 
 	socket, _ := serveStudioFixture(t)
-	seedsPath := filepath.Join(filepath.Dir(socket), studioSeedsName)
+	dir := filepath.Dir(socket)
+	seedsPath := filepath.Join(dir, studioSeedsName)
+	ackPath := filepath.Join(dir, studioAckName)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, flutter, "test", "test/live",
 		"--dart-define=MARSHAL_LIVE_SOCKET="+socket,
 		"--dart-define=MARSHAL_LIVE_SEEDS="+seedsPath,
+		"--dart-define=MARSHAL_LIVE_ACK="+ackPath,
 	)
 	cmd.Dir = filepath.Join("..", "..", "app")
+	// The timeout must take the whole suite, not only the `flutter` wrapper:
+	// the tester runs as a child of it, and a child left behind keeps the
+	// pipe open and the test waiting.
+	studioRunInOwnGroup(cmd)
 	out := &studioOutput{t: t}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
@@ -153,25 +280,34 @@ func TestStudioAgainstTheBridge(t *testing.T) {
 		}
 		t.Fatalf("run the Studio's live suite: %v\n%s", err, out.String())
 	}
+	// A green `flutter test` proves nothing on its own: every live test skips
+	// when it finds no bridge, and a renamed --dart-define is exactly that. The
+	// suite writes this file once it has opened one, so its absence is the
+	// difference between "all live tests passed" and "all live tests skipped".
+	if _, err := os.Stat(ackPath); err != nil {
+		t.Fatalf("the live suite exited 0 without reaching the bridge (%s missing): it ran no live test, or skipped every one\n%s", ackPath, out.String())
+	}
+	t.Logf("the live suite ran against %s", socket)
 }
 
-// studioOutput streams the Dart suite's output into the Go test's log, so a
-// failing live test reads like any other failing test rather than as one
-// opaque exit code.
+// studioOutput streams the Dart suite's output into the Go test's log as it
+// arrives, so a green `-v` run is auditable and a failing live test reads like
+// any other failing test rather than as one opaque exit code.
 type studioOutput struct {
-	t      *testing.T
-	mu     sync.Mutex
-	closed bool
-	buf    strings.Builder
+	t   *testing.T
+	mu  sync.Mutex
+	buf strings.Builder
 }
 
 func (o *studioOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.closed {
-		return len(p), nil
-	}
 	o.buf.Write(p)
+	for _, line := range strings.Split(strings.TrimRight(string(p), "\n"), "\n") {
+		if strings.TrimSpace(line) != "" {
+			o.t.Log(line)
+		}
+	}
 	return len(p), nil
 }
 
@@ -179,6 +315,5 @@ func (o *studioOutput) Write(p []byte) (int, error) {
 func (o *studioOutput) String() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.closed = true
 	return o.buf.String()
 }

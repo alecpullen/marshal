@@ -38,12 +38,12 @@ type deliveryHarness struct {
 	handBack bool
 	// noFindings makes every review complete with no finding, so a scenario
 	// that is not about a repair never derives one.
-	noFindings  bool
-	cancelCalls int
-	order                                     []string
-	prompts                                   []string
-	mu                                        sync.Mutex
-	activePrompts, maxActivePrompts           int
+	noFindings                      bool
+	cancelCalls                     int
+	order                           []string
+	prompts                         []string
+	mu                              sync.Mutex
+	activePrompts, maxActivePrompts int
 }
 
 type deliveryAdapter struct{ h *deliveryHarness }
@@ -454,6 +454,7 @@ func TestFactoryEndToEnd(t *testing.T) {
 		t.Fatalf("journal lost delivery history: %+v %v", persisted, err)
 	}
 }
+
 // TestFactoryEndToEndPartialHandBack drives the delivery loop for a worker that
 // hands the plan back once, naming two pieces it did not finish, and then
 // finishes it in the same session. Exactly one publish follows the finished

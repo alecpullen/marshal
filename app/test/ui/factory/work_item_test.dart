@@ -3,7 +3,8 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart' hide CheckState;
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
-import 'package:marshal_app/src/model/work_item_model.dart' show WorkItemView;
+import 'package:marshal_app/src/model/work_item_model.dart'
+    show WorkItemView, adoptHeadLabel, retryLabel;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
@@ -104,12 +105,14 @@ void main() {
     List<FactoryRound> rounds = const [],
     int version = 1,
     FactoryDecision? pending,
+    List<FactoryPR> prs = const [],
   }) => factoryItem(
     state: state,
     stage: stage,
     rounds: rounds,
     version: version,
     decision: pending,
+    prs: prs,
     workers: [factoryWorker(agentId: 'agent-imp', role: 'implementer')],
     effects: [effect()],
     history: [
@@ -510,6 +513,78 @@ void main() {
     expect(
       tester.widget<StageStrip>(find.byType(StageStrip)).status,
       Status.running,
+    );
+  });
+
+  /// A decision of [kind], as the bridge records it.
+  FactoryDecision decisionOf(String kind) => FactoryDecision.fromJson({
+    'id': 'decision-1',
+    'kind': kind,
+    'question': '',
+    'reason': 'the head is not the one the journal recorded',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T11:00:00Z',
+  });
+
+  testWidgets('an ownership conflict offers adopting the head beside retrying', (
+    tester,
+  ) async {
+    final conflicted = item(
+      state: 'needs_input',
+      pending: decisionOf('conflict'),
+      prs: [factoryPR()],
+    );
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of('local', conflicted),
+        now: now,
+        pulls: const [],
+        // A host that cannot adopt draws no adoption, so this one can.
+        onAdoptHead: (_) async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    // The card answers the conflict: the retry keeps the primary, and the
+    // adoption is the second, plainer answer (web/bridge/factory_adopt_head.go).
+    expect(find.text(retryLabel), findsOneWidget);
+    expect(find.text(adoptHeadLabel), findsOneWidget);
+    expect(
+      tester
+          .widget<Btn>(find.widgetWithText(Btn, adoptHeadLabel))
+          .primary,
+      isFalse,
+      reason: 'the card has one primary action, and it is the retry',
+    );
+  });
+
+  testWidgets('a conflict with no pull request is offered no adoption', (
+    tester,
+  ) async {
+    // The bridge refuses an adoption for an item with no pull request whose
+    // head it could adopt, so the card does not offer one (§7).
+    await pump(tester, item(state: 'needs_input', pending: decisionOf('conflict')));
+
+    expect(find.text(adoptHeadLabel), findsNothing);
+    expect(find.text(retryLabel), findsOneWidget);
+  });
+
+  testWidgets('a failure is offered no adoption', (tester) async {
+    await pump(
+      tester,
+      item(
+        state: 'needs_input',
+        pending: decisionOf('worker_failed'),
+        prs: [factoryPR()],
+      ),
+    );
+
+    expect(
+      find.text(adoptHeadLabel),
+      findsNothing,
+      reason: 'an adoption answers an ownership conflict, not a failure',
     );
   });
 }

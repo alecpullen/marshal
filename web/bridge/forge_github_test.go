@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,28 @@ import (
 
 	"marshal/web/bridge/contract"
 )
+
+// TestDoJSONRejectsOversizedResponse: a forge is a remote peer, and its answer is
+// decoded into a typed value in memory. An answer past the cap is refused rather
+// than read, so a hostile or broken forge cannot exhaust this host.
+func TestDoJSONRejectsOversizedResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// One byte past the cap: the read is bounded to cap+1, so this is
+		// detectable without reading anything more than that.
+		_, _ = w.Write(bytes.Repeat([]byte("x"), maxForgeBodyBytes+1))
+	}))
+	defer srv.Close()
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	err = doJSON(context.Background(), srv.Client(), req, &out)
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("doJSON on an oversized answer = %v, want a size refusal", err)
+	}
+}
 
 // forgeFixtureServer serves one recorded forge response for every request, and
 // remembers the path it was asked for.

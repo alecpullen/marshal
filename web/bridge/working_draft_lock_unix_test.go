@@ -11,11 +11,13 @@ import (
 	"testing"
 )
 
-// TestWorkingDraftStoreReclaimsLockFromDeadOwner proves a store left locked by a
-// process that is gone reopens. Recovering what a crash interrupted is this
+// TestWorkingDraftStoreReopensOverADeadOwnersLockFile proves a store left locked
+// by a process that is gone reopens. Recovering what a crash interrupted is this
 // store's reason to exist, and refusing to start would silently disable that
-// recovery until somebody deleted a file from the state directory by hand.
-func TestWorkingDraftStoreReclaimsLockFromDeadOwner(t *testing.T) {
+// recovery until somebody deleted a file from the state directory by hand. The
+// kernel released the flock when that process exited, so nothing has to reclaim
+// anything.
+func TestWorkingDraftStoreReopensOverADeadOwnersLockFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "working-drafts")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -27,21 +29,62 @@ func TestWorkingDraftStoreReclaimsLockFromDeadOwner(t *testing.T) {
 
 	s, err := OpenWorkingDraftStore(dir, workingDraftTestClock())
 	if err != nil {
-		t.Fatalf("open over a dead owner's lock: %v", err)
+		t.Fatalf("open over a dead owner's lock file: %v", err)
 	}
 	defer s.Close()
 	if _, err := s.Create("/projects/alpha", "req-1", WorkingDraftContent{Title: "t", Plan: "p"}); err != nil {
-		t.Fatalf("create after reclaiming the lock: %v", err)
+		t.Fatalf("create after reopening: %v", err)
 	}
 }
 
-// TestWorkingDraftStoreKeepsLockItCannotProveStale is the fail-closed side of
-// the same rule: a live owner, an opaque token written by an older bridge, and a
-// half-written lock are all kept, because taking a lock a live store holds would
-// let two writers share one journal.
-func TestWorkingDraftStoreKeepsLockItCannotProveStale(t *testing.T) {
+// TestFlockConcurrentAcquireRejectsSecondOwner is the invariant the lock exists
+// for: one owner at a time, and the refusal is the kernel's, not a guess about
+// whether a file's contents name a live process. Closing the first owner
+// releases the lock, and the second then opens.
+func TestFlockConcurrentAcquireRejectsSecondOwner(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "working-drafts")
+	first, err := OpenWorkingDraftStore(dir, workingDraftTestClock())
+	if err != nil {
+		t.Fatalf("first open: %v", err)
+	}
+	second, err := OpenWorkingDraftStore(dir, workingDraftTestClock())
+	if err == nil {
+		_ = second.Close()
+		_ = first.Close()
+		t.Fatal("a second store opened while the first held the lock")
+	}
+	if !errors.Is(err, ErrWorkingDraftUnavailable) {
+		t.Fatalf("second open: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first: %v", err)
+	}
+	second, err = OpenWorkingDraftStore(dir, workingDraftTestClock())
+	if err != nil {
+		t.Fatalf("open after the first released: %v", err)
+	}
+	defer second.Close()
+	// The backlog store shares the helper, and shares the refusal.
+	s, err := OpenBacklogStore(filepath.Join(t.TempDir(), "factory"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if other, err := OpenBacklogStore(filepath.Dir(s.lockPath), nil); err == nil {
+		_ = other.Close()
+		t.Fatal("a second backlog store opened while the first held the lock")
+	}
+}
+
+// TestFlockIgnoresLeftoverLockContent: ownership is the kernel's flock, so the
+// bytes in the file decide nothing. A file carrying an opaque token from an
+// older bridge, a half-written note, or a live process's note without a holder
+// is an unlocked file, and the store opens over it. (Before the flock, each of
+// these was a reason to refuse, and the reclaim path that followed was the race
+// this test replaces.)
+func TestFlockIgnoresLeftoverLockContent(t *testing.T) {
 	for name, content := range map[string]string{
-		"live owner":       workingDraftLockContent(os.Getpid(), []byte(strings.Repeat("b", 32))),
+		"live pid":         workingDraftLockContent(os.Getpid(), []byte(strings.Repeat("b", 32))),
 		"opaque token":     strings.Repeat("c", 32),
 		"half written":     workingDraftLockPIDPrefix + "1\n",
 		"unparsable owner": workingDraftLockPIDPrefix + "not-a-pid\n" + strings.Repeat("d", workingDraftLockTokenLength) + "\n",
@@ -51,23 +94,40 @@ func TestWorkingDraftStoreKeepsLockItCannotProveStale(t *testing.T) {
 			if err := os.MkdirAll(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, workingDraftLockName), []byte(content), 0600); err != nil {
+			lockPath := filepath.Join(dir, workingDraftLockName)
+			if err := os.WriteFile(lockPath, []byte(content), 0600); err != nil {
 				t.Fatal(err)
 			}
 			s, err := OpenWorkingDraftStore(dir, workingDraftTestClock())
-			if err == nil {
-				_ = s.Close()
-				t.Fatal("a lock that cannot be shown stale was reclaimed")
+			if err != nil {
+				t.Fatalf("open over an unlocked lock file: %v", err)
 			}
-			if !errors.Is(err, ErrWorkingDraftUnavailable) {
-				t.Fatalf("open: %v", err)
+			// The note is replaced by this owner's, so a stale note never
+			// reads as the current owner's.
+			raw, err := os.ReadFile(lockPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), strings.TrimSpace(content)) {
+				t.Fatalf("the previous owner's note survived: %q", raw)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+			// Closing releases the kernel lock and leaves the file, so the
+			// next opener is neither blocked nor forced to unlink anything.
+			if lockHeld(t, lockPath) {
+				t.Fatal("close left the lock held")
+			}
+			if _, err := os.Stat(lockPath); err != nil {
+				t.Fatalf("close removed the lock file: %v", err)
 			}
 		})
 	}
 }
 
 // exitedProcessPID starts a process, waits for it, and returns its PID, so a
-// test can present an ownership lock whose writer is provably gone.
+// test can present a lock note whose writer is provably gone.
 func exitedProcessPID(t *testing.T) int {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^$")

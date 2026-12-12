@@ -1057,8 +1057,14 @@ func ValidateProjectRoot(root string) error {
 		bases = append(bases, p)
 	}
 	if wd, err := os.Getwd(); err == nil {
-		if p, err := filepath.EvalSymlinks(wd); err == nil {
-			bases = append(bases, p)
+		// A service manager can start the bridge in "/", where the working
+		// directory is the filesystem root. Trusting it would make every
+		// absolute path a "trusted root", silently disabling this allowlist;
+		// the root itself is never a project, so it is not a base.
+		if wd != string(filepath.Separator) && filepath.Dir(wd) != wd {
+			if p, err := filepath.EvalSymlinks(wd); err == nil {
+				bases = append(bases, p)
+			}
 		}
 	}
 	for _, base := range bases {

@@ -960,6 +960,13 @@ func (f *Fleet) OpenWorkspaceShell(ctx context.Context, name string, cols, rows 
 		unregister()
 		return "", err
 	}
+	// The shell runs under the same policy as an agent of this workspace:
+	// pin its egress IP the way every other container spawn does, so the
+	// proxy's allowlist and credential injection see the shell by its
+	// container rather than as an unknown peer.
+	if proxied && f.egress != nil {
+		f.egressAttachedAs(shellID, container)
+	}
 	f.auditf(AuditEvent{Event: AuditTerminalOpened, Detail: "workspace:" + res.Name + " " + t.id})
 	return t.id, nil
 }

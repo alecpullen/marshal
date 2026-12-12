@@ -1,11 +1,14 @@
 package bridge
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -503,6 +506,95 @@ func TestAHostStateContainerBindsEveryStateMount(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in:\n%s", want, joined)
 		}
+	}
+}
+
+func TestContainerSignalWaitsForStopBeforeWaitReturns(t *testing.T) {
+	stopGate := make(chan struct{})
+	stopCalled := make(chan struct{})
+	waitDone := make(chan struct{})
+	var once sync.Once
+	tr := newContainerTransport(ContainerConfig{Runtime: "docker", Name: "agent-a1"})
+	tr.run = func(bin string, args ...string) ([]byte, error) {
+		if len(args) == 0 {
+			return nil, nil
+		}
+		switch args[0] {
+		case "stop":
+			once.Do(func() { close(stopCalled) })
+			<-stopGate
+		case "wait":
+			<-stopGate
+			close(waitDone)
+		}
+		return nil, nil
+	}
+	// A live generation: Wait is already blocked on this when Stop begins,
+	// exactly as supervise calls it.
+	tr.lost = make(chan struct{})
+
+	waited := make(chan error, 1)
+	go func() { waited <- tr.Wait() }()
+
+	signalled := make(chan error, 1)
+	go func() { signalled <- tr.Signal(syscall.SIGTERM) }()
+	<-stopCalled
+
+	// The stop drops the control connection as it takes effect. That must
+	// not read as a generation boundary: the container is still winding
+	// down, and returning now would let the caller's RemoveTree race it.
+	close(tr.lost)
+	select {
+	case err := <-waited:
+		t.Fatalf("Wait returned %v while the container was still stopping", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(stopGate)
+	if err := <-signalled; err != nil {
+		t.Fatalf("Signal: %v", err)
+	}
+	if err := <-waited; errors.Is(err, errLostConn) {
+		t.Fatal("Wait reported a lost connection for a deliberate stop")
+	}
+	select {
+	case <-waitDone:
+	case <-time.After(time.Second):
+		t.Fatal("Wait returned before `wait` observed the container exit")
+	}
+}
+
+func TestContainerWaitCancelsWaitCmdOnLostConn(t *testing.T) {
+	armed := make(chan struct{})
+	cancelled := make(chan struct{})
+	var once sync.Once
+	tr := newContainerTransport(ContainerConfig{Runtime: "docker", Name: "agent-a1"})
+	tr.lost = make(chan struct{})
+	tr.runCtx = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if len(args) == 0 || args[0] != "wait" {
+			return nil, nil
+		}
+		once.Do(func() { close(armed) })
+		<-ctx.Done()
+		close(cancelled)
+		return nil, ctx.Err()
+	}
+
+	waited := make(chan error, 1)
+	go func() { waited <- tr.Wait() }()
+	<-armed
+	close(tr.lost)
+
+	if err := <-waited; !errors.Is(err, errLostConn) {
+		t.Fatalf("Wait = %v, want errLostConn", err)
+	}
+	// The wait subprocess must be reaped, not left blocked forever: the
+	// idle reconnect that follows must not leak one `docker wait` per
+	// generation.
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("`wait` was not cancelled when the connection was lost")
 	}
 }
 

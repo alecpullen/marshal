@@ -105,6 +105,16 @@ type FactoryStatuses struct {
 	Statuses map[string]FactoryItemStatus `json:"statuses"`
 }
 
+// FactoryProviderPause is one model provider the factory has paused.
+type FactoryProviderPause struct {
+	// Provider is the provider's name as the agent's configuration has it.
+	Provider string `json:"provider"`
+	// Until is when the pause lifts and the turns it held are sent again.
+	Until time.Time `json:"until"`
+	// Reason is the provider's own words for the limit, clipped to a line.
+	Reason string `json:"reason,omitempty"`
+}
+
 // FactoryHealth is GET /api/factory/health: how the factory's own machinery
 // is doing, as opposed to any one item.
 //
@@ -130,6 +140,13 @@ type FactoryHealth struct {
 	// is not paused. It is only ever in the future: a pause that has lifted is
 	// served as no pause at all.
 	ForgePausedTil time.Time `json:"forgePausedUntil"`
+	// ProviderPauses are the model providers the factory has paused because
+	// one refused a worker's turn with a rate, usage or quota limit, the one
+	// lifting last first. A pause holds the turns on that provider, not the
+	// items: their workers are parked and give their lanes back, and the turn
+	// is sent again when the pause lifts. Only pauses still in force are
+	// served, and none at all is omitted.
+	ProviderPauses []FactoryProviderPause `json:"providerPauses,omitempty"`
 	// FailingItems is how many items are in a run of consecutive failed
 	// observations: items the factory cannot read right now but keeps trying.
 	FailingItems int `json:"failingItems"`

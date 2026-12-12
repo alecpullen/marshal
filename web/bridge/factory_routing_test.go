@@ -670,3 +670,71 @@ func TestFactoryRouteOnlyRetryReplaysAfterTheProviderIsWithdrawn(t *testing.T) {
 		t.Fatalf("replay = %s@%d with %d approvals, want the original %s@%d", twice.Item.ID, twice.Item.Version, len(twice.Item.Approvals), once.Item.ID, once.Item.Version)
 	}
 }
+
+func TestFactoryFollowUpReviewerRoutingValidationAndRetry(t *testing.T) {
+	t.Run("validate allows unset followUpReviewerRouting and rejects invalid", func(t *testing.T) {
+		f := newFactoryDefaultsFixture(t)
+		api := f.api.(*factoryAPI)
+		valid := FactoryConfig{
+			ImplementerRouting: json.RawMessage(`{"model":"test/model"}`),
+			ReviewerRouting:    json.RawMessage(`{"model":"test/model"}`),
+		}
+		if err := api.factoryValidateRoutes(context.Background(), valid); err != nil {
+			t.Fatalf("unset followUpReviewerRouting rejected: %v", err)
+		}
+		valid.FollowUpReviewerRouting = json.RawMessage(`{"model":"test/model","thinking":"low"}`)
+		if err := api.factoryValidateRoutes(context.Background(), valid); err != nil {
+			t.Fatalf("valid followUpReviewerRouting rejected: %v", err)
+		}
+		invalid := valid
+		invalid.FollowUpReviewerRouting = json.RawMessage(`{"model":"ghost/model"}`)
+		err := api.factoryValidateRoutes(context.Background(), invalid)
+		if err == nil || !strings.Contains(err.Error(), "follow-up reviewer provider unavailable") {
+			t.Fatalf("err = %v, want follow-up reviewer provider unavailable", err)
+		}
+	})
+
+	t.Run("retry updates followUpReviewerRouting and rejects null", func(t *testing.T) {
+		f := routingFixture(t)
+		item := blockedRoutedItem(t, f)
+
+		bad := retryCommand(t, f, item, map[string]any{
+			"requestId": "retry-null", "kind": "retry", "decisionId": "block", "reason": "bad",
+			"expectedVersion": item.Version, "additionalRounds": 1, "followUpReviewerRouting": nil,
+		})
+		if bad.Code != http.StatusBadRequest {
+			t.Fatalf("null followUpReviewerRouting status = %d, body %s", bad.Code, bad.Body.String())
+		}
+		code, msg := commandError(t, bad)
+		if code != "invalid_input" || !strings.Contains(msg, "followUpReviewerRouting must be a routing object, not null") {
+			t.Fatalf("code=%q msg=%q", code, msg)
+		}
+
+		route := json.RawMessage(`{"model":"test/alternate"}`)
+		okRec := retryCommand(t, f, item, map[string]any{
+			"requestId": "retry-ok", "kind": "retry", "decisionId": "block", "reason": "use faster follow-up reviewer",
+			"expectedVersion": item.Version, "additionalRounds": 1, "followUpReviewerRouting": route,
+		})
+		if okRec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", okRec.Code, okRec.Body.String())
+		}
+		var body struct {
+			Item FactoryItem `json:"item"`
+		}
+		decodeBody(t, okRec, &body)
+		if len(body.Item.Approvals) != 2 {
+			t.Fatalf("approvals = %d, want 2", len(body.Item.Approvals))
+		}
+		latest := body.Item.Approvals[1]
+		if !bytes.Equal(latest.Config.FollowUpReviewerRouting, route) {
+			t.Fatalf("followUpReviewerRouting = %s, want %s", latest.Config.FollowUpReviewerRouting, route)
+		}
+		if !bytes.Equal(latest.Config.ReviewerRouting, item.Approvals[0].Config.ReviewerRouting) {
+			t.Fatalf("reviewerRouting changed unexpectedly to %s", latest.Config.ReviewerRouting)
+		}
+		lastEvent := body.Item.History[len(body.Item.History)-1]
+		if lastEvent.Kind != "route_changed" || !strings.Contains(lastEvent.Message, "follow-up reviewer route - -> test/alternate") {
+			t.Fatalf("history event = %+v", lastEvent)
+		}
+	})
+}

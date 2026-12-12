@@ -35,32 +35,50 @@ func TestCosineNaNAndInfReturnZero(t *testing.T) {
 func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
-	chunk := func(file string) []db.Chunk {
-		return []db.Chunk{{FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1}}
+	// putChunks writes the rows and then their vectors, the way the indexer
+	// does in two steps.
+	put := func(file string, vec []float32) {
+		putChunks(t, database, pid, file, "h", "m",
+			[]db.Chunk{{FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1}},
+			[][]float32{vec})
 	}
-	putChunks(t, database, pid, "a.go", "h", "m", chunk("a.go"), [][]float32{{1, 0}})
+	put("a.go", []float32{1, 0})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
-	// Warm the cache, then add a chunk while concurrent readers run: every
-	// reader must eventually observe the new row, and none may stamp the old
-	// generation back over it.
+	// Warm the cache, then add a file while concurrent readers run. A reader
+	// must not fail and must not drop the row the cache already holds: the
+	// generation the cache stamps counts the rows that have a vector
+	// (VectorGeneration), so the state between the two writes is never one a
+	// reader stamps over embeddings it has not loaded.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 5; j++ {
-				if _, err := src.vectors(); err != nil {
+				rows, err := src.vectors()
+				if err != nil {
 					t.Errorf("vectors: %v", err)
+					return
+				}
+				held := false
+				for _, r := range rows {
+					held = held || r.FilePath == "a.go"
+				}
+				if !held {
+					t.Errorf("reader %d lost a.go: %+v", j, rows)
 					return
 				}
 			}
 		}()
 	}
-	putChunks(t, database, pid, "b.go", "h", "m", chunk("b.go"), [][]float32{{0, 1}})
+	put("b.go", []float32{0, 1})
 	wg.Wait()
 
+	// The warmed cache must see the file written while it was being read: the
+	// vector write moves the generation it stamped, so it reloads rather than
+	// keep a state it took before that embedding existed.
 	rows, err := src.vectors()
 	if err != nil {
 		t.Fatalf("vectors: %v", err)
@@ -69,7 +87,20 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	for _, r := range rows {
 		files[r.FilePath] = true
 	}
-	if !files["b.go"] {
-		t.Fatalf("vectors = %+v, missing the chunk added during the concurrent reads", files)
+	if !files["a.go"] || !files["b.go"] {
+		t.Fatalf("warm cache = %+v, want both files after the write", files)
+	}
+
+	// A source built after the write agrees.
+	rows, err = NewSemanticSource(database, fakeEmbedder{}, pid).vectors()
+	if err != nil {
+		t.Fatalf("vectors: %v", err)
+	}
+	files = map[string]bool{}
+	for _, r := range rows {
+		files[r.FilePath] = true
+	}
+	if !files["a.go"] || !files["b.go"] {
+		t.Fatalf("fresh cache = %+v, want both files after the write", files)
 	}
 }

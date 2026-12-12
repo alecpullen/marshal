@@ -54,16 +54,22 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	model := s.embedder.Model()
+
 	// The generation is read under the lock that guards cacheGen/cacheN: two
 	// concurrent Retrieve calls must not stamp an older generation over rows a
 	// newer load already installed, which would make the fast path skip an
 	// incremental reload and serve stale chunks.
-	count, maxID, err := s.db.ChunkGeneration(s.projectID)
+	//
+	// It is the generation of this model's vectors, not of the chunk rows: the
+	// indexer writes a file's chunks and then its vectors, and only the vector
+	// write makes the file searchable, so only the vector write may count as a
+	// change. Stamping on the chunk rows alone would leave a file indexed
+	// during the window unsearchable until another write happened to move them.
+	count, maxID, err := s.db.VectorGeneration(s.projectID, model)
 	if err != nil {
 		return nil, err
 	}
-
-	model := s.embedder.Model()
 
 	// Full reload on first load or model change.
 	//

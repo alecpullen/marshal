@@ -730,7 +730,10 @@ class _FloorScreenState extends State<FloorScreen> {
         Flexible(
           child: Text(
             attentionLine(model.allOrders),
-            maxLines: 1,
+            // At 390 the line is four counts wide: it wraps rather than
+            // ellipsizing, because a count cut off ("1 queu…") is exactly the
+            // attention the line exists to give (legibility D10).
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: e.monoSmall.tint(e.muted),
           ),

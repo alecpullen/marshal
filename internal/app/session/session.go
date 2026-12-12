@@ -335,14 +335,20 @@ type State struct {
 	preflightTurns   int
 	preflightDropped int
 	preflightAgg     map[string]PhaseAggregate
-	activeRoute      RouteInfo
-	turnToolCache    map[string]registry.ToolResult
-	toolCacheOrder   []string
-	toolCacheBytes   int
-	activity         Activity
-	plan             []string
-	todos            []db.TodoItem
-	activeSkills     map[string]bool
+	// offPathSamples and offPathAgg are the off-path-timing collector (see
+	// preflight.go): work that used to sit on the critical path and now
+	// finishes after it. Guarded by the same mu and in-memory only, so they
+	// follow the preflight collector's coverage rules.
+	offPathSamples []OffPathTiming
+	offPathAgg     map[string]*OffPathAggregate
+	activeRoute    RouteInfo
+	turnToolCache  map[string]registry.ToolResult
+	toolCacheOrder []string
+	toolCacheBytes int
+	activity       Activity
+	plan           []string
+	todos          []db.TodoItem
+	activeSkills   map[string]bool
 	// skillOrder records activation sequence per skill so eviction can pick
 	// the least-recently-activated. Kept separate from activeSkills because
 	// ActiveSkills() must stay alphabetically sorted for prefix caching —

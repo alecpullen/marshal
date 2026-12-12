@@ -84,7 +84,7 @@ type blockingTitleManager struct {
 	onEnter func()
 }
 
-func (m *blockingTitleManager) OnUserTurn(ctx context.Context, _ string) {
+func (m *blockingTitleManager) OnUserTurn(ctx context.Context, _ string) TitleOutcome {
 	if m.onEnter != nil {
 		m.onEnter()
 	}
@@ -93,6 +93,7 @@ func (m *blockingTitleManager) OnUserTurn(ctx context.Context, _ string) {
 	case <-m.release:
 	case <-ctx.Done():
 	}
+	return TitleKept
 }
 
 func (m *blockingTitleManager) TitleTimeout() time.Duration { return 20 * time.Millisecond }
@@ -136,8 +137,8 @@ func TestRunnerPublishesUserMessageBeforeTitleGeneration(t *testing.T) {
 
 type fakeTitleManager struct{}
 
-func (fakeTitleManager) OnUserTurn(context.Context, string) {}
-func (fakeTitleManager) TitleTimeout() time.Duration        { return time.Second }
+func (fakeTitleManager) OnUserTurn(context.Context, string) TitleOutcome { return TitleKept }
+func (fakeTitleManager) TitleTimeout() time.Duration                     { return time.Second }
 
 // seqCounter hands out monotonically increasing sequence numbers so a test
 // can assert that one event happened before another without relying on
@@ -164,12 +165,13 @@ type recordingTitleManager struct {
 	orders []int
 }
 
-func (m *recordingTitleManager) OnUserTurn(_ context.Context, goal string) {
+func (m *recordingTitleManager) OnUserTurn(_ context.Context, goal string) TitleOutcome {
 	order := m.seq.next()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.goals = append(m.goals, goal)
 	m.orders = append(m.orders, order)
+	return TitleKept
 }
 
 func (m *recordingTitleManager) TitleTimeout() time.Duration { return time.Second }

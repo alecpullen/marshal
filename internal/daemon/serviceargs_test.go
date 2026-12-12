@@ -234,10 +234,10 @@ func TestPendingArgsNamesABareFlagTheUnitAdds(t *testing.T) {
 	}
 }
 
-// TestPendingArgsNameAUnitStudioDir: the restart pins --studio-dir only when
+// TestPendingArgsNamesAUnitStudioDir: the restart pins --studio-dir only when
 // the unit names none. A unit that names its own keeps it, so that one the next
 // restart does apply, and status says so.
-func TestPendingArgsNameAUnitStudioDir(t *testing.T) {
+func TestPendingArgsNamesAUnitStudioDir(t *testing.T) {
 	// The common managed case: the process carries the pinned Studio and the
 	// unit names none, so there is nothing to report.
 	pinned := []string{"--socket", "/run/marshal/web.sock", "--studio-dir", "/opt/pair/studio"}

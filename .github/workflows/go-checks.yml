@@ -69,17 +69,55 @@ jobs:
 
   go:
     name: Go tests and vet
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The 12 named wall-clock latency budgets: a shared runner cannot honour an
+    # absolute millisecond threshold. Name them once for both the whole-suite
+    # and the affected-package run. `scripts/test.sh` carries the same list for
+    # its own modes.
+    env:
+      LATENCY_SKIP: '^Test(NoticeCallBudget|ControlCallBudget|AnswerCallBudget|ResponseBarrierBudget|SettingsCallBudget|NoteCallBudget|BrowserCallBudget|EndCallBudget|StackBusyFlipBudget|StackPatchApplyBudget|StackRoundTripBudget|AKeyPressOverThePipeBudget)$'
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The affected-package run diffs this head against the base the
+          # `changes` job selected, so this checkout needs the history that
+          # joins the two, not only the base commit.
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Go tests (excluding laptop latency budgets)
+      # A push to `main` and the release run everything, as before: they are
+      # where the whole tree is proved, and a narrowed run there would let a
+      # break in one package hide behind a change to another.
+      - name: Go tests, the whole suite (excluding laptop latency budgets)
+        if: needs.changes.outputs.all == 'true'
         run: |
           CGO_ENABLED=1 go test -p=1 ./... -count=1 -timeout 20m \
-            -skip '^Test(NoticeCallBudget|ControlCallBudget|AnswerCallBudget|ResponseBarrierBudget|SettingsCallBudget|NoteCallBudget|BrowserCallBudget|EndCallBudget|StackBusyFlipBudget|StackPatchApplyBudget|StackRoundTripBudget|AKeyPressOverThePipeBudget)$'
+            -skip "$LATENCY_SKIP"
+      # A pull request runs the packages its diff can reach and every package
+      # that imports one of them: `scripts/test.sh changed` maps the files to
+      # the packages that own them (`//go:embed` and `testdata/` included) and
+      # closes over `go list -test -deps`. It names what it selected, and when
+      # no Go package is affected it says so and exits 0 rather than failing or
+      # silently widening.
+      - name: Go tests, the packages this change affects (excluding laptop latency budgets)
+        if: needs.changes.outputs.all != 'true' && needs.changes.outputs.go == 'true'
+        run: |
+          CGO_ENABLED=1 scripts/test.sh changed \
+            --base "${{ needs.changes.outputs.base }}" \
+            -p=1 -skip "$LATENCY_SKIP"
+      # A required check must always report, so a diff no Go package can see
+      # arrives as a pass with its reason rather than as silence.
+      - name: Nothing in the Go suite this change can reach
+        if: needs.changes.outputs.all != 'true' && needs.changes.outputs.go != 'true'
+        run: |
+          echo "scripts/ci/changes.sh found no Go package this diff can reach:"
+          echo "no .go file, and no file a package embeds or reads from testdata/."
+          echo "The suite has nothing to prove here; the vet below still runs."
+      # Cheap, and on a diff no package can reach it is the only Go check this
+      # job makes: every package must still compile.
       - name: Go vet
         run: CGO_ENABLED=1 go vet ./...
       # The operator procedure pins this pattern as a gate to run before any
@@ -88,6 +126,7 @@ jobs:
       # like one that passed. This fails when the pinned selection stops naming
       # the launcher and the renderer tests it is supposed to cover.
       - name: The pinned launcher and unit gate selects its tests
+        if: needs.changes.outputs.all == 'true' || needs.changes.outputs.go == 'true'
         run: |
           out="$(CGO_ENABLED=1 go test ./internal/daemon -count=1 \
             -run 'DrainLauncher|Generation|Unit|Plist' -v 2>&1)"

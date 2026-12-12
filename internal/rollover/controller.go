@@ -108,7 +108,11 @@ func (c *Controller) Archive(ctx context.Context, msgs []schema.ChatMessage) err
 	genID := c.genID
 	startSeq := c.turnSeq
 	c.turnSeq += len(msgs)
-	c.turnsInGen += len(msgs)
+	// Archiving wire messages is not completing a user turn: one turn can
+	// archive the system prompt, several assistant steps and a dozen tool
+	// results. turnsInGen advances only through EndTurn, which RunTask calls
+	// once per finished turn, so a single long tool-heavy turn cannot look
+	// like dozens of turns to the turn_count policy.
 	c.mu.Unlock()
 
 	turns := make([]db.ArchivedTurn, len(msgs))
@@ -130,6 +134,16 @@ func (c *Controller) EndTurn() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.turnsInGen++
+}
+
+// TurnsInGeneration reports how many completed user turns the current
+// generation has accrued. It is the signal the turn-count policy reads, and it
+// is exposed so callers and tests can observe the accounting without reaching
+// into the controller's lock.
+func (c *Controller) TurnsInGeneration() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.turnsInGen
 }
 
 // Due reports whether a rollover is due based on policy and current state.

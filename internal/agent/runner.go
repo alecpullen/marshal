@@ -1448,6 +1448,17 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	}
 	phases.end()
 	markCacheAnchor(messages)
+	// Each turn rebuilds the wire from scratch (system prompt, context pack,
+	// skills, replayed history, goal), so a cursor carried over from the
+	// previous turn points into the middle of THIS turn's wire — or past its
+	// end, where flushArchive silently archives nothing and every message the
+	// turn produces is lost to the transcript. Restart it at the first message
+	// this turn actually adds: everything up to here was already archived by
+	// the turn that produced it, so resuming at that index archives exactly
+	// this turn's output and never a duplicate of replayed history.
+	if r.Rollover != nil {
+		r.Rollover.Cursor = len(messages)
+	}
 	messages = append(messages, schema.ChatMessage{Role: schema.RoleUser, Content: goal})
 
 	// The prompt is complete: freeze the preflight breakdown here, the last
@@ -1481,6 +1492,12 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 		if r.Rollover != nil {
 			if _, err := r.Rollover.flushArchive(ctx, messages); err != nil {
 				r.State.Logger().Warn("end-of-turn flush archive failed", "error", err)
+			}
+			// One completed user turn, however many wire messages it produced.
+			// The turn-count policy reads this counter, so charging it per
+			// archived message made a single tool-heavy turn look like dozens.
+			if r.Rollover.Controller != nil {
+				r.Rollover.Controller.EndTurn()
 			}
 			if _, err := r.Rollover.maybeRollover(ctx, messages, turnThreshold); err != nil {
 				r.State.Logger().Warn("end-of-turn maybe rollover failed", "error", err)

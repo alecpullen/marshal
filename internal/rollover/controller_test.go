@@ -718,8 +718,101 @@ func TestController_Rollover_ResetsTurnCounters(t *testing.T) {
 	}
 }
 
-func TestController_RequestRollover_SetsFlag(t *testing.T) {
-	c := &Controller{}
+func TestController_ArchiveDoesNotInflateTurnsInGen(t *testing.T) {
+	store := &fakeStore{}
+	counter := &fakeCounter{count: 1}
+	c := newTestController(store, &fakeDigestProvider{}, counter, Policy{
+		Mode:      PolicyTurnCount,
+		TurnCount: 40,
+	})
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// A single tool-heavy turn can archive dozens of wire messages. None of
+	// them is a completed turn, so none may advance the turn counter.
+	msgs := make([]schema.ChatMessage, 45)
+	for i := range msgs {
+		msgs[i] = schema.ChatMessage{Role: schema.RoleUser, Content: fmt.Sprintf("m%d", i)}
+	}
+	if err := c.Archive(context.Background(), msgs); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+
+	c.mu.Lock()
+	turns := c.turnsInGen
+	c.mu.Unlock()
+	if turns != 0 {
+		t.Fatalf("turnsInGen after archiving %d wire messages = %d, want 0", len(msgs), turns)
+	}
+	if c.Due(context.Background(), nil, 1_000_000) {
+		t.Fatal("archiving wire messages tripped the turn_count rollover")
+	}
+
+	// Only completed turns count, and they still count once each.
+	c.EndTurn()
+	c.mu.Lock()
+	turns = c.turnsInGen
+	c.mu.Unlock()
+	if turns != 1 {
+		t.Fatalf("turnsInGen after one EndTurn = %d, want 1", turns)
+	}
+}
+
+func TestController_ResumeAdoptsExistingGeneration(t *testing.T) {
+	store := &fakeStore{}
+	counter := &fakeCounter{count: 1}
+	c := newTestController(store, &fakeDigestProvider{}, counter, Policy{
+		Mode:      PolicyTurnCount,
+		TurnCount: 5,
+	})
+
+	// Resume attaches to a row that already exists; it must not insert one.
+	c.Resume("existing-gen", 3, "seed-3", 2)
+
+	store.mu.Lock()
+	begun := len(store.begun)
+	store.mu.Unlock()
+	if begun != 0 {
+		t.Fatalf("Resume inserted %d generation rows, want 0", begun)
+	}
+
+	genID, seq, seed := c.Current()
+	if genID != "existing-gen" || seq != 3 || seed != "seed-3" {
+		t.Fatalf("Current() = (%q, %d, %q), want (existing-gen, 3, seed-3)", genID, seq, seed)
+	}
+
+	// It carries the turn count forward rather than restarting it.
+	c.mu.Lock()
+	turns := c.turnsInGen
+	c.mu.Unlock()
+	if turns != 2 {
+		t.Fatalf("turnsInGen after Resume = %d, want 2", turns)
+	}
+
+	// And it is live: archiving works, and archiving still does not count a turn.
+	if err := c.Archive(context.Background(), []schema.ChatMessage{{Role: schema.RoleUser, Content: "x"}}); err != nil {
+		t.Fatalf("Archive after Resume: %v", err)
+	}
+	c.mu.Lock()
+	turns = c.turnsInGen
+	c.mu.Unlock()
+	if turns != 2 {
+		t.Fatalf("turnsInGen after archiving on a resumed generation = %d, want 2", turns)
+	}
+
+	// A resumed controller is not closed or failed: Close ends the row it adopted.
+	if err := c.Close(context.Background()); err != nil {
+		t.Fatalf("Close after Resume: %v", err)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.ended) != 1 || store.ended[0].generationID != "existing-gen" {
+		t.Fatalf("Close ended %+v, want the adopted generation", store.ended)
+	}
+}
+
+func TestController_RequestRollover_SetsFlag(t *testing.T) {	c := &Controller{}
 	c.RequestRollover()
 	c.mu.Lock()
 	r := c.requested

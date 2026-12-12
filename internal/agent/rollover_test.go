@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -534,6 +537,304 @@ func TestCompactionTellsTheModelItCanRecall(t *testing.T) {
 	}
 	if plain := continueInstruction(false); strings.Contains(plain, "transcript_read") {
 		t.Errorf("must not advertise an unavailable tool: %q", plain)
+	}
+}
+
+// recordingRolloverStore records every archived turn per generation, so a test
+// can assert which wire messages reached the archive and under which
+// generation. fakeRolloverStore discards them; this one is the observable
+// double.
+type recordingRolloverStore struct {
+	mu       sync.Mutex
+	begun    []db.Generation
+	ended    []string
+	archived map[string][]db.ArchivedTurn
+}
+
+func newRecordingRolloverStore() *recordingRolloverStore {
+	return &recordingRolloverStore{archived: map[string][]db.ArchivedTurn{}}
+}
+
+func (s *recordingRolloverStore) BeginGeneration(g db.Generation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.begun = append(s.begun, g)
+	return nil
+}
+
+func (s *recordingRolloverStore) EndGeneration(generationID string, _ time.Time, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended = append(s.ended, generationID)
+	return nil
+}
+
+func (s *recordingRolloverStore) ArchiveTurns(generationID string, turns []db.ArchivedTurn, _ int, _ time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.archived[generationID] = append(s.archived[generationID], turns...)
+	return nil
+}
+
+// joined returns the archived message bodies of one generation as one string.
+func (s *recordingRolloverStore) joined(generationID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var b strings.Builder
+	for _, t := range s.archived[generationID] {
+		b.WriteString(t.Content)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func (s *recordingRolloverStore) count(generationID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.archived[generationID])
+}
+
+func (s *recordingRolloverStore) begunCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.begun)
+}
+
+// newRecordingController builds a live controller over a recording store with
+// distinct generation IDs, so a test can follow the archive across rollovers.
+func newRecordingController(store *recordingRolloverStore, pol rollover.Policy) *rollover.Controller {
+	var n int
+	ctrl := &rollover.Controller{
+		SessionID:     "test-session",
+		Store:         store,
+		Counter:       &fakeTokenCounter{count: 100},
+		Digest:        &fakeDigestProvider{digest: "test-digest", source: "test"},
+		Policy:        pol,
+		BlobThreshold: 1024,
+		Now:           time.Now,
+		NewID: func() string {
+			n++
+			return fmt.Sprintf("gen-%d", n)
+		},
+	}
+	return ctrl
+}
+
+// TestRolloverArchivesAcrossMultipleTurnsAndPostRollover pins the archival
+// cursor: each turn must archive the messages it produced, including the first
+// turn of a new generation.
+//
+// The bug this covers: the cursor is an index into a wire that RunTask rebuilds
+// from scratch every turn. Left over from the previous turn it points into the
+// middle of the new wire — or past its end, where flushArchive archives nothing
+// and the whole turn is lost from the transcript.
+//
+// The turn-count policy is 2, so turns 1 and 2 both archive under the first
+// generation and turn 2's completion rolls over; turn 3 then has to archive
+// under the generation that was opened for it.
+func TestRolloverArchivesAcrossMultipleTurnsAndPostRollover(t *testing.T) {
+	store := newRecordingRolloverStore()
+	ctrl := newRecordingController(store, rollover.Policy{
+		Mode:      rollover.PolicyTurnCount,
+		TurnCount: 2,
+	})
+	if err := ctrl.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	reg := registry.New()
+	registerFakeRead(t, reg, false)
+	state := newRolloverTestState(t)
+	readCall := func(id, path string) schema.ToolCall {
+		return schema.ToolCall{ID: id, Name: "file.read", Args: json.RawMessage(`{"path":"` + path + `"}`)}
+	}
+	p := &agenttest.ScriptedProvider{
+		Responses: []string{"", "answer one", "answer two", "answer three"},
+		ToolCalls: [][]schema.ToolCall{
+			{readCall("c1", "a.go"), readCall("c2", "b.go")},
+			nil,
+			nil,
+			nil,
+		},
+		FinishReasons: []string{"tool_calls", "stop", "stop", "stop"},
+	}
+	runner := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	runner.NativeTools = true
+	runner.Rollover = &Rollover{Controller: ctrl, State: state}
+
+	ctx := context.Background()
+	firstGen, firstSeq, _ := ctrl.Current()
+	if firstSeq != 0 {
+		t.Fatalf("initial generation seq = %d, want 0", firstSeq)
+	}
+
+	if _, err := runner.RunTask(ctx, "first goal"); err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+	if got := ctrl.TurnsInGeneration(); got != 1 {
+		t.Fatalf("turnsInGeneration after turn 1 = %d, want 1", got)
+	}
+	if gen, _, _ := ctrl.Current(); gen != firstGen {
+		t.Fatalf("turn 1 rolled the generation over too early: %q, want %q", gen, firstGen)
+	}
+	turnOne := store.joined(firstGen)
+	if !strings.Contains(turnOne, "first goal") {
+		t.Fatalf("turn 1 archived nothing for its own goal: %q", turnOne)
+	}
+	if !strings.Contains(turnOne, "Tool file.read result") {
+		t.Fatalf("turn 1 did not archive its tool activity: %q", turnOne)
+	}
+
+	if _, err := runner.RunTask(ctx, "second goal"); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+	// Turn 2's goal must be archived in the SAME generation, appended after
+	// turn 1's — the cursor restart is what makes the second turn visible.
+	turnTwo := store.joined(firstGen)
+	if !strings.Contains(turnTwo, "second goal") {
+		t.Fatalf("turn 2 was not archived under generation %q: %q", firstGen, turnTwo)
+	}
+
+	// Two completed turns reached the threshold, so the generation rolled over.
+	secondGen, secondSeq, _ := ctrl.Current()
+	if secondGen == firstGen {
+		t.Fatalf("generation after the turn-count rollover is still %q, want a new one", firstGen)
+	}
+	if secondSeq != 1 {
+		t.Fatalf("generation seq after the rollover = %d, want 1", secondSeq)
+	}
+
+	if _, err := runner.RunTask(ctx, "third goal"); err != nil {
+		t.Fatalf("turn 3: %v", err)
+	}
+
+	// The post-rollover generation must archive its own turn: the first turn of
+	// a new generation is exactly where a cursor inherited from the larger
+	// previous wire lands past the end and archives nothing. Only the goal is on
+	// the wire here — this turn calls no tools, and the final answer is recorded
+	// on the session rather than appended to the wire.
+	turnThree := store.joined(secondGen)
+	if !strings.Contains(turnThree, "third goal") {
+		t.Fatalf("turn 3 archived nothing under the new generation %q: %q", secondGen, turnThree)
+	}
+	// Earlier generations' turns must not be re-archived into the new one.
+	if strings.Contains(turnThree, "first goal") || strings.Contains(turnThree, "second goal") {
+		t.Fatalf("turn 3 re-archived a previous generation's messages: %q", turnThree)
+	}
+}
+
+// TestRolloverAndContinueResetsArchiveCursor pins the mid-turn rebuild: when
+// compaction replaces the wire with a short fresh window, the cursor must
+// restart at that window rather than keeping an index into the discarded one.
+func TestRolloverAndContinueResetsArchiveCursor(t *testing.T) {
+	ctrl := newTestController(true)
+	ctrl.Policy = rollover.Policy{Mode: rollover.PolicyContextPercent, ContextPercent: 0}
+	state := newRolloverTestState(t)
+	runner := &Runner{
+		Registry:             registry.New(),
+		Policy:               policy.NewEngine(&config.Config{}, nil),
+		State:                state,
+		Model:                "test-model",
+		MaxTurnContextTokens: 1000,
+		// A cursor left over from the larger wire that is about to be replaced.
+		Rollover: &Rollover{Controller: ctrl, State: state, Cursor: 7},
+	}
+
+	fresh, err := rolloverAndContinue(context.Background(), runner, []schema.ChatMessage{{Role: schema.RoleUser, Content: "hello"}}, "test goal", runner.MaxTurnContextTokens)
+	if err != nil {
+		t.Fatalf("rolloverAndContinue: %v", err)
+	}
+	if runner.Rollover.Cursor != 0 {
+		t.Fatalf("cursor after the mid-turn rebuild = %d, want 0 (the fresh window's start)", runner.Rollover.Cursor)
+	}
+	// The rebuilt window is smaller than the stale cursor: without the reset the
+	// archive would skip it entirely.
+	if 7 <= len(fresh) {
+		t.Fatalf("test premise broken: stale cursor 7 does not exceed the rebuilt window (%d messages)", len(fresh))
+	}
+	if _, err := runner.Rollover.flushArchive(context.Background(), fresh); err != nil {
+		t.Fatalf("flushArchive: %v", err)
+	}
+	if runner.Rollover.Cursor != len(fresh) {
+		t.Fatalf("cursor after archiving the fresh window = %d, want %d", runner.Rollover.Cursor, len(fresh))
+	}
+}
+
+// TestSummarizeAndContinueResetsArchiveCursor covers the fallback rebuild path:
+// a handoff summary replaces the wire just as a rollover does.
+func TestSummarizeAndContinueResetsArchiveCursor(t *testing.T) {
+	p := &agenttest.ScriptedProvider{Responses: []string{"## Current State\nsummary."}}
+	reg := registry.New()
+	state := newTestState(t)
+	runner := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	runner.Rollover = &Rollover{Controller: nil, State: state, Cursor: 9}
+
+	wire := []schema.ChatMessage{{Role: schema.RoleUser, Content: "goal"}}
+	if _, err := runner.summarizeAndContinue(context.Background(), p, "test-model", wire, "goal", nil); err != nil {
+		t.Fatalf("summarizeAndContinue: %v", err)
+	}
+	if runner.Rollover.Cursor != 0 {
+		t.Fatalf("cursor after the summary rebuild = %d, want 0", runner.Rollover.Cursor)
+	}
+}
+
+// TestSingleTurnWithManyToolCallsDoesNotTripTurnCountRollover pins the turn
+// accounting: a turn counter charged per archived wire message made one long
+// tool-heavy turn look like dozens of turns and roll the generation over
+// mid-conversation. Only completed turns count.
+func TestSingleTurnWithManyToolCallsDoesNotTripTurnCountRollover(t *testing.T) {
+	const rounds = 20 // > 40 wire messages once assistant+tool result pair up
+
+	store := newRecordingRolloverStore()
+	ctrl := newRecordingController(store, rollover.Policy{
+		Mode:      rollover.PolicyTurnCount,
+		TurnCount: 40,
+	})
+	if err := ctrl.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	reg := registry.New()
+	registerFakeRead(t, reg, false)
+	state := newRolloverTestState(t)
+
+	responses := make([]string, rounds+1)
+	responses[rounds] = "done"
+	calls := make([][]schema.ToolCall, rounds+1)
+	reasons := make([]string, rounds+1)
+	for i := 0; i < rounds; i++ {
+		calls[i] = []schema.ToolCall{{
+			ID:   fmt.Sprintf("c%d", i),
+			Name: "file.read",
+			Args: json.RawMessage(fmt.Sprintf(`{"path":"f%d.go"}`, i)),
+		}}
+		reasons[i] = "tool_calls"
+	}
+	reasons[rounds] = "stop"
+
+	p := &agenttest.ScriptedProvider{Responses: responses, ToolCalls: calls, FinishReasons: reasons}
+	runner := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	runner.NativeTools = true
+	runner.Rollover = &Rollover{Controller: ctrl, State: state}
+
+	if _, err := runner.RunTask(context.Background(), "one long turn"); err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+
+	genID, seq, _ := ctrl.Current()
+	archived := store.count(genID)
+	if archived <= 40 {
+		t.Fatalf("test premise broken: the turn archived only %d wire messages, need more than the 40-turn threshold", archived)
+	}
+
+	if got := ctrl.TurnsInGeneration(); got != 1 {
+		t.Fatalf("turnsInGeneration after one tool-heavy turn = %d, want 1", got)
+	}
+	if seq != 0 {
+		t.Fatalf("generation seq = %d, want 0: archiving wire messages must not trip the turn-count rollover", seq)
+	}
+	if got := store.begunCount(); got != 1 {
+		t.Fatalf("generations begun = %d, want 1 (only the initial Start)", got)
 	}
 }
 

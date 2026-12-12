@@ -527,16 +527,179 @@ void main() {
     String next = '',
     int nextRound = 0,
     bool retryNeedsRounds = false,
+    int unpushed = 0,
+    bool unpushedKnown = false,
+    String mergeable = '',
+    FactoryWorkerStatus? worker,
   }) => FactoryItemStatus(
     itemID: id,
     cause: cause,
     next: next,
     nextRound: nextRound,
     retryNeedsRounds: retryNeedsRounds,
-    unpushed: 0,
-    unpushedKnown: false,
+    unpushed: unpushed,
+    unpushedKnown: unpushedKnown,
+    mergeable: mergeable,
+    worker: worker,
     observedAt: '2026-11-17T09:45:00Z',
   );
+
+  group('now', () {
+    /// The moment every relative age in this group is measured against.
+    final now = DateTime.utc(2026, 11, 17, 10);
+
+    /// One effect as the Now block reads it: its kind, its status and when it
+    /// was created, which its age is measured from.
+    FactoryEffect effectOf({
+      String kind = 'implement',
+      String status = 'completed',
+      String createdAt = '2026-11-17T09:10:00Z',
+    }) => FactoryEffect.fromJson({
+      'id': 'effect-1',
+      'kind': kind,
+      'status': status,
+      'workerRole': 'implementer',
+      'round': 1,
+      'approvalRevision': 1,
+      'worker': null,
+      'expectedHead': 'head-1',
+      'expectedBase': 'base-1',
+      'createdAt': createdAt,
+    });
+
+    /// One open pull request as the Now block reads it.
+    FactoryPR pull({int number = 412, bool draft = false}) =>
+        FactoryPR.fromJson({
+          'number': number,
+          'url': 'https://forge.test/o/r/pull/$number',
+          'nodeId': 'node-$number',
+          'headRef': 'factory/item-1',
+          'baseRef': 'main',
+          'headSha': 'head-$number',
+          'baseSha': 'base-1',
+          'state': 'open',
+          'draft': draft,
+        });
+
+    test('now shows the step, the next step and unpushed work', () {
+      final item = factoryItem(
+        state: 'needs_input',
+        decision: decisionSaying('worker_failed', 'the report was rejected'),
+        effects: [effectOf()],
+      );
+      final rows = nowOf(
+        item,
+        statusOf(
+          next: 'publish',
+          unpushed: 2,
+          unpushedKnown: true,
+          worker: const FactoryWorkerStatus(
+            agentID: 'agent-1',
+            role: 'implementer',
+            state: 'parked',
+          ),
+        ),
+        now,
+      );
+
+      expect(rows.map((row) => row.name), [
+        'Step',
+        'Next',
+        'Unpushed work',
+        'Worker',
+      ]);
+      expect(rows[0].description, 'The implementation');
+      expect(
+        rows[0].value,
+        'done · 50m',
+        reason: 'the step says its status and how long it has been there',
+      );
+      expect(
+        rows[1].description,
+        'Nothing until you answer',
+        reason: 'a decision the person holds stops the item wherever it was',
+      );
+      expect(
+        rows[2].description,
+        '2 commits on the worker, not on the pull request',
+      );
+      expect(rows[3].description, 'The implementer');
+      expect(rows[3].value, 'parked');
+    });
+
+    test('now without a status shows only what the item holds', () {
+      final item = factoryItem(effects: [effectOf(status: 'dispatched')]);
+      final rows = nowOf(item, null, now);
+
+      expect(rows.map((row) => row.name), ['Step']);
+      expect(
+        rows.single.value,
+        'running · 50m',
+        reason: 'no status means no next step, no worker and no unpushed work',
+      );
+      expect(
+        WorkItemView.of('local', item, now: now).now.single.description,
+        'The implementation',
+        reason: 'the view carries the rows the page draws',
+      );
+    });
+
+    test('a conflicting pull request says so', () {
+      final item = factoryItem(
+        prs: [pull()],
+        rounds: [
+          factoryRound(
+            ci: factoryCI(
+              checks: [
+                factoryCheck(name: 'test'),
+                factoryCheck(name: 'build', conclusion: 'failure'),
+              ],
+            ),
+          ),
+        ],
+      );
+      final rows = nowOf(item, statusOf(mergeable: 'conflicting'), now);
+      final row = rows.singleWhere((each) => each.name == 'Pull request');
+
+      expect(row.description, '#412 · ready · conflicts with main');
+      expect(
+        row.value,
+        '1 of 2 checks passed',
+        reason: 'the CI evidence carries no expected count, so it is its checks',
+      );
+
+      // A forge that has not computed mergeability is not a conflict.
+      final clean = nowOf(item, statusOf(mergeable: 'unknown'), now);
+      expect(
+        clean.singleWhere((each) => each.name == 'Pull request').description,
+        '#412 · ready',
+      );
+    });
+
+    test('a draft pull request and an unpushed count of one read in words', () {
+      final item = factoryItem(prs: [pull(draft: true)]);
+      final rows = nowOf(
+        item,
+        statusOf(unpushed: 1, unpushedKnown: true),
+        now,
+      );
+      expect(
+        rows.singleWhere((each) => each.name == 'Pull request').description,
+        '#412 · draft',
+      );
+      expect(
+        rows.singleWhere((each) => each.name == 'Unpushed work').description,
+        '1 commit on the worker, not on the pull request',
+      );
+      // Unknown is not zero: a checkout the bridge could not read says nothing.
+      final unknown = nowOf(
+        item,
+        statusOf(unpushed: 3, unpushedKnown: false),
+        now,
+      );
+      expect(unknown.any((each) => each.name == 'Unpushed work'), isFalse);
+    });
+  });
 
   test('a rejected report card explains and notes the next step', () {
     final item = factoryItem(

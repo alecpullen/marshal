@@ -639,7 +639,7 @@ func factoryNormalize(r *FactoryCreate) error {
 }
 func validateFactoryItem(i FactoryItem) error {
 	switch i.State {
-	case "draft", "queued", "preparing", "implementing", "checking", "reviewing", "repairing", "needs_input", "stopping", "stopped", "recovering", "ready", "closed":
+	case "draft", "queued", "preparing", "implementing", "checking", "reviewing", "repairing", "needs_input", "stopping", "stopped", "recovering", "ready", "closed", "discarded":
 	default:
 		return fmt.Errorf("invalid state")
 	}

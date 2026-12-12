@@ -137,12 +137,26 @@ func factoryItemsOf(items factoryItems) []FactoryItem {
 	return items()
 }
 
-// factoryQueueOrder is every other item, in the order the queue is read in.
+// factoryItemByID answers one item the journal holds, by id, from the set a
+// mutation was handed — discarded items included, which is what lets the queue
+// commands answer a discarded id with the state it reached.
+func factoryItemByID(items factoryItems, id string) (FactoryItem, bool) {
+	for _, item := range factoryItemsOf(items) {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return FactoryItem{}, false
+}
+
+// factoryQueueOrder is every other item, in the order the queue is read in. A
+// discarded item is never in it: it was thrown away before it was approved, so
+// it holds no rank that places it anywhere.
 func factoryQueueOrder(items factoryItems, self string) []FactoryItem {
 	all := factoryItemsOf(items)
 	order := make([]FactoryItem, 0, len(all))
 	for _, item := range all {
-		if item.ID == self {
+		if item.ID == self || item.State == "discarded" {
 			continue
 		}
 		order = append(order, item)
@@ -257,6 +271,11 @@ func factoryCheckEdges(view factoryItemView, self FactoryItem, needs, notAlongsi
 			if !ok {
 				return fmt.Errorf("%w: %s edge names item %s, which this factory does not hold", ErrFactoryConflict, edge.kind, id)
 			}
+			if other.State == "discarded" {
+				// A discarded draft will never run, so an edge to it would leave
+				// the dependent waiting for work nobody will do.
+				return fmt.Errorf("%w: item %s was discarded", ErrFactoryConflict, id)
+			}
 			if other.RepoID != self.RepoID {
 				return fmt.Errorf("%w: %s edge names item %s in repository %s, and this item is in %s", ErrFactoryConflict, edge.kind, id, other.RepoID, self.RepoID)
 			}
@@ -368,7 +387,12 @@ func factoryNeedStateOf(need FactoryItem, ok bool) factoryNeedState {
 	switch need.State {
 	case "ready":
 		return factoryNeedMet
-	case "stopped", "closed":
+	case "stopped", "closed", "discarded":
+		// A discarded draft never runs, so it will never satisfy the item that
+		// needs it. The discard rule refuses to leave a live item pointing at a
+		// discarded draft, so this is only reachable from a journal written by
+		// hand — and it is read as the failure it is, rather than as a need that
+		// might still arrive.
 		return factoryNeedFailed
 	}
 	return factoryNeedWaiting
@@ -489,6 +513,9 @@ func factoryApplyRank(i *FactoryItem, c FactoryCommand, items factoryItems) erro
 	if i.State == "closed" {
 		return fmt.Errorf("%w: item %s is closed and is not in the queue", ErrFactoryConflict, i.ID)
 	}
+	if i.State == "discarded" {
+		return fmt.Errorf("%w: item %s was discarded and is not in the queue", ErrFactoryConflict, i.ID)
+	}
 	neighbour := before
 	if neighbour == "" {
 		neighbour = after
@@ -499,6 +526,11 @@ func factoryApplyRank(i *FactoryItem, c FactoryCommand, items factoryItems) erro
 	}
 	if neighbour == i.ID {
 		return fmt.Errorf("%w: an item cannot be ranked beside itself", errFactoryInput)
+	}
+	// The queue's order leaves discarded items out, so a discarded neighbour is
+	// named by the state it reached rather than being reported as an unknown id.
+	if other, found := factoryItemByID(items, neighbour); found && other.State == "discarded" {
+		return fmt.Errorf("%w: item %s was discarded and is not in the queue", ErrFactoryConflict, neighbour)
 	}
 	order := factoryQueueOrder(items, i.ID)
 	pos := -1

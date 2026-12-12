@@ -587,8 +587,14 @@ type FactoryStackNeed struct {
 }
 
 type FactoryItem struct {
-	ID          string            `json:"id"`
-	Title       string            `json:"title"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// State is where the item is. `discarded` is the one terminal state a
+	// draft reaches without ever running: the item was thrown away before it
+	// was approved. It is readable by its id, so links and replays still
+	// resolve, but it is in no list, no queue and no Floor grouping. It is
+	// deliberately not `closed`, which means its pull request closed or
+	// merged and carries the delivery evidence that implies.
 	State       string            `json:"state"`
 	Stage       string            `json:"stage"`
 	RepoID      string            `json:"repoId"`
@@ -700,6 +706,35 @@ type FactoryQueueCommand struct {
 	Needs        []string `json:"needs,omitempty"`
 	NotAlongside []string `json:"notAlongside,omitempty"`
 	ItemID       string   `json:"itemId,omitempty"`
+}
+
+// FactoryDiscardItem names one draft a discard request ends, and the version
+// the caller read it at. The version is what keeps a discard safe against a
+// draft that was approved between the read and the request: an approval moves
+// the item, so the stale answer refuses the discard instead of ending work
+// somebody approved.
+type FactoryDiscardItem struct {
+	ID              string `json:"id"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+}
+
+// FactoryDiscardRequest is POST /api/factory/discard's body: one request id for
+// the whole call, an optional reason, and the drafts it ends.
+//
+// The request is all or nothing. Every item is checked before the first one is
+// journalled, so a refusal leaves the journal exactly as it was, and a chain of
+// drafts that need each other goes in one call: an edge between two items of
+// the same request blocks neither of them.
+type FactoryDiscardRequest struct {
+	RequestID string               `json:"requestId"`
+	Reason    string               `json:"reason,omitempty"`
+	Items     []FactoryDiscardItem `json:"items"`
+}
+
+// FactoryDiscardResult is POST /api/factory/discard's answer: the items it
+// ended, in the request's order, each in the state the discard left it.
+type FactoryDiscardResult struct {
+	Items []FactoryItem `json:"items"`
 }
 
 // FactorySettingsVersion is GET /api/factory/settings-version's answer: the

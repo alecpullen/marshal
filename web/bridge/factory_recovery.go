@@ -126,11 +126,25 @@ func factorySeedDidNotRun(item FactoryItem, o FactoryObservation) bool {
 // it, an operator's attestation is refused while the worker's runtime is live,
 // and both retry and accept refuse while an effect is uncertain. The item then
 // waits forever on a rebase that never started.
+//
+// A dirty checkout is the same refusal when the rest of the proof stands: a
+// restack that ran moved HEAD off the recorded head or left a rebase in
+// progress, and an implementer's work in progress is uncommitted changes on the
+// branch at the head it published. So the checkout must be on the item's own
+// branch, at the recorded head, with no rebase or merge under way; with those,
+// what the tree holds is the implementer's own work, which the restack
+// refused to rebase over and never touched.
 func factoryRestackDidNotRun(item FactoryItem, o FactoryObservation) bool {
-	if o.Error != "" || o.Dirty || o.HeadSHA == "" || len(item.PRs) == 0 {
+	if o.Error != "" || o.HeadSHA == "" || len(item.PRs) == 0 {
 		return false
 	}
-	return o.HeadSHA == item.PRs[len(item.PRs)-1].HeadSHA
+	if o.HeadSHA != item.PRs[len(item.PRs)-1].HeadSHA {
+		return false
+	}
+	if !o.Dirty {
+		return true
+	}
+	return item.Branch != "" && o.Branch == item.Branch && !o.InProgress
 }
 
 // executing reports whether an execution of the effect id is in flight in this
@@ -520,17 +534,17 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				}
 			}
 			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackDidNotRun(item, obs) {
-				// The checkout is clean and still stands where the journal left
-				// it, so the restack refused on its own precondition and never
-				// rewrote the branch. Record that as the definite failure it is:
-				// an uncertain effect refuses every retry, and this one has no
-				// outcome to wait for. Nothing is re-run from here — a restack
-				// failing for any other reason would otherwise re-run on every
-				// recovery pass — so the person's retry is what continues the
-				// item, on a checkout that now satisfies the precondition.
+				// The checkout still stands at the head the journal recorded, on
+				// the item's own branch with no rebase under way, so the restack
+				// refused on its own precondition and never rewrote the branch.
+				// Record that as the definite failure it is: an uncertain effect
+				// refuses every retry, and this one has no outcome to wait for.
+				// Nothing is re-run from here — a restack failing for any other
+				// reason would otherwise re-run on every recovery pass — so the
+				// person's retry is what continues the item.
 				return c.internalUpdate(item, "restack_not_run", func(dst *FactoryItem) error {
 					last := &dst.Effects[len(dst.Effects)-1]
-					const msg = "the restack did not run: the checkout was not clean on the item's own branch, and it still stands where the journal left it"
+					const msg = "the restack did not run: the checkout was not clean on the item's own branch, and it still stands at the head the journal recorded"
 					last.Status = "completed"
 					last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: msg, Confirmed: true}
 					dst.Stage = e.Kind

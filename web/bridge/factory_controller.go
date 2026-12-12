@@ -416,10 +416,15 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 	}
 	// A stacked item whose base a need moved is restacked at this boundary
 	// rather than conflicted (spec §4.3): no implement or review is in flight by
-	// now, which is what makes this the boundary. The new plan is journalled
-	// with the decision, exactly as the first stack is, so the effect makes
-	// exactly the base the journal names and the steps in between — the draft of
-	// a ready pull request, the resume of a parked implementer — carry the state.
+	// now, which is what makes this the boundary — unless the newest round's
+	// implement turn ended in a question. That round has not published its head,
+	// and its work stands uncommitted in the implementer's checkout, which a
+	// restack refuses to rebase over; the restack waits for the round to publish
+	// (factoryRoundAwaitsAnswer), while the stack goes on saying one is owed. The
+	// new plan is journalled with the decision, exactly as the first stack is, so
+	// the effect makes exactly the base the journal names and the steps in
+	// between — the draft of a ready pull request, the resume of a parked
+	// implementer — carry the state.
 	restack := factoryRestackDue(view, i, observed)
 	if restack && i.Stack.State != factoryStackRestacking {
 		plan, _, err := factoryStackPlan(view, i)
@@ -565,7 +570,13 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 	// on instead of the previous round's.
 	conflictRepair := ""
 	base := ""
-	if restack {
+	// restack stays true while a restack is owed, so everything that reads the
+	// stack's news (the moved base above, the draft of a ready pull request)
+	// treats a deferred restack as the owed one it is. Only the derivation of
+	// the effect waits: the answered question resumes the implementer, its
+	// implement turn publishes the round, and the restack follows it.
+	restackDeferred := restack && factoryRoundAwaitsAnswer(i)
+	if restack && !restackDeferred {
 		// The restack comes before every step of the ordinary sequence: the
 		// item's own commits are replayed onto the base its needs moved to, and
 		// only then does anything run on them (spec §4.3).
@@ -644,6 +655,16 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 		case "restack":
 			if last.Outcome != nil && last.Outcome.Error != "" {
 				if last.Outcome.BaseSHA == "" {
+					if restackDeferred {
+						// A restack that refused over the unfinished round's
+						// work (recovery settled it as one that never ran) is
+						// owed after the round, not instead of it: the round
+						// goes on with the answer it was given, and the restack
+						// follows once it has published.
+						kind = "implement"
+						role = "implementer"
+						break
+					}
 					// The needs could not share a base: the decision the effect
 					// raised is the person's to answer.
 					return i, nil, nil
@@ -675,6 +696,12 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				// (spec §3.3).
 				kind = to
 				role = factoryStepRole(to)
+				if kind == "restack" && restackDeferred {
+					// A park journalled before the round published recorded
+					// the restack as the step it would continue into; the
+					// round the answer unblocks comes first.
+					kind = "implement"
+				}
 			} else {
 				kind = "implement"
 				role = "implementer"
@@ -686,6 +713,11 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				// is cleared. A park or a resume of its own worker is the
 				// parked state itself, which the rules below already continue.
 				kind = last.ResumeTo
+				if kind == "restack" && restackDeferred {
+					// The round the answer unblocks comes before the restack
+					// the park recorded.
+					kind = "implement"
+				}
 				role = factoryStepRole(kind)
 				break
 			}

@@ -323,6 +323,32 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 	return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
 }
 
+// factoryRoundAwaitsAnswer reports whether the newest round is one whose
+// implement turn ended in a question and has not published its head. Such a
+// round holds the implementer's work in progress — uncommitted in its checkout —
+// and the turn that continues it, once the person has answered, is what
+// publishes the head. A restack refuses over that work (the checkout is not
+// clean), so it is derived after the round, never before it.
+//
+// The round's own implement effect is the evidence: the report it journalled is
+// the question, and the round recording no head is the work not yet published.
+func factoryRoundAwaitsAnswer(i FactoryItem) bool {
+	if len(i.Rounds) == 0 {
+		return false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	if r.HeadSHA != "" || r.ImplementEffectID == "" {
+		return false
+	}
+	for _, e := range i.Effects {
+		if e.ID != r.ImplementEffectID {
+			continue
+		}
+		return e.Kind == "implement" && e.Status == "completed" && e.Outcome != nil && e.Outcome.Report != nil && e.Outcome.Report.Outcome == "needs_input"
+	}
+	return false
+}
+
 // factoryRestackConflictReason says, in words meant for the implementer that
 // resolves it, the base a rebase could not be applied onto and the paths that
 // conflicted. The full base is named because the turn rebases onto it.

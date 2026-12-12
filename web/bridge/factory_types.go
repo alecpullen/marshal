@@ -214,6 +214,12 @@ type FactoryObservation struct {
 	// because only a repair of that conflict has a use for it; otherwise it is
 	// empty.
 	TargetHead string `json:"targetHead,omitempty"`
+	// Branch is the branch the implementer's checkout has checked out, empty
+	// when HEAD is detached (a rebase detaches it) or the read failed.
+	// InProgress says the checkout is in the middle of a rebase or a merge.
+	// Both are bridge-internal and never serialized.
+	Branch     string `json:"-"`
+	InProgress bool   `json:"-"`
 }
 
 // Approval authority origin values, recorded in provenance so an entry says

@@ -1084,6 +1084,11 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 			if err == nil {
 				obs.Dirty = strings.TrimSpace(string(out)) != ""
 			}
+			out, err = w.fleet.git.runCtx(ctx, a.Project, Credential{}, "symbolic-ref", "--quiet", "--short", "HEAD")
+			if err == nil {
+				obs.Branch = strings.TrimSpace(string(out))
+			}
+			obs.InProgress = w.checkoutMidOperation(ctx, a.Project)
 			if a.SourceKind == "git" {
 				if repo, ok := w.fleet.ws.Repo(item.RepoID); ok {
 					if cred, e := w.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef); e == nil {
@@ -1334,4 +1339,28 @@ func (f *Fleet) stopFactoryRuntimeForRetry(rt *agentRuntime, a Agent) error {
 	f.drainOwnerProcessGone(a.ID)
 	f.slots.release()
 	return nil
+}
+
+// checkoutMidOperation reports whether the checkout at dir is in the middle of
+// a rebase or a merge: the state files git keeps for them exist. A read that
+// fails says nothing was found, which is the answer a checkout git cannot
+// describe gives every other proof here too (its HEAD would not read either).
+func (w *factoryWorkers) checkoutMidOperation(ctx context.Context, dir string) bool {
+	for _, name := range []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"} {
+		out, err := w.fleet.git.runCtx(ctx, dir, Credential{}, "rev-parse", "--git-path", name)
+		if err != nil {
+			continue
+		}
+		path := strings.TrimSpace(string(out))
+		if path == "" {
+			continue
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
 }

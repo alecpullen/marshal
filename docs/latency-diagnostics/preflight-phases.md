@@ -131,9 +131,11 @@ The `title` phase keeps its name and its place in the log, but now measures
 arming — a latch write, sub-millisecond. The wait it used to report is not
 hidden: it is recorded as off-path work (the `offpath` array above, plus one
 `title off-path duration_ms=… outcome=…` line per turn that issued a call), with
-the outcome vocabulary `applied`, `kept`, `timeout`, `error`, `cancelled`. So
-`prompt_ready_ms` contains no title time, and no metric pretends the wait
-disappeared.
+the outcome vocabulary `applied`, `kept`, `timeout`, `error`, `cancelled`.
+`timeout` is the join grace expiring — the turn stopped waiting; `cancelled` is
+the turn itself being interrupted or shut down; `error` is the provider failing
+on its own. So `prompt_ready_ms` contains no title time, and no metric pretends
+the wait disappeared.
 
 ### 2. Turn-start snapshot — biggest payoff, medium risk
 

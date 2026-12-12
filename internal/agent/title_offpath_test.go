@@ -309,6 +309,106 @@ func TestOffPathTitleJoinedBeforeRunTaskReturns(t *testing.T) {
 	}
 }
 
+// TestOffPathTitleGraceExpiryRecordsTimeout pins the vocabulary's two
+// cancellations apart: a title the grace stopped waiting for is a timeout, and
+// only an interrupt is a cancellation. Both reach the manager as
+// context.Canceled, so the group's expiry bit is what makes the difference
+// visible in the sample.
+func TestOffPathTitleGraceExpiryRecordsTimeout(t *testing.T) {
+	state := newTestState(t)
+	mgr := &joinedTitleManager{entered: make(chan struct{}), timeout: 20 * time.Millisecond}
+	r := NewRunner(&agenttest.ScriptedProvider{
+		Responses: []string{`{"rationale":"done","action":{"type":"final","content":"ok"}}`},
+	}, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.TitleManager = mgr
+
+	if _, err := r.RunTask(context.Background(), "quick turn"); err != nil {
+		t.Fatalf("RunTask err = %v", err)
+	}
+	_, samples := state.OffPathDiagnostics()
+	if len(samples) != 1 {
+		t.Fatalf("off-path samples = %+v, want exactly one", samples)
+	}
+	if got := samples[0].Outcome; got != string(TitleTimeout) {
+		t.Fatalf("off-path outcome = %q, want %q: the grace, not the user, stopped this call", got, TitleTimeout)
+	}
+}
+
+// TestOffPathTitleInterruptRecordsCancelled is the other half of the pair: the
+// turn's own context cancelled the call, so the sample says cancelled.
+func TestOffPathTitleInterruptRecordsCancelled(t *testing.T) {
+	state := newTestState(t)
+	mgr := &joinedTitleManager{entered: make(chan struct{}), timeout: 30 * time.Second}
+	r := NewRunner(&agenttest.ScriptedProvider{
+		Responses: []string{`{"rationale":"done","action":{"type":"final","content":"ok"}}`},
+	}, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.TitleManager = mgr
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.RunTask(ctx, "long turn")
+		done <- err
+	}()
+	select {
+	case <-mgr.entered:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("title call never started")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunTask did not return after the interrupt")
+	}
+	_, samples := state.OffPathDiagnostics()
+	if len(samples) != 1 {
+		t.Fatalf("off-path samples = %+v, want exactly one", samples)
+	}
+	if got := samples[0].Outcome; got != string(TitleCancelled) {
+		t.Fatalf("off-path outcome = %q, want %q: the user stopped this turn, not the grace", got, TitleCancelled)
+	}
+}
+
+// TestOffPathTitleSampleUsesArmedStateAndClock replays a config reload landing
+// between the arm and the sample: CopyFrom rewrites Runner.State and Runner.Now
+// from another goroutine with no synchronisation, so the goroutine that records
+// the sample must use the values captured at arm time. Reading the Runner there
+// would write the sample into the reloaded session and measure it against the
+// wrong clock.
+func TestOffPathTitleSampleUsesArmedStateAndClock(t *testing.T) {
+	armed := newTestState(t)
+	reloaded := newTestState(t)
+	p := &agenttest.ScriptedProvider{
+		Responses: []string{`{"rationale":"done","action":{"type":"final","content":"ok"}}`},
+	}
+	title := &countingTitleManager{}
+	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), armed, "test-model")
+	r.TitleManager = title
+	// Chat runs on the turn goroutine after the arm: the window a reload
+	// occupies. The title call is still issued off the first event and recorded
+	// on the goroutine, which is where the reloaded fields must not be read.
+	p.OnChat = func(int, schema.ChatRequest) {
+		r.State = reloaded
+		r.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	}
+
+	if _, err := r.RunTask(context.Background(), "reload during preflight"); err != nil {
+		t.Fatalf("RunTask err = %v", err)
+	}
+	_, samples := armed.OffPathDiagnostics()
+	if len(samples) != 1 {
+		t.Fatalf("armed session off-path samples = %+v, want one sample recorded there", samples)
+	}
+	if d := samples[0].DurationMs; d >= int64(time.Hour/time.Millisecond) {
+		t.Fatalf("off-path duration = %dms, measured against the reloaded clock instead of the armed one", d)
+	}
+	if aggs, samples := reloaded.OffPathDiagnostics(); len(aggs) != 0 || len(samples) != 0 {
+		t.Fatalf("reloaded session received the sample: aggs=%+v samples=%+v", aggs, samples)
+	}
+}
+
 // sleepingTitleManager models a title call that takes longer than the join
 // grace but is only ever stopped by cancellation.
 type sleepingTitleManager struct {

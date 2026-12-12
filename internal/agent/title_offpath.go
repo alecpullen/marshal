@@ -3,7 +3,10 @@ package agent
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"marshal/internal/app/session"
 )
 
 // offPathTitleArm is one turn's title call waiting for the turn's first
@@ -12,13 +15,16 @@ import (
 // no-op rather than a second call.
 type offPathTitleArm struct {
 	goal string
-	// mgr is the manager read at arm time on the turn's own goroutine. It is
-	// captured rather than read from the Runner when the call is issued,
-	// because a mid-turn config reload (reloadAgentRuntime -> CopyFrom) can
-	// rewrite the field, including to nil when titling is disabled or its
-	// route does not resolve, and the goroutine must not observe a nil
-	// interface or race the write.
-	mgr TitleManager
+	// mgr, state and now are read at arm time on the turn's own goroutine and
+	// captured here. They are never re-read from the Runner when the call is
+	// issued or sampled: a mid-turn config reload (reloadAgentRuntime ->
+	// CopyFrom) rewrites those fields with no synchronisation, including to nil
+	// when titling is disabled or its route does not resolve, and the goroutine
+	// must not observe a nil interface, sample into the wrong session, or race
+	// the write.
+	mgr   TitleManager
+	state *session.State
+	now   func() time.Time
 	// ctx is the TURN's context, not the provider attempt's: an attempt is
 	// cancelled when its stream ends, and the title must outlive that until the
 	// turn joins it. It is also what cancels the title on an interrupt or a
@@ -36,7 +42,19 @@ type offPathGroup struct {
 	closed bool
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	// graceExpired records that closeAndWait cancelled the call because the
+	// grace ran out. The call's context is cancelled by the join's timer and by
+	// an interrupt alike, so the group is the only place that can tell a title
+	// the turn stopped waiting for (a timeout) from one the user stopped
+	// (cancelled). Set under mu before cancel; read atomically after the call
+	// returns.
+	graceExpired atomic.Bool
 }
+
+// expired reports whether the join grace, rather than the turn's own context,
+// cancelled the call.
+func (g *offPathGroup) expired() bool { return g.graceExpired.Load() }
 
 func newOffPathGroup(grace time.Duration) *offPathGroup {
 	if grace <= 0 {
@@ -86,6 +104,9 @@ func (g *offPathGroup) closeAndWait() {
 	case <-timer.C:
 	}
 	if cancel != nil {
+		// Recorded before the cancel so a call that returns because of it can
+		// report a timeout rather than a cancellation nobody asked for.
+		g.graceExpired.Store(true)
 		cancel()
 	}
 	<-done
@@ -99,7 +120,14 @@ func (r *Runner) armOffPathTitle(ctx context.Context, goal string) {
 	if mgr == nil || r.State == nil || r.State.SubagentDepth() != 0 {
 		return
 	}
-	r.titleArm.Store(&offPathTitleArm{goal: goal, mgr: mgr, ctx: ctx})
+	// The state and clock are captured here too: the goroutine that records the
+	// sample must not read Runner.State or Runner.Now, which a mid-turn reload
+	// (CopyFrom) rewrites from another goroutine.
+	now := r.Now
+	if now == nil {
+		now = time.Now
+	}
+	r.titleArm.Store(&offPathTitleArm{goal: goal, mgr: mgr, state: r.State, now: now, ctx: ctx})
 }
 
 // titleGrace is the time the turn gives the title after the answer completes.
@@ -128,10 +156,10 @@ func (r *Runner) dispatchOffPathTitle() {
 		return
 	}
 	ctx, cancel := context.WithCancel(arm.ctx)
-	started := r.Now()
+	started := arm.now()
 	if !group.goRun(cancel, func() {
 		outcome := arm.mgr.OnUserTurn(ctx, arm.goal)
-		r.recordOffPathTitle(started, outcome)
+		recordOffPathTitle(arm.state, arm.now, started, outcome, group.expired())
 	}) {
 		cancel()
 	}
@@ -140,16 +168,32 @@ func (r *Runner) dispatchOffPathTitle() {
 // recordOffPathTitle stores the sample and logs it. Info when it was slow or did
 // not apply, Debug otherwise: the same rule the preflight line uses, so a
 // healthy turn stays quiet.
-func (r *Runner) recordOffPathTitle(started time.Time, outcome TitleOutcome) {
-	if r.State == nil {
+//
+// It is a plain function rather than a Runner method on purpose: it runs on the
+// title goroutine, so every value it uses — the session, the clock, the start
+// time, the grace-expiry bit — is passed in from the turn that armed the call
+// instead of being read from the Runner, whose fields a reload rewrites without
+// synchronisation.
+//
+// graceExpired maps the join grace's cancellation to TitleTimeout. The title's
+// context is cancelled both by an interrupt and by the grace running out, and
+// the manager sees the same context.Canceled either way; the group's flag is
+// the only thing that tells a title the turn stopped waiting for from one the
+// user stopped. An outcome that completed anyway (applied, or kept without a
+// call) is never rewritten.
+func recordOffPathTitle(state *session.State, now func() time.Time, started time.Time, outcome TitleOutcome, graceExpired bool) {
+	if state == nil {
 		return
 	}
-	d := r.Now().Sub(started)
-	r.State.RecordOffPathTiming("title", d.Milliseconds(), string(outcome))
+	if graceExpired && (outcome == TitleCancelled || outcome == TitleError) {
+		outcome = TitleTimeout
+	}
+	d := now().Sub(started)
+	state.RecordOffPathTiming("title", d.Milliseconds(), string(outcome))
 	msg := "title off-path"
 	if d >= preflightWarnThreshold || outcome != TitleApplied {
-		r.State.Logger().Info(msg, "duration_ms", d.Milliseconds(), "outcome", string(outcome))
+		state.Logger().Info(msg, "duration_ms", d.Milliseconds(), "outcome", string(outcome))
 		return
 	}
-	r.State.Logger().Debug(msg, "duration_ms", d.Milliseconds(), "outcome", string(outcome))
+	state.Logger().Debug(msg, "duration_ms", d.Milliseconds(), "outcome", string(outcome))
 }

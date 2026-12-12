@@ -1,0 +1,461 @@
+// Package factoryforgetest is the behaviour suite every factory forge runs.
+//
+// A forge is not trusted because of its name. The factory asks what a forge can
+// do (bridge.FactoryForgeCapabilities) and refuses a repository whose forge is
+// missing something the lifecycle needs, so "GitHub" is nowhere in the decision.
+// What remains is this package: one statement of what a factory forge must do,
+// written once and run against every forge, so a second forge is held to the
+// same behaviour rather than to a suite of its own.
+//
+// The suite takes three things: the forge, a way to drive the server behind it,
+// and the repository the forge serves. The Server interface is how a fake — a
+// recorded fake in the ordinary tests, a real container in CI — arranges the
+// state one behaviour needs; the suite never speaks a forge's wire format.
+//
+// A behaviour a forge fails is a finding, not a licence: fix the forge, or
+// record the gap here with its reason. Nothing here is skipped silently.
+package factoryforgetest
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"marshal/web/bridge"
+)
+
+// Check is one CI report the suite asks a server to serve for a head.
+//
+// The forge decides how a report reaches it — a check run, a commit status —
+// but it must answer the same questions about it: whether it is finished, how
+// it concluded, and what a failed one offers a repair.
+type Check struct {
+	// Kind is "check_run" or "commit_status", the two identities the factory's
+	// expected checks already accept (spec F2).
+	Kind string
+	// Name is the check's own name: a check run's name, or a status context.
+	Name string
+	// AppID is the id of the app that published a check run. A commit status
+	// has none.
+	AppID      int64
+	Status     string
+	Conclusion string
+	// Log is what the server can offer a failed check: the text a repair would
+	// read. A server that cannot produce one leaves it empty and carries URL.
+	Log string
+	// URL links the failing run, which is what a check without a log still
+	// offers the reader.
+	URL string
+}
+
+// Server is the fake server behind a forge under test. The suite arranges the
+// state each behaviour needs through it and reads back what the forge did, so
+// the suite is written once and no forge's wire format appears in it.
+type Server interface {
+	// Reset returns the server to one repository holding no pull requests and
+	// no evidence.
+	Reset()
+	// Open creates an open pull request from head onto base at headSHA and
+	// answers its number and the forge's own id for it.
+	Open(head, base, headSHA string) (number int, forgeID string)
+	// Draft reports whether the server holds the pull request as a draft.
+	Draft(number int) bool
+	// Base reports the base branch the server holds for the pull request.
+	Base(number int) string
+	// Checks publishes a head's CI evidence, in publication order: a later
+	// report for one check supersedes an earlier one, exactly as a forge
+	// reporting a rerun does.
+	Checks(head string, checks ...Check)
+	// Truncate makes the server claim more evidence for a head than it serves,
+	// which is a page list that ended early.
+	Truncate(head string, on bool)
+	// CyclePagination makes every paginated read point back at a page the
+	// server has already served.
+	CyclePagination(on bool)
+	// Mergeable records what the server computes about merging a pull request:
+	// "clean", "conflicting" or "unknown".
+	Mergeable(number int, state string)
+	// Move moves a pull request's head to another commit, as another person's
+	// push does.
+	Move(number int, sha string)
+	// Merge answers the next merge of a pull request. applied says whether the
+	// server merged it, and ambiguous says the answer itself is lost — a 5xx or
+	// a dropped connection — so only a read can settle the outcome.
+	Merge(number int, applied, ambiguous bool)
+	// Merged reports whether the server holds the pull request as merged.
+	Merged(number int) bool
+}
+
+// Suite is one forge under test: the forge, the repository it serves, the
+// credential the factory would use, and the server behind it.
+type Suite struct {
+	Forge  bridge.Forge
+	Repo   bridge.Repo
+	Cred   bridge.Credential
+	Server Server
+}
+
+// Run holds the forge to every behaviour a factory forge must show. Each
+// behaviour starts from a reset server, so no behaviour can depend on what
+// another left behind.
+func Run(t *testing.T, s Suite) {
+	t.Helper()
+	if s.Forge == nil || s.Server == nil {
+		t.Fatal("a suite needs a forge and the server behind it")
+	}
+	for _, b := range []struct {
+		name string
+		run  func(*testing.T, Suite)
+	}{
+		{"finds a pull request by head and base", findPullRequest},
+		{"sets a draft and clears it again", draftRoundTrip},
+		{"reports every CI report, newest per check", ciEvidence},
+		{"never calls truncated evidence complete", ciTruncated},
+		{"offers a failed check a log or says where to look", failedCheckEvidence},
+		{"reports mergeability", mergeability},
+		{"retargets a pull request", retarget},
+		{"refuses a merge at a moved head", mergeMovedHead},
+		{"reports an ambiguous merge as uncertain", mergeAmbiguous},
+		{"refuses a pagination cycle", paginationCycle},
+		{"refuses what it does not implement", unsupportedRefused},
+	} {
+		b := b
+		t.Run(b.name, func(t *testing.T) {
+			s.Server.Reset()
+			b.run(t, s)
+		})
+	}
+}
+
+// factoryForge answers the forge's required factory interface, failing the
+// behaviour rather than panicking when a forge that cannot run the lifecycle is
+// put through the suite.
+func factoryForge(t *testing.T, s Suite) bridge.FactoryForge {
+	t.Helper()
+	forge, err := bridge.FactoryForgeFor(s.Forge)
+	if err != nil {
+		t.Fatalf("the forge has no factory lifecycle: %v", err)
+	}
+	return forge
+}
+
+// findPullRequest: the factory finds the pull request the factory made by the
+// two branches it names, and by no other pair.
+func findPullRequest(t *testing.T, s Suite) {
+	forge := factoryForge(t, s)
+	number, forgeID := s.Server.Open("marshal/factory/item", "main", "head-1")
+
+	pr, err := forge.FindFactoryPR(context.Background(), s.Repo, "marshal/factory/item", "main", s.Cred)
+	if err != nil {
+		t.Fatalf("find the pull request: %v", err)
+	}
+	if pr == nil {
+		t.Fatal("the pull request the server holds was not found by its branches")
+	}
+	if pr.Number != number {
+		t.Fatalf("found #%d, the server holds #%d", pr.Number, number)
+	}
+	if pr.ForgeID != forgeID {
+		t.Fatalf("found forge id %q, the server holds %q", pr.ForgeID, forgeID)
+	}
+	if pr.HeadRef != "marshal/factory/item" || pr.BaseRef != "main" {
+		t.Fatalf("found %s -> %s, want marshal/factory/item -> main", pr.HeadRef, pr.BaseRef)
+	}
+
+	// A branch pair the server holds nothing for is no pull request, and it is
+	// not an error either: "not opened yet" is the ordinary answer.
+	none, err := forge.FindFactoryPR(context.Background(), s.Repo, "marshal/factory/other", "main", s.Cred)
+	if err != nil {
+		t.Fatalf("find an absent pull request: %v", err)
+	}
+	if none != nil {
+		t.Fatalf("a branch pair with no pull request found #%d", none.Number)
+	}
+}
+
+// draftRoundTrip: a draft is set and cleared through the forge, and each change
+// is confirmed by reading it back rather than by the call returning.
+func draftRoundTrip(t *testing.T, s Suite) {
+	forge := factoryForge(t, s)
+	number, _ := s.Server.Open("marshal/factory/item", "main", "head-1")
+
+	pr, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred)
+	if err != nil {
+		t.Fatalf("read the pull request: %v", err)
+	}
+	if pr.Draft {
+		t.Fatal("a pull request the server holds as ready reads as a draft")
+	}
+	if err := forge.SetFactoryDraft(context.Background(), s.Repo, pr, true, s.Cred); err != nil {
+		t.Fatalf("set the draft: %v", err)
+	}
+	if !s.Server.Draft(number) {
+		t.Fatal("the forge reported a draft the server does not hold")
+	}
+	if back, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred); err != nil || !back.Draft {
+		t.Fatalf("read the draft back: %+v, %v", back, err)
+	}
+
+	if err := forge.SetFactoryDraft(context.Background(), s.Repo, pr, false, s.Cred); err != nil {
+		t.Fatalf("clear the draft: %v", err)
+	}
+	if s.Server.Draft(number) {
+		t.Fatal("the forge reported ready a pull request the server still holds as a draft")
+	}
+	if back, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred); err != nil || back.Draft {
+		t.Fatalf("read the cleared draft back: %+v, %v", back, err)
+	}
+}
+
+// ciEvidence: every report is evidence, and for one check the newest report is
+// the one that counts — the shape a rerun leaves.
+func ciEvidence(t *testing.T, s Suite) {
+	forge := factoryForge(t, s)
+	s.Server.Open("marshal/factory/item", "main", "head-1")
+	s.Server.Checks("head-1",
+		Check{Kind: "check_run", Name: "build", AppID: 1, Status: "completed", Conclusion: "success"},
+		Check{Kind: "commit_status", Name: "lint", Status: "completed", Conclusion: "success"},
+		Check{Kind: "check_run", Name: "build", AppID: 1, Status: "completed", Conclusion: "failure", Log: "boom"},
+	)
+
+	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
+	if err != nil {
+		t.Fatalf("observe CI: %v", err)
+	}
+	if !ci.Complete {
+		t.Fatal("a head whose evidence the server served in full is not complete")
+	}
+	if ci.HeadSHA != "head-1" {
+		t.Fatalf("evidence for head %q, want head-1", ci.HeadSHA)
+	}
+	seen := map[bridge.FactoryCheckKey]string{}
+	for _, c := range ci.Checks {
+		if c.SHA != ci.HeadSHA {
+			t.Fatalf("check %+v is not the head's", c.Key)
+		}
+		if _, again := seen[c.Key]; again {
+			t.Fatalf("check %+v is reported twice", c.Key)
+		}
+		seen[c.Key] = c.Conclusion
+	}
+	if got := seen[bridge.FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 1}]; got != "failure" {
+		t.Fatalf("the newest report for build concluded %q, want the rerun's failure", got)
+	}
+	if got := seen[bridge.FactoryCheckKey{Kind: "commit_status", Name: "lint"}]; got != "success" {
+		t.Fatalf("the commit status concluded %q, want success", got)
+	}
+}
+
+// ciTruncated: evidence the server could not serve in full is never complete,
+// so a repair is never made to act on a partial picture.
+func ciTruncated(t *testing.T, s Suite) {
+	forge := factoryForge(t, s)
+	s.Server.Open("marshal/factory/item", "main", "head-1")
+	s.Server.Checks("head-1",
+		Check{Kind: "check_run", Name: "build", AppID: 1, Status: "completed", Conclusion: "success"},
+		Check{Kind: "check_run", Name: "test", AppID: 1, Status: "completed", Conclusion: "success"},
+	)
+	s.Server.Truncate("head-1", true)
+
+	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
+	if err == nil && ci.Complete {
+		t.Fatalf("truncated evidence read as complete: %+v", ci.Checks)
+	}
+}
+
+// failedCheckEvidence: a failed check carries what a repair needs — a log when
+// the forge can read one, and otherwise the link that says where the log is.
+func failedCheckEvidence(t *testing.T, s Suite) {
+	forge := factoryForge(t, s)
+	s.Server.Open("marshal/factory/item", "main", "head-1")
+	s.Server.Checks("head-1",
+		Check{Kind: "check_run", Name: "build", AppID: 1, Status: "completed", Conclusion: "failure", Log: "compile error"},
+		Check{Kind: "commit_status", Name: "lint", Status: "completed", Conclusion: "failure", URL: "https://forge.example/checks/7"},
+	)
+
+	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
+	if err != nil {
+		t.Fatalf("observe CI: %v", err)
+	}
+	var sawRun, sawStatus bool
+	for _, c := range ci.Checks {
+		if c.Conclusion != "failure" {
+			continue
+		}
+		switch c.Key.Kind {
+		case "check_run":
+			sawRun = true
+			if !strings.Contains(c.LogTail, "compile error") {
+				t.Fatalf("a failed check run carries no log: %q", c.LogTail)
+			}
+		case "commit_status":
+			sawStatus = true
+			// A commit status has no log endpoint: the evidence is the link,
+			// and the repair says the log was unavailable rather than
+			// pretending it had one.
+			if c.LogTail != "" && c.URL == "" {
+				t.Fatalf("a failed commit status carries a log with nowhere to read it: %+v", c)
+			}
+			if c.URL == "" {
+				t.Fatalf("a failed commit status carries neither a log nor a link: %+v", c)
+			}
+		}
+	}
+	if !sawRun || !sawStatus {
+		t.Fatalf("the failed checks were not both reported (run %v, status %v)", sawRun, sawStatus)
+	}
+}
+
+// mergeability: what the forge says about merging reaches the factory as one of
+// three answers, and "not computed yet" is never read as a conflict.
+func mergeability(t *testing.T, s Suite) {
+	forge := factoryForge(t, s)
+	number, _ := s.Server.Open("marshal/factory/item", "main", "head-1")
+	for _, want := range []string{"clean", "conflicting", "unknown"} {
+		s.Server.Mergeable(number, want)
+		pr, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred)
+		if err != nil {
+			t.Fatalf("%s: read the pull request: %v", want, err)
+		}
+		if pr.Mergeable != want {
+			t.Fatalf("the server computes %q, the forge said %q", want, pr.Mergeable)
+		}
+	}
+}
+
+// retarget: moving a pull request onto another base is done and read back, and
+// a forge that cannot retarget is refused rather than silently ignoring it.
+func retarget(t *testing.T, s Suite) {
+	setter, err := bridge.FactoryPRBaseFor(s.Forge)
+	if err != nil {
+		if !errors.Is(err, bridge.ErrFactoryPRBaseUnsupported) {
+			t.Fatalf("a forge without retarget answered %v, want the unsupported error", err)
+		}
+		t.Skip("this forge does not retarget; the suite records that as its capability")
+	}
+	number, _ := s.Server.Open("marshal/factory/item", "main", "head-1")
+	if err := setter.SetFactoryPRBase(context.Background(), s.Repo, number, "release", s.Cred); err != nil {
+		t.Fatalf("retarget: %v", err)
+	}
+	if got := s.Server.Base(number); got != "release" {
+		t.Fatalf("the server holds base %q, want release", got)
+	}
+	forge := factoryForge(t, s)
+	pr, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred)
+	if err != nil || pr.BaseRef != "release" {
+		t.Fatalf("read the retargeted pull request back: %+v, %v", pr, err)
+	}
+}
+
+// mergeMovedHead: a merge is for the reviewed head. A pull request somebody
+// else pushed to is refused, and nothing is merged.
+func mergeMovedHead(t *testing.T, s Suite) {
+	merger, err := bridge.FactoryPRMergerFor(s.Forge)
+	if err != nil {
+		t.Fatalf("a factory forge must merge reviewed pull requests: %v", err)
+	}
+	forge := factoryForge(t, s)
+	number, forgeID := s.Server.Open("marshal/factory/item", "main", "head-1")
+	reviewed, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred)
+	if err != nil {
+		t.Fatalf("read the reviewed pull request: %v", err)
+	}
+	s.Server.Move(number, "head-2")
+
+	err = merger.MergeFactoryPR(context.Background(), s.Repo, bridge.FactoryPRMergeRequest{
+		Number:   number,
+		ForgeID:  forgeID,
+		HeadSHA:  reviewed.HeadSHA,
+		BaseRef:  reviewed.BaseRef,
+		Strategy: "squash",
+	}, s.Cred)
+	if !errors.Is(err, bridge.ErrFactoryMergeRejected) {
+		t.Fatalf("a merge at the reviewed head of a moved pull request = %v, want %v", err, bridge.ErrFactoryMergeRejected)
+	}
+	if s.Server.Merged(number) {
+		t.Fatal("the server merged a pull request the review no longer described")
+	}
+}
+
+// mergeAmbiguous: a merge whose answer is lost is settled by reading the pull
+// request. Merged is merged, and anything else is uncertain — never a success
+// the evidence does not show and never a failure the forge cannot prove.
+func mergeAmbiguous(t *testing.T, s Suite) {
+	merger, err := bridge.FactoryPRMergerFor(s.Forge)
+	if err != nil {
+		t.Fatalf("a factory forge must merge reviewed pull requests: %v", err)
+	}
+	forge := factoryForge(t, s)
+	for _, applied := range []bool{false, true} {
+		t.Run(map[bool]string{false: "not applied", true: "applied"}[applied], func(t *testing.T) {
+			s.Server.Reset()
+			number, forgeID := s.Server.Open("marshal/factory/item", "main", "head-1")
+			reviewed, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred)
+			if err != nil {
+				t.Fatalf("read the reviewed pull request: %v", err)
+			}
+			s.Server.Merge(number, applied, true)
+			err = merger.MergeFactoryPR(context.Background(), s.Repo, bridge.FactoryPRMergeRequest{
+				Number:   number,
+				ForgeID:  forgeID,
+				HeadSHA:  reviewed.HeadSHA,
+				BaseRef:  reviewed.BaseRef,
+				Strategy: "squash",
+			}, s.Cred)
+			switch {
+			case s.Server.Merged(number):
+				if err != nil {
+					t.Fatalf("a merge the server applied was reported as %v", err)
+				}
+			default:
+				if !errors.Is(err, bridge.ErrFactoryMergeUncertain) {
+					t.Fatalf("a merge whose outcome is unknown = %v, want %v", err, bridge.ErrFactoryMergeUncertain)
+				}
+			}
+		})
+	}
+}
+
+// paginationCycle: a set of pages that points back at one it already served is
+// refused, so a reading loop cannot become a reading hang.
+func paginationCycle(t *testing.T, s Suite) {
+	forge := factoryForge(t, s)
+	s.Server.Open("marshal/factory/item", "main", "head-1")
+	s.Server.Checks("head-1", Check{Kind: "check_run", Name: "build", AppID: 1, Status: "completed", Conclusion: "success"})
+	s.Server.CyclePagination(true)
+
+	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
+	if err == nil && ci.Complete {
+		t.Fatalf("a pagination cycle read as complete evidence: %+v", ci.Checks)
+	}
+}
+
+// unsupportedRefused: a capability is claimed exactly when the interface that
+// performs it is there. An operation a forge does not implement is refused with
+// the typed error, never simulated.
+func unsupportedRefused(t *testing.T, s Suite) {
+	capabilities := bridge.FactoryCapabilitiesFrom(s.Forge)
+	if missing, ok := capabilities.FirstMissing(bridge.FactoryRequiredOperations); ok {
+		t.Fatalf("the forge is missing the required operation %q", missing)
+	}
+	for _, op := range bridge.FactoryForgeOperations {
+		var err error
+		switch op {
+		case bridge.FactoryOperationDescription:
+			_, err = bridge.FactoryPRDescriptionFor(s.Forge)
+		case bridge.FactoryOperationRetarget:
+			_, err = bridge.FactoryPRBaseFor(s.Forge)
+		case bridge.FactoryOperationMerge, bridge.FactoryOperationMergeHeadGuard:
+			_, err = bridge.FactoryPRMergerFor(s.Forge)
+		default:
+			continue
+		}
+		switch {
+		case capabilities.Supports(op) && err != nil:
+			t.Fatalf("%q is claimed but refused: %v", op, err)
+		case !capabilities.Supports(op) && err == nil:
+			t.Fatalf("%q is not claimed but performed anyway", op)
+		}
+	}
+}

@@ -45,6 +45,7 @@ func (r FactoryPRMergeRequest) MergeRequestID() string {
 	}
 	return strings.TrimSpace(r.NodeID)
 }
+
 type FactoryPRMerger interface {
 	MergeFactoryPR(context.Context, Repo, FactoryPRMergeRequest, Credential) error
 }

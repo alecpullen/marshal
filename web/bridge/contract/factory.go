@@ -260,8 +260,8 @@ type FactoryPR struct {
 	// are asked for one. It is omitted when empty, so a journal written before
 	// it existed keeps its bytes; a reader fills it from NodeID
 	// (factoryForgeID).
-	ForgeID  string `json:"forgeId,omitempty"`
-	HeadRef  string `json:"headRef"`
+	ForgeID string `json:"forgeId,omitempty"`
+	HeadRef string `json:"headRef"`
 	BaseRef string `json:"baseRef"`
 	HeadSHA string `json:"headSha"`
 	BaseSHA string `json:"baseSha"`

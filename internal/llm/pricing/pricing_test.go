@@ -5,19 +5,18 @@ import (
 	"log/slog"
 	"testing"
 
-	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 )
 
 func TestLookupBuiltInTable(t *testing.T) {
-	p := Lookup(routing.ModelPreset{Model: "gpt-4o"}, nil)
+	p := Lookup("openai", "gpt-4o", nil, nil)
 	if p.InputPerMTokCents == 0 {
 		t.Error("gpt-4o should have a non-zero input price in the built-in table")
 	}
 }
 
 func TestLookupLocalModelIsZero(t *testing.T) {
-	p := Lookup(routing.ModelPreset{Model: "qwen2.5-coder:14b", Provider: "ollama"}, nil)
+	p := Lookup("ollama", "qwen2.5-coder:14b", nil, nil)
 	if p.InputPerMTokCents != 0 || p.OutputPerMTokCents != 0 {
 		t.Errorf("local model should be zero-priced: %+v", p)
 	}
@@ -27,8 +26,7 @@ func TestLookupUnknownModelWithNilLoggerNoWarn(t *testing.T) {
 	var buf bytes.Buffer
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 
-	preset := routing.ModelPreset{Provider: "test", Model: "unknown-model-xyz"}
-	p := Lookup(preset, nil)
+	p := Lookup("test", "unknown-model-xyz", nil, nil)
 	if p.InputPerMTokCents != 0 {
 		t.Errorf("unknown model should have zero pricing, got %+v", p)
 	}
@@ -42,8 +40,7 @@ func TestLookupUnknownModelWithLoggerWarns(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	preset := routing.ModelPreset{Provider: "test", Model: "unknown-model-xyz"}
-	p := Lookup(preset, logger)
+	p := Lookup("test", "unknown-model-xyz", nil, logger)
 	if p.InputPerMTokCents != 0 {
 		t.Errorf("unknown model should have zero pricing, got %+v", p)
 	}
@@ -53,16 +50,22 @@ func TestLookupUnknownModelWithLoggerWarns(t *testing.T) {
 }
 
 func TestLookupConfigOverrideWins(t *testing.T) {
-	cfg := routing.ModelPreset{
-		Model: "gpt-4o",
-		Pricing: &ModelPricing{
-			InputPerMTokCents:  999,
-			OutputPerMTokCents: 999,
-		},
+	override := &ModelPricing{
+		InputPerMTokCents:  999,
+		OutputPerMTokCents: 999,
 	}
-	p := Lookup(cfg, nil)
+	p := Lookup("openai", "gpt-4o", override, nil)
 	if p.InputPerMTokCents != 999 {
 		t.Errorf("config override should win: got InputPerMTokCents=%d, want 999", p.InputPerMTokCents)
+	}
+}
+
+func TestLookupNilOverrideFallsBackToTheTable(t *testing.T) {
+	// A nil override (no [models.overrides] pricing for this model) must not
+	// be confused with a zero-priced one: the built-in table still applies.
+	p := Lookup("openai", "gpt-4o", nil, nil)
+	if p.InputPerMTokCents == 0 {
+		t.Fatal("a nil override must fall back to the built-in table, not to zero")
 	}
 }
 
@@ -118,25 +121,5 @@ func TestEstimateCostCentsUnit(t *testing.T) {
 	got := EstimateCostCents(schema.TokenUsage{PromptTokens: 1_000_000}, p)
 	if got != 250 {
 		t.Fatalf("EstimateCostCents = %d, want 250 cents", got)
-	}
-	if usd := float64(got) / 100; usd != 2.5 {
-		t.Fatalf("dollars = %v, want 2.5", usd)
-	}
-}
-
-func TestEstimateCostMicroUSD(t *testing.T) {
-	p := ModelPricing{InputPerMTokCents: 15, OutputPerMTokCents: 60} // $0.15/M in, $0.60/M out
-	u := schema.TokenUsage{PromptTokens: 20_000, CompletionTokens: 1_000}
-	// 20k * $0.15/M = $0.003 = 3000 micro-dollars; 1k * $0.60/M = 600.
-	if got := EstimateCostMicroUSD(u, p); got != 3600 {
-		t.Fatalf("EstimateCostMicroUSD = %d, want 3600", got)
-	}
-	// The whole-cent estimate truncates the same turn to 0.
-	if got := EstimateCostCents(u, p); got != 0 {
-		t.Fatalf("EstimateCostCents = %d, want 0", got)
-	}
-	// 1M tokens at 250 cents/M = $2.50 = 2,500,000 micro-dollars.
-	if got := EstimateCostMicroUSD(schema.TokenUsage{PromptTokens: 1_000_000}, ModelPricing{InputPerMTokCents: 250}); got != 2_500_000 {
-		t.Fatalf("1M tokens = %d", got)
 	}
 }

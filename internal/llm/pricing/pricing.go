@@ -3,33 +3,31 @@ package pricing
 import (
 	"log/slog"
 
-	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 )
 
-// Lookup returns the pricing for a given preset. Precedence: config preset
-// pricing (if the preset's Pricing field is set) -> built-in table by
-// model name -> zero (local/unpriced).
+// Lookup returns the pricing for one provider/model pair. Precedence: the
+// explicit override (a [models.overrides] entry's pricing) -> built-in table
+// by model name -> zero (local/unpriced).
 //
-// The preset's Pricing field is typed as `any` on routing.ModelPreset
-// (rather than *ModelPricing) to avoid an import cycle: routing is
-// consumed by pricing, not the other way around. We type-assert back to
-// *ModelPricing here, the only legitimate writer of that field.
+// It takes the pair plus the override rather than the routing model type so
+// this package does not import routing: routing imports pricing for the typed
+// Pricing field, and the reverse edge would be a cycle.
 //
 // logger is optional. When non-nil the "model not in pricing table" warning
 // is routed through it (so it lands in the log file rather than stderr);
 // when nil no warning is emitted.
-func Lookup(preset routing.ModelPreset, logger *slog.Logger) ModelPricing {
-	if p, ok := preset.Pricing.(*ModelPricing); ok && p != nil {
-		return *p
+func Lookup(provider, model string, override *ModelPricing, logger *slog.Logger) ModelPricing {
+	if override != nil {
+		return *override
 	}
-	if p, ok := builtInTable[preset.Model]; ok {
+	if p, ok := builtInTable[model]; ok {
 		return p
 	}
 	if logger != nil {
 		logger.Warn("pricing: model not in pricing table, using zero (configure manually)",
-			"model", preset.Model,
-			"provider", preset.Provider)
+			"model", model,
+			"provider", provider)
 	}
 	return ModelPricing{}
 }

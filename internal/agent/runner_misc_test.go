@@ -34,9 +34,7 @@ func TestRunAgentRosterIncludesDiscoveredModels(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"openai": {Type: "openai_compatible", BaseURL: "https://a/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o-mini": {Provider: "openai", Model: "gpt-4o-mini"},
-	}
+	cfg.Models.Default = "openai/gpt-4o-mini"
 	if err := modelcache.Save(dir, modelcache.Cache{Providers: map[string]modelcache.Entry{
 		"openai": {
 			ConfigHash: modelcache.HashProvider(cfg.Providers["openai"]),
@@ -747,8 +745,7 @@ func TestRunResolvesQuestionRouteAndUpdatesModel(t *testing.T) {
 	resolver := &scriptedRouteResolver{
 		routes: []routing.Route{{
 			Role:    routing.RoleRepoScout,
-			Profile: "local_balanced",
-			Preset:  routing.ModelPreset{Name: "fast", Provider: "ollama", Model: "fast-model", LocalOnly: true},
+			Preset:  routing.ModelSpec{Provider: "ollama", Model: "fast-model", LocalOnly: true},
 		}},
 		providers: []provider.Provider{p},
 	}
@@ -1410,7 +1407,7 @@ func TestMaxTurnContextTokensUsesSmallerOfConfiguredAndDerived(t *testing.T) {
 	r := NewRunner(nil, nil, nil, state, "test-model")
 	r.MaxTurnContextTokens = 100_000 // generous user config
 	r.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "tiny", ContextWindow: 32_000, MaxOutputTokens: 4096},
+		Preset: routing.ModelSpec{Model: "tiny", ContextWindow: 32_000, MaxOutputTokens: 4096},
 	}}
 
 	_, _, route := r.resolveRoute(context.Background(), &Task{Class: ClassQuestion})
@@ -1427,7 +1424,7 @@ func TestMaxTurnContextTokensUsesConfiguredWhenLarger(t *testing.T) {
 	r := NewRunner(nil, nil, nil, state, "test-model")
 	r.MaxTurnContextTokens = 100_000
 	r.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "huge", ContextWindow: 200_000, MaxOutputTokens: 8192},
+		Preset: routing.ModelSpec{Model: "huge", ContextWindow: 200_000, MaxOutputTokens: 8192},
 	}}
 
 	_, _, route := r.resolveRoute(context.Background(), &Task{Class: ClassQuestion})
@@ -1511,7 +1508,7 @@ func TestThinkingGatedOnProviderCapability(t *testing.T) {
 	state := newTestState(t)
 	runner := NewRunner(p, reg, pol, state, "test-model")
 	runner.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "reasoning", Thinking: "high"},
+		Preset: routing.ModelSpec{Model: "reasoning", Thinking: "high"},
 	}}
 
 	if err := runner.Run(context.Background(), "do the thing"); err != nil {
@@ -1532,7 +1529,7 @@ func TestThinkingGatedOnProviderCapability(t *testing.T) {
 	}
 	runner2 := NewRunner(p2, reg, pol, newTestState(t), "test-model")
 	runner2.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "plain", Thinking: "high"},
+		Preset: routing.ModelSpec{Model: "plain", Thinking: "high"},
 	}}
 	if err := runner2.Run(context.Background(), "do the thing"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -1562,7 +1559,7 @@ func TestChatOnceLogsDroppedThinkingEffort(t *testing.T) {
 	state := session.New(config.Default(), t.TempDir(), time.Unix(100, 0), session.Persistence{Logger: logger})
 	runner := NewRunner(p, reg, pol, state, "test-model")
 	runner.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "plain", Thinking: "high"},
+		Preset: routing.ModelSpec{Model: "plain", Thinking: "high"},
 	}}
 
 	if err := runner.Run(context.Background(), "do the thing"); err != nil {
@@ -1586,7 +1583,7 @@ func TestChatOnceLogsDroppedThinkingEffort(t *testing.T) {
 	}
 	runner2 := NewRunner(p2, reg, pol, newTestState(t), "test-model")
 	runner2.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "reasoning", Thinking: "high"},
+		Preset: routing.ModelSpec{Model: "reasoning", Thinking: "high"},
 	}}
 	if err := runner2.Run(context.Background(), "do the thing"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -1605,7 +1602,7 @@ func TestChatOnceSendsPresetTemperature(t *testing.T) {
 	pol := policy.NewEngine(&config.Config{}, nil)
 	runner := NewRunner(p, reg, pol, newTestState(t), "test-model")
 	runner.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "m", Temperature: &temp},
+		Preset: routing.ModelSpec{Model: "m", Temperature: &temp},
 	}}
 
 	if err := runner.Run(context.Background(), "do the thing"); err != nil {
@@ -1624,7 +1621,7 @@ func TestChatOnceSendsPresetTemperature(t *testing.T) {
 	}
 	runner2 := NewRunner(p2, reg, pol, newTestState(t), "test-model")
 	runner2.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "m"},
+		Preset: routing.ModelSpec{Model: "m"},
 	}}
 	if err := runner2.Run(context.Background(), "do the thing"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -1650,7 +1647,7 @@ func TestChatOnceSendsRunnerSamplingOverrides(t *testing.T) {
 	pol := policy.NewEngine(&config.Config{}, nil)
 	runner := NewRunner(p, reg, pol, newTestState(t), "test-model")
 	runner.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "m", Temperature: &presetTemp, Thinking: "high"},
+		Preset: routing.ModelSpec{Model: "m", Temperature: &presetTemp, Thinking: "high"},
 	}}
 	runner.TemperatureOverride = &overrideTemp
 	runner.ThinkingOverride = "low"
@@ -1677,7 +1674,7 @@ func TestChatOnceSendsRunnerSamplingOverrides(t *testing.T) {
 	}
 	runner2 := NewRunner(p2, reg, pol, newTestState(t), "test-model")
 	runner2.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "m", Temperature: &presetTemp, Thinking: "high"},
+		Preset: routing.ModelSpec{Model: "m", Temperature: &presetTemp, Thinking: "high"},
 	}}
 	if err := runner2.Run(context.Background(), "do the thing"); err != nil {
 		t.Fatalf("Run: %v", err)

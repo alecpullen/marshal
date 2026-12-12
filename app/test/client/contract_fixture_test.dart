@@ -336,7 +336,6 @@ final _codecs = <String, _Codec>{
   'CredentialInput': (json) => CredentialInput.fromJson(_object(json)).toJson(),
   'Repo': (json) => Repo.fromJson(_object(json)).toJson(),
   // models.json
-  'Binding': (json) => Binding.fromJson(_object(json)).toJson(),
   'BudgetsUpdate': (json) => BudgetsUpdate.fromJson(_object(json)).toJson(),
   'DiscoveredModel': (json) => DiscoveredModel.fromJson(_object(json)).toJson(),
   'ModelsConfig': (json) => ModelsConfig.fromJson(_object(json)).toJson(),
@@ -344,8 +343,6 @@ final _codecs = <String, _Codec>{
   'ModelOverridesUpdate': (json) =>
       ModelOverridesUpdate.fromJson(_object(json)).toJson(),
   'ModelSlots': (json) => ModelSlots.fromJson(_object(json)).toJson(),
-  'Preset': (json) => Preset.fromJson(_object(json)).toJson(),
-  'PresetsUpdate': (json) => PresetsUpdate.fromJson(_object(json)).toJson(),
   'ProbeModel': (json) => ProbeModel.fromJson(_object(json)).toJson(),
   'ProbeRequest': (json) => ProbeRequest.fromJson(_object(json)).toJson(),
   'ProbeResult': (json) => ProbeResult.fromJson(_object(json)).toJson(),

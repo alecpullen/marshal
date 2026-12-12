@@ -19,9 +19,6 @@ func Default() Config {
 			Format: "gofmt -w .",
 			Vet:    "go vet ./...",
 		},
-		Profile: ProfileConfig{
-			Default: "local_balanced",
-		},
 		Agent: AgentConfig{
 			NarrationPrompt:        true,
 			IntentNudge:            true,
@@ -80,12 +77,10 @@ func Default() Config {
 			MaxSearchableFileBytes: 1 * 1024 * 1024, // 1 MiB
 		},
 		Models: ModelsConfig{
-			Presets:   map[string]routing.ModelPreset{},
 			Overrides: map[string]routing.ModelOverride{},
 		},
-		AgentProfiles: map[string]routing.AgentProfile{},
-		CustomAgents:  map[string]routing.CustomAgent{},
-		Agents:        map[routing.AgentRole]AgentRoleConfig{},
+		CustomAgents: map[string]routing.CustomAgent{},
+		Agents:       map[routing.AgentRole]AgentRoleConfig{},
 		Tools: ToolsConfig{
 			Shell: ShellToolConfig{
 				DefaultTimeoutSeconds: 120,

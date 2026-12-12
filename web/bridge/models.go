@@ -9,7 +9,6 @@ import (
 const (
 	sectionProviders   = "providers"
 	sectionProviderKey = "provider_key"
-	sectionPresets     = "presets"
 	sectionRouting     = "routing"
 	sectionOverrides   = "overrides"
 )
@@ -96,7 +95,6 @@ func (s *Server) modelsRoutes() {
 	s.mux.HandleFunc("GET /api/models", s.modelsGet)
 	s.mux.HandleFunc("PUT /api/models/providers", s.modelsMutation(sectionProviders, "config/set_providers"))
 	s.mux.HandleFunc("PUT /api/models/providers/{name}/key", s.modelsProviderKey)
-	s.mux.HandleFunc("PUT /api/models/presets", s.modelsMutation(sectionPresets, "config/set_presets"))
 	s.mux.HandleFunc("PUT /api/models/routing", s.modelsMutation(sectionRouting, "config/set_routing"))
 	s.mux.HandleFunc("PUT /api/models/overrides", s.modelsMutation(sectionOverrides, "config/set_overrides"))
 	s.mux.HandleFunc("POST /api/models/probe", s.modelsProbe)

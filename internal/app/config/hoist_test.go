@@ -114,9 +114,8 @@ local_only = true
 	if err != nil {
 		t.Fatalf("second LoadLayers: %v", err)
 	}
-	preset := l2.Merged.Models.Presets["ollama/qwen3"]
-	if preset.Provider != "ollama" || preset.Model != "qwen3" || !preset.LocalOnly {
-		t.Fatalf("preset after reload = %#v", preset)
+	if _, ok := l2.Merged.Models.Overrides["ollama/qwen3"]; !ok {
+		t.Fatalf("the hoisted preset did not reach the override table: %#v", l2.Merged.Models)
 	}
 	if len(l2.HoistedPresets) != 0 || len(l2.HoistedProviders) != 0 {
 		t.Errorf("second load re-hoisted: %v %v", l2.HoistedProviders, l2.HoistedPresets)
@@ -244,7 +243,7 @@ context_window = 65536
 	if got := l.Merged.Providers["ollama"].BaseURL; got != "http://localhost:9999/v1" {
 		t.Errorf("merged base_url = %q, want project override", got)
 	}
-	if got := l.Merged.Models.Presets["ollama/qwen3"].ContextWindow; got != 65536 {
+	if got := l.Merged.Models.Overrides["ollama/qwen3"].ContextWindow; got != 65536 {
 		t.Errorf("merged context_window = %d, want project override", got)
 	}
 }

@@ -374,7 +374,7 @@ func TestPresetVerificationGateEnablesNudge(t *testing.T) {
 	r.SetForceClass(string(ClassEdit))
 	gate := true
 	r.RouteResolver = &staticResolver{
-		route: routing.Route{Preset: routing.ModelPreset{VerificationGate: &gate}},
+		route: routing.Route{Preset: routing.ModelSpec{VerificationGate: &gate}},
 	}
 
 	task, err := r.RunTask(context.Background(), "fix the bug in a.go")
@@ -408,7 +408,7 @@ func TestPresetVerificationGateFalseOverridesGlobal(t *testing.T) {
 	r.VerificationGate = true // global on…
 	gate := false
 	r.RouteResolver = &staticResolver{
-		route: routing.Route{Preset: routing.ModelPreset{VerificationGate: &gate}},
+		route: routing.Route{Preset: routing.ModelSpec{VerificationGate: &gate}},
 	}
 
 	if _, err := r.RunTask(context.Background(), "fix the bug in a.go"); err != nil {

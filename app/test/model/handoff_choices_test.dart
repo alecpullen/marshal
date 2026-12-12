@@ -44,12 +44,7 @@ ModelsConfig _models({
   models: slots,
   overrides: const {},
   discovered: discovered,
-  presets: const {},
-  profiles: const {},
   customAgents: const [],
-  defaultProfile: '',
-  activePreset: '',
-  roles: const [],
   budgets: const Budgets(
     dailyUSD: 0,
     perAgentUSD: 0,

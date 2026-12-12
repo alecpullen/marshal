@@ -391,37 +391,6 @@ func (m *SettingsManager) SetProviderKey(ctx context.Context, params json.RawMes
 	return struct{}{}, nil
 }
 
-// SavePresets handles config/save_presets: it writes the user config's
-// [models.presets] section, merged against baseline.
-func (m *SettingsManager) SavePresets(ctx context.Context, params json.RawMessage) (any, error) {
-	var p acpwire.SavePresetsParams
-	if err := decodeParams(params, &p, acpwire.MethodSavePresets); err != nil {
-		return nil, invalidParamsError("%v", err)
-	}
-	host, err := m.host(p.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if len(p.Presets) == 0 {
-		return nil, invalidParamsError("%s: presets is required", acpwire.MethodSavePresets)
-	}
-	presets := map[string]routing.ModelPreset{}
-	if err := config.UnmarshalPresetsJSON(p.Presets, &presets); err != nil {
-		return nil, invalidParamsError("%s: malformed presets", acpwire.MethodSavePresets)
-	}
-	var baseline map[string]routing.ModelPreset
-	if len(p.Baseline) > 0 {
-		baseline = map[string]routing.ModelPreset{}
-		if err := config.UnmarshalPresetsJSON(p.Baseline, &baseline); err != nil {
-			return nil, invalidParamsError("%s: malformed baseline", acpwire.MethodSavePresets)
-		}
-	}
-	if err := host.SaveUserPresets(ctx, presets, baseline); err != nil {
-		return nil, err
-	}
-	return struct{}{}, nil
-}
-
 // SaveModelOverrides handles config/save_model_overrides: it writes the user
 // config's sparse [models.overrides] table, merged against baseline.
 func (m *SettingsManager) SaveModelOverrides(ctx context.Context, params json.RawMessage) (any, error) {
@@ -484,65 +453,6 @@ func (m *SettingsManager) SaveModels(ctx context.Context, params json.RawMessage
 		}
 	}
 	if err := host.SaveUserModels(ctx, models, p.EmbeddingModel, baseline); err != nil {
-		return nil, err
-	}
-	return struct{}{}, nil
-}
-
-// PreparePresets handles config/prepare_presets: it proposes presets for the
-// models a connected provider reported, and returns the provenance the client
-// hands back to config/save_provenance.
-func (m *SettingsManager) PreparePresets(ctx context.Context, params json.RawMessage) (any, error) {
-	var p acpwire.PreparePresetsParams
-	if err := decodeParams(params, &p, acpwire.MethodPreparePresets); err != nil {
-		return nil, invalidParamsError("%v", err)
-	}
-	host, err := m.host(p.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if len(p.Config) == 0 {
-		return nil, invalidParamsError("%s: config is required", acpwire.MethodPreparePresets)
-	}
-	var cfg config.Config
-	if err := config.UnmarshalConfigJSON(p.Config, &cfg); err != nil {
-		return nil, invalidParamsError("%s: malformed config", acpwire.MethodPreparePresets)
-	}
-	var models []schema.ModelInfo
-	if len(p.Models) > 0 {
-		if err := json.Unmarshal(p.Models, &models); err != nil {
-			return nil, invalidParamsError("%s: malformed models", acpwire.MethodPreparePresets)
-		}
-	}
-	prepareCtx, cancel := cancellable(ctx)
-	defer cancel()
-	presets, setup, err := host.PreparePresets(prepareCtx, cfg, p.Provider, p.BaseURL, models)
-	if err != nil {
-		return nil, err
-	}
-	res := acpwire.PreparedPresets{Setup: setup}
-	if presets != nil {
-		raw, err := json.Marshal(presets)
-		if err != nil {
-			return nil, err
-		}
-		res.Presets = raw
-	}
-	return res, nil
-}
-
-// SaveProvenance handles config/save_provenance: it writes the provenance
-// sidecar config/prepare_presets returned.
-func (m *SettingsManager) SaveProvenance(ctx context.Context, params json.RawMessage) (any, error) {
-	var p acpwire.ProvenanceParams
-	if err := decodeParams(params, &p, acpwire.MethodSaveProvenance); err != nil {
-		return nil, invalidParamsError("%v", err)
-	}
-	host, err := m.host(p.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if err := host.SaveProvenance(ctx, p.Provenance); err != nil {
 		return nil, err
 	}
 	return struct{}{}, nil
@@ -998,11 +908,8 @@ func registerSettings(srv *Server, settings *SettingsManager, others map[string]
 	srv.Handle(acpwire.MethodLoginProvider, settingsFailureOf(settings.LoginProvider))
 	srv.Handle(acpwire.MethodSetValue, settingsFailureOf(settings.SetValue))
 	srv.Handle(acpwire.MethodSaveProviders, settingsFailureOf(settings.SaveProviders))
-	srv.Handle(acpwire.MethodSavePresets, settings.SavePresets)
 	srv.Handle(acpwire.MethodSaveModelOverrides, settings.SaveModelOverrides)
 	srv.Handle(acpwire.MethodSaveModels, settings.SaveModels)
-	srv.Handle(acpwire.MethodPreparePresets, settings.PreparePresets)
-	srv.Handle(acpwire.MethodSaveProvenance, settings.SaveProvenance)
 	srv.Handle(acpwire.MethodTrustPrompt,
 		marshalOr(srv.marshalClient, settings.TrustPrompt, trustPromptForOthers))
 	srv.Handle(acpwire.MethodTrustDecide,

@@ -85,7 +85,7 @@ func TestCodebaseSearchReturnsHits(t *testing.T) {
 }
 
 // embeddingConfig returns a config whose embedding route resolves: a local
-// provider plus the canonical preset name the router synthesizes. Web tools
+// provider plus the canonical model reference the router synthesizes. Web tools
 // stay off so the registered set stays the base surface plus
 // codebase_search, which is what the registry-surface assertions expect.
 func embeddingConfig() config.Config {
@@ -93,7 +93,7 @@ func embeddingConfig() config.Config {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "ollama", BaseURL: "http://localhost:11434"},
 	}
-	cfg.Indexing.EmbeddingPreset = "ollama/nomic-embed-text"
+	cfg.Indexing.EmbeddingModel = "ollama/nomic-embed-text"
 	cfg.Web.Enabled = false
 	return cfg
 }

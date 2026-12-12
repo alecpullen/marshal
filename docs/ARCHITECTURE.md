@@ -40,12 +40,14 @@ often-committed file: it travels with the clone so commands, diagnostics,
 and sandbox policy reproduce on other machines, gated by the trust hash
 above. Three mechanisms keep machine-local state out of it:
 
-- Providers and presets are user-global only. `[providers]` and
-  `[models.presets]` live exclusively in the user config
+- Providers and model configuration are user-global only. `[providers]` and
+  `[models]` (the flat slots and the sparse `[models.overrides]` table) live
+  exclusively in the user config
   (`~/.config/marshal/config.toml`, mode 0600) — `SaveProjectConfig` never
   writes them, and every editing surface (connect, `/settings`, `/options`,
-  `/models`, the `config.providers.*`/`config.models.preset.*` tools) saves
-  them globally. On load, a trusted project file that still carries either
+  `/models`, the `config.providers.*`/`config.models.*` tools) saves them
+  globally. A model is named directly as `<provider>/<model>`; nothing has to
+  be registered first. On load, a trusted project file that still carries either
   section is hoisted into the user config and stripped; an entry that
   conflicts with an existing user-global one is kept project-local with a
   deprecation diagnostic rather than overwriting user state.
@@ -86,7 +88,7 @@ plans retain the legacy agent strategy.
 | External agents | `internal/extagent/` | A second `service.Runner`: a session's turns run on an external ACP agent (`claude-agent-acp`, Gemini CLI, OpenCode, any command). `process.go` starts the program in the active root with the environment D7 chooses, `conn.go` speaks ACP v1 to it, `transcript.go` writes its updates into `session.State` as `ext.<kind>` rows, and `permit.go` answers its permission requests and questions from the session's policy and the user. A project is allowed with `marshal agents allow` (`internal/trust/agents.go`). Design: [`docs/external-agents/`](external-agents/README.md). |
 | Agent registry | `internal/agentregistry/` | The ACP registry: `registry.go` fetches `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json` only when a person asks and caches it in `<data dir>/agents/registry.json`, `platform.go` says whether an entry can be installed on this machine and why not, `install.go` and `download.go` take one confirmed version through an exclusive lock and a `.staging` directory, `unpack.go` writes it through one `os.Root`, and `versions.go` finds, checks, rolls back to and removes installed versions. An install lives in `<data dir>/agents/<id>/<version>/`, recorded by `marshal-install.json`. The Claude entry, and any archive carrying its own `claude`, are refused (D8). Methods: `internal/acp/agent_registry.go`; routes: `web/bridge/externalagents.go`. Design: [`docs/external-agents/`](external-agents/README.md). |
 | Pipeline | `internal/pipeline/` | Plan execution with implementer/reviewer subagents. |
-| LLM | `internal/llm/`, `internal/llm/routing/` | Provider abstraction, model presets, role-based routing. Assistant messages carry provider-bound reasoning (`schema.ChatMessage.Reasoning`) that each adapter replays in its own wire format. |
+| LLM | `internal/llm/`, `internal/llm/routing/` | Provider abstraction, direct model slots, role-based routing. Assistant messages carry provider-bound reasoning (`schema.ChatMessage.Reasoning`) that each adapter replays in its own wire format. |
 | Tools | `internal/tools/registry/`, `internal/tools/native/`, `internal/tools/patch/`, `internal/tools/policy/`, `internal/tools/mcp/` | Tool registration, file/search/shell/git tools, patch apply, risk policy, MCP clients. The model-facing surface is documented family-by-family in [`docs/tools/`](tools/README.md). |
 | Capture | `internal/capture/` | Display-session detection and the helper-command backends behind `image.capture`: `swaymsg`+`grim` on sway, `hyprctl`+`grim` on Hyprland, `screencapture` on macOS, where refused Screen Recording maps to `ErrPermission`. |
 | Repo intelligence | `internal/repo/`, `internal/index/`, `internal/retrieval/`, `internal/lsp/` | Repo scanning, tree-sitter symbol extraction, embeddings, semantic retrieval, LSP integration. |

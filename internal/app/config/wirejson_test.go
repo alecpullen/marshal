@@ -28,8 +28,8 @@ func TestTheDefaultConfigRoundTripsThroughJSON(t *testing.T) {
 	}
 }
 
-// The layers a session holds travel together, and a preset's Pricing survives
-// the trip as the pointer the load path produced rather than a map.
+// The layers a session holds travel together, and a model override's Pricing
+// survives the trip as the pointer the load path produced rather than a map.
 func TestLoadedLayersRoundTripThroughJSON(t *testing.T) {
 	home := t.TempDir()
 	work := t.TempDir()
@@ -43,11 +43,13 @@ api_key = "sk-test"
 type = "ollama"
 base_url = "http://127.0.0.1:11434"
 
-[models.presets."openai/gpt-4o"]
-provider = "openai"
-model = "gpt-4o"
+[models]
+default = "openai/gpt-4o"
 
-[models.presets."openai/gpt-4o".pricing]
+[models.overrides."openai/gpt-4o"]
+context_window = 128000
+
+[models.overrides."openai/gpt-4o".pricing]
 InputPerMTokCents = 250
 OutputPerMTokCents = 1000
 
@@ -74,17 +76,14 @@ search_key = "search-key"
 	if _, ok := want.Merged.MCP.Servers["docs"]; !ok {
 		t.Fatal("mcp.servers.docs missing from the merged config")
 	}
-	loadedPricing, ok := want.Merged.Models.Presets["openai/gpt-4o"].Pricing.(*pricing.ModelPricing)
-	if !ok {
-		t.Fatalf("loaded Pricing has type %T, want *pricing.ModelPricing", want.Merged.Models.Presets["openai/gpt-4o"].Pricing)
+	loadedPricing := want.Merged.Models.Overrides["openai/gpt-4o"].Pricing
+	if loadedPricing == nil {
+		t.Fatal("loaded override has no Pricing")
 	}
 
-	// The load path coerces only the merged layer's Pricing; the seam's decode
-	// restores every layer's, so the value that comes back is uniformly typed.
+	// The override's Pricing is a concrete *pricing.ModelPricing on every
+	// layer, so encoding/json carries it without a post-decode coercion.
 	expect := want
-	priced := expect.User.Models.Presets["openai/gpt-4o"]
-	priced.Pricing = loadedPricing
-	expect.User.Models.Presets["openai/gpt-4o"] = priced
 
 	data, err := json.Marshal(want)
 	if err != nil {
@@ -104,9 +103,9 @@ search_key = "search-key"
 		{"user", got.User},
 		{"merged", got.Merged},
 	} {
-		gotPricing, ok := layer.cfg.Models.Presets["openai/gpt-4o"].Pricing.(*pricing.ModelPricing)
-		if !ok {
-			t.Fatalf("%s Pricing has type %T, want *pricing.ModelPricing", layer.name, layer.cfg.Models.Presets["openai/gpt-4o"].Pricing)
+		gotPricing := layer.cfg.Models.Overrides["openai/gpt-4o"].Pricing
+		if gotPricing == nil {
+			t.Fatalf("%s override Pricing is nil after the round trip", layer.name)
 		}
 		if !reflect.DeepEqual(gotPricing, loadedPricing) {
 			t.Fatalf("%s Pricing = %+v, want %+v", layer.name, gotPricing, loadedPricing)
@@ -148,12 +147,10 @@ func TestAHoistErrorIsNotEncoded(t *testing.T) {
 	}
 }
 
-func TestPresetsRoundTripWithTheirPricing(t *testing.T) {
-	want := map[string]routing.ModelPreset{
-		"priced": {
-			Name:     "priced",
-			Provider: "openai",
-			Model:    "gpt-4o",
+func TestModelOverridesRoundTripWithTheirPricing(t *testing.T) {
+	want := map[string]routing.ModelOverride{
+		"openai/gpt-4o": {
+			ContextWindow: 128000,
 			Pricing: &pricing.ModelPricing{
 				InputPerMTokCents:      250,
 				OutputPerMTokCents:     1000,
@@ -162,28 +159,26 @@ func TestPresetsRoundTripWithTheirPricing(t *testing.T) {
 				CacheWritePerMTokCents: 250,
 			},
 		},
-		"unpriced": {
-			Name:     "unpriced",
-			Provider: "ollama",
-			Model:    "qwen3",
+		"ollama/qwen3": {
+			ContextWindow: 32768,
 		},
 	}
 	data, err := json.Marshal(want)
 	if err != nil {
-		t.Fatalf("marshal presets: %v", err)
+		t.Fatalf("marshal overrides: %v", err)
 	}
-	var got map[string]routing.ModelPreset
-	if err := UnmarshalPresetsJSON(data, &got); err != nil {
-		t.Fatalf("UnmarshalPresetsJSON: %v", err)
+	var got map[string]routing.ModelOverride
+	if err := UnmarshalModelOverridesJSON(data, &got); err != nil {
+		t.Fatalf("UnmarshalModelOverridesJSON: %v", err)
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("round-tripped presets differ\n got: %+v\nwant: %+v", got, want)
+		t.Fatalf("round-tripped overrides differ\n got: %+v\nwant: %+v", got, want)
 	}
-	if _, ok := got["priced"].Pricing.(*pricing.ModelPricing); !ok {
-		t.Fatalf("priced Pricing has type %T, want *pricing.ModelPricing", got["priced"].Pricing)
+	if got["openai/gpt-4o"].Pricing == nil {
+		t.Fatal("priced override lost its Pricing across the seam")
 	}
-	if got["unpriced"].Pricing != nil {
-		t.Fatalf("unpriced Pricing = %v, want nil", got["unpriced"].Pricing)
+	if got["ollama/qwen3"].Pricing != nil {
+		t.Fatalf("unpriced override Pricing = %v, want nil", got["ollama/qwen3"].Pricing)
 	}
 }
 

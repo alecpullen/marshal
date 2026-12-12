@@ -361,14 +361,15 @@ func TestBuildAgentRunnerWiresRouterClassifierWhenDistinct(t *testing.T) {
 		APIKey:      "test-key",
 		ToolCalling: true,
 	}
-	cfg.Models.Presets["router-model"] = routing.ModelPreset{
-		Name:        "router-model",
-		Provider:    "router-provider",
-		Model:       "router-model",
-		ToolCalling: "native",
-		LocalOnly:   true,
+	// The main route runs on the test-provider model; the router role is a
+	// fast-slot role, so binding [models] fast to a distinct provider+model
+	// gives RoleRouter its own route and the classifier must be wired (AI-07).
+	cfg.Models.Default = "test-provider/test-model"
+	cfg.Models.Fast = "router-provider/router-model"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"test-provider/test-model":     {ToolCalling: "native"},
+		"router-provider/router-model": {ToolCalling: "native"},
 	}
-	cfg.AgentProfiles[cfg.Profile.Default].Roles[routing.RoleRouter] = routing.RoleBinding{Preset: "router-model"}
 
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	runner, _, _, _, _, _, _, _, _, _, _, _, err := buildAgentRunner(ctx, cfg, state, nil, 0, nil, "", nil, nil, nil, "")
@@ -877,9 +878,7 @@ func TestReloadAgentRuntimeFailureLeavesServiceUntouched(t *testing.T) {
 	// A preset naming an unconfigured provider fails provider resolution
 	// inside the candidate build.
 	bad := nativeToolAgentConfig("test-provider")
-	bad.Models.Presets["native-coder"] = routing.ModelPreset{
-		Name: "native-coder", Provider: "not-configured", Model: "test-model",
-	}
+	bad.Models.Default = "not-configured/test-model"
 	// Keep only the good provider, so the preset's provider is unknown.
 	bad.Providers = map[string]config.ProviderConfig{
 		"test-provider": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "k", ToolCalling: true},
@@ -1067,8 +1066,9 @@ func TestPipelineRegistryCommandsCaptureDispatchWorktree(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "k", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "local", Model: "m", ToolCalling: "native"},
+	cfg.Models.Default = "local/m"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"local/m": {ToolCalling: "native"},
 	}
 
 	sessionRoot := t.TempDir() // the parent session's active root
@@ -1391,27 +1391,11 @@ func nativeToolAgentConfig(providerName string) config.Config {
 			ToolCalling: true,
 		},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"native-coder": {
-			Name:        "native-coder",
-			Provider:    providerName,
-			Model:       "test-model",
-			ToolCalling: "native",
-			LocalOnly:   true,
-		},
+	cfg.Models.Default = providerName + "/test-model"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		providerName + "/test-model": {ToolCalling: "native"},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		cfg.Profile.Default: {
-			Name: cfg.Profile.Default,
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "native-coder"},
-				routing.RolePlanner:     {Preset: "native-coder"},
-				routing.RoleRepoScout:   {Preset: "native-coder"},
-				routing.RoleTester:      {Preset: "native-coder"},
-				routing.RoleReviewer:    {Preset: "native-coder"},
-			},
-		},
-	}
+
 	return cfg
 }
 
@@ -1836,17 +1820,12 @@ func TestBuildPipelineControllerReturnsAdapter(t *testing.T) {
 	cfg := config.Default()
 	cfg.SDD.PlansDir = t.TempDir()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "local_balanced"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true, ToolCalling: "native"},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"local_balanced": {Name: "local_balanced", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleSDDImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
+	cfg.Models.Default = "ollama/gpt-4o-mini"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/gpt-4o-mini": {ToolCalling: "native"},
 	}
 	planDir := t.TempDir()
 	planPath := planDir + "/test-plan.md"
@@ -1873,7 +1852,7 @@ func TestRoutedProviderResolverThreadsSessionID(t *testing.T) {
 		},
 	}
 	resolver := newRoutedProviderResolver(cfg, "").withSessionID("sess_thread_test")
-	p, err := resolver.providerFor(routing.Route{Preset: routing.ModelPreset{Provider: "opencode-go"}})
+	p, err := resolver.providerFor(routing.Route{Preset: routing.ModelSpec{Provider: "opencode-go"}})
 	if err != nil {
 		t.Fatalf("providerFor: %v", err)
 	}
@@ -2144,29 +2123,7 @@ func knowledgeEnabledConfig(baseURL, providerName string) config.Config {
 			APIKey:  "test-key",
 		},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"implementer": {
-			Name:      "implementer",
-			Provider:  providerName,
-			Model:     "impl-model",
-			LocalOnly: true,
-		},
-		"knowledge": {
-			Name:      "knowledge",
-			Provider:  providerName,
-			Model:     "knowledge-model",
-			LocalOnly: true,
-		},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		cfg.Profile.Default: {
-			Name: cfg.Profile.Default,
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "implementer"},
-				routing.RoleKnowledge:   {Preset: "knowledge"},
-			},
-		},
-	}
+	cfg.Models.Default = providerName + "/impl-model"
 	return cfg
 }
 
@@ -2180,26 +2137,7 @@ func reloadableAgentConfig(providerName string) config.Config {
 			APIKey:  "test-key",
 		},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"coder": {
-			Name:      "coder",
-			Provider:  providerName,
-			Model:     "test-model",
-			LocalOnly: true,
-		},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		cfg.Profile.Default: {
-			Name: cfg.Profile.Default,
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "coder"},
-				routing.RolePlanner:     {Preset: "coder"},
-				routing.RoleRepoScout:   {Preset: "coder"},
-				routing.RoleTester:      {Preset: "coder"},
-				routing.RoleReviewer:    {Preset: "coder"},
-			},
-		},
-	}
+	cfg.Models.Default = providerName + "/test-model"
 	return cfg
 }
 
@@ -2659,24 +2597,8 @@ func TestCommandsRegisteredEvenWhenBuildAgentRunnerFails(t *testing.T) {
 			APIKeyEnv: "MARSHAL_UNSET_VAR_THAT_DOES_NOT_EXIST",
 		},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"broken-preset": {
-			Name:      "broken-preset",
-			Provider:  "broken",
-			Model:     "test-model",
-			LocalOnly: true,
-		},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		cfg.Profile.Default: {
-			Name: cfg.Profile.Default,
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "broken-preset"},
-				routing.RoleRepoScout:   {Preset: "broken-preset"},
-				routing.RoleKnowledge:   {Preset: "broken-preset"},
-			},
-		},
-	}
+	cfg.Models.Default = "broken/test-model"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{}
 
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	_, toolReg, _, _, _, _, _, _, _, _, _, _, err := buildAgentRunner(ctx, cfg, state, nil, 0, nil, "", nil, nil, nil, "")
@@ -2712,22 +2634,15 @@ func TestBuildSubagentFactoryCrossProvider(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Project.Name = "cross-provider-test"
-	cfg.Profile.Default = "cross"
 	cfg.Privacy.RemoteProvidersAllowed = true
 	cfg.Providers = map[string]config.ProviderConfig{
 		"parent": {Type: "openai_compatible", BaseURL: "http://parent/v1", APIKey: "parent-key"},
 		"other":  {Type: "openai_compatible", BaseURL: "http://other/v1", APIKey: "other-key"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"parent/parent-model": {Provider: "parent", Model: "parent-model"},
-		"other/other-model":   {Provider: "other", Model: "other-model"},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"cross": {
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "parent/parent-model"},
-			},
-		},
+	cfg.Models.Default = "parent/parent-model"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"parent/parent-model": {},
+		"other/other-model":   {},
 	}
 
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
@@ -2778,9 +2693,7 @@ func TestBuildSubagentFactoryCrossProviderFallsBackToParentWhenResolverNil(t *te
 	cfg.Providers = map[string]config.ProviderConfig{
 		"other": {Type: "openai_compatible", BaseURL: "http://other/v1", APIKey: "other-key"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"other/other-model": {Provider: "other", Model: "other-model"},
-	}
+	cfg.Models.Default = "other/other-model"
 	parent := &namedScriptedProvider{ScriptedProvider: &agenttest.ScriptedProvider{}, providerName: "parent"}
 
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
@@ -2806,24 +2719,13 @@ func TestBuildSubagentFactoryRolePinning(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Project.Name = "role-pinning-test"
-	cfg.Profile.Default = "pin"
 	cfg.Privacy.RemoteProvidersAllowed = true
 	cfg.Providers = map[string]config.ProviderConfig{
 		"parent": {Type: "openai_compatible", BaseURL: "http://parent/v1", APIKey: "parent-key"},
 		"other":  {Type: "openai_compatible", BaseURL: "http://other/v1", APIKey: "other-key"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"parent/parent-model":  {Provider: "parent", Model: "parent-model"},
-		"other/reviewer-model": {Provider: "other", Model: "reviewer-model"},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"pin": {
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "parent/parent-model"},
-				routing.RoleReviewer:    {Preset: "other/reviewer-model"},
-			},
-		},
-	}
+	cfg.Models.Default = "parent/parent-model"
+	cfg.Models.Reviewer = "other/reviewer-model"
 
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	reg := registry.New()
@@ -2878,9 +2780,7 @@ func TestBuildSubagentFactorySubtaskIterationsCap(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "local", Model: "m"},
-	}
+	cfg.Models.Default = "local/m"
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	reg := registry.New()
 
@@ -2925,7 +2825,7 @@ func TestBuildSubagentFactorySubtaskIterationsCap(t *testing.T) {
 	state = session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	state.SetLayers(config.Layers{SubtaskIterationsSet: true})
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"reviewer": {Preset: "m", MaxIterations: 99},
+		"reviewer": {Model: "local/m", MaxIterations: 99},
 	}
 	factory, _ = buildSubagentFactory(cfg, state, nil, reg, nil, "m", routing.NewStaticRouter(cfg.RoutingConfig()), nil, nil, 0, pricing.ModelPricing{})
 	child, _, err = factory(agent.SubagentRequest{Agent: "reviewer"})
@@ -2947,9 +2847,7 @@ func TestBuildSubagentFactoryVerificationGate(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "local", Model: "m"},
-	}
+	cfg.Models.Default = "local/m"
 	gate := true
 	cfg.Agent.VerificationGate = &gate
 
@@ -2967,7 +2865,7 @@ func TestBuildSubagentFactoryVerificationGate(t *testing.T) {
 	cfgDefault := config.Default()
 	cfgDefault.Privacy.RemoteProvidersAllowed = true
 	cfgDefault.Providers = cfg.Providers
-	cfgDefault.Models.Presets = cfg.Models.Presets
+	cfgDefault.Models = cfg.Models
 	stateDefault := session.New(cfgDefault, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	factoryDefault, _ := buildSubagentFactory(cfgDefault, stateDefault, nil, reg, nil, "m", nil, nil, nil, 0, pricing.ModelPricing{})
 	childDefault, _, err := factoryDefault(agent.SubagentRequest{})
@@ -2984,17 +2882,12 @@ func TestBuildSubagentFactoryVerificationGate(t *testing.T) {
 func TestRoleRunnerVerificationGateFallback(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleSDDImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true, ToolCalling: "native"},
+	cfg.Models.Default = "ollama/gpt-4o-mini"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/gpt-4o-mini": {ToolCalling: "native"},
 	}
 	gate := true
 	cfg.Agent.VerificationGate = &gate
@@ -3028,9 +2921,7 @@ func TestAgentRunSystemFlagInherits(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "local", Model: "m"},
-	}
+	cfg.Models.Default = "local/m"
 	parentState := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	parentState.SetSystemAccess(true)
 	factory, _ := buildSubagentFactory(cfg, parentState, nil, registry.New(), nil, "m", nil, nil, nil, 0, pricing.ModelPricing{})
@@ -3051,9 +2942,7 @@ func TestAgentRunSystemFlagDefaultOff(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "local", Model: "m"},
-	}
+	cfg.Models.Default = "local/m"
 	parentState := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	parentState.SetSystemAccess(true)
 	factory, _ := buildSubagentFactory(cfg, parentState, nil, registry.New(), nil, "m", nil, nil, nil, 0, pricing.ModelPricing{})
@@ -3076,9 +2965,7 @@ func TestAgentRunSystemFlagParentWithoutSystem(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "local", Model: "m"},
-	}
+	cfg.Models.Default = "local/m"
 	parentState := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	if parentState.SystemAccess() {
 		t.Fatal("precondition: parent must not have system access")
@@ -3131,11 +3018,12 @@ func TestBuildSubagentFactoryCustomAgentSamplingOverrides(t *testing.T) {
 	}
 	presetTemp := 0.2
 	agentTemp := 0.7
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "local", Model: "m", Temperature: &presetTemp, Thinking: "high"},
+	cfg.Models.Default = "local/m"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"local/m": {Temperature: &presetTemp, Thinking: "high"},
 	}
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"reviewer": {Preset: "m", Temperature: &agentTemp, Thinking: "low"},
+		"reviewer": {Model: "local/m", Temperature: &agentTemp, Thinking: "low"},
 	}
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	reg := registry.New()
@@ -3169,7 +3057,7 @@ func TestBuildSubagentFactoryCustomAgentSamplingOverrides(t *testing.T) {
 
 	// No overrides anywhere → nil/"" on the child.
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"plain": {Preset: "m"},
+		"plain": {Model: "local/m"},
 	}
 	router = routing.NewStaticRouter(cfg.RoutingConfig())
 	state = session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
@@ -3191,20 +3079,13 @@ func TestBuildSubagentFactoryReviewerInheritedKeepsDefault(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Project.Name = "reviewer-inherited-test"
-	cfg.Profile.Default = "inherit"
 	cfg.Privacy.RemoteProvidersAllowed = true
 	cfg.Providers = map[string]config.ProviderConfig{
 		"parent": {Type: "openai_compatible", BaseURL: "http://parent/v1", APIKey: "parent-key"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"parent/parent-model": {Provider: "parent", Model: "parent-model"},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"inherit": {
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "parent/parent-model"},
-			},
-		},
+	cfg.Models.Default = "parent/parent-model"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"parent/parent-model": {},
 	}
 
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
@@ -3227,56 +3108,11 @@ func TestBuildSubagentFactoryReviewerInheritedKeepsDefault(t *testing.T) {
 
 // (onboarding tests removed — onboarding is deleted)
 
-func TestRoleRunnerAppliesCustomAgentOverrides(t *testing.T) {
-	cfg := config.Default()
-	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
-	cfg.Providers = map[string]config.ProviderConfig{
-		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-			routing.RoleReviewer:    {CustomAgent: "strict"},
-		}},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true, ToolCalling: "native"},
-	}
-	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"strict": {Name: "strict", Preset: "ollama/gpt-4o-mini", SystemPrompt: "be strict", ToolDenylist: []string{"file.write_patch"}, MaxIterations: 5},
-	}
-	resolver := newRoutedProviderResolver(cfg, "")
-	reg := registry.New()
-	_ = reg.Register(registry.Tool{Name: "file.read", Risk: registry.RiskReadOnly})
-	_ = reg.Register(registry.Tool{Name: "file.write_patch", Risk: registry.RiskWorkspaceWrite})
-	_ = reg.Register(registry.Tool{Name: "shell.run", Risk: registry.RiskCommand})
-	pol := policy.NewEngine(&cfg, nil)
-	spec := roleRunnerSpec{
-		cfg:         cfg,
-		resolver:    resolver,
-		reg:         reg,
-		readOnlyReg: registry.ReadOnlyView(reg),
-		pol:         pol,
-		state:       session.New(cfg, t.TempDir(), time.Now(), session.Persistence{}),
-	}
-	runner, err := spec.newRunner(agent.RoleReviewer, swarm.ScopeReadOnly)
-	if err != nil {
-		t.Fatalf("newRunner: %v", err)
-	}
-	if runner.SystemPromptAddendum != "be strict" {
-		t.Fatalf("addendum = %q, want be strict", runner.SystemPromptAddendum)
-	}
-	if runner.MaxToolIterations != 5 {
-		t.Fatalf("iterations = %d, want 5", runner.MaxToolIterations)
-	}
-	if _, ok := runner.Registry.Lookup("file.write_patch"); ok {
-		t.Fatal("file.write_patch should be denylisted")
-	}
-	if runner.Pricing.InputPerMTokCents == 0 && runner.Pricing.OutputPerMTokCents == 0 {
-		t.Fatal("Pricing should be set from the resolved preset (non-zero for a priced preset)")
-	}
-}
+// Custom agents are reached by name through agent.run, not bound to a role:
+// the role-runner path no longer carries one, so the override coverage
+// (addendum, tool denylist, iteration cap, pricing) lives with the subagent
+// factory — see TestSubagentFactoryExplicitModelOverridesNamedAgent and
+// TestSubagentFactoryWiresTokenTracking.
 
 // TestPipelineRoleRunnerUsesBoundedOwnerAuthority pins the SDD approval
 // contract: pipeline role runners stream into child sessions that no UI
@@ -3286,17 +3122,12 @@ func TestRoleRunnerAppliesCustomAgentOverrides(t *testing.T) {
 func TestPipelineRoleRunnerUsesBoundedOwnerAuthority(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleSDDImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true, ToolCalling: "native"},
+	cfg.Models.Default = "ollama/gpt-4o-mini"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/gpt-4o-mini": {ToolCalling: "native"},
 	}
 	resolver := newRoutedProviderResolver(cfg, "")
 	reg := registry.New()
@@ -3376,17 +3207,12 @@ func TestPipelineRoleRunnerUsesBoundedOwnerAuthority(t *testing.T) {
 func TestSwarmRoleRunnerSharesParentPolicy(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true, ToolCalling: "native"},
+	cfg.Models.Default = "ollama/gpt-4o-mini"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/gpt-4o-mini": {ToolCalling: "native"},
 	}
 	resolver := newRoutedProviderResolver(cfg, "")
 	reg := registry.New()
@@ -3412,20 +3238,12 @@ func TestSwarmRoleRunnerSharesParentPolicy(t *testing.T) {
 func TestSubagentFactoryWiresTokenTracking(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true},
-	}
+	cfg.Models.Default = "ollama/gpt-4o-mini"
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"my-scout": {Name: "my-scout", Preset: "ollama/gpt-4o-mini"},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
+		"my-scout": {Name: "my-scout", Model: "ollama/gpt-4o-mini"},
 	}
 	router := routing.NewStaticRouter(cfg.RoutingConfig())
 	parentState := session.New(cfg, t.TempDir(), time.Now(), session.Persistence{})
@@ -3463,18 +3281,10 @@ func TestSubagentFactoryAdHocHasObserversToo(t *testing.T) {
 	// the gap for today's plain agent.run children, not just named agents.
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
+	cfg.Models.Default = "ollama/gpt-4o-mini"
 	router := routing.NewStaticRouter(cfg.RoutingConfig())
 	parentState := session.New(cfg, t.TempDir(), time.Now(), session.Persistence{})
 	reg := registry.New()
@@ -3495,18 +3305,10 @@ func TestSubagentFactoryAdHocHasObserversToo(t *testing.T) {
 func TestSubagentChildTodosAreIsolated(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
+	cfg.Models.Default = "ollama/gpt-4o-mini"
 	router := routing.NewStaticRouter(cfg.RoutingConfig())
 	parentState := session.New(cfg, t.TempDir(), time.Now(), session.Persistence{})
 	reg := registry.New()
@@ -3542,22 +3344,13 @@ func TestSubagentChildTodosAreIsolated(t *testing.T) {
 func TestSubagentFactoryExplicitModelOverridesNamedAgent(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 		"other":  {Type: "openai_compatible", BaseURL: "http://localhost:11435/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true},
-		"other/x":            {Provider: "other", Model: "x", LocalOnly: true},
-	}
+	cfg.Models.Default = "ollama/gpt-4o-mini"
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"my-scout": {Name: "my-scout", Preset: "ollama/gpt-4o-mini", SystemPrompt: "scout addendum", ToolDenylist: []string{"web.fetch"}, MaxIterations: 7},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
+		"my-scout": {Name: "my-scout", Model: "ollama/gpt-4o-mini", SystemPrompt: "scout addendum", ToolDenylist: []string{"web.fetch"}, MaxIterations: 7},
 	}
 	router := routing.NewStaticRouter(cfg.RoutingConfig())
 	parentState := session.New(cfg, t.TempDir(), time.Now(), session.Persistence{})
@@ -3598,19 +3391,10 @@ func TestSubagentFactoryExplicitModelOverridesNamedAgent(t *testing.T) {
 func TestSubagentFactoryExplicitModelAdHoc(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini":       {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true},
-		"ollama/qwen2.5-coder:32b": {Provider: "ollama", Model: "qwen2.5-coder:32b", LocalOnly: true},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
+	cfg.Models.Default = "ollama/gpt-4o-mini"
 	router := routing.NewStaticRouter(cfg.RoutingConfig())
 	parentState := session.New(cfg, t.TempDir(), time.Now(), session.Persistence{})
 	reg := registry.New()
@@ -3631,18 +3415,10 @@ func TestSubagentFactoryExplicitModelAdHoc(t *testing.T) {
 func TestSubagentFactoryInvalidPairErrors(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
+	cfg.Models.Default = "ollama/gpt-4o-mini"
 	router := routing.NewStaticRouter(cfg.RoutingConfig())
 	parentState := session.New(cfg, t.TempDir(), time.Now(), session.Persistence{})
 	reg := registry.New()
@@ -3674,20 +3450,11 @@ func (p namedProvider) Capabilities(ctx context.Context) schema.ProviderCapabili
 func TestSubagentFactoryCrossProviderSwitchesProvider(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 		"other":  {Type: "openai_compatible", BaseURL: "http://localhost:11435/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true},
-		"other/x":            {Provider: "other", Model: "x", LocalOnly: true},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
+	cfg.Models.Default = "ollama/gpt-4o-mini"
 	parentProvider := namedProvider{name: "ollama"}
 	resolver := newRoutedProviderResolver(cfg, "")
 	router := routing.NewStaticRouter(cfg.RoutingConfig())
@@ -3714,19 +3481,10 @@ func TestSubagentFactoryCrossProviderSwitchesProvider(t *testing.T) {
 func TestSubagentFactoryCrossProviderUnconfiguredErrors(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini": {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true},
-		"other/x":            {Provider: "other", Model: "x", LocalOnly: true},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
+	cfg.Models.Default = "ollama/gpt-4o-mini"
 	parentProvider := namedProvider{name: "ollama"}
 	resolver := newRoutedProviderResolver(cfg, "")
 	router := routing.NewStaticRouter(cfg.RoutingConfig())
@@ -3747,19 +3505,10 @@ func TestSubagentFactoryCrossProviderUnconfiguredErrors(t *testing.T) {
 func TestSubagentFactorySameProviderKeepsParentInstance(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Profile.Default = "p"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "test", ToolCalling: true},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/gpt-4o-mini":       {Provider: "ollama", Model: "gpt-4o-mini", LocalOnly: true},
-		"ollama/qwen2.5-coder:32b": {Provider: "ollama", Model: "qwen2.5-coder:32b", LocalOnly: true},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "ollama/gpt-4o-mini"},
-		}},
-	}
+	cfg.Models.Default = "ollama/gpt-4o-mini"
 	parentProvider := namedProvider{name: "ollama"}
 	resolver := newRoutedProviderResolver(cfg, "")
 	router := routing.NewStaticRouter(cfg.RoutingConfig())
@@ -3783,9 +3532,7 @@ func TestBuildSubagentFactorySetsNativeToolsFromProviderCapability(t *testing.T)
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"local/m": {Provider: "local", Model: "m"},
-	}
+	cfg.Models.Default = "local/m"
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	reg := registry.New()
 
@@ -3828,8 +3575,9 @@ func TestBuildSubagentFactorySetsRouteResolver(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"local/m": {Provider: "local", Model: "m", ContextWindow: 32000, MaxOutputTokens: 4096},
+	cfg.Models.Default = "local/m"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"local/m": {ContextWindow: 32000, MaxOutputTokens: 4096},
 	}
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	reg := registry.New()
@@ -3862,11 +3610,9 @@ func TestBuildSubagentFactoryCustomAgentMaxIterationsUnlimited(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "local", Model: "m"},
-	}
+	cfg.Models.Default = "local/m"
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"scout": {Preset: "m", MaxIterationsUnlimited: true},
+		"scout": {Model: "local/m", MaxIterationsUnlimited: true},
 	}
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	reg := registry.New()
@@ -3888,9 +3634,10 @@ func TestBuildSubagentFactoryExplicitModelUsesStaticRouteResolver(t *testing.T) 
 		"local":  {Type: "ollama", BaseURL: "http://local/v1"},
 		"remote": {Type: "openai_compatible", BaseURL: "http://remote/v1", APIKey: "k"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"local/m":    {Provider: "local", Model: "m", ContextWindow: 32000, MaxOutputTokens: 4096},
-		"remote/big": {Provider: "remote", Model: "big", ContextWindow: 128000, MaxOutputTokens: 8192},
+	cfg.Models.Default = "local/m"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"local/m":    {ContextWindow: 32000, MaxOutputTokens: 4096},
+		"remote/big": {ContextWindow: 128000, MaxOutputTokens: 8192},
 	}
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	reg := registry.New()
@@ -4194,18 +3941,13 @@ func TestRuntimeNewSessionResetsState(t *testing.T) {
 func TestRoleRunnerWiredWithResolverAndLimits(t *testing.T) {
 	cfg := config.Default()
 	cfg.Project.Name = "role-runner-wiring-test"
-	cfg.Profile.Default = "main"
 	cfg.Privacy.RemoteProvidersAllowed = true
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "openai_compatible", BaseURL: "http://local/v1", APIKey: "k"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"local/impl": {Provider: "local", Model: "impl", ContextWindow: 32768},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"main": {Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "local/impl"},
-		}},
+	cfg.Models.Default = "local/impl"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"local/impl": {ContextWindow: 32768},
 	}
 
 	database, err := db.Open(":memory:")
@@ -4264,18 +4006,13 @@ func TestPipelineRoleRunnerGetsRollover(t *testing.T) {
 		t.Helper()
 		cfg := config.Default()
 		cfg.Project.Name = "role-runner-rollover-test"
-		cfg.Profile.Default = "main"
-		cfg.Privacy.RemoteProvidersAllowed = true
+			cfg.Privacy.RemoteProvidersAllowed = true
 		cfg.Providers = map[string]config.ProviderConfig{
 			"local": {Type: "openai_compatible", BaseURL: "http://local/v1", APIKey: "k"},
 		}
-		cfg.Models.Presets = map[string]routing.ModelPreset{
-			"local/impl": {Provider: "local", Model: "impl", ContextWindow: 32768},
-		}
-		cfg.AgentProfiles = map[string]routing.AgentProfile{
-			"main": {Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "local/impl"},
-			}},
+		cfg.Models.Default = "local/impl"
+		cfg.Models.Overrides = map[string]routing.ModelOverride{
+			"local/impl": {ContextWindow: 32768},
 		}
 		cfg.Session.Rollover.Enabled = rolloverEnabled
 
@@ -4365,9 +4102,7 @@ func TestBuildSubagentFactoryWiresSnapshotter(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "local", Model: "m"},
-	}
+	cfg.Models.Default = "local/m"
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	snap := &fakeSnapshotter{}
 	state.SetSnapshotter(snap)
@@ -4395,9 +4130,7 @@ func TestBuildSubagentFactoryNoSnapshotterWhenParentHasNone(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"local": {Type: "ollama", BaseURL: "http://local/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "local", Model: "m"},
-	}
+	cfg.Models.Default = "local/m"
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	reg := registry.New()
 
@@ -5033,26 +4766,7 @@ func codexOAuthProviderConfig(name, baseURL string) config.Config {
 			Auth:    "oauth",
 		},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"coder": {
-			Name:      "coder",
-			Provider:  name,
-			Model:     "gpt-5.6-luna",
-			LocalOnly: false,
-		},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		cfg.Profile.Default: {
-			Name: cfg.Profile.Default,
-			Roles: map[routing.AgentRole]routing.RoleBinding{
-				routing.RoleImplementer: {Preset: "coder"},
-				routing.RolePlanner:     {Preset: "coder"},
-				routing.RoleRepoScout:   {Preset: "coder"},
-				routing.RoleTester:      {Preset: "coder"},
-				routing.RoleReviewer:    {Preset: "coder"},
-			},
-		},
-	}
+	cfg.Models.Default = name + "/gpt-5.6-luna"
 	return cfg
 }
 
@@ -5247,15 +4961,7 @@ func TestFailedRebuildKeepsAuthResolver(t *testing.T) {
 	// configured, so Resolve fails before any credential is touched.
 	bad := config.Default()
 	bad.Privacy.RemoteProvidersAllowed = true
-	bad.Profile.Default = "p"
-	bad.Models.Presets = map[string]routing.ModelPreset{
-		"missing/m": {Provider: "missing", Model: "m", LocalOnly: true},
-	}
-	bad.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "missing/m"},
-		}},
-	}
+	bad.Models.Default = "missing/m"
 
 	if err := reloadAgentRuntime(ctx, bad, rt); err == nil {
 		t.Fatal("expected the reload to fail")
@@ -5491,14 +5197,7 @@ func TestAgentRunnerPassesRuntimeOpenerToMCPManager(t *testing.T) {
 			APIKey:  "test-key",
 		},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"coder": {Name: "coder", Provider: "mcp-fixture-provider", Model: "m", LocalOnly: true},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		cfg.Profile.Default: {Name: cfg.Profile.Default, Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "coder"},
-		}},
-	}
+	cfg.Models.Default = "mcp-fixture-provider/m"
 	cfg.MCP.Servers = map[string]config.MCPServerConfig{
 		"oauth-remote": {
 			URL:   "https://127.0.0.1:9/mcp",

@@ -123,14 +123,6 @@ func cloneConfig(cfg config.Config) config.Config {
 	out.Indexing.Ignore = slices.Clone(cfg.Indexing.Ignore)
 	out.Providers = maps.Clone(cfg.Providers)
 	out.Models.Overrides = maps.Clone(cfg.Models.Overrides)
-	out.Models.Presets = maps.Clone(cfg.Models.Presets)
-	if cfg.AgentProfiles != nil {
-		out.AgentProfiles = make(map[string]routing.AgentProfile, len(cfg.AgentProfiles))
-		for name, profile := range cfg.AgentProfiles {
-			profile.Roles = maps.Clone(profile.Roles)
-			out.AgentProfiles[name] = profile
-		}
-	}
 	out.Agents = maps.Clone(cfg.Agents)
 	if cfg.CustomAgents != nil {
 		out.CustomAgents = make(map[string]routing.CustomAgent, len(cfg.CustomAgents))

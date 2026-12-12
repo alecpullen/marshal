@@ -11,7 +11,6 @@ import (
 
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
-	"marshal/internal/llm/provider"
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/pubsub"
@@ -152,18 +151,14 @@ func TestStoredSessionRoutingCarriesModelAndThinking(t *testing.T) {
 		t.Fatalf("round trip = %+v, want %+v", got, want)
 	}
 
-	// The legacy fields still round-trip with them.
+	// The role still round-trips with them.
 	mixed := config.SessionRouting{
-		Model:     "ollama/big",
-		Thinking:  "low",
-		Profile:   "single",
-		Role:      routing.RoleReviewer,
-		Overrides: map[routing.AgentRole]string{routing.RoleTitle: "ollama/small"},
+		Model:    "ollama/big",
+		Thinking: "low",
+		Role:     routing.RoleReviewer,
 	}
 	got = sessionRoutingFromStored(storedSessionRouting(mixed))
-	if got.Model != mixed.Model || got.Thinking != mixed.Thinking ||
-		got.Profile != mixed.Profile || got.Role != mixed.Role ||
-		got.Overrides[routing.RoleTitle] != "ollama/small" {
+	if got.Model != mixed.Model || got.Thinking != mixed.Thinking || got.Role != mixed.Role {
 		t.Fatalf("round trip = %+v, want %+v", got, mixed)
 	}
 }
@@ -214,43 +209,6 @@ default = "ollama/big"
 				t.Fatalf("error = %v, want ErrInvalidSessionRouting", err)
 			}
 		})
-	}
-}
-
-// TestModelOverrideFieldFallsBackToLegacyPreset pins that startup validation
-// and the interactive effort path read model tuning through one lookup. The
-// startup check used to read [models.overrides] alone, so a config whose
-// thinking_options still lived in a legacy [models.presets] entry validated
-// against nil options — which accept any level — while /effort enforced the
-// advertised set on the very next call.
-func TestModelOverrideFieldFallsBackToLegacyPreset(t *testing.T) {
-	opts := &schema.ThinkingOptions{Levels: []string{"low", "high"}}
-
-	// Tuning carried only by the legacy preset: the lookup must find it.
-	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/big": {Provider: "ollama", Model: "big", Thinking: "high", ThinkingOptions: opts},
-	}
-	got := modelOverrideField(cfg, "ollama/big", "ollama/big")
-	if got.ThinkingOptions == nil || !provider.ValidEffortLevel(got.ThinkingOptions, "high") {
-		t.Fatalf("tuning = %+v, want the legacy preset's thinking_options", got)
-	}
-	if provider.ValidEffortLevel(got.ThinkingOptions, "max") {
-		t.Fatal("the preset's advertised levels should reject an unlisted one")
-	}
-
-	// A sparse override wins over the preset for the same model.
-	cfg.Models.Overrides = map[string]routing.ModelOverride{
-		"ollama/big": {Thinking: "low"},
-	}
-	got = modelOverrideField(cfg, "ollama/big", "ollama/big")
-	if got.Thinking != "low" {
-		t.Fatalf("thinking = %q, want the override's low", got.Thinking)
-	}
-
-	// Neither: no tuning at all.
-	if got := modelOverrideField(config.Default(), "ollama/big", "ollama/big"); !got.IsZero() {
-		t.Fatalf("tuning = %+v, want a zero value when nothing configures the model", got)
 	}
 }
 

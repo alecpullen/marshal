@@ -27,7 +27,6 @@ import (
 	"marshal/internal/interaction"
 	"marshal/internal/llm/provider"
 	"marshal/internal/llm/provider/oauthworker"
-	"marshal/internal/llm/routing"
 	"marshal/internal/oauth"
 	"marshal/internal/tools/native"
 	"marshal/internal/trust"
@@ -1674,15 +1673,7 @@ func TestRuntimeFailedReloadKeepsAccessState(t *testing.T) {
 	// configured, so resolution fails before any credential is touched.
 	bad := config.Default()
 	bad.Privacy.RemoteProvidersAllowed = true
-	bad.Profile.Default = "p"
-	bad.Models.Presets = map[string]routing.ModelPreset{
-		"missing/m": {Provider: "missing", Model: "m", LocalOnly: true},
-	}
-	bad.AgentProfiles = map[string]routing.AgentProfile{
-		"p": {Name: "p", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "missing/m"},
-		}},
-	}
+	bad.Models.Default = "missing/m"
 
 	if err := reloadAgentRuntime(ctx, bad, rt); err == nil {
 		t.Fatal("expected the reload to fail")

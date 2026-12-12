@@ -20,9 +20,6 @@ func customAgentsFrame(s *state) *frame {
 			ca := s.cfg.CustomAgents[k]
 			model := ca.Model
 			if model == "" {
-				model = ca.Preset
-			}
-			if model == "" {
 				model = "(no model)"
 			}
 			return fmt.Sprintf("%s  (%s)", k, model)
@@ -92,11 +89,7 @@ func CustomAgentFields(s *State, name string) []*Field {
 	modelField := NewField("custom_agents."+name+".model", "Model", KindPicker)
 	SetFieldDesc(modelField, "model for this custom agent · <provider>/<model>")
 	SetFieldGetStr(modelField, func() string {
-		cur := cfg.CustomAgents[name]
-		if cur.Model != "" {
-			return cur.Model
-		}
-		return cur.Preset
+		return cfg.CustomAgents[name].Model
 	})
 	SetFieldPickOptions(modelField, func() []picker.Item { return modelPickerItems(s, true) })
 	SetFieldPickAllowCustom(modelField, true)
@@ -104,8 +97,6 @@ func CustomAgentFields(s *State, name string) []*Field {
 		ca2 := cfg.CustomAgents[name]
 		return applyModelPick(s, func(ref string) {
 			ca2.Model = ref
-			// A legacy preset reference would fight the new model.
-			ca2.Preset = ""
 			cfg.CustomAgents[name] = ca2
 		}, v)
 	})

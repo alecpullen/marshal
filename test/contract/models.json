@@ -21,27 +21,6 @@
       }
     }
   },
-  "Preset": {
-    "provider": "local",
-    "model": "qwen3-coder",
-    "contextWindow": 131072,
-    "maxOutputTokens": 8192,
-    "toolCalling": "native",
-    "thinking": "high",
-    "temperature": 0.2,
-    "verificationGate": false
-  },
-  "PresetsUpdate": {
-    "presets": {
-      "local/qwen": {
-        "provider": "local",
-        "model": "qwen3-coder"
-      }
-    }
-  },
-  "Binding": {
-    "preset": "local/qwen"
-  },
   "ModelOverride": {
     "contextWindow": 65536,
     "maxOutputTokens": 4096,
@@ -70,16 +49,7 @@
   },
   "RoutingUpdate": {
     "default": "local/qwen3-coder",
-    "fast": "local/qwen3-small",
-    "profiles": {
-      "default": {
-        "implementer": {
-          "preset": "local/qwen"
-        }
-      }
-    },
-    "defaultProfile": "default",
-    "activePreset": "local/qwen"
+    "fast": "local/qwen3-small"
   },
   "ProviderKey": {
     "key": "sk-test-only"
@@ -130,26 +100,7 @@
         }
       ]
     },
-    "presets": {
-      "local/qwen": {
-        "provider": "local",
-        "model": "qwen3-coder"
-      }
-    },
-    "profiles": {
-      "default": {
-        "implementer": {
-          "preset": "local/qwen"
-        }
-      }
-    },
     "customAgents": [],
-    "defaultProfile": "default",
-    "activePreset": "local/qwen",
-    "roles": [
-      "implementer",
-      "reviewer"
-    ],
     "budgets": {
       "dailyUsd": 5,
       "perAgentUsd": 2,

@@ -151,8 +151,7 @@ func (r *Runner) resolveRoute(ctx context.Context, task *Task) (provider.Provide
 	}
 	r.State.SetActiveRoute(session.RouteInfo{
 		Role:             route.Role,
-		Profile:          route.Profile,
-		Preset:           route.Preset.Name,
+		Preset:           route.Preset.Ref(),
 		Provider:         route.Preset.Provider,
 		Model:            route.Preset.Model,
 		LocalOnly:        route.Preset.LocalOnly,
@@ -225,7 +224,7 @@ func (r *Runner) resolveRoute(ctx context.Context, task *Task) (provider.Provide
 // A clamp of a value the preset did not declare (a default pair that the
 // provider then corrected) is silent: there is no user declaration to report,
 // and the resolved value already reaches every consumer.
-func clampNoticeFor(preset routing.ModelPreset, lim *ModelLimits) (key, message string, ok bool) {
+func clampNoticeFor(preset routing.ModelSpec, lim *ModelLimits) (key, message string, ok bool) {
 	if lim == nil || !lim.Clamped || lim.ClampSource != "probe" {
 		return "", "", false
 	}
@@ -235,7 +234,7 @@ func clampNoticeFor(preset routing.ModelPreset, lim *ModelLimits) (key, message 
 		return "", "", false
 	}
 	key = fmt.Sprintf("%s|%s|%s|%d|%d|%d|%d",
-		preset.Name, preset.Provider, preset.Model,
+		preset.Ref(), preset.Provider, preset.Model,
 		lim.PresetWindow, lim.PresetOutput, lim.Window, lim.MaxOutput)
 	// A value equal to the documented locality default came from Marshal's
 	// seeding (Materialize, switchModelPreset, or a config migration), not
@@ -254,15 +253,15 @@ func clampNoticeFor(preset routing.ModelPreset, lim *ModelLimits) (key, message 
 	case windowClamped && outputClamped:
 		message = fmt.Sprintf(
 			"Preset %s %s and %s, but the provider reports %d and %d. Using %d and %d.",
-			preset.Name, windowPhrase, outputPhrase, lim.ProbeWindow, lim.ProbeOutput, lim.Window, lim.MaxOutput)
+			preset.Ref(), windowPhrase, outputPhrase, lim.ProbeWindow, lim.ProbeOutput, lim.Window, lim.MaxOutput)
 	case windowClamped:
 		message = fmt.Sprintf(
 			"Preset %s %s, but the provider reports %d. Using %d.",
-			preset.Name, windowPhrase, lim.ProbeWindow, lim.Window)
+			preset.Ref(), windowPhrase, lim.ProbeWindow, lim.Window)
 	default:
 		message = fmt.Sprintf(
 			"Preset %s %s, but the provider reports %d. Using %d.",
-			preset.Name, outputPhrase, lim.ProbeOutput, lim.MaxOutput)
+			preset.Ref(), outputPhrase, lim.ProbeOutput, lim.MaxOutput)
 	}
 	return key, message, true
 }
@@ -297,7 +296,7 @@ type ModelLimits struct {
 // expanded. The probe is the only clamp source, because it is a statement by
 // the party that enforces the limit; when a provider reports nothing, an
 // oversize prompt is caught by the runner's context-overflow recovery instead.
-func ResolveModelLimits(preset routing.ModelPreset, probe ModelProbe) *ModelLimits {
+func ResolveModelLimits(preset routing.ModelSpec, probe ModelProbe) *ModelLimits {
 	lim := &ModelLimits{
 		Window:       preset.ContextWindow,
 		MaxOutput:    preset.MaxOutputTokens,
@@ -350,7 +349,7 @@ func clampField(cur *int, limit int) bool {
 	return false
 }
 
-func (r *Runner) resolveModelLimits(preset routing.ModelPreset) *ModelLimits {
+func (r *Runner) resolveModelLimits(preset routing.ModelSpec) *ModelLimits {
 	var probe ModelProbe
 	if r.ModelProbe != nil {
 		probe = r.ModelProbe(preset.Provider, preset.Model)

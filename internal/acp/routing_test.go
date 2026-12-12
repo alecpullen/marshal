@@ -103,54 +103,17 @@ func newRoutedSession(t *testing.T, m *SessionManager, work, routing string) (st
 	return id, nil
 }
 
+// rosterRef is the roster's canonical "<provider>/<model>" reference.
+func rosterRef(r RosterRole) string {
+	if r.Provider == "" && r.Model == "" {
+		return ""
+	}
+	return r.Provider + "/" + r.Model
+}
+
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
-}
-
-func TestSessionNewRoutingOverrideShowsInRoster(t *testing.T) {
-	m, work := newRoutingSessionManager(t)
-	id, err := newRoutedSession(t, m, work, `,"routing":{"overrides":{"implementer":"mock/big"}}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roster := rosterFor(t, m, id)
-	if got := roster["implementer"].PresetName; got != "mock/big" {
-		t.Fatalf("implementer preset = %q, want mock/big", got)
-	}
-	if got := roster["reviewer"].PresetName; got != "mock/small" {
-		t.Fatalf("reviewer preset = %q, want mock/small (unchanged)", got)
-	}
-}
-
-func TestSessionNewRoutingProfile(t *testing.T) {
-	m, work := newRoutingSessionManager(t)
-	id, err := newRoutedSession(t, m, work, `,"routing":{"profile":"strong"}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roster := rosterFor(t, m, id)
-	if got := roster["planner"].PresetName; got != "mock/big" {
-		t.Fatalf("planner preset = %q, want mock/big", got)
-	}
-	if roster["planner"].Profile != "strong" {
-		t.Fatalf("profile = %q", roster["planner"].Profile)
-	}
-}
-
-func TestSessionNewRoutingRejectsUnknownNames(t *testing.T) {
-	m, work := newRoutingSessionManager(t)
-	for _, routing := range []string{
-		`,"routing":{"overrides":{"implementer":"mock/nope"}}`,
-		`,"routing":{"overrides":{"not_a_role":"mock/big"}}`,
-		`,"routing":{"profile":"missing"}`,
-	} {
-		_, err := newRoutedSession(t, m, work, routing)
-		rpc, ok := err.(*jsonRPCError)
-		if !ok || rpc.Code != invalidParams {
-			t.Fatalf("routing %s: err = %v, want invalid params", routing, err)
-		}
-	}
 }
 
 func TestSessionNewWithoutRoutingIsUnchanged(t *testing.T) {
@@ -160,7 +123,7 @@ func TestSessionNewWithoutRoutingIsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	roster := rosterFor(t, m, id)
-	if got := roster["implementer"].PresetName; got != "mock/small" || roster["implementer"].Profile != "base" {
+	if got := rosterRef(roster["implementer"]); got != "mock/small" {
 		t.Fatalf("implementer = %+v", roster["implementer"])
 	}
 }

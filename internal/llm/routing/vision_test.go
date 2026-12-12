@@ -55,7 +55,7 @@ func TestResolveVisionLadder(t *testing.T) {
 		}
 		name := fmt.Sprintf("vision=%q/probe=%s/rejected=%t", tc.vision, probe, tc.rejected)
 		t.Run(name, func(t *testing.T) {
-			preset := ModelPreset{Name: "test/" + capable, Model: capable, Vision: tc.vision}
+			preset := ModelSpec{Provider: "test", Model: capable, Vision: tc.vision}
 			vision, forced := resolveVision(preset, tc.probe, tc.rejected)
 			if vision != tc.want || forced != tc.wantForced {
 				t.Fatalf("resolveVision(%q, %s, %t) = (%t, %t), want (%t, %t)",
@@ -68,7 +68,7 @@ func TestResolveVisionLadder(t *testing.T) {
 // TestResolveVisionExplicitOnIsForced asserts vision = "on" is a user
 // decision the runner must not quietly undo by retrying without images.
 func TestResolveVisionExplicitOnIsForced(t *testing.T) {
-	preset := ModelPreset{Name: "local/whisper-large-v3", Model: "whisper-large-v3", Vision: VisionOn}
+	preset := ModelSpec{Provider: "local", Model: "whisper-large-v3", Vision: VisionOn}
 	vision, forced := resolveVision(preset, boolPtr(false), true)
 	if !vision {
 		t.Fatalf("vision = false, want true")
@@ -81,7 +81,7 @@ func TestResolveVisionExplicitOnIsForced(t *testing.T) {
 // TestResolveVisionUnrecognisedModelAttempts asserts the default is
 // attempt: a wrong "off" blocks the feature at first use.
 func TestResolveVisionUnrecognisedModelAttempts(t *testing.T) {
-	preset := ModelPreset{Name: "local/totally-unknown-model", Model: "totally-unknown-model"}
+	preset := ModelSpec{Provider: "local", Model: "totally-unknown-model"}
 	vision, forced := resolveVision(preset, nil, false)
 	if !vision || forced {
 		t.Fatalf("resolveVision = (%t, %t), want (true, false)", vision, forced)
@@ -89,7 +89,7 @@ func TestResolveVisionUnrecognisedModelAttempts(t *testing.T) {
 }
 
 func TestResolveVisionTextOnlyNameRefused(t *testing.T) {
-	preset := ModelPreset{Name: "local/whisper-large-v3", Model: "whisper-large-v3"}
+	preset := ModelSpec{Provider: "local", Model: "whisper-large-v3"}
 	vision, forced := resolveVision(preset, nil, false)
 	if vision || forced {
 		t.Fatalf("resolveVision = (%t, %t), want (false, false)", vision, forced)

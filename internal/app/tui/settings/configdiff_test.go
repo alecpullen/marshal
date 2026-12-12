@@ -60,23 +60,6 @@ func TestConfigDiffAddedProvider(t *testing.T) {
 	}
 }
 
-func TestConfigDiffRemovedPreset(t *testing.T) {
-	before := config.Default()
-	before.Models.Presets = map[string]routing.ModelPreset{
-		"coder": {Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:14b"},
-	}
-	after := config.Default()
-
-	lines := configDiff(before, after)
-	l, ok := findDiff(lines, "Models.Presets.coder.Name")
-	if !ok {
-		t.Fatalf("missing Models.Presets.coder.Name in %v", lines)
-	}
-	if l.Prefix != "-" {
-		t.Fatalf("prefix = %q, want -", l.Prefix)
-	}
-}
-
 func TestConfigDiffMasksAPIKey(t *testing.T) {
 	before := config.Default()
 	after := config.Default()

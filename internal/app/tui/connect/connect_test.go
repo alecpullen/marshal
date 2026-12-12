@@ -31,7 +31,6 @@ import (
 	"marshal/internal/app/tui/textfield"
 	"marshal/internal/credentials"
 	"marshal/internal/llm/provider"
-	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/oauth"
 	"marshal/internal/strutil"
@@ -1532,16 +1531,6 @@ func TestDoneWithoutPreparedResultDoesNotPanic(t *testing.T) {
 	}
 }
 
-// assertNoSetup fails when setup reports anything at all: a wizard that could
-// not run preset setup must propose no managed preset and no provenance.
-func assertNoSetup(t *testing.T, setup acpwire.PresetSetup) {
-	t.Helper()
-	if setup.Prepared != 0 || setup.Matched != 0 || setup.Fallback != 0 ||
-		len(setup.Managed) != 0 || len(setup.Provenance) != 0 {
-		t.Fatalf("Setup = %+v, want the zero value", setup)
-	}
-}
-
 // presetsForSetupGap builds the wizard config the two tests below share: one
 // pre-existing preset plus a provider reporting two models, so "nothing was
 // prepared" and "a preset was added" are distinguishable.
@@ -1550,10 +1539,7 @@ func presetsForSetupGap(t *testing.T) config.Config {
 	cfg := config.Default()
 	deny := false
 	cfg.Privacy.ModelsDevEnrichment = &deny
-	const name = "openai/gpt-4o"
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		name: {Name: name, Provider: "openai", Model: "gpt-4o", ContextWindow: 128000},
-	}
+	cfg.Models.Default = "openai/gpt-4o"
 	cfg.Providers = map[string]config.ProviderConfig{
 		"openai": {Type: "openai", BaseURL: "http://127.0.0.1:1"},
 	}
@@ -1571,10 +1557,6 @@ func (failingPrepareHost) ProviderTemplates() []acpwire.ProviderTemplate { retur
 
 func (failingPrepareHost) ProbeModel(context.Context, string, config.ProviderConfig, string) (acpwire.ModelCapabilities, error) {
 	return acpwire.ModelCapabilities{}, nil
-}
-
-func (failingPrepareHost) PreparePresets(context.Context, config.Config, string, string, []schema.ModelInfo) (map[string]routing.ModelPreset, acpwire.PresetSetup, error) {
-	return nil, acpwire.PresetSetup{}, errors.New("preset setup failed")
 }
 
 // ── Auth/browser dependency injection ────────────────────────────────

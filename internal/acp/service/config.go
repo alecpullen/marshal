@@ -2,17 +2,14 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
 	"strings"
 
-	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/llm/routing"
-	"marshal/internal/llm/schema"
 	"marshal/internal/strutil"
 )
 
@@ -152,21 +149,6 @@ func (h *Host) SaveUserProviders(ctx context.Context, providers, baseline map[st
 	return nil
 }
 
-// SaveUserPresets writes the user config's [models.presets] section, merged
-// against baseline, then refreshes the session's layers.
-func (h *Host) SaveUserPresets(ctx context.Context, presets, baseline map[string]routing.ModelPreset) error {
-	path, err := userConfigPath(h.clientDeps())
-	if err != nil {
-		return err
-	}
-	if err := config.SaveUserConfigPresets(path, presets, baseline); err != nil {
-		return err
-	}
-	h.reportConfigWrite(path)
-	refreshLayers(h.currentState(), h.currentReloadLayers())
-	return nil
-}
-
 // SaveUserModelOverrides writes the user config's sparse [models.overrides]
 // table, merged against baseline, then refreshes the session's layers. Zero
 // entries are pruned on the way out, so a reset removes the key.
@@ -223,23 +205,6 @@ func (h *Host) SaveProviderKey(ctx context.Context, name, key string) error {
 // currentReloadLayers is the host's layer reloader, or nil when it has none.
 func (h *Host) currentReloadLayers() func() (config.Layers, bool) {
 	return h.clientDeps().ReloadLayers
-}
-
-// PreparePresets is a compatibility stub. Model presets were replaced by the
-// flat [models] slots and the sparse [models.overrides] table, so there is
-// nothing left to bulk-prepare: the connect wizard writes its chosen
-// "<provider>/<model>" straight into models.default. The wire method and its
-// callers still exist until they are removed, so this reports an empty setup
-// and returns the config's presets unchanged.
-func (h *Host) PreparePresets(ctx context.Context, cfg config.Config, providerName, baseURL string, models []schema.ModelInfo) (map[string]routing.ModelPreset, acpwire.PresetSetup, error) {
-	return cfg.Models.Presets, acpwire.PresetSetup{}, nil
-}
-
-// SaveProvenance is a compatibility stub: without bulk-prepared presets there
-// is no models.dev provenance sidecar to write. It accepts and discards the
-// payload until the wire method is removed.
-func (h *Host) SaveProvenance(ctx context.Context, provenance json.RawMessage) error {
-	return nil
 }
 
 // Config is the session's live config, its secrets masked (C3). A closed

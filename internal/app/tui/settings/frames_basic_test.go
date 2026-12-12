@@ -7,7 +7,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"marshal/internal/app/config"
-	"marshal/internal/llm/routing"
 )
 
 // kp is a single-rune key helper.
@@ -282,11 +281,6 @@ func TestEveryLeafFieldHasADescription(t *testing.T) {
 		s.cfg.Providers = map[string]config.ProviderConfig{}
 	}
 	s.cfg.Providers["test-provider"] = config.ProviderConfig{Type: "openai_compatible"}
-	s.cfg.Models.Presets["test-preset"] = routing.ModelPreset{Name: "test-preset"}
-	if s.cfg.AgentProfiles == nil {
-		s.cfg.AgentProfiles = map[string]routing.AgentProfile{}
-	}
-	s.cfg.AgentProfiles["test-profile"] = routing.AgentProfile{Name: "test-profile", Roles: map[routing.AgentRole]routing.RoleBinding{}}
 	s.cfg.Hooks.Entries = append(s.cfg.Hooks.Entries, config.HookConfig{Event: "pre_tool"})
 	s.cfg.Permissions.Rules = append(s.cfg.Permissions.Rules, config.PermissionRule{Permission: "shell", Pattern: "*", Action: "confirm"})
 	s.cfg.MCP.Servers["test-server"] = config.MCPServerConfig{Command: "test", Args: []string{"arg1"}, Env: map[string]string{"KEY": "val"}}

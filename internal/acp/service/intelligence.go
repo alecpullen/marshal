@@ -53,25 +53,25 @@ func indexCheck(database *db.DB, projectID int64) acpwire.IntelligenceCheck {
 }
 
 func embeddingsConfigured(cfg config.Config) bool {
-	return cfg.Indexing.EmbeddingPreset != "" || cfg.Indexing.UseEmbeddings
+	return cfg.Indexing.EmbeddingModel != "" || cfg.Indexing.UseEmbeddings
 }
 
 func embeddingsCheck(cfg config.Config, database *db.DB, projectID int64) acpwire.IntelligenceCheck {
 	if !embeddingsConfigured(cfg) {
-		return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "off", Detail: "semantic search disabled — set indexing.embedding_preset"}
+		return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "off", Detail: "semantic search disabled — set indexing.embedding_model"}
 	}
 	n := 0
 	if database != nil {
 		n, _ = database.CountEmbeddedChunks(projectID)
 	}
-	preset := cfg.Indexing.EmbeddingPreset
-	if preset == "" {
-		preset = "use_embeddings"
+	model := cfg.Indexing.EmbeddingModel
+	if model == "" {
+		model = "use_embeddings"
 	}
 	if n == 0 {
-		return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "warn", Detail: "configured (" + preset + ") but no embeddings written yet"}
+		return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "warn", Detail: "configured (" + model + ") but no embeddings written yet"}
 	}
-	return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "ok", Detail: fmt.Sprintf("%d embedded chunks (%s)", n, preset)}
+	return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "ok", Detail: fmt.Sprintf("%d embedded chunks (%s)", n, model)}
 }
 
 func lspCheck(cfg config.Config) acpwire.IntelligenceCheck {

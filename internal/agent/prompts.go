@@ -201,12 +201,7 @@ const cheapThreshold = 100
 // deployment — render no price fact at all: saying "no cost data" on every
 // unknown model distinguished nothing and only spent prefix tokens.
 func pricingNote(provider, model string, ov routing.ModelOverride, local bool) string {
-	r := pricing.Lookup(routing.ModelPreset{
-		Provider:  provider,
-		Model:     model,
-		LocalOnly: local,
-		Pricing:   ov.Pricing,
-	}, nil)
+	r := pricing.Lookup(provider, model, ov.Pricing, nil)
 	if r.InputPerMTokCents+r.OutputPerMTokCents == 0 {
 		return ""
 	}
@@ -309,14 +304,6 @@ func RenderAgentRosterWithDiscovered(cfg config.Config, discovered map[string][]
 		for _, name := range agentNames {
 			agent := cfg.CustomAgents[name]
 			model := agent.Model
-			if model == "" {
-				// A legacy preset reference still resolves, so it is still worth
-				// naming until the config is migrated.
-				model = agent.Preset
-				if p, ok := cfg.Models.Presets[model]; ok && p.Provider != "" && p.Model != "" {
-					model = p.Provider + "/" + p.Model
-				}
-			}
 			fmt.Fprintf(&b, "- %s (%s)", name, model)
 			if agent.SystemPrompt != "" {
 				desc := agent.SystemPrompt

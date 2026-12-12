@@ -453,7 +453,7 @@ func TestBudgetLineDoesNotBreakPrefixStability(t *testing.T) {
 	}
 	r := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
 	r.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Model: "test-model", ContextWindow: 65536, MaxOutputTokens: 8192},
+		Preset: routing.ModelSpec{Provider: "test", Model: "test-model", ContextWindow: 65536, MaxOutputTokens: 8192},
 	}}
 	r.NativeTools = true
 	r.SetForceClass(string(ClassEdit))

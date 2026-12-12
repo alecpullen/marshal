@@ -1998,20 +1998,7 @@ const _settingsModels = ModelsConfig(
       ),
     ],
   },
-  presets: {
-    'local/qwen': Preset(
-      provider: 'local',
-      model: 'qwen3-coder',
-      contextWindow: 131072,
-    ),
-  },
-  profiles: {
-    'default': {'implementer': Binding(preset: 'local/qwen')},
-  },
   customAgents: [],
-  defaultProfile: 'default',
-  activePreset: 'local/qwen',
-  roles: ['implementer', 'reviewer'],
   budgets: Budgets(
     dailyUSD: 5,
     perAgentUSD: 2,

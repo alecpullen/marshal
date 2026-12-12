@@ -461,23 +461,12 @@ func TestLoadParsesAgentSection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load returned error: %v", err)
 	}
-	// The [agent] provider/model pair is deprecated: Load migrates it into a
-	// preset plus a single-model profile. What this test guards is that the
-	// section is still understood, not that the old shape survives.
-	const presetName = "ollama/qwen2.5-coder:14b"
-	preset, ok := cfg.Models.Presets[presetName]
-	if !ok {
-		t.Fatalf("no preset %q after migration; presets = %v", presetName, cfg.Models.Presets)
-	}
-	if preset.Provider != "ollama" || preset.Model != "qwen2.5-coder:14b" {
-		t.Fatalf("preset = %s/%s, want ollama/qwen2.5-coder:14b", preset.Provider, preset.Model)
-	}
-	profile, ok := cfg.AgentProfiles[cfg.Profile.Default]
-	if !ok {
-		t.Fatalf("default profile %q does not exist", cfg.Profile.Default)
-	}
-	if got := profile.Roles[routing.RoleImplementer].Preset; got != presetName {
-		t.Fatalf("implementer bound to %q, want %q", got, presetName)
+	// The [agent] provider/model pair is deprecated: Load folds it onto the
+	// default model slot. What this test guards is that the section is still
+	// understood, not that the old shape survives.
+	const want = "ollama/qwen2.5-coder:14b"
+	if got := cfg.Models.Default; got != want {
+		t.Fatalf("models.default = %q, want %q", got, want)
 	}
 }
 
@@ -908,15 +897,12 @@ reasoning_history = "final_answers"
 	if got := cfg.Providers["ollama"].ReasoningField; got != "off" {
 		t.Fatalf("Loaded ReasoningField = %q, want off", got)
 	}
-	if got := cfg.Models.Presets["ollama/qwen2.5-coder:14b"].ReasoningHistory; got != "final_answers" {
+	if got := cfg.Models.Overrides["ollama/qwen2.5-coder:14b"].ReasoningHistory; got != "final_answers" {
 		t.Fatalf("Loaded ReasoningHistory = %q, want final_answers", got)
 	}
 
 	if err := SaveUserConfigProviders(path, cfg.Providers); err != nil {
 		t.Fatalf("SaveUserConfigProviders: %v", err)
-	}
-	if err := SaveUserConfigPresets(path, cfg.Models.Presets); err != nil {
-		t.Fatalf("SaveUserConfigPresets: %v", err)
 	}
 
 	reloaded, err := Load(LoadOptions{HomeDir: home, WorkingDir: work})
@@ -926,7 +912,7 @@ reasoning_history = "final_answers"
 	if got := reloaded.Providers["ollama"].ReasoningField; got != "off" {
 		t.Fatalf("reloaded ReasoningField = %q, want off", got)
 	}
-	if got := reloaded.Models.Presets["ollama/qwen2.5-coder:14b"].ReasoningHistory; got != "final_answers" {
+	if got := reloaded.Models.Overrides["ollama/qwen2.5-coder:14b"].ReasoningHistory; got != "final_answers" {
 		t.Fatalf("reloaded ReasoningHistory = %q, want final_answers", got)
 	}
 }
@@ -1145,22 +1131,26 @@ max_repo_context_tokens = 48000
 		t.Fatalf("Load returned error: %v", err)
 	}
 
-	// The legacy key "coder" is migrated to "ollama/qwen2.5-coder:14b" by
-	// the merge path. Profile bindings are rewritten to the canonical key
-	// in the same pass.
-	preset := cfg.Models.Presets["ollama/qwen2.5-coder:14b"]
-	if preset.Provider != "ollama" || preset.Model != "qwen2.5-coder:14b" || !preset.LocalOnly {
-		t.Fatalf("preset ollama/qwen2.5-coder:14b = %#v", preset)
+	// The legacy key "coder" is migrated to "ollama/qwen2.5-coder:14b", and
+	// the preset's tuning becomes that model's sparse override entry.
+	if got := cfg.Models.Default; got != "ollama/qwen2.5-coder:14b" {
+		t.Fatalf("models.default = %q, want ollama/qwen2.5-coder:14b", got)
 	}
-	if preset.ContextWindow != 32768 || preset.MaxOutputTokens != 4096 {
-		t.Fatalf("preset numeric fields = %#v", preset)
+	ov := cfg.Models.Overrides["ollama/qwen2.5-coder:14b"]
+	// context_window differs from the locality default (8192), so it survives
+	// as a sparse entry; max_output_tokens = 4096 IS the locality default, so
+	// migration prunes it as boilerplate rather than restating it.
+	if ov.ContextWindow != 32768 {
+		t.Fatalf("override context_window = %d, want 32768", ov.ContextWindow)
 	}
-	if preset.Temperature == nil || *preset.Temperature != 0.1 {
-		t.Fatalf("preset temperature = %v, want 0.1 parsed from TOML", preset.Temperature)
+	if ov.MaxOutputTokens != 0 {
+		t.Fatalf("override max_output_tokens = %d, want it pruned as the locality default", ov.MaxOutputTokens)
 	}
-	profile := cfg.AgentProfiles["local_balanced"]
-	if profile.Roles[routing.RoleRepoScout].Preset != "ollama/qwen2.5-coder:14b" || profile.Roles[routing.RoleImplementer].Preset != "ollama/qwen2.5-coder:14b" {
-		t.Fatalf("profile roles = %#v", profile.Roles)
+	if ov.ToolCalling != "json" {
+		t.Fatalf("override tool_calling = %q, want json", ov.ToolCalling)
+	}
+	if ov.Temperature == nil || *ov.Temperature != 0.1 {
+		t.Fatalf("override temperature = %v, want 0.1 parsed from TOML", ov.Temperature)
 	}
 	budget := cfg.Agents[routing.RoleImplementer].Context
 	if budget.MaxRepoContextTokens != 48000 {
@@ -1183,9 +1173,9 @@ verification_gate = true
 		t.Fatalf("Load returned error: %v", err)
 	}
 
-	preset := cfg.Models.Presets["ollama/qwen2.5-coder:14b"]
-	if preset.VerificationGate == nil || !*preset.VerificationGate {
-		t.Fatalf("preset verification_gate = %v, want pointer to true", preset.VerificationGate)
+	ov := cfg.Models.Overrides["ollama/qwen2.5-coder:14b"]
+	if ov.VerificationGate == nil || !*ov.VerificationGate {
+		t.Fatalf("override verification_gate = %v, want pointer to true", ov.VerificationGate)
 	}
 	// A preset that omits the key must stay nil (falls back to global).
 	home2 := t.TempDir()
@@ -1199,8 +1189,8 @@ model = "qwen2.5-coder:14b"
 	if err != nil {
 		t.Fatalf("Load (no key) returned error: %v", err)
 	}
-	if p2 := cfg2.Models.Presets["ollama/qwen2.5-coder:14b"]; p2.VerificationGate != nil {
-		t.Fatalf("preset verification_gate = %v, want nil when key is absent", *p2.VerificationGate)
+	if p2 := cfg2.Models.Overrides["ollama/qwen2.5-coder:14b"]; p2.VerificationGate != nil {
+		t.Fatalf("override verification_gate = %v, want nil when key is absent", *p2.VerificationGate)
 	}
 }
 
@@ -1242,17 +1232,14 @@ max_repo_context_tokens = 48000
 	if err != nil {
 		t.Fatalf("Load returned error: %v", err)
 	}
-	// Legacy keys "coder" and "fast" are migrated to canonical form.
-	if cfg.Models.Presets["lmstudio/project"].Provider != "lmstudio" || cfg.Models.Presets["lmstudio/project"].Model != "project" {
-		t.Fatalf("coder preset (now lmstudio/project) = %#v", cfg.Models.Presets["lmstudio/project"])
+	// Legacy keys "coder" and "fast" are migrated to canonical form: the
+	// active preset decides the default slot, and the fast binding the fast
+	// slot.
+	if cfg.Models.Default != "lmstudio/project" {
+		t.Fatalf("models.default = %q, want lmstudio/project", cfg.Models.Default)
 	}
-	if cfg.Models.Presets["ollama/fast"].Model != "fast" {
-		t.Fatalf("fast preset (now ollama/fast) missing: %#v", cfg.Models.Presets)
-	}
-	// Profile bindings are rewritten to the canonical keys by the merge
-	// path's legacy rename pass.
-	if cfg.AgentProfiles["local_balanced"].Roles[routing.RoleRepoScout].Preset != "ollama/fast" {
-		t.Fatalf("profile = %#v", cfg.AgentProfiles["local_balanced"])
+	if cfg.Models.Fast != "ollama/fast" {
+		t.Fatalf("models.fast = %q, want ollama/fast", cfg.Models.Fast)
 	}
 	if cfg.Agents[routing.RoleImplementer].Context.MaxRepoContextTokens != 48000 {
 		t.Fatalf("implementer budget = %#v", cfg.Agents[routing.RoleImplementer].Context)
@@ -1657,26 +1644,6 @@ func TestApprovalModeDefault(t *testing.T) {
 	}
 }
 
-func TestAgentProfilesDecodeRoleKeys(t *testing.T) {
-	work := t.TempDir()
-	writeFile(t, work+"/.marshal/config.toml", `
-[agent_profiles.mine]
-router = "fast"
-sdd_branch_reviewer = "big"
-`)
-	cfg, err := Load(LoadOptions{HomeDir: work, WorkingDir: work})
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := cfg.AgentProfiles["mine"]
-	if p.Roles[routing.RoleRouter].Preset != "fast" {
-		t.Errorf("router role = %+v", p.Roles[routing.RoleRouter])
-	}
-	if p.Roles[routing.RoleSDDBranchReviewer].Preset != "big" {
-		t.Errorf("sdd_branch_reviewer role = %+v", p.Roles[routing.RoleSDDBranchReviewer])
-	}
-}
-
 func TestSDDConfigProductionFieldsMerge(t *testing.T) {
 	cfg := Default()
 	if cfg.SDD.VerifyTimeoutMS != 300000 {
@@ -2005,25 +1972,10 @@ repo_scout = "coder"
 		t.Fatalf("Load returned error: %v", err)
 	}
 
-	// The legacy key "coder" must be migrated to "ollama/qwen2.5-coder:14b".
-	if _, ok := cfg.Models.Presets["coder"]; ok {
-		t.Fatal("legacy key 'coder' should not exist in presets")
-	}
-	preset := cfg.Models.Presets["ollama/qwen2.5-coder:14b"]
-	if preset.Provider != "ollama" || preset.Model != "qwen2.5-coder:14b" {
-		t.Fatalf("migrated preset = %#v", preset)
-	}
-	if preset.Name != "ollama/qwen2.5-coder:14b" {
-		t.Fatalf("migrated preset Name = %q, want ollama/qwen2.5-coder:14b", preset.Name)
-	}
-
-	// Profile bindings must be rewritten to the canonical key.
-	profile := cfg.AgentProfiles["dev"]
-	if profile.Roles[routing.RoleImplementer].Preset != "ollama/qwen2.5-coder:14b" {
-		t.Fatalf("implementer binding = %q, want ollama/qwen2.5-coder:14b", profile.Roles[routing.RoleImplementer].Preset)
-	}
-	if profile.Roles[routing.RoleRepoScout].Preset != "ollama/qwen2.5-coder:14b" {
-		t.Fatalf("repo_scout binding = %q, want ollama/qwen2.5-coder:14b", profile.Roles[routing.RoleRepoScout].Preset)
+	// The legacy key "coder" is migrated to "ollama/qwen2.5-coder:14b" and
+	// folded onto the default model slot.
+	if cfg.Models.Default != "ollama/qwen2.5-coder:14b" {
+		t.Fatalf("models.default = %q, want ollama/qwen2.5-coder:14b", cfg.Models.Default)
 	}
 
 	// The migrated config must satisfy Resolve("edit") without error.

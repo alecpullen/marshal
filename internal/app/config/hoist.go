@@ -119,7 +119,7 @@ func hoistProjectGlobals(userPath, projectPath string, userFile, projectFile *co
 		}
 
 		for name, p := range projectFile.Models.Presets {
-			var u routing.ModelPreset
+			var u routing.ModelSpec
 			var ok bool
 			if userFile.Models != nil {
 				u, ok = userFile.Models.Presets[name]
@@ -129,7 +129,7 @@ func hoistProjectGlobals(userPath, projectPath string, userFile, projectFile *co
 					userFile.Models = &fileModels{}
 				}
 				if userFile.Models.Presets == nil {
-					userFile.Models.Presets = map[string]routing.ModelPreset{}
+					userFile.Models.Presets = map[string]routing.ModelSpec{}
 				}
 				userFile.Models.Presets[name] = hoistNormalizedPreset(name, p)
 				delete(projectFile.Models.Presets, name)
@@ -208,8 +208,7 @@ func providerFieldsEqual(a, b ProviderConfig) bool {
 // pair-only case (no stored provider/model) is filled from the canonical
 // "<provider>/<model>" key; a legacy non-canonical key keeps its stored
 // provider/model so the merge-time legacy rename still applies.
-func hoistNormalizedPreset(name string, p routing.ModelPreset) routing.ModelPreset {
-	p.Name = name
+func hoistNormalizedPreset(name string, p routing.ModelSpec) routing.ModelSpec {
 	if p.Provider == "" && p.Model == "" {
 		p.Provider, p.Model, _ = strings.Cut(name, "/")
 	}

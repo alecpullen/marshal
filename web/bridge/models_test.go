@@ -15,10 +15,8 @@ func TestModelsRoutesProxyToConfigMethods(t *testing.T) {
 	}{
 		{"providers", http.MethodPut, "/api/models/providers", "config/set_providers",
 			map[string]any{"providers": map[string]any{"ollama": map[string]any{"base_url": "http://x"}}}, "providers"},
-		{"presets", http.MethodPut, "/api/models/presets", "config/set_presets",
-			map[string]any{"presets": map[string]any{"fast": map[string]any{"model": "m"}}}, "presets"},
 		{"routing", http.MethodPut, "/api/models/routing", "config/set_routing",
-			map[string]any{"profiles": map[string]any{}, "defaultProfile": "d", "activePreset": "fast"}, "routing"},
+			map[string]any{"default": "local/qwen"}, "routing"},
 		{"overrides", http.MethodPut, "/api/models/overrides", "config/set_overrides",
 			map[string]any{"overrides": map[string]any{"local/qwen": map[string]any{"thinking": "high"}}}, "overrides"},
 	} {
@@ -88,11 +86,11 @@ func TestModelsOverridesRouteProxiesToConfigSetOverrides(t *testing.T) {
 
 func TestModelsGetAndProbeProxy(t *testing.T) {
 	s, _, agent := libraryServer(t)
-	agent.results["config/get"] = map[string]any{"providers": map[string]any{}, "roles": []string{"implementer"}}
+	agent.results["config/get"] = map[string]any{"providers": map[string]any{}, "customAgents": []string{}}
 	agent.results["config/probe_provider"] = map[string]any{"models": []map[string]any{{"id": "m1"}}}
 
 	rec := doReq(t, s, http.MethodGet, "/api/models", nil, nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "implementer") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "customAgents") {
 		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(t, s, http.MethodPost, "/api/models/probe", map[string]any{"name": "ollama"}, nil)
@@ -131,13 +129,13 @@ func TestModelsKeyIsProxiedButNeverAudited(t *testing.T) {
 func TestModelsAgentRefusalIs400(t *testing.T) {
 	s, f, agent := libraryServer(t)
 	agent.handler = func(m string, _ json.RawMessage) (any, *rpcError, bool) {
-		if m == "config/set_presets" {
-			return nil, &rpcError{Code: -32602, Message: "preset fast: unknown model"}, true
+		if m == "config/set_routing" {
+			return nil, &rpcError{Code: -32602, Message: "model ghost/x: unknown provider"}, true
 		}
 		return nil, nil, false
 	}
-	rec := doReq(t, s, http.MethodPut, "/api/models/presets", map[string]any{"presets": map[string]any{}}, nil)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "unknown model") {
+	rec := doReq(t, s, http.MethodPut, "/api/models/routing", map[string]any{"default": "ghost/x"}, nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "unknown provider") {
 		t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
 	}
 	if findEvent(auditTail(t, f), AuditModelsChanged) != nil {

@@ -25,7 +25,7 @@ func newEffortTestRunner(t *testing.T, state *session.State, p *agenttest.Script
 	r.NativeTools = true
 	r.SetForceClass(string(ClassEdit))
 	r.RouteResolver = &staticResolver{route: routing.Route{
-		Preset: routing.ModelPreset{Name: "test", Provider: "scripted", Model: "test-model", Thinking: presetThinking},
+		Preset: routing.ModelSpec{Provider: "scripted", Model: "test-model", Thinking: presetThinking},
 	}}
 	return r
 }

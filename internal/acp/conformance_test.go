@@ -2,7 +2,6 @@ package acp
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"reflect"
@@ -39,12 +38,9 @@ type hostSeam interface {
 	LoginProvider(ctx context.Context, name string, show func(url string)) error
 	SaveUserValue(ctx context.Context, tomlPath string, value any) error
 	SaveUserProviders(ctx context.Context, providers, baseline map[string]config.ProviderConfig, renamed map[string]string) error
-	SaveUserPresets(ctx context.Context, presets, baseline map[string]routing.ModelPreset) error
 	SaveUserModelOverrides(ctx context.Context, overrides, baseline map[string]routing.ModelOverride) error
 	SaveUserModels(ctx context.Context, models config.ModelsConfig, embeddingModel string, baseline map[string]routing.ModelOverride) error
 	SaveProviderKey(ctx context.Context, name, key string) error
-	PreparePresets(ctx context.Context, cfg config.Config, provider, baseURL string, models []schema.ModelInfo) (map[string]routing.ModelPreset, acpwire.PresetSetup, error)
-	SaveProvenance(ctx context.Context, provenance json.RawMessage) error
 	ListSessions(ctx context.Context, cwd string, limit int) ([]acpwire.SessionEntry, error)
 }
 

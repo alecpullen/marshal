@@ -141,43 +141,6 @@ func keySourceOf(pc config.ProviderConfig) string {
 	return "none"
 }
 
-// presetWire is a model preset as clients see it.
-type presetWire struct {
-	Provider         string   `json:"provider"`
-	Model            string   `json:"model"`
-	ContextWindow    int      `json:"contextWindow,omitempty"`
-	MaxOutputTokens  int      `json:"maxOutputTokens,omitempty"`
-	ToolCalling      string   `json:"toolCalling,omitempty"`
-	LocalOnly        bool     `json:"localOnly,omitempty"`
-	Thinking         string   `json:"thinking,omitempty"`
-	Temperature      *float64 `json:"temperature,omitempty"`
-	VerificationGate *bool    `json:"verificationGate,omitempty"`
-}
-
-func presetToWire(p routing.ModelPreset) presetWire {
-	return presetWire{
-		Provider: p.Provider, Model: p.Model, ContextWindow: p.ContextWindow,
-		MaxOutputTokens: p.MaxOutputTokens, ToolCalling: p.ToolCalling,
-		LocalOnly: p.LocalOnly, Thinking: p.Thinking, Temperature: p.Temperature,
-		VerificationGate: p.VerificationGate,
-	}
-}
-
-func (w presetWire) applyTo(p routing.ModelPreset) routing.ModelPreset {
-	p.Provider, p.Model = w.Provider, w.Model
-	// Limits are omitempty on the wire, so a client that leaves a limit
-	// blank sends 0; that must not zero-fill an explicit preset value.
-	if w.ContextWindow != 0 {
-		p.ContextWindow = w.ContextWindow
-	}
-	if w.MaxOutputTokens != 0 {
-		p.MaxOutputTokens = w.MaxOutputTokens
-	}
-	p.ToolCalling, p.LocalOnly, p.Thinking = w.ToolCalling, w.LocalOnly, w.Thinking
-	p.Temperature, p.VerificationGate = w.Temperature, w.VerificationGate
-	return p
-}
-
 // modelOverrideWire is one sparse per-model override as clients see it,
 // keyed by canonical "<provider>/<model>". Every field is optional; a zero
 // entry deletes the key. ThinkingOptions and Pricing are deliberately absent:
@@ -240,11 +203,6 @@ type discoveredModelWire struct {
 	ThinkingLevels  []string `json:"thinkingLevels,omitempty"`
 }
 
-type bindingWire struct {
-	Preset      string `json:"preset,omitempty"`
-	CustomAgent string `json:"customAgent,omitempty"`
-}
-
 type budgetsWire struct {
 	DailyUSD    float64 `json:"dailyUsd"`
 	PerAgentUSD float64 `json:"perAgentUsd"`
@@ -269,14 +227,9 @@ type ConfigGetResult struct {
 	// provider name. An entry outlives its TTL: a picker shows a stale list
 	// rather than none.
 	Discovered map[string][]discoveredModelWire `json:"discovered"`
-	// Deprecated: the preset-era fields, served until M6.
-	Presets        map[string]presetWire             `json:"presets"`
-	Profiles       map[string]map[string]bindingWire `json:"profiles"`
-	CustomAgents   []string                          `json:"customAgents"`
-	DefaultProfile string                            `json:"defaultProfile"`
-	ActivePreset   string                            `json:"activePreset"`
-	Roles          []string                          `json:"roles"`
-	Budgets        budgetsWire                       `json:"budgets"`
+	// CustomAgents names the configured custom agents.
+	CustomAgents []string    `json:"customAgents"`
+	Budgets      budgetsWire `json:"budgets"`
 }
 
 // discoveredModels reads the on-disk model cache and returns each configured
@@ -318,15 +271,10 @@ func (m *ConfigManager) snapshot(cfg config.Config) ConfigGetResult {
 			Reviewer:  cfg.Models.Reviewer,
 			Embedding: cfg.Indexing.EmbeddingModel,
 		},
-		Overrides:      map[string]modelOverrideWire{},
-		Discovered:     m.discoveredModels(cfg),
-		Presets:        map[string]presetWire{},
-		Profiles:       map[string]map[string]bindingWire{},
-		CustomAgents:   []string{},
-		DefaultProfile: cfg.Profile.Default,
-		ActivePreset:   cfg.Profile.ActivePreset,
-		Roles:          []string{},
-		Budgets:        budgetsToWire(cfg.Budgets),
+		Overrides:    map[string]modelOverrideWire{},
+		Discovered:   m.discoveredModels(cfg),
+		CustomAgents: []string{},
+		Budgets:      budgetsToWire(cfg.Budgets),
 	}
 	for name, pc := range cfg.Providers {
 		src := keySourceOf(pc)
@@ -335,23 +283,10 @@ func (m *ConfigManager) snapshot(cfg config.Config) ConfigGetResult {
 	for ref, o := range cfg.Models.Overrides {
 		res.Overrides[ref] = overrideToWire(o)
 	}
-	for name, p := range cfg.Models.Presets {
-		res.Presets[name] = presetToWire(p)
-	}
-	for name, prof := range cfg.AgentProfiles {
-		roles := map[string]bindingWire{}
-		for role, b := range prof.Roles {
-			roles[string(role)] = bindingWire{b.Preset, b.CustomAgent}
-		}
-		res.Profiles[name] = roles
-	}
 	for name := range cfg.CustomAgents {
 		res.CustomAgents = append(res.CustomAgents, name)
 	}
 	sort.Strings(res.CustomAgents)
-	for _, r := range routing.AllRoles {
-		res.Roles = append(res.Roles, string(r))
-	}
 	return res
 }
 
@@ -469,55 +404,6 @@ func (m *ConfigManager) SetProviderKey(ctx context.Context, params json.RawMessa
 	return map[string]any{}, nil
 }
 
-// SetPresets handles config/set_presets.
-func (m *ConfigManager) SetPresets(ctx context.Context, params json.RawMessage) (any, error) {
-	var p struct {
-		Presets map[string]json.RawMessage `json:"presets"`
-	}
-	if err := decodeParams(params, &p, "config/set_presets"); err != nil {
-		return nil, invalidParamsError("%v", err)
-	}
-	if p.Presets == nil {
-		return nil, invalidParamsError("config/set_presets requires presets")
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	cfg, err := m.load()
-	if err != nil {
-		return nil, serverErrorf("load config: %v", err)
-	}
-	updated, deleted, err := mergeEntries(p.Presets,
-		func(name string) (presetWire, bool) {
-			pr, ok := cfg.Models.Presets[name]
-			return presetToWire(pr), ok
-		},
-		func() presetWire { return presetWire{} })
-	if err != nil {
-		return nil, err
-	}
-	next := map[string]routing.ModelPreset{}
-	for name, pr := range cfg.Models.Presets {
-		next[name] = pr
-	}
-	for _, name := range deleted {
-		delete(next, name)
-	}
-	for name, w := range updated {
-		if _, ok := cfg.Providers[w.Provider]; !ok {
-			return nil, invalidParamsError("preset %q: unknown provider %q", name, w.Provider)
-		}
-		if w.Model == "" {
-			return nil, invalidParamsError("preset %q: model is required", name)
-		}
-		next[name] = w.applyTo(next[name])
-	}
-	if err := config.SaveUserConfigPresets(m.path(), next); err != nil {
-		return nil, serverErrorf("save presets: %v", err)
-	}
-	m.reportWrite()
-	return map[string]any{}, nil
-}
-
 // SetRouting handles config/set_routing. Omitted fields keep their values.
 // The direct-model slots (default, fast, reviewer, embedding) are the flat
 // surface: an empty string clears an optional slot, and a non-empty one must
@@ -525,13 +411,10 @@ func (m *ConfigManager) SetPresets(ctx context.Context, params json.RawMessage) 
 // M6.
 func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
-		Default        *string                           `json:"default"`
-		Fast           *string                           `json:"fast"`
-		Reviewer       *string                           `json:"reviewer"`
-		Embedding      *string                           `json:"embedding"`
-		Profiles       map[string]map[string]bindingWire `json:"profiles"`
-		DefaultProfile *string                           `json:"defaultProfile"`
-		ActivePreset   *string                           `json:"activePreset"`
+		Default   *string `json:"default"`
+		Fast      *string `json:"fast"`
+		Reviewer  *string `json:"reviewer"`
+		Embedding *string `json:"embedding"`
 	}
 	if err := decodeParams(params, &p, "config/set_routing"); err != nil {
 		return nil, invalidParamsError("%v", err)
@@ -586,61 +469,11 @@ func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) 
 		cfg.Indexing.EmbeddingModel = *p.Embedding
 		slotsChanged = true
 	}
-	if p.Profiles != nil {
-		known := map[routing.AgentRole]bool{routing.RoleFast: true, routing.RoleEmbedding: true}
-		for _, r := range routing.AllRoles {
-			known[r] = true
-		}
-		profiles := map[string]routing.AgentProfile{}
-		for name, roles := range p.Profiles {
-			prof := routing.AgentProfile{Name: name, Roles: map[routing.AgentRole]routing.RoleBinding{}}
-			for role, b := range roles {
-				if !known[routing.AgentRole(role)] {
-					return nil, invalidParamsError("profile %q: unknown role %q", name, role)
-				}
-				if (b.Preset == "") == (b.CustomAgent == "") {
-					return nil, invalidParamsError("profile %q role %q: set exactly one of preset or customAgent", name, role)
-				}
-				if b.Preset != "" {
-					if _, ok := cfg.Models.Presets[b.Preset]; !ok {
-						return nil, invalidParamsError("profile %q role %q: unknown preset %q", name, role, b.Preset)
-					}
-				} else if _, ok := cfg.CustomAgents[b.CustomAgent]; !ok {
-					return nil, invalidParamsError("profile %q role %q: unknown custom agent %q", name, role, b.CustomAgent)
-				}
-				prof.Roles[routing.AgentRole(role)] = routing.RoleBinding{Preset: b.Preset, CustomAgent: b.CustomAgent}
-			}
-			profiles[name] = prof
-		}
-		cfg.AgentProfiles = profiles
-	}
-	if p.DefaultProfile != nil {
-		if *p.DefaultProfile != "" {
-			if _, ok := cfg.AgentProfiles[*p.DefaultProfile]; !ok {
-				return nil, invalidParamsError("unknown default profile %q", *p.DefaultProfile)
-			}
-		}
-		cfg.Profile.Default = *p.DefaultProfile
-	}
-	if p.ActivePreset != nil {
-		if *p.ActivePreset != "" {
-			if _, ok := cfg.Models.Presets[*p.ActivePreset]; !ok {
-				return nil, invalidParamsError("unknown active preset %q", *p.ActivePreset)
-			}
-		}
-		cfg.Profile.ActivePreset = *p.ActivePreset
-	}
 	// The slots have their own writer: it owns [models] default/fast/reviewer,
 	// the sparse override table and [indexing] embedding_model, and the
 	// general section save deliberately leaves the slots alone. A call that
 	// changed both surfaces saves both, the section first so the slot write is
 	// the one that lands last.
-	sectionChanged := p.Profiles != nil || p.DefaultProfile != nil || p.ActivePreset != nil
-	if sectionChanged {
-		if err := config.SaveUserConfigSection(m.path(), cfg); err != nil {
-			return nil, serverErrorf("save routing: %v", err)
-		}
-	}
 	if slotsChanged {
 		if err := config.SaveUserConfigModels(m.path(), cfg.Models, cfg.Indexing.EmbeddingModel); err != nil {
 			return nil, serverErrorf("save routing: %v", err)
@@ -649,7 +482,7 @@ func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) 
 	// A body that named none of these fields changed nothing: announcing a
 	// config write would wake the watchers and reload listeners for a file
 	// that was never touched.
-	if sectionChanged || slotsChanged {
+	if slotsChanged {
 		m.reportWrite()
 	}
 	return map[string]any{}, nil

@@ -399,7 +399,7 @@ func TestRunAppliesRouteContextBudgetToExistingPack(t *testing.T) {
 	resolver := &scriptedRouteResolver{
 		routes: []routing.Route{{
 			Role:          routing.RoleImplementer,
-			Preset:        routing.ModelPreset{Name: "coder", Provider: "ollama", Model: "coder-model", LocalOnly: true},
+			Preset:        routing.ModelSpec{Provider: "ollama", Model: "coder-model", LocalOnly: true},
 			ContextBudget: routing.ContextBudget{MaxRepoContextTokens: 24000},
 		}},
 		providers: []provider.Provider{p},
@@ -427,7 +427,7 @@ func TestRunAppliesRouteContextBudgetToMemoryOnlyPack(t *testing.T) {
 	resolver := &scriptedRouteResolver{
 		routes: []routing.Route{{
 			Role:   routing.RoleImplementer,
-			Preset: routing.ModelPreset{Name: "coder", Provider: "ollama", Model: "coder-model", LocalOnly: true},
+			Preset: routing.ModelSpec{Provider: "ollama", Model: "coder-model", LocalOnly: true},
 			// Budget must be large enough that the fairness cap
 			// (maxTokens/2) leaves room for the truncation marker: the
 			// marker alone costs ~4 tokens, so the share must exceed that.
@@ -482,8 +482,7 @@ func TestRunFallsBackToOriginalProviderAndModelAfterResolverError(t *testing.T) 
 	resolver := &scriptedRouteResolver{
 		routes: []routing.Route{{
 			Role:    routing.RoleRepoScout,
-			Profile: "local_balanced",
-			Preset:  routing.ModelPreset{Name: "fast", Provider: "ollama", Model: "fast-model", LocalOnly: true},
+			Preset:  routing.ModelSpec{Provider: "ollama", Model: "fast-model", LocalOnly: true},
 		}},
 		providers: []provider.Provider{routedProvider},
 		errs:      []error{nil, resolverErr},
@@ -635,8 +634,7 @@ func TestResolveRouteRaisesBudgetFromKnownWindow(t *testing.T) {
 	runner.RouteResolver = &staticResolver{
 		route: routing.Route{
 			Role:    routing.RoleImplementer,
-			Profile: "p",
-			Preset:  routing.ModelPreset{Name: "fast", Provider: "ollama", Model: "qwen2.5-coder:14b", LocalOnly: true, ContextWindow: 32768},
+			Preset:  routing.ModelSpec{Provider: "ollama", Model: "qwen2.5-coder:14b", LocalOnly: true, ContextWindow: 32768},
 		},
 		provider: p,
 	}
@@ -658,7 +656,7 @@ func TestResolveRouteConfigWindowCapsBudget(t *testing.T) {
 		registry.New(), policy.NewEngine(&config.Config{}, nil), newTestState(t), "big-model")
 	runner.MaxTurnContextTokens = 1000 // small ceiling
 	runner.RouteResolver = &staticResolver{
-		route:    routing.Route{Preset: routing.ModelPreset{Model: "big", ContextWindow: 200000, MaxOutputTokens: 8192}},
+		route:    routing.Route{Preset: routing.ModelSpec{Model: "big", ContextWindow: 200000, MaxOutputTokens: 8192}},
 		provider: runner.Provider,
 	}
 	runner.SetForceClass(string(ClassQuestion))
@@ -709,8 +707,7 @@ func TestRunPropagatesResolvedLimitsToRequests(t *testing.T) {
 	runner.RouteResolver = &staticResolver{
 		route: routing.Route{
 			Role:    routing.RoleImplementer,
-			Profile: "p",
-			Preset:  routing.ModelPreset{Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:7b", ContextWindow: 32768, MaxOutputTokens: 2048},
+			Preset:  routing.ModelSpec{Provider: "ollama", Model: "qwen2.5-coder:7b", ContextWindow: 32768, MaxOutputTokens: 2048},
 		},
 		provider: p,
 	}
@@ -742,8 +739,7 @@ func TestRunFallsBackToLocalDefaultsWhenUnknown(t *testing.T) {
 	runner.RouteResolver = &staticResolver{
 		route: routing.Route{
 			Role:    routing.RoleImplementer,
-			Profile: "p",
-			Preset:  routing.ModelPreset{Name: "coder", Provider: "ollama", Model: "totally-made-up-xyz", LocalOnly: true},
+			Preset:  routing.ModelSpec{Provider: "ollama", Model: "totally-made-up-xyz", LocalOnly: true},
 		},
 		provider: p,
 	}

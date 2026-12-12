@@ -1168,54 +1168,29 @@ func (rt *Runtime) SetSessionEffort(level string) (string, error) {
 }
 
 // modelThinkingOptions resolves the thinking controls advertised for the
-// active route's model. The sparse [models.overrides] entry wins; a legacy
-// [models.presets] entry is the fallback for a config that has not migrated.
+// active route's model from the sparse [models.overrides] entry.
 func (rt *Runtime) modelThinkingOptions(cfg config.Config, active session.RouteInfo, modelKey string) *schema.ThinkingOptions {
 	return provider.ThinkingOptionsFor(rt.DataDir, active.Provider, cfg.Providers[active.Provider],
 		active.Model, rt.modelOverrideField(cfg, active, modelKey).ThinkingOptions)
 }
 
 // modelThinking resolves the thinking effort configured for the active
-// route's model: the sparse override first, then the legacy preset. "" means
-// the provider default.
+// route's model. "" means the provider default.
 func (rt *Runtime) modelThinking(cfg config.Config, active session.RouteInfo, modelKey string) string {
 	return rt.modelOverrideField(cfg, active, modelKey).Thinking
 }
 
-// modelOverrideField returns the tuning for the active route as a
-// routing.ModelOverride, reading [models.overrides] first and falling back to
-// the legacy [models.presets] entry. The two shapes carry the same fields, so
-// the caller reads one struct either way.
+// modelOverrideField returns the sparse [models.overrides] entry for
+// modelKey, or the zero override when the model has no entry. Startup
+// validation and the interactive effort path share it so a level either
+// accepts is the level the other enforces.
 func (rt *Runtime) modelOverrideField(cfg config.Config, active session.RouteInfo, modelKey string) routing.ModelOverride {
-	return modelOverrideField(cfg, modelKey, active.Preset)
+	return modelOverrideField(cfg, modelKey)
 }
 
-// modelOverrideField is the session-independent form of the lookup above:
-// the sparse [models.overrides] entry for modelKey, else the legacy
-// [models.presets] entry named by presetName. Startup validation and the
-// interactive effort path share it so a level either accepts is the level the
-// other enforces — reading only the override table would let a config whose
-// thinking_options still live in a legacy preset validate with nil options,
-// where ValidEffortLevel accepts anything.
-func modelOverrideField(cfg config.Config, modelKey, presetName string) routing.ModelOverride {
-	if ov, ok := cfg.Models.Overrides[modelKey]; ok {
-		return ov
-	}
-	if preset, ok := cfg.Models.Presets[presetName]; ok {
-		return routing.ModelOverride{
-			ContextWindow:    preset.ContextWindow,
-			MaxOutputTokens:  preset.MaxOutputTokens,
-			ToolCalling:      preset.ToolCalling,
-			Vision:           preset.Vision,
-			Thinking:         preset.Thinking,
-			ThinkingOptions:  preset.ThinkingOptions,
-			ReasoningHistory: preset.ReasoningHistory,
-			Temperature:      preset.Temperature,
-			VerificationGate: preset.VerificationGate,
-			Pricing:          preset.Pricing,
-		}
-	}
-	return routing.ModelOverride{}
+// modelOverrideField is the session-independent form of the lookup above.
+func modelOverrideField(cfg config.Config, modelKey string) routing.ModelOverride {
+	return cfg.Models.Overrides[modelKey]
 }
 
 // WatchResumeHook is invoked by the watch manager's OnFire closure after
@@ -1860,7 +1835,7 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 				modelRef = cfg.Models.Default
 			}
 			if providerName, model, ok := routing.ParseModelRef(modelRef); ok {
-				ov := modelOverrideField(cfg, modelRef, modelRef)
+				ov := modelOverrideField(cfg, modelRef)
 				opts := provider.ThinkingOptionsFor(dataDir, providerName, cfg.Providers[providerName], model, ov.ThinkingOptions)
 				if !provider.ValidEffortLevel(opts, level) {
 					return nil, fmt.Errorf("%w: effort %q is not supported by %s (valid: %s)",

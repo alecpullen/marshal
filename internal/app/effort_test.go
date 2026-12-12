@@ -22,12 +22,12 @@ func effortRuntime(t *testing.T, levels []string) (*Runtime, *session.State) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"p": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "p", Model: "m", Thinking: "high",
-			ThinkingOptions: &schema.ThinkingOptions{Levels: levels}},
+	cfg.Models.Default = "p/m"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"p/m": {Thinking: "high", ThinkingOptions: &schema.ThinkingOptions{Levels: levels}},
 	}
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
-	state.SetActiveRoute(session.RouteInfo{Active: true, Preset: "m", Provider: "p", Model: "m",
+	state.SetActiveRoute(session.RouteInfo{Active: true, Preset: "p/m", Provider: "p", Model: "m",
 		Thinking: "high", ReasoningCapable: true})
 	rt := &Runtime{State: state, DataDir: t.TempDir()}
 	return rt, state
@@ -87,7 +87,7 @@ func TestSetSessionEffortRunningOffAppliesNextTurn(t *testing.T) {
 
 func TestSetSessionEffortRefusesIncapableRoute(t *testing.T) {
 	rt, state := effortRuntime(t, []string{"low", "medium", "high"})
-	state.SetActiveRoute(session.RouteInfo{Active: true, Preset: "m", Provider: "p", Model: "m",
+	state.SetActiveRoute(session.RouteInfo{Active: true, Preset: "p/m", Provider: "p", Model: "m",
 		Thinking: "high", ReasoningCapable: false})
 	_, err := rt.SetSessionEffort("low")
 	if err == nil || !strings.Contains(err.Error(), "no effort control") {
@@ -130,9 +130,9 @@ func TestSetSessionEffortIsSafeAgainstAConfigRebase(t *testing.T) {
 	reload.Providers = map[string]config.ProviderConfig{
 		"p": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	reload.Models.Presets = map[string]routing.ModelPreset{
-		"m": {Provider: "p", Model: "m", Thinking: "high",
-			ThinkingOptions: &schema.ThinkingOptions{Levels: []string{"low", "medium", "high"}}},
+	reload.Models.Default = "p/m"
+	reload.Models.Overrides = map[string]routing.ModelOverride{
+		"p/m": {Thinking: "high", ThinkingOptions: &schema.ThinkingOptions{Levels: []string{"low", "medium", "high"}}},
 	}
 
 	done := make(chan struct{})

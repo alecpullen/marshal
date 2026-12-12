@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"marshal/internal/llm/routing"
 	"marshal/internal/trust"
 )
 
@@ -127,30 +126,6 @@ func TestDiagnoseSetAPIKeyEnvIsSilent(t *testing.T) {
 	}
 	if hasPath(Diagnose(cfg, Layers{}), "providers.p.api_key_env") {
 		t.Error("a set env var should produce no diagnostic")
-	}
-}
-
-func TestDiagnosePresetNamesMissingProvider(t *testing.T) {
-	cfg := Default()
-	cfg.Providers = map[string]ProviderConfig{"real": {Type: "openai_compatible", BaseURL: "https://x.example/v1"}}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"fast": {Provider: "deleted", Model: "m"},
-	}
-	if !hasPath(Diagnose(cfg, Layers{}), "models.presets.fast.provider") {
-		t.Error("want a diagnostic for the dangling provider reference")
-	}
-}
-
-func TestDiagnoseProfileRoleNamesMissingPreset(t *testing.T) {
-	cfg := Default()
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"main": {Name: "main", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "nonexistent"},
-		}},
-	}
-	ds := Diagnose(cfg, Layers{})
-	if len(ds) == 0 || !strings.Contains(ds[0].Message, "nonexistent") {
-		t.Errorf("want a diagnostic naming the missing preset, got %v", diagPaths(ds))
 	}
 }
 
@@ -373,7 +348,7 @@ func TestDiagnoseProviderAuthUnknownValue(t *testing.T) {
 func TestDiagnoseOrdersErrorsBeforeWarnings(t *testing.T) {
 	cfg := Default()
 	cfg.Providers = map[string]ProviderConfig{"broken": {Type: "openai_compatible"}}
-	cfg.Models.Presets = map[string]routing.ModelPreset{"p": {Provider: "gone", Model: "m"}}
+	cfg.Models.Default = "gone/m"
 	ds := Diagnose(cfg, Layers{})
 	for i := 1; i < len(ds); i++ {
 		if ds[i-1].Severity > ds[i].Severity {
@@ -580,48 +555,3 @@ func TestDiagnoseWarnsForRemovedRemoteLimitDiscovery(t *testing.T) {
 	}
 }
 
-// TestDiagnoseWarnsLocalPresetResolvingRemoteDefaults covers the locality gap:
-// limits default off preset.LocalOnly, which config loading never derives from
-// base_url, so a hand-written local preset silently gets the remote 1M pair.
-func TestDiagnoseWarnsLocalPresetResolvingRemoteDefaults(t *testing.T) {
-	const path = "models.presets.llama/qwen.local_only"
-	base := func() Config {
-		cfg := Default()
-		cfg.Providers = map[string]ProviderConfig{
-			"llama": {Type: "openai_compatible", BaseURL: "http://127.0.0.1:8080/v1"},
-		}
-		cfg.Models.Presets = map[string]routing.ModelPreset{
-			"llama/qwen": {Name: "llama/qwen", Provider: "llama", Model: "qwen"},
-		}
-		return cfg
-	}
-
-	if got := Diagnose(base(), Layers{}); !hasDiagPath(got, path) {
-		t.Fatalf("no locality diagnostic: %+v", diagPaths(got))
-	}
-
-	// An explicit window is the user's own decision, so silent.
-	withWindow := base()
-	p := withWindow.Models.Presets["llama/qwen"]
-	p.ContextWindow = 8192
-	withWindow.Models.Presets["llama/qwen"] = p
-	if got := Diagnose(withWindow, Layers{}); hasDiagPath(got, path) {
-		t.Fatalf("diagnostic despite an explicit window: %+v", diagPaths(got))
-	}
-
-	// Declared local_only is silent too.
-	local := base()
-	p = local.Models.Presets["llama/qwen"]
-	p.LocalOnly = true
-	local.Models.Presets["llama/qwen"] = p
-	if got := Diagnose(local, Layers{}); hasDiagPath(got, path) {
-		t.Fatalf("diagnostic despite local_only: %+v", diagPaths(got))
-	}
-
-	// A remote endpoint is the normal case.
-	remote := base()
-	remote.Providers["llama"] = ProviderConfig{Type: "openai_compatible", BaseURL: "https://api.example.com/v1"}
-	if got := Diagnose(remote, Layers{}); hasDiagPath(got, path) {
-		t.Fatalf("diagnostic for a remote endpoint: %+v", diagPaths(got))
-	}
-}

@@ -23,9 +23,6 @@ func applyProjectLayer(file *configFile, merged Config, layers Layers) {
 	if file.Commands != nil && merged.Commands == user.Commands {
 		file.Commands = nil
 	}
-	if file.Profile != nil && reflect.DeepEqual(merged.Profile, user.Profile) {
-		file.Profile = nil
-	}
 	if file.Agent != nil && reflect.DeepEqual(merged.Agent, user.Agent) {
 		file.Agent = nil
 	}
@@ -76,9 +73,6 @@ func applyProjectLayer(file *configFile, merged Config, layers Layers) {
 	}
 	if file.Skills != nil && reflect.DeepEqual(merged.Skills, user.Skills) {
 		file.Skills = nil
-	}
-	if file.AgentProfilesRaw != nil && reflect.DeepEqual(merged.AgentProfiles, user.AgentProfiles) {
-		file.AgentProfilesRaw = nil
 	}
 	if file.CustomAgents != nil && reflect.DeepEqual(merged.CustomAgents, user.CustomAgents) {
 		file.CustomAgents = nil

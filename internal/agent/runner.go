@@ -1348,7 +1348,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 		r.turnRequestOptions.thinking = r.ThinkingOverride
 	}
 	r.State.SetTurnRoute(session.RouteInfo{
-		Role: route.Role, Profile: route.Profile, Preset: route.Preset.Name,
+		Role: route.Role, Preset: route.Preset.Ref(),
 		Provider: route.Preset.Provider, Model: route.Preset.Model, LocalOnly: route.Preset.LocalOnly,
 		Thinking: r.turnRequestOptions.thinking, ReasoningCapable: turnProvider.Capabilities(ctx).Reasoning, Active: true,
 	})

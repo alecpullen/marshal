@@ -34,7 +34,7 @@ func TestResolveRouteMirrorsReasoningCapability(t *testing.T) {
 				Now:   func() time.Time { return time.Unix(100, 0) },
 				RouteResolver: &staticResolver{
 					route: routing.Route{
-						Preset: routing.ModelPreset{Provider: "p", Model: "m", Thinking: "high"},
+						Preset: routing.ModelSpec{Provider: "p", Model: "m", Thinking: "high"},
 					},
 					provider: p,
 				},
@@ -79,7 +79,7 @@ func TestResolveRouteRebuildsPackBudgetToWindow(t *testing.T) {
 		Now:   func() time.Time { return time.Unix(100, 0) },
 		RouteResolver: &staticResolver{
 			route: routing.Route{
-				Preset: routing.ModelPreset{
+				Preset: routing.ModelSpec{
 					Provider:        "test-provider",
 					Model:           "big-model",
 					ContextWindow:   200000,
@@ -120,8 +120,7 @@ func TestResolveRoutePropagatesClampedWindow(t *testing.T) {
 		Now:   func() time.Time { return time.Unix(100, 0) },
 		RouteResolver: &staticResolver{
 			route: routing.Route{
-				Preset: routing.ModelPreset{
-					Name:            "ollama-cloud/deepseek-v4.1-flash:1017",
+				Preset: routing.ModelSpec{
 					Provider:        "ollama-cloud",
 					Model:           "deepseek-v4.1-flash:1017",
 					ContextWindow:   1048576,
@@ -155,8 +154,7 @@ func TestResolveRouteBannersClampOncePerSession(t *testing.T) {
 		Now:   func() time.Time { return time.Unix(100, 0) },
 		RouteResolver: &staticResolver{
 			route: routing.Route{
-				Preset: routing.ModelPreset{
-					Name:            "ollama-cloud/deepseek-v4.1-flash:1017",
+				Preset: routing.ModelSpec{
 					Provider:        "ollama-cloud",
 					Model:           "deepseek-v4.1-flash:1017",
 					ContextWindow:   1048576,
@@ -197,8 +195,7 @@ func TestResolveRouteRebannersWhenClampChanges(t *testing.T) {
 		Now:   func() time.Time { return time.Unix(100, 0) },
 		RouteResolver: &staticResolver{
 			route: routing.Route{
-				Preset: routing.ModelPreset{
-					Name:            "ollama-cloud/deepseek-v4.1-flash:1017",
+				Preset: routing.ModelSpec{
 					Provider:        "ollama-cloud",
 					Model:           "deepseek-v4.1-flash:1017",
 					ContextWindow:   1048576,
@@ -239,8 +236,7 @@ func TestResolveRouteClearsStaleClampNotice(t *testing.T) {
 		Now:   func() time.Time { return time.Unix(100, 0) },
 		RouteResolver: &staticResolver{
 			route: routing.Route{
-				Preset: routing.ModelPreset{
-					Name:            "ollama-cloud/deepseek-v4.1-flash:1017",
+				Preset: routing.ModelSpec{
 					Provider:        "ollama-cloud",
 					Model:           "deepseek-v4.1-flash:1017",
 					ContextWindow:   1048576,
@@ -272,8 +268,7 @@ func TestResolveRouteBannersOutputOnlyClamp(t *testing.T) {
 		Now:   func() time.Time { return time.Unix(100, 0) },
 		RouteResolver: &staticResolver{
 			route: routing.Route{
-				Preset: routing.ModelPreset{
-					Name:            "provider/model",
+				Preset: routing.ModelSpec{
 					Provider:        "provider",
 					Model:           "model",
 					ContextWindow:   1048576,
@@ -301,7 +296,7 @@ func TestResolveRouteBannersOutputOnlyClamp(t *testing.T) {
 
 func TestResolveModelLimitsPrefersPreset(t *testing.T) {
 	r := &Runner{}
-	lim := r.resolveModelLimits(routing.ModelPreset{
+	lim := r.resolveModelLimits(routing.ModelSpec{
 		Provider: "anthropic", Model: "claude-sonnet-4-5",
 		ContextWindow: 111, MaxOutputTokens: 222,
 	})
@@ -315,7 +310,7 @@ func TestResolveModelLimitsPrefersPreset(t *testing.T) {
 // instead of a third-party table lookup. This is the manual-test regression:
 // a 1M model must not be resolved to a 64k table figure.
 func TestResolveModelLimitsUsesRemoteDefaults(t *testing.T) {
-	lim := ResolveModelLimits(routing.ModelPreset{
+	lim := ResolveModelLimits(routing.ModelSpec{
 		Provider: "openai", Model: "totally-made-up-xyz",
 	}, ModelProbe{})
 	// Literal, not the routing constants: 1M/128K is documented policy, so a
@@ -332,7 +327,7 @@ func TestResolveModelLimitsUsesRemoteDefaults(t *testing.T) {
 // TestResolveModelLimitsUsesLocalDefaults keeps local endpoints conservative:
 // a pulled model's real window comes from the /api/show probe, not a default.
 func TestResolveModelLimitsUsesLocalDefaults(t *testing.T) {
-	lim := ResolveModelLimits(routing.ModelPreset{
+	lim := ResolveModelLimits(routing.ModelSpec{
 		Provider: "ollama", Model: "qwen2.5-coder:7b", LocalOnly: true,
 	}, ModelProbe{})
 	if lim.Window != 8_192 || lim.MaxOutput != 4_096 {
@@ -345,7 +340,7 @@ func TestResolveModelLimitsUsesLocalDefaults(t *testing.T) {
 // test: a preset declaring a 1M window against a provider that reports 64k
 // must resolve to 64k, not to the preset's claim.
 func TestResolveModelLimitsClampsPresetToProbe(t *testing.T) {
-	lim := ResolveModelLimits(routing.ModelPreset{
+	lim := ResolveModelLimits(routing.ModelSpec{
 		Provider:        "ollama-cloud",
 		Model:           "deepseek-v4.1-flash:1017",
 		ContextWindow:   1048576,
@@ -376,7 +371,7 @@ func TestResolveModelLimitsClampsPresetToProbe(t *testing.T) {
 // deliberately conservative preset is never raised to a larger provider
 // figure.
 func TestResolveModelLimitsNeverExpandsBeyondPreset(t *testing.T) {
-	lim := ResolveModelLimits(routing.ModelPreset{
+	lim := ResolveModelLimits(routing.ModelSpec{
 		Provider:        "p",
 		Model:           "m",
 		ContextWindow:   65536,
@@ -395,7 +390,7 @@ func TestResolveModelLimitsNeverExpandsBeyondPreset(t *testing.T) {
 // modelcache.Lookup returns false after a config edit or 24h, and a miss must
 // mean "no clamp", never a fuzzy one.
 func TestResolveModelLimitsProbeMissDoesNotClamp(t *testing.T) {
-	lim := ResolveModelLimits(routing.ModelPreset{
+	lim := ResolveModelLimits(routing.ModelSpec{
 		Provider:      "p",
 		Model:         "m",
 		ContextWindow: 1048576,
@@ -413,7 +408,7 @@ func TestResolveModelLimitsProbeMissDoesNotClamp(t *testing.T) {
 // provider-reported limit lowers the default pair, because the provider is
 // the party that enforces it.
 func TestResolveModelLimitsProbeBeatsDefaults(t *testing.T) {
-	lim := ResolveModelLimits(routing.ModelPreset{
+	lim := ResolveModelLimits(routing.ModelSpec{
 		Provider: "p",
 		Model:    "m",
 	}, ModelProbe{Window: 65536, MaxOutput: 8192, OK: true})
@@ -453,12 +448,12 @@ func TestClampedThresholdStaysPositive(t *testing.T) {
 func TestResolveModelLimitsFillsUnsetFieldsIndependently(t *testing.T) {
 	tests := []struct {
 		name                   string
-		preset                 routing.ModelPreset
+		preset                 routing.ModelSpec
 		wantWindow, wantOutput int
 	}{
 		{
 			name: "explicit context keeps automatic output resolvable",
-			preset: routing.ModelPreset{
+			preset: routing.ModelSpec{
 				Provider:      "ollama",
 				Model:         "qwen2.5-coder:7b",
 				ContextWindow: 64000,
@@ -469,7 +464,7 @@ func TestResolveModelLimitsFillsUnsetFieldsIndependently(t *testing.T) {
 		},
 		{
 			name: "explicit output keeps automatic context resolvable",
-			preset: routing.ModelPreset{
+			preset: routing.ModelSpec{
 				Provider:        "ollama",
 				Model:           "qwen2.5-coder:7b",
 				MaxOutputTokens: 4096,
@@ -498,7 +493,7 @@ func TestCopyFromPreservesModelLimitResolution(t *testing.T) {
 	target := &Runner{}
 	target.CopyFrom(source)
 
-	lim := target.resolveModelLimits(routing.ModelPreset{
+	lim := target.resolveModelLimits(routing.ModelSpec{
 		Provider: "test-provider",
 		Model:    "model-with-probe-limits",
 	})

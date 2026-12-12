@@ -228,21 +228,6 @@ func WithSubagentSettings(settings session.SubagentSettings) Option {
 	}
 }
 
-// WithSessionRouting gives the runtime's session its own routing: profile
-// (when non-empty) replaces the configured default profile, and overrides
-// rebind roles to presets. Both apply for the life of the session, including
-// across config reloads, and the session keeps them when it is restored: the
-// runtime records them with the session. The TUI path never sets it.
-//
-// Deprecated: profile routing is transitional; new callers use
-// WithSessionModelRouting, which needs no preset or profile.
-func WithSessionRouting(profile string, overrides map[routing.AgentRole]string) Option {
-	return func(opts *options) {
-		opts.sessionRouting.Profile = profile
-		opts.sessionRouting.Overrides = overrides
-	}
-}
-
 // WithSessionRole names the role the session's own turns run as, so they use
 // that role's binding whatever task class a turn falls in (see
 // config.SessionRouting.Role). It composes with WithSessionRouting in either
@@ -1022,8 +1007,7 @@ func subagentDefaultsFor(cfg config.Config, route routing.Route) session.Subagen
 	concurrency := session.EffectiveSubagentConcurrency(cfg.Agent.MaxConcurrentSubagents)
 	digest := sha256.Sum256([]byte(strings.Join([]string{
 		"cap=" + strconv.Itoa(concurrency),
-		"profile=" + cfg.Profile.Default,
-		"preset=" + route.Preset.Name,
+		"preset=" + route.Preset.Ref(),
 		"provider=" + route.Preset.Provider,
 		"model=" + route.Preset.Model,
 		"local_only=" + strconv.FormatBool(route.Preset.LocalOnly),
@@ -1386,7 +1370,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	// No probe: no model-list vision signal exists yet, so the ladder falls
 	// through to the name heuristic and then to attempt.
 	router.Vision = routing.VisionFacts{
-		Rejected: func(preset routing.ModelPreset) bool {
+		Rejected: func(preset routing.ModelSpec) bool {
 			pc, ok := cfg.Providers[preset.Provider]
 			if !ok {
 				return false
@@ -1395,7 +1379,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 				modelcache.HashProvider(pc), modelcache.DefaultCapabilityTTL, time.Now())
 		},
 	}
-	parentPricing := pricing.Lookup(route.Preset, state.Logger())
+	parentPricing := pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger())
 	// The conversation's one owned-workspace service and the backend's own
 	// linked-worktree capability. Both are instance-scoped wiring: a config
 	// reload borrows the same service (and its records) rather than starting a
@@ -1714,8 +1698,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 
 	state.SetActiveRoute(session.RouteInfo{
 		Role:             route.Role,
-		Profile:          route.Profile,
-		Preset:           route.Preset.Name,
+		Preset:           route.Preset.Ref(),
 		Provider:         route.Preset.Provider,
 		Model:            route.Preset.Model,
 		LocalOnly:        route.Preset.LocalOnly,
@@ -1795,7 +1778,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		desktopCloser = closer
 	}
 
-	subagentFactory, _ = buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, pricing.Lookup(route.Preset, state.Logger()), writeLock, nativeOpts, watchManager, commandService)
+	subagentFactory, _ = buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger()), writeLock, nativeOpts, watchManager, commandService)
 	pipelineFactory := func(planPath string, overrides map[routing.AgentRole]string) PipelineRunner {
 		controller := buildPipelineController(cfg, state, reg, pol, resolver, database, projectID, skillIndex, commandRunner, planPath, modelProbe, overrides, commandService, images)
 		// A plan the controller cannot build must come back as a true nil
@@ -1853,7 +1836,7 @@ func mcpFailureMessage(failures []mcp.ServerFailure) string {
 
 // modelProbeFor resolves a preset against an optional probe closure, returning
 // the zero probe when none is wired.
-func modelProbeFor(probe func(provider, model string) agent.ModelProbe, preset routing.ModelPreset) agent.ModelProbe {
+func modelProbeFor(probe func(provider, model string) agent.ModelProbe, preset routing.ModelSpec) agent.ModelProbe {
 	if probe == nil {
 		return agent.ModelProbe{}
 	}
@@ -2078,7 +2061,7 @@ func (s roleRunnerSpec) newRunner(role agent.AgentRole, scope swarm.RegistryScop
 	r.VerificationGate = s.cfg.Agent.VerificationGateEnabled()
 	r.NarrationPrompt = s.cfg.Agent.NarrationPrompt
 	r.IntentNudge = s.cfg.Agent.IntentNudge
-	r.Pricing = pricing.Lookup(route.Preset, s.state.Logger()) // closes role-runner pricing gap
+	r.Pricing = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, s.state.Logger()) // closes role-runner pricing gap
 	// AI-03: per-runner rollover for pipeline (child-session) runners only.
 	// Each child gets a minted session ID with its own agent_sessions row
 	// (session_generations has a real FK — migrations.go:179-188), so the
@@ -2345,7 +2328,7 @@ func buildPlanAuthorFactory(cfg config.Config, state *session.State, reg *regist
 		if cap := roleToolIterations(cfg, agent.RoleSDDPlanAuthor); cap > 0 {
 			childRunner.MaxToolIterations = cap
 		}
-		childRunner.Pricing = pricing.Lookup(route.Preset, state.Logger())
+		childRunner.Pricing = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger())
 		childRunner.SystemPromptAddendum = repoInstructionsForPlanAuthor
 		author := sddauthor.NewRunner(childRunner)
 		author.Auto = func() bool { return state.InteractionState().Auto }
@@ -2554,7 +2537,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 			return agent.SubagentModelPreview{
 				Model:    eroute.Preset.Model,
 				Provider: eroute.Preset.Provider,
-				Pricing:  pricing.Lookup(eroute.Preset, parentState.Logger()),
+				Pricing:  pricing.Lookup(eroute.Preset.Provider, eroute.Preset.Model, eroute.Preset.Pricing, parentState.Logger()),
 			}, nil
 		}
 		if req.Role != "" && req.Agent == "" && router != nil {
@@ -2562,7 +2545,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 				return agent.SubagentModelPreview{
 					Model:    route.Preset.Model,
 					Provider: route.Preset.Provider,
-					Pricing:  pricing.Lookup(route.Preset, parentState.Logger()),
+					Pricing:  pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
 				}, nil
 			}
 		}
@@ -2575,7 +2558,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 				return agent.SubagentModelPreview{
 					Model:    route.Preset.Model,
 					Provider: route.Preset.Provider,
-					Pricing:  pricing.Lookup(route.Preset, parentState.Logger()),
+					Pricing:  pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
 				}, nil
 			}
 		}
@@ -2729,7 +2712,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 				return nil, nil, fmt.Errorf("agent.run: %w", err)
 			}
 			model = eroute.Preset.Model
-			pricingRates = pricing.Lookup(eroute.Preset, parentState.Logger())
+			pricingRates = pricing.Lookup(eroute.Preset.Provider, eroute.Preset.Model, eroute.Preset.Pricing, parentState.Logger())
 			targetRoute = eroute
 		}
 		// Role pinning: applies only when no explicit model/agent was requested,
@@ -2738,7 +2721,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 		if req.Role != "" && req.Model == "" && req.Agent == "" && router != nil {
 			if route, ok := router.ResolveRoleIfBound(routing.AgentRole(req.Role)); ok {
 				model = route.Preset.Model
-				pricingRates = pricing.Lookup(route.Preset, parentState.Logger())
+				pricingRates = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger())
 				targetRoute = route
 			}
 		}
@@ -2749,7 +2732,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 			}
 			if req.Model == "" {
 				model = route.Preset.Model
-				pricingRates = pricing.Lookup(route.Preset, parentState.Logger())
+				pricingRates = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger())
 				targetRoute = route
 			}
 			if route.CustomAgent != nil {
@@ -2814,7 +2797,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 		// is not. A child on the default model has no route here; its own
 		// request gate drops tool-result images when its resolved route is
 		// vision-off.
-		if targetRoute.Preset.Name != "" && !targetRoute.Vision {
+		if targetRoute.Preset.Ref() != "" && !targetRoute.Vision {
 			child.Registry = agent.DenylistView(child.Registry, []string{"image.view"})
 		}
 		child.NarrationPrompt = cfg.Agent.NarrationPrompt
@@ -2835,7 +2818,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 		// correct context window and max output from the resolved route.
 		// Without this, resolveRoute returns an empty Route with
 		// Window=0, causing premature context truncation.
-		if targetRoute.Preset.Name != "" {
+		if targetRoute.Preset.Ref() != "" {
 			// Explicit model or named agent: use a static resolver that
 			// always returns the already-resolved target route.
 			child.RouteResolver = &staticRouteResolver{route: targetRoute, provider: childProvider}
@@ -3234,8 +3217,7 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	if route, rp, rErr := resolver.Resolve("edit"); rErr == nil {
 		rt.State.SetActiveRoute(session.RouteInfo{
 			Role:             route.Role,
-			Profile:          route.Profile,
-			Preset:           route.Preset.Name,
+			Preset:           route.Preset.Ref(),
 			Provider:         route.Preset.Provider,
 			Model:            route.Preset.Model,
 			LocalOnly:        route.Preset.LocalOnly,

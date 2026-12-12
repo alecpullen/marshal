@@ -52,32 +52,6 @@ type ProvidersUpdate struct {
 	Providers map[string]*ProviderWrite `json:"providers"`
 }
 
-// Preset is one model preset: a provider and a model with the limits it is
-// run with.
-type Preset struct {
-	Provider        string   `json:"provider"`
-	Model           string   `json:"model"`
-	ContextWindow   int      `json:"contextWindow,omitempty"`
-	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
-	ToolCalling     string   `json:"toolCalling,omitempty"`
-	LocalOnly       bool     `json:"localOnly,omitempty"`
-	Thinking        string   `json:"thinking,omitempty"`
-	Temperature     *float64 `json:"temperature,omitempty"`
-	// VerificationGate turns the gate off for a preset that cannot reach it.
-	VerificationGate *bool `json:"verificationGate,omitempty"`
-}
-
-// PresetsUpdate is PUT /api/models/presets' body. A null preset is removed.
-type PresetsUpdate struct {
-	Presets map[string]*Preset `json:"presets"`
-}
-
-// Binding is what one role runs: a preset, or a custom agent.
-type Binding struct {
-	Preset      string `json:"preset,omitempty"`
-	CustomAgent string `json:"customAgent,omitempty"`
-}
-
 // ModelOverride is one sparse per-model tuning, keyed by the model's
 // "<provider>/<model>" reference. Every field is optional: an absent one
 // means "use the provider probe, the model catalogue or the locality
@@ -128,10 +102,6 @@ type RoutingUpdate struct {
 	Fast      *string `json:"fast,omitempty"`
 	Reviewer  *string `json:"reviewer,omitempty"`
 	Embedding *string `json:"embedding,omitempty"`
-	// Deprecated: the preset-era fields, accepted until M6.
-	Profiles       map[string]map[string]Binding `json:"profiles,omitempty"`
-	DefaultProfile *string                       `json:"defaultProfile,omitempty"`
-	ActivePreset   *string                       `json:"activePreset,omitempty"`
 }
 
 // ProviderKey is PUT /api/models/providers/{name}/key's body. It goes one way:
@@ -169,16 +139,9 @@ type ModelsConfig struct {
 	// Discovered is every configured provider's cached model list, keyed by
 	// provider name. An entry outlives its discovery TTL: a picker shows a
 	// stale list rather than none.
-	Discovered map[string][]DiscoveredModel `json:"discovered"`
-	// Deprecated: the preset-era fields, served until M6.
-	Presets map[string]Preset `json:"presets"`
-	// Profiles maps a profile name to its roles, and a role to its binding.
-	Profiles       map[string]map[string]Binding `json:"profiles"`
-	CustomAgents   []string                      `json:"customAgents"`
-	DefaultProfile string                        `json:"defaultProfile"`
-	ActivePreset   string                        `json:"activePreset"`
-	Roles          []string                      `json:"roles"`
-	Budgets        Budgets                       `json:"budgets"`
+	Discovered   map[string][]DiscoveredModel `json:"discovered"`
+	CustomAgents []string                     `json:"customAgents"`
+	Budgets      Budgets                      `json:"budgets"`
 }
 
 // BudgetsUpdate is PUT /api/budgets' body: the caps, written to the user's

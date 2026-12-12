@@ -153,12 +153,12 @@ func validateInteractionTuple(a AgentConfig) error {
 }
 
 // runtime converts a file custom agent to its runtime form. The name is the
-// map key, which the file mirror does not carry. Model is preferred; an
-// unmigrated config that only carries Preset still resolves through it.
+// map key, which the file mirror does not carry. A legacy `preset` key is
+// still decoded (fileCustomAgent.Preset) but never reaches the runtime form:
+// mergeLegacy records it and MigrateLegacyRouting folds it into Model.
 func (a fileCustomAgent) runtime(name string) routing.CustomAgent {
 	ca := routing.CustomAgent{
 		Name:                   name,
-		Preset:                 a.Preset,
 		Model:                  a.Model,
 		SystemPrompt:           a.SystemPrompt,
 		ToolDenylist:           a.ToolDenylist,
@@ -174,11 +174,11 @@ func (a fileCustomAgent) runtime(name string) routing.CustomAgent {
 }
 
 // customAgentFile converts a runtime custom agent to its canonical file
-// form. The retired approval_mode is never emitted.
+// form. The retired approval_mode and the legacy preset key are never
+// emitted: a saved config carries the agent's model reference only.
 func customAgentFile(a routing.CustomAgent) fileCustomAgent {
 	return fileCustomAgent{
 		Name:                   a.Name,
-		Preset:                 a.Preset,
 		Model:                  a.Model,
 		SystemPrompt:           a.SystemPrompt,
 		ToolDenylist:           a.ToolDenylist,

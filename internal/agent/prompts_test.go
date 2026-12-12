@@ -1420,9 +1420,7 @@ func TestRenderAgentRosterWithDiscoveredDeduplicates(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"openai": {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o-mini": {Provider: "openai", Model: "gpt-4o-mini"},
-	}
+	cfg.Models.Default = "openai/gpt-4o-mini"
 	discovered := map[string][]schema.ModelInfo{
 		"openai": {{ID: "gpt-4o-mini"}, {ID: "gpt-5.6-luna"}},
 	}
@@ -1436,9 +1434,7 @@ func TestRenderAgentRosterWithDiscoveredDeduplicates(t *testing.T) {
 // emitted when nothing was probed — output identical to RenderAgentRoster.
 func TestRenderAgentRosterWithDiscoveredEmpty(t *testing.T) {
 	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o-mini": {Provider: "openai", Model: "gpt-4o-mini"},
-	}
+	cfg.Models.Default = "openai/gpt-4o-mini"
 	if got := RenderAgentRosterWithDiscovered(cfg, nil); got != RenderAgentRoster(cfg) {
 		t.Errorf("nil discovered should match plain roster:\n%s", got)
 	}
@@ -1712,9 +1708,7 @@ func TestBuildSystemPromptIncludesRosterWhenAgentRunAvailable(t *testing.T) {
 }
 func TestBuildSystemPromptOmitsRosterWithoutAgentRun(t *testing.T) {
 	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o-mini": {Provider: "openai", Model: "gpt-4o-mini"},
-	}
+	cfg.Models.Default = "openai/gpt-4o-mini"
 	msg := BuildSystemPromptWithAddendum(RoleGeneral, dummyTools(), nil, nil, nil, false, promptAccessAct, "", "", RenderAgentRoster(cfg))
 	if strings.Contains(msg.Content, "## Agents and models") {
 		t.Fatalf("roster should not appear without agent.run:\n%s", msg.Content)

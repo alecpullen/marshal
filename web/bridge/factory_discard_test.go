@@ -548,6 +548,13 @@ func TestDiscardManyRefusesAStaleVersion(t *testing.T) {
 	}
 	if _, err := s.Discard(req, nil, now); !errors.Is(err, ErrFactoryConflict) {
 		t.Fatalf("a stale request answered %v", err)
+	} else {
+		// The refusal names the item that moved on, so a transport can say
+		// which one of several to read again (spec 1 §4.1, D3).
+		var named *factoryDiscardItemError
+		if !errors.As(err, &named) || named.itemID != second.ID {
+			t.Fatalf("the stale refusal %v does not name %s", err, second.ID)
+		}
 	}
 	if after, err := s.Get(first.ID); err != nil || after.State != "draft" {
 		t.Fatalf("the stale request discarded the item beside it: %v", err)
@@ -786,5 +793,93 @@ func TestCreateReplayReturnsTheDiscardedItem(t *testing.T) {
 	}
 	if list := s.List(); len(list) != 1 {
 		t.Fatalf("the replay wrote another item: %d items", len(list))
+	}
+}
+
+// TestStopRefusesADiscardedItem pins spec 1 D1's terminal state: a discarded
+// draft never ran, so a stop has nothing to stop. Letting one through would
+// move the item out of `discarded` and back into every list the discard took it
+// out of.
+func TestStopRefusesADiscardedItem(t *testing.T) {
+	s, c, now := discardFixture(t)
+	draft := queueDraft(t, s, "thrown away", now)
+	discarded, err := discardDraft(t, c, draft.ID, "discard-for-stop", "")
+	if err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	_, err = c.Command(context.Background(), discarded.ID, FactoryCommand{
+		RequestID: "stop-discarded", Kind: "stop", ExpectedVersion: discarded.Version,
+	})
+	if !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("stopping a discarded item answered %v", err)
+	}
+	if !strings.Contains(err.Error(), "the item is discarded and has nothing running to stop") {
+		t.Fatalf("the refusal is %q, which does not name the state", err)
+	}
+	after, err := s.Get(discarded.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != "discarded" {
+		t.Fatalf("a refused stop moved the item to %q", after.State)
+	}
+}
+
+// TestEdgeCommandsRefuseADiscardedSubject proves the queue commands that act on
+// an item refuse one that was discarded: its edges and needs are history, not
+// work a command may still rewrite.
+func TestEdgeCommandsRefuseADiscardedSubject(t *testing.T) {
+	s, c, now := discardFixture(t)
+	draft := queueDraft(t, s, "thrown away", now)
+	discarded, err := discardDraft(t, c, draft.ID, "discard-for-edges", "")
+	if err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	for _, kind := range []string{"set_edges", "drop_need"} {
+		_, err := c.Command(context.Background(), discarded.ID, FactoryCommand{
+			RequestID: "after-discard-" + kind, Kind: kind, ExpectedVersion: discarded.Version,
+			Queue: &FactoryQueueCommand{ItemID: "another"},
+		})
+		if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "was discarded") {
+			t.Fatalf("%s on a discarded item answered %v", kind, err)
+		}
+	}
+}
+
+// TestDiscardRequestNamesNoItemsIsInvalidInput pins the shape rule: a request
+// with no items is malformed, like one with no request id, rather than a
+// conflict with the journal.
+func TestDiscardRequestNamesNoItemsIsInvalidInput(t *testing.T) {
+	s, _, now := discardFixture(t)
+	if _, err := s.Discard(FactoryDiscardRequest{RequestID: "discard-empty"}, nil, now); !errors.Is(err, errFactoryInput) {
+		t.Fatalf("an empty discard answered %v", err)
+	}
+}
+
+// TestDiscardManyNotifiesTheItemObserver proves the multi-item path reports
+// every item it stored to the controller's observer, so the backlog entry a
+// discarded draft started reopens at the time of the discard rather than at the
+// bridge's next start-up pass (spec 1 D6).
+func TestDiscardManyNotifiesTheItemObserver(t *testing.T) {
+	s, c, now := discardFixture(t)
+	first := queueDraft(t, s, "first", now)
+	second := queueDraft(t, s, "second", now)
+	var observed []string
+	c.SetItemObserver(func(item FactoryItem) { observed = append(observed, item.ID+":"+item.State) })
+	api := discardReader(s, c)
+	req := discardRequest(t, s, "discard-observe", first.ID, second.ID)
+	if _, err := api.DiscardAuthorized(req, factoryPrincipal{
+		ClientID: "client-1", ProjectID: "project-1", Action: "factory_discard",
+	}); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	want := []string{first.ID + ":discarded", second.ID + ":discarded"}
+	if len(observed) != len(want) {
+		t.Fatalf("the observer saw %v, want %v", observed, want)
+	}
+	for at := range want {
+		if observed[at] != want[at] {
+			t.Fatalf("the observer saw %v, want %v", observed, want)
+		}
 	}
 }

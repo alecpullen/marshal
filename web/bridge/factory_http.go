@@ -497,7 +497,26 @@ func (a *factoryAPI) DiscardAuthorized(req FactoryDiscardRequest, p factoryPrinc
 	}
 	p.RequestID = req.RequestID
 	req.RequestID = p.scoped(req.RequestID)
-	return a.store.Discard(req, &p, time.Now().UTC())
+	items, err := a.store.Discard(req, &p, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	a.noteDiscarded(items)
+	return items, nil
+}
+
+// noteDiscarded reports each item a multi-item discard stored to the
+// controller's item observer, so the backlog entry a discarded draft started
+// reopens at the time of the discard rather than at the bridge's next start-up
+// pass (spec 1 D6). A controller command notes its own item after its append;
+// a discard request writes through the store, so it notes them here.
+func (a *factoryAPI) noteDiscarded(items []FactoryItem) {
+	if a.controller == nil {
+		return
+	}
+	for _, item := range items {
+		a.controller.noteItem(item)
+	}
 }
 
 // CommandAuthorized applies an approval or an answer on behalf of an
@@ -791,6 +810,11 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			factoryWriteError(w, err, id, current)
 			return
 		}
+		// The backlog entry a discarded draft started reopens at the time of the
+		// discard, exactly as it does through the single-item command route
+		// (spec 1 D6): this path writes through the store, so it reports the
+		// items itself.
+		concrete.noteDiscarded(items)
 		writeJSON(w, http.StatusOK, FactoryDiscardResult{Items: items})
 	})
 	s.mux.HandleFunc("POST /api/factory/items", func(w http.ResponseWriter, r *http.Request) {

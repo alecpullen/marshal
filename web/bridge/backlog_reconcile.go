@@ -147,7 +147,9 @@ func (r *backlogReconciler) adopt(item FactoryItem) error {
 		return r.settle(entry, start, backlogDone, "")
 	}
 	switch item.State {
-	case "closed", "stopped":
+	case "closed", "stopped", "discarded":
+		// A discarded draft never ran, so the link is not repaired: the entry
+		// stays open, exactly as it does for a closed or stopped item.
 		return nil
 	}
 	return r.settle(entry, start, backlogStarted, "")

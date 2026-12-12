@@ -207,7 +207,9 @@ func (s *FactoryStore) Discard(req FactoryDiscardRequest, p *factoryPrincipal, n
 		return nil, fmt.Errorf("%w: requestId required", errFactoryInput)
 	}
 	if len(req.Items) == 0 {
-		return nil, fmt.Errorf("%w: a discard names no items", ErrFactoryConflict)
+		// A malformed request, like a missing request id: the shape is wrong,
+		// not the journal's state.
+		return nil, fmt.Errorf("%w: a discard names no items", errFactoryInput)
 	}
 	if len(req.Items) > factorySubmissionMaxPlans {
 		return nil, fmt.Errorf("%w: a discard names %d items, and at most %d may be discarded in one request", ErrFactoryConflict, len(req.Items), factorySubmissionMaxPlans)
@@ -298,7 +300,13 @@ func (s *FactoryStore) Discard(req FactoryDiscardRequest, p *factoryPrincipal, n
 			return nil, fmt.Errorf("%w: item %s", ErrFactoryNotFound, entry.ID)
 		}
 		if old.Version != entry.ExpectedVersion {
-			return nil, &factoryStaleError{current: old.Version, expected: entry.ExpectedVersion}
+			// The stale refusal names the item that moved on, so a transport can
+			// report which one of several the client must read again instead of
+			// leaving it in the request's prose (spec 1 §4.1).
+			return nil, &factoryDiscardItemError{
+				itemID: entry.ID,
+				err:    &factoryStaleError{current: old.Version, expected: entry.ExpectedVersion},
+			}
 		}
 		next := factoryCopy(old)
 		if err := factoryDiscardStateRefusal(next); err != nil {

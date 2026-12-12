@@ -3987,7 +3987,11 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		i.Decision = nil
 		i.State = "repairing"
 	case "stop":
-		if i.State == "draft" || i.State == "closed" {
+		// A discarded draft is terminal in the same sense a closed item is: it
+		// never ran, so it has nothing to stop. Refusing it here keeps it out of
+		// `stopping`, which the stop pass would settle to `stopped` and every
+		// reader would then list again (spec 1 D1, D4).
+		if i.State == "draft" || i.State == "closed" || i.State == "discarded" {
 			return fmt.Errorf("%w: the item is %s and has nothing running to stop", ErrFactoryConflict, i.State)
 		}
 		if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "prepared" {

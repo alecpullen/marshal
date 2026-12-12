@@ -1991,7 +1991,15 @@ func (s *Server) factoryToolCheckEdges(self FactoryItem, needs, notAlongside []s
 	}
 	held := map[string]FactoryItem{}
 	if s.factory != nil {
-		for _, item := range s.factory.List() {
+		// Every item the journal holds, discarded ones included: this check's
+		// job is to word a refusal, and an edge to a discarded item must say the
+		// item was discarded rather than that this factory does not hold it
+		// (spec 1 D4).
+		items := s.factory.List()
+		if reader, ok := s.factory.(factoryListAllReader); ok {
+			items = reader.ListAll()
+		}
+		for _, item := range items {
 			held[item.ID] = item
 		}
 	}

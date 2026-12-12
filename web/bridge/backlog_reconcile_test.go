@@ -380,7 +380,7 @@ func TestBacklogEntryAdoptsACompletedItemAsDone(t *testing.T) {
 // the work being done: the entry is work again, which is the state it already
 // has, so a pass leaves it open rather than starting it only to reopen it.
 func TestBacklogEntryIsNotAdoptedByAnEndedItem(t *testing.T) {
-	for _, state := range []string{"closed", "stopped"} {
+	for _, state := range []string{"closed", "stopped", "discarded"} {
 		t.Run(state, func(t *testing.T) {
 			env := newBacklogReconcileEnv(t)
 			entry := env.open("entry-1", "Ship the backlog")

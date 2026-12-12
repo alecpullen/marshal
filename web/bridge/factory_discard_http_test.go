@@ -217,3 +217,81 @@ func TestItemsRouteIncludesDiscardedOnRequest(t *testing.T) {
 		t.Fatalf("an unknown include answered %d, body %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestDiscardRouteStaleNamesTheItem proves a stale refusal names the item that
+// moved on and the version it is at now, so a client that named several drafts
+// knows which one to read again instead of searching the reason's prose (spec 1
+// §4.1, D3).
+func TestDiscardRouteStaleNamesTheItem(t *testing.T) {
+	f := discardHTTPFixture(t)
+	first := f.created(t, f.handoff("create-first", f.root))
+	second := f.created(t, f.handoff("create-second", f.root))
+	// The caller reads the set, then someone changes the second draft.
+	if rec := doReq(t, f.srv, http.MethodPost, "/api/factory/items/"+second.ID+"/commands", FactoryCommand{
+		RequestID: "change-second", Kind: "set_edges", ExpectedVersion: second.Version, Queue: &FactoryQueueCommand{},
+	}, f.headers()); rec.Code != http.StatusOK {
+		t.Fatalf("change the second draft: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	moved := readItem(t, f, second.ID)
+
+	code, body := discardRouteBody(t, f, FactoryDiscardRequest{
+		RequestID: "discard-stale",
+		Items: []FactoryDiscardItem{
+			{ID: first.ID, ExpectedVersion: first.Version},
+			{ID: second.ID, ExpectedVersion: second.Version},
+		},
+	})
+	if code != http.StatusConflict {
+		t.Fatalf("a stale discard answered %d, body %v", code, body)
+	}
+	if body["itemId"] != second.ID {
+		t.Fatalf("the stale conflict names %v, want the item that moved on %s", body["itemId"], second.ID)
+	}
+	if body["stale"] != true {
+		t.Fatalf("the stale conflict is %v, which does not say stale", body)
+	}
+	if current, _ := body["currentVersion"].(float64); uint64(current) != moved.Version {
+		t.Fatalf("the conflict names version %v, want %d", body["currentVersion"], moved.Version)
+	}
+	if got := readItem(t, f, first.ID); got.State != "draft" {
+		t.Fatalf("the stale request discarded the item beside it: %s is %q", first.ID, got.State)
+	}
+}
+
+// TestDiscardRouteNotifiesTheItemObserver proves the multi-item route reports
+// every item it stored to the controller's item observer, so the backlog entry
+// a discarded draft started reopens at the time of the discard (spec 1 D6). The
+// single-item command route notes its own item; this route writes through the
+// store, so it notes them itself.
+func TestDiscardRouteNotifiesTheItemObserver(t *testing.T) {
+	f := discardHTTPFixture(t)
+	first := f.created(t, f.handoff("create-first", f.root))
+	second := f.created(t, f.handoff("create-second", f.root))
+	concrete, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("factory API is %T, not *factoryAPI", f.api)
+	}
+	var observed []string
+	concrete.controller.SetItemObserver(func(item FactoryItem) {
+		observed = append(observed, item.ID+":"+item.State)
+	})
+	code, body := discardRouteBody(t, f, FactoryDiscardRequest{
+		RequestID: "discard-observe",
+		Items: []FactoryDiscardItem{
+			{ID: first.ID, ExpectedVersion: first.Version},
+			{ID: second.ID, ExpectedVersion: second.Version},
+		},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("discard: status %d, body %v", code, body)
+	}
+	want := []string{first.ID + ":discarded", second.ID + ":discarded"}
+	if len(observed) != len(want) {
+		t.Fatalf("the observer saw %v, want %v", observed, want)
+	}
+	for at := range want {
+		if observed[at] != want[at] {
+			t.Fatalf("the observer saw %v, want %v", observed, want)
+		}
+	}
+}

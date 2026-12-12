@@ -341,6 +341,11 @@ func factoryApplySetEdges(i *FactoryItem, c FactoryCommand, view factoryItemView
 	if q == nil {
 		return fmt.Errorf("%w: queue payload required", errFactoryInput)
 	}
+	if i.State == "discarded" {
+		// A discarded draft is terminal: its record is history, not work, so
+		// an edge command that names it as its subject changes nothing.
+		return fmt.Errorf("%w: item %s was discarded, so its edges cannot change", ErrFactoryConflict, i.ID)
+	}
 	needs, notAlongside := factoryEdges(q.Needs), factoryEdges(q.NotAlongside)
 	if len(i.Effects) > 0 && !factorySameEdges(needs, i.Needs) {
 		return fmt.Errorf("%w: item %s has started, so its needs cannot change", ErrFactoryConflict, i.ID)
@@ -463,6 +468,11 @@ func factoryApplyDropNeed(i *FactoryItem, c FactoryCommand, now time.Time) error
 	id := strings.TrimSpace(c.Queue.ItemID)
 	if id == "" {
 		return fmt.Errorf("%w: drop_need names no item", errFactoryInput)
+	}
+	if i.State == "discarded" {
+		// A discarded draft is terminal: its record is history, not work, so a
+		// need it still lists cannot be dropped.
+		return fmt.Errorf("%w: item %s was discarded, so its needs cannot change", ErrFactoryConflict, i.ID)
 	}
 	kept := make([]string, 0, len(i.Needs))
 	found := false

@@ -77,12 +77,13 @@ type gateTitleManager struct {
 	orders []int
 }
 
-func (m *gateTitleManager) OnUserTurn(context.Context, string) {
+func (m *gateTitleManager) OnUserTurn(context.Context, string) TitleOutcome {
 	order := m.seq.next()
 	m.mu.Lock()
 	m.orders = append(m.orders, order)
 	m.mu.Unlock()
 	m.once.Do(func() { close(m.gate) })
+	return TitleKept
 }
 
 func (m *gateTitleManager) TitleTimeout() time.Duration { return time.Second }
@@ -237,10 +238,11 @@ type joinedTitleManager struct {
 	exited  atomic.Bool
 }
 
-func (m *joinedTitleManager) OnUserTurn(ctx context.Context, _ string) {
+func (m *joinedTitleManager) OnUserTurn(ctx context.Context, _ string) TitleOutcome {
 	close(m.entered)
 	<-ctx.Done()
 	m.exited.Store(true)
+	return TitleCancelled
 }
 
 func (m *joinedTitleManager) TitleTimeout() time.Duration { return m.timeout }
@@ -315,11 +317,13 @@ type sleepingTitleManager struct {
 	applied atomic.Bool
 }
 
-func (m *sleepingTitleManager) OnUserTurn(ctx context.Context, _ string) {
+func (m *sleepingTitleManager) OnUserTurn(ctx context.Context, _ string) TitleOutcome {
 	select {
 	case <-time.After(m.delay):
 		m.applied.Store(true)
+		return TitleApplied
 	case <-ctx.Done():
+		return TitleCancelled
 	}
 }
 

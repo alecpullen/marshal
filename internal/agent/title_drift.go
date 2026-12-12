@@ -15,6 +15,19 @@ import (
 // asks for a fresh session title.
 const newTaskPrefix = "new task"
 
+// TitleOutcome is what one titling attempt did. It never changes the turn's
+// result; it exists so the off-path sample can tell a title that was applied
+// from one that was kept, cancelled, or never answered.
+type TitleOutcome string
+
+const (
+	TitleApplied   TitleOutcome = "applied"
+	TitleKept      TitleOutcome = "kept"
+	TitleTimeout   TitleOutcome = "timeout"
+	TitleError     TitleOutcome = "error"
+	TitleCancelled TitleOutcome = "cancelled"
+)
+
 // TitleManager runs at most one small LLM call per user turn: turn 1 generates
 // the initial title; later turns re-title only when the user explicitly starts
 // a new task (see newTaskPrefix). Ordinary turns make no call at all, so
@@ -29,7 +42,7 @@ type TitleManager interface {
 	// OnUserTurn runs one turn's titling. The caller bounds it: an off-path
 	// title carries no deadline of its own, because a single-backend provider
 	// queues it behind the running main request.
-	OnUserTurn(ctx context.Context, goal string)
+	OnUserTurn(ctx context.Context, goal string) TitleOutcome
 	// TitleTimeout is the time the turn gives this call after its answer
 	// completes, before cancelling it.
 	TitleTimeout() time.Duration
@@ -62,15 +75,14 @@ func NewTitleManager(p provider.Provider, model string, state *session.State, ti
 // title (titleGenerator.generate already derives it from the user message
 // alone); titled sessions keep their title unless the message explicitly
 // starts a new task.
-func (m *titleManager) OnUserTurn(ctx context.Context, goal string) {
+func (m *titleManager) OnUserTurn(ctx context.Context, goal string) TitleOutcome {
 	if m.state.Title() == "" && !m.state.TitleManuallySet() {
-		m.gen.generate(ctx, goal)
-		return
+		return m.gen.generate(ctx, goal)
 	}
 	if _, isNew := parseNewTaskMessage(goal); !isNew {
-		return
+		return TitleKept
 	}
-	m.regenerate(ctx, goal)
+	return m.regenerate(ctx, goal)
 }
 
 // parseNewTaskMessage reports whether the user message explicitly starts a
@@ -96,12 +108,12 @@ func parseNewTaskMessage(goal string) (candidate string, isNew bool) {
 
 // regenerate asks the title model for a fresh title from the new-task
 // message and applies it. Failures keep the current title silently.
-func (m *titleManager) regenerate(ctx context.Context, goal string) {
-	title, ok := m.gen.request(ctx, goal)
-	if !ok {
-		return
+func (m *titleManager) regenerate(ctx context.Context, goal string) TitleOutcome {
+	title, outcome := m.gen.request(ctx, goal)
+	if outcome != TitleApplied {
+		return outcome
 	}
-	m.applyDrift(title)
+	return m.applyDrift(title)
 }
 
 // applyDrift applies a new title: auto-named sessions update silently;
@@ -113,19 +125,20 @@ func (m *titleManager) regenerate(ctx context.Context, goal string) {
 // single-backend model — instead of always before the reply. The content is
 // unchanged and AddMessage is lock-guarded; only the note's position in the
 // transcript moved.
-func (m *titleManager) applyDrift(candidate string) {
+func (m *titleManager) applyDrift(candidate string) TitleOutcome {
 	if m.state.TitleManuallySet() {
 		m.state.AddMessage(session.RoleSystem,
 			fmt.Sprintf("Suggested title: %q — run /rename %q to apply, or /rename with no args to re-enable auto-titling.", candidate, candidate),
 			session.ContentTypePlain)
-		return
+		return TitleKept
 	}
 	// SetTitleIfNotManual atomically re-checks the manual guard under the
 	// state lock, closing the TOCTOU window with a concurrent /rename.
 	if !m.state.SetTitleIfNotManual(candidate) {
-		return
+		return TitleKept
 	}
 	if db := m.state.DB(); db != nil {
 		_ = db.UpdateSessionTitle(m.state.SessionID(), candidate, false)
 	}
+	return TitleApplied
 }

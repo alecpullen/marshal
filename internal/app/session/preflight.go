@@ -160,3 +160,116 @@ func (s *State) PreflightDiagnostics() (PreflightStats, []PreflightSample) {
 	}
 	return stats, samples
 }
+
+// OffPathTiming is one turn-start cost that was moved off the critical path and
+// finished later. Its duration is not part of PromptReadyMs and must not be
+// folded into a phase. DurationMs runs from issue to completion, so on a
+// serializing provider it includes the time the request spent queued behind the
+// main request; it can legitimately exceed the join grace.
+type OffPathTiming struct {
+	Name       string
+	DurationMs int64
+	Outcome    string
+	Turn       int
+}
+
+// OffPathAggregate is the session-wide aggregate for one off-path name.
+type OffPathAggregate struct {
+	Name     string
+	Count    int
+	TotalMs  int64
+	MaxMs    int64
+	MaxTurn  int
+	Outcomes map[string]int
+}
+
+// RecordOffPathTiming records one finished off-path call. It is nil-tolerant and
+// bounded: name and outcome are length-capped and at most maxPreflightSamples
+// detailed samples are retained. Turn is the turn whose preflight was most
+// recently recorded, which is the arming turn because the turn joins its
+// off-path work before RunTask returns.
+//
+// It takes the same lock as the preflight collector: the title goroutine calls
+// it while the turn may be recording its preflight, and one mutex keeps the two
+// views consistent.
+func (s *State) RecordOffPathTiming(name string, durationMs int64, outcome string) {
+	if s == nil {
+		return
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	if len(name) > maxPhaseNameLen {
+		name = name[:maxPhaseNameLen]
+	}
+	outcome = strings.TrimSpace(outcome)
+	if len(outcome) > maxPhaseNameLen {
+		outcome = outcome[:maxPhaseNameLen]
+	}
+	if durationMs < 0 {
+		durationMs = 0
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	turn := s.preflightTurns
+	sample := OffPathTiming{
+		Name:       name,
+		DurationMs: durationMs,
+		Outcome:    outcome,
+		Turn:       turn,
+	}
+	if len(s.offPathSamples) < maxPreflightSamples {
+		s.offPathSamples = append(s.offPathSamples, sample)
+	} else {
+		// Full: drop the oldest sample so the ring always holds the most recent
+		// calls, exactly as the preflight collector does. Aggregates are
+		// untouched by eviction.
+		copy(s.offPathSamples, s.offPathSamples[1:])
+		s.offPathSamples[len(s.offPathSamples)-1] = sample
+	}
+
+	if s.offPathAgg == nil {
+		s.offPathAgg = make(map[string]*OffPathAggregate)
+	}
+	agg := s.offPathAgg[name]
+	if agg == nil {
+		agg = &OffPathAggregate{Name: name, Outcomes: make(map[string]int)}
+		s.offPathAgg[name] = agg
+	}
+	agg.Count++
+	agg.TotalMs += durationMs
+	if agg.Count == 1 || durationMs > agg.MaxMs {
+		agg.MaxMs, agg.MaxTurn = durationMs, turn
+	}
+	agg.Outcomes[outcome]++
+}
+
+// OffPathDiagnostics returns a copy of the aggregates (ordered by name) and the
+// retained samples, for the postmortem. Both are copies, so a caller cannot
+// mutate session state, and a session that recorded nothing returns empty
+// values rather than a fabricated zero.
+func (s *State) OffPathDiagnostics() ([]OffPathAggregate, []OffPathTiming) {
+	if s == nil {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	aggs := make([]OffPathAggregate, 0, len(s.offPathAgg))
+	for _, agg := range s.offPathAgg {
+		cp := *agg
+		cp.Outcomes = make(map[string]int, len(agg.Outcomes))
+		for outcome, count := range agg.Outcomes {
+			cp.Outcomes[outcome] = count
+		}
+		aggs = append(aggs, cp)
+	}
+	sort.Slice(aggs, func(i, j int) bool { return aggs[i].Name < aggs[j].Name })
+
+	samples := make([]OffPathTiming, len(s.offPathSamples))
+	copy(samples, s.offPathSamples)
+	return aggs, samples
+}

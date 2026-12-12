@@ -128,9 +128,28 @@ func (r *Runner) dispatchOffPathTitle() {
 		return
 	}
 	ctx, cancel := context.WithCancel(arm.ctx)
+	started := r.Now()
 	if !group.goRun(cancel, func() {
-		arm.mgr.OnUserTurn(ctx, arm.goal)
+		outcome := arm.mgr.OnUserTurn(ctx, arm.goal)
+		r.recordOffPathTitle(started, outcome)
 	}) {
 		cancel()
 	}
+}
+
+// recordOffPathTitle stores the sample and logs it. Info when it was slow or did
+// not apply, Debug otherwise: the same rule the preflight line uses, so a
+// healthy turn stays quiet.
+func (r *Runner) recordOffPathTitle(started time.Time, outcome TitleOutcome) {
+	if r.State == nil {
+		return
+	}
+	d := r.Now().Sub(started)
+	r.State.RecordOffPathTiming("title", d.Milliseconds(), string(outcome))
+	msg := "title off-path"
+	if d >= preflightWarnThreshold || outcome != TitleApplied {
+		r.State.Logger().Info(msg, "duration_ms", d.Milliseconds(), "outcome", string(outcome))
+		return
+	}
+	r.State.Logger().Debug(msg, "duration_ms", d.Milliseconds(), "outcome", string(outcome))
 }

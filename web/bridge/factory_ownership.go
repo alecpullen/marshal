@@ -8,8 +8,11 @@ import (
 	"strings"
 )
 
+// factoryOwnsState reports whether an item in this state holds anything the
+// factory must keep alive: a worker, a branch, a lane. A discarded item never
+// ran, so it owns nothing.
 func factoryOwnsState(state string) bool {
-	return state != "draft" && state != "closed" && state != "stopped"
+	return state != "draft" && state != "closed" && state != "stopped" && state != "discarded"
 }
 func factoryItemOwnsAgent(i FactoryItem, agentID string) bool {
 	for _, w := range i.Workers {

@@ -399,6 +399,13 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 			if ref := written.Submission; ref == nil || ref.ID != sub.ID || ref.Size != size || ref.Position != at+1 {
 				return nil, fmt.Errorf("%w: plan %q was written by a plan set this call is not, and a repeat submits the same call", ErrFactoryConflict, plan.Key)
 			}
+			// The plan's own record froze the draft as that append left it. The
+			// repeat answers the item the journal holds now, so a plan edited,
+			// approved or discarded since reads as it is: a spent request id
+			// must not come back as a live draft (spec 1 D5).
+			if current, found := s.items[written.ID]; found {
+				written = factoryCopy(current)
+			}
 			ids[plan.Key] = written.ID
 			items[at] = written
 			factorySubmissionForward(forward, plan.Key, plan.NotAlongside, ids)
@@ -456,4 +463,42 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 		items[next.at] = stored
 	}
 	return items, nil
+}
+
+// factorySubmissionSizes counts each submission's live members over a list of
+// items: the members that were not discarded.
+//
+// The stored Size is the call's length at write time, and it cannot stay true
+// once a submission grows or a member is discarded (spec 4 D6). Position stays
+// as stored — a gap left by a discarded member is kept, because positions are
+// order, not a count — and every reader uses the counted value instead. The
+// field is left on the journal record so a replay keeps its bytes, and a
+// submission's own repeat still compares the call's plans rather than the
+// grown set (factory_submission.go's ref.Size comparison).
+func factorySubmissionSizes(items []FactoryItem) map[string]int {
+	sizes := make(map[string]int)
+	for _, item := range items {
+		if item.Submission == nil || item.State == "discarded" {
+			continue
+		}
+		sizes[item.Submission.ID]++
+	}
+	return sizes
+}
+
+// factorySizedItem answers one item whose submission states the counted size
+// over the set it was read with, rather than the length the call had when the
+// draft was written.
+func factorySizedItem(item FactoryItem, sizes map[string]int) FactoryItem {
+	if item.Submission == nil {
+		return item
+	}
+	size, ok := sizes[item.Submission.ID]
+	if !ok {
+		return item
+	}
+	ref := *item.Submission
+	ref.Size = size
+	item.Submission = &ref
+	return item
 }

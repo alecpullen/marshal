@@ -149,7 +149,7 @@ func factoryConflictStatus(i FactoryItem) (state, reason string) {
 		return "", ""
 	}
 	switch i.State {
-	case "draft", "stopped", "stopping", "closed":
+	case "draft", "stopped", "stopping", "closed", "discarded":
 		return "", ""
 	case "ready":
 		if !factoryReadyConflictOwed(i) {

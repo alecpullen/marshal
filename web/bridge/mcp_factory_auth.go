@@ -174,6 +174,59 @@ func (a *factoryMCPAuthorizer) withAuthorizedMutation(clientID, projectID, repoI
 	return fn(a.authorityLocked(clientID, projectID))
 }
 
+// WithAuthorizedDiscard is WithAuthorizedMutation for a call that ends several
+// items at once: editDraft is checked on every repository the call names, under
+// the one policy lock, before any of them is written.
+//
+// A discard is all or nothing, so authorizing one repository and then failing
+// another would refuse the request after the first had been admitted; checking
+// them together is what makes the admission and the write one operation. An
+// empty repository list still requires the project's grant, so a call that
+// resolved no repository is not a way past the policy.
+func (a *factoryMCPAuthorizer) WithAuthorizedDiscard(clientID, projectID string, repoIDs []string, fn func(authority string) ([]FactoryItem, error)) ([]FactoryItem, error) {
+	if fn == nil {
+		return nil, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
+	}
+	if a == nil {
+		return nil, fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(repoIDs) == 0 {
+		// Every item of a discard names a repository, so an empty list is a call
+		// whose items resolved none: the project's own grant is still required.
+		if err := a.authorizeLocked(clientID, projectID, "", factoryCapabilityEditDraft); err != nil {
+			return nil, err
+		}
+	}
+	for _, repoID := range repoIDs {
+		if err := a.authorizeLocked(clientID, projectID, repoID, factoryCapabilityEditDraft); err != nil {
+			return nil, err
+		}
+	}
+	return fn(a.authorityLocked(clientID, projectID))
+}
+
+// WithAuthorizedMarshalDiscard is WithAuthorizedDiscard for a verified built-in
+// session. Its ceiling is the effective access, checked under the policy lock
+// like every other marshal mutation; the repository a discard names is not a
+// gate for a session, exactly as it is not for the single-item tools.
+func (a *factoryMCPAuthorizer) WithAuthorizedMarshalDiscard(binding MarshalSessionBinding, fn func(factoryPrincipal) ([]FactoryItem, error)) ([]FactoryItem, error) {
+	if fn == nil {
+		return nil, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
+	}
+	if a == nil {
+		return nil, fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	principal, err := a.admitMarshalLocked(binding, factoryCapabilityEditDraft)
+	if err != nil {
+		return nil, err
+	}
+	return fn(principal)
+}
+
 // authorityLocked is the approval authority the stored grant carries. The
 // caller holds the policy lock, so this is the value that admitted the
 // operation.

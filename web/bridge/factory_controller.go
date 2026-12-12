@@ -312,9 +312,20 @@ func factoryRepairBaseUnrecorded(i FactoryItem, recorded, observed FactoryPR) bo
 // records the merged target as the pull request's base. The check that ties the
 // pull request to its round compares that; the review is tied to the round's
 // own base separately.
+//
+// The same holds for an unstacked item whose target branch moved after the item
+// was seeded: the forge reports the target's tip when the pull request was
+// opened, which is not the commit the round was seeded on. The base the journal
+// recorded for the pull request when it opened or linked it is what the forge
+// keeps reporting, and an observation that names any other commit already stops
+// the item before it reaches the ready step (the moved check in
+// advanceFactory). A stacked item keeps its own rule (factoryStackExplainsBase).
 func factoryRoundPRBase(i FactoryItem, r FactoryRound) string {
-	if len(i.PRs) > 0 && factoryRoundMovedOffBase(i, r) {
-		return i.PRs[len(i.PRs)-1].BaseSHA
+	if len(i.PRs) > 0 {
+		recorded := i.PRs[len(i.PRs)-1].BaseSHA
+		if factoryRoundMovedOffBase(i, r) || i.Stack == nil && recorded != "" {
+			return recorded
+		}
 	}
 	return r.BaseSHA
 }
@@ -487,7 +498,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 		factoryBeginClosure(&i, *observed.PR, now, factoryDeliveryMergeContinued(i, *observed.PR))
 		return i, nil, nil
 	}
-	if i.Decision != nil || i.State == "draft" || i.State == "stopped" || i.State == "stopping" || i.State == "recovering" || i.State == "closed" {
+	if i.Decision != nil || i.State == "draft" || i.State == "stopped" || i.State == "stopping" || i.State == "recovering" || i.State == "closed" || i.State == "discarded" {
 		return i, nil, nil
 	}
 	for _, e := range i.Effects {
@@ -836,7 +847,17 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			}
 			if last.WorkerRole == "implementer" {
 				if len(i.Rounds) == 0 {
-					return i, nil, fmt.Errorf("factory: no round for review")
+					// A stacked item is seeded, published and given its draft
+					// pull request on its need's branch before any round, so a
+					// park the implementer made on such an item (after a
+					// restack, or while waiting on a decision) is not a park
+					// after a published round: there is nothing for CI or a
+					// reviewer to read yet. The implementer resumes into its
+					// first round, standing on the base the restack recorded
+					// as the item's own (factoryRoundBase reads it).
+					kind = "implement"
+					role = "implementer"
+					break
 				}
 				r := &i.Rounds[len(i.Rounds)-1]
 				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
@@ -1843,6 +1864,12 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	if now == nil {
 		now = time.Now
 	}
+	// Every instant the controller journals — event times, effect times, a
+	// round's start — is UTC, whatever zone the host's clock reads in. The
+	// derivation normalizes its own now; the controller's other paths (a park
+	// that waits, a retarget, a resume after waiting) take theirs from here.
+	clock := now
+	now = func() time.Time { return clock().UTC() }
 	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After}
 }
 
@@ -1971,7 +1998,7 @@ func (c *FactoryController) RequestRepair(itemID, requestID, reason string) (Fac
 	granted := false
 	saved, err := c.internalUpdate(item, "requested_repair", func(dst *FactoryItem) error {
 		switch dst.State {
-		case "draft", "closed", "stopped":
+		case "draft", "closed", "stopped", "discarded":
 			return fmt.Errorf("%w: item %s is %s", ErrFactoryConflict, dst.ID, dst.State)
 		}
 		if len(dst.Rounds) >= factoryAllowance(*dst) {
@@ -4028,6 +4055,19 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// describes, never instead of it.
 			i.History = append(i.History, p.event("approve", "draft approved and queued", "", now))
 		}
+	case "discard":
+		// A discard ends an unapproved draft in a new terminal state (spec 1
+		// D1). Its checks are answered here rather than at the transport, so
+		// every surface — the Studio's command route, the MCP tool and a
+		// multi-item request's own per-item check — applies one rule.
+		reason, err := factoryDiscardReason(c.Reason)
+		if err != nil {
+			return err
+		}
+		if err := factoryDiscardRefusal(*i, items); err != nil {
+			return err
+		}
+		factoryApplyDiscardState(i, reason, p, now)
 	case "answer":
 		if i.Decision == nil {
 			return fmt.Errorf("%w: the decision was already answered; the item is %s and asks nothing now", ErrFactoryConflict, i.State)
@@ -4068,7 +4108,11 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		i.Decision = nil
 		i.State = "repairing"
 	case "stop":
-		if i.State == "draft" || i.State == "closed" {
+		// A discarded draft is terminal in the same sense a closed item is: it
+		// never ran, so it has nothing to stop. Refusing it here keeps it out of
+		// `stopping`, which the stop pass would settle to `stopped` and every
+		// reader would then list again (spec 1 D1, D4).
+		if i.State == "draft" || i.State == "closed" || i.State == "discarded" {
 			return fmt.Errorf("%w: the item is %s and has nothing running to stop", ErrFactoryConflict, i.State)
 		}
 		if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "prepared" {

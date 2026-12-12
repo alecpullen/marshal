@@ -1,0 +1,440 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"marshal/internal/acpwire"
+	"marshal/internal/app/config"
+	"marshal/internal/llm/provider"
+	"marshal/internal/llm/schema"
+	"marshal/web/bridge/contract"
+)
+
+// synthTestComplete is a valid completed implementer report: what the engine
+// asks the model for, so the handler test exercises the real synthesis path.
+const synthTestComplete = `{
+  "outcome": "complete",
+  "summary": "Added the retry guard.",
+  "question": "",
+  "reason": "",
+  "narration": {
+    "issue": "The upload retried after the token expired.",
+    "approach": "Refresh the token before each attempt.",
+    "existingBehaviour": "",
+    "alternatives": "",
+    "tradeoffs": "",
+    "choice": "",
+    "verification": "go test ./internal/upload",
+    "limitations": "",
+    "excerpts": []
+  }
+}`
+
+// synthStubProvider is a provider with no endpoint behind it: it answers every
+// Chat with the scripted report, so the handler's resolution is what is under
+// test rather than a model.
+type synthStubProvider struct {
+	caps   schema.ProviderCapabilities
+	answer string
+	// model records the model the handler asked for.
+	model string
+}
+
+func (p *synthStubProvider) Name() string { return "stub" }
+
+func (p *synthStubProvider) Models(context.Context) ([]schema.ModelInfo, error) { return nil, nil }
+
+func (p *synthStubProvider) Capabilities(context.Context) schema.ProviderCapabilities { return p.caps }
+
+func (p *synthStubProvider) Chat(_ context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
+	p.model = req.Model
+	ch := make(chan schema.ChatEvent, 2)
+	ch <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: p.answer}
+	ch <- schema.ChatEvent{Type: schema.ChatEventDone}
+	close(ch)
+	return ch, nil
+}
+
+// synthBuild records what the handler asked to build, and what it then ran.
+type synthBuild struct {
+	name string
+	pc   config.ProviderConfig
+	data string
+	prov *synthStubProvider
+}
+
+// synthTestConfig is a user config with one local provider and a default slot,
+// so routing resolves without touching the network.
+func synthTestConfig(defaultSlot string) config.Config {
+	cfg := config.Default()
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "ollama", BaseURL: "http://localhost:11434", ToolCalling: true},
+	}
+	cfg.Models.Default = defaultSlot
+	return cfg
+}
+
+// newSynthTestReporter builds a reporter over cfg that records the provider it
+// was asked to build instead of constructing a real one.
+func newSynthTestReporter(t *testing.T, cfg config.Config) (*SynthesizeReporter, *synthBuild) {
+	t.Helper()
+	rec := &synthBuild{}
+	r := &SynthesizeReporter{
+		home: t.TempDir(),
+		load: func() (config.Config, error) { return cfg, nil },
+		buildProvider: func(name string, pc config.ProviderConfig, dataDir string, margin int) (provider.Provider, error) {
+			rec.name, rec.pc, rec.data = name, pc, dataDir
+			rec.prov = &synthStubProvider{
+				caps:   schema.ProviderCapabilities{StructuredOutput: true, ToolCalling: true},
+				answer: synthTestComplete,
+			}
+			return rec.prov, nil
+		},
+	}
+	return r, rec
+}
+
+// synthCall runs host/synthesize_report through fn and returns the typed result.
+func synthCall(t *testing.T, r *SynthesizeReporter, params acpwire.SynthesizeReportParams) acpwire.SynthesizeReportResult {
+	t.Helper()
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	out, err := r.SynthesizeReport(context.Background(), raw)
+	if err != nil {
+		t.Fatalf("host/synthesize_report: %v", err)
+	}
+	res, ok := out.(acpwire.SynthesizeReportResult)
+	if !ok {
+		t.Fatalf("result is %T, want acpwire.SynthesizeReportResult", out)
+	}
+	return res
+}
+
+func TestHostSynthesizeReportUsesRoutingModel(t *testing.T) {
+	cfg := synthTestConfig("ollama/default-model")
+	r, rec := newSynthTestReporter(t, cfg)
+
+	res := synthCall(t, r, acpwire.SynthesizeReportParams{
+		Role:         acpwire.SynthesizeRoleImplementer,
+		FinalMessage: "Added the guard and ran the package tests.",
+		Routing:      &acpwire.SynthesizeRouting{Model: "ollama/big-model", Role: "implementer"},
+	})
+
+	if rec.name != "ollama" || rec.prov.model != "big-model" {
+		t.Fatalf("built %q/%q, want ollama/big-model from the request's routing", rec.name, rec.prov.model)
+	}
+	if res.Model != "ollama/big-model" {
+		t.Fatalf("Model = %q, want the resolved pair stamped", res.Model)
+	}
+	if res.Attempts != 1 {
+		t.Fatalf("Attempts = %d, want 1", res.Attempts)
+	}
+	if res.Outcome != acpwire.SynthesizeOutcomeComplete || res.Narration == nil {
+		t.Fatalf("result = %+v, want a synthesized complete report", res)
+	}
+	if rec.pc.BaseURL != "http://localhost:11434" {
+		t.Fatalf("provider config = %+v, want the configured one", rec.pc)
+	}
+}
+
+func TestHostSynthesizeReportFallsBackToConfiguredSlots(t *testing.T) {
+	cases := []struct {
+		name    string
+		routing *acpwire.SynthesizeRouting
+		want    string
+	}{
+		{
+			name:    "no routing at all",
+			routing: nil,
+			want:    "default-model",
+		},
+		{
+			name:    "empty routing",
+			routing: &acpwire.SynthesizeRouting{},
+			want:    "default-model",
+		},
+		{
+			// The work item's implementer is an external ACP agent, so the
+			// reference names no Marshal provider: the host's own slot answers.
+			name:    "external agent routing",
+			routing: &acpwire.SynthesizeRouting{Model: "claude/sonnet-4", Role: "implementer"},
+			want:    "default-model",
+		},
+		{
+			// A model reference that does not parse is no preference either.
+			name:    "unparseable routing",
+			routing: &acpwire.SynthesizeRouting{Model: "not-a-reference"},
+			want:    "default-model",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := synthTestConfig("ollama/default-model")
+			r, rec := newSynthTestReporter(t, cfg)
+			res := synthCall(t, r, acpwire.SynthesizeReportParams{
+				Role:         acpwire.SynthesizeRoleImplementer,
+				FinalMessage: "Done: guard added.",
+				Routing:      tc.routing,
+			})
+			if rec.name != "ollama" || rec.prov.model != tc.want {
+				t.Fatalf("built %q/%q, want ollama/%s", rec.name, rec.prov.model, tc.want)
+			}
+			if res.Model != "ollama/"+tc.want {
+				t.Fatalf("Model = %q", res.Model)
+			}
+		})
+	}
+}
+
+func TestHostSynthesizeReportRefusesProvidersThePrivacySettingBlocks(t *testing.T) {
+	// A remote provider configured as the default slot. [privacy]
+	// remote_providers_allowed defaults to false, and the same gate refuses an
+	// agent run on that model: synthesis carries the turn's final message,
+	// earlier messages and diff stat, so it must be refused the same way.
+	blocked := func() config.Config {
+		cfg := config.Default()
+		cfg.Providers = map[string]config.ProviderConfig{
+			"remote": {Type: "openai_compatible", BaseURL: "https://api.example.com"},
+		}
+		cfg.Models.Default = "remote/model"
+		return cfg
+	}
+
+	t.Run("routing model", func(t *testing.T) {
+		r, rec := newSynthTestReporter(t, blocked())
+		raw, err := json.Marshal(acpwire.SynthesizeReportParams{
+			Role:         acpwire.SynthesizeRoleImplementer,
+			FinalMessage: "Guard added.",
+			Routing:      &acpwire.SynthesizeRouting{Model: "remote/model"},
+		})
+		if err != nil {
+			t.Fatalf("marshal params: %v", err)
+		}
+		_, err = r.SynthesizeReport(context.Background(), raw)
+		if err == nil {
+			t.Fatal("synthesis reached a provider the privacy setting blocks")
+		}
+		if !strings.Contains(err.Error(), "remote_providers_allowed") {
+			t.Fatalf("error = %v, want it to name the privacy setting that refused it", err)
+		}
+		if rec.name != "" {
+			t.Fatalf("built %q: no provider may be constructed for a blocked model", rec.name)
+		}
+	})
+
+	t.Run("implementer slot", func(t *testing.T) {
+		r, rec := newSynthTestReporter(t, blocked())
+		raw, err := json.Marshal(acpwire.SynthesizeReportParams{
+			Role:         acpwire.SynthesizeRoleReviewer,
+			FinalMessage: "Reviewed.",
+		})
+		if err != nil {
+			t.Fatalf("marshal params: %v", err)
+		}
+		_, err = r.SynthesizeReport(context.Background(), raw)
+		if err == nil {
+			t.Fatal("the [models] default fallback bypassed the privacy gate")
+		}
+		if !strings.Contains(err.Error(), "remote_providers_allowed") {
+			t.Fatalf("error = %v, want it to name the privacy setting that refused it", err)
+		}
+		if rec.name != "" {
+			t.Fatalf("built %q: no provider may be constructed for a blocked model", rec.name)
+		}
+	})
+
+	t.Run("allowed when the setting is on", func(t *testing.T) {
+		cfg := blocked()
+		cfg.Privacy.RemoteProvidersAllowed = true
+		r, rec := newSynthTestReporter(t, cfg)
+		res := synthCall(t, r, acpwire.SynthesizeReportParams{
+			Role:         acpwire.SynthesizeRoleImplementer,
+			FinalMessage: "Guard added.",
+			Routing:      &acpwire.SynthesizeRouting{Model: "remote/model"},
+		})
+		if rec.name != "remote" || rec.prov.model != "model" {
+			t.Fatalf("built %q/%q, want remote/model", rec.name, rec.prov.model)
+		}
+		if res.Model != "remote/model" {
+			t.Fatalf("Model = %q", res.Model)
+		}
+	})
+}
+
+func TestHostSynthesizeReportWithoutAConfiguredProvider(t *testing.T) {
+	cfg := config.Default()
+	cfg.Providers = nil
+	cfg.Models.Default = ""
+	r, _ := newSynthTestReporter(t, cfg)
+
+	raw, err := json.Marshal(acpwire.SynthesizeReportParams{
+		Role:         acpwire.SynthesizeRoleReviewer,
+		FinalMessage: "Reviewed.",
+		Routing:      &acpwire.SynthesizeRouting{Model: "claude/sonnet-4"},
+	})
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	if _, err := r.SynthesizeReport(context.Background(), raw); err == nil {
+		t.Fatal("want an explicit error when no Marshal provider is configured")
+	} else if !strings.Contains(err.Error(), "no configured Marshal provider") {
+		t.Fatalf("error = %v, want it to name the missing provider", err)
+	}
+}
+
+func TestHostSynthesizeReportRejectsInvalidParams(t *testing.T) {
+	r, _ := newSynthTestReporter(t, synthTestConfig("ollama/default-model"))
+
+	cases := []struct {
+		name   string
+		params acpwire.SynthesizeReportParams
+		want   string
+	}{
+		{
+			name:   "unknown role",
+			params: acpwire.SynthesizeReportParams{Role: "planner", FinalMessage: "done"},
+			want:   `"role" must be`,
+		},
+		{
+			name:   "no turn output",
+			params: acpwire.SynthesizeReportParams{Role: "implementer"},
+			want:   `"finalMessage" is required`,
+		},
+		{
+			name:   "blank turn output",
+			params: acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "  \n ", RecentAssistantMessages: []string{" "}},
+			want:   `"finalMessage" is required`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.params)
+			if err != nil {
+				t.Fatalf("marshal params: %v", err)
+			}
+			_, err = r.SynthesizeReport(context.Background(), raw)
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
+			}
+			var rpcErr *jsonRPCError
+			if !errors.As(err, &rpcErr) || rpcErr.Code != invalidParams {
+				t.Fatalf("error = %v, want an invalidParams JSON-RPC error", err)
+			}
+		})
+	}
+
+	t.Run("malformed json", func(t *testing.T) {
+		if _, err := r.SynthesizeReport(context.Background(), json.RawMessage(`{"role":`)); err == nil {
+			t.Fatal("want an error on malformed params")
+		}
+	})
+}
+
+func TestHostSynthesizeReportRepairsOnce(t *testing.T) {
+	// A provider that first answers without a narration must be repaired once,
+	// and the handler reports the attempt count it took.
+	cfg := synthTestConfig("ollama/default-model")
+	r := &SynthesizeReporter{
+		home: t.TempDir(),
+		load: func() (config.Config, error) { return cfg, nil },
+		buildProvider: func(name string, pc config.ProviderConfig, dataDir string, margin int) (provider.Provider, error) {
+			return &synthSeqProvider{answers: []string{
+				`{"outcome":"complete","summary":"Done."}`,
+				synthTestComplete,
+			}}, nil
+		},
+	}
+	raw, err := json.Marshal(acpwire.SynthesizeReportParams{
+		Role:         acpwire.SynthesizeRoleImplementer,
+		FinalMessage: "Guard added.",
+	})
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	out, err := r.SynthesizeReport(context.Background(), raw)
+	if err != nil {
+		t.Fatalf("host/synthesize_report: %v", err)
+	}
+	res := out.(acpwire.SynthesizeReportResult)
+	if res.Attempts != 2 {
+		t.Fatalf("Attempts = %d, want 2", res.Attempts)
+	}
+}
+
+// synthSeqProvider answers the nth Chat with the nth scripted answer.
+type synthSeqProvider struct {
+	answers []string
+	calls   int
+}
+
+func (p *synthSeqProvider) Name() string { return "stub" }
+
+func (p *synthSeqProvider) Models(context.Context) ([]schema.ModelInfo, error) { return nil, nil }
+
+func (p *synthSeqProvider) Capabilities(context.Context) schema.ProviderCapabilities {
+	return schema.ProviderCapabilities{StructuredOutput: true, ToolCalling: true}
+}
+
+func (p *synthSeqProvider) Chat(_ context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
+	answer := p.answers[len(p.answers)-1]
+	if p.calls < len(p.answers) {
+		answer = p.answers[p.calls]
+	}
+	p.calls++
+	ch := make(chan schema.ChatEvent, 2)
+	ch <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: answer}
+	ch <- schema.ChatEvent{Type: schema.ChatEventDone}
+	close(ch)
+	return ch, nil
+}
+
+// TestHostSynthesizeReportIsRegisteredOnTheDrivingConnection pins both halves of
+// decision 4: the method exists for the supervising bridge, and a viewer
+// connection refuses it with the lifecycle refusal it gives every call that
+// would act on the machine.
+func TestHostSynthesizeReportIsRegisteredOnTheDrivingConnection(t *testing.T) {
+	driver := registeredHandlers(t, false)
+	h, ok := driver[acpwire.MethodHostSynthesizeReport]
+	if !ok {
+		t.Fatalf("a non-viewer connection registers no handler for %s", acpwire.MethodHostSynthesizeReport)
+	}
+	if h == nil {
+		t.Fatal("the registered handler is nil")
+	}
+
+	viewer := registeredHandlers(t, true)
+	vh, ok := viewer[acpwire.MethodHostSynthesizeReport]
+	if !ok {
+		t.Fatalf("a viewer connection registers no handler for %s: it must refuse it explicitly", acpwire.MethodHostSynthesizeReport)
+	}
+	_, err := vh(context.Background(), json.RawMessage(`{}`))
+	if err == nil {
+		t.Fatal("a viewer connection served host/synthesize_report")
+	}
+	want := viewerLifecycleRefusal().Error()
+	if err.Error() != want {
+		t.Fatalf("viewer refusal = %q, want %q", err.Error(), want)
+	}
+}
+
+// TestHostSynthesizeReportStaysOffTheContainerList pins the other half of
+// decision 4: a containerized agent's viewer socket cannot carry the method, so
+// no container can spend its owner's provider quota through it.
+func TestHostSynthesizeReportStaysOffTheContainerList(t *testing.T) {
+	for _, method := range contract.ContainerViewerMethods {
+		if method == acpwire.MethodHostSynthesizeReport {
+			t.Fatalf("contract.ContainerViewerMethods holds %s: a container's viewer must not reach report synthesis", method)
+		}
+	}
+}

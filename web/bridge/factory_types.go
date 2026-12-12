@@ -82,6 +82,13 @@ type (
 	FactoryQueueEntry = contract.FactoryQueueEntry
 	// FactoryQueueCommand is contract.FactoryQueueCommand.
 	FactoryQueueCommand = contract.FactoryQueueCommand
+	// FactoryDiscardItem is contract.FactoryDiscardItem: one draft a discard
+	// request ends, and the version the caller read it at.
+	FactoryDiscardItem = contract.FactoryDiscardItem
+	// FactoryDiscardRequest is contract.FactoryDiscardRequest.
+	FactoryDiscardRequest = contract.FactoryDiscardRequest
+	// FactoryDiscardResult is contract.FactoryDiscardResult.
+	FactoryDiscardResult = contract.FactoryDiscardResult
 )
 
 // factorySubagentFreeze is the resolved pair an approval revision records. It

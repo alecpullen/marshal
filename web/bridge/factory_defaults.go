@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -67,7 +68,14 @@ func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, e
 	defaults := settings.FactoryDefaults
 	if defaults != nil {
 		if err := factoryValidateDefaults(defaults); err != nil {
-			return FactoryCreate{}, fmt.Errorf("%w: project factory defaults for %s: %v", errFactoryConfig, root, err)
+			// A default that is invalid on its own is refused here, before any
+			// handoff field is read. The validator's own sentence is the
+			// reason: it is bridge-authored and names the offending field. The
+			// root is not, because it is a filesystem path, so it goes to the
+			// log with the request id instead.
+			slog.Default().Warn("webbridge: project factory defaults are invalid",
+				"request", req.RequestID, "root", root, "err", err)
+			return FactoryCreate{}, factoryConfigRefusal("config", "project factory defaults are invalid: "+err.Error(), err)
 		}
 		// The only cross-source conflict is a project default workspace
 		// against a handoff that asks for a native run. Native is the only
@@ -79,7 +87,12 @@ func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, e
 		// fallback, which a native handoff suppresses rather than conflicts
 		// with.
 		if req.Config.Native && req.Config.Workspace == "" && defaults.Workspace != "" {
-			return FactoryCreate{}, fmt.Errorf("%w: factory configuration conflict: workspace and native are mutually exclusive (project defaults for %s set workspace; handoff sets native)", errFactoryInput, root)
+			// Both sources are named, because the handoff alone cannot be
+			// fixed without knowing the workspace came from the project. The
+			// root is not named: it is the path of the project the caller is
+			// already creating in.
+			return FactoryCreate{}, factoryInputRefusal("config.workspace",
+				"factory configuration conflict: workspace and native are mutually exclusive (project defaults set workspace; handoff sets native)")
 		}
 		req.Config = factoryMergeDefaults(req.Config, defaults)
 	}

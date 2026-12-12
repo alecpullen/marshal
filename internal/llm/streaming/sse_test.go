@@ -145,3 +145,44 @@ func TestDecoderLargeDataLine(t *testing.T) {
 		t.Fatalf("Err() = %v, want nil", d.Err())
 	}
 }
+
+// A Responses API response.completed / output_item.done payload can exceed
+// 1 MiB on one line. bufio.Scanner's 1 MiB cap failed such a stream outright
+// with bufio.ErrTooLong, ending the turn mid-answer.
+func TestSSEDecoderReadsLineOver1MiB(t *testing.T) {
+	large := strings.Repeat("x", 2*1024*1024)
+	d := NewDecoder(strings.NewReader("data: " + large + "\n\ndata: tail\n\n"))
+
+	if !d.Next() {
+		t.Fatalf("Next() = false on the large line, want true (err = %v)", d.Err())
+	}
+	if got := d.Event().Data; got != large {
+		t.Fatalf("Event().Data length = %d, want %d", len(got), len(large))
+	}
+	if !d.Next() {
+		t.Fatalf("Next() = false on the line after the large one, want true (err = %v)", d.Err())
+	}
+	if got := d.Event().Data; got != "tail" {
+		t.Fatalf("Event().Data = %q, want tail", got)
+	}
+	if d.Next() {
+		t.Fatal("Next() = true past the end of the stream")
+	}
+	if d.Err() != nil {
+		t.Fatalf("Err() = %v, want nil at clean EOF", d.Err())
+	}
+}
+
+// The ceiling is still enforced: a line beyond it is a broken stream,
+// reported rather than buffered without bound.
+func TestLineReaderRejectsLineBeyondCeiling(t *testing.T) {
+	l := NewLineReader(strings.NewReader(strings.Repeat("y", 2048)))
+	l.max = 1024
+
+	if l.Next() {
+		t.Fatal("Next() = true, want false for an over-long line")
+	}
+	if l.Err() == nil {
+		t.Fatal("Err() = nil, want the over-long line error")
+	}
+}

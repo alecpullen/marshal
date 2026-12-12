@@ -835,6 +835,96 @@ func (c *drainCoordinator) Start(instanceID string, target, previous drainstate.
 	return c.statusLocked(), nil
 }
 
+// Supersede replaces the staged pair a waiting operation targets, in one durable
+// commit, without opening admission (R7).
+//
+// A second build staged while a drain waits used to hold at `target_changed`
+// until somebody withdrew and asked again — two drains, two thaws, and a factory
+// that stopped in between. Merging three fixes in a row therefore cost three
+// waits. Superseding is the one transition that retargets the operation that is
+// already waiting.
+//
+// What it does and does not do:
+//
+//   - It is accepted while the operation waits: installing, draining, or held at
+//     target_changed. Once it is activating or settled there is nothing left to
+//     retarget, and the refusal says so.
+//   - The target is replaced in one commit, so the record never holds half of
+//     one pair and half of another. Every gate stays closed across the commit:
+//     nothing thaws, nothing refreezes, and no owner is asked for its gate
+//     again. That is why owner acknowledgements stay valid: a target change does
+//     not change anyone's work.
+//   - The phase is recomputed from the owners rather than carried over, so an
+//     operation held at `target_changed` returns to waiting exactly where it was
+//     — draining when every owner has installed its gate, installing otherwise —
+//     and the hold's reason is cleared.
+//   - The new pair is validated as Start validates it: it must name a pair, and
+//     it must be the pair this instance can launch. A pair that is not the staged
+//     pair on disk is refused rather than recorded, because the process that
+//     comes up has to prove it is running those bytes.
+//
+// It never happens on its own: the daemon cannot tell whether one build descends
+// from another, so only an operator or the deploy helper asks for it
+// (docs/daemon/durable-restart-drain.md, "Operator workflow").
+func (c *drainCoordinator) Supersede(instanceID, drainID string, target drainstate.Pair) (contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
+		return c.statusLocked(), err
+	}
+	if !c.held || c.rec.RequestID != drainID {
+		return c.statusLocked(), fmt.Errorf("%w: no drain %q on this instance", ErrDrainGone, drainID)
+	}
+	switch c.rec.Phase {
+	case drainstate.PhaseInstalling, drainstate.PhaseDraining, drainstate.PhaseTargetChanged:
+	case drainstate.PhaseActivating, drainstate.PhaseActive:
+		return c.statusLocked(), fmt.Errorf("%w: drain %q is under way", ErrDrainActivating, drainID)
+	case drainstate.PhaseWithdrawing:
+		return c.statusLocked(), fmt.Errorf("%w: drain %q is being withdrawn", ErrDrainWithdrawing, drainID)
+	default:
+		return c.statusLocked(), fmt.Errorf("%w: drain %q settled as %q", ErrDrainGone, drainID, c.rec.Phase)
+	}
+	if strings.TrimSpace(target.ID) == "" {
+		return c.statusLocked(), errors.New("bridge: a supersede needs a target pair")
+	}
+	if c.rec.Target.ID == target.ID {
+		// Asking for the pair the operation already targets is the same request
+		// arriving twice: it reports the operation rather than writing another
+		// revision.
+		return c.statusLocked(), nil
+	}
+	// The pair has to be the one this instance staged, for the same reason Start
+	// takes its bytes from the catalog: the readiness report checks the running
+	// executables against the digests the record carries.
+	if c.verifyTarget != nil {
+		if cause := c.verifyTarget(target); cause != nil {
+			return c.statusLocked(), fmt.Errorf("%w: %w", ErrDrainTargetChanged, cause)
+		}
+	}
+	next := c.nextRecordLocked(c.waitingPhaseLocked())
+	next.Target = target
+	next.Error = ""
+	next.LaunchAttempt = false
+	// No effects: the owners keep the gates they installed and the answers they
+	// gave, because a different pair does not change anyone's work.
+	if err := c.commitLocked(c.rec.Revision, next, nil); err != nil {
+		return c.statusLocked(), err
+	}
+	return c.statusLocked(), nil
+}
+
+// waitingPhaseLocked is the phase a waiting operation belongs in, recomputed from
+// its owners: `draining` once the complete owner set has installed its gate, and
+// `installing` until then. It is what a supersede returns an operation held at
+// target_changed to, so the hold never leaves the operation in a phase its owners
+// have moved past.
+func (c *drainCoordinator) waitingPhaseLocked() string {
+	if c.installedLocked() {
+		return drainstate.PhaseDraining
+	}
+	return drainstate.PhaseInstalling
+}
+
 // Withdraw commits the withdrawal of one operation and thaws every owner.
 //
 // The withdrawal is committed before anything is asked of an owner: a client

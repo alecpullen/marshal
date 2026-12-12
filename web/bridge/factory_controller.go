@@ -1801,6 +1801,12 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 				rec.Passed = true
 				rec.Failures = 0
 				r.PrePush = &rec
+				// The item's timeline says a check ran and what it cost, on a
+				// pass as well as on a failure (design C4, decision 6): a round
+				// that was checked and pushed is a different round from one that
+				// was never checked.
+				i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_passed", EffectID: effectID,
+					Message: fmt.Sprintf("the pre-push check %s passed in %s", strings.Join(rec.Command, " "), factoryPrePushDurationText(rec.DurationMillis))})
 			}
 		}
 		if e.Kind == "publish" && len(i.PRs) > 0 {

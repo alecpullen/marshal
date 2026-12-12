@@ -199,6 +199,12 @@ func TestPrePushCheckTimeoutIsAFailure(t *testing.T) {
 	if !strings.Contains(res.Output, "did not finish within its timeout") {
 		t.Fatalf("the timeout was not reported: %q", res.Output)
 	}
+	// The bound has to hold for what the script started, not just the script:
+	// `sleep 30` is a grandchild, and a kill of the direct child alone would
+	// leave it holding the output pipe for the full thirty seconds.
+	if res.Duration > 10*time.Second {
+		t.Fatalf("a one-second check took %s: the kill did not reach what the script started", res.Duration)
+	}
 }
 
 // TestPrePushCheckSeesTheBase: the command runs in the checkout with the base

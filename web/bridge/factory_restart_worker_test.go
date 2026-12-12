@@ -114,6 +114,25 @@ func (f *restartEffects) awaitKinds(t *testing.T, n int) []string {
 	}
 }
 
+// awaitTail waits until the effects the adapter last ran are want, in order, and
+// returns the whole run; nil means it never got there. A step is dispatched from
+// its own goroutine, so what a test has seen at any instant is a prefix of the
+// run: a step that follows a park may be one poll behind it.
+func (f *restartEffects) awaitTail(t *testing.T, want ...string) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kinds := f.kinds()
+		if len(kinds) >= len(want) && strings.Join(kinds[len(kinds)-len(want):], ",") == strings.Join(want, ",") {
+			return kinds
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func effectKinds(i FactoryItem) string {
 	kinds := make([]string, len(i.Effects))
 	for n, e := range i.Effects {
@@ -384,8 +403,12 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			if kinds := f.awaitKinds(t, 2); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
-				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
+			// The recovery parks the worker before it resumes it, so the park and
+			// the resume can be seen a poll before the implement that follows:
+			// wait for the tail of the run rather than for a count of kinds,
+			// which would read a prefix of it.
+			if kinds := f.awaitTail(t, "resume", "implement"); kinds == nil {
+				t.Fatalf("ran %v, want the resume then the implement it was refused", f.kinds())
 			}
 		})
 	}

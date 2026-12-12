@@ -151,7 +151,7 @@ FactoryItem factoryItem({
       'maxRounds': 3,
       'ciPollSeconds': 30,
       'ciWaitSeconds': 900,
-      if (prePushCheck != null) 'prePushCheck': prePushCheck,
+      'prePushCheck': ?prePushCheck,
     },
   },
   'approvals': [for (final approval in approvals) approval.toJson()],

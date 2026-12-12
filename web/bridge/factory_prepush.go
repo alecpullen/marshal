@@ -36,6 +36,12 @@ const (
 	// factoryPrePushMaxFailures is how many times one round may fail the check
 	// in a row before the factory asks a person instead of repairing again.
 	factoryPrePushMaxFailures = 3
+	// factoryPrePushKillWaitDelay bounds how long the wait after the kill
+	// blocks. The check's own children are killed with it, so this only covers
+	// I/O that outlives the group — a descendant that escaped it keeps the
+	// output pipe open — and a surviving descendant can never hold the publish
+	// open past the deadline (design C4).
+	factoryPrePushKillWaitDelay = 2 * time.Second
 	// factoryPrePushTimeoutNote is what a timed-out check's output ends with, so
 	// a repair round is never left guessing whether the command hung or failed.
 	factoryPrePushTimeoutNote = "\nthe pre-push check did not finish within its timeout"
@@ -156,6 +162,9 @@ func factoryRunPrePushCheck(ctx context.Context, dir string, c *FactoryPrePushCh
 	// The command never reads the person's terminal, and a check that waits for
 	// input is a hang, not a question.
 	cmd.Stdin = nil
+	// The deadline has to reach what the script started, not just the script:
+	// see configurePrePushCheck.
+	configurePrePushCheck(cmd)
 	start := time.Now()
 	out, err := cmd.CombinedOutput()
 	elapsed := time.Since(start)
@@ -171,6 +180,15 @@ func factoryRunPrePushCheck(ctx context.Context, dir string, c *FactoryPrePushCh
 	}
 	res.Passed = true
 	return res
+}
+
+// factoryPrePushDurationText is how long a check took, as the item's activity
+// states it.
+func factoryPrePushDurationText(ms int64) string {
+	if ms <= 0 {
+		return "under a millisecond"
+	}
+	return (time.Duration(ms) * time.Millisecond).String()
 }
 
 // factoryPrePushProgramUsable reports why a program cannot be started, or nil

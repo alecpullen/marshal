@@ -77,6 +77,12 @@ over 64 MiB, the store rewrites it when it opens, before it serves anything.
   refuses the file as corrupt, as it would refuse any unknown format, so a
   rollback across this change needs the kept previous journal.
 
+**Done** in `web/bridge/factory_store.go`: `factoryPayload` carries format 2's
+`kind`, `base` and `index` fields; `replayCompacted` enforces the order;
+`compact` writes, verifies and swaps the journal; `itemForEntry` answers a
+compacted request from the live item. `MARSHAL_FACTORY_COMPACT` and the
+`journal.<timestamp>.jsonl` kept file are documented in `docs/DEPLOYMENT.md`.
+
 ### J3. A failure that repeats stops for a person
 
 When the factory is about to send an item a step of the same kind as its

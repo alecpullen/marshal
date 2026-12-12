@@ -384,7 +384,15 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			if kinds := f.awaitKinds(t, 2); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
+			// The check parks an unparked worker, resumes it and sends the step
+			// again; a worker the earlier build had already parked only resumes
+			// and runs. Wait for every one of them, so the adapter has recorded
+			// the implement the test asks about.
+			want := 2
+			if !parked {
+				want = 3
+			}
+			if kinds := f.awaitKinds(t, want); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
 			}
 		})

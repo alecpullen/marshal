@@ -43,16 +43,19 @@ func factoryRemainingMessage(remaining []string) string {
 	return strings.Join(remaining, "; ")
 }
 
-// factoryPartialRemaining is what the item's newest hand-back said is left, and
-// whether there is one. A hand-back is recorded on the round it happened in, and
-// the item's newest round is the one a continuation reads.
-func factoryPartialRemaining(i FactoryItem) ([]string, bool) {
-	for n := len(i.Rounds) - 1; n >= 0; n-- {
-		if r := i.Rounds[n].Implementation; r != nil && r.Outcome == "partial" {
-			return r.Remaining, true
-		}
+// factoryContinuing is how many pieces of plan work the item's newest round
+// handed back, and whether the item is continuing a hand-back at all. Only the
+// newest round counts: a later round that finished the plan ended the
+// continuation, and its work is the plan's, not a list of what is left.
+func factoryContinuing(i FactoryItem) (int, bool) {
+	if len(i.Rounds) == 0 {
+		return 0, false
 	}
-	return nil, false
+	r := i.Rounds[len(i.Rounds)-1]
+	if r.Implementation == nil || r.Implementation.Outcome != "partial" {
+		return 0, false
+	}
+	return len(r.Implementation.Remaining), true
 }
 
 // factoryRoundBefore is the round numbered one less than n, and whether the item
@@ -1323,6 +1326,12 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
+	// A continuation is announced with the round it opens, so the history says
+	// the work was continued rather than repaired. It is written beside the
+	// effect that runs it, which is what a reader follows to the round.
+	if kind == "implement" && last != nil && last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "partial" {
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "continued", EffectID: e.ID, Message: fmt.Sprintf("round %d", e.Round)})
+	}
 	if conflictRepair != "" && kind == "resume" {
 		// The resume carries the commit to merge as the base it expects the
 		// repair to stand on, and the event is what marks it a conflict repair.

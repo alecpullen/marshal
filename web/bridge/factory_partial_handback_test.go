@@ -60,6 +60,17 @@ func factoryEventMessage(i FactoryItem, kind string) (string, bool) {
 	return "", false
 }
 
+// factoryEventCount counts the item's history events of one kind.
+func factoryEventCount(i FactoryItem, kind string) int {
+	n := 0
+	for _, ev := range i.History {
+		if ev.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
 // A hand-back is not the end of the run: the same implementer session continues
 // in a new round, told exactly what it said was left and where its commits
 // stand. Nothing is published in between.
@@ -232,6 +243,78 @@ func TestChangedRemainingListContinues(t *testing.T) {
 	}
 	if third.Decision != nil {
 		t.Fatalf("the third round was refused: %+v", third.Decision)
+	}
+}
+
+// completeTurn completes effectID with a finished implementer report.
+func completeTurn(t *testing.T, i FactoryItem, effectID, head string) FactoryItem {
+	t.Helper()
+	now := i.Rounds[len(i.Rounds)-1].StartedAt.Add(time.Hour)
+	out, err := CompleteFactoryEffect(i, effectID, FactoryOutcome{
+		EffectID: effectID, Confirmed: true, HeadSHA: head, TreeSHA: "tree-" + head, BaseSHA: "base",
+		Report: &FactoryReport{
+			OperationID: effectID, Outcome: "complete",
+			Summary: "finished the plan",
+		},
+	}, now)
+	if err != nil {
+		t.Fatalf("completing the finished turn: %v", err)
+	}
+	return out
+}
+
+// factoryEffectCount counts the item's effects of one kind.
+func factoryEffectCount(i FactoryItem, kind string) int {
+	n := 0
+	for _, e := range i.Effects {
+		if e.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// Publishing waits for the turn that finished the plan: a hand-back never
+// publishes, and the first complete turn publishes once, so CI and the review
+// see the finished work rather than half of it.
+func TestFinishedContinuationPublishesOnce(t *testing.T) {
+	i := completeHandBack(t, partialItem(t, 5), "e1", "head1", []string{"task 2: the controller"})
+	if got, want := factoryEventCount(i, "continued"), 0; got != want {
+		t.Fatalf("continued events = %d, want %d before a round is derived", got, want)
+	}
+
+	next, effect, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+	if err != nil || effect == nil {
+		t.Fatalf("deriving the continuation: %+v %v", effect, err)
+	}
+	if effect.Kind != "implement" || effect.Round != 2 {
+		t.Fatalf("continuation = %+v, want implement round 2", effect)
+	}
+	if got := factoryEffectCount(next, "publish"); got != 0 {
+		t.Fatalf("publishes after a hand-back = %d, want none", got)
+	}
+	if msg, ok := factoryEventMessage(next, "continued"); !ok || msg != "round 2" {
+		t.Fatalf("continued event = %q/%v, want it to name round 2", msg, ok)
+	}
+
+	// The continuation finishes the plan, and that is the turn that publishes.
+	done := completeTurn(t, next, effect.ID, "head2")
+	final, published, err := AdvanceFactory(done, FactoryObservation{}, done.Rounds[1].StartedAt.Add(2*time.Hour))
+	if err != nil || published == nil {
+		t.Fatalf("deriving the publish: %+v %v", published, err)
+	}
+	if published.Kind != "publish" || published.ExpectedHead != "head2" {
+		t.Fatalf("published = %+v, want the publish of head2", published)
+	}
+	if got := factoryEffectCount(final, "publish"); got != 1 {
+		t.Fatalf("publishes = %d, want exactly one", got)
+	}
+	if impl := final.Rounds[1].Implementation; impl == nil || impl.Outcome != "complete" {
+		t.Fatalf("finished round implementation = %+v, want complete", impl)
+	}
+	// The item is no longer continuing anything: its newest round finished.
+	if _, ok := factoryContinuing(final); ok {
+		t.Fatal("the item still reads as continuing after the plan was finished")
 	}
 }
 

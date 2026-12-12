@@ -134,11 +134,55 @@ func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *F
 func factoryResumeTo(i FactoryItem, now time.Time) string {
 	cleared := factoryCopy(i)
 	cleared.Decision = nil
+	if i.Decision != nil {
+		switch i.Decision.Kind {
+		case "no_progress", "not_converging", "exhausted":
+			// A round-stopping decision is only cleared by a retry that extends
+			// the allowance after the latest finished round. Simulate that
+			// grant on the copy so AdvanceFactory derives the step a valid
+			// retry would resume into instead of re-hitting the same stop.
+			at := now
+			for _, r := range cleared.Rounds {
+				if !at.After(r.FinishedAt) {
+					at = r.FinishedAt.Add(time.Nanosecond)
+				}
+			}
+			if len(cleared.Grants) == 0 {
+				// factoryLastRoundGrant and factoryGrantIsAfter treat index 0
+				// as the initial approval grant.
+				cleared.Grants = append(cleared.Grants, FactoryGrant{ID: "synthetic-initial"})
+			}
+			need := len(cleared.Rounds) + 1 - factoryAllowance(cleared)
+			if need < 1 {
+				need = 1
+			}
+			cleared.Grants = append(cleared.Grants, FactoryGrant{
+				ID:               "synthetic-retry",
+				AdditionalRounds: need,
+				At:               at,
+			})
+		}
+	}
 	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)
 	if err != nil || e == nil {
 		return ""
 	}
 	return e.Kind
+}
+
+// factoryParkedWaiting reports whether effect e is a park journalled by
+// parkWaiting (which records a parked_waiting event for the park's ID) rather
+// than a post-publish park waiting for CI and review.
+func factoryParkedWaiting(i FactoryItem, e FactoryEffect) bool {
+	if e.Kind != "park" {
+		return false
+	}
+	for _, ev := range i.History {
+		if ev.Kind == "parked_waiting" && ev.EffectID == e.ID {
+			return true
+		}
+	}
+	return false
 }
 
 // factoryStepRole is the worker role a step runs on: the implementer's for the
@@ -719,6 +763,23 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 					kind = "implement"
 				}
 				role = factoryStepRole(kind)
+				break
+			}
+			if last.ResumeTo == "" && last.WorkerRole == "implementer" && factoryParkedWaiting(i, *last) {
+				// A legacy parked_waiting park whose ResumeTo was left empty
+				// (for example, parked on no_progress, not_converging, or
+				// exhausted before parkWaiting simulated a retry grant) is a
+				// wait park, never a post-publish park waiting for CI/review.
+				if len(i.Rounds) > 0 {
+					r := i.Rounds[len(i.Rounds)-1]
+					if r.Review != nil && r.Review.Outcome == "complete" && len(i.Approvals) > 0 && r.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && factoryRoundReviewClears(i, r) && factoryRoundCIState(i, r) == "passed" {
+						kind = "set_ready"
+						role = ""
+						break
+					}
+				}
+				kind = "implement"
+				role = "implementer"
 				break
 			}
 			if last.WorkerRole == "implementer" {

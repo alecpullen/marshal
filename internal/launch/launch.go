@@ -25,7 +25,12 @@ import (
 // ProgramResult is the value returned by a ProgramRunner. It carries the
 // program's outcome plus an optional request to resume another session.
 type ProgramResult struct {
-	Err           error
+	Err error
+	// SessionID is the session the screen was attached to when the program
+	// ended, which `/new` can have replaced: the daemon loop keys the draft,
+	// the reconnect and the fleet selection by it rather than by the session it
+	// dialled.
+	SessionID     string
 	ResumeSession string       // non-empty => tear down and restart WithExistingSession
 	Detached      string       // the session a detach left running; "" otherwise
 	ToFleet       bool         // the session screen ended with /fleet
@@ -253,6 +258,17 @@ func runProgram(ctx context.Context, model tea.Model, output io.Writer) ProgramR
 	)
 	finalModel, err := program.Run()
 	res := ProgramResult{Err: err}
+	// The fleet's change wait has to end with the program: a program ended by
+	// its context leaves through tea.Program without an Update, so finishQuit
+	// never releases it.
+	if releaser, ok := finalModel.(interface{ ReleaseFleetWait() }); ok {
+		releaser.ReleaseFleetWait()
+	}
+	// `/new` replaces the session, so the ID the program was built with is not
+	// necessarily the one it ended on.
+	if identifier, ok := finalModel.(interface{ SessionID() string }); ok {
+		res.SessionID = identifier.SessionID()
+	}
 	if signaller, ok := finalModel.(interface{ ResumeSession() string }); ok {
 		res.ResumeSession = signaller.ResumeSession()
 	}

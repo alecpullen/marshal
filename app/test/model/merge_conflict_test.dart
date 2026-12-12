@@ -93,6 +93,137 @@ void main() {
     });
   });
 
+  group('an active and completed merge batch', () {
+    FactoryCompletion activeBatch() => FactoryCompletion.fromJson({
+      'status': 'open',
+      'links': [],
+      'records': [],
+      'batch': {
+        'id': 'batch-1',
+        'requestId': 'req-1',
+        'state': 'active',
+        'completeAfter': true,
+        'steps': [
+          {
+            'repoId': 'repo-1',
+            'number': 271,
+            'nodeId': 'node-271',
+            'headSha': 'head',
+            'baseRef': 'main',
+            'strategy': 'squash',
+            'state': 'dispatched',
+          },
+        ],
+      },
+    });
+
+    FactoryCompletion completedBatch() => FactoryCompletion.fromJson({
+      'status': 'complete',
+      'links': [],
+      'records': [],
+      'batch': {
+        'id': 'batch-1',
+        'requestId': 'req-1',
+        'state': 'complete',
+        'completeAfter': true,
+        'steps': [
+          {
+            'repoId': 'repo-1',
+            'number': 271,
+            'nodeId': 'node-271',
+            'headSha': 'head',
+            'baseRef': 'main',
+            'strategy': 'squash',
+            'state': 'confirmed',
+            'result': 'merged',
+          },
+        ],
+      },
+    });
+
+    test(
+      'an active merge batch reports merging on the ask, view and Floor',
+      () {
+        final item = factoryItem(
+          state: 'ready',
+          completion: activeBatch(),
+          prs: [factoryPR(number: 271)],
+        );
+        final active = activeMergeOf(item)!;
+        expect(active.numbers, [271]);
+        expect(active.words, 'Merging #271 and completing (squash)…');
+        expect(statusOfItem(item), ThreadStatus.running);
+
+        final ask = asksOf('local', item).single;
+        expect(ask.kind, AskKind.completion);
+        expect(ask.title, mergeActiveAskTitle);
+        expect(ask.body, active.words);
+
+        final view = WorkItemView.of('local', item);
+        expect(view.activeMerge, isNotNull);
+        expect(view.completionReceipt, isNull);
+        expect(view.stageWords, 'Ready for review · Merging');
+
+        final floor = buildFloorModel(
+          items: [(host: 'studio-box', item: item)],
+          independentAgents: const [],
+          hosts: const <HostCapacity>[],
+          needsYouCount: 0,
+          readyPullCount: 0,
+          selectedItemId: item.id,
+          selectedNodeId: 'ready',
+        );
+        final order = floor.selectedOrder!;
+        expect(order.summaryLabel, 'Merging');
+        final ready = order.dag.nodes.firstWhere((n) => n.id == 'ready');
+        expect(ready.detail, active.words);
+      },
+    );
+
+    test(
+      'a completed merge batch exposes a completion receipt across states',
+      () {
+        final readyItem = factoryItem(
+          state: 'ready',
+          completion: completedBatch(),
+          prs: [factoryPR(number: 271, state: 'merged')],
+        );
+        final readyView = WorkItemView.of('local', readyItem);
+        expect(readyView.asks, isEmpty);
+        expect(readyView.activeMerge, isNull);
+        expect(readyView.completionReceipt?.title, 'Merged #271 and completed');
+        expect(
+          readyView.completionReceipt?.detail,
+          'The merge succeeded; closing the work item.',
+        );
+        expect(readyView.stageWords, 'Ready for review · Merged');
+
+        final floor = buildFloorModel(
+          items: [(host: 'studio-box', item: readyItem)],
+          independentAgents: const [],
+          hosts: const <HostCapacity>[],
+          needsYouCount: 0,
+          readyPullCount: 0,
+          selectedItemId: readyItem.id,
+          selectedNodeId: 'ready',
+        );
+        expect(floor.selectedOrder!.summaryLabel, 'Merged');
+
+        final closedItem = factoryItem(
+          state: 'closed',
+          completion: completedBatch(),
+          prs: [factoryPR(number: 271, state: 'merged')],
+        );
+        final closedReceipt = completionReceiptOf(closedItem)!;
+        expect(closedReceipt.title, 'Merged #271 and completed');
+        expect(
+          closedReceipt.detail,
+          'The pull request merged and this work item is closed.',
+        );
+      },
+    );
+  });
+
   group('a conflict with the base', () {
     FactoryItem repairing({
       String state = 'repairing',

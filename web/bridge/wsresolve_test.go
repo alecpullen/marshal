@@ -109,6 +109,37 @@ func TestResolveWorkspaceRepoTemplateNeedsTrust(t *testing.T) {
 	}
 }
 
+// TestResolveWorkspaceInRejectsSymlinkTemplate: a repo workspace template ships
+// inside the agent's own checkout, so it is agent-controlled. A symlinked leaf
+// must not turn the resolve into a read of an arbitrary file on the host.
+func TestResolveWorkspaceInRejectsSymlinkTemplate(t *testing.T) {
+	f, _, _ := wsFleet(t)
+	fakeHome(t)
+	root := projectWithConfig(t)
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatal(err)
+	}
+	scriptedTrust(f, func(string) bool { return true })
+
+	templateRoot := t.TempDir()
+	dir := filepath.Join(templateRoot, ".marshal", "workspaces")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.toml")
+	if err := os.WriteFile(outside, wsSrc(t, sampleDoc("mine")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "mine.toml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	ref := WSRef{Source: "repo", Name: "mine"}
+	if _, err := f.ResolveWorkspaceIn(ctlContext(t), ref, templateRoot, root); !errors.Is(err, ErrWorkspaceInvalid) {
+		t.Fatalf("symlinked template = %v, want ErrWorkspaceInvalid", err)
+	}
+}
+
 func TestResolveWorkspaceRepoExtendsStudio(t *testing.T) {
 	f, _, _ := wsFleet(t)
 	fakeHome(t)

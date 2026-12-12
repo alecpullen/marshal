@@ -15,6 +15,28 @@ func mustCreateProject(t *testing.T, database *DB, path string) int64 {
 	return id
 }
 
+// replaceChunksWithVectors writes a file's chunk rows and then gives each of
+// them a vector, the way the indexer does in two steps. It returns the chunk
+// ids it wrote.
+func replaceChunksWithVectors(t *testing.T, database *DB, projectID int64, path, hash, model string, chunks []Chunk, vectors [][]float32) []int64 {
+	t.Helper()
+	if err := database.ReplaceFileChunks(projectID, path, hash, chunks); err != nil {
+		t.Fatalf("ReplaceFileChunks(%q): %v", path, err)
+	}
+	rows, err := database.FileChunkRows(projectID, path)
+	if err != nil {
+		t.Fatalf("FileChunkRows(%q): %v", path, err)
+	}
+	ids := make([]int64, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	if err := database.SetVectors(projectID, model, ids, vectors); err != nil {
+		t.Fatalf("SetVectors(%q): %v", path, err)
+	}
+	return ids
+}
+
 func TestDecodeVectorRejectsNonMultipleOf4(t *testing.T) {
 	// 5 bytes is not a valid float32 blob (must be multiple of 4).
 	_, err := decodeVector([]byte{1, 2, 3, 4, 5}, 1)
@@ -30,17 +52,13 @@ func TestChunkCRUD(t *testing.T) {
 	database := newTestDB(t)
 	projectID := mustCreateProject(t, database, "/tmp/proj")
 
-	cwv := []ChunkWithVector{{
-		Chunk: Chunk{FilePath: "a.go", FileHash: "h1", Kind: "code", SymbolName: "Foo", StartLine: 1, EndLine: 3, Content: "x", TokenCount: 1},
-		Model: "nomic", Dim: 2, Vector: []float32{0.1, 0.2},
-	}}
-	if err := database.ReplaceFileChunks(projectID, "a.go", "h1", cwv); err != nil {
-		t.Fatalf("ReplaceFileChunks: %v", err)
-	}
+	replaceChunksWithVectors(t, database, projectID, "a.go", "h1", "nomic",
+		[]Chunk{{FilePath: "a.go", FileHash: "h1", Kind: "code", SymbolName: "Foo", StartLine: 1, EndLine: 3, Content: "x", TokenCount: 1}},
+		[][]float32{{0.1, 0.2}})
 
-	states, err := database.ChunkedFiles(projectID)
+	states, err := database.ChunkFileStates(projectID)
 	if err != nil || states["a.go"].FileHash != "h1" || states["a.go"].Model != "nomic" {
-		t.Fatalf("ChunkedFiles = %#v err=%v", states, err)
+		t.Fatalf("ChunkFileStates = %#v err=%v", states, err)
 	}
 
 	count, _, err := database.ChunkGeneration(projectID)
@@ -56,7 +74,7 @@ func TestChunkCRUD(t *testing.T) {
 	if err := database.DeleteFileChunks(projectID, "a.go"); err != nil {
 		t.Fatalf("DeleteFileChunks: %v", err)
 	}
-	states, _ = database.ChunkedFiles(projectID)
+	states, _ = database.ChunkFileStates(projectID)
 	if len(states) != 0 {
 		t.Fatalf("after delete states=%#v", states)
 	}
@@ -107,12 +125,9 @@ func TestLoadVectorsSince(t *testing.T) {
 	projectID := mustCreateProject(t, database, "/tmp/proj")
 
 	// Insert first file's chunks.
-	if err := database.ReplaceFileChunks(projectID, "a.go", "h1", []ChunkWithVector{{
-		Chunk: Chunk{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1},
-		Model: "nomic", Dim: 2, Vector: []float32{0.1, 0.2},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks a.go: %v", err)
-	}
+	replaceChunksWithVectors(t, database, projectID, "a.go", "h1", "nomic",
+		[]Chunk{{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1}},
+		[][]float32{{0.1, 0.2}})
 
 	// All vectors since 0 should return 1 row.
 	rows, err := database.LoadVectorsSince(projectID, "nomic", 0)
@@ -130,12 +145,9 @@ func TestLoadVectorsSince(t *testing.T) {
 	}
 
 	// Insert second file's chunks.
-	if err := database.ReplaceFileChunks(projectID, "b.go", "h2", []ChunkWithVector{{
-		Chunk: Chunk{FilePath: "b.go", FileHash: "h2", Kind: "code", StartLine: 1, EndLine: 1, Content: "b", TokenCount: 1},
-		Model: "nomic", Dim: 2, Vector: []float32{0.3, 0.4},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks b.go: %v", err)
-	}
+	replaceChunksWithVectors(t, database, projectID, "b.go", "h2", "nomic",
+		[]Chunk{{FilePath: "b.go", FileHash: "h2", Kind: "code", StartLine: 1, EndLine: 1, Content: "b", TokenCount: 1}},
+		[][]float32{{0.3, 0.4}})
 
 	// LoadVectorsSince maxID should return only the new b.go row.
 	rows, err = database.LoadVectorsSince(projectID, "nomic", maxID)
@@ -161,18 +173,12 @@ func TestCurrentChunkFiles(t *testing.T) {
 	projectID := mustCreateProject(t, database, "/tmp/proj")
 
 	// Insert two files.
-	if err := database.ReplaceFileChunks(projectID, "a.go", "h1", []ChunkWithVector{{
-		Chunk: Chunk{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1},
-		Model: "nomic", Dim: 2, Vector: []float32{0.1, 0.2},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks a.go: %v", err)
-	}
-	if err := database.ReplaceFileChunks(projectID, "b.go", "h2", []ChunkWithVector{{
-		Chunk: Chunk{FilePath: "b.go", FileHash: "h2", Kind: "code", StartLine: 1, EndLine: 1, Content: "b", TokenCount: 1},
-		Model: "nomic", Dim: 2, Vector: []float32{0.3, 0.4},
-	}}); err != nil {
-		t.Fatalf("ReplaceFileChunks b.go: %v", err)
-	}
+	replaceChunksWithVectors(t, database, projectID, "a.go", "h1", "nomic",
+		[]Chunk{{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1}},
+		[][]float32{{0.1, 0.2}})
+	replaceChunksWithVectors(t, database, projectID, "b.go", "h2", "nomic",
+		[]Chunk{{FilePath: "b.go", FileHash: "h2", Kind: "code", StartLine: 1, EndLine: 1, Content: "b", TokenCount: 1}},
+		[][]float32{{0.3, 0.4}})
 
 	files, err := database.CurrentChunkFiles(projectID, "nomic")
 	if err != nil {
@@ -201,5 +207,47 @@ func TestCurrentChunkFiles(t *testing.T) {
 	}
 	if len(files) != 0 {
 		t.Fatalf("CurrentChunkFiles other model = %#v, want empty", files)
+	}
+}
+
+// TestChunksSurviveWithoutVectors pins the state the split creates: chunk rows
+// exist and are searchable with no vectors written at all.
+func TestChunksSurviveWithoutVectors(t *testing.T) {
+	database := newTestDB(t)
+	projectID := mustCreateProject(t, database, "/tmp/proj")
+
+	chunks := []Chunk{
+		{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 1, Content: "func retry() {}", TokenCount: 1},
+		{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 2, EndLine: 2, Content: "func backoff() {}", TokenCount: 1},
+	}
+	if err := database.ReplaceFileChunks(projectID, "a.go", "h1", chunks); err != nil {
+		t.Fatalf("ReplaceFileChunks: %v", err)
+	}
+
+	states, err := database.ChunkFileStates(projectID)
+	if err != nil {
+		t.Fatalf("ChunkFileStates: %v", err)
+	}
+	st, ok := states["a.go"]
+	if !ok {
+		t.Fatalf("a.go missing from ChunkFileStates: %#v", states)
+	}
+	if st.FileHash != "h1" {
+		t.Fatalf("state hash = %q, want h1", st.FileHash)
+	}
+	if st.Model != "" {
+		t.Fatalf("state model = %q, want empty for a file with no vectors", st.Model)
+	}
+	if n, err := database.CountModelVectors(projectID, "nomic"); err != nil || n != 0 {
+		t.Fatalf("CountModelVectors = %d err=%v, want 0", n, err)
+	}
+
+	// The lexical index covers the chunks whether or not vectors exist.
+	hits, err := database.SearchChunksLexical(projectID, "backoff", "", 10)
+	if err != nil {
+		t.Fatalf("SearchChunksLexical: %v", err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("lexical hits = %#v, want 1", hits)
 	}
 }

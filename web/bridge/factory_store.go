@@ -47,6 +47,36 @@ type factoryRecord struct {
 	Payload  json.RawMessage `json:"payload"`
 	Checksum string          `json:"checksum"`
 }
+
+// factoryRequestEntry is what the request index keeps for one journalled
+// request: the identity a retry is checked against, and where the record that
+// request wrote is.
+//
+// The journal already holds every record; the index holds no item, only where
+// one is, so a store with thousands of requests costs a few hundred bytes each
+// in memory instead of a copy of the item the request produced. A retried
+// request reads its one record back (readRecordAt). The entry carries the
+// version the request produced as well, so the record it reads is checked to be
+// the one the index described.
+type factoryRequestEntry struct {
+	ItemID      string
+	CommandHash string
+	Version     uint64
+	Offset      int64
+	Length      int64
+}
+
+// FactoryStore is the factory's journal and the state it serves: the items the
+// journal holds, and a small index of the requests that wrote it.
+//
+// The journal keeps every record — an item's each version, whole — because a
+// record is what the store replays and what a retried request is answered from.
+// Memory deliberately does not follow it: `items` holds each item's latest
+// version, and `requests` holds one factoryRequestEntry per request id — where
+// that request's record is, not the item it carries — so a retried request
+// reads its own record back and a store of thousands of records costs the size
+// of the items it serves. Compaction, which bounds the file itself, is a
+// separate change.
 type FactoryStore struct {
 	mu          sync.Mutex
 	dir         string
@@ -54,7 +84,7 @@ type FactoryStore struct {
 	lock        *os.File
 	lockPath    string
 	items       map[string]FactoryItem
-	requests    map[string]factoryPayload
+	requests    map[string]factoryRequestEntry
 	seq         uint64
 	unavailable bool
 	closed      bool
@@ -279,7 +309,7 @@ func OpenFactoryStore(dir string) (*FactoryStore, error) {
 	if e != nil {
 		return nil, e
 	}
-	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryPayload{}}
+	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}}
 	fail := func(e error) (*FactoryStore, error) { s.Close(); return nil, e }
 	token := make([]byte, 32)
 	if _, e = rand.Read(token); e != nil {
@@ -397,7 +427,7 @@ func (s *FactoryStore) replay() error {
 			if c != '\n' {
 				continue
 			}
-			if e := s.replayRecord(line[:len(line)-1]); e != nil {
+			if e := s.replayRecord(line[:len(line)-1], offset, int64(len(line))); e != nil {
 				return e
 			}
 			offset += int64(len(line))
@@ -418,7 +448,7 @@ func (s *FactoryStore) replay() error {
 	}
 	return nil
 }
-func (s *FactoryStore) replayRecord(line []byte) error {
+func (s *FactoryStore) replayRecord(line []byte, offset, length int64) error {
 	var r factoryRecord
 	var p factoryPayload
 	if json.Unmarshal(line, &r) != nil || factoryDigest(r.Payload) != r.Checksum || json.Unmarshal(r.Payload, &p) != nil {
@@ -437,9 +467,55 @@ func (s *FactoryStore) replayRecord(line []byte) error {
 		return ErrFactoryCorrupt
 	}
 	s.items[p.ItemID] = p.Item
-	s.requests[p.RequestID] = p
+	// The request's own record stays where it is; the index keeps only where.
+	s.requests[p.RequestID] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: offset, Length: length}
 	s.seq = p.Sequence
 	return nil
+}
+
+// readRecordAt reads the one journal record that starts at offset and is
+// length bytes long, trailing newline included, with a positioned read.
+//
+// A positioned read leaves the file's own offset — the append position —
+// alone, so answering a retry cannot disturb a write. The bytes are checked
+// exactly as replay checks a record it read in sequence: an unreadable or
+// altered record is the store's corruption error, not a miss, because the
+// index says the record is there.
+func (s *FactoryStore) readRecordAt(offset, length int64) (factoryPayload, error) {
+	if s.file == nil || offset < 0 || length < 2 || length > factoryRecordLimit {
+		return factoryPayload{}, ErrFactoryCorrupt
+	}
+	line := make([]byte, length)
+	if _, e := s.file.ReadAt(line, offset); e != nil {
+		return factoryPayload{}, ErrFactoryCorrupt
+	}
+	if line[length-1] != '\n' {
+		return factoryPayload{}, ErrFactoryCorrupt
+	}
+	var r factoryRecord
+	var p factoryPayload
+	if json.Unmarshal(line[:length-1], &r) != nil || factoryDigest(r.Payload) != r.Checksum || json.Unmarshal(r.Payload, &p) != nil {
+		return factoryPayload{}, ErrFactoryCorrupt
+	}
+	canonical, e := json.Marshal(p)
+	if e != nil || !bytes.Equal(canonical, r.Payload) || p.Format != 1 || p.RequestID == "" || p.ItemID != p.Item.ID || p.ItemID == "" {
+		return factoryPayload{}, ErrFactoryCorrupt
+	}
+	return p, nil
+}
+
+// itemForEntry answers the item an index entry names by reading the entry's one
+// record, and checks that the record is the one the entry described. It is a
+// copy, as every read of the store's state is, because the caller may keep it.
+func (s *FactoryStore) itemForEntry(entry factoryRequestEntry) (FactoryItem, error) {
+	p, e := s.readRecordAt(entry.Offset, entry.Length)
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	if p.ItemID != entry.ItemID || p.CommandHash != entry.CommandHash || p.Item.Version != entry.Version {
+		return FactoryItem{}, ErrFactoryCorrupt
+	}
+	return factoryCopy(p.Item), nil
 }
 func (s *FactoryStore) Close() error {
 	s.mu.Lock()
@@ -1050,30 +1126,54 @@ func (e *factoryStaleError) Error() string {
 
 func (e *factoryStaleError) Is(target error) bool { return target == ErrFactoryConflict }
 
+// replayRequest resolves a request's journal identity before anything is
+// written, and answers what the request already produced. The caller holds the
+// store's lock.
+//
+// A conflict is decided from the index alone: a request id reused for another
+// item or another command is refused without reading the record, because the
+// entry already says so. Only a request that is genuinely being retried reads
+// its record back.
 func (s *FactoryStore) replayRequest(request, id, hash string) (FactoryItem, bool, error) {
-	if p, ok := s.requests[request]; ok {
-		if p.ItemID != id && id != "" || p.CommandHash != hash {
-			return FactoryItem{}, true, fmt.Errorf("%w: the request id was already used for a different command", ErrFactoryConflict)
-		}
-		return factoryCopy(p.Item), true, nil
+	entry, ok := s.requests[request]
+	if !ok {
+		return FactoryItem{}, false, nil
 	}
-	return FactoryItem{}, false, nil
+	if entry.ItemID != id && id != "" || entry.CommandHash != hash {
+		return FactoryItem{}, true, fmt.Errorf("%w: the request id was already used for a different command", ErrFactoryConflict)
+	}
+	i, e := s.itemForEntry(entry)
+	if e != nil {
+		return FactoryItem{}, true, e
+	}
+	return i, true, nil
 }
 
 // ItemForRequest returns the item a journaled request produced, so a durable
 // intent whose association was lost can be reconciled with the record the same
-// request already created instead of creating a second one.
+// request already created instead of creating a second one. It reads that one
+// record, under the store's lock, as a retry does.
+//
+// A record the index names but cannot read answers false: there is no item to
+// reconcile with, and the failure is logged. A caller that goes on to create an
+// item under that same request id is refused there by replayRequest, which
+// reports the corruption, so a second item cannot be made under it.
 func (s *FactoryStore) ItemForRequest(request string) (FactoryItem, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if strings.TrimSpace(request) == "" {
 		return FactoryItem{}, false
 	}
-	p, ok := s.requests[request]
+	entry, ok := s.requests[request]
 	if !ok {
 		return FactoryItem{}, false
 	}
-	return factoryCopy(p.Item), true
+	i, e := s.itemForEntry(entry)
+	if e != nil {
+		slog.Default().Error("webbridge: factory request record unreadable", "request", request, "item", entry.ItemID, "err", e)
+		return FactoryItem{}, false
+	}
+	return i, true
 }
 
 // Create stores a handoff whose replay identity and content are both the
@@ -1401,6 +1501,9 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	if len(line) > factoryRecordLimit {
 		return FactoryItem{}, fmt.Errorf("journal record exceeds 16 MiB")
 	}
+	// A record is written where the journal ends, so its offset is the store's
+	// length before the write: the index records that, not the item.
+	at := s.size
 	n, e := s.write(line)
 	if e == nil && n != len(line) {
 		e = io.ErrShortWrite
@@ -1416,6 +1519,6 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	s.size += int64(len(line))
 	s.seq = p.Sequence
 	s.items[i.ID] = factoryCopy(i)
-	s.requests[request] = factoryCopy(p)
+	s.requests[request] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: at, Length: int64(len(line))}
 	return factoryCopy(i), nil
 }

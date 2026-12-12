@@ -288,6 +288,18 @@ func (e *Engine) allowed() error {
 	}
 }
 
+// dial starts the agent's program with the engine's own lifetime attached to
+// its caller's, as initialize does: a Close cancels a dial in flight, instead
+// of leaving the program it starts running unowned until the dial's bound
+// expires.
+func (e *Engine) dial(ctx context.Context, spec Spec, root string) (rpc.Transport, func() string, error) {
+	dialCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	unbind := context.AfterFunc(e.closedCtx, stop)
+	defer unbind()
+	return e.deps.Dial(dialCtx, spec, root)
+}
+
 // ensure makes a live connection and a session on it, keeping the one it has
 // when nothing about the process or the conversation changed.
 func (e *Engine) ensure(ctx context.Context) error {
@@ -354,7 +366,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	transport, stderr, err := e.deps.Dial(ctx, spec, root)
+	transport, stderr, err := e.dial(ctx, spec, root)
 	if err != nil {
 		return err
 	}

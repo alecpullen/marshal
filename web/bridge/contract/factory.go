@@ -742,6 +742,13 @@ type FactoryCommand struct {
 	// has changed since review; an approval that omits it — a legacy client,
 	// or a command replayed from an older journal — proceeds as it always did.
 	SettingsVersion string `json:"settingsVersion,omitempty"`
+	// Head is the head an adoption names, when the caller named one: the
+	// command adopts the head the forge reports, and the apply refuses when
+	// that is not this one, so a person who confirmed one head never has
+	// another adopted under it (factory-manager design D5). Every other kind
+	// leaves it empty, so a command those kinds do not carry marshals as it
+	// always did.
+	Head string `json:"head,omitempty"`
 	// ImplementerFreeze and ReviewerFreeze carry the resolved subagent pair an
 	// approval freezes, computed outside the journal's lock and never
 	// serialised: they ride the same append as the approval they belong to,

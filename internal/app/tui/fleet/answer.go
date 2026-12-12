@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -109,6 +110,7 @@ func (m Model) openSelected() (tea.Model, tea.Cmd) {
 	switch a.Pending.Kind {
 	case contract.PendingApproval:
 		m.answer = a.ID
+		m.answerPendingID = a.Pending.ID
 		// The request's prompt is drawn by the Activity tab.
 		m.tab = 1
 	case contract.PendingQuestion:
@@ -140,10 +142,17 @@ func (m Model) answerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	case "n":
 		return m.decide(false)
 	case "esc":
-		m.answer = ""
+		m.closeAnswer()
 		return m, nil, true
 	}
 	return m, nil, false
+}
+
+// closeAnswer closes the inline approval, forgetting the request it was opened
+// for with it.
+func (m *Model) closeAnswer() {
+	m.answer = ""
+	m.answerPendingID = ""
 }
 
 // decide answers the open approval with approved. A typed access request is
@@ -152,7 +161,14 @@ func (m Model) decide(approved bool) (tea.Model, tea.Cmd, bool) {
 	a, ok := m.agentByID(m.answer)
 	if !ok || a.Pending == nil {
 		// The request went away: there is nothing left to answer.
-		m.answer = ""
+		m.closeAnswer()
+		return m, nil, true
+	}
+	if m.answerPendingID != a.Pending.ID {
+		// The agent is parked on a different request than the prompt was drawn
+		// for, so y or n would answer something the user never saw. Close the
+		// prompt: the new request opens with `a`.
+		m.closeAnswer()
 		return m, nil, true
 	}
 	if accessOnly(a.Pending) {
@@ -162,7 +178,7 @@ func (m Model) decide(approved bool) (tea.Model, tea.Cmd, bool) {
 		// The prompt stays open: a refusal is not an answer.
 		return m, nil, true
 	}
-	m.answer = ""
+	m.closeAnswer()
 	return m, m.answerPermissionCmd(a, contract.Decision{Approved: approved}), true
 }
 
@@ -377,8 +393,9 @@ func (q *questionModal) pick(m Model) (Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
-	q.answers = append(q.answers, contract.Answer{Question: cur.text, Answer: q.chosen(cur)})
+	given := contract.Answer{Question: cur.text, Answer: q.chosen(cur)}
 	if q.at+1 < len(q.qs) {
+		q.answers = append(q.answers, given)
 		q.at++
 		q.cursor = 0
 		q.toggled = nil
@@ -386,7 +403,11 @@ func (q *questionModal) pick(m Model) (Model, tea.Cmd) {
 		q.focus()
 		return m, nil
 	}
-	return q.answer(m, contract.Answers{Answers: q.answers})
+	// The last answer joins a copy, never q.answers: a submission the screen
+	// refuses keeps the modal with its answers, and answering again would
+	// otherwise send the last one twice.
+	all := append(slices.Clone(q.answers), given)
+	return q.answer(m, contract.Answers{Answers: all})
 }
 
 // chosen is the answer to one question: the typed text, the toggled labels in

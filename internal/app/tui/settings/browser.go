@@ -577,14 +577,21 @@ func (b *BrowserPanel) userPath() string {
 // commitAttempted reports whether this call was triggered by an explicit
 // commit gesture (toggle, inline edit confirm, enum cycle/pick, collection
 // add/paste, or an external picker pick) rather than pure cursor navigation
-// or filter typing. When the diff against baseline is empty — because a
-// previous save failed and left baseline rolled forward to the unsaved
-// value (see below) — only a real commitAttempted retries the save; plain
-// navigation stays a cheap no-op that never touches disk.
+// or filter typing. While a previous write is unpersisted (savePending) only a
+// real commitAttempted retries it; navigation and filter typing stay cheap
+// no-ops that never touch disk.
 func (b *BrowserPanel) flushChanges(inner tea.Cmd, commitAttempted bool) tea.Cmd {
 	lines := configDiff(b.baseline, b.reg.Config())
 	retry := len(lines) == 0 && commitAttempted && b.savePending
 	if len(lines) == 0 && !retry {
+		b.pendingKey = ""
+		return inner
+	}
+	// A previous write failed, so its diff is still visible against the
+	// baseline it never reached. Only an explicit commit may retry it: cursor
+	// navigation and filter typing stay cheap no-ops instead of hammering the
+	// write that just failed.
+	if b.savePending && !commitAttempted {
 		b.pendingKey = ""
 		return inner
 	}
@@ -624,11 +631,12 @@ func (b *BrowserPanel) flushChanges(inner tea.Cmd, commitAttempted bool) tea.Cmd
 	if global && row.TomlPath != "" && b.userPath() != "" {
 		value, ok := config.LookupPath(b.reg.Config(), row.TomlPath)
 		if !ok {
+			// Nothing to persist, and nothing to forget: the baseline stays
+			// where it was so the pending edit is still visible in the diff.
 			b.savePending = true
-			b.baseline = cloneConfig(b.reg.Config())
 			b.pendingKey = ""
 			changed := func() tea.Msg {
-				return ChangedMsg{Receipts: nil, Cfg: b.baseline, SaveErr: fmt.Errorf("no config value at %s", row.TomlPath), GlobalTarget: true}
+				return ChangedMsg{Receipts: nil, Cfg: b.reg.Config(), SaveErr: fmt.Errorf("no config value at %s", row.TomlPath), GlobalTarget: true}
 			}
 			if inner == nil {
 				return changed
@@ -648,7 +656,7 @@ func (b *BrowserPanel) flushChanges(inner tea.Cmd, commitAttempted bool) tea.Cmd
 			ctx, cancel := context.WithTimeout(parent, settingsSaveTimeout)
 			defer cancel()
 			err := host.SaveUserValue(ctx, path, value)
-			return SaveDoneMsg{Seq: seq, Cfg: cfg, Receipts: receipts, Err: err, Saved: err == nil, GlobalTarget: true}
+			return SaveDoneMsg{Seq: seq, Cfg: cfg, Receipts: receipts, Err: err, Saved: err == nil, GlobalTarget: true, GlobalPath: path}
 		}
 		if inner == nil {
 			return write
@@ -661,9 +669,11 @@ func (b *BrowserPanel) flushChanges(inner tea.Cmd, commitAttempted bool) tea.Cmd
 	// Providers and presets are user-global; the project save never emits
 	// them, so persist changed sections to the user config first. DeepEqual
 	// keeps a benign project-only save from rewriting the 0600 user file.
-	// A provider rename rekeys both maps, so either change writes both. The
-	// retry branch repeats the writes because the baseline was rolled
-	// forward past the failed attempt, hiding the diff.
+	// A provider rename rekeys both maps, so either change writes both. A
+	// failed save leaves the baseline alone, so its diff is still visible;
+	// the retry branch covers the gesture that reproduces a value already held
+	// in memory, where the diff is empty and only savePending says a write is
+	// owed.
 	providersChanged := !reflect.DeepEqual(base.Providers, newCfg.Providers)
 	modelsChanged := !reflect.DeepEqual(base.Models, newCfg.Models)
 	saveUsers := providersChanged || modelsChanged || (retry && b.userPath() != "")
@@ -748,24 +758,64 @@ func (b *BrowserPanel) handleSaveDone(msg SaveDoneMsg) tea.Cmd {
 		return nil
 	}
 	b.saving = false
-	b.savePending = msg.Err != nil
 	// The commit is spent: a replay of its result is not applied again, and the
 	// next commit numbers past it.
 	b.saveSeq++
+	receipts := msg.Receipts
+	switch {
+	case msg.Err != nil:
+		// A failed write leaves the baseline where it was. Rolling it forward
+		// here is what made a failed commit unretryable: the working config
+		// and the baseline agreed, so the next gesture saw an empty diff and
+		// the write — a provider deletion, say — never reached the file. The
+		// rename map stays too, so a retry still knows which keys moved.
+		b.savePending = true
+		receipts = nil
+	case msg.GlobalTarget:
+		// A global-target commit persists exactly one path. Fold that path's
+		// stored value into the baseline and leave everything else that is
+		// still unsaved — a project field, say — diffing against it, so the
+		// next project commit still sees and persists that edit.
+		//
+		// A fold that cannot be made is not silent: the baseline stays where it
+		// was, so the saved value still shows as unsaved and the next commit
+		// rewrites it rather than losing the edit, and the reason is put on the
+		// panel instead of being dropped. (An unfolded path would otherwise
+		// look permanently pending, which is what made a three-segment provider
+		// row — `providers.<name>.api_key` — never settle.)
+		if msg.GlobalPath != "" {
+			if err := b.foldSavedPath(msg.Cfg, msg.GlobalPath); err != nil {
+				b.list.ErrMsg = fmt.Sprintf("saved, but the baseline was not refreshed: %v", err)
+			}
+		}
+		b.savePending = len(configDiff(b.baseline, b.reg.Config())) > 0
+	default:
+		b.baseline = cloneConfig(msg.Cfg)
+		b.savePending = false
+	}
 	if msg.Err == nil && msg.UserCfg {
 		// The names are now the stored ones, so a later rename in this browser
 		// records against them afresh. A failed write keeps the map for the
 		// retry.
 		b.reg.st.renamed = map[string]string{}
 	}
-	b.baseline = cloneConfig(msg.Cfg)
-	receipts := msg.Receipts
-	if msg.Err != nil {
-		// No receipts on failure.
-		receipts = nil
-	}
 	changed := ChangedMsg{Receipts: receipts, Cfg: msg.Cfg, SaveErr: msg.Err, Saved: msg.Saved, GlobalTarget: msg.GlobalTarget}
 	return func() tea.Msg { return changed }
+}
+
+// foldSavedPath advances the baseline by exactly the one path a global-target
+// commit persisted. Everything else that is still unsaved — a project field,
+// say — keeps diffing against the baseline, so the next project commit still
+// sees and persists that edit.
+//
+// A path the working config no longer holds is not an error: there is nothing
+// to fold, and the diff already reflects whatever the file now says.
+func (b *BrowserPanel) foldSavedPath(cfg config.Config, path string) error {
+	v, ok := config.LookupPath(cfg, path)
+	if !ok {
+		return nil
+	}
+	return config.SetPathValue(&b.baseline, path, v)
 }
 
 // savingHint is what the panel shows while a write is in flight (AUD-10): the

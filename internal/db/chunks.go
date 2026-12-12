@@ -20,21 +20,6 @@ type Chunk struct {
 	TokenCount int
 }
 
-// ChunkWithVector pairs a Chunk with its embedding for insertion.
-type ChunkWithVector struct {
-	Chunk
-	Model  string
-	Dim    int
-	Vector []float32
-}
-
-// FileChunkState is the stored (hash, model) for a file's chunks, used to
-// decide whether a file needs re-embedding.
-type FileChunkState struct {
-	FileHash string
-	Model    string
-}
-
 // VectorRow is one chunk's vector plus enough to render a retrieval hit.
 type VectorRow struct {
 	ChunkID   int64
@@ -69,9 +54,10 @@ func decodeVector(b []byte, dims int) ([]float32, error) {
 	return v, nil
 }
 
-// ReplaceFileChunks deletes a file's existing chunks and inserts the given
-// chunks + embeddings in one transaction. Per-project locked.
-func (db *DB) ReplaceFileChunks(projectID int64, filePath, fileHash string, chunks []ChunkWithVector) error {
+// ReplaceFileChunks replaces a file's chunk rows and their lexical index
+// entries, in one transaction. It writes no vectors: the derived search text
+// is computed here, from the chunk content. Per-project locked.
+func (db *DB) ReplaceFileChunks(projectID int64, filePath, fileHash string, chunks []Chunk) error {
 	unlock := db.locks.Lock(projectID)
 	defer unlock()
 
@@ -99,9 +85,9 @@ func (db *DB) ReplaceFileChunks(projectID int64, filePath, fileHash string, chun
 			return fmt.Errorf("chunk id: %w", err)
 		}
 		if _, err := tx.Exec(
-			`INSERT INTO embeddings (chunk_id, model, dim, vector) VALUES (?, ?, ?, ?)`,
-			chunkID, c.Model, c.Dim, encodeVector(c.Vector)); err != nil {
-			return fmt.Errorf("insert embedding: %w", err)
+			`INSERT INTO chunk_fts(rowid, search_text) VALUES (?, ?)`,
+			chunkID, deriveSearchText(c.Content)); err != nil {
+			return fmt.Errorf("insert chunk_fts row: %w", err)
 		}
 	}
 	return tx.Commit()
@@ -117,26 +103,107 @@ func (db *DB) DeleteFileChunks(projectID int64, filePath string) error {
 	return nil
 }
 
-// ChunkedFiles returns the stored (hash, model) per file for a project.
-func (db *DB) ChunkedFiles(projectID int64) (map[string]FileChunkState, error) {
+// ChunkFileState is a file's stored chunk state: the hash its chunks were
+// written from, and the model of the vectors written for it.
+type ChunkFileState struct {
+	FileHash string
+	Model    string // empty when the file has no vectors
+}
+
+// ChunkFileStates returns each file's chunk hash and vector model. A file with
+// chunks but no vectors appears with an empty Model. Unlike the join this
+// replaces, it sees a file that has chunks but no vectors.
+func (db *DB) ChunkFileStates(projectID int64) (map[string]ChunkFileState, error) {
 	rows, err := db.sqlDB.Query(
-		`SELECT DISTINCT c.file_path, c.file_hash, e.model
-		   FROM chunks c JOIN embeddings e ON e.chunk_id = c.id
-		  WHERE c.project_id = ?`, projectID)
+		`SELECT c.file_path,
+		        MAX(c.file_hash),
+		        CASE WHEN COUNT(e.chunk_id) = COUNT(*) THEN MAX(e.model) ELSE '' END
+		   FROM chunks c LEFT JOIN embeddings e ON e.chunk_id = c.id
+		  WHERE c.project_id = ?
+		  GROUP BY c.file_path`, projectID)
 	if err != nil {
-		return nil, fmt.Errorf("query chunked files: %w", err)
+		return nil, fmt.Errorf("query chunk file states: %w", err)
 	}
 	defer rows.Close()
-	out := map[string]FileChunkState{}
+	out := map[string]ChunkFileState{}
 	for rows.Next() {
 		var path string
-		var st FileChunkState
+		var st ChunkFileState
 		if err := rows.Scan(&path, &st.FileHash, &st.Model); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan chunk file state: %w", err)
 		}
 		out[path] = st
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate chunk file states: %w", err)
+	}
+	return out, nil
+}
+
+// ChunkRow is a stored chunk row with its id, for the vector phase.
+type ChunkRow struct {
+	ID      int64
+	Content string
+}
+
+// FileChunkRows returns a file's stored chunk rows, in id order.
+func (db *DB) FileChunkRows(projectID int64, filePath string) ([]ChunkRow, error) {
+	rows, err := db.sqlDB.Query(
+		`SELECT id, content FROM chunks WHERE project_id = ? AND file_path = ? ORDER BY id`,
+		projectID, filePath)
+	if err != nil {
+		return nil, fmt.Errorf("query file chunk rows: %w", err)
+	}
+	defer rows.Close()
+	var out []ChunkRow
+	for rows.Next() {
+		var r ChunkRow
+		if err := rows.Scan(&r.ID, &r.Content); err != nil {
+			return nil, fmt.Errorf("scan file chunk row: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate file chunk rows: %w", err)
+	}
+	return out, nil
+}
+
+// SetVectors writes vector rows for the given chunk ids, replacing any rows
+// already stored for them. ids and vectors are parallel: ids[i] receives
+// vectors[i].
+func (db *DB) SetVectors(projectID int64, model string, ids []int64, vectors [][]float32) error {
+	if len(ids) != len(vectors) {
+		return fmt.Errorf("set vectors: %d ids but %d vectors", len(ids), len(vectors))
+	}
+	unlock := db.locks.Lock(projectID)
+	defer unlock()
+
+	tx, err := db.sqlDB.Begin()
+	if err != nil {
+		return fmt.Errorf("begin set vectors: %w", err)
+	}
+	defer tx.Rollback()
+
+	for i, id := range ids {
+		if _, err := tx.Exec(`DELETE FROM embeddings WHERE chunk_id = ?`, id); err != nil {
+			return fmt.Errorf("delete vector for chunk %d: %w", id, err)
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO embeddings (chunk_id, model, dim, vector) VALUES (?, ?, ?, ?)`,
+			id, model, len(vectors[i]), encodeVector(vectors[i])); err != nil {
+			return fmt.Errorf("insert vector for chunk %d: %w", id, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// CountModelVectors returns the number of vectors a project holds for a model.
+// Zero means semantic search has nothing to search.
+func (db *DB) CountModelVectors(projectID int64, model string) (int, error) {
+	return db.countRows(
+		`SELECT COUNT(*) FROM embeddings e JOIN chunks c ON c.id = e.chunk_id
+		  WHERE c.project_id = ? AND e.model = ?`, projectID, model)
 }
 
 // LoadVectors returns all chunk vectors for a project+model (read path).

@@ -727,8 +727,15 @@ String _summaryLabel(
   if (conflictOfItem(item)?.state == ConflictState.repairing) {
     return conflictRepairingWords;
   }
+  if (stage == Stage.ready && activeMergeOf(item) != null) {
+    return 'Merging';
+  }
   if (stage == Stage.ready && stoppedMergeOf(item) != null) {
     return 'Merge failed';
+  }
+  if (stage == Stage.ready) {
+    final receipt = completionReceiptOf(item);
+    if (receipt != null) return receipt.merged ? 'Merged' : 'Complete';
   }
   if (held && endStateWord(item, held: true) == heldForUpdateWords) {
     return heldForUpdateWords;

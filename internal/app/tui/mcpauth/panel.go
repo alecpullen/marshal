@@ -64,8 +64,13 @@ func (d *Display) Wait(ctx context.Context) error {
 type TickMsg struct{}
 
 // AuthDoneMsg carries the terminal result of an Authorize call back to the
-// model, which closes the dock and reports success or failure.
-type AuthDoneMsg struct{ Err error }
+// model, which closes the dock and reports success or failure. Panel names the
+// panel that started the flow, so a late completion from a superseded one
+// never closes whatever is docked now.
+type AuthDoneMsg struct {
+	Panel *Panel
+	Err   error
+}
 
 // Tick schedules the next spinner frame.
 func Tick() tea.Cmd {
@@ -107,6 +112,17 @@ func NewPanel(name string, disp *Display) *Panel {
 
 // SetCancel installs the context cancel func Esc uses to abort the flow.
 func (p *Panel) SetCancel(cancel context.CancelFunc) { p.cancel = cancel }
+
+// OnClose aborts the authorization flow when the dock releases the panel.
+// Without it a closed panel keeps its login running — and its loopback
+// listener bound — until the flow times out on its own.
+func (p *Panel) OnClose() {
+	if p.cancel != nil {
+		p.cancel()
+	}
+}
+
+var _ dock.CloseAware = (*Panel)(nil)
 
 // Sizing keeps the panel docked under the default height cap.
 func (p *Panel) Sizing() dock.Sizing { return dock.Docked }

@@ -147,7 +147,11 @@ class _FloorInspectorState extends State<FloorInspector> {
                 endWord: itemView?.endWord,
               ),
               const SizedBox(height: Space.s16),
-              if (itemView != null && itemView.asks.isNotEmpty) ...[
+              if (itemView != null &&
+                  (itemView.asks.isNotEmpty ||
+                      itemView.completionReceipt != null ||
+                      (widget.conflict?.isNotEmpty ?? false) ||
+                      (widget.outcome?.isNotEmpty ?? false))) ...[
                 ItemAsks(
                   item: itemView,
                   now: widget.now,

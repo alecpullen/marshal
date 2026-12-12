@@ -85,7 +85,11 @@ func (i *Installer) download(ctx context.Context, req Request, stage string, p *
 		return downloaded{}, fmt.Errorf("agent registry: download: %w", err)
 	}
 	request.Header.Set("User-Agent", "marshal")
-	resp, err := i.client().Do(request)
+	client := i.client()
+	// The client's transport is built for this download alone; its idle
+	// connections go with it instead of outliving the install.
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(request)
 	if err != nil {
 		return downloaded{}, downloadError(parent, fmt.Errorf("agent registry: download: %w", err))
 	}

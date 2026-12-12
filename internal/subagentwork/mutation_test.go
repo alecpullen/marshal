@@ -111,6 +111,7 @@ type mutationHarness struct {
 	snapshotErr error
 	snapshots   []string
 	rescans     []string
+	sealed      []string
 }
 
 func newMutationHarness() *mutationHarness {
@@ -128,7 +129,10 @@ func (h *mutationHarness) deps() MutationDeps {
 			return "snapshot-" + filepath.Base(root), nil
 		},
 		Rescan: func(root string) { h.rescans = append(h.rescans, root) },
-		Admit:  h.admitter.Admit,
+		SealSnapshots: func(_ context.Context, root string) {
+			h.sealed = append(h.sealed, root)
+		},
+		Admit: h.admitter.Admit,
 	}
 }
 
@@ -1132,4 +1136,69 @@ func TestPrepareMutationEffectKeyBindsFacts(t *testing.T) {
 	if merges := operationMerges(t, f.dir); len(merges) != 0 {
 		t.Fatalf("a request without admission merged: %v", merges)
 	}
+}
+
+// TestIntegrateAndDiscardInvokeSealSnapshotsAfterCleanup pins the seal hook: a
+// mutation that removes an isolated worktree asks the runtime to seal that
+// worktree's snapshot store, because an active generation is never reclaimable
+// and nothing else will ever seal it.
+func TestIntegrateAndDiscardInvokeSealSnapshotsAfterCleanup(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("integrate", func(t *testing.T) {
+		f := newGitFixture(t)
+		svc := NewService(NewMemoryStore(), worktree.CLIGitOps{})
+		child := prepareChild(t, svc, f, "task-1", "one.txt", "one\n", OutcomeDone)
+
+		h := newMutationHarness()
+		rec, err := svc.Integrate(ctx, mutationFor(child), h.deps())
+		if err != nil {
+			t.Fatalf("Integrate: %v", err)
+		}
+		if rec.CleanupState != CleanupComplete {
+			t.Fatalf("cleanup state = %q, want %q", rec.CleanupState, CleanupComplete)
+		}
+		if len(h.sealed) != 1 || h.sealed[0] != child.Binding.Root {
+			t.Fatalf("sealed = %v, want exactly the removed worktree %q", h.sealed, child.Binding.Root)
+		}
+		// The seal is only safe because the checkout is really gone by then.
+		if _, err := os.Stat(child.Binding.Root); !os.IsNotExist(err) {
+			t.Fatalf("the worktree still exists at %s (stat err = %v)", child.Binding.Root, err)
+		}
+	})
+
+	t.Run("discard", func(t *testing.T) {
+		f := newGitFixture(t)
+		svc := NewService(NewMemoryStore(), worktree.CLIGitOps{})
+		child := prepareChild(t, svc, f, "task-1", "one.txt", "one\n", OutcomeDone)
+
+		h := newMutationHarness()
+		rec, err := svc.Discard(ctx, mutationFor(child), h.deps())
+		if err != nil {
+			t.Fatalf("Discard: %v", err)
+		}
+		if rec.Integration == nil || rec.Integration.State != IntegrationDiscarded {
+			t.Fatalf("integration = %+v, want a discarded receipt", rec.Integration)
+		}
+		if len(h.sealed) != 1 || h.sealed[0] != child.Binding.Root {
+			t.Fatalf("sealed = %v, want exactly the removed worktree %q", h.sealed, child.Binding.Root)
+		}
+	})
+
+	t.Run("retained cleanup does not seal", func(t *testing.T) {
+		f := newGitFixture(t)
+		svc := NewService(NewMemoryStore(), worktree.CLIGitOps{})
+		child := prepareChild(t, svc, f, "task-1", "one.txt", "one\n", OutcomeDone)
+		// Dirty work is retained, so the checkout it lives in is still a live
+		// capture target and sealing it would be wrong.
+		writeIn(t, child.Binding.Root, "one.txt", "uncommitted edit\n")
+
+		h := newMutationHarness()
+		if _, err := svc.Discard(ctx, mutationFor(child), h.deps()); err == nil {
+			t.Fatal("Discard discarded dirty work")
+		}
+		if len(h.sealed) != 0 {
+			t.Fatalf("sealed = %v, want nothing sealed while the worktree is retained", h.sealed)
+		}
+	})
 }

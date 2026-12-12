@@ -100,6 +100,22 @@ func (a *factoryAPI) Get(id string) (FactoryItem, error) {
 	return withAssessmentFreshness(factorySizedItem(item, factorySubmissionSizes(all))), nil
 }
 
+// ItemForRequest answers the item a journalled request already produced. It is
+// the factoryReplayer a run control's repeat is answered from: a retry's
+// command names the decision it answers, which the journal no longer holds once
+// the retry applied, so the request id is what identifies the operation a
+// second time.
+func (a *factoryAPI) ItemForRequest(requestID string) (FactoryItem, bool) {
+	if a.store == nil || strings.TrimSpace(requestID) == "" {
+		return FactoryItem{}, false
+	}
+	item, ok := a.store.ItemForRequest(requestID)
+	if !ok {
+		return FactoryItem{}, false
+	}
+	return withAssessmentFreshness(factorySizedItem(item, factorySubmissionSizes(a.store.List()))), true
+}
+
 // factoryListAllReader is what the items route needs of the factory service when
 // a caller asks for the discarded items too. It is asked of the concrete API for
 // the same reason factoryStatusReader is asked of it: a transport that only

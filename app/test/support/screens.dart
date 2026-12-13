@@ -1642,12 +1642,38 @@ Widget _settings({int section = 0, StateKind? state}) {
         ownerID: 'owner-1',
         forge: 'github',
       ),
+      // A Forgejo instance that answers: the report says what it offers.
+      Repo(
+        id: 'acme-gitea-widgets',
+        url: 'https://git.example.com/acme/widgets.git',
+        apiBase: 'https://git.example.com/api/v1',
+        credRef: 'deploy',
+        ownerID: 'owner-1',
+        forge: 'forgejo',
+      ),
+      // A Gitea instance missing an operation the factory needs.
+      Repo(
+        id: 'neararc-app',
+        url: 'https://code.neararc.example/app.git',
+        apiBase: 'https://code.neararc.example/api/v1',
+        credRef: 'deploy',
+        ownerID: 'owner-1',
+        forge: 'gitea',
+      ),
       // One that cannot push yet, so the section draws what needs the person.
       Repo(
         id: 'acme-internal-tools-with-a-long-name',
         url: 'github.com/acme/internal-tools',
         ownerID: 'owner-1',
         forge: 'github',
+      ),
+      // A self-hosted forge with no credential: it cannot be asked at all.
+      Repo(
+        id: 'mirror-only',
+        url: 'https://git.example.com/acme/mirror.git',
+        apiBase: 'https://git.example.com/api/v1',
+        ownerID: 'owner-1',
+        forge: 'gitea',
       ),
     ],
     credentials: const [
@@ -1659,6 +1685,46 @@ Widget _settings({int section = 0, StateKind? state}) {
       ),
     ],
     models: _settingsModels,
+    capabilities: const {
+      'acme-gitea-widgets': ForgeCapabilityReport(
+        forge: 'forgejo',
+        product: 'Forgejo',
+        version: '9.0.1',
+        operations: [
+          ForgeOperation(name: 'observe CI', supported: true, required: true),
+          ForgeOperation(name: 'CI logs', supported: true, required: false),
+          ForgeOperation(name: 'find', supported: true, required: true),
+          ForgeOperation(name: 'read', supported: true, required: true),
+          ForgeOperation(name: 'draft', supported: true, required: true),
+          ForgeOperation(
+            name: 'merge with head guard',
+            supported: true,
+            required: true,
+          ),
+        ],
+      ),
+      'neararc-app': ForgeCapabilityReport(
+        forge: 'gitea',
+        product: 'Gitea',
+        version: '1.26.4',
+        operations: [
+          ForgeOperation(name: 'observe CI', supported: true, required: true),
+          ForgeOperation(name: 'find', supported: true, required: true),
+          ForgeOperation(name: 'read', supported: true, required: true),
+          ForgeOperation(name: 'draft', supported: true, required: true),
+          ForgeOperation(
+            name: 'merge with head guard',
+            supported: false,
+            required: true,
+            reason: 'merge is disabled on this instance',
+          ),
+        ],
+      ),
+      'mirror-only': ForgeCapabilityReport(
+        forge: 'gitea',
+        error: 'gitea credential unavailable',
+      ),
+    },
   );
   final models = ModelsModel.fixture(_settingsModels);
   final environments = EnvironmentsModel.fixture(

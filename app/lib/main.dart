@@ -557,6 +557,12 @@ Future<void> main() async {
               // The Defaults tab's model pickers offer the refs this host
               // serves, read the same way the retry card reads them.
               readModels: () => retryModelChoices(client),
+              // The expected-checks editor writes checks for the project's own
+              // forge: its repository says which one, and a Gitea or Forgejo
+              // repository reports CI as commit statuses.
+              readRepos: client.repos,
+              readStatusContexts: (repoID, branch) =>
+                  client.statusContexts(repoID, branch: branch),
               projectOfAgent: (agentID) {
                 for (final agent in store.agents()) {
                   if (agent.id == agentID) return agent.project;

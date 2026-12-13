@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import 'fleet_store.dart' show describeFailure;
 import 'section_model.dart';
 
 /// What a forge credential lets Marshal do, worked out from its kind
@@ -190,6 +191,98 @@ class Connection {
   bool get isProvider => kind == ConnectionKind.provider;
 }
 
+/// One operation in a repository's factory capability report, as the section
+/// draws it: what the forge can do, and why not when it cannot.
+@immutable
+class ForgeOperation {
+  const ForgeOperation({
+    required this.name,
+    required this.supported,
+    required this.required,
+    this.reason = '',
+  });
+
+  final String name;
+  final bool supported;
+
+  /// Whether the factory lifecycle cannot run without this operation.
+  final bool required;
+
+  /// Why an unsupported operation is absent, in the forge's own words.
+  final String reason;
+}
+
+/// A repository's factory capability report (design F1, decision 2): the
+/// operations present, the reason a required one is missing, and the probed
+/// product and version when the forge reports them.
+@immutable
+class ForgeCapabilityReport {
+  const ForgeCapabilityReport({
+    required this.forge,
+    this.operations = const [],
+    this.product = '',
+    this.version = '',
+    this.error = '',
+  });
+
+  factory ForgeCapabilityReport.of(ForgeCapabilities answer) =>
+      ForgeCapabilityReport(
+        forge: answer.forge,
+        product: answer.product ?? '',
+        version: answer.version ?? '',
+        error: answer.error ?? '',
+        operations: [
+          for (final operation in answer.operations)
+            ForgeOperation(
+              name: operation.operation,
+              supported: operation.supported,
+              required: operation.required,
+              reason: operation.reason ?? '',
+            ),
+        ],
+      );
+
+  /// The forge kind the repository declared.
+  final String forge;
+
+  final List<ForgeOperation> operations;
+  final String product;
+  final String version;
+
+  /// Why the forge could not be asked, or '' when it answered.
+  final String error;
+
+  /// Whether the forge answered at all.
+  bool get asked => error.isEmpty;
+
+  /// The `product version` the instance reported, or '' when it reported none.
+  /// The probe that fills this arrives with the Forgejo plan (F7).
+  String get instanceWords {
+    final parts = [product, version].where((part) => part.isNotEmpty).toList();
+    return parts.join(' ');
+  }
+
+  int get presentCount => operations.where((one) => one.supported).length;
+
+  /// The required operations the forge does not perform: what stops the
+  /// factory running on this repository.
+  List<ForgeOperation> get missingRequired => [
+    for (final one in operations)
+      if (one.required && !one.supported) one,
+  ];
+
+  /// What the row says in one line.
+  String get summary {
+    if (!asked) return 'The forge could not be asked';
+    if (operations.isEmpty) return 'No capability was reported';
+    final total = operations.length;
+    final head = '$presentCount of $total operations';
+    final missing = missingRequired;
+    if (missing.isEmpty) return head;
+    return '$head · missing ${missing.map((one) => one.name).join(', ')}';
+  }
+}
+
 /// What a probe answered, as the section draws it: the models and their
 /// windows, or what went wrong. The section reads this rather than a wire
 /// type, because `ui/` reads `model/` and never `client/`.
@@ -217,11 +310,13 @@ class ConnectionsModel extends SectionModel<Connection> {
     List<Credential> credentials = const [],
     ModelsConfig? models,
     Map<String, ProbeResult> probes = const {},
+    Map<String, ForgeCapabilityReport> capabilities = const {},
   }) : _client = null {
     _repos = repos;
     _credentials = {for (final one in credentials) one.id: one};
     _config = models;
     _probes.addAll(probes);
+    _capabilities.addAll(capabilities);
     replaceItems(_connections());
   }
 
@@ -231,6 +326,41 @@ class ConnectionsModel extends SectionModel<Connection> {
   Map<String, Credential> _credentials = const {};
   ModelsConfig? _config;
   final _probes = <String, ProbeResult>{};
+  final _capabilities = <String, ForgeCapabilityReport>{};
+  final _capabilityLoading = <String>{};
+  final _capabilityErrors = <String, String>{};
+
+  /// What [id]'s forge answered about the factory, or null before it was
+  /// asked. A report that could not be obtained is not here: [capabilityError]
+  /// says why instead.
+  ForgeCapabilityReport? capabilitiesOf(String id) => _capabilities[id];
+
+  /// True while [id]'s capability report is being read.
+  bool capabilitiesLoading(String id) => _capabilityLoading.contains(id);
+
+  /// Why [id]'s capability report could not be read, or null.
+  String? capabilityError(String id) => _capabilityErrors[id];
+
+  /// Asks [id]'s forge what it can do for the factory, and keeps the answer.
+  /// A forge that answers with its own refusal is a report, not an error:
+  /// [ForgeCapabilityReport.error] carries its words.
+  Future<void> loadCapabilities(String id) async {
+    final client = _client;
+    if (client == null) return;
+    _capabilityLoading.add(id);
+    _capabilityErrors.remove(id);
+    replaceItems(_connections());
+    try {
+      _capabilities[id] = ForgeCapabilityReport.of(
+        await client.forgeCapabilities(id),
+      );
+    } catch (error) {
+      _capabilityErrors[id] = describeFailure(error);
+    } finally {
+      _capabilityLoading.remove(id);
+      replaceItems(_connections());
+    }
+  }
 
   /// What [id] answered when it was last probed, or null before it was.
   ProbeAnswer? probeOf(String id) {
@@ -292,6 +422,7 @@ class ConnectionsModel extends SectionModel<Connection> {
     required String url,
     required String id,
     String forge = 'github',
+    String? apiBase,
     String? credentialID,
     String? branch,
   }) async {
@@ -301,11 +432,15 @@ class ConnectionsModel extends SectionModel<Connection> {
         url: url,
         ownerID: '',
         forge: forge,
+        apiBase: apiBase,
         credRef: credentialID,
         branch: branch,
       ),
     );
     await _refresh();
+    // The row says what the forge offers as soon as it exists (decision 2).
+    await loadCapabilities(id);
+    replaceItems(_connections());
   }
 
   /// Points [repoID] at [credentialID], or at none. The repo is registered
@@ -504,6 +639,64 @@ class ConnectionsModel extends SectionModel<Connection> {
     return '$key · $count ${count == 1 ? 'model' : 'models'}';
   }
 
+  /// What a repository's row says: what its credential permits, then what the
+  /// forge offers the factory (decision 2). The credential is one short phrase
+  /// here, because the report that follows it is the new answer and the row
+  /// would otherwise truncate it; the detail states the permission in full.
+  String _forgeValue(Repo repo, Credential? credential) {
+    final permitted = switch (credential) {
+      null => 'No credential — cannot push',
+      Credential(set: false) => 'Credential secret missing',
+      _ => _permitWord(permitsFor(credential.kind)),
+    };
+    if (_capabilityLoading.contains(repo.id)) {
+      return '$permitted · asking the forge…';
+    }
+    if (_capabilities[repo.id] case final report?) {
+      return '$permitted · ${report.summary}';
+    }
+    if (_capabilityErrors[repo.id] case final reason?) {
+      return '$permitted · $reason';
+    }
+    return permitted;
+  }
+
+  /// A credential's permission in one short word for the row.
+  static String _permitWord(ForgePermits permits) => switch ((
+    permits.canPush,
+    permits.canOpenPullRequests,
+    permits.canReadChecks,
+  )) {
+    (true, true, true) => 'Ready',
+    (true, false, false) => 'Push only',
+    (false, false, false) => 'Read only',
+    _ => 'Partly permitted',
+  };
+
+  /// The capability report's lines in the detail: the operations the forge
+  /// performs, and — for one the factory needs and the forge lacks — why it is
+  /// missing. What is optional and absent is left out: it changes nothing
+  /// about whether the factory runs.
+  List<(String, String)> _capabilityFacts(String repoID) {
+    if (_capabilityLoading.contains(repoID)) {
+      return [('Factory', 'Asking the forge what it can do…')];
+    }
+    if (_capabilityErrors[repoID] case final error?) {
+      return [('Factory', error)];
+    }
+    final report = _capabilities[repoID];
+    if (report == null) return const [];
+    if (!report.asked) return [('Factory', report.error)];
+    return [
+      ('Factory', report.summary),
+      if (report.instanceWords.isNotEmpty) ('Instance', report.instanceWords),
+      for (final operation in report.operations)
+        if (operation.supported) ('Can', operation.name),
+      for (final operation in report.missingRequired)
+        ('Cannot', '${operation.name} — ${operation.reason}'),
+    ];
+  }
+
   /// Every row: the forges first, then the providers.
   List<Connection> _connections() {
     final rows = <Connection>[];
@@ -513,6 +706,7 @@ class ConnectionsModel extends SectionModel<Connection> {
           : _credentials[repo.credRef];
       final kind = credential?.kind ?? 'none';
       final permits = permitsFor(kind);
+      final report = _capabilities[repo.id];
       final credentialWords = credential == null
           ? 'no credential'
           : '${credential.kind} credential ${credential.id}';
@@ -521,12 +715,13 @@ class ConnectionsModel extends SectionModel<Connection> {
           kind: ConnectionKind.forge,
           id: repo.id,
           name: repo.id,
-          description: '${repo.forge ?? 'git'} · $credentialWords',
-          value: switch (credential) {
-            null => 'No credential — cannot push',
-            Credential(set: false) => 'Credential secret missing',
-            _ => permits.summary,
-          },
+          description: [
+            repo.forge ?? 'git',
+            credentialWords,
+            if (report?.instanceWords case final words? when words.isNotEmpty)
+              words,
+          ].join(' · '),
+          value: _forgeValue(repo, credential),
           permits: permits,
           credentialID: credential?.id,
           needsAttention: credential == null || !credential.set,
@@ -534,6 +729,8 @@ class ConnectionsModel extends SectionModel<Connection> {
             ('Repository', repo.url),
             if (repo.branch != null) ('Branch', repo.branch!),
             if (repo.forge != null) ('Forge', repo.forge!),
+            if (repo.apiBase != null && repo.apiBase!.isNotEmpty)
+              ('API base', repo.apiBase!),
             (
               'Credential',
               credential == null
@@ -542,6 +739,7 @@ class ConnectionsModel extends SectionModel<Connection> {
                         '${credential.set ? '' : ' · its secret is missing'}',
             ),
             for (final line in permits.lines) ('', line),
+            ..._capabilityFacts(repo.id),
           ],
         ),
       );

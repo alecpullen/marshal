@@ -180,7 +180,10 @@ func ForgeFor(r Repo, c *http.Client) (Forge, error) {
 	switch r.Forge {
 	case "github":
 		return newGitHubForge(c), nil
-	case "gitea":
+	case "gitea", "forgejo":
+		// Forgejo forked from Gitea and keeps the /api/v1 shape, so one
+		// implementation serves both kinds. The kind stays on the repository,
+		// so refusals and capability reports name the product the person chose.
 		return newGiteaForge(c), nil
 	default:
 		return nil, errNoForge

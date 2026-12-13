@@ -99,11 +99,9 @@ void main() {
 
     await pump(tester, ConnectionsSection(model: model));
 
-    // The row says what an ssh key cannot do, without opening anything.
-    expect(
-      find.text('Push only — cannot open pull requests or read checks'),
-      findsOneWidget,
-    );
+    // The row says what an ssh key permits in one word, without opening
+    // anything; the detail states what that word means.
+    expect(find.textContaining('Push only'), findsOneWidget);
 
     await tester.tap(find.text('acme-widgets'));
     await tester.pumpAndSettle();
@@ -208,7 +206,129 @@ void main() {
       // The sheet closed and the row is there, saying what is missing.
       expect(find.text('Connect the repository'), findsNothing);
       expect(find.text('acme-widgets'), findsOneWidget);
-      expect(find.text('No credential — cannot push'), findsOneWidget);
+      expect(
+        find.textContaining('No credential — cannot push'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('choosing Gitea pre-fills the API base from the URL', (
+      tester,
+    ) async {
+      final (bridge, _) = await open(tester);
+      await tester.tap(find.text('Connect a repository').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(EditableText).first,
+        'https://git.example.com/acme/widgets.git',
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('GitHub').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gitea').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('API base'), findsOneWidget);
+      // The suggestion is there, as the field's value and its hint.
+      expect(find.text('https://git.example.com/api/v1'), findsWidgets);
+      // Nothing was sent just by choosing a forge.
+      expect(bridge.sent('POST', '/api/repos'), isEmpty);
+    });
+
+    testWidgets('choosing Forgejo sends the forge and its API base', (
+      tester,
+    ) async {
+      final (bridge, _) = await open(tester);
+      await tester.tap(find.text('Connect a repository').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(EditableText).first,
+        'https://git.example.com/acme/widgets.git',
+      );
+      await tester.pump();
+      await tester.tap(find.text('GitHub').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Forgejo').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Connect the repository'));
+      await tester.pumpAndSettle();
+
+      final posted = bridge.sent('POST', '/api/repos').single;
+      expect(posted['forge'], 'forgejo');
+      expect(posted['apiBase'], 'https://git.example.com/api/v1');
+    });
+
+    testWidgets('an API base that cannot parse is refused before sending', (
+      tester,
+    ) async {
+      final (bridge, _) = await open(tester);
+      await tester.tap(find.text('Connect a repository').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(EditableText).first,
+        'https://git.example.com/acme/widgets.git',
+      );
+      await tester.pump();
+      await tester.tap(find.text('GitHub').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gitea').first);
+      await tester.pumpAndSettle();
+
+      // The URL, the name, then the API base.
+      await tester.enterText(find.byType(EditableText).at(2), 'not a url');
+      await tester.pump();
+      await tester.tap(find.text('Connect the repository'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('The API base is a full URL'),
+        findsOneWidget,
+      );
+      expect(bridge.sent('POST', '/api/repos'), isEmpty);
+      // Still open, holding what was typed.
+      expect(find.text('Connect the repository'), findsOneWidget);
+      expect(find.text('not a url'), findsOneWidget);
+    });
+
+    testWidgets('a repository says what its forge offers the factory', (
+      tester,
+    ) async {
+      final bridge = _Bridge()
+        ..repos.add({
+          'id': 'acme-widgets',
+          'url': 'https://git.example.com/acme/widgets.git',
+          'ownerId': 'o',
+          'forge': 'forgejo',
+          'apiBase': 'https://git.example.com/api/v1',
+          'credRef': 'tok',
+        })
+        ..credentials.add({'id': 'tok', 'kind': 'pat', 'set': true})
+        ..capability = {
+          'forge': 'forgejo',
+          'product': 'Forgejo',
+          'version': '9.0.1',
+          'operations': [
+            {'operation': 'observe CI', 'supported': true, 'required': true},
+            {
+              'operation': 'merge with head guard',
+              'supported': false,
+              'required': true,
+              'reason': 'merge is disabled',
+            },
+          ],
+        };
+      await open(tester, bridge: bridge);
+
+      await tester.tap(find.text('acme-widgets'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('1 of 2 operations'), findsWidgets);
+      expect(find.text('Forgejo 9.0.1'), findsWidgets);
+      expect(
+        find.text('merge with head guard — merge is disabled'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('a pasted token is stored, then the repository uses it', (
@@ -456,6 +576,10 @@ class _Bridge implements Transport {
   final order = <String>[];
   final _bodies = <String, List<Map<String, dynamic>>>{};
 
+  /// What the repository's forge answers about the factory, or null for the
+  /// two-operation default.
+  Map<String, dynamic>? capability;
+
   /// When set, every write is refused with this message.
   String? refuse;
 
@@ -507,6 +631,25 @@ class _Bridge implements Transport {
           ..removeWhere((one) => one['id'] == body!['id'])
           ..add({...body!, 'ownerId': 'o'});
         return _json(repos.last);
+      case 'GET /api/repos/acme-widgets/factory-capabilities':
+        return _json(
+          capability ??
+              {
+                'forge': 'github',
+                'operations': [
+                  {
+                    'operation': 'observe CI',
+                    'supported': true,
+                    'required': true,
+                  },
+                  {
+                    'operation': 'find',
+                    'supported': true,
+                    'required': true,
+                  },
+                ],
+              },
+        );
       case 'DELETE /api/repos/acme-widgets':
         repos.removeWhere((one) => one['id'] == 'acme-widgets');
         return const Response(status: 204, body: '');

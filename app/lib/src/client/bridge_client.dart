@@ -1939,6 +1939,24 @@ class BridgeClient {
     method: 'POST',
   );
 
+  /// GET /api/repos/{id}/factory-capabilities: what the repository's forge can
+  /// do for the factory, with the reason a missing operation is missing. A
+  /// forge that could not be asked answers with `error` set, not a failure.
+  Future<ForgeCapabilities> forgeCapabilities(String repoID) => _objectOf(
+    '/api/repos/${Uri.encodeComponent(repoID)}/factory-capabilities',
+    ForgeCapabilities.fromJson,
+  );
+
+  /// GET /api/repos/{id}/status-contexts: the commit status contexts the
+  /// branch's recent commits carry, for the expected-checks editor. No branch
+  /// asks for the repository's own.
+  Future<CommitStatusContexts> statusContexts(String repoID, {String? branch}) =>
+      _objectOf(
+        '/api/repos/${Uri.encodeComponent(repoID)}/status-contexts',
+        CommitStatusContexts.fromJson,
+        query: {if (branch != null && branch.isNotEmpty) 'branch': branch},
+      );
+
   /// GET /api/runs: every plan run the bridge knows, with the digest each
   /// agent last sent (F6 decision 11). A run's entry carries the whole digest,
   /// so a thread opened from this list draws the run without a second read.

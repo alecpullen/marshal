@@ -2706,7 +2706,8 @@ class Repo {
   final String? branch;
   final String? credRef;
   final String ownerID;
-  /// Forge names the hosting provider's API family: github or gitea.
+  /// Forge names the hosting provider's API family: github, gitea or
+  /// forgejo. Forgejo shares the Gitea implementation's /api/v1 shape.
   final String? forge;
   /// APIBase overrides the API root for a self-hosted instance.
   final String? apiBase;
@@ -12930,6 +12931,147 @@ class MergeRequest {
     final json = <String, dynamic>{};
     if (commitMessage != null) {
       json['commitMessage'] = commitMessage;
+    }
+    return json;
+  }
+}
+
+/// ForgeCapability is one operation in a repository's factory capability
+/// report: whether the forge performs it for this repository, why not when it
+/// does not, and whether the factory needs it at all.
+///
+/// The words come from the forge's own report (web/bridge/factory_forge.go),
+/// so a refusal shown here says what the instance said rather than a generic
+/// "unsupported".
+class ForgeCapability {
+  const ForgeCapability({
+    required this.operation,
+    required this.supported,
+    this.reason,
+    required this.required,
+  });
+
+  final String operation;
+  final bool supported;
+  final String? reason;
+  /// Required is whether the factory lifecycle cannot run without this
+  /// operation. The rest are optional: a forge without one is used for what
+  /// it has, and the operation that needs it is refused when reached.
+  final bool required;
+
+  factory ForgeCapability.fromJson(Map<String, dynamic> json) {
+    return ForgeCapability(
+      operation: json['operation'] as String,
+      supported: json['supported'] as bool,
+      reason: json['reason'] as String?,
+      required: json['required'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['operation'] = operation;
+    json['supported'] = supported;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    json['required'] = required;
+    return json;
+  }
+}
+
+/// ForgeCapabilities is GET /api/repos/{id}/factory-capabilities' answer: what
+/// one registered repository's forge can do for the factory (Factory F1).
+///
+/// A forge that could not be asked — no token credential, an instance that did
+/// not answer — is not an HTTP failure: the route answers 200 with Error set
+/// and no operations, so the Studio can show the reason beside the repository
+/// instead of an error page. Product and Version are the probed instance's own,
+/// empty until a forge probe reports them (design F7).
+class ForgeCapabilities {
+  const ForgeCapabilities({
+    required this.forge,
+    this.product,
+    this.version,
+    required this.operations,
+    this.error,
+  });
+
+  final String forge;
+  final String? product;
+  final String? version;
+  final List<ForgeCapability> operations;
+  final String? error;
+
+  factory ForgeCapabilities.fromJson(Map<String, dynamic> json) {
+    return ForgeCapabilities(
+      forge: json['forge'] as String,
+      product: json['product'] as String?,
+      version: json['version'] as String?,
+      operations: _list(
+        json['operations'],
+        (value) => _object(value, ForgeCapability.fromJson),
+      ),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['forge'] = forge;
+    if (product != null) {
+      json['product'] = product;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    json['operations'] = [
+      for (final value in operations) value.toJson(),
+    ];
+    if (error != null) {
+      json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// CommitStatusContexts is GET /api/repos/{id}/status-contexts' answer: the
+/// commit status contexts seen on the branch's recent commits, for a person to
+/// pick expected checks from (design F2).
+///
+/// An empty Contexts means the commits carry no statuses — a real answer, not a
+/// failure. A forge or credential that could not be read answers with Error
+/// set, so the Studio can say why the list is unavailable.
+class CommitStatusContexts {
+  const CommitStatusContexts({
+    this.branch,
+    required this.contexts,
+    this.error,
+  });
+
+  final String? branch;
+  final List<String> contexts;
+  final String? error;
+
+  factory CommitStatusContexts.fromJson(Map<String, dynamic> json) {
+    return CommitStatusContexts(
+      branch: json['branch'] as String?,
+      contexts: _list(
+        json['contexts'],
+        (value) => value as String,
+      ),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (branch != null) {
+      json['branch'] = branch;
+    }
+    json['contexts'] = contexts;
+    if (error != null) {
+      json['error'] = error;
     }
     return json;
   }

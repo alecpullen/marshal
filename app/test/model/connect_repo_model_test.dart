@@ -96,4 +96,49 @@ void main() {
     expect(model.registered, isNull);
     expect(model.failure, contains('repo id acme-marshal is taken'));
   });
+
+  group('the API base a self-hosted forge needs', () {
+    test('is suggested from the repository URL\'s host', () {
+      expect(
+        ConnectRepoModel.apiBaseFor('https://git.example.com/acme/widgets.git'),
+        'https://git.example.com/api/v1',
+      );
+      // An scp-like remote names the same host.
+      expect(
+        ConnectRepoModel.apiBaseFor('git@git.example.com:acme/widgets.git'),
+        'https://git.example.com/api/v1',
+      );
+      // A URL naming no host suggests nothing, so the person is asked.
+      expect(ConnectRepoModel.apiBaseFor('/home/me/projects/widgets'), '');
+    });
+
+    test('must be an absolute http(s) URL with a host', () {
+      expect(ConnectRepoModel.apiBaseProblem('https://git.example.com/api/v1'), isNull);
+      expect(ConnectRepoModel.apiBaseProblem('http://127.0.0.1:3000/api/v1'), isNull);
+      // Empty, relative, schemeless and hostless are all refused.
+      expect(ConnectRepoModel.apiBaseProblem(''), isNotNull);
+      expect(ConnectRepoModel.apiBaseProblem('/api/v1'), isNotNull);
+      expect(ConnectRepoModel.apiBaseProblem('git.example.com/api/v1'), isNotNull);
+      expect(ConnectRepoModel.apiBaseProblem('https://'), isNotNull);
+      expect(ConnectRepoModel.apiBaseProblem('ftp://git.example.com/api/v1'), isNotNull);
+    });
+
+    test('is sent with the repository, and GitHub sends none', () async {
+      final transport = _Scripted({
+        'POST /api/repos': Response(status: 201, body: jsonEncode(repoJson())),
+      });
+      final model = ConnectRepoModel(BridgeClient(transport));
+      addTearDown(model.dispose);
+
+      await model.register(
+        url: 'https://git.example.com/acme/widgets.git',
+        id: 'acme-widgets',
+        forge: 'forgejo',
+        apiBase: 'https://git.example.com/api/v1',
+      );
+      final sent = transport.requests.single.body! as Repo;
+      expect(sent.forge, 'forgejo');
+      expect(sent.apiBase, 'https://git.example.com/api/v1');
+    });
+  });
 }

@@ -72,6 +72,27 @@ class Host extends ChangeNotifier {
   /// The fleet stream this host follows.
   final EventStream fleet;
 
+  Future<String>? _daemonIdentity;
+  int _identityGeneration = 0;
+
+  /// The stable identity shared by this host's fleet reports. Drop it on a
+  /// reach transition after first contact, when the endpoint could be replaced.
+  Future<String> daemonIdentity() async {
+    final generation = _identityGeneration;
+    final pending = _daemonIdentity ??= _readDaemonIdentity();
+    try {
+      final identity = await pending;
+      return generation == _identityGeneration ? identity : daemonIdentity();
+    } catch (_) {
+      if (generation != _identityGeneration) return daemonIdentity();
+      if (identical(_daemonIdentity, pending)) _daemonIdentity = null;
+      rethrow;
+    }
+  }
+
+  Future<String> _readDaemonIdentity() async =>
+      (await client.daemon()).instanceID ?? '';
+
   /// What the app can reach of this host now.
   HostReach get reach => _reach;
   HostReach _reach = HostReach.connecting;
@@ -109,6 +130,10 @@ class Host extends ChangeNotifier {
         _lastContact == null ? HostReach.connecting : HostReach.unreachable,
     };
     if (next == _reach) return;
+    if (_reach != HostReach.connecting) {
+      _identityGeneration++;
+      _daemonIdentity = null;
+    }
     _reach = next;
     notifyListeners();
   }

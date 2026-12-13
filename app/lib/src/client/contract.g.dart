@@ -8998,6 +8998,41 @@ class FactoryCI {
   }
 }
 
+/// FactoryChoice is one way forward a worker offers with a needs_input report
+/// (factory-question-choices C1). Label is what the person taps; it is also
+/// the answer text when chosen.
+class FactoryChoice {
+  const FactoryChoice({
+    required this.label,
+    this.detail,
+    this.recommended,
+  });
+
+  final String label;
+  final String? detail;
+  final bool? recommended;
+
+  factory FactoryChoice.fromJson(Map<String, dynamic> json) {
+    return FactoryChoice(
+      label: json['label'] as String,
+      detail: json['detail'] as String?,
+      recommended: json['recommended'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    if (recommended != null) {
+      json['recommended'] = recommended;
+    }
+    return json;
+  }
+}
+
 class FactoryReport {
   const FactoryReport({
     required this.operationID,
@@ -9010,6 +9045,7 @@ class FactoryReport {
     required this.inputsAccessible,
     required this.findings,
     this.narration,
+    this.choices,
   });
 
   final String operationID;
@@ -9022,6 +9058,11 @@ class FactoryReport {
   final bool inputsAccessible;
   final List<ReviewFinding> findings;
   final FactoryNarration? narration;
+  /// Choices is what the worker offered the person when it stopped on a
+  /// needs_input report: the ways forward it already weighed, cleaned by the
+  /// bridge (design C1, C2). It is omitted when empty and appended last, so a
+  /// report journalled before it existed replays unchanged.
+  final List<FactoryChoice>? choices;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -9041,6 +9082,10 @@ class FactoryReport {
         json['narration'],
         FactoryNarration.fromJson,
       ),
+      choices: _listOrNull(
+        json['choices'],
+        (value) => _object(value, FactoryChoice.fromJson),
+      ),
     );
   }
 
@@ -9059,6 +9104,11 @@ class FactoryReport {
     ];
     if (narration != null) {
       json['narration'] = narration!.toJson();
+    }
+    if (choices != null) {
+      json['choices'] = [
+        for (final value in choices!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -9607,6 +9657,7 @@ class FactoryDecision {
     required this.effectID,
     this.needID,
     required this.createdAt,
+    this.choices,
   });
 
   final String id;
@@ -9621,6 +9672,11 @@ class FactoryDecision {
   /// replays unchanged, and a reader that meets one falls back to Reason.
   final String? needID;
   final String createdAt;
+  /// Choices is the asking report's choice list, copied here for a `question`
+  /// decision (design C3). It is empty for every other kind, and for every
+  /// decision journalled before it existed, so replay is unchanged and a
+  /// reader that meets none draws the free reply alone.
+  final List<FactoryChoice>? choices;
 
   factory FactoryDecision.fromJson(Map<String, dynamic> json) {
     return FactoryDecision(
@@ -9631,6 +9687,10 @@ class FactoryDecision {
       effectID: json['effectId'] as String,
       needID: json['needId'] as String?,
       createdAt: json['createdAt'] as String,
+      choices: _listOrNull(
+        json['choices'],
+        (value) => _object(value, FactoryChoice.fromJson),
+      ),
     );
   }
 
@@ -9645,6 +9705,11 @@ class FactoryDecision {
       json['needId'] = needID;
     }
     json['createdAt'] = createdAt;
+    if (choices != null) {
+      json['choices'] = [
+        for (final value in choices!) value.toJson(),
+      ];
+    }
     return json;
   }
 }

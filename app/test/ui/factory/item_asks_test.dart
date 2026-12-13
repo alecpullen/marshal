@@ -41,6 +41,26 @@ void main() {
     'createdAt': '2026-11-17T11:00:00Z',
   });
 
+  /// A question that offers choices, one of them recommended: what the card
+  /// draws as option buttons before the free reply (factory-question-choices
+  /// C1, C6).
+  FactoryDecision choosing() => FactoryDecision.fromJson({
+    'id': 'decision-1',
+    'kind': 'question',
+    'question': 'Which inspection does the inspector show?',
+    'reason': 'the plan names both',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T11:00:00Z',
+    'choices': [
+      {'label': 'The tree', 'detail': 'shows where the work sits'},
+      {
+        'label': 'The activity',
+        'detail': 'shows what happened',
+        'recommended': true,
+      },
+    ],
+  });
+
   /// A completion the factory judged and found wanting, as it reports one.
   FactoryCompletion failedCompletion() => FactoryCompletion.fromJson({
     'status': 'failed',
@@ -305,6 +325,48 @@ void main() {
       width: 1000,
       height: 2000,
     );
+    await tester.enterText(find.byType(EditableText), 'the rounds');
+    await tester.pump();
+    await tester.tap(find.text('Answer'));
+    await tester.pump();
+    expect(answered, 'the rounds');
+  });
+
+  testWidgets('tapping a choice answers with its label', (tester) async {
+    String? answered;
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of('local', item(pending: choosing())),
+        now: now,
+        onAnswer: (answer) async => answered = answer,
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    // The recommended one, so the answer must be its label without the suffix
+    // the button is drawn with (factory-question-choices C6).
+    await tester.tap(find.text('The activity (recommended)'));
+    await tester.pump();
+    expect(answered, 'The activity');
+  });
+
+  testWidgets('typing still answers beside the choices', (tester) async {
+    String? answered;
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of('local', item(pending: choosing())),
+        now: now,
+        onAnswer: (answer) async => answered = answer,
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    // The reply is not disabled by the choices being there, and it sends what
+    // was typed rather than a label (C4: free text stays available).
     await tester.enterText(find.byType(EditableText), 'the rounds');
     await tester.pump();
     await tester.tap(find.text('Answer'));

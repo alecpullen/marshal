@@ -11237,6 +11237,10 @@ class FactoryHostSettings {
     required this.lanes,
     this.checkoutGrace,
     this.diskFloor,
+    this.paused,
+    this.pausedAt,
+    this.pausedBy,
+    this.pausedReason,
   });
 
   final int lanes;
@@ -11252,12 +11256,23 @@ class FactoryHostSettings {
   /// 5 GiB. It is a string because the setting has two forms and a client
   /// shows whichever the host holds.
   final String? diskFloor;
+  /// Paused is a person's halt of the host's factory: no new step is prepared
+  /// into dispatch while it is set, and work already in flight settles
+  /// normally. PausedAt, PausedBy and PausedReason record the decision.
+  final bool? paused;
+  final String? pausedAt;
+  final String? pausedBy;
+  final String? pausedReason;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
       lanes: (json['lanes'] as num).toInt(),
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
+      paused: json['paused'] as bool?,
+      pausedAt: json['pausedAt'] as String?,
+      pausedBy: json['pausedBy'] as String?,
+      pausedReason: json['pausedReason'] as String?,
     );
   }
 
@@ -11269,6 +11284,18 @@ class FactoryHostSettings {
     }
     if (diskFloor != null) {
       json['diskFloor'] = diskFloor;
+    }
+    if (paused != null) {
+      json['paused'] = paused;
+    }
+    if (pausedAt != null) {
+      json['pausedAt'] = pausedAt;
+    }
+    if (pausedBy != null) {
+      json['pausedBy'] = pausedBy;
+    }
+    if (pausedReason != null) {
+      json['pausedReason'] = pausedReason;
     }
     return json;
   }
@@ -11320,11 +11347,16 @@ class FactoryQueueStatus {
     required this.lanes,
     required this.held,
     required this.items,
+    required this.paused,
   });
 
   final int lanes;
   final int held;
   final List<FactoryQueueEntry> items;
+  /// Paused is true while a person has halted the host's factory. Lanes is
+  /// deliberately unchanged: pausing does not pretend the host has fewer
+  /// lanes, it just admits no new step.
+  final bool paused;
 
   factory FactoryQueueStatus.fromJson(Map<String, dynamic> json) {
     return FactoryQueueStatus(
@@ -11334,6 +11366,7 @@ class FactoryQueueStatus {
         json['items'],
         (value) => _object(value, FactoryQueueEntry.fromJson),
       ),
+      paused: json['paused'] as bool,
     );
   }
 
@@ -11344,6 +11377,7 @@ class FactoryQueueStatus {
     json['items'] = [
       for (final value in items) value.toJson(),
     ];
+    json['paused'] = paused;
     return json;
   }
 }
@@ -12188,6 +12222,49 @@ class FactoryCompletion {
   }
 }
 
+/// FactoryPause is a person's halt of a host's factory: whether it is set, when
+/// it was set, who set it and why. It is nil on a health read when the factory
+/// is not paused.
+class FactoryPause {
+  const FactoryPause({
+    required this.paused,
+    this.at,
+    this.by,
+    this.reason,
+  });
+
+  final bool paused;
+  /// RFC3339, UTC
+  final String? at;
+  /// empty records "operator"
+  final String? by;
+  final String? reason;
+
+  factory FactoryPause.fromJson(Map<String, dynamic> json) {
+    return FactoryPause(
+      paused: json['paused'] as bool,
+      at: json['at'] as String?,
+      by: json['by'] as String?,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['paused'] = paused;
+    if (at != null) {
+      json['at'] = at;
+    }
+    if (by != null) {
+      json['by'] = by;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 /// FactoryWorkerProgress is how far a work item's implementer has got through
 /// the plan's tasks, as its retained checkout's own commits say.
 ///
@@ -12235,6 +12312,221 @@ class FactoryWorkerProgress {
     if (reason != null) {
       json['reason'] = reason;
     }
+    return json;
+  }
+}
+
+/// FactoryRouteSet names the routes a bulk model change replaces. Only the
+/// roles named change: an absent role keeps the route the approval holds.
+class FactoryRouteSet {
+  const FactoryRouteSet({
+    this.implementer,
+    this.reviewer,
+    this.followUpReviewer,
+  });
+
+  final Object? implementer;
+  final Object? reviewer;
+  final Object? followUpReviewer;
+
+  factory FactoryRouteSet.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteSet(
+      implementer: json['implementer'],
+      reviewer: json['reviewer'],
+      followUpReviewer: json['followUpReviewer'],
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (implementer != null) {
+      json['implementer'] = implementer;
+    }
+    if (reviewer != null) {
+      json['reviewer'] = reviewer;
+    }
+    if (followUpReviewer != null) {
+      json['followUpReviewer'] = followUpReviewer;
+    }
+    return json;
+  }
+}
+
+/// FactoryRouteChangeRequest is POST /api/factory/routes's body.
+///
+/// ProjectRoot and ItemIDs are optional filters, intersected when both are
+/// given. Reason is journaled and never blocks. RequestID is recorded for a
+/// reader, not used as a dedupe key: the operation is naturally idempotent
+/// because an item already on the target route is reported unchanged.
+class FactoryRouteChangeRequest {
+  const FactoryRouteChangeRequest({
+    this.requestID,
+    required this.routes,
+    this.projectRoot,
+    this.itemIDs,
+    this.reason,
+  });
+
+  final String? requestID;
+  final FactoryRouteSet routes;
+  final String? projectRoot;
+  final List<String>? itemIDs;
+  final String? reason;
+
+  factory FactoryRouteChangeRequest.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteChangeRequest(
+      requestID: json['requestId'] as String?,
+      routes: _object(
+        json['routes'],
+        FactoryRouteSet.fromJson,
+      ),
+      projectRoot: json['projectRoot'] as String?,
+      itemIDs: _listOrNull(
+        json['itemIds'],
+        (value) => value as String,
+      ),
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (requestID != null) {
+      json['requestId'] = requestID;
+    }
+    json['routes'] = routes.toJson();
+    if (projectRoot != null) {
+      json['projectRoot'] = projectRoot;
+    }
+    if (itemIDs != null) {
+      json['itemIds'] = itemIDs!;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// FactoryRouteRoleChange names one role whose route moved, as labels a person
+/// reads: a role with no route reads "-".
+class FactoryRouteRoleChange {
+  const FactoryRouteRoleChange({
+    required this.role,
+    required this.from,
+    required this.to,
+  });
+
+  /// implementer | reviewer | followUpReviewer
+  final String role;
+  final String from;
+  final String to;
+
+  factory FactoryRouteRoleChange.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteRoleChange(
+      role: json['role'] as String,
+      from: json['from'] as String,
+      to: json['to'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['role'] = role;
+    json['from'] = from;
+    json['to'] = to;
+    return json;
+  }
+}
+
+/// FactoryRouteChange is one item's outcome. Roles is set for changed and
+/// unchanged only; error is set for refused only.
+class FactoryRouteChange {
+  const FactoryRouteChange({
+    required this.itemID,
+    required this.outcome,
+    this.roles,
+    this.revision,
+    this.error,
+  });
+
+  final String itemID;
+  final String outcome;
+  final List<FactoryRouteRoleChange>? roles;
+  final int? revision;
+  final String? error;
+
+  factory FactoryRouteChange.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteChange(
+      itemID: json['itemId'] as String,
+      outcome: json['outcome'] as String,
+      roles: _listOrNull(
+        json['roles'],
+        (value) => _object(value, FactoryRouteRoleChange.fromJson),
+      ),
+      revision: (json['revision'] as num?)?.toInt(),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['outcome'] = outcome;
+    if (roles != null) {
+      json['roles'] = [
+        for (final value in roles!) value.toJson(),
+      ];
+    }
+    if (revision != null) {
+      json['revision'] = revision;
+    }
+    if (error != null) {
+      json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// FactoryRouteChangeResult is the whole operation's answer: four counts and
+/// one entry per in-scope item.
+class FactoryRouteChangeResult {
+  const FactoryRouteChangeResult({
+    required this.changed,
+    required this.unchanged,
+    required this.skipped,
+    required this.refused,
+    required this.results,
+  });
+
+  final int changed;
+  final int unchanged;
+  final int skipped;
+  final int refused;
+  final List<FactoryRouteChange> results;
+
+  factory FactoryRouteChangeResult.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteChangeResult(
+      changed: (json['changed'] as num).toInt(),
+      unchanged: (json['unchanged'] as num).toInt(),
+      skipped: (json['skipped'] as num).toInt(),
+      refused: (json['refused'] as num).toInt(),
+      results: _list(
+        json['results'],
+        (value) => _object(value, FactoryRouteChange.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['changed'] = changed;
+    json['unchanged'] = unchanged;
+    json['skipped'] = skipped;
+    json['refused'] = refused;
+    json['results'] = [
+      for (final value in results) value.toJson(),
+    ];
     return json;
   }
 }
@@ -12391,21 +12683,27 @@ class FactoryHold {
     required this.reason,
     required this.step,
     this.drainID,
+    this.detail,
   });
 
-  /// Reason is a closed vocabulary; today only FactoryHoldDaemonUpdate.
+  /// Reason is a closed vocabulary: FactoryHoldDaemonUpdate or
+  /// FactoryHoldPaused.
   final String reason;
   /// Step is the kind of the journalled effect that waits (publish, implement,
   /// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
   final String step;
   /// DrainID names the drain that holds admission, empty when it is not known.
   final String? drainID;
+  /// Detail carries the person's words about a pause. Reason is a closed
+  /// vocabulary and cannot, so a person's reason and name go here.
+  final String? detail;
 
   factory FactoryHold.fromJson(Map<String, dynamic> json) {
     return FactoryHold(
       reason: json['reason'] as String,
       step: json['step'] as String,
       drainID: json['drainId'] as String?,
+      detail: json['detail'] as String?,
     );
   }
 
@@ -12415,6 +12713,9 @@ class FactoryHold {
     json['step'] = step;
     if (drainID != null) {
       json['drainId'] = drainID;
+    }
+    if (detail != null) {
+      json['detail'] = detail;
     }
     return json;
   }
@@ -12518,6 +12819,7 @@ class FactoryProviderPause {
 class FactoryHealth {
   const FactoryHealth({
     required this.scheduler,
+    this.pause,
     required this.lastPassAt,
     required this.failures,
     this.lastError,
@@ -12531,6 +12833,10 @@ class FactoryHealth {
   /// Scheduler is "waiting" (start-up recovery has not admitted it),
   /// "running" or "stopped".
   final String scheduler;
+  /// Pause is a person's halt of the host's factory, or nil when it is not
+  /// paused. It carries who set it and why, which the closed Scheduler
+  /// vocabulary cannot.
+  final FactoryPause? pause;
   /// LastPassAt is when a pass last completed without failing, or zero when
   /// none has. It is the last good pass and not the last attempt, so an
   /// outage does not make a stale pass look current.
@@ -12564,6 +12870,10 @@ class FactoryHealth {
   factory FactoryHealth.fromJson(Map<String, dynamic> json) {
     return FactoryHealth(
       scheduler: json['scheduler'] as String,
+      pause: _objectOrNull(
+        json['pause'],
+        FactoryPause.fromJson,
+      ),
       lastPassAt: json['lastPassAt'] as String,
       failures: (json['failures'] as num).toInt(),
       lastError: json['lastError'] as String?,
@@ -12584,6 +12894,9 @@ class FactoryHealth {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['scheduler'] = scheduler;
+    if (pause != null) {
+      json['pause'] = pause!.toJson();
+    }
     json['lastPassAt'] = lastPassAt;
     json['failures'] = failures;
     if (lastError != null) {
@@ -22746,6 +23059,7 @@ enum DeltaKind {
   deltaInbox('inbox'),
   deltaPull('pull'),
   deltaSessions('sessions'),
+  deltaFactoryItem('factory_item'),
   unknown('unknown');
 
   const DeltaKind(this.wire);
@@ -23155,6 +23469,56 @@ class SessionsDelta {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
     json['project'] = project;
+    return json;
+  }
+}
+
+class FactoryItemDelta {
+  const FactoryItemDelta({
+    required this.kind,
+    this.itemID,
+    this.version,
+    this.resync,
+    this.rawEnums = const {},
+  });
+
+  final DeltaKind kind;
+  final String? itemID;
+  final int? version;
+  final bool? resync;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory FactoryItemDelta.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = DeltaKind.fromWire(kindWire);
+    if (kind == DeltaKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return FactoryItemDelta(
+      kind: kind,
+      itemID: json['itemId'] as String?,
+      version: (json['version'] as num?)?.toInt(),
+      resync: json['resync'] as bool?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (itemID != null) {
+      json['itemId'] = itemID;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    if (resync != null) {
+      json['resync'] = resync;
+    }
     return json;
   }
 }

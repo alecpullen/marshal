@@ -111,17 +111,27 @@ class EventStream {
   DateTime? get lastEventAt => _lastEventAt;
   DateTime? _lastEventAt;
 
-  /// The last id the bridge sent, which a reconnect resumes from. Zero means
-  /// the start of the stream.
+  /// The last complete event the bridge sent, which a reconnect resumes from.
+  /// Zero means the start of the stream.
   int _lastEventId = 0;
+
+  /// The id and payload of the frame being read. Neither is committed until a
+  /// complete frame arrives, and both are discarded when its attempt ends.
   int _eventId = 0;
   final _data = <String>[];
+
+  /// The cancellation owned by the current attempt, when one is reading.
+  Completer<void>? _cancelled;
 
   bool _running = false;
   late Duration _backoff;
 
   /// Counts watchdog deadlines: the newest one is the only one that fires.
   int _watchGeneration = 0;
+
+  /// Counts attempts. A stop/start can leave an old read unwinding; its
+  /// callbacks and cleanup must not touch the replacement attempt.
+  int _attemptGeneration = 0;
 
   /// Counts runs of [_run]. It is separate from [_watchGeneration] because a
   /// line arriving supersedes the watchdog on every event, and a reader must
@@ -147,6 +157,14 @@ class EventStream {
     _running = false;
     _runGeneration++;
     _watchGeneration++;
+    final pending = _cancelled;
+    _cancelled = null;
+    // A stopped attempt cannot hand a half-read frame to a later start.
+    _eventId = 0;
+    _data.clear();
+    // Complete the attempt before changing the state: a reader parked in a
+    // transport must be released even when the wrapper unwinds slowly.
+    if (pending != null && !pending.isCompleted) pending.complete();
     if (_state.value != StreamState.stopped) {
       _state.value = StreamState.stopped;
     }
@@ -161,37 +179,122 @@ class EventStream {
       } on Unauthorized {
         // The proxy refused the request, so the page is signed out: nothing a
         // retry does clears that (one-daemon D13), so this is terminal rather
-        // than a retry on a timer.
-        _running = false;
-        _runGeneration++;
-        _state.value = StreamState.stopped;
+        // than a retry on a timer. An older attempt's refusal is not ours.
+        if (!_running || generation != _runGeneration) return;
+        stop();
         return;
       } catch (_) {
         // A dropped connection, a refused route, a dead socket: every one is
-        // retried below, with backoff. The state stays connecting meanwhile.
+        // retried below, with backoff. A stale attempt stays stale through
+        // the wait; the next loop announces the new connection.
       }
-      if (!_running) return;
-      _state.value = StreamState.connecting;
+      if (!_running || generation != _runGeneration) return;
+      if (_state.value != StreamState.stale) {
+        _state.value = StreamState.connecting;
+      }
       await _wait(_nextBackoff());
+      if (!_running || generation != _runGeneration) return;
     }
   }
 
   /// Reads one connection's lines until it ends.
+  ///
+  /// The completion future is finished by a line error, EOF, watchdog expiry
+  /// or [stop], never by the transport unwinding on its own. The transport's
+  /// subscription is cancelled without awaiting its cleanup, so a slow fake
+  /// cannot hold a run open after the attempt has ended.
   Future<void> _consume(int generation) async {
+    final attempt = ++_attemptGeneration;
+    final cancel = Completer<void>();
+    _cancelled = cancel;
     final request = Request(
       path: path,
       query: {...query, if (_lastEventId > 0) 'lastEventId': '$_lastEventId'},
+      cancelled: cancel.future,
     );
-    await for (final line in _transport.lines(request)) {
-      if (!_running || generation != _runGeneration) return;
-      _touch();
-      _parse(line);
+
+    final attemptDone = Completer<void>();
+    var active = true;
+    Object? attemptError;
+    StreamSubscription<String>? subscription;
+
+    void endAttempt() {
+      if (!attemptDone.isCompleted) attemptDone.complete();
+    }
+
+    // Registered once, before the stream is listened to: the watchdog and a
+    // stop both end this attempt locally, whether or not the read unwinds.
+    unawaited(
+      cancel.future.then((_) {
+        active = false;
+        endAttempt();
+      }),
+    );
+
+    // Armed before subscribing, so silence before the first line is covered.
+    _restartWatchdog(attempt, generation, cancel);
+    subscription = _transport
+        .lines(request)
+        .listen(
+          (line) {
+            if (!active ||
+                !_running ||
+                attempt != _attemptGeneration ||
+                generation != _runGeneration) {
+              return;
+            }
+            _touch(attempt, generation, cancel);
+            _parse(line);
+          },
+          onError: (Object error, StackTrace _) {
+            if (!active ||
+                attempt != _attemptGeneration ||
+                generation != _runGeneration) {
+              return;
+            }
+            attemptError = error;
+            active = false;
+            endAttempt();
+          },
+          onDone: () {
+            if (!active ||
+                attempt != _attemptGeneration ||
+                generation != _runGeneration) {
+              return;
+            }
+            active = false;
+            endAttempt();
+          },
+        );
+
+    try {
+      await attemptDone.future;
+    } finally {
+      active = false;
+      _watchGeneration++;
+      if (identical(_cancelled, cancel)) _cancelled = null;
+      if (!cancel.isCompleted) cancel.complete();
+      unawaited(subscription.cancel().then((_) {}, onError: (Object _) {}));
+      // A half-read frame belongs to this attempt only. A replacement may
+      // already own the pending fields, in which case it must keep them.
+      if (attempt == _attemptGeneration) {
+        _eventId = 0;
+        _data.clear();
+      }
+    }
+
+    final error = attemptError;
+    if (error != null &&
+        attempt == _attemptGeneration &&
+        generation == _runGeneration &&
+        _running) {
+      throw error;
     }
   }
 
   /// Records contact: a line arrived, so the stream is live, and the silence
   /// that makes it stale starts again from now.
-  void _touch() {
+  void _touch(int attempt, int generation, Completer<void> cancel) {
     _lastEventAt = _now();
     if (_state.value != StreamState.live) {
       // A line proves the connection works, so the next drop starts at the
@@ -199,19 +302,25 @@ class EventStream {
       _backoff = firstBackoff;
       _state.value = StreamState.live;
     }
-    _restartWatchdog();
+    _restartWatchdog(attempt, generation, cancel);
   }
 
-  /// Declares the stream stale when nothing arrives for [staleAfter]. Each
-  /// call supersedes the last, so only the newest deadline counts.
-  void _restartWatchdog() {
-    final generation = ++_watchGeneration;
+  /// Declares the attempt stale when nothing arrives for [staleAfter]. Each
+  /// call supersedes the last, so only the newest deadline counts, and only
+  /// the attempt and run that armed it may act on its expiry.
+  void _restartWatchdog(int attempt, int generation, Completer<void> cancel) {
+    final watch = ++_watchGeneration;
     unawaited(
       _wait(staleAfter).then((_) {
-        if (!_running || generation != _watchGeneration) return;
-        if (_state.value != StreamState.live) return;
+        if (attempt != _attemptGeneration ||
+            generation != _runGeneration ||
+            !_running ||
+            watch != _watchGeneration) {
+          return;
+        }
         _state.value = StreamState.stale;
-      }),
+        if (!cancel.isCompleted) cancel.complete();
+      }, onError: (Object _) {}),
     );
   }
 
@@ -223,14 +332,15 @@ class EventStream {
     }
     if (line.startsWith(':')) {
       // A comment: the bridge's heartbeat. `_touch` has already counted it as
-      // contact; there is nothing else to read.
+      // contact; a comment carries no id or data.
       return;
     }
     if (line.startsWith('id:')) {
       final id = int.tryParse(line.substring(3).trim());
       if (id != null && id > 0) {
+        // Only the pending frame owns this id; the resume cursor advances in
+        // [_flush] when the frame is complete.
         _eventId = id;
-        _lastEventId = id;
       }
       return;
     }
@@ -243,7 +353,8 @@ class EventStream {
     // Any other field is ignored, as the protocol says.
   }
 
-  /// Ends one event: a blank line, or the body's end.
+  /// Ends one event: a blank line. A frame cut off by an attempt ending is
+  /// discarded, not pushed into its replacement.
   void _flush() {
     final id = _eventId;
     _eventId = 0;
@@ -257,6 +368,7 @@ class EventStream {
       _gaps.add(null);
       return;
     }
+    if (id > 0) _lastEventId = id;
     _events.add(StreamEvent(id: id, data: data));
   }
 

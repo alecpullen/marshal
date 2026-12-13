@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -2960,5 +2962,153 @@ func TestMCPFactoryAccept(t *testing.T) {
 		if r.Acceptance != nil {
 			t.Fatalf("a refused acceptance was journalled: %+v", r.Acceptance)
 		}
+	}
+}
+
+// TestFactoryActSetRoutesMatchesHTTP proves the host-scoped action and the HTTP
+// route are one implementation: the same request sent through each surface
+// answers the same result object, down to the counts and the roles that moved.
+func TestFactoryActSetRoutesMatchesHTTP(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, operateGrant(factoryAuthorityStanding))
+	overHTTP := routeChangeItem(t, f.factoryDefaultsFixture, f.root, "create-http", nil)
+	overMCP := routeChangeItem(t, f.factoryDefaultsFixture, f.root, "create-mcp", nil)
+
+	// One request, sent through each surface: only the item it names differs, so
+	// the two answers may differ only in the id they report.
+	request := func(requestID, itemID string) map[string]any {
+		return map[string]any{
+			"requestId": requestID,
+			"reason":    "the reviewer model stalls",
+			"routes":    map[string]any{"reviewer": map[string]any{"model": "test/alternate"}},
+			"itemIds":   []string{itemID},
+		}
+	}
+	rec := doReq(t, f.srv, http.MethodPost, "/api/factory/routes", request("routes-http", overHTTP.ID), f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the route answered %d %s", rec.Code, rec.Body.String())
+	}
+	var overHTTPResult map[string]any
+	decodeBody(t, rec, &overHTTPResult)
+
+	args := request("routes-mcp", overMCP.ID)
+	args["projectId"] = f.projectID
+	args["action"] = "set_routes"
+	overMCPResult := factoryToolOK(t, f.srv, f.token, factoryToolAct, args)
+
+	// The item each surface reported is its own, so it is cleared before the two
+	// answers are compared: everything else is the operation's answer. The
+	// entries are ordered by their item's id, which the two fixtures draw at
+	// random, so the comparison sorts them by what they report.
+	shape := func(value map[string]any) string {
+		t.Helper()
+		results, _ := value["results"].([]any)
+		for _, entry := range results {
+			if result, ok := entry.(map[string]any); ok {
+				delete(result, "itemId")
+			}
+		}
+		sort.Slice(results, func(a, b int) bool {
+			left, right := results[a].(map[string]any), results[b].(map[string]any)
+			if outcome, _ := left["outcome"].(string); outcome != right["outcome"] {
+				other, _ := right["outcome"].(string)
+				return outcome < other
+			}
+			return false
+		})
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("marshal the result: %v", err)
+		}
+		return string(raw)
+	}
+	if got, want := shape(overMCPResult), shape(overHTTPResult); got != want {
+		t.Fatalf("the surfaces answered differently:\n MCP: %s\nHTTP: %s", got, want)
+	}
+	if changed, _ := overMCPResult["changed"].(float64); changed != 1 {
+		t.Fatalf("the action changed %v items, want one: %v", overMCPResult["changed"], overMCPResult)
+	}
+	// Both items really moved, so the parity above is two writes and not two
+	// reports of nothing.
+	for _, item := range []FactoryItem{overHTTP, overMCP} {
+		saved, err := f.store.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := saved.Approvals[len(saved.Approvals)-1]
+		if string(last.Config.ReviewerRouting) != `{"model":"test/alternate"}` {
+			t.Fatalf("item %s kept reviewer route %s", item.ID, last.Config.ReviewerRouting)
+		}
+	}
+}
+
+// stateOf decodes a tool's answer into the settings state both pause routes
+// answer, so a call's answer is compared with a route's as one object.
+func stateOf(t *testing.T, value map[string]any) FactoryHostSettingsState {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal the answer: %v", err)
+	}
+	var state FactoryHostSettingsState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatalf("decode the answer %s: %v", raw, err)
+	}
+	return state
+}
+
+// TestFactoryActPauseMatchesHTTP proves the host-scoped pause and resume actions
+// and the two HTTP routes are one implementation: each surface writes the record
+// the other reads, and both answer the same settings state.
+func TestFactoryActPauseMatchesHTTP(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, operateGrant(factoryAuthorityStanding))
+
+	viaTool := stateOf(t, factoryToolOK(t, f.srv, f.token, factoryToolAct, map[string]any{
+		"projectId": f.projectID, "requestId": "pause-mcp", "action": "pause",
+		"by": "alec", "reason": "investigating the disk",
+	}))
+	if !viaTool.Settings.Paused || viaTool.Settings.PausedBy != "alec" || viaTool.Settings.PausedReason != "investigating the disk" {
+		t.Fatalf("the tool answered %+v, want the pause it was asked for", viaTool.Settings)
+	}
+	// The route reads the record the tool wrote: one durable switch, two doors.
+	read := doReq(t, f.srv, http.MethodGet, "/api/factory/host-settings", nil, f.headers())
+	if read.Code != http.StatusOK {
+		t.Fatalf("host settings: status %d, body %s", read.Code, read.Body.String())
+	}
+	var viaGet FactoryHostSettingsState
+	decodeBody(t, read, &viaGet)
+	if !viaGet.Settings.Paused || viaGet.Settings.PausedBy != viaTool.Settings.PausedBy || viaGet.Settings.PausedReason != viaTool.Settings.PausedReason {
+		t.Fatalf("the settings read %+v, want the tool's %+v", viaGet.Settings, viaTool.Settings)
+	}
+
+	// Resume through the route and pause through it again with the tool's words:
+	// the answer is the tool's, because the two surfaces are one operation.
+	if rec := pauseRoute(t, f.factoryDefaultsFixture, "/api/factory/resume", `{"reason":"the pause is over"}`); rec.Code != http.StatusOK {
+		t.Fatalf("resume: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	rec := pauseRoute(t, f.factoryDefaultsFixture, "/api/factory/pause", `{"by":"alec","reason":"investigating the disk"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pause: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var viaRoute FactoryHostSettingsState
+	decodeBody(t, rec, &viaRoute)
+	if !viaRoute.Settings.Paused ||
+		viaRoute.Settings.PausedBy != viaTool.Settings.PausedBy ||
+		viaRoute.Settings.PausedReason != viaTool.Settings.PausedReason ||
+		viaRoute.SlotLimit != viaTool.SlotLimit || viaRoute.Effective != viaTool.Effective {
+		t.Fatalf("the route answered %+v, want the tool's %+v", viaRoute, viaTool)
+	}
+
+	// A resume through the tool clears the record the route just wrote.
+	factoryToolOK(t, f.srv, f.token, factoryToolAct, map[string]any{
+		"projectId": f.projectID, "requestId": "resume-mcp", "action": "resume", "reason": "the disk is fine",
+	})
+	after := doReq(t, f.srv, http.MethodGet, "/api/factory/host-settings", nil, f.headers())
+	if after.Code != http.StatusOK {
+		t.Fatalf("host settings after the resume: status %d, body %s", after.Code, after.Body.String())
+	}
+	var resumed FactoryHostSettingsState
+	decodeBody(t, after, &resumed)
+	if resumed.Settings.Paused || resumed.Settings.PausedBy != "" || resumed.Settings.PausedReason != "" {
+		t.Fatalf("a resume through the tool left %+v", resumed.Settings)
 	}
 }

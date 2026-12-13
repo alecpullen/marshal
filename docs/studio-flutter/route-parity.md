@@ -104,6 +104,9 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/factory/backlog/X/start` | startBacklogEntry | answers the entry and the working draft it became |
 | GET | `/api/factory/host-settings` | factoryHostSettings | the lanes and the host's slot limit, with the ETag |
 | PUT | `/api/factory/host-settings` | putFactoryHostSettings | `If-Match` carries the ETag |
+| POST | `/api/factory/pause` | pauseFactory | halts the host's factory; no new step is admitted until a person resumes it |
+| POST | `/api/factory/resume` | resumeFactory | ends the pause, and answers the settings state |
+| POST | `/api/factory/routes` | factoryRoutes | re-points the named model routes on the work in flight, one outcome per item |
 | GET | `/api/factory/queue` | factoryQueue | the lanes, and why each order waits |
 | GET | `/api/factory/settings-version` | factorySettingsVersion |  |
 | GET | `/api/factory/working-drafts` | workingDrafts |  |

@@ -297,8 +297,12 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 			Actions:          factoryAdmittedActions(item, nil, items, now),
 		}
 		if a.fleet != nil {
+			var pause *contract.FactoryPause
+			if a.controller != nil {
+				pause = a.controller.factoryPause()
+			}
 			st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
-			st.Held = a.fleet.factoryHold(item)
+			st.Held = a.fleet.factoryHold(item, pause)
 		}
 		if a.controller != nil {
 			st.WaitingOn, st.WaitingSince = a.controller.factoryWaitingOn(item, now)
@@ -314,8 +318,8 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 	return out
 }
 
-// factoryHold reports whether a drain is what keeps the item's next step from
-// starting.
+// factoryHold reports whether a drain or a person's pause is what keeps the
+// item's next step from starting.
 //
 // While a restart drain holds admission the controller leaves every effect it
 // would dispatch as the journal has it: prepared, not dispatched. The item's
@@ -323,32 +327,39 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 // for an item that has nothing running. The hold is the fact that distinguishes
 // the two, and it is derived from what the gate and the journal say now rather
 // than stored: it ends the moment admission reopens, on this daemon or on the one
-// that replaces it.
+// that replaces it. A person's pause leaves the same shape behind, so it reports
+// the same hold with its own reason and the person's words.
 //
 // An item that waits for a person (a decision) is held by that, not by the
-// deploy, and an item that has ended has no next step.
-func (f *Fleet) factoryHold(item FactoryItem) *contract.FactoryHold {
-	d := f.drainOwners()
-	if d == nil || !d.busy() || !factoryOwnsState(item.State) || item.State == "stopping" || item.Decision != nil {
+// deploy or the pause, and an item that has ended has no next step.
+func (f *Fleet) factoryHold(item FactoryItem, pause *contract.FactoryPause) *contract.FactoryHold {
+	if !factoryOwnsState(item.State) || item.State == "stopping" || item.Decision != nil {
 		return nil
 	}
-	if len(item.Effects) == 0 {
+	step, ok := factoryHoldStep(item)
+	if !ok {
 		return nil
 	}
-	last := item.Effects[len(item.Effects)-1]
-	step := ""
-	switch {
-	case last.Status == "prepared":
-		step = last.Kind
-	case last.Delegated != nil && last.Delegated.State == factoryDelegatedPrepared &&
-		(last.Status == "dispatched" || last.Status == "uncertain"):
-		step = "continuation"
-	default:
-		return nil
+	// A live drain wins: it names the operation that blocks and carries the
+	// id a client needs. A paused factory therefore reports the deploy while
+	// one is in flight, and the pause after it ends.
+	if d := f.drainOwners(); d != nil && d.busy() {
+		return &contract.FactoryHold{Reason: contract.FactoryHoldDaemonUpdate, Step: step, DrainID: d.c.Status().OperationID}
 	}
-	return &contract.FactoryHold{
-		Reason:  contract.FactoryHoldDaemonUpdate,
-		Step:    step,
-		DrainID: d.c.Status().OperationID,
+	if pause != nil {
+		return &contract.FactoryHold{Reason: contract.FactoryHoldPaused, Step: step, Detail: factoryPauseDetail(pause)}
 	}
+	return nil
+}
+
+// factoryPauseDetail is the hold's one line about the pause.
+func factoryPauseDetail(pause *contract.FactoryPause) string {
+	by := pause.By
+	if by == "" {
+		by = "operator"
+	}
+	if pause.Reason == "" {
+		return "Paused by " + by
+	}
+	return "Paused by " + by + ": " + pause.Reason
 }

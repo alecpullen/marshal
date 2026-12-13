@@ -1,16 +1,61 @@
+import 'dart:async';
+
 import 'package:flutter/scheduler.dart';
 
 import '../../model/age.dart';
 import '../../model/dag_model.dart';
+import '../../model/factory_store.dart' show RouteChangeReport;
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/floor_model.dart';
+import '../../model/model_choices.dart' show ModelChoice, RouteRole, RouteSpec;
 import '../../model/overview_model.dart' show HostCapacity;
 import '../../model/rack_model.dart' show RackChildTint, RackSlot;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
+import '../factory/route_change_sheet.dart';
 import '../kit/kit.dart';
 import 'floor_inspector.dart';
 import 'floor_queue.dart';
+
+typedef _CardId = (String host, String itemId);
+typedef _CardView = ({
+  String code,
+  String project,
+  String title,
+  Status status,
+  int doneSteps,
+  int totalSteps,
+  String progressLabel,
+  String summaryLabel,
+  Status? summaryStatus,
+  bool selected,
+  bool openSheet,
+});
+
+typedef _BayVariant = ({
+  bool emptyOnly,
+  bool openSheet,
+  bool isWide,
+  bool isMedium,
+});
+typedef _BayCacheEntry = ({
+  String ordinal,
+  String label,
+  int count,
+  bool emptyOnly,
+  bool openSheet,
+  List<OrderCard> children,
+  PipelineBay bay,
+});
+
+bool _sameCards(List<OrderCard> a, List<OrderCard> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!identical(a[i], b[i])) return false;
+  }
+  return true;
+}
 
 /// The responsive Factory Floor control plane screen (factory-floor.md §3–§4).
 class FloorScreen extends StatefulWidget {
@@ -40,6 +85,11 @@ class FloorScreen extends StatefulWidget {
     this.queueMoveFailure,
     this.onRetryQueue,
     this.onApproveTogether,
+    this.onChangeModels,
+    this.models = const [],
+    this.readModels,
+    this.onPause,
+    this.onResume,
   });
 
   final FloorModel model;
@@ -99,6 +149,29 @@ class FloorScreen extends StatefulWidget {
   /// drawing a control that would do nothing.
   final void Function(String? submissionID)? onApproveTogether;
 
+  /// Re-points the named model routes on the work in flight
+  /// (factory-model-routes), answered as what the change did. Null leaves the
+  /// action off: a floor with nowhere to send one offers none.
+  final Future<RouteChangeReport> Function(Map<RouteRole, RouteSpec> roles)?
+  onChangeModels;
+
+  /// The models the host serves, for the change-models sheet's pickers. Empty
+  /// leaves each role's field the way to name one, which is what an unreadable
+  /// list is worth.
+  final List<ModelChoice> models;
+
+  /// Reads the models the host serves when they were not supplied, for the
+  /// change-models sheet's pickers: a floor is built before a host's models are
+  /// read, so they are read when the sheet opens rather than on every rebuild.
+  final Future<List<ModelChoice>> Function()? readModels;
+
+  /// Halts the factory with the person's reason (factory-pause). Null leaves
+  /// the control off: a floor with nowhere to send one offers none.
+  final Future<void> Function(String reason)? onPause;
+
+  /// Ends the pause, with the person's reason when they gave one.
+  final Future<void> Function(String reason)? onResume;
+
   /// The workers whose children start open, by `host/agentId`. Empty draws
   /// every card closed, which is the screen's own default: a caller that knows
   /// which worker a person came for can open it from the start.
@@ -117,7 +190,94 @@ class _FloorScreenState extends State<FloorScreen> {
   /// rebuilds a live floor makes, and for as long as the Floor is shown.
   late final _openChildren = <String>{...widget.openChildren};
 
+  /// The card built for each visible order, keyed by host and item id rather
+  /// than by station: an update that leaves a card's view alone keeps the
+  /// instance, while a move between stations carries it to the new bay.
+  final Map<_CardId, ({_CardView view, OrderCard widget})> _cards = {};
+
+  /// One bay per station, cached by its ordered card widgets and header
+  /// inputs: a rebuild of the shell must not replace a station whose work,
+  /// count and layout did not change. Five stations bound the map.
+  final Map<Stage, _BayCacheEntry> _bays = {};
+  _BayVariant? _bayVariant;
+
+  void _syncBayVariant(_BayVariant variant) {
+    if (_bayVariant == variant) return;
+    _bayVariant = variant;
+    _bays.clear();
+  }
+
   static String _openKey(String host, String agentId) => '$host/$agentId';
+
+  _CardId _cardIdOf(FloorOrderSummary order) => (order.host, order.item.id);
+
+  List<_CardId> _visibleCardIds(FloorModel model) => [
+    for (final orders in model.byStage.values)
+      for (final order in orders) _cardIdOf(order),
+  ];
+
+  void _retainCards(Iterable<_CardId> ids) {
+    final visible = ids.toSet();
+    _cards.removeWhere((id, _) => !visible.contains(id));
+  }
+
+  _CardView _cardViewOf(
+    FloorModel model,
+    FloorOrderSummary order, {
+    required bool openSheet,
+  }) {
+    final selected =
+        model.selectedOrder != null &&
+        model.selectedOrder!.host == order.host &&
+        model.selectedOrder!.item.id == order.item.id;
+    return (
+      code: order.code,
+      // The owner is part of the card's identity, not decoration
+      // (remote-studio F06): two daemons can hold work whose project
+      // roots read the same, and a decision card must say which one it
+      // is asking about.
+      project: '${order.projectName} · ${order.host}',
+      title: order.item.title.trim().isEmpty
+          ? order.item.id
+          : order.item.title.trim(),
+      status: _status(order.status),
+      doneSteps: order.doneSteps,
+      totalSteps: order.totalSteps,
+      progressLabel: order.progressLabel,
+      summaryLabel: order.summaryLabel,
+      summaryStatus: _status(order.summaryStatus),
+      selected: selected,
+      openSheet: openSheet,
+    );
+  }
+
+  OrderCard _buildOrderCard(_CardId id, _CardView view) => OrderCard(
+    key: ValueKey<_CardId>(id),
+    code: view.code,
+    project: view.project,
+    title: view.title,
+    status: view.status,
+    doneSteps: view.doneSteps,
+    totalSteps: view.totalSteps,
+    progressLabel: view.progressLabel,
+    summaryLabel: view.summaryLabel,
+    summaryStatus: view.summaryStatus,
+    selected: view.selected,
+    onTap: () => _selectCardById(id, openSheet: view.openSheet),
+  );
+
+  /// A card's tap names the order it showed, but the order itself is read from
+  /// the floor as it is now: an update that left the card looking the same
+  /// must not tap an obsolete summary or open another host's order by mistake.
+  void _selectCardById(_CardId id, {required bool openSheet}) {
+    for (final orders in widget.model.byStage.values) {
+      for (final order in orders) {
+        if (_cardIdOf(order) != id) continue;
+        _selectOrder(order, openSheet: openSheet);
+        return;
+      }
+    }
+  }
 
   /// What the floor draws now, for the sheet an order opens: a sheet lives in
   /// the navigator's overlay, outside this screen's subtree, so it cannot
@@ -132,6 +292,12 @@ class _FloorScreenState extends State<FloorScreen> {
   @override
   void didUpdateWidget(FloorScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      _retainCards([
+        for (final orders in widget.model.byStage.values)
+          for (final order in orders) _cardIdOf(order),
+      ]);
+    }
     if (!identical(oldWidget.model, widget.model) ||
         oldWidget.now != widget.now) {
       _publishView();
@@ -154,6 +320,9 @@ class _FloorScreenState extends State<FloorScreen> {
 
   @override
   void dispose() {
+    _cards.clear();
+    _bays.clear();
+    _bayVariant = null;
     _view.dispose();
     super.dispose();
   }
@@ -162,6 +331,15 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget build(BuildContext context) {
     final model = widget.model;
     final state = widget.state;
+    if (state == StateKind.loading ||
+        state == StateKind.error ||
+        state == StateKind.unavailable ||
+        state == StateKind.unauthorized ||
+        state == StateKind.planned) {
+      _cards.clear();
+      _bays.clear();
+      _bayVariant = null;
+    }
 
     return Surface.flush(
       level: SurfaceLevel.bg,
@@ -180,6 +358,24 @@ class _FloorScreenState extends State<FloorScreen> {
           final bar = isNarrow
               ? _narrowStatusStrip(context, model, showPrimaryAction: !isEmpty)
               : _telemetryBar(model, showPrimaryAction: !isEmpty);
+
+          // A paused factory says so under its header, on every branch that has
+          // read the factory: a host that could not be read is not reported as
+          // paused (factory-pause §4).
+          final banner =
+              model.paused &&
+                  (state == null ||
+                      state == StateKind.stale ||
+                      state == StateKind.empty)
+              ? _pauseBanner(model)
+              : null;
+          final top = banner == null
+              ? bar
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [bar, banner],
+                );
 
           if (state == StateKind.loading ||
               state == StateKind.error ||
@@ -205,11 +401,22 @@ class _FloorScreenState extends State<FloorScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   bar,
+                  // The pause banner is content here, not chrome: at a doubled
+                  // text scale a fixed block above three capped ones would
+                  // overflow the narrow layout instead of scrolling (§4).
+                  Expanded(
+                    child: _centeredState(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [?banner, emptyMessage],
+                      ),
+                    ),
+                  ),
                   _healthSection(
                     model,
                     maxHeight: constraints.maxHeight * 0.25,
                   ),
-                  Expanded(child: _centeredState(emptyMessage)),
                   // The rack grows with its workers' lines and the text size,
                   // so it scrolls inside a share of the screen rather than
                   // pushing the message out of it.
@@ -223,10 +430,17 @@ class _FloorScreenState extends State<FloorScreen> {
                 ],
               );
             }
-            final emptyBayLayout = _bayLayout(
-              _pipelineBays(model, emptyOnly: true),
+            final bayVariant = (
+              emptyOnly: true,
+              openSheet: false,
               isWide: isWide,
               isMedium: isMedium,
+            );
+            final emptyBayLayout = _bayLayout(
+              _pipelineBays(model, emptyOnly: true, variant: bayVariant),
+              isWide: isWide,
+              isMedium: isMedium,
+              variant: bayVariant,
             );
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -248,6 +462,10 @@ class _FloorScreenState extends State<FloorScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  if (banner != null) ...[
+                                    banner,
+                                    const SizedBox(height: Space.s12),
+                                  ],
                                   if (model.health.isNotEmpty) ...[
                                     _healthSection(model),
                                     const SizedBox(height: Space.s12),
@@ -271,11 +489,22 @@ class _FloorScreenState extends State<FloorScreen> {
             );
           }
 
-          final bays = _pipelineBays(model, openSheet: !isWide);
+          final bayVariant = (
+            emptyOnly: false,
+            openSheet: !isWide,
+            isWide: isWide,
+            isMedium: isMedium,
+          );
+          final bays = _pipelineBays(
+            model,
+            openSheet: !isWide,
+            variant: bayVariant,
+          );
           final bayLayout = _bayLayout(
             bays,
             isWide: isWide,
             isMedium: isMedium,
+            variant: bayVariant,
           );
 
           final rack = _workerRack(model, openSheet: !isWide);
@@ -290,6 +519,19 @@ class _FloorScreenState extends State<FloorScreen> {
           final header = <Widget>[
             if (model.health.isNotEmpty) ...[
               _healthSection(model),
+              const SizedBox(height: Space.s16),
+            ],
+            if (_modelsOutcome case final report?) ...[
+              // What a bulk model change did, said where the person sent it
+              // (§7). It is one fact about the floor, so it sits above the
+              // line rather than on any one order.
+              RouteChangeOutcome(
+                report: report,
+                onRetry: widget.onChangeModels == null
+                    ? null
+                    : () => unawaited(_openChangeModels(model)),
+                onClose: () => setState(() => _modelsOutcome = null),
+              ),
               const SizedBox(height: Space.s16),
             ],
             for (final ask in _submissionAsks(model)) ...[
@@ -403,7 +645,7 @@ class _FloorScreenState extends State<FloorScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              bar,
+              top,
               if (state == StateKind.stale)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -591,28 +833,55 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  /// The telemetry bar's work-order action: the primary button that starts one,
-  /// and — once two drafts exist — the menu beside it that approves them
-  /// together.
+  /// The telemetry bar's work-order actions: the primary button that starts
+  /// one, and the menu beside it for the actions that are not the one primary —
+  /// approving drafts together, and re-pointing the models on the work already
+  /// in flight.
   Widget? _workOrderAction(FloorModel model) {
     final newWork = widget.onNewWorkOrder;
     final approve = widget.onApproveTogether;
+    final changeModels = widget.onChangeModels;
+    final pause = widget.onPause;
+    final resume = widget.onResume;
     final primary = newWork == null
         ? null
         : Btn.primary('New work item', onTap: newWork);
-    if (approve == null || _draftsOf(model).length < 2) return primary;
-    final menu = Menu(
-      choices: [
+    final choices = <MenuChoice>[
+      if (approve != null && _draftsOf(model).length >= 2)
         MenuChoice(
           'Approve drafts together',
           'Choose several drafts, set their needs, and approve them in one '
               'action',
           onSelect: () => approve(null),
         ),
-      ],
+      if (changeModels != null && model.changeableItems > 0)
+        MenuChoice(
+          'Change models…',
+          'Re-point a model on every work item already in flight, without '
+              'cancelling a turn',
+          onSelect: () => unawaited(_openChangeModels(model)),
+        ),
+      // A paused floor offers resuming here and in the banner above it, which
+      // is the one thing a paused host needs a person to do (factory-pause).
+      if (model.paused && resume != null)
+        MenuChoice(
+          'Resume the factory',
+          'Admit new work again; work already in flight is not affected',
+          onSelect: () => unawaited(_openPauseSheet(model)),
+        ),
+      if (!model.paused && pause != null)
+        MenuChoice(
+          'Pause the factory',
+          'Start no new step until a person resumes it; running turns settle',
+          onSelect: () => unawaited(_openPauseSheet(model)),
+        ),
+    ];
+    if (choices.isEmpty) return primary;
+    final menu = Menu(
+      choices: choices,
       anchor: (context, toggle) => IconBtn(
         Glyphs.chevron_down,
-        tooltip: 'More work item actions',
+        tooltip: 'More floor actions',
         onTap: toggle,
       ),
     );
@@ -624,6 +893,111 @@ class _FloorScreenState extends State<FloorScreen> {
         const SizedBox(width: Space.s8),
         menu,
       ],
+    );
+  }
+
+  /// Opens the change-models sheet (factory-model-routes) over the floor's own
+  /// routes and items, and keeps what it answers so the floor reports it.
+  ///
+  /// The result is a fact about the floor, not one order's, so it is drawn
+  /// above the assembly line rather than on a card.
+  Future<void> _openChangeModels(FloorModel model) async {
+    final send = widget.onChangeModels;
+    if (send == null) return;
+    // The host's models are read when the sheet opens, not on every rebuild of
+    // the floor: a picker with nothing in it still lets a person type a ref.
+    var models = widget.models;
+    if (models.isEmpty && widget.readModels != null) {
+      try {
+        models = await widget.readModels!();
+      } catch (_) {
+        models = const [];
+      }
+    }
+    if (!mounted) return;
+    final report = await showRouteChangeSheet(
+      context,
+      RouteChangeSheet(
+        current: model.routesInForce,
+        itemCount: model.changeableItems,
+        models: models,
+        onSubmit: send,
+      ),
+    );
+    if (report == null || !mounted) return;
+    // A change the bridge refused somewhere is said where the person can act on
+    // it, which is the floor they just left (§7), and it stays until dismissed.
+    setState(() => _modelsOutcome = report);
+  }
+
+  /// What the last change-models action did, or null before one answered.
+  RouteChangeReport? _modelsOutcome;
+
+  /// Opens the pause or the resume sheet (factory-pause): one field for the
+  /// person's reason and one action, which confirms with or without words.
+  Future<void> _openPauseSheet(FloorModel model) async {
+    final paused = model.paused;
+    final send = paused ? widget.onResume : widget.onPause;
+    if (send == null) return;
+    await Sheet.show<void>(
+      context,
+      Sheet(
+        title: paused
+            ? _FactoryPauseSheet.resumeTitle
+            : _FactoryPauseSheet.pauseTitle,
+        child: _FactoryPauseSheet(paused: paused, send: send),
+      ),
+    );
+  }
+
+  /// The standing banner a paused floor draws: who halted the factory and why,
+  /// and the one control that ends it.
+  ///
+  /// It is page-level chrome rather than a row of the line, because a paused
+  /// host is a fact about every order: nothing new starts anywhere until it is
+  /// lifted (factory-pause §4).
+  Widget _pauseBanner(FloorModel model) {
+    final e = Ember.of(context);
+    final resume = widget.onResume;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Space.s16,
+        Space.s8,
+        Space.s16,
+        Space.s8,
+      ),
+      child: Box(
+        tone: BoxTone.attention,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('The factory is paused', style: e.bodyStrong),
+                  const SizedBox(height: Space.s2),
+                  Text(
+                    model.pauseWords ?? 'Paused by operator',
+                    style: e.small.tint(e.muted),
+                  ),
+                  const SizedBox(height: Space.s2),
+                  Text(
+                    'Work already running finishes its turn. Nothing new '
+                    'starts until you resume it.',
+                    style: e.small.tint(e.muted),
+                  ),
+                ],
+              ),
+            ),
+            if (resume != null) ...[
+              const SizedBox(width: Space.s12),
+              Btn('Resume', onTap: () => unawaited(_openPauseSheet(model))),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -673,10 +1047,13 @@ class _FloorScreenState extends State<FloorScreen> {
           waiting: _ageOf(group.at),
           waitingSince: null,
           actions: [
+            // Approving starts work, so a paused factory keeps the control where
+            // it is and says why it cannot start any (§9).
             AskAction(
               'Review the plans',
               primary: true,
-              onTap: () => approve(id),
+              onTap: model.paused ? null : () => approve(id),
+              note: model.paused ? pauseActionNote : null,
             ),
           ],
         ),
@@ -692,7 +1069,8 @@ class _FloorScreenState extends State<FloorScreen> {
             AskAction(
               unsubmittedCount == 1 ? 'Review the draft' : 'Review the drafts',
               primary: true,
-              onTap: () => approve(null),
+              onTap: model.paused ? null : () => approve(null),
+              note: model.paused ? pauseActionNote : null,
             ),
           ],
         ),
@@ -872,7 +1250,9 @@ class _FloorScreenState extends State<FloorScreen> {
     List<PipelineBay> bays, {
     required bool isWide,
     required bool isMedium,
+    required _BayVariant variant,
   }) {
+    _syncBayVariant(variant);
     if (isWide) {
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -922,7 +1302,9 @@ class _FloorScreenState extends State<FloorScreen> {
     FloorModel model, {
     bool emptyOnly = false,
     bool openSheet = false,
+    required _BayVariant variant,
   }) {
+    _syncBayVariant(variant);
     const stations = [
       (Stage.plan, '01', 'Plan'),
       (Stage.implement, '02', 'Implement'),
@@ -930,6 +1312,11 @@ class _FloorScreenState extends State<FloorScreen> {
       (Stage.review, '04', 'Review'),
       (Stage.ready, '05', 'Ready'),
     ];
+    if (emptyOnly) {
+      _cards.clear();
+    } else {
+      _retainCards(_visibleCardIds(model));
+    }
     return [
       for (final (stage, ordinal, label) in stations)
         _bayFor(
@@ -954,35 +1341,45 @@ class _FloorScreenState extends State<FloorScreen> {
     final orders = emptyOnly
         ? const <FloorOrderSummary>[]
         : (model.byStage[stage] ?? const <FloorOrderSummary>[]);
-    return PipelineBay(
+    final children = <OrderCard>[];
+    for (final order in orders) {
+      final id = _cardIdOf(order);
+      final view = _cardViewOf(model, order, openSheet: openSheet);
+      final cached = _cards[id];
+      final card = cached != null && cached.view == view
+          ? cached.widget
+          : _buildOrderCard(id, view);
+      if (cached == null || cached.view != view) {
+        _cards[id] = (view: view, widget: card);
+      }
+      children.add(card);
+    }
+    final cachedBay = _bays[stage];
+    if (cachedBay != null &&
+        cachedBay.ordinal == ordinal &&
+        cachedBay.label == label &&
+        cachedBay.count == orders.length &&
+        cachedBay.emptyOnly == emptyOnly &&
+        cachedBay.openSheet == openSheet &&
+        _sameCards(cachedBay.children, children)) {
+      return cachedBay.bay;
+    }
+    final bay = PipelineBay(
       ordinal: ordinal,
       label: label,
       count: orders.length,
-      children: [
-        for (final order in orders)
-          OrderCard(
-            code: order.code,
-            // The owner is part of the card's identity, not decoration
-            // (remote-studio F06): two daemons can hold work whose project
-            // roots read the same, and a decision card must say which one it
-            // is asking about.
-            project: '${order.projectName} · ${order.host}',
-            title: order.item.title.trim().isEmpty
-                ? order.item.id
-                : order.item.title.trim(),
-            status: _status(order.status),
-            doneSteps: order.doneSteps,
-            totalSteps: order.totalSteps,
-            progressLabel: order.progressLabel,
-            summaryLabel: order.summaryLabel,
-            summaryStatus: _status(order.summaryStatus),
-            selected:
-                model.selectedOrder?.item.id == order.item.id &&
-                model.selectedOrder?.host == order.host,
-            onTap: () => _selectOrder(order, openSheet: openSheet),
-          ),
-      ],
+      children: children,
     );
+    _bays[stage] = (
+      ordinal: ordinal,
+      label: label,
+      count: orders.length,
+      emptyOnly: emptyOnly,
+      openSheet: openSheet,
+      children: children,
+      bay: bay,
+    );
+    return bay;
   }
 
   /// Selects [order]. Where the inspector is not docked (medium and narrow,
@@ -1252,4 +1649,117 @@ String _hostTooltip(HostCapacity host, {int? lanes, int? held}) {
       : ', $lanes ${lanes == 1 ? 'lane' : 'lanes'}'
             '${held != null && held > 0 ? ' ($held held)' : ''}';
   return '${host.host} ($reachWord): $threads$needs$laneWords';
+}
+
+/// The note a work-starting action carries while the factory is paused (§9):
+/// the control stays where it is and says why it cannot start work.
+const pauseActionNote =
+    'The factory is paused, so no new work starts until you resume it';
+
+/// Asks why the factory is being paused or resumed (factory-pause): one field,
+/// and one action that confirms with or without words.
+///
+/// A pause needs no reason to be taken — the bridge journals whatever is typed
+/// and never blocks on it — so unlike `ReasonSheet` the confirm is offered with
+/// an empty field. A refusal is the bridge's own answer, said here where the
+/// person acted (§7), and the action is offered again.
+class _FactoryPauseSheet extends StatefulWidget {
+  const _FactoryPauseSheet({required this.paused, required this.send});
+
+  /// The sheet's title when it halts the factory, and when it resumes one.
+  static const String pauseTitle = 'Pause the factory';
+  static const String resumeTitle = 'Resume the factory';
+
+  /// Whether this sheet ends a pause rather than starting one.
+  final bool paused;
+
+  /// Sends the decision with the person's reason. Throwing says the bridge
+  /// refused it, in its own words.
+  final Future<void> Function(String reason) send;
+
+  @override
+  State<_FactoryPauseSheet> createState() => _FactoryPauseSheetState();
+}
+
+class _FactoryPauseSheetState extends State<_FactoryPauseSheet> {
+  final _reason = TextEditingController();
+  bool _sending = false;
+  String? _failure;
+
+  @override
+  void dispose() {
+    _reason.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    if (_sending) return;
+    setState(() {
+      _sending = true;
+      _failure = null;
+    });
+    try {
+      await widget.send(_reason.text.trim());
+      if (!mounted) return;
+      Navigator.of(context).maybePop();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _failure = describeFailure(error);
+        _sending = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final paused = widget.paused;
+    final label = paused
+        ? _FactoryPauseSheet.resumeTitle
+        : _FactoryPauseSheet.pauseTitle;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          paused
+              ? 'The factory starts admitting steps again as soon as you '
+                    'resume it. A turn already running is not affected.'
+              : 'No new step starts while the factory is paused. Work already '
+                    'in flight finishes its turn, and what is queued waits '
+                    'until you resume it.',
+          style: e.small.tint(e.muted),
+        ),
+        const SizedBox(height: Space.s12),
+        Field(
+          label: 'Reason',
+          controller: _reason,
+          hint: paused ? 'Why you are resuming it' : 'Why you are pausing it',
+          enabled: !_sending,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _send(),
+        ),
+        if (_failure case final failure?) ...[
+          const SizedBox(height: Space.s12),
+          StateMessage.error(
+            message: failure,
+            retry: StateAction('Try again', onTap: _send),
+          ),
+        ],
+        const SizedBox(height: Space.s16),
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            Btn.primary(
+              _sending ? 'Sending…' : label,
+              onTap: _sending ? null : _send,
+            ),
+            Btn('Cancel', onTap: () => Navigator.of(context).maybePop()),
+          ],
+        ),
+      ],
+    );
+  }
 }

@@ -54,6 +54,7 @@ void main() {
         'lanes': 2,
         'held': 0,
         'items': [entry('item-1', 'a0'), entry('item-2', 'a1')],
+        'paused': false,
       });
       fixture.bridges['local']!.reply(
         'POST',

@@ -168,7 +168,11 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 				// the total and the scout row reflect the parallel phase
 				// instead of lagging behind an estimate computed later.
 				o.State.UpdateSwarmTokens(meter.Total(), o.MaxTotalTokens)
-				o.State.UpdateSwarmRoleTokens(string(agent.RoleRepoScout), usage.PromptTokens+usage.CompletionTokens)
+				// The roster names this row "scouts", not the runner's
+				// "repo_scout" role, so the name is spelled out rather than
+				// derived: UpdateSwarmRoleTokens matches the row name exactly
+				// and silently does nothing when it does not match.
+				o.State.UpdateSwarmRoleTokens("scouts", usage.PromptTokens+usage.CompletionTokens)
 			}
 			jobs = append(jobs, scoutJob{
 				focus:        focus,

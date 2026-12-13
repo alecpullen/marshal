@@ -663,7 +663,9 @@ func TestSwarmScoutPanicRecoveredAndReportsTokens(t *testing.T) {
 	// turn is exactly 170 — a scout that never published its spend leaves it
 	// at the planner's 20.
 	const wantTokensAtImplementer = 170
+	const wantScoutRowTokens = 150
 	var tokensAtImplementer int
+	var scoutRowAtImplementer int
 	scoutCount := 0
 
 	factory := func(role agent.AgentRole, scope RegistryScope) (*agent.Runner, error) {
@@ -686,8 +688,16 @@ func TestSwarmScoutPanicRecoveredAndReportsTokens(t *testing.T) {
 			}
 		case agent.RoleImplementer:
 			p = &probeProvider{
-				final:  finalActionJSON("changed it"),
-				onChat: func() { tokensAtImplementer = state.SwarmProgress().TokensUsed },
+				final: finalActionJSON("changed it"),
+				onChat: func() {
+					prog := state.SwarmProgress()
+					tokensAtImplementer = prog.TokensUsed
+					for _, r := range prog.Roles {
+						if r.Name == "scouts" {
+							scoutRowAtImplementer = r.Tokens
+						}
+					}
+				},
 			}
 		case agent.RoleTester:
 			p = &agenttest.ScriptedProvider{Responses: []string{finalActionJSON("tests pass\nVERDICT: PASS")}}
@@ -730,6 +740,11 @@ func TestSwarmScoutPanicRecoveredAndReportsTokens(t *testing.T) {
 	if tokensAtImplementer != wantTokensAtImplementer {
 		t.Fatalf("roster tokens at the implementer = %d, want %d (planner 20 + scout 150)",
 			tokensAtImplementer, wantTokensAtImplementer)
+	}
+	if scoutRowAtImplementer != wantScoutRowTokens {
+		t.Fatalf("scouts role row tokens at the implementer = %d, want %d: "+
+			"the role update must target the roster's \"scouts\" row, not the runner's \"repo_scout\" role name",
+			scoutRowAtImplementer, wantScoutRowTokens)
 	}
 }
 

@@ -4288,6 +4288,18 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	// goroutine was started with: a restart may have reconciled it.
 	e.Delegated = latest.Effects[len(latest.Effects)-1].Delegated
 	if runErr != nil {
+		if errors.Is(runErr, ErrFactoryConflict) {
+			// A conflict is the journal moving on, not an outcome nobody can
+			// read: the item moved, or a concurrent writer won the write this
+			// effect was about to make. Nothing about the work is unknown, so
+			// it is neither an uncertain effect nor a question for a person —
+			// that reading is what told people the factory had lost a worker
+			// when a race had merely been lost. The conflict goes back to the
+			// caller, which retries it on its next pass exactly as every other
+			// conflict in the controller is retried (the shutdown path, the
+			// closure pass, the scheduler's own conflict handling).
+			return runErr
+		}
 		if errors.Is(runErr, ErrFactoryNotStarted) {
 			// The worker's process refused the turn before admitting it: nothing
 			// started, so there is no outcome to be unsure of and nothing for a

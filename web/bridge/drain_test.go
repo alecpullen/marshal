@@ -33,6 +33,9 @@ type drainTestJournal struct {
 	failAt     int
 	unsyncedAt int
 	committed  []drainstate.Record
+	// onSave, when set, is called by CompareAndSave before it takes its lock, so
+	// a test can hold a transition at the journal while another call arrives.
+	onSave func(drainstate.Record)
 }
 
 func newDrainTestJournal(instanceID string) *drainTestJournal {
@@ -49,6 +52,9 @@ func (j *drainTestJournal) Load() (drainstate.Record, error) {
 }
 
 func (j *drainTestJournal) CompareAndSave(previous uint64, next drainstate.Record) error {
+	if hook := j.saveHook(); hook != nil {
+		hook(next)
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.attempts++
@@ -81,6 +87,24 @@ func (j *drainTestJournal) failNextWrite() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.failAt = j.attempts + 1
+}
+
+// saveHook returns the observer CompareAndSave calls before it commits, outside
+// the journal's lock, so a test can hold one transition at the journal while
+// another call arrives.
+func (j *drainTestJournal) saveHook() func(drainstate.Record) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.onSave
+}
+
+// holdSaves makes every write report itself to save until the returned function
+// clears it. The hook runs outside the journal's own lock, so a save that calls
+// back into the journal would not deadlock.
+func (j *drainTestJournal) holdSaves(save func(drainstate.Record)) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.onSave = save
 }
 
 // failIndeterminateNextWrite makes the journal install the next record it is asked

@@ -5,14 +5,17 @@ import 'package:flutter/scheduler.dart';
 
 import '../../model/age.dart';
 import '../../model/factory_priority.dart';
+import '../../model/factory_store.dart' show RouteChangeReport;
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
+import '../../model/model_choices.dart' show ModelChoice, RouteRole, RouteSpec;
 import '../../model/overview_model.dart' show HostCapacity;
 import '../../model/rack_model.dart'
     show RackChildTint, RackSlot, parkedGroupKey, rackFolded, workerRackKey;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
+import '../factory/route_change_sheet.dart';
 import '../kit/kit.dart';
 import 'floor_item_view.dart';
 import 'floor_list.dart';
@@ -86,6 +89,9 @@ class FloorScreen extends StatefulWidget {
     this.onViewChanged,
     this.onQueueViewChanged,
     this.onQueueChainChanged,
+    this.onChangeModels,
+    this.models = const [],
+    this.readModels,
   });
 
   final FloorModel model;
@@ -256,6 +262,22 @@ class FloorScreen extends StatefulWidget {
   final void Function(FloorView view)? onViewChanged;
   final ValueChanged<FloorQueueView>? onQueueViewChanged;
   final ValueChanged<String?>? onQueueChainChanged;
+
+  /// Re-points the named model routes on the work in flight
+  /// (factory-model-routes), answered as what the change did. Null leaves the
+  /// action off: a floor with nowhere to send one offers none.
+  final Future<RouteChangeReport> Function(Map<RouteRole, RouteSpec> roles)?
+  onChangeModels;
+
+  /// The models the host serves, for the change-models sheet's pickers. Empty
+  /// leaves each role's field the way to name one, which is what an unreadable
+  /// list is worth.
+  final List<ModelChoice> models;
+
+  /// Reads the models the host serves when they were not supplied, for the
+  /// change-models sheet's pickers: a floor is built before a host's models are
+  /// read, so they are read when the sheet opens rather than on every rebuild.
+  final Future<List<ModelChoice>> Function()? readModels;
 
   /// The workers whose children start open, by `host/agentId`. Empty draws
   /// every card closed, which is the screen's own default: a caller that knows
@@ -682,6 +704,19 @@ class _FloorScreenState extends State<FloorScreen> {
               _healthSection(model),
               const SizedBox(height: Space.s16),
             ],
+            if (_modelsOutcome case final report?) ...[
+              // What a bulk model change did, said where the person sent it
+              // (§7). It is one fact about the floor, so it sits above the
+              // line rather than on any one order.
+              RouteChangeOutcome(
+                report: report,
+                onRetry: widget.onChangeModels == null
+                    ? null
+                    : () => unawaited(_openChangeModels(model)),
+                onClose: () => setState(() => _modelsOutcome = null),
+              ),
+              const SizedBox(height: Space.s16),
+            ],
             if (_shownView != FloorView.queue) ...[
               for (final ask in _submissionAsks(model)) ...[
                 ask,
@@ -1067,28 +1102,39 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  /// The telemetry bar's work-order action: the primary button that starts one,
-  /// and — once two drafts exist — the menu beside it that approves them
-  /// together.
+  /// The telemetry bar's work-order actions: the primary button that starts
+  /// one, and the menu beside it for the actions that are not the one primary —
+  /// approving drafts together, and re-pointing the models on the work already
+  /// in flight.
   Widget? _workOrderAction(FloorModel model) {
     final newWork = widget.onNewWorkOrder;
     final approve = widget.onApproveTogether;
+    final changeModels = widget.onChangeModels;
     final primary = newWork == null
         ? null
         : Btn.primary('New work item', onTap: newWork);
-    if (approve == null || _draftsOf(model).length < 2) return primary;
-    final menu = Menu(
-      choices: [
+    final choices = <MenuChoice>[
+      if (approve != null && _draftsOf(model).length >= 2)
         MenuChoice(
           'Approve drafts together',
           'Choose several drafts, set their needs, and approve them in one '
               'action',
           onSelect: () => approve(null),
         ),
-      ],
+      if (changeModels != null && model.changeableItems > 0)
+        MenuChoice(
+          'Change models…',
+          'Re-point a model on every work item already in flight, without '
+              'cancelling a turn',
+          onSelect: () => unawaited(_openChangeModels(model)),
+        ),
+    ];
+    if (choices.isEmpty) return primary;
+    final menu = Menu(
+      choices: choices,
       anchor: (context, toggle) => IconBtn(
         Glyphs.chevron_down,
-        tooltip: 'More work item actions',
+        tooltip: 'More floor actions',
         onTap: toggle,
       ),
     );
@@ -1102,6 +1148,43 @@ class _FloorScreenState extends State<FloorScreen> {
       ],
     );
   }
+
+  /// Opens the change-models sheet (factory-model-routes) over the floor's own
+  /// routes and items, and keeps what it answers so the floor reports it.
+  ///
+  /// The result is a fact about the floor, not one order's, so it is drawn
+  /// above the assembly line rather than on a card.
+  Future<void> _openChangeModels(FloorModel model) async {
+    final send = widget.onChangeModels;
+    if (send == null) return;
+    // The host's models are read when the sheet opens, not on every rebuild of
+    // the floor: a picker with nothing in it still lets a person type a ref.
+    var models = widget.models;
+    if (models.isEmpty && widget.readModels != null) {
+      try {
+        models = await widget.readModels!();
+      } catch (_) {
+        models = const [];
+      }
+    }
+    if (!mounted) return;
+    final report = await showRouteChangeSheet(
+      context,
+      RouteChangeSheet(
+        current: model.routesInForce,
+        itemCount: model.changeableItems,
+        models: models,
+        onSubmit: send,
+      ),
+    );
+    if (report == null || !mounted) return;
+    // A change the bridge refused somewhere is said where the person can act on
+    // it, which is the floor they just left (§7), and it stays until dismissed.
+    setState(() => _modelsOutcome = report);
+  }
+
+  /// What the last change-models action did, or null before one answered.
+  RouteChangeReport? _modelsOutcome;
 
   /// The drafts of the host whose queue the Floor reads: the orders still
   /// waiting for an approval. They are the ones "Approve drafts together"

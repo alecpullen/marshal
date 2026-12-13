@@ -116,6 +116,12 @@ type Server struct {
 	// marshal-only protocol in initialize (P3 R9). Guarded by stateMu.
 	marshal bool
 
+	// daemon records whether this connection's client declared that it is the
+	// local daemon's own (initialize's clientCapabilities.daemon): the surface
+	// that relays a host's plan usage to the Studio (subscription usage plan
+	// 2). Guarded by stateMu. Defaults false.
+	daemon bool
+
 	// secretPrompt records whether this connection's client declared that it
 	// can raise a masked secret prompt (initialize's
 	// clientCapabilities.marshal.secretPrompt). Guarded by stateMu. Defaults
@@ -536,6 +542,26 @@ func (s *Server) setMarshalClient(v bool) {
 	s.stateMu.Lock()
 	s.marshal = v
 	s.stateMu.Unlock()
+}
+
+// setDaemonClient records whether this connection's client declared that it is
+// the local daemon's own (subscription usage plan 2). It is what
+// config/provider_usage serves: the bridge asks each host's agents for the
+// reading it relays to the Studio.
+func (s *Server) setDaemonClient(v bool) {
+	s.stateMu.Lock()
+	s.daemon = v
+	s.stateMu.Unlock()
+}
+
+// ownerClient reports whether this connection is one of the host owner's own
+// surfaces: a marshal client (the embedding's TUI, or a viewer attached to a
+// session), or the local daemon's bridge. It is the audience for the config
+// calls that spend the host's own provider keys.
+func (s *Server) ownerClient() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.marshal || s.daemon
 }
 
 // secretPromptCapable reports whether this connection's client declared that

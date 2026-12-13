@@ -1,0 +1,223 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// The plan usage a host's providers report (subscription usage design U4, plan
+// 2). A subscription sells a plan rather than tokens: a five-hour window, a
+// week, a monthly allowance. The bridge is the one place on a host that asks
+// for it, because it is the only place that can see every agent.
+
+const (
+	// planUsageInterval is how long the holdings stand before the bridge asks
+	// its agents again. A provider's own endpoint is rationed, so the daemon
+	// asks it no more than once a minute per host, whoever asks (decision 3).
+	planUsageInterval = time.Minute
+	// planUsageControl names the control agent in a reading's provenance: it is
+	// the one agent per host that polls a provider's endpoint.
+	planUsageControl = "control"
+)
+
+// heldPlanUsage is one provider's newest reading on this host, the agent that
+// reported it, and when it was observed.
+type heldPlanUsage struct {
+	usage    contract.ProviderUsage // AgeSeconds is computed when it is read
+	observed time.Time
+	// agent is which agent reported this reading, so a failed ask marks the
+	// readings that agent supplied and no others (decision 4).
+	agent string
+}
+
+// planUsageHolder keeps the newest plan-usage reading per provider that this
+// host's agents have reported (decision 1). Newest is by observed time, so two
+// agents that answer out of order cannot move a provider's usage backwards. The
+// zero value is ready to use.
+type planUsageHolder struct {
+	mu       sync.Mutex
+	readings map[string]heldPlanUsage // by provider name
+	// askedAt is when the agents were last asked, and asking is true while one
+	// caller's ask is in flight. Together they hold every caller — the route
+	// and, in plan 4, the factory — to one ask a minute per host.
+	askedAt time.Time
+	asking  bool
+}
+
+// beginAsk reports whether this caller may ask the agents now, and records the
+// ask when it may. An ask already in flight is not repeated: the second caller
+// reads the holdings and lets the first answer.
+func (h *planUsageHolder) beginAsk(now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.asking {
+		return false
+	}
+	if !h.askedAt.IsZero() && now.Sub(h.askedAt) < planUsageInterval {
+		return false
+	}
+	h.asking = true
+	h.askedAt = now
+	return true
+}
+
+// endAsk closes an ask beginAsk opened.
+func (h *planUsageHolder) endAsk() {
+	h.mu.Lock()
+	h.asking = false
+	h.mu.Unlock()
+}
+
+// record merges one agent's answer into the holdings. A reading wins when it
+// was observed later than the one held, so the newest reading per provider wins
+// whichever agent reported it (decisions 1 and 2).
+func (h *planUsageHolder) record(agent string, answer contract.ProviderUsageList) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.readings == nil {
+		h.readings = make(map[string]heldPlanUsage, len(answer.Providers))
+	}
+	for _, entry := range answer.Providers {
+		if entry.Provider == "" {
+			continue
+		}
+		// An entry with no observed time is a failure with no reading behind
+		// it. It is recorded against a reading this host already holds, and a
+		// provider with no reading at all stays absent (decision 4).
+		if entry.ObservedAt == "" {
+			if held, ok := h.readings[entry.Provider]; ok && entry.Error != "" {
+				held.usage.Error = entry.Error
+				h.readings[entry.Provider] = held
+			}
+			continue
+		}
+		observed, err := time.Parse(time.RFC3339, entry.ObservedAt)
+		if err != nil {
+			continue
+		}
+		entry.AgeSeconds = 0
+		if held, ok := h.readings[entry.Provider]; ok && !observed.After(held.observed) {
+			// An older reading never replaces a newer one, but the attempt's
+			// failure is still news about the newest reading held.
+			if entry.Error != "" {
+				held.usage.Error = entry.Error
+				h.readings[entry.Provider] = held
+			}
+			continue
+		}
+		h.readings[entry.Provider] = heldPlanUsage{usage: entry, observed: observed, agent: agent}
+	}
+}
+
+// fail records a failed ask from one agent against the readings that agent
+// supplied: the last good reading is kept, and the error is reported beside it
+// (decision 4).
+func (h *planUsageHolder) fail(agent string, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for name, held := range h.readings {
+		if held.agent != agent {
+			continue
+		}
+		held.usage.Error = err.Error()
+		h.readings[name] = held
+	}
+}
+
+// list answers the holdings, in provider-name order, with each reading's age
+// measured as of now.
+func (h *planUsageHolder) list(now time.Time) contract.ProviderUsageList {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	names := make([]string, 0, len(h.readings))
+	for name := range h.readings {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := contract.ProviderUsageList{Providers: make([]contract.ProviderUsage, 0, len(names))}
+	for _, name := range names {
+		out.Providers = append(out.Providers, h.usageAt(name, now))
+	}
+	return out
+}
+
+// usageAt is one held reading as of now. The caller holds h.mu.
+func (h *planUsageHolder) usageAt(provider string, now time.Time) contract.ProviderUsage {
+	held := h.readings[provider]
+	usage := held.usage
+	age := now.Sub(held.observed)
+	if age < 0 {
+		age = 0
+	}
+	usage.AgeSeconds = int64(age / time.Second)
+	return usage
+}
+
+// bridgeInitializeParams is what the bridge declares in initialize on every
+// child it starts: the daemon capability, which is what lets a host's agent
+// answer config/provider_usage to the bridge that relays it (subscription
+// usage design U4, plan 2 decision 2). It is not the marshal capability — the
+// bridge is a plain ACP client for every other method, and declaring marshal
+// would move its prompts, closes, watches and error sentences.
+func bridgeInitializeParams() map[string]any {
+	return map[string]any{
+		"protocolVersion": 1,
+		"clientCapabilities": map[string]any{
+			"daemon": true,
+		},
+	}
+}
+
+// refreshPlanUsage asks this host's agents for their plan usage, unless one was
+// asked inside the minute (decision 3). It is what the route calls.
+//
+// A failed ask leaves the last good reading in place with the error beside it:
+// the caller keeps whatever it had.
+func (f *Fleet) refreshPlanUsage(ctx context.Context) {
+	if !f.planUsage.beginAsk(f.now()) {
+		return
+	}
+	defer f.planUsage.endAsk()
+	f.askPlanUsage(ctx, planUsageControl, func(ctx context.Context) (json.RawMessage, error) {
+		// The control agent polls: it is the one agent per host that asks a
+		// provider's endpoint (decision 2).
+		return f.controlCall(ctx, "config/provider_usage", nil, true)
+	})
+}
+
+// askPlanUsage asks one agent and merges its answer, or records its failure
+// against the readings it supplied.
+func (f *Fleet) askPlanUsage(ctx context.Context, agent string, ask func(context.Context) (json.RawMessage, error)) {
+	raw, err := ask(ctx)
+	if err != nil {
+		var unsupported ErrUnsupported
+		if errors.As(err, &unsupported) {
+			// An agent that does not answer the method has no reading to
+			// report, which is not a failure to report either.
+			return
+		}
+		f.planUsage.fail(agent, err)
+		return
+	}
+	var answer contract.ProviderUsageList
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		f.planUsage.fail(agent, fmt.Errorf("decode config/provider_usage: %w", err))
+		return
+	}
+	f.planUsage.record(agent, answer)
+}
+
+// PlanUsage answers what this host's agents have reported, asking them first
+// when the holdings are older than a minute (decision 4). It is GET
+// /api/models/usage's whole answer.
+func (f *Fleet) PlanUsage(ctx context.Context) contract.ProviderUsageList {
+	f.refreshPlanUsage(ctx)
+	return f.planUsage.list(f.now())
+}

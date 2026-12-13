@@ -12,6 +12,7 @@ ThreadRef _agentThread({
   String project = '/home/u/alpha',
   String title = 'Agent',
   String headline = '',
+  String? activity,
   ThreadStatus status = ThreadStatus.running,
   bool planning = false,
   int? todosDone,
@@ -30,6 +31,7 @@ ThreadRef _agentThread({
   kind: ThreadKind.agent,
   status: status,
   headline: headline,
+  activity: activity,
   lastActive: lastActive ?? DateTime.utc(2026, 11, 17, 10),
   planning: planning,
   todosDone: todosDone,
@@ -345,6 +347,52 @@ void main() {
         expect(impl.activityAt, isNull);
       },
     );
+
+    // The strix incident of 13 December: a reviewer that had reported and gone
+    // idle on an item still reading reviewing was drawn running, its last tool
+    // shown as what it was doing.
+    test('an idle reviewer on a reviewing item is not running', () {
+      final reviewing = factoryItem(
+        id: 'item-3',
+        state: 'reviewing',
+        workers: [factoryWorker(agentId: 'a-idle-rev', role: 'reviewer')],
+      );
+      final at = DateTime.utc(2026, 12, 13, 6, 40);
+      final rack = buildWorkerRack(
+        items: [(host: 'local', item: reviewing)],
+        independentAgents: const [],
+        workerAgents: [
+          _agentThread(
+            id: 'a-idle-rev',
+            status: ThreadStatus.idle,
+            headline: 'file.read go.mod',
+            activity: 'file.read go.mod',
+            lastActive: at,
+          ),
+        ],
+      );
+
+      final reviewer = rack.single;
+      expect(reviewer.status, ThreadStatus.idle);
+      expect(reviewer.summary, 'Last: file.read go.mod');
+      expect(reviewer.activityAt, at, reason: 'the last activity has its time');
+
+      // The same reviewer while the fleet reports it running is running, and
+      // its activity is what it is doing.
+      final live = buildWorkerRack(
+        items: [(host: 'local', item: reviewing)],
+        independentAgents: const [],
+        workerAgents: [
+          _agentThread(
+            id: 'a-idle-rev',
+            headline: 'file.read go.mod',
+            activity: 'file.read go.mod',
+          ),
+        ],
+      );
+      expect(live.single.status, ThreadStatus.running);
+      expect(live.single.summary, 'file.read go.mod');
+    });
 
     test('a parked worker says it is parked, whatever its agent last did', () {
       final rack = buildWorkerRack(

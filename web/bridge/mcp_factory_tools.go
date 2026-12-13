@@ -4775,6 +4775,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"native":                   map[string]any{"type": "boolean"},
 				"implementerRouting":       routing,
 				"reviewerRouting":          routing,
+				"followUpReviewerRouting":  routing,
 				"reviewerInstructions":     map[string]any{"type": "string"},
 				"implementerAuto":          map[string]any{"type": "boolean"},
 				"expectedChecks":           map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"kind": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "appId": map[string]any{"type": "integer"}}, "required": []string{"kind", "name"}}},

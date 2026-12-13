@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -453,11 +454,18 @@ func (c *FactoryController) retargetForge(ctx context.Context, item FactoryItem)
 // back: that is what keeps one broken repository from stalling every other
 // item's merges. Whether a batch moved is read from the journal rather than
 // assumed, because the journal write is what authorizes every merge.
+//
+// Batches are served in queue rank order, so when several items wait to merge
+// into the same target the first ranked merges first, and the next one is
+// checked against the target that merge left (factory_merge_target.go): only
+// the item about to merge is ever sent to be brought up to date.
 func (c *FactoryController) advanceCompletionBatches(ctx context.Context) error {
 	if c == nil || c.store == nil {
 		return nil
 	}
-	for _, item := range c.store.List() {
+	items := c.store.List()
+	sort.SliceStable(items, func(a, b int) bool { return factoryRankLess(items[a], items[b]) })
+	for _, item := range items {
 		completion := factoryCompletionOf(item)
 		if completion.Batch == nil || completion.Batch.State != "active" {
 			continue
@@ -560,6 +568,23 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 		// A merge that already happened at the reviewed identity is confirmed
 		// with external provenance, and no merge is sent for it.
 		return c.confirmCompletionStep(item.ID, n, pr, "external merge")
+	}
+	if factoryDeliveryStep(item, step) {
+		// The checks the merge relies on describe the target branch they ran
+		// against. A target that moved since is not what they tested, so the
+		// merge is not sent: the factory brings the branch up to date and
+		// checks it again first (factory_merge_target.go).
+		current, target, err := c.mergeTargetCurrent(ctx, item)
+		switch {
+		case errors.Is(err, errFactoryConfig):
+			return c.stopCompletionStep(item.ID, n, "failed", err.Error())
+		case err != nil:
+			// A read repeats safely, and nothing was dispatched: the entry
+			// waits for the remote to answer again.
+			return nil
+		case !current:
+			return c.stopCompletionStepTargetMoved(item.ID, n, factoryMergeTargetMovedReason(item, step, target))
+		}
 	}
 	if wrote, err := c.setCompletionStepState(item.ID, n, "prepared", ""); err != nil || !wrote {
 		return err

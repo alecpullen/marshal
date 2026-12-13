@@ -408,10 +408,12 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			// The implement runs off the tick, so the test waits for that
-			// effect itself rather than for a count: a worker still recorded
-			// live is parked first, and one the journal already parked resumes
-			// straight away, so how many effects precede the turn is not fixed.
+			// The implement runs off the tick, so the test waits on that turn
+			// itself rather than on a count of effects: a worker still
+			// recorded live is parked first, and one the journal already
+			// parked resumes straight away, so how many effects precede the
+			// turn is not fixed. Waiting for the turn is what lets the
+			// adapter's record of it be the thing this test reads.
 			kinds := f.awaitEffect(t, "implement")
 			if len(kinds) < 2 || kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)

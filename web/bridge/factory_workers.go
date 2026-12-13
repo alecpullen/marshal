@@ -87,7 +87,7 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	if role == "reviewer" {
 		mode = "ask"
 		auto = false
-		routing = conf.ReviewerRouting
+		routing = factoryReviewerRouteFor(item, approval.Revision, 0, conf)
 		subagents = approval.ReviewerSubagents
 		if len(item.Rounds) == 0 || item.Rounds[len(item.Rounds)-1].HeadSHA == "" {
 			return FactoryWorker{}, fmt.Errorf("factory: missing reviewer candidate head")
@@ -223,7 +223,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryWorkerRestarted(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -298,6 +298,11 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			// The owner's gate refused the turn before it admitted anything, so
 			// nothing started: this is not an unknown outcome.
 			return result, fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+		}
+		if limited := factoryProviderLimitOf(err); limited != nil {
+			// The agent ended the turn because its model provider refused it
+			// with a limit: the turn is over, and the provider is what waits.
+			return result, limited
 		}
 		return result, err
 	}
@@ -843,7 +848,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryProviderLimited(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -895,6 +900,11 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 			// The owner's gate refused the turn before it admitted anything, so
 			// nothing started: this is not an unknown outcome.
 			return result, fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+		}
+		if limited := factoryProviderLimitOf(err); limited != nil {
+			// The agent ended the turn because its model provider refused it
+			// with a limit: the turn is over, and the provider is what waits.
+			return result, limited
 		}
 		return result, err
 	}

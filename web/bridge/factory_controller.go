@@ -427,11 +427,19 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		} else {
 			i.State = "implementing"
 		}
-		roundBase := base
-		if roundBase == "" {
-			roundBase = factoryRoundBase(*i)
+		if n := len(i.Rounds); n > 0 && i.Rounds[n-1].Number == round && i.Rounds[n-1].ImplementEffectID == "" {
+			// The round a new_pr choice started (factoryDeliveryRoundAwaited) is
+			// this implement's: it keeps the base and the start the choice
+			// recorded, and takes the implement as its own.
+			i.Rounds[n-1].ImplementEffectID = e.ID
+			i.Rounds[n-1].ApprovalRevision = e.ApprovalRevision
+		} else {
+			roundBase := base
+			if roundBase == "" {
+				roundBase = factoryRoundBase(*i)
+			}
+			i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, StartedAt: now})
 		}
-		i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, StartedAt: now})
 	case "review":
 		i.State = "reviewing"
 	case "set_ready":
@@ -504,28 +512,23 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time, continued b
 				return
 			}
 		}
-		if i.Decision == nil {
+		// The choice the person made is the closure having been dealt with too
+		// (factoryApplyDeliveryChoice): the question is raised only while neither
+		// an answer nor any other decision holds the item. The answer covers the
+		// merge it was asked about, not every merge after it: a new_pr record
+		// names the branch the continued work stands on, and the pull request on
+		// that branch is a new one's, so the person is asked again. The merge the
+		// record answered is on the branch the work left, already journalled when
+		// the question was raised, and is not asked about again. The branch tells
+		// them apart once the merge is journalled, so the question is still asked
+		// on a later pass when an effect in flight made this one record the merge
+		// and wait.
+		if i.Decision == nil && (i.Delivery == nil || i.Delivery.Branch != "" && p.HeadRef == i.Delivery.Branch) {
 			factoryDecision(i, "delivery_decision", fmt.Sprintf("the completion merged delivery pull request #%d; decide what the continued run does next", p.Number), now)
 		}
 		return
 	}
-	i.State = "closed"
-	i.Decision = nil
-	for n := range i.Effects {
-		e := &i.Effects[n]
-		if e.Status == "prepared" {
-			e.Status = "completed"
-			e.Outcome = &FactoryOutcome{EffectID: e.ID, Confirmed: true, Error: "PR closed before dispatch"}
-		}
-		if e.Status == "dispatched" || e.Status == "uncertain" {
-			i.State = "stopping"
-		}
-	}
-	for _, w := range i.Workers {
-		if !w.Parked {
-			i.State = "stopping"
-		}
-	}
+	factorySettleClosedRun(i, "PR closed before dispatch")
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_closed", Message: "external PR " + p.State + "; cleaning up owned workers"})
 }
 
@@ -555,9 +558,12 @@ func factoryClosureRecorded(i FactoryItem, p FactoryPR) bool {
 	// left to change. It need not be the delivery question — a worker's
 	// question, a failed worker, an exhausted allowance or a recovery hold the
 	// item just the same, and the person's answer is what moves it next. The
-	// no-decision case has to fall through, because that is the pass that raises
-	// the delivery question.
-	return i.Decision != nil
+	// delivery choice the person made is dealt with in the same way
+	// (factoryApplyDeliveryChoice): the question is not raised again, and the
+	// run it continued or ended is the scheduler's to move. The case with
+	// neither has to fall through, because that is the pass that raises the
+	// delivery question.
+	return i.Decision != nil || i.Delivery != nil
 }
 
 // AdvanceFactory derives one next effect from durable state and fresh observations.
@@ -596,6 +602,18 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 	// own making: recording it here keeps the link current with what the
 	// observation confirmed, and changes nothing about its ownership.
 	factoryAssociateDelivery(&i, observed, now)
+	// The effects observe the item's newest recorded pull request by number
+	// (factory_effects.go Observe), so a merged pull request a new_pr delivery
+	// choice left behind on the old branch is reported for the new branch too.
+	// It is not the item's own (factoryPROnBranch) and its closure is already
+	// in the journal (factoryClosureRecorded), so there is nothing to close and
+	// nothing to ask: the derivation reads the observation as holding no pull
+	// request of the item's own, and the new branch is seeded and given a pull
+	// request of its own exactly as a first run's is. An item whose pull request
+	// is on its branch never matches this, so nothing below changes for it.
+	if observed.PR != nil && len(i.PRs) > 0 && !factoryPROnBranch(i) && factoryClosureRecorded(i, *observed.PR) {
+		observed.PR = nil
+	}
 	if len(i.PRs) > 0 && observed.PR != nil && (observed.PR.State == "closed" || observed.PR.State == "merged") && i.State != "closed" && i.State != "stopping" {
 		factoryBeginClosure(&i, *observed.PR, now, factoryDeliveryMergeContinued(i, *observed.PR))
 		return i, nil, nil
@@ -837,7 +855,9 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 				// there.
 				kind = "spawn"
 				role = last.WorkerRole
-			} else if last.WorkerRole == "implementer" && len(i.PRs) == 0 {
+			} else if last.WorkerRole == "implementer" && !factoryPROnBranch(i) {
+				// The new branch has no pull request of the item's own yet
+				// (factoryPROnBranch), so it is seeded as a first run's is.
 				kind = "seed"
 				role = "implementer"
 			} else if last.WorkerRole == "reviewer" {
@@ -891,7 +911,12 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 				// park an item whose head never reached the remote.
 				kind = "publish"
 				role = "implementer"
-			} else if len(i.PRs) == 0 {
+			} else if !factoryPROnBranch(i) {
+				// The branch has no pull request of the item's own yet, so one
+				// is opened for it as a first run's is. A merged pull request a
+				// new_pr delivery choice left behind on the old branch is not
+				// one (factoryPROnBranch); for an item that never changed
+				// branch this is the answer len(i.PRs) == 0 always gave.
 				kind = "create_pr"
 			} else {
 				kind = "park"
@@ -1256,6 +1281,13 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			factoryDropFailedRound(&i)
 		}
 		round = len(i.Rounds) + 1
+		if factoryDeliveryRoundAwaited(i) {
+			// The round a new_pr delivery choice started is this implement's
+			// (factoryDeliveryRoundAwaited): the choice journalled it with its
+			// base and its start, and no implement has run in it, so the
+			// implement takes it rather than opening a round after it.
+			round = i.Rounds[len(i.Rounds)-1].Number
+		}
 		if len(i.Rounds) > 0 {
 			prev := i.Rounds[len(i.Rounds)-1]
 			// A conflict repair of a ready item follows a round that was reviewed
@@ -2138,9 +2170,14 @@ type FactoryController struct {
 	beforeExecute func()
 	// Tests may pause an admitted goroutine before its adapter call.
 	afterAdmission func(context.Context)
-	wake           chan struct{}
-	readyWake      chan struct{}
-	after          func(time.Duration) <-chan time.Time
+	// beforeHandOverCreate is a seam between the two journal appends a
+	// hand_over makes — the close of this run and the create of the draft — so
+	// a test can prove what a failure between them leaves behind. It is nil
+	// outside tests.
+	beforeHandOverCreate func() error
+	wake                 chan struct{}
+	readyWake            chan struct{}
+	after                func(time.Duration) <-chan time.Time
 	// obsMu guards obs and tickObs: the scheduler and the ready monitor both
 	// observe items. See factory_forge_errors.go.
 	obsMu sync.Mutex
@@ -4647,6 +4684,16 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 			return FactoryItem{}, resolveErr
 		}
 		evidence = ev
+	case "delivery_choice":
+		// The new round a new_pr choice starts stands on the target branch's
+		// head, which only the forge can report. It is read here, before the
+		// journal's mutation and outside its lock, exactly as an adoption reads
+		// its head; the other two choices ask the forge for nothing.
+		ev, resolveErr := c.deliveryChoiceEvidence(ctx, before, cmd)
+		if resolveErr != nil {
+			return FactoryItem{}, resolveErr
+		}
+		evidence = ev
 	}
 	raw, err := factoryCommandJournal(cmd, p)
 	if err != nil {
@@ -4673,6 +4720,17 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 				return confirmed, confirmErr
 			}
 			i = confirmed
+		}
+		if cmd.Kind == "delivery_choice" && i.Delivery != nil && i.Delivery.Choice == "hand_over" {
+			// The draft a hand_over starts is created in a second journal
+			// append after the close, under the id the close's event named and
+			// a request identity of its own. It is attempted after a fresh
+			// close and after a replay of one alike, so a repeat of the command
+			// after a failure between the two appends lands that draft and no
+			// other (createHandOverDraft).
+			if _, createErr := c.createHandOverDraft(i, cmd, p, c.now()); createErr != nil {
+				return i, createErr
+			}
 		}
 		if (cmd.Kind == "merge_pr" || cmd.Kind == "merge_and_complete") && cmd.Completion != nil && cmd.Completion.RunChoice == "request_stop" && before.Version == cmd.ExpectedVersion {
 			if stopErr := c.requestCompletionStop(ctx, i); stopErr != nil {
@@ -5014,6 +5072,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplyCompletionLinks(i, c, p, evidence, now)
 	case "adopt_head":
 		return factoryApplyAdoptHead(i, c, p, evidence, now)
+	case "delivery_choice":
+		return factoryApplyDeliveryChoice(i, c, p, evidence, now)
 	case "reconcile", "recover":
 		return fmt.Errorf("%w: %s is handled before the journal's apply and is not applied to an item", ErrFactoryConflict, c.Kind)
 	case "revision_propose":

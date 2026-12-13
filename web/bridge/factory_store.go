@@ -1847,7 +1847,58 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 	if _, e = rand.Read(idBytes); e != nil {
 		return FactoryItem{}, e
 	}
-	id := hex.EncodeToString(idBytes)
+	return s.appendDraft(req, resolved, hex.EncodeToString(idBytes), hash, p, now)
+}
+
+// CreateHandOver stores the draft a delivery hand_over starts from one item's
+// work, under the id and the request identity the item's close already named
+// (factoryHandOverID, factoryHandOverRequestID). The caller holds the candidate
+// the closed item yields, which is the same on every attempt, so the hash the
+// request index binds the request to is too: a repeat of the command after a
+// failure between the close and this create replays the draft the first
+// landing made, and lands no second one.
+//
+// The id is the store's own shape, but it is derived rather than drawn, so the
+// draft is refused — never overwritten — if an item already holds it without
+// the request that made it.
+func (s *FactoryStore) CreateHandOver(req FactoryCreate, id, requestID string, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused() {
+		return FactoryItem{}, ErrFactoryUnavailable
+	}
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(requestID) == "" {
+		return FactoryItem{}, fmt.Errorf("%w: a handed-over draft needs the id and the request its close named", ErrFactoryConflict)
+	}
+	// The request identity travels in the record, as an operator's does, so
+	// the bytes the hash is taken over are the bytes the journal holds.
+	req.RequestID = requestID
+	raw, e := json.Marshal(req)
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	canonical, e := factoryCanonical(raw)
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	hash := factoryDigest(append([]byte("create:"), canonical...))
+	if i, ok, e := s.replayRequest(requestID, "", hash); ok {
+		return i, e
+	}
+	if _, taken := s.items[id]; taken {
+		return FactoryItem{}, fmt.Errorf("%w: draft %s already exists, so the hand-over cannot land it again", ErrFactoryConflict, id)
+	}
+	if e = factoryNormalize(&req); e != nil {
+		return FactoryItem{}, e
+	}
+	return s.appendDraft(req, req, id, hash, p, now)
+}
+
+// appendDraft journals one new draft under id, in the shape every create
+// gives an item. The caller holds the store's lock, has normalized resolved
+// and has already settled replay for request against hash, which is what the
+// request index binds the request to.
+func (s *FactoryStore) appendDraft(req, resolved FactoryCreate, id, hash string, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
 	now = now.UTC()
 	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: resolved, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
 	// A draft's edges are checked against the journal under the lock that
@@ -1855,7 +1906,7 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 	// another repository, or one that would close a cycle — and it copies them
 	// onto the item, which is what the scheduler reads.
 	view, _ := s.factoryViews()
-	if e = factoryCheckEdges(view, i, resolved.Needs, resolved.NotAlongside); e != nil {
+	if e := factoryCheckEdges(view, i, resolved.Needs, resolved.NotAlongside); e != nil {
 		return FactoryItem{}, e
 	}
 	i.Needs, i.NotAlongside = factoryEdges(resolved.Needs), factoryEdges(resolved.NotAlongside)

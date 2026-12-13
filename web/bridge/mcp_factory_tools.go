@@ -2807,11 +2807,11 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	target := marshalUserDirectionListTarget(ids, versions, factoryActTargetArguments(action, a)...)
 	// The sentence the person's confirmation shows: the action and the items,
 	// in the bridge's words (design D5). A call naming one item also says how
-	// many rounds it grants and which head it adopts, because those are what the
-	// person is agreeing to.
+	// many rounds it grants, which head it adopts or which delivery choice it
+	// makes, because those are what the person is agreeing to.
 	summaryArgs := factorySummaryArgs{}
 	if len(a.Items) == 1 {
-		summaryArgs = factorySummaryArgs{Rounds: a.Items[0].Rounds, Head: a.Items[0].Head}
+		summaryArgs = factorySummaryArgs{Rounds: a.Items[0].Rounds, Head: a.Items[0].Head, Choice: a.Items[0].Choice}
 	}
 	summary := factoryActSummary(action, items, summaryArgs)
 	apply := func(p factoryPrincipal) ([]FactoryItem, error) {
@@ -2930,6 +2930,12 @@ func factoryActArgsRefusal(action string, entry factoryToolActItemArg, item Fact
 	if action != "adopt_head" && strings.TrimSpace(entry.Head) != "" {
 		return refuse("head", "head is the argument an adopt_head takes")
 	}
+	if action != "delivery_choice" && strings.TrimSpace(entry.Choice) != "" {
+		return refuse("choice", "choice is the argument a delivery_choice takes")
+	}
+	if action != "delivery_choice" && strings.TrimSpace(entry.Brief) != "" {
+		return refuse("brief", "brief is the argument a delivery_choice takes")
+	}
 	switch action {
 	case "recover":
 		if len(item.Workers) == 0 {
@@ -2944,6 +2950,15 @@ func factoryActArgsRefusal(action string, entry factoryToolActItemArg, item Fact
 		// refuses, so it is answered here rather than after a forge call.
 		if head := strings.TrimSpace(entry.Head); head != "" && item.PRs[len(item.PRs)-1].HeadSHA == head {
 			return refuse("head", "the pull request already stands on the head the journal recorded")
+		}
+	case "delivery_choice":
+		// The choice is checked here, as an adoption's head is, so a caller
+		// learns of a typo before any item is read rather than from the
+		// controller's refusal after the whole call was checked.
+		if choice := strings.TrimSpace(entry.Choice); choice == "" {
+			return refuse("choice", "the delivery choice names no choice; choose finish, new_pr or hand_over")
+		} else if !factoryDeliveryChoiceKnown(choice) {
+			return refuse("choice", fmt.Sprintf("%q is not a delivery choice; choose finish, new_pr or hand_over", choice))
 		}
 	case "drop_need":
 		if need := strings.TrimSpace(entry.NeedID); need == "" && factoryDecisionNeed(item) == "" {
@@ -2974,6 +2989,12 @@ func factoryActCommand(action string, entry factoryToolActItemArg, item FactoryI
 		// can refuse an adoption of a head that moved between the status read
 		// and the write (factory-manager design D5).
 		cmd.Head = strings.TrimSpace(entry.Head)
+		cmd.Reason = factoryActReason(reason, action)
+	case "delivery_choice":
+		// The choice and the brief travel with the command, as an adoption's
+		// head does, so the apply refuses a choice the factory does not know
+		// rather than the tool guessing one.
+		cmd.Delivery = &FactoryDeliveryChoice{Choice: strings.TrimSpace(entry.Choice), Brief: strings.TrimSpace(entry.Brief)}
 		cmd.Reason = factoryActReason(reason, action)
 	case "drop_need":
 		need := strings.TrimSpace(entry.NeedID)
@@ -3007,13 +3028,15 @@ func factoryActRequestID(callRequestID, itemID string) string {
 // rounds is no evidence for five, nor for another head, so the arguments the
 // confirmation words are the arguments the receipt covers (design D5).
 func factoryActTargetArguments(action string, a factoryToolActArgs) []string {
-	out := make([]string, 0, 2+3*len(a.Items))
+	out := make([]string, 0, 2+5*len(a.Items))
 	out = append(out, action, strings.TrimSpace(a.Reason))
 	for _, entry := range a.Items {
 		out = append(out,
 			strconv.Itoa(entry.Rounds),
 			strings.TrimSpace(entry.NeedID),
 			strings.TrimSpace(entry.Head),
+			strings.TrimSpace(entry.Choice),
+			strings.TrimSpace(entry.Brief),
 		)
 	}
 	return out
@@ -4251,6 +4274,8 @@ type factoryToolActItemArg struct {
 	Rounds          int    `json:"rounds"`
 	NeedID          string `json:"needId"`
 	Head            string `json:"head"`
+	Choice          string `json:"choice"`
+	Brief           string `json:"brief"`
 }
 
 type factoryToolApproveArgs struct {
@@ -4996,7 +5021,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolAct,
-			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, recover or discard. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
+			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, delivery_choice, recover or discard. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -5019,6 +5044,8 @@ func factoryMCPToolDefinitions() []map[string]any {
 								"rounds":          map[string]any{"type": "integer", "minimum": 0, "description": "Additional retry rounds a retry grants"},
 								"needId":          map[string]any{"type": "string", "description": "The need a drop_need drops; omit for the one the decision names"},
 								"head":            map[string]any{"type": "string", "description": "The head an adopt_head adopts: the call is refused if the pull request's head is no longer this one"},
+								"choice":          map[string]any{"type": "string", "enum": factoryDeliveryChoices, "description": "The delivery choice a delivery_choice makes: finish ends the run where the merged pull request left it, new_pr continues it in a new pull request, hand_over moves its work to a new draft"},
+								"brief":           map[string]any{"type": "string", "description": "The person's words for what a new_pr round does, or the plan a hand_over draft starts from; optional"},
 							},
 							"required": []string{"itemId", "expectedVersion"},
 						},

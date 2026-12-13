@@ -951,9 +951,23 @@ String _capitalise(String words) =>
 /// (web/bridge/factory_adopt_head.go).
 const adoptHeadLabel = 'Adopt the pull request’s head';
 
-/// What the Studio can say about a delivery choice: it cannot answer one, and
-/// the ask says so rather than offering a control that would be refused.
-const cannotAnswerYet = 'The Studio cannot answer this yet.';
+/// The answers a delivery decision offers, in the order its card draws them
+/// (web/bridge/factory_controller.go): the run ends here, having changed
+/// nothing on the forge; the work goes on in a new pull request; or a new
+/// item starts from this one's work and this one ends. The last two take the
+/// person's brief for the round or the new item.
+const finishHereLabel = 'Finish here';
+const newPullRequestLabel = 'Keep going in a new pull request';
+const handOverLabel = 'Hand over to a new item';
+
+/// The wire value one of those labels is sent as, as `delivery.choice`
+/// (`FactoryDeliveryChoice`), or null for a label that is none of them.
+String? deliveryChoiceOf(String label) => switch (label) {
+  finishHereLabel => 'finish',
+  newPullRequestLabel => 'new_pr',
+  handOverLabel => 'hand_over',
+  _ => null,
+};
 
 /// What the item waits on a person for, as the asks its thread pins at the
 /// top (F6 decision 5): a draft awaiting approval, a decision, a recovery, a
@@ -994,8 +1008,8 @@ List<Ask> asksOf(
   // The bridge answers a decision only when its kind is exactly a question
   // (`web/bridge/factory_controller.go`). Every other kind says what the work
   // waits for, and offers the one command that kind can take: a retry for a
-  // failure, a reconciliation for an outcome nobody knows, and nothing for a
-  // delivery choice this build cannot answer (factory decision 7).
+  // failure, a reconciliation for an outcome nobody knows, and a delivery
+  // choice for a run whose delivery pull request merged (factory decision 7).
   final decision = waitsForChecksItself(item) ? null : item.decision;
   if (decision != null && decision.kind == 'question') {
     asks.add(_questionAsk(host, item, thread, decision, since));
@@ -1062,8 +1076,12 @@ List<Ask> asksOf(
             conflictAskTitle,
           _ => copy.title,
         },
+        // A delivery choice is the bridge's own sentence alone — what merged,
+        // and that the run waits for the person — now that the Studio can
+        // answer it; every other stop explains itself and then quotes the
+        // bridge.
         body: decision.kind == 'delivery_decision'
-            ? [if (reason.isNotEmpty) reason, cannotAnswerYet].join('\n\n')
+            ? reason
             : [
                 if (copy.explanation.isNotEmpty) copy.explanation,
                 if (reason.isNotEmpty)
@@ -1078,8 +1096,16 @@ List<Ask> asksOf(
             const AskAction(checkAgainLabel, primary: true),
             if (stopped.isNotEmpty) const AskAction(workerStoppedLabel),
           ],
-          // No command the bridge accepts answers a delivery choice yet.
-          'delivery_decision' => const <AskAction>[],
+          // The completion merged the delivery pull request, and the person
+          // says what the continued run does next (web/bridge/
+          // factory_controller.go): finish here, which changes nothing on the
+          // forge and ends the run; keep going in a new pull request; or hand
+          // over to a new item. The last two take an optional brief.
+          'delivery_decision' => const [
+            AskAction(finishHereLabel, primary: true),
+            AskAction(newPullRequestLabel),
+            AskAction(handOverLabel),
+          ],
           // Checks still running are waited on, not retried: the item is
           // where it should be, only slower than expected (D3).
           'ci_wait' => [AskAction(keepWaitingLabel, primary: true, note: note)],

@@ -21,7 +21,11 @@ const (
 	MethodWorkList        = "session/work_list"
 	MethodWorkInspect     = "session/work_inspect"
 	MethodWorkStop        = "session/work_stop"
+	MethodTurn            = "session/turn"
 	UpdateWork            = "work_snapshot"
+	// UpdateTurnEnd is the session/update kind a turn's end is announced with
+	// when the connection that sent its prompt is gone (fast restart, R2).
+	UpdateTurnEnd = "turn_end"
 
 	// SteerDeliveryNow is session/steer's delivery for Send now.
 	SteerDeliveryNow = "now"
@@ -36,6 +40,41 @@ const (
 // watch_resume_take.
 type ControlParams struct {
 	SessionID string `json:"sessionId"`
+}
+
+// TurnReadResult is session/turn's result: the turn a session is running and
+// the last one it finished, either of which may be absent. It is a read, so it
+// answers on any connection, and it is what a reconnecting daemon uses to learn
+// what the agent kept doing while nothing was attached (fast restart, R2).
+type TurnReadResult struct {
+	Running *TurnRunning `json:"running,omitempty"`
+	Last    *TurnLast    `json:"last,omitempty"`
+}
+
+// TurnRunning is the running turn: the session's own turn identity, when it
+// started, and whether the session is held before its next call.
+type TurnRunning struct {
+	TurnID    string `json:"turnId"`
+	StartedAt int64  `json:"startedAt,omitempty"`
+	Held      bool   `json:"held,omitempty"`
+}
+
+// TurnLast is the turn that finished last: its identity, how it stopped, its
+// final message, and its position in the stack.
+type TurnLast struct {
+	TurnID       string `json:"turnId"`
+	StopReason   string `json:"stopReason,omitempty"`
+	FinalMessage string `json:"finalMessage,omitempty"`
+	StackIndex   int    `json:"stackIndex,omitempty"`
+}
+
+// TurnEndUpdate is the session/update body of a turn-end announcement: which
+// turn ended and how. A client that follows the session reads it as the turn's
+// end even though the prompt's own response went to a connection that closed.
+type TurnEndUpdate struct {
+	Kind       string `json:"kind"`
+	TurnID     string `json:"turnId"`
+	StopReason string `json:"stopReason,omitempty"`
 }
 
 // TextBlock is an ACP text content block. Type is "text".

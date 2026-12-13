@@ -119,6 +119,11 @@ func listenAndServeWithConfig(ctx context.Context, ln net.Listener, cfg runConfi
 		defer cfg.viewers.Close()
 	}
 
+	// This host serves successive connections, so a turn outlives the one that
+	// sent its prompt and an ask is held across them (fast restart, R2). A
+	// stdio agent's single connection stays its life.
+	cfg.listening = true
+
 	host, err := newAgentHost(cfg)
 	if err != nil {
 		return err
@@ -134,7 +139,6 @@ func listenAndServeWithConfig(ctx context.Context, ln net.Listener, cfg runConfi
 	if cfg.viewers != nil {
 		waitViewers = host.acceptViewers(context.Background(), cfg.viewers)
 	}
-
 	// Unblock a pending Accept when the caller cancels.
 	go func() {
 		<-ctx.Done()

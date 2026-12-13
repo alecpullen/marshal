@@ -720,3 +720,37 @@ Outcomes are classified once the answer arrives:
   marks every device as needing to enable notifications again, because RFC 8292
   §4.2 restricts a subscription to the key it was created with; nothing is
   delivered to a device that has not re-subscribed.
+
+## The factory journal
+
+The factory keeps its items in `<state>/factory/v1/journal.jsonl`. Every record
+holds one item version whole, so the file grows with the work. When a journal is
+over 64 MiB and over four times the bytes of the newest record per item, the
+daemon rewrites it at the next start, before it serves anything:
+
+- the new file begins with one `base` record, then one `snapshot` per item at
+  its current version, then an `index` of every request the daemon has seen;
+  ordinary records follow as before (journal format 2);
+- the rewrite is written to `journal.compact.tmp`, synced, and replayed in
+  memory to check it gives the same items and request IDs; only then is the old
+  file renamed to `journal.<UTC timestamp>.jsonl` and the new one moved into
+  place;
+- one previous journal is kept. An older one is removed at the next compaction.
+
+Compaction runs under `owner.lock` at start, so it never happens while the
+daemon is serving. A crash at any point leaves a complete journal under the name
+the daemon opens: a leftover `journal.compact.tmp` is promoted if the journal's
+name is missing, and removed if the journal is there.
+
+`MARSHAL_FACTORY_COMPACT=never` turns compaction off; `=always` forces it at the
+next start, whatever the size. `always` is how to compact a small journal on
+purpose, and how to rehearse a compaction on a copy of a state directory before
+deploying.
+
+**Rolling back across format 2.** A daemon that predates compaction refuses a
+format 2 journal as corrupt, so rolling back to an older build needs the kept
+journal: stop the daemon, move `journal.jsonl` aside, move the newest
+`journal.<timestamp>.jsonl` back to `journal.jsonl`, and start the older build.
+The kept file is the complete journal as it stood before the rewrite. Rolling
+forward again compacts it once more.
+

@@ -483,8 +483,8 @@ func (s *BacklogStore) apply(p backlogPayload) error {
 	return nil
 }
 
-// Close is idempotent. It releases the journal and removes the ownership lock
-// only if it is still the one this store created.
+// Close is idempotent. It releases the journal and releases the ownership lock
+// through the platform helper.
 func (s *BacklogStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -497,14 +497,9 @@ func (s *BacklogStore) Close() error {
 		e = s.file.Close()
 	}
 	if s.lock != nil {
-		a, ae := s.lock.Stat()
-		b, be := os.Stat(s.lockPath)
-		if ae == nil && be == nil && os.SameFile(a, b) {
-			if x := os.Remove(s.lockPath); e == nil {
-				e = x
-			}
-		}
-		if x := s.lock.Close(); e == nil {
+		// On Unix the kernel's flock is the ownership and the lock file stays
+		// in place: unlinking it is the race this store's lock exists to avoid.
+		if x := releaseWorkingDraftLock(s.lock, s.lockPath); e == nil {
 			e = x
 		}
 	}

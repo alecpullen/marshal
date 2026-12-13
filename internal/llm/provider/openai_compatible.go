@@ -366,9 +366,9 @@ func (p *OpenAICompatible) chat(ctx context.Context, req schema.ChatRequest) (<-
 	events := make(chan schema.ChatEvent)
 	capture := newWireCapture(p.name)
 	if req.Stream {
-		go streamChatEvents(capture.wrap(resp.Body), capture, events)
+		go streamChatEvents(ctx, capture.wrap(resp.Body), capture, events)
 	} else {
-		go readChatResponse(capture.wrap(resp.Body), events)
+		go readChatResponse(ctx, capture.wrap(resp.Body), events)
 	}
 	return events, nil
 }
@@ -605,7 +605,32 @@ func tokenUsageFrom(u *usageBody) *schema.TokenUsage {
 	return out
 }
 
-func streamChatEvents(body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
+// sendEvent hands ev to the consumer, abandoning the send when ctx is done.
+// Every producer goroutine that owns an events channel sends through it: the
+// consumer of a first-event peek can cancel while the producer is blocked on
+// a send, and without the select the producer — and with it resp.Body —
+// leaked for the life of the process.
+func sendEvent(ctx context.Context, events chan<- schema.ChatEvent, ev schema.ChatEvent) bool {
+	select {
+	case events <- ev:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// nextToolCallIndex returns a tool-call buffer slot no wire index has used.
+func nextToolCallIndex(buffers map[int]*streamingToolCallBuffer) int {
+	next := 0
+	for index := range buffers {
+		if index >= next {
+			next = index + 1
+		}
+	}
+	return next
+}
+
+func streamChatEvents(ctx context.Context, body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
@@ -614,6 +639,10 @@ func streamChatEvents(body io.ReadCloser, capture *wireCapture, events chan<- sc
 	var usage *schema.TokenUsage
 	var completion streamCompletion
 	toolBuffers := make(map[int]*streamingToolCallBuffer)
+	// wireIndex maps the index a chunk names to the buffer slot currently
+	// collecting that call. They differ once a provider reuses one wire
+	// index for a second parallel call.
+	wireIndex := make(map[int]int)
 	var thinkParser inlineThinkParser
 
 	for dec.Next() {
@@ -629,11 +658,11 @@ func streamChatEvents(body io.ReadCloser, capture *wireCapture, events chan<- sc
 
 		var chunk chatCompletionChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			events <- schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("decode stream chunk: %w", err)}
+			sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("decode stream chunk: %w", err)})
 			return
 		}
 		if chunk.Error != nil {
-			events <- schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(chunk.Error.Message)}
+			sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(chunk.Error.Message)})
 			return
 		}
 		recognized := false
@@ -660,27 +689,48 @@ func streamChatEvents(body io.ReadCloser, capture *wireCapture, events chan<- sc
 		}
 		if reasoning != "" {
 			recognized = true
-			events <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: reasoning}
+			if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: reasoning}) {
+				return
+			}
 		}
 		if choice.Delta.Content != "" {
 			recognized = true
 			content, thinking := thinkParser.feed(choice.Delta.Content)
 			if thinking != "" {
-				events <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: thinking}
+				if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: thinking}) {
+					return
+				}
 			}
 			if content != "" {
-				events <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: content}
+				if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Delta: content}) {
+					return
+				}
 			}
 		}
 		if len(choice.Delta.ToolCalls) > 0 {
 			recognized = true
 		}
 		for _, call := range choice.Delta.ToolCalls {
-			buf := toolBuffers[call.Index]
+			slot, ok := wireIndex[call.Index]
+			if !ok {
+				slot = call.Index
+			}
+			buf := toolBuffers[slot]
 			if buf == nil {
 				buf = &streamingToolCallBuffer{}
-				toolBuffers[call.Index] = buf
+				toolBuffers[slot] = buf
+			} else if call.ID != "" && buf.id != "" && call.ID != buf.id {
+				// Some servers (and some proxies in front of them) reuse a
+				// single index for calls that are parallel and distinct.
+				// Appending to the buffer already holding another call's id
+				// would splice two argument streams into one corrupt call,
+				// so the second call gets a slot of its own and later
+				// fragments for this wire index land there too.
+				slot = nextToolCallIndex(toolBuffers)
+				buf = &streamingToolCallBuffer{}
+				toolBuffers[slot] = buf
 			}
+			wireIndex[call.Index] = slot
 			buf.append(call)
 		}
 		if choice.FinishReason != "" {
@@ -695,17 +745,21 @@ func streamChatEvents(body io.ReadCloser, capture *wireCapture, events chan<- sc
 		}
 	}
 	if err := dec.Err(); err != nil {
-		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("read stream: %w", err)}
+		sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("read stream: %w", err)})
 		return
 	}
 
 	// Flush any trailing bytes from the inline think parser.
 	if content, thinking := thinkParser.flush(); content != "" || thinking != "" {
 		if thinking != "" {
-			events <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: thinking}
+			if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: thinking}) {
+				return
+			}
 		}
 		if content != "" {
-			events <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: content}
+			if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Delta: content}) {
+				return
+			}
 		}
 	}
 
@@ -714,33 +768,33 @@ func streamChatEvents(body io.ReadCloser, capture *wireCapture, events chan<- sc
 	// a partially accumulated call, and repairing it here would present a
 	// truncated stream as a complete one.
 	if !completion.seen {
-		events <- completion.interrupted("[DONE] or finish_reason", usage)
+		sendEvent(ctx, events, completion.interrupted("[DONE] or finish_reason", usage))
 		return
 	}
 
-	events <- schema.ChatEvent{
+	sendEvent(ctx, events, schema.ChatEvent{
 		Type:         schema.ChatEventDone,
 		FinishReason: finishReason,
 		Usage:        usage,
 		ToolCalls:    toolCallsFromStreamBuffers(toolBuffers),
-	}
+	})
 }
 
-func readChatResponse(body io.ReadCloser, events chan<- schema.ChatEvent) {
+func readChatResponse(ctx context.Context, body io.ReadCloser, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
 	var parsed chatCompletionResponse
 	if err := json.NewDecoder(body).Decode(&parsed); err != nil {
-		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("decode chat response: %w", err)}
+		sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("decode chat response: %w", err)})
 		return
 	}
 	if parsed.Error != nil {
-		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(parsed.Error.Message)}
+		sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(parsed.Error.Message)})
 		return
 	}
 	if len(parsed.Choices) == 0 {
-		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New("chat response contained no choices")}
+		sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New("chat response contained no choices")})
 		return
 	}
 	choice := parsed.Choices[0]
@@ -755,19 +809,40 @@ func readChatResponse(body io.ReadCloser, events chan<- schema.ChatEvent) {
 		reasoning += d.Text
 	}
 	if reasoning != "" {
-		events <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: reasoning}
+		if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: reasoning}) {
+			return
+		}
 	}
+	// A non-streaming answer carries its inline  thinking blocks in the same
+	// text a streaming one spreads over deltas, so it goes through the same
+	// parser: the answer and its reasoning must be split identically on both
+	// paths.
 	if text := choice.Message.contentText(); text != "" {
-		events <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: text}
+		var thinkParser inlineThinkParser
+		content, thinking := thinkParser.feed(text)
+		if tailContent, tailThinking := thinkParser.flush(); tailContent != "" || tailThinking != "" {
+			content += tailContent
+			thinking += tailThinking
+		}
+		if thinking != "" {
+			if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: thinking}) {
+				return
+			}
+		}
+		if content != "" {
+			if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Delta: content}) {
+				return
+			}
+		}
 	}
 	var usage *schema.TokenUsage
 	if parsed.Usage != nil {
 		usage = tokenUsageFrom(parsed.Usage)
 	}
-	events <- schema.ChatEvent{
+	sendEvent(ctx, events, schema.ChatEvent{
 		Type:         schema.ChatEventDone,
 		FinishReason: choice.FinishReason,
 		Usage:        usage,
 		ToolCalls:    toolCallsFromWire(choice.Message.ToolCalls),
-	}
+	})
 }

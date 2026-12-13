@@ -474,3 +474,52 @@ func TestCoordinatorAttentionLabelsAnUnreachableHostAndNeverClears(t *testing.T)
 		}
 	}
 }
+
+// TestCoordinatorSuperviseStoppingTaskResumesUnsettledLocalAssignment covers a
+// task left stopping because an assignment on this daemon never confirmed it.
+//
+// The supervisor used to resume only remote destinations, so a task whose own
+// host worker never answered stayed stopping for good: nothing retried the
+// cancellation and no surface could move the task on.
+func TestCoordinatorSuperviseStoppingTaskResumesUnsettledLocalAssignment(t *testing.T) {
+	fx := newAssignmentFixture(t)
+	fx.grant(fx.projectA, standing())
+	task := fx.createTask("supervise-stop", fx.projectA)
+	dispatched := fx.dispatch(task, contract.CoordinatorAssignRequest{
+		RequestID: "supervise-stop-a",
+		Targets:   []contract.CoordinatorAssignTarget{{ProjectID: fx.projectA, Instruction: "Fix the redirect bug"}},
+	})
+	if len(dispatched.Assignments) != 1 {
+		t.Fatalf("dispatch answered %d assignments, want 1", len(dispatched.Assignments))
+	}
+	assignment := dispatched.Assignments[0]
+	svc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stop was written down and its cancellation never confirmed, which is
+	// the state a host worker that did not answer leaves behind.
+	if _, _, err := svc.store.SetTaskStatus(task.ID, contract.CoordinatorTaskStopping); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.UpdateAssignment(task.ID, assignment.ID, func(r *coordinatorAssignmentRecord) bool {
+		r.Assignment.State = contract.CoordinatorAssignmentDispatching
+		r.Assignment.Failure, r.Assignment.Reason = "", ""
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fx.srv.coordinatorSuperviseStoppingTask(context.Background(), task)
+
+	current, err := svc.store.Get(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Status != contract.CoordinatorTaskStopped {
+		t.Fatalf("the local stop was never resumed: the task is %s", current.Status)
+	}
+	if settled := fx.only(task); !coordinatorAssignmentSettled(settled) {
+		t.Fatalf("the assignment was left %s after the resumed stop", settled.State)
+	}
+}

@@ -225,18 +225,31 @@ func stubGitForForge(t *testing.T, f *Fleet) string {
 
 		switch realArgs[0] {
 		case "clone":
-			if len(realArgs) >= 4 && realArgs[1] == "--mirror" {
+			// git accepts "--" before its positional arguments, and the runner
+			// passes it so a URL can never be parsed as an option. Skip it the
+			// way git does, leaving "clone --mirror [--] <url> <dir>" or
+			// "clone [--] <mirror> <dir>".
+			rest := realArgs[1:]
+			mirror := len(rest) > 0 && rest[0] == "--mirror"
+			if mirror {
+				rest = rest[1:]
+			}
+			if len(rest) > 0 && rest[0] == "--" {
+				rest = rest[1:]
+			}
+			if len(rest) < 2 {
+				return nil, fmt.Errorf("stubGitForForge: clone needs a source and a destination: %v", realArgs)
+			}
+			dest := rest[1]
+			if mirror {
 				// clone --mirror <url> <dir> → create a bare repo at <dir>
-				dest := realArgs[3]
 				if out, err := exec.Command("git", "clone", "--bare", bare, dest).CombinedOutput(); err != nil {
 					return out, fmt.Errorf("stub clone --mirror: %w", err)
 				}
 				return nil, nil
 			}
 			// clone <mirror> <dir> → create a working repo
-			src := realArgs[1]
-			dest := realArgs[2]
-			if out, err := exec.Command("git", "clone", src, dest).CombinedOutput(); err != nil {
+			if out, err := exec.Command("git", "clone", rest[0], dest).CombinedOutput(); err != nil {
 				return out, fmt.Errorf("stub clone: %w", err)
 			}
 			return nil, nil

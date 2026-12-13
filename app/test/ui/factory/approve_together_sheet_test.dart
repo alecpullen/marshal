@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -64,6 +67,26 @@ void main() {
     expect(asked.single, ['wo-1', 'wo-2']);
     // Each order's own step, not one summary of the programme.
     expect(find.text('Approved'), findsNWidgets(2));
+    expect(find.text('2 of 2 approved'), findsOneWidget);
+    // Once approved, neither Approve button remains clickable and approved
+    // rows no longer offer Select or Edges.
+    expect(
+      tester
+          .widget<Btn>(find.widgetWithText(Btn, 'Approve the selected'))
+          .onTap,
+      isNull,
+    );
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNull,
+    );
+    expect(find.widgetWithText(Btn, 'Select'), findsNothing);
+    expect(find.widgetWithText(Btn, 'Selected'), findsNothing);
+
+    await tester.tap(find.widgetWithText(Btn, 'Approve the selected'));
+    await tester.tap(find.widgetWithText(Btn, 'Approve all'));
+    await tester.pumpAndSettle();
+    expect(asked, hasLength(1));
   });
 
   testWidgets('a partial approval offers the rest', (tester) async {
@@ -103,6 +126,13 @@ void main() {
 
     expect(find.text('1 of 3 approved'), findsOneWidget);
     expect(find.text('Refused: a cycle: wo-1 needs wo-2'), findsOneWidget);
+    expect(
+      find.text('Approval stopped: a cycle: wo-1 needs wo-2'),
+      findsOneWidget,
+    );
+    // wo-1 was approved so it was removed from selection; wo-2 and wo-3 remain
+    // selected for retry.
+    expect(find.text('Approve the 2 selected'), findsOneWidget);
 
     // The rest is the same programme again: it replays what the bridge stored
     // and continues from the refusal.
@@ -111,6 +141,16 @@ void main() {
     expect(asked.last, ['wo-1', 'wo-2', 'wo-3']);
     expect(find.text('Approved'), findsNWidgets(3));
     expect(find.text('Approve the rest'), findsNothing);
+    expect(
+      tester
+          .widget<Btn>(find.widgetWithText(Btn, 'Approve the selected'))
+          .onTap,
+      isNull,
+    );
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNull,
+    );
   });
 
   testWidgets('a programme that stops at its first item shows the partial '
@@ -195,8 +235,11 @@ void main() {
     // One of the submission's four plans is missing, and the group says so.
     expect(find.text('3 of 4 plans remain'), findsOneWidget);
 
-    // The drafts made alone are their own group, without an Approve all.
+    // The drafts made alone are their own group without a group button; when
+    // multiple groups exist the submission offers Approve group, and the sheet
+    // footer offers Approve all.
     expect(find.text('DRAFTS'), findsOneWidget);
+    expect(find.text('Approve group'), findsOneWidget);
     expect(find.text('Approve all'), findsOneWidget);
   });
 
@@ -219,6 +262,337 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(asked.single, ['wo-1', 'wo-2', 'wo-3']);
+    expect(find.text('Approved'), findsNWidgets(3));
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNull,
+    );
+  });
+
+  testWidgets('approve all works on standalone drafts without selection', (
+    tester,
+  ) async {
+    final asked = <List<String>>[];
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1'), draft('wo-2')],
+        approve: (ids) => allApproved(ids, asked),
+      ),
+      height: 900,
+    );
+
+    expect(
+      tester
+          .widget<Btn>(find.widgetWithText(Btn, 'Approve the selected'))
+          .onTap,
+      isNull,
+    );
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNotNull,
+    );
+
+    await tester.tap(find.text('Approve all'));
+    await tester.pumpAndSettle();
+
+    expect(asked.single, ['wo-1', 'wo-2']);
+    expect(find.text('Approved'), findsNWidgets(2));
+    expect(find.text('2 of 2 approved'), findsOneWidget);
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNull,
+    );
+  });
+
+  testWidgets('partial selection approval keeps approved state and lets '
+      'Approve all approve only remaining drafts', (tester) async {
+    final asked = <List<String>>[];
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1'), draft('wo-2'), draft('wo-3')],
+        approve: (ids) => allApproved(ids, asked),
+        onEditEdges: (id) async => null,
+      ),
+      height: 900,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, 'Select').first);
+    await tester.pump();
+    await tester.tap(find.text('Approve the 1 selected'));
+    await tester.pumpAndSettle();
+
+    expect(asked.last, ['wo-1']);
+    expect(find.text('Approved'), findsOneWidget);
+    expect(find.text('1 of 1 approved'), findsOneWidget);
+    // Only the two remaining drafts have Select and Edges buttons.
+    expect(find.widgetWithText(Btn, 'Select'), findsNWidgets(2));
+    expect(find.widgetWithText(Btn, 'Edges'), findsNWidgets(2));
+    expect(
+      tester
+          .widget<Btn>(find.widgetWithText(Btn, 'Approve the selected'))
+          .onTap,
+      isNull,
+    );
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNotNull,
+    );
+
+    // Approving a second selection preserves wo-1's approved receipt.
+    await tester.tap(find.widgetWithText(Btn, 'Select').first);
+    await tester.pump();
+    await tester.tap(find.text('Approve the 1 selected'));
+    await tester.pumpAndSettle();
+
+    expect(asked.last, ['wo-2']);
+    expect(find.text('Approved'), findsNWidgets(2));
+
+    // Approve all approves only the single remaining unapproved draft.
+    await tester.tap(find.text('Approve all'));
+    await tester.pumpAndSettle();
+
+    expect(asked.last, ['wo-3']);
+    expect(find.text('Approved'), findsNWidgets(3));
+    expect(find.widgetWithText(Btn, 'Select'), findsNothing);
+    expect(find.widgetWithText(Btn, 'Edges'), findsNothing);
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<Btn>(find.widgetWithText(Btn, 'Approve the selected'))
+          .onTap,
+      isNull,
+    );
+  });
+
+  testWidgets('Approve group approves only that submission and updates '
+      'Approve all', (tester) async {
+    final asked = <List<String>>[];
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [
+          draft('wo-1', submission: submitted('sub-1', 1, size: 2)),
+          draft('wo-2', submission: submitted('sub-1', 2, size: 2)),
+          draft('wo-3'),
+        ],
+        approve: (ids) => allApproved(ids, asked),
+      ),
+      height: 900,
+    );
+
+    await tester.tap(find.text('Approve group'));
+    await tester.pumpAndSettle();
+
+    expect(asked.single, ['wo-1', 'wo-2']);
+    expect(find.text('Approved'), findsNWidgets(2));
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve group')).onTap,
+      isNull,
+    );
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNotNull,
+    );
+
+    await tester.tap(find.text('Approve all'));
+    await tester.pumpAndSettle();
+
+    expect(asked.last, ['wo-3']);
+    expect(find.text('Approved'), findsNWidgets(3));
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNull,
+    );
+  });
+
+  testWidgets('Approve all and selection controls are disabled while running', (
+    tester,
+  ) async {
+    final controller = StreamController<ProgrammeStep>();
+    addTearDown(() => unawaited(controller.close()));
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1'), draft('wo-2')],
+        approve: (_) => controller.stream,
+        onEditEdges: (id) async => null,
+      ),
+      height: 900,
+    );
+
+    await tester.tap(find.text('Approve all'));
+    await tester.pump();
+
+    expect(find.text('Approving…'), findsOneWidget);
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approving…')).onTap,
+      isNull,
+    );
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNull,
+    );
+    expect(tester.widget<Btn>(find.widgetWithText(Btn, 'Close')).onTap, isNull);
+    for (final btn in tester.widgetList<Btn>(
+      find.widgetWithText(Btn, 'Select'),
+    )) {
+      expect(btn.onTap, isNull);
+    }
+    for (final btn in tester.widgetList<Btn>(
+      find.widgetWithText(Btn, 'Edges'),
+    )) {
+      expect(btn.onTap, isNull);
+    }
+
+    controller.add(
+      const ProgrammeStep(itemID: 'wo-1', state: ProgrammeStepState.approved),
+    );
+    controller.add(
+      const ProgrammeStep(itemID: 'wo-2', state: ProgrammeStepState.approved),
+    );
+    unawaited(controller.close());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Approved'), findsNWidgets(2));
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNull,
+    );
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Close')).onTap,
+      isNotNull,
+    );
+  });
+
+  testWidgets('surfaces thrown errors and allows retrying', (tester) async {
+    var attempt = 0;
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1'), draft('wo-2')],
+        approve: (ids) async* {
+          attempt++;
+          if (attempt == 1) {
+            yield const ProgrammeStep(
+              itemID: 'wo-1',
+              state: ProgrammeStepState.approved,
+            );
+            throw BridgeFailure(503, '{"error":"daemon is restarting"}');
+          }
+          for (final id in ids) {
+            yield ProgrammeStep(itemID: id, state: ProgrammeStepState.approved);
+          }
+        },
+      ),
+      height: 900,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, 'Select').first);
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, 'Select').first);
+    await tester.pump();
+    await tester.tap(find.text('Approve the 2 selected'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Approved'), findsOneWidget);
+    expect(find.text('1 of 2 approved'), findsOneWidget);
+    expect(find.text('daemon is restarting'), findsOneWidget);
+    expect(find.text('Waiting its turn'), findsNothing);
+    // Only the failed item remains selected and retryable.
+    expect(find.text('Approve the 1 selected'), findsOneWidget);
+
+    await tester.tap(find.text('Approve the 1 selected'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Approved'), findsNWidgets(2));
+    expect(find.text('daemon is restarting'), findsNothing);
+    expect(
+      tester
+          .widget<Btn>(find.widgetWithText(Btn, 'Approve the selected'))
+          .onTap,
+      isNull,
+    );
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNull,
+    );
+  });
+
+  testWidgets('surfaces error when approval stream finishes without deciding '
+      'all drafts', (tester) async {
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1'), draft('wo-2')],
+        approve: (_) async* {},
+      ),
+      height: 900,
+    );
+
+    await tester.tap(find.text('Approve all'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Approval did not finish for all selected drafts.'),
+      findsOneWidget,
+    );
+    expect(find.text('Waiting its turn'), findsNothing);
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+      isNotNull,
+    );
+  });
+
+  testWidgets('refusal with empty failure shows fallback message and counts '
+      'only the current run', (tester) async {
+    var run = 0;
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1'), draft('wo-2'), draft('wo-3')],
+        approve: (ids) async* {
+          run++;
+          if (run == 1) {
+            yield const ProgrammeStep(
+              itemID: 'wo-1',
+              state: ProgrammeStepState.approved,
+            );
+            return;
+          }
+          yield const ProgrammeStep(
+            itemID: 'wo-2',
+            state: ProgrammeStepState.approved,
+          );
+          yield const ProgrammeStep(
+            itemID: 'wo-3',
+            state: ProgrammeStepState.refused,
+            failure: '',
+          );
+        },
+      ),
+      height: 900,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, 'Select').first);
+    await tester.pump();
+    await tester.tap(find.text('Approve the 1 selected'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Approve all'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('1 of 2 approved'), findsOneWidget);
+    expect(find.text('Refused: the bridge refused it'), findsOneWidget);
+    expect(
+      find.text('Approval stopped: the bridge refused it.'),
+      findsOneWidget,
+    );
+    expect(find.text('Approve the rest'), findsOneWidget);
   });
 
   testWidgets('a draft\'s edges are shown and open their own sheet', (
@@ -339,6 +713,16 @@ void main() {
       expect(find.text('Plan wo-1'), findsOneWidget);
       expect(find.text('Approved'), findsOneWidget);
       expect(find.text('Plan wo-2'), findsOneWidget);
+      expect(
+        tester
+            .widget<Btn>(find.widgetWithText(Btn, 'Approve the selected'))
+            .onTap,
+        isNull,
+      );
+      expect(
+        tester.widget<Btn>(find.widgetWithText(Btn, 'Approve all')).onTap,
+        isNotNull,
+      );
     });
   });
 }

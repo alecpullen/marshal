@@ -149,18 +149,30 @@ retry backoff handled".
 | `limit` | no | |
 | `path` | no | |
 
-Registered only when an embedding route resolves (`native.go:230-233`). For
-literal strings use `repo.search`; this is for concepts.
+Registered unconditionally (`internal/tools/native/native.go:443-445`): it uses
+semantic ranking when an embedding model is configured and lexical (BM25)
+matching otherwise, naming the source in its summary. For literal strings use
+`repo.search`; this is for concepts.
 
-**Failure modes:** none — when no embedder is configured the handler returns
-content, not an error (`codebase_search.go:42`):
+**Source selection**, evaluated per call, in this order:
 
-> Semantic search is not configured: no embedding model configured. Set an
-> `embedding` role in your profile to enable it.
+1. An embedder is configured and semantic returns hits → semantic.
+2. An embedder is configured and semantic fails (backend down, timeout,
+   dimension mismatch) → lexical, and the content says semantic was
+   unavailable.
+3. An embedder is configured, semantic returns no hits, and the project holds
+   no vectors for the active model → lexical (semantic had nothing to search).
+4. An embedder is configured, semantic returns no hits, and the project holds
+   vectors for the active model → the no-match is authoritative: "No semantic
+   matches for that query."
+5. No embedder is configured → lexical.
 
-A second content path covers the configured-but-not-yet-indexed case: "No
-semantic index yet — the background indexer builds it once embeddings are
-configured."
+**Failure modes:** none — the handler returns content, not an error, for every
+state above. A project with no chunk rows at all reports "No index yet — the
+background indexer builds it." (chunks are written with or without an embedder,
+so this means the indexer has not run, not that semantic search is off).
+A lexical query that matches nothing reports "No lexical matches for that
+query."
 
 ## transcript_read
 

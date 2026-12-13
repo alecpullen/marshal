@@ -492,3 +492,19 @@ func TestThePreferenceRefusesAnUnknownOrBlankName(t *testing.T) {
 		t.Errorf("SetSkillPreferShared(solo, true) = %v, want it accepted", err)
 	}
 }
+
+// TestSharedSkillsDirUsesHomeFallbackWhenHomeDirEmpty: a session built without
+// Deps.HomeDir reads the shared store under the process user's home, never a
+// relative .agents/skills in the working directory.
+func TestSharedSkillsDirUsesHomeFallbackWhenHomeDirEmpty(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	state := session.New(config.Default(), t.TempDir(), time.Unix(100, 0), session.Persistence{SessionID: "s1"})
+	_, sess := New(Deps{State: state})
+
+	if got, want := sess.sharedSkillsDir(), filepath.Join(home, ".agents", "skills"); got != want {
+		t.Errorf("sharedSkillsDir() = %q, want the home's %q", got, want)
+	}
+}

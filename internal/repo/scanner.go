@@ -92,7 +92,16 @@ func NewScanner(config Config) *Scanner {
 // can inspect them without aborting the entire scan.
 func (s *Scanner) walk(ctx context.Context, fn func(path, rel string, retain bool) (db.FileIndex, []byte, error)) ([]ScannedFile, error) {
 	s.warnings = nil
+	// skipped is per-scan state: a previous scan's entries must not be
+	// reported as this scan's skips.
+	s.skipped = nil
 	root := s.config.Root
+	// Resolve a symlinked root before walking: filepath.WalkDir reports the
+	// root entry from Lstat, so a root reached through a symlink is a symlink
+	// entry it never descends into, and the scan would find nothing.
+	if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != "" {
+		root = resolved
+	}
 	if s.loadErr != nil {
 		s.warnings = append(s.warnings, "gitignore: "+s.loadErr.Error())
 	}
@@ -120,6 +129,12 @@ func (s *Scanner) walk(ctx context.Context, fn func(path, rel string, retain boo
 			return fmt.Errorf("rel %s: %w", path, relErr)
 		}
 		rel = filepath.ToSlash(rel)
+		// The root itself is handled before the symlink check: when the
+		// configured root is reached through a symlink, WalkDir reports it as
+		// a symlink entry and skipping it would walk nothing at all.
+		if rel == "." {
+			return nil
+		}
 		// Symlinks are deliberately skipped. A symlink inside the workspace
 		// may point outside it, which would let the scanner read arbitrary
 		// files (security) or follow circular structures (correctness).
@@ -127,9 +142,6 @@ func (s *Scanner) walk(ctx context.Context, fn func(path, rel string, retain boo
 		// mounts instead.
 		if entry.Type()&os.ModeSymlink != 0 {
 			s.skipped = append(s.skipped, SkipEntry{Path: rel, Reason: "symlink"})
-			return nil
-		}
-		if rel == "." {
 			return nil
 		}
 		if s.gitignoreStack != nil && s.gitignoreStack.Match(rel, entry.IsDir()) {

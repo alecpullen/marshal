@@ -190,8 +190,13 @@ func usableRelayToken(tok string) bool {
 // ?t= or in the preview cookie, and all three are the same token, so a request
 // that carries one is resolved through the table keyed by that token and then
 // held to the path it names: an entry recorded for one agent's link is never
-// served for another agent's path. Only a request with no credential at all
-// falls back to the table keyed by agent and port.
+// served for another agent's path.
+//
+// A request that carries no credential is not relayed. The table keyed by agent
+// and port is bookkeeping, not a credential: falling back to it would let
+// anyone who can reach this listener and guess an agent ID and port drive a
+// preview the host issued to somebody else, which is the same authority as
+// holding the host's token.
 func (s *Server) previewRelayFor(r *http.Request) (previewRelay, bool) {
 	agentID, port, _, ok := parsePreviewPath(r.URL.Path)
 	if !ok {
@@ -209,14 +214,9 @@ func (s *Server) previewRelayFor(r *http.Request) (previewRelay, bool) {
 	if c, err := r.Cookie(previewCookieName(agentID, port)); err == nil && c.Value != "" {
 		return s.relayForCredential(c.Value, agentID, port, now)
 	}
-	if s.fleet != nil {
-		if _, exists := s.fleet.ws.Agent(agentID); exists {
-			// The daemon runs this agent, so its preview is served here,
-			// whatever a relay recorded for the same agent and port.
-			return previewRelay{}, false
-		}
-	}
-	return s.relayByAgent(agentID, port, now)
+	// No credential in the host, in ?t= or in the cookie: nothing to verify,
+	// so nothing is relayed.
+	return previewRelay{}, false
 }
 
 // relayForCredential is the recorded relay whose token is tok, for the agent
@@ -258,20 +258,22 @@ func (s *Server) relayByToken(tok string, now time.Time) (previewRelay, bool) {
 	return rel, true
 }
 
-// relayByAgent is the unexpired relay recorded for the agent and port.
-func (s *Server) relayByAgent(agentID string, port int, now time.Time) (previewRelay, bool) {
-	key := previewRelayKey(agentID, port)
-	s.relaysMu.Lock()
-	defer s.relaysMu.Unlock()
-	rel, ok := s.relaysByAgent[key]
-	if !ok {
-		return previewRelay{}, false
+// requestCarriesRelayToken reports whether r presents rel's token: in its host,
+// in ?t=, or in the preview cookie. The relay is resolved from one of those, so
+// a request that presents none is not this relay's to serve. The relay hop
+// checks it again before it rewrites the host, so a future resolution path
+// cannot hand an unauthenticated request a host-token preview by mistake.
+func (s *Server) requestCarriesRelayToken(r *http.Request, rel previewRelay) bool {
+	if tok, inHost := s.previewHostToken(r.Host); inHost && tok == rel.Token {
+		return true
 	}
-	if now.After(rel.Expires) {
-		s.forgetRelay(rel)
-		return previewRelay{}, false
+	if tok := r.URL.Query().Get("t"); tok != "" && tok == rel.Token {
+		return true
 	}
-	return rel, true
+	if c, err := r.Cookie(previewCookieName(rel.AgentID, rel.Port)); err == nil && c.Value == rel.Token {
+		return true
+	}
+	return false
 }
 
 // forgetRelay drops a relay from both tables. The caller holds relaysMu.
@@ -363,6 +365,12 @@ func isPreviewIssuePath(p string) bool {
 // listener, through the tunnel to it. Every failure is a plain 404, as every
 // other preview failure is.
 func (s *Server) relayPreview(w http.ResponseWriter, r *http.Request, rel previewRelay) {
+	if !s.requestCarriesRelayToken(r, rel) {
+		// The caller presented no credential this relay answers to, so there
+		// is nothing here for it: never mint one on its behalf.
+		http.NotFound(w, r)
+		return
+	}
 	host, ok := reportedHost(s.reportedHosts(), rel.Host)
 	if !ok || host.State != contract.HostLive || host.PreviewPort <= 0 {
 		http.NotFound(w, r)

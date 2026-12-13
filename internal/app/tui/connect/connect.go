@@ -131,6 +131,14 @@ type Model struct {
 	// oauthDisplay receives the authorization URL from the running login
 	// flow so the panel can show it. nil outside stepOAuthLogin.
 	oauthDisplay *oauthDisplay
+	// oauthCancel aborts the attempt's context, which is what releases the
+	// loopback port the login is listening on. Esc, a closed dock, and a new
+	// attempt all use it; nil when no login is in flight.
+	oauthCancel context.CancelFunc
+	// oauthGen correlates a login result with the attempt that started it.
+	// Every attempt advances it and stopOAuth advances it again, so a late
+	// completion from an abandoned flow can never advance the wizard.
+	oauthGen uint64
 }
 
 func New(opts Opts) *Model {
@@ -178,6 +186,11 @@ func (m *Model) OpenBrowserFn() func(url string) error { return m.openBrowser }
 // HostForTest returns the client host the wizard holds. It exists for the TUI's
 // wiring test; production code reaches the host through the wizard's own calls.
 func (m *Model) HostForTest() acpclient.Host { return m.host }
+
+// OAuthGenForTest returns the attempt generation the wizard is waiting on. It
+// exists for the TUI's wiring test, which delivers a completion by hand and must
+// stamp it the way the login command does.
+func (m *Model) OAuthGenForTest() uint64 { return m.oauthGen }
 
 func (m *Model) Init() tea.Cmd { return nil }
 
@@ -257,6 +270,18 @@ func (p Panel) Update(msg tea.Msg) tea.Cmd {
 
 // Sizing keeps the connect wizard docked under the default height cap.
 func (p Panel) Sizing() dock.Sizing { return dock.Docked }
+
+// OnClose aborts an in-flight browser login when the dock releases the panel.
+// Without it an abandoned sign-in keeps its loopback port for the rest of the
+// login timeout, so a second attempt cannot bind it.
+func (p Panel) OnClose() {
+	if p.Model == nil {
+		return
+	}
+	p.stopOAuth()
+}
+
+var _ dock.CloseAware = Panel{}
 
 func (m *Model) View(maxW, maxH int) string {
 	// The picker already renders its own gutter-framed panel with a
@@ -356,9 +381,11 @@ type CancelledMsg struct{}
 
 type TickMsg struct{}
 
-// OAuthDoneMsg reports the outcome of a browser login attempt.
+// OAuthDoneMsg reports the outcome of a browser login attempt. Gen names the
+// attempt so a result from an abandoned flow is recognisable as stale.
 type OAuthDoneMsg struct {
 	Provider string
+	Gen      uint64
 	Err      error
 }
 
@@ -386,24 +413,31 @@ func (d *oauthDisplay) URL() string {
 }
 
 // oauthLogin runs the browser flow in a tea.Cmd. The agent side blocks on the
-// loopback callback, so this Cmd blocks until the user finishes (or the
-// sign-in's own timeout fires).
+// loopback callback, so this Cmd blocks until the user finishes, the caller
+// cancels ctx, or the sign-in's own timeout fires.
+//
+// Preparing the login belongs here rather than in enterOAuthLogin: it talks
+// to the agent side and can wait on it, so running it on the Update goroutine
+// would freeze the UI for the duration. Both calls share the attempt's ctx,
+// so Esc or a closed dock releases the loopback port immediately instead of
+// holding it until the timeout.
 //
 // The URL arrives through show rather than an engine hook: launching a
 // browser is a UI concern, so the TUI opens it and then records the URL for
 // its panel — the order the engine itself used.
-func oauthLogin(host acpclient.Host, providerName string, display *oauthDisplay, open func(url string) error) tea.Cmd {
+func oauthLogin(ctx context.Context, host acpclient.Host, providerName string, gen uint64, display *oauthDisplay, open func(url string) error) tea.Cmd {
 	if open == nil {
 		open = mcpauth.OpenBrowser
 	}
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), oauthLoginTimeout)
-		defer cancel()
+		if err := host.PrepareProviderLogin(ctx, providerName); err != nil {
+			return OAuthDoneMsg{Provider: providerName, Gen: gen, Err: err}
+		}
 		err := host.LoginProvider(ctx, providerName, func(u string) {
 			_ = open(u)
 			display.ShowURL(u)
 		})
-		return OAuthDoneMsg{Provider: providerName, Err: err}
+		return OAuthDoneMsg{Provider: providerName, Gen: gen, Err: err}
 	}
 }
 
@@ -416,15 +450,34 @@ func tick() tea.Cmd {
 	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return TickMsg{} })
 }
 
+// stopOAuth aborts an in-flight browser login and invalidates its result.
+// Cancelling the attempt's context is what releases the loopback port the
+// sign-in holds, so the next attempt can bind it at once. It returns the
+// advanced generation, which a fresh attempt stamps on its own result.
+func (m *Model) stopOAuth() uint64 {
+	if m.oauthCancel != nil {
+		m.oauthCancel()
+		m.oauthCancel = nil
+	}
+	m.oauthGen++
+	return m.oauthGen
+}
+
 func (m *Model) cancel() tea.Cmd {
 	// Invalidate any in-flight setup probe: an abandoned wizard must not act
 	// on its result, success or failure alike.
 	m.probeGen++
+	// Drop the browser login too: an abandoned wizard must not keep a
+	// loopback port open for the rest of the sign-in's timeout.
+	m.stopOAuth()
 	m.step = stepCancelled
 	return func() tea.Msg { return CancelledMsg{} }
 }
 
 func (m *Model) back() tea.Cmd {
+	// Leaving the login step any way at all abandons the attempt: the token
+	// it may still produce must not land on a wizard that moved on.
+	m.stopOAuth()
 	switch m.step {
 	case stepAPIKey:
 		m.enterPickTemplate()
@@ -797,12 +850,14 @@ func (m *Model) enterOAuthLogin() (*Model, tea.Cmd) {
 		m.err = "sign-in needs the agent side: no client host"
 		return m, nil
 	}
-	if err := m.host.PrepareProviderLogin(context.Background(), m.providerName); err != nil {
-		m.err = err.Error()
-		return m, nil
-	}
 	m.oauthDisplay = &oauthDisplay{}
-	return m, oauthLogin(m.host, m.providerName, m.oauthDisplay, m.openBrowser)
+	// A fresh attempt supersedes any abandoned one: stopOAuth releases the
+	// previous login's loopback port and advances the generation so its late
+	// result cannot advance this attempt.
+	gen := m.stopOAuth()
+	ctx, cancel := context.WithTimeout(context.Background(), oauthLoginTimeout)
+	m.oauthCancel = cancel
+	return m, oauthLogin(ctx, m.host, m.providerName, gen, m.oauthDisplay, m.openBrowser)
 }
 
 // oauthURL returns the authorization URL the running flow has produced, or
@@ -815,11 +870,16 @@ func (m *Model) oauthURL() string {
 }
 
 // handleOAuthDone advances to model selection on success, or shows the
-// failure and stays put so the user can retry or cancel.
+// failure and stays put so the user can retry or cancel. A result from a
+// superseded attempt is dropped: only the attempt the wizard is waiting on
+// may move it.
 func (m *Model) handleOAuthDone(msg OAuthDoneMsg) (*Model, tea.Cmd) {
-	if msg.Provider != m.providerName || m.step != stepOAuthLogin {
+	if msg.Gen != m.oauthGen || msg.Provider != m.providerName || m.step != stepOAuthLogin {
 		return m, nil // stale result from an abandoned flow
 	}
+	// The attempt is over either way: release its context, and advance the
+	// generation so a duplicate delivery of the same result is stale too.
+	m.stopOAuth()
 	if msg.Err != nil {
 		m.err = "sign-in failed: " + msg.Err.Error()
 		m.footer = "[Esc] cancel"
@@ -1169,7 +1229,17 @@ func (m *Model) refreshCmd() tea.Cmd {
 				names[pn] = struct{}{}
 			}
 		}
+		// A refresh is the picker's only way to retry a provider whose probe
+		// failed, and a failed provider has no catalog models to be found by
+		// the loop above. Ask for those too, plus every configured provider
+		// the picker has no models for yet.
+		for pn := range m.probeErrs {
+			names[pn] = struct{}{}
+		}
 		for pn := range m.cfg.Providers {
+			if len(m.discovered[pn]) == 0 {
+				names[pn] = struct{}{}
+			}
 			if tpl, ok := m.providerTemplate(pn); ok && len(tpl.Models) > 0 {
 				names[pn] = struct{}{}
 			}

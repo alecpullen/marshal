@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -398,5 +399,43 @@ func TestTheDiffTabMatchesItsGoldens(t *testing.T) {
 			}
 			checkGolden(t, sc.name, got)
 		})
+	}
+}
+
+// TestDiffTransientErrorCanRetry pins that a file read which failed is read
+// again: the tab does not hold the path it could not read, so the next sync —
+// r here — asks for it instead of showing the failure for good.
+func TestDiffTransientErrorCanRetry(t *testing.T) {
+	f := newFakeFleet()
+	f.diffAnswer = diffFiles()
+	m := sized(t, f.change(t, New(f, fixedClock()), diffState(2)))
+	// The diff's keys are the right panel's, r included.
+	m = tabTo(t, m, 3)
+
+	// The list read succeeds; the file under the cursor does not.
+	f.diffFileErr = errors.New("bridge restarted")
+	m, cmd := press(t, m, tea.KeyPressMsg{Code: '2', Text: "2"})
+	m = reads(t, m, cmd)
+	if m.diff.err == nil {
+		t.Fatalf("the failed file read was not reported: %+v", m.diff)
+	}
+	if m.diff.path != "" {
+		t.Fatalf("the tab still holds the path it failed to read: %q", m.diff.path)
+	}
+
+	// The bridge is back: r reads the list and the file under the cursor again.
+	f.diffFileErr = nil
+	before := len(f.diffs)
+	m, cmd = press(t, m, tea.KeyPressMsg{Code: 'r', Text: "r"})
+	m = reads(t, m, cmd)
+
+	if m.diff.err != nil {
+		t.Fatalf("the retry kept the failure: %v", m.diff.err)
+	}
+	if m.diff.patch == "" {
+		t.Fatalf("the retry read nothing: %+v", f.diffs[before:])
+	}
+	if got, want := f.diffs[len(f.diffs)-1].path, "a.go"; got != want {
+		t.Fatalf("the retried file read = %q, want %q", got, want)
 	}
 }

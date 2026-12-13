@@ -610,7 +610,12 @@ func (t *toolSet) recheckWriteGuard(path, displayPath string, fp patch.FilePatch
 	}
 	switch status {
 	case readNever:
-		return fmt.Errorf("file %s was never read this session; read it before editing", displayPath)
+		// The phrase "was never read this session" is matched by the agent's
+		// repeat-failure coach and by postmortems, so it stays verbatim; what
+		// follows it names the ONE call that unblocks the retry, because
+		// "read it before editing" left models re-issuing the same edit.
+		return fmt.Errorf("file %s was never read this session; call file.read on %s first, then retry the edit",
+			displayPath, displayPath)
 	case readStale:
 		return t.changedOnDiskError(path, fp, write, info.ModTime(), refreshRead)
 	}
@@ -999,7 +1004,8 @@ func (t *toolSet) applyFilePatches(ctx context.Context, patches []patch.FilePatc
 					switch status {
 					case readNever:
 						return fmt.Errorf(
-							"file %s was never read this session; read it before editing", fp.Path)
+							"file %s was never read this session; call file.read on %s first, then retry file.write_patch",
+							fp.Path, fp.Path)
 					case readStale:
 						return t.changedOnDiskError(path, fp, write, writeStat.ModTime(), true)
 					}
@@ -1174,7 +1180,8 @@ func (t *toolSet) fileWriteTool() registry.Tool {
 			switch status {
 			case readNever:
 				return registry.ToolResult{}, fmt.Errorf(
-					"file %s was never read this session; read it before editing", args.Path)
+					"file %s was never read this session; call file.read on %s first, then retry file.write",
+					args.Path, args.Path)
 			case readStale:
 				// A whole-file overwrite cannot retry from one region, so the
 				// read mark is not refreshed here: file.write needs the whole

@@ -3,7 +3,9 @@ package bridge
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +25,20 @@ type egressRig struct {
 }
 
 func newEgressRig(t *testing.T) *egressRig {
+	t.Helper()
+	rig := newStrictEgressRig(t)
+	// The rig's upstreams are httptest servers on loopback and its injected
+	// listeners sit on ephemeral ports, both of which the production guards
+	// refuse. Tests that are about the guards use newStrictEgressRig, which
+	// keeps them on.
+	rig.proxy.allowPrivateForTest.Store(true)
+	rig.proxy.allowNon443InjectForTest.Store(true)
+	return rig
+}
+
+// newStrictEgressRig is newEgressRig with both production guards left on: the
+// dial filter and the 443-only injection rule.
+func newStrictEgressRig(t *testing.T) *egressRig {
 	t.Helper()
 	cert, certPEM, key, err := generateWorkspaceCA("t", time.Now())
 	if err != nil {
@@ -106,6 +122,131 @@ func plainUpstream(t *testing.T) (*httptest.Server, func() http.Header) {
 	}))
 	t.Cleanup(srv.Close)
 	return srv, func() http.Header { mu.Lock(); defer mu.Unlock(); return last }
+}
+
+// TestEgressProxyBlocksPrivateAndMetadataIPs: the proxy's dial filter refuses
+// every destination an agent must not reach, whichever hostname got it there.
+func TestEgressProxyBlocksPrivateAndMetadataIPs(t *testing.T) {
+	for _, addr := range []string{
+		"127.0.0.1:443", "[::1]:443", "[::ffff:127.0.0.1]:443",
+		"10.0.0.5:80", "172.16.4.4:443", "192.168.1.10:443",
+		"169.254.169.254:80", "[fe80::1]:443",
+		"[fd00::1]:443", "[fc00::1]:443",
+		"0.0.0.0:443", "[::]:443", "224.0.0.1:443", "[ff02::1]:443",
+	} {
+		if err := egressDialControl("tcp", addr, nil); err == nil {
+			t.Errorf("dial control allowed %s", addr)
+		}
+	}
+	for _, addr := range []string{"93.184.216.34:443", "[2606:2800:220:1:248:1893:25c8:1946]:443"} {
+		if err := egressDialControl("tcp", addr, nil); err != nil {
+			t.Errorf("dial control refused the public address %s: %v", addr, err)
+		}
+	}
+
+	// And the production proxy really dials through it: a guarded proxy
+	// cannot reach a loopback upstream at all.
+	rig := newStrictEgressRig(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a guarded proxy dialled a loopback address")
+	}))
+	defer up.Close()
+	rig.setPolicy(map[string]EgressAgentPolicy{"a1": {Token: "tok", Mode: EgressModeOpen}})
+	if code, _ := proxyGet(t, rig.client("a1", "tok", nil), up.URL+"/v1", nil); code != http.StatusBadGateway {
+		t.Fatalf("guarded forward to loopback = %d, want 502 from the refused dial", code)
+	}
+}
+
+// connectAs sends a CONNECT for target through the proxy as agent, and returns
+// the status the proxy answered with.
+func connectAs(t *testing.T, rig *egressRig, agent, token, target string) int {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodConnect, "http://"+target, nil)
+	req.Host = target
+	req.Header.Set("Proxy-Authorization", "Basic "+basicAuth(agent, token))
+	rec := httptest.NewRecorder()
+	rig.proxy.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+// basicAuth is base64("agent:token").
+func basicAuth(agent, token string) string {
+	return base64.StdEncoding.EncodeToString([]byte(agent + ":" + token))
+}
+
+// TestEgressProxyRefusesCleartextAndNon443InjectionByDefault: a credential
+// configured for a host is only ever written onto a TLS hop to port 443. A
+// cleartext request, or a CONNECT to any other port, is refused instead of
+// leaking the secret.
+func TestEgressProxyRefusesCleartextAndNon443InjectionByDefault(t *testing.T) {
+	rig := newStrictEgressRig(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a cleartext request carrying a credential reached the host")
+	}))
+	defer up.Close()
+	host := hostOf(t, up.URL)
+	rig.setPolicy(map[string]EgressAgentPolicy{"a1": {
+		Token: "tok", Mode: EgressModeOpen,
+		Inject: map[string]EgressInjection{host: {Header: "Authorization", Value: "Bearer s3cret"}},
+	}})
+
+	if code, body := proxyGet(t, rig.client("a1", "tok", nil), up.URL+"/v1", nil); code != http.StatusForbidden {
+		t.Fatalf("cleartext injection = %d %q, want 403", code, body)
+	}
+	if code := connectAs(t, rig, "a1", "tok", net.JoinHostPort(host, "8443")); code != http.StatusForbidden {
+		t.Fatalf("CONNECT to an injected host on 8443 = %d, want 403", code)
+	}
+	// The refusal is recorded, and nothing was injected anywhere.
+	seen := 0
+	for {
+		select {
+		case rec := <-rig.records:
+			if rec.Injected {
+				t.Fatalf("a refused injection was recorded as injected: %+v", rec)
+			}
+			seen++
+			continue
+		default:
+		}
+		break
+	}
+	if seen == 0 {
+		t.Fatal("a refused injection emitted no record")
+	}
+}
+
+// TestEgressProxyAllowsCleartextInjectionWithAllowHTTPOptIn: the workspace's own
+// allow_http opt-in is the only thing that makes a cleartext or non-443
+// injection legal.
+func TestEgressProxyAllowsCleartextInjectionWithAllowHTTPOptIn(t *testing.T) {
+	rig, up, seen, roots := injectRig(t)
+	host := hostOf(t, up.URL)
+	rig.setPolicy(map[string]EgressAgentPolicy{"a1": {
+		Token: "tok", Workspace: "t", Mode: EgressModeAllowlist, Allow: []string{host},
+		Inject: map[string]EgressInjection{host: {Header: "X-Api-Key", Value: "k1", AllowHTTP: true}},
+	}})
+	// The injected TLS listener is on an ephemeral port, so this is also the
+	// non-443 case: allow_http is what makes it legal.
+	if code, _ := proxyGet(t, rig.client("a1", "tok", roots), up.URL, nil); code != 200 {
+		t.Fatalf("opted-in non-443 injection = %d", code)
+	}
+	if seen().Get("X-Api-Key") != "k1" {
+		t.Fatal("not injected although allow_http is set")
+	}
+
+	// And a cleartext request to the host is injected too.
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Header.Get("X-Api-Key"))
+	}))
+	defer plain.Close()
+	phost := hostOf(t, plain.URL)
+	rig.setPolicy(map[string]EgressAgentPolicy{"a1": {
+		Token: "tok", Mode: EgressModeOpen,
+		Inject: map[string]EgressInjection{phost: {Header: "X-Api-Key", Value: "k2", AllowHTTP: true}},
+	}})
+	if code, body := proxyGet(t, rig.client("a1", "tok", nil), plain.URL, nil); code != 200 || body != "k2" {
+		t.Fatalf("opted-in cleartext injection = %d %q, want the injected header at the host", code, body)
+	}
 }
 
 func hostOf(t *testing.T, raw string) string {

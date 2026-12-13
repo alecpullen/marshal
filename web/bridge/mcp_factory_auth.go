@@ -246,6 +246,24 @@ func (a *factoryMCPAuthorizer) operationAuthorityLocked(clientID, projectID, cap
 	return state.Grant.ApprovalAuthority
 }
 
+// mergeStandingLocked is the record a client's standing merge authority is made
+// of, or nil when it has none. The caller holds the policy lock, so the record
+// is the one the operation was admitted under; the merge tool reads it there to
+// journal which grant it ran on.
+func (a *factoryMCPAuthorizer) mergeStandingLocked(clientID, projectID string) *MergeStandingGrant {
+	if a == nil || a.ws == nil {
+		return nil
+	}
+	state, ok := a.ws.FactoryGrant(clientID, projectID)
+	if !ok {
+		return nil
+	}
+	if factoryMergeAuthority(state.Grant.MergeAuthority, state.Grant.MergeStanding) != factoryAuthorityStanding {
+		return nil
+	}
+	return copyMergeStanding(state.Grant.MergeStanding)
+}
+
 // WithAuthorizedDiscard is WithAuthorizedMutation for a call that ends several
 // items at once: editDraft is checked on every repository the call names, under
 // the one policy lock, before any of them is written.
@@ -422,7 +440,7 @@ func (a *factoryMCPAuthorizer) validCapability(capability string) error {
 	case factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
 		factoryCapabilityAnswerQuestion, factoryCapabilityDelegatedAnswer, factoryCapabilityApproveAndQueue,
 		factoryCapabilityAssessPlanChanges, factoryCapabilityApproveRoutineRevision,
-		factoryCapabilityBacklog, factoryCapabilityOperate:
+		factoryCapabilityBacklog, factoryCapabilityOperate, factoryCapabilityMerge:
 		return nil
 	}
 	return fmt.Errorf("%w: %q", errFactoryCapabilityUnsupported, capability)
@@ -621,7 +639,17 @@ func (a *factoryMCPAuthorizer) admitMarshalLocked(binding MarshalSessionBinding,
 	if !marshalAccessAllows(status.Access, capability) {
 		return factoryPrincipal{}, errFactoryDenied
 	}
-	return binding.principal(capability, status.Access), nil
+	principal := binding.principal(capability, status.Access)
+	if capability == factoryCapabilityMerge {
+		// A merge is admitted and journalled under the authority the record
+		// really carries: a stored `standing` with no grant is user_directed,
+		// and the entry must not claim otherwise (design D6).
+		principal.Authority = factoryMergeAuthority(principal.Authority, status.Access.MergeStanding)
+		if principal.Authority == factoryAuthorityStanding {
+			principal.MergeStanding = copyMergeStanding(status.Access.MergeStanding)
+		}
+	}
+	return principal, nil
 }
 
 // marshalStatusLocked resolves the effective access one verified binding holds

@@ -360,6 +360,8 @@ func marshalFactoryAccessDefault() MarshalFactoryAccess {
 		ApprovalAuthority: &none,
 		Operate:           boolPtr(false),
 		OperateAuthority:  &none,
+		Merge:             boolPtr(false),
+		MergeAuthority:    &none,
 	}
 }
 
@@ -396,6 +398,16 @@ func resolveMarshalFactoryAccess(layers ...MarshalFactoryAccess) MarshalFactoryA
 		if layer.OperateAuthority != nil {
 			authority := *layer.OperateAuthority
 			effective.OperateAuthority = &authority
+		}
+		if layer.Merge != nil {
+			effective.Merge = copyBool(layer.Merge)
+		}
+		if layer.MergeAuthority != nil {
+			authority := *layer.MergeAuthority
+			effective.MergeAuthority = &authority
+		}
+		if layer.MergeStanding != nil {
+			effective.MergeStanding = copyMergeStanding(layer.MergeStanding)
 		}
 	}
 	return effective

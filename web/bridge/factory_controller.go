@@ -5054,10 +5054,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 // assessment and the links stay exactly as they were journalled, and nothing
 // is spawned or stopped by either command.
 //
-// Both are Studio commands. An MCP client's authority is a grant over named
-// actions of a run, and declaring the business outcome is not one of them.
+// Both run under the merge capability: declaring the business outcome is the
+// person's decision, and a principal admitted for anything else is refused here
+// while the admission itself is checked by the authorizer under the policy lock
+// (factory-manager design D6).
 func factoryApplyCompletion(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil {
+	if p != nil && p.Action != factoryCapabilityMerge {
 		return fmt.Errorf("%w: %s is not an action an MCP client may take", ErrFactoryConflict, c.Kind)
 	}
 	completion := factoryCompletionOf(*i)
@@ -5084,14 +5086,14 @@ func factoryApplyCompletion(i *FactoryItem, c FactoryCommand, p *factoryPrincipa
 		})
 		completion.Status = "complete"
 		i.Completion = &completion
-		i.History = append(i.History, p.event("completion_completed", "work item completed", "", now))
+		i.History = append(i.History, factoryBusinessOutcomeEvent(p, "completion_completed", "work item completed", now))
 	case "reopen":
 		if factoryCompletionStatus(*i) != "complete" {
 			return fmt.Errorf("%w: item %s is not complete", ErrFactoryConflict, i.ID)
 		}
 		completion.Status = "open"
 		i.Completion = &completion
-		i.History = append(i.History, p.event("completion_reopened", "work item reopened", "", now))
+		i.History = append(i.History, factoryBusinessOutcomeEvent(p, "completion_reopened", "work item reopened", now))
 	default:
 		return fmt.Errorf("%w: %q is not a completion command", ErrFactoryConflict, c.Kind)
 	}

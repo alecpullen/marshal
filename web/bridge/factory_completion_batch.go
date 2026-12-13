@@ -16,9 +16,12 @@ var factoryMergeStrategies = map[string]bool{"merge": true, "squash": true, "reb
 
 // factoryApplyMergeCommand journals the ordered batch a user confirmed.
 //
-// The command is the user's own decision about pull requests they reviewed, so
-// it is a Studio command: an MCP client's grant names actions of a run, and
-// merging reviewed pull requests is not one of them.
+// The command is the person's own decision about pull requests they reviewed,
+// so it runs only under the merge capability: a principal admitted for
+// anything else is refused here, and admission itself — the receipt for this
+// exact item and head, or a standing grant the bridge recorded — is checked by
+// the authorizer under the policy lock (factory-manager design D6). Every gate
+// below is the factory's own and is unchanged.
 //
 // Everything the batch will rely on later is checked here against the journal
 // alone: the item's version (the store's own expected-version check), the order
@@ -30,7 +33,7 @@ var factoryMergeStrategies = map[string]bool{"merge": true, "squash": true, "reb
 // Nothing external happens in this mutation. The batch it stores is the
 // authorization every later step is driven under.
 func factoryApplyMergeCommand(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil {
+	if p != nil && p.Action != factoryCapabilityMerge {
 		return fmt.Errorf("%w: %s is not an action an MCP client may take", ErrFactoryConflict, c.Kind)
 	}
 	cmd := c.Completion
@@ -78,8 +81,24 @@ func factoryApplyMergeCommand(i *FactoryItem, c FactoryCommand, p *factoryPrinci
 		Steps:         steps,
 	}
 	i.Completion = &completion
-	i.History = append(i.History, p.event("completion_batch_authorized", factoryBatchAuthorization(steps, cmd.Strategy), "", now))
+	i.History = append(i.History, factoryBusinessOutcomeEvent(p, "completion_batch_authorized", factoryBatchAuthorization(steps, cmd.Strategy), now))
 	return nil
+}
+
+// factoryBusinessOutcomeEvent is the history entry a merge or a completion
+// writes: the attribution the principal carries and, under standing merge
+// authority, the grant it ran on.
+//
+// A standing merge is a different event from a confirmed one, and the journal
+// is where that difference has to survive (factory-manager design D6). Naming
+// the record also names who turned standing on and when, which is what a person
+// reading the history afterwards needs to check it.
+func factoryBusinessOutcomeEvent(p *factoryPrincipal, kind, message string, now time.Time) FactoryEvent {
+	if p != nil && p.Authority == factoryAuthorityStanding && p.MergeStanding != nil {
+		message += fmt.Sprintf(" on standing merge authority granted %s via %s",
+			p.MergeStanding.GrantedAt.UTC().Format(time.RFC3339), p.MergeStanding.GrantedBy)
+	}
+	return p.event(kind, message, "", now)
 }
 
 // factoryMergeOrderRefusal refuses a merge of an item whose delivery pull

@@ -328,6 +328,12 @@ type factoryPrincipal struct {
 	WorkerID        string
 	Role            string
 	AuthorityOrigin string
+	// MergeStanding is the record the standing merge authority this operation
+	// ran under was made of, when it ran under one. The journal words it into
+	// the merge's history entry, so a standing merge can be told apart from a
+	// confirmed one afterwards (factory-manager design D6, decision 6). It is
+	// set by the admission, never by a caller.
+	MergeStanding *MergeStandingGrant
 }
 
 // provenance renders the attribution a journal entry carries. decisionID names

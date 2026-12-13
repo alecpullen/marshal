@@ -22,6 +22,10 @@ const (
 	// its agents again. A provider's own endpoint is rationed, so the daemon
 	// asks it no more than once a minute per host, whoever asks (decision 3).
 	planUsageInterval = time.Minute
+	// planUsageFresh is how old a reading may be and still count as fresh to
+	// the factory (decision 5). A stale reading is shown as stale, never
+	// hidden, and the factory behaves as it did before this design.
+	planUsageFresh = 10 * time.Minute
 	// planUsageControl names the control agent in a reading's provenance: it is
 	// the one agent per host that polls a provider's endpoint.
 	planUsageControl = "control"
@@ -148,6 +152,18 @@ func (h *planUsageHolder) list(now time.Time) contract.ProviderUsageList {
 	return out
 }
 
+// reading answers one provider's newest reading and whether it is fresh enough
+// for the factory to act on (decision 5).
+func (h *planUsageHolder) reading(provider string, now time.Time) (contract.ProviderUsage, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	held, ok := h.readings[provider]
+	if !ok {
+		return contract.ProviderUsage{}, false
+	}
+	return h.usageAt(provider, now), now.Sub(held.observed) < planUsageFresh
+}
+
 // usageAt is one held reading as of now. The caller holds h.mu.
 func (h *planUsageHolder) usageAt(provider string, now time.Time) contract.ProviderUsage {
 	held := h.readings[provider]
@@ -175,12 +191,13 @@ func bridgeInitializeParams() map[string]any {
 	}
 }
 
-// refreshPlanUsage asks this host's agents for their plan usage, unless one was
-// asked inside the minute (decision 3). It is what the route calls.
+// RefreshPlanUsage asks this host's agents for their plan usage, unless one was
+// asked inside the minute (decision 3). It is what the route calls, and what
+// the factory calls while it has turns running on a provider (plan 4).
 //
 // A failed ask leaves the last good reading in place with the error beside it:
 // the caller keeps whatever it had.
-func (f *Fleet) refreshPlanUsage(ctx context.Context) {
+func (f *Fleet) RefreshPlanUsage(ctx context.Context) {
 	if !f.planUsage.beginAsk(f.now()) {
 		return
 	}
@@ -280,6 +297,12 @@ func firstSession(sessions map[string]sessionInfo) (string, bool) {
 // when the holdings are older than a minute (decision 4). It is GET
 // /api/models/usage's whole answer.
 func (f *Fleet) PlanUsage(ctx context.Context) contract.ProviderUsageList {
-	f.refreshPlanUsage(ctx)
+	f.RefreshPlanUsage(ctx)
 	return f.planUsage.list(f.now())
+}
+
+// PlanUsageReading answers one provider's newest reading and whether it is
+// fresh — under ten minutes old — for the factory to plan around (decision 5).
+func (f *Fleet) PlanUsageReading(provider string) (contract.ProviderUsage, bool) {
+	return f.planUsage.reading(provider, f.now())
 }

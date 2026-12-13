@@ -273,3 +273,41 @@ func TestModelsUsageSkipsAStoppedChild(t *testing.T) {
 		t.Fatalf("a stopped child was asked %d times, want 0", len(calls))
 	}
 }
+
+// TestRefreshPlanUsageInsideTheMinuteDoesNothing pins decision 3's second
+// caller: the factory's refresh and the route share one ask a minute.
+func TestRefreshPlanUsageInsideTheMinuteDoesNothing(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 5, 0, 0, time.UTC)
+	_, f, agent := planUsageFleet(t, &now)
+	agent.results["config/provider_usage"] = map[string]any{"providers": []map[string]any{}}
+
+	f.RefreshPlanUsage(context.Background())
+	f.RefreshPlanUsage(context.Background())
+	if calls := agent.calls("config/provider_usage"); len(calls) != 1 {
+		t.Fatalf("config/provider_usage sent %d times, want 1", len(calls))
+	}
+}
+
+// TestPlanUsageReadingReportsStaleness pins decision 5: the factory is told
+// whether the reading it is handed is fresh, so a stale one never makes it wait
+// on a reset that already happened.
+func TestPlanUsageReadingReportsStaleness(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 5, 0, 0, time.UTC)
+	_, f, agent := planUsageFleet(t, &now)
+	agent.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{usageReading("codex", "2026-12-13T10:04:00Z", 0.5)},
+	}
+	f.RefreshPlanUsage(context.Background())
+
+	if _, fresh := f.PlanUsageReading("codex"); !fresh {
+		t.Fatal("a reading a minute old was reported as stale")
+	}
+	if _, fresh := f.PlanUsageReading("ghost"); fresh {
+		t.Fatal("a provider with no reading was reported as fresh")
+	}
+
+	now = now.Add(planUsageFresh)
+	if _, fresh := f.PlanUsageReading("codex"); fresh {
+		t.Fatalf("a reading %v old was reported as fresh", planUsageFresh)
+	}
+}

@@ -540,6 +540,16 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// completes, closes or stops corrects the entry that began it
 	// (backlog_reconcile.go).
 	c.SetItemObserver(f.observeFactoryItem)
+	// The factory plans around its providers' subscription plans: the holder is
+	// this fleet's, so it is wired here, and the controller only ever asks it
+	// (factory_provider_usage.go, subscription usage plan 4).
+	c.SetPlanUsage(factoryPlanUsage{
+		reading: f.PlanUsageReading,
+		list: func() contract.ProviderUsageList {
+			return f.planUsage.list(f.now())
+		},
+		refresh: f.RefreshPlanUsage,
+	})
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.

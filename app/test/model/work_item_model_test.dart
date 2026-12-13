@@ -1312,4 +1312,50 @@ void main() {
       expect(nextStepNote('', 0), isNull);
     });
   });
+
+  test('a provider hold says which provider and when it resets', () {
+    final item = factoryItem(state: 'queued');
+    final hold = FactoryHold(
+      reason: 'provider_limit',
+      step: 'spawn',
+      provider: 'ollama-cloud',
+      until: '2026-12-13T14:00:00Z',
+    );
+    // The Studio's existing hold display: the words name the provider, and the
+    // reset in the reader's own zone (subscription usage plan 4 decision 7).
+    final words = heldWords(hold);
+    expect(words, startsWith("Waiting for ollama-cloud's limit to reset at "));
+    expect(endStateWord(item, held: true, hold: hold), words);
+    expect(heldWords(hold), isNot(heldForUpdateWords));
+  });
+
+  test('a hold with no reset names the provider and no time', () {
+    final hold = FactoryHold(
+      reason: 'provider_limit',
+      step: 'spawn',
+      provider: 'ollama-cloud',
+      until: '0001-01-01T00:00:00Z',
+    );
+    expect(heldWords(hold), "Waiting for ollama-cloud's limit to reset");
+  });
+
+  test('a daemon update keeps its own words, and no hold says nothing', () {
+    final item = factoryItem(state: 'queued');
+    final update = FactoryHold(
+      reason: 'daemon_update',
+      step: 'publish',
+      until: '0001-01-01T00:00:00Z',
+    );
+    expect(heldWords(update), heldForUpdateWords);
+    expect(endStateWord(item, held: true, hold: update), heldForUpdateWords);
+    // A reason this build does not know still reads as a hold, never as
+    // nothing: the item is waiting either way.
+    final unknown = FactoryHold(
+      reason: 'a_kind_from_a_newer_bridge',
+      step: 'publish',
+      until: '0001-01-01T00:00:00Z',
+    );
+    expect(heldWords(unknown), heldForUpdateWords);
+    expect(endStateWord(item, held: false), isNull);
+  });
 }

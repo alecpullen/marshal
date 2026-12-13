@@ -2242,6 +2242,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         host,
         item,
         held: widget.factory?.isHeld(host, id) ?? false,
+        hold: widget.factory?.holdOf(host, id),
       );
     }
     // A session the bridge's index lists is a thread of its own (P7). The two
@@ -2888,6 +2889,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         queueHost: queueHost,
         health: health,
         heldItems: widget.factory?.heldItems ?? const {},
+        holds: widget.factory?.holds ?? const {},
       );
       final (state, detail) = _floorState(
         store,
@@ -4405,6 +4407,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       item,
       items: widget.factory.items(host: host),
       held: widget.factory.isHeld(host, item.id),
+      hold: widget.factory.holdOf(host, item.id),
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store.statusOf(host, item.id),
@@ -4733,6 +4736,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
           widget.host,
           item,
           held: factory?.isHeld(widget.host, item.id) ?? false,
+          hold: factory?.holdOf(widget.host, item.id),
         ),
     ];
     // A factory worker is not an independent agent (F6 decision 13).
@@ -5077,6 +5081,7 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       host,
       item,
       held: order.held,
+      hold: order.hold,
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store?.statusOf(host, item.id),

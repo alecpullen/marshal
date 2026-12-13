@@ -28,6 +28,7 @@ class FloorOrderSummary {
     required this.summaryStatus,
     required this.dag,
     this.held = false,
+    this.hold,
   });
 
   final String host;
@@ -46,9 +47,14 @@ class FloorOrderSummary {
   final ThreadStatus summaryStatus;
   final FloorDag dag;
 
-  /// Whether a daemon update holds the order's next step: it is waiting for
-  /// the update, and nothing is running for it.
+  /// Whether a hold keeps the order's next step from starting: it is waiting,
+  /// and nothing is running for it.
   final bool held;
+
+  /// What holds it, when something does: a daemon update, or a model provider's
+  /// plan window with the provider and the time it resets (subscription usage
+  /// plan 4 decision 7).
+  final FactoryHold? hold;
 }
 
 /// One lane of the host's queue as the rack draws it (queue spec §8): the
@@ -414,6 +420,7 @@ FloorModel buildFloorModel({
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
+  Map<(String, String), FactoryHold> holds = const {},
 }) {
   final activeItems = [
     for (final entry in items)
@@ -463,6 +470,7 @@ FloorModel buildFloorModel({
         entry.host,
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
+        hold: holds[(entry.host, entry.item.id)],
         wait: queueHost == null || entry.host == queueHost
             ? waitOf[entry.item.id]
             : null,
@@ -729,6 +737,7 @@ FloorOrderSummary _summarize(
   String host,
   FactoryItem item, {
   required bool held,
+  FactoryHold? hold,
   QueueRow? wait,
   required String Function(String) title,
 }) {
@@ -761,6 +770,7 @@ FloorOrderSummary _summarize(
       status,
       held,
       wait == null ? null : _queueReason(wait, title),
+      hold,
     ),
     summaryStatus:
         stage == Stage.checks &&
@@ -770,6 +780,7 @@ FloorOrderSummary _summarize(
         : status,
     dag: dag,
     held: held,
+    hold: hold,
   );
 }
 
@@ -784,8 +795,9 @@ String _summaryLabel(
   Stage stage,
   ThreadStatus status,
   bool held,
-  String? waitWords,
-) {
+  String? waitWords, [
+  FactoryHold? hold,
+]) {
   final decision = item.decision;
   if (decision != null) {
     final question = decision.question.trim();
@@ -810,8 +822,11 @@ String _summaryLabel(
     final receipt = completionReceiptOf(item);
     if (receipt != null) return receipt.merged ? 'Merged' : 'Complete';
   }
-  if (held && endStateWord(item, held: true) == heldForUpdateWords) {
-    return heldForUpdateWords;
+  if (held) {
+    final words = heldWords(hold);
+    if (endStateWord(item, held: true, hold: hold) == words) {
+      return words;
+    }
   }
   // An order the scheduler holds back says why, not the stage it is at:
   // "Reviewing" on an order whose reviewer has finished and whose implementer

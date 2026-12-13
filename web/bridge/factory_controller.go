@@ -2181,6 +2181,15 @@ type FactoryController struct {
 	// without filling a disk, and so a platform that cannot answer reports
 	// unknown rather than zero. Nil is the platform default.
 	diskSpace func(path string) (free, total int64, ok bool)
+	// planUsageMu guards planUsage, the seam the factory reads a provider's
+	// subscription-plan usage through (factory_provider_usage.go). It is its own
+	// lock because the seam is read from paths that already hold mu.
+	planUsageMu sync.Mutex
+	// planUsage is plan 2's holder, answering a provider's newest reading and
+	// whether it is fresh, every reading this host holds, and an ask for new
+	// ones. A zero value is a host with no reader, and the factory then plans
+	// exactly as it did before this design (plan 4 decision 5).
+	planUsage factoryPlanUsage
 }
 
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
@@ -3104,6 +3113,12 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// scheduler works from a fresh one: a retargeted item is its next step, not
 	// a version conflict the tick has to swallow.
 	items = c.store.List()
+	// A worker turn running on a provider keeps that provider's reading fresh:
+	// the hold that stops the next turn has to see the window climb, not the
+	// reading from before the turn started (subscription usage design U6, plan 4
+	// decision 6). The ask runs beside the tick and is rationed by the holder, so
+	// a host with no subscription provider pays nothing for it.
+	c.askPlanUsage(ctx, items)
 	// A delegated turn whose children settled takes its one continuation. The
 	// journal is written first — prepared, then dispatched — and the prompt is
 	// last, so a crash between the two writes is visible to the recovery path
@@ -3560,6 +3575,14 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 					// is sent when the pause lifts (factory_provider_limits.go).
 					return nil
 				}
+				if _, held := c.providerHeld(i, e.Kind); held {
+					// The provider's plan is too full to start the turn on, so it
+					// waits for the window that is full to reset rather than
+					// spending the turn on a refusal (factory_provider_usage.go,
+					// plan 4 decision 2). A turn already running is never stopped:
+					// only the start of the next one waits.
+					return nil
+				}
 			}
 			return c.dispatchIfLaneFree(ctx, i, e)
 		}
@@ -3571,6 +3594,20 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			// or a spawn, each of which takes a lane — could run before the
 			// pause lifts. It holds no lane and asks for none, so the lanes go
 			// to work on other providers (factory_lanes.go).
+			c.clearLaneWant(i.ID)
+			c.clearPartnerWait(i.ID)
+			return nil
+		}
+		if hold, held := c.providerLimitWait(i); held {
+			// The plan of the provider the item's next worker turn would run on
+			// is at or above the host's threshold, so the step is not derived:
+			// the item holds no lane and asks for none, and the turns already
+			// running elsewhere keep theirs (plan 4 decisions 2 and 4). It is
+			// reconsidered when the window resets or a newer reading drops below
+			// the threshold, because the reading is asked for again every pass.
+			slog.Default().Info("webbridge: factory holds an item for a provider's plan",
+				"item", i.ID, "provider", hold.provider, "step", hold.step,
+				"until", hold.until.UTC().Format(time.RFC3339), "reason", factoryProviderHoldReason(hold))
 			c.clearLaneWant(i.ID)
 			c.clearPartnerWait(i.ID)
 			return nil
@@ -3735,6 +3772,13 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// never a resume: the resume reloads a checkout that already exists
 		// rather than making one.
 		diskBlocked = kind == "spawn" && !c.factoryDiskAllowsSpawn()
+		// A step whose provider's plan is too full to start a turn on is refused
+		// before the lane is taken, so the item holds none while it waits
+		// (factory_provider_usage.go, plan 4 decision 2).
+		if _, held := c.providerHeld(i, kind); held {
+			gated = true
+			return false
+		}
 		free := c.factoryLaneFree(i.ID)
 		partner := c.factoryNotAlongsideLaneHeld(i.ID) != ""
 		if free && !partner && !diskBlocked {
@@ -3765,6 +3809,9 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		case countBlocked:
 			c.noteLaneWant(i, next)
 		default:
+			// A step a provider's plan held back is not a lane wait: the item
+			// holds no lane and asks for none, so it must not hold one back from
+			// the items beside it (factory_provider_usage.go, decision 2).
 			c.clearLaneWant(i.ID)
 		}
 		// A partner holding a lane is a reason of its own, and the queue
@@ -3990,6 +4037,12 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 			if _, _, waiting := c.providerWait(item); waiting {
 				// The continuation's provider is paused; it is sent when the
 				// pause lifts.
+				continue
+			}
+			if _, held := c.providerHeld(item, e.Kind); held {
+				// The continuation spends a turn on a provider whose plan is too
+				// full to start one; it is sent when the window resets or a
+				// reading drops below the threshold (plan 4 decision 2).
 				continue
 			}
 			started, err := c.startContinuation(ctx, item, e)

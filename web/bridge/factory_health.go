@@ -85,6 +85,12 @@ func (c *FactoryController) Health() FactoryHealth {
 	if pauses := c.providerPauses(); len(pauses) > 0 {
 		out.ProviderPauses = pauses
 	}
+	// The providers a fresh reading holds the factory off are read after obsMu
+	// is released: the holder is the fleet's, and it is never asked for under
+	// this controller's observation lock.
+	if holds := c.providerHolds(); len(holds) > 0 {
+		out.ProviderHolds = holds
+	}
 	return out
 }
 

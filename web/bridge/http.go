@@ -391,10 +391,11 @@ func socketOnly(path string) bool {
 	}
 	switch path {
 	case attachPath, pinPath, daemonRestartPath, daemonHostsPath, marshalEnrollPath,
-		// The durable restart's two mutations: a drain is the daemon owner's
+		// The durable restart's mutations: a drain is the daemon owner's
 		// decision, so a request forwarded from the network never carries one
-		// (plan 5 task 1).
-		daemonDrainStartPath, daemonDrainWithdrawPath:
+		// (plan 5 task 1). A supersede retargets a waiting drain, which is the
+		// same decision (R7).
+		daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath:
 		return true
 	}
 	_, ok := agentAttachID(path)
@@ -559,6 +560,12 @@ func (s *Server) SocketHandler() http.Handler {
 		}
 		if r.URL.Path == daemonDrainWithdrawPath {
 			s.withdrawDrain(w, r)
+			return
+		}
+		if r.URL.Path == daemonDrainSupersedePath {
+			// Retargeting a waiting drain is the third mutation of the same
+			// decision, and the socket serves it for the same reason (R7).
+			s.supersedeDrain(w, r)
 			return
 		}
 		if r.URL.Path == daemonHostsPath {

@@ -110,7 +110,7 @@ FloorModel fiveStageFloor({
   );
 }
 
-Future<Map<_CardKey, OrderCard>> pumpCards(
+Future<Map<_CardKey, OrderCard>> _pumpCards(
   WidgetTester tester,
   FloorModel model, {
   void Function(String host, String itemId)? onSelectOrder,
@@ -359,15 +359,15 @@ void main() {
 
   testWidgets('one update keeps neighbouring cards', (tester) async {
     final floor = twoOrderFloor('First ask');
-    final first = await pumpCards(tester, floor);
-    final repeated = await pumpCards(tester, floor);
+    final first = await _pumpCards(tester, floor);
+    final repeated = await _pumpCards(tester, floor);
 
     expect(repeated.length, 2);
     for (final entry in first.entries) {
       expect(repeated[entry.key], same(entry.value));
     }
 
-    final changed = await pumpCards(tester, twoOrderFloor('Second ask'));
+    final changed = await _pumpCards(tester, twoOrderFloor('Second ask'));
     final changedKey = ('host-a', 'wo-a');
     final neighbourKey = ('host-b', 'wo-b');
     expect(changed[changedKey], isNot(same(first[changedKey])));
@@ -436,7 +436,7 @@ void main() {
 
   testWidgets('same ID on two hosts', (tester) async {
     (String, String)? tapped;
-    final cards = await pumpCards(
+    final cards = await _pumpCards(
       tester,
       duplicateIdFloor(newerHost: 'host-a'),
       onSelectOrder: (host, id) => tapped = (host, id),
@@ -458,11 +458,11 @@ void main() {
   });
 
   testWidgets('selection invalidates both cards', (tester) async {
-    final first = await pumpCards(
+    final first = await _pumpCards(
       tester,
       duplicateIdFloor(newerHost: 'host-a'),
     );
-    final second = await pumpCards(
+    final second = await _pumpCards(
       tester,
       duplicateIdFloor(newerHost: 'host-b'),
     );

@@ -145,11 +145,6 @@ _ShellCardId _shellCardId(OrderCard card) =>
 List<OrderCard> _shellCards(WidgetTester tester) =>
     tester.widgetList<OrderCard>(find.byType(OrderCard)).toList();
 
-Map<String, PipelineBay> _shellBays(WidgetTester tester) => {
-  for (final bay in tester.widgetList<PipelineBay>(find.byType(PipelineBay)))
-    bay.label: bay,
-};
-
 Future<void> _sendQuietDelta(
   WidgetTester tester,
   ModelFixture fixture,

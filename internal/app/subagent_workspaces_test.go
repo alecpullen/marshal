@@ -118,7 +118,7 @@ func newWorkspaceFixture(t *testing.T, root string, mutate func(*config.Config, 
 	pol := policy.NewEngine(&cfg, nil)
 	pol.WithRegistry(parentReg)
 
-	factory, _ := buildSubagentFactoryWithLock(cfg, parent, nil, parentReg, pol, "m", nil, nil, database, 0, pricing.ModelPricing{}, &swarm.WriteLock{}, opts, nil, nil)
+	factory, _ := buildSubagentFactoryWithLock(cfg, parent, nil, parentReg, pol, "m", nil, nil, database, 0, pricing.ModelPricing{}, false, &swarm.WriteLock{}, opts, nil, nil)
 	return &workspaceFixture{
 		cfg:       cfg,
 		parent:    parent,

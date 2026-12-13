@@ -1,7 +1,10 @@
 package contract
 
 import (
+	"bytes"
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -113,6 +116,73 @@ func TestFactoryRoundReplaysWithoutAcceptance(t *testing.T) {
 	}
 	if decoded.Provenance != nil {
 		t.Fatalf("an acceptance without provenance decoded %+v", decoded.Provenance)
+	}
+}
+
+// TestFactoryItemReplaysWithoutDelivery pins delivery as additive on the item
+// and on the command. Both are journalled, so a record written before the
+// delivery choice existed has to marshal to exactly the bytes it always did:
+// the field is a pointer, omitted when there is none, and a record carrying one
+// round-trips.
+func TestFactoryItemReplaysWithoutDelivery(t *testing.T) {
+	legacyItem, err := json.Marshal(FactoryItem{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(legacyItem), `"delivery"`) {
+		t.Fatalf("an item that made no choice wrote a delivery key: %s", legacyItem)
+	}
+	var item FactoryItem
+	if err := json.Unmarshal(legacyItem, &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.Delivery != nil {
+		t.Fatalf("an item without the field decoded %+v", item.Delivery)
+	}
+	encoded, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(encoded, legacyItem) {
+		t.Fatalf("replay changed the bytes:\n got %s\nwant %s", encoded, legacyItem)
+	}
+	item.Delivery = &FactoryDeliveryRecord{Choice: "new_pr", Brief: "keep going", At: time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC), Branch: "marshal/factory/x-r2"}
+	encoded, err = json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"delivery":{"choice":"new_pr","brief":"keep going","at":"2026-05-10T12:00:00Z","branch":"marshal/factory/x-r2"}`
+	if !strings.Contains(string(encoded), want) {
+		t.Fatalf("an item with a delivery record wrote %s, want it to carry %s", encoded, want)
+	}
+	var back FactoryItem
+	if err := json.Unmarshal(encoded, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back.Delivery, item.Delivery) {
+		t.Fatalf("the delivery record round-tripped as %+v, want %+v", back.Delivery, item.Delivery)
+	}
+
+	legacyCmd, err := json.Marshal(FactoryCommand{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(legacyCmd), `"delivery"`) {
+		t.Fatalf("a command of another kind wrote a delivery key: %s", legacyCmd)
+	}
+	encoded, err = json.Marshal(FactoryCommand{Kind: "delivery_choice", Delivery: &FactoryDeliveryChoice{Choice: "finish", Brief: "done"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"delivery":{"choice":"finish","brief":"done"}`) {
+		t.Fatalf("a delivery choice command wrote %s", encoded)
+	}
+	encoded, err = json.Marshal(FactoryCommand{Kind: "delivery_choice", Delivery: &FactoryDeliveryChoice{Choice: "finish"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"delivery":{"choice":"finish"}`) {
+		t.Fatalf("a delivery choice without a brief wrote %s, want no brief key", encoded)
 	}
 }
 

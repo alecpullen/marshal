@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
+import '../client/event_stream.dart';
 import '../client/host.dart';
 import '../client/transport.dart';
 import 'expected_checks.dart';
@@ -103,6 +104,16 @@ class FactoryStore extends ChangeNotifier {
   /// in flight when a host is forgotten may finish, but it cannot write into
   /// the host that later takes the same name.
   final _flights = <Host, Map<_FactoryRead, _FactoryFlight>>{};
+
+  /// The fleet stream each host shares with the other stores. Wiring is keyed
+  /// by the host object: a forgotten host's listener must not answer for a
+  /// host later discovered under the same name.
+  final _streams = <Host, _FactoryStreamWiring>{};
+
+  /// The newest factory-item version heard from each host lifetime and item.
+  /// Equal ids on two hosts do not share a version, and a replayed frame is
+  /// not a new change.
+  final _versions = <(Host, String), int>{};
 
   /// One generation per host object for writes that fold an item into the
   /// list. A command taken out before a newer one arrives must not put the
@@ -488,6 +499,7 @@ class FactoryStore extends ChangeNotifier {
       // (factory-legibility D5).
       for (final item in items) {
         final key = _key(name, item.id);
+        _rememberVersion(owner, item.id, item.version);
         final held = _outcomes[key];
         if (held != null && item.version > held.version) {
           _outcomes.remove(key);
@@ -1183,6 +1195,7 @@ class FactoryStore extends ChangeNotifier {
         ? [...held, item]
         : [for (var i = 0; i < held.length; i++) i == at ? item : held[i]];
     _items[host] = List.unmodifiable(next);
+    _rememberVersion(owner ?? _ownerOf(host), item.id, item.version);
     _loaded.add(host);
     _lastRead[host] = _now();
     _failure.remove(host);
@@ -1224,9 +1237,113 @@ class FactoryStore extends ChangeNotifier {
     return null;
   }
 
-  /// Releases a forgotten host's flights. The reads themselves cannot be
-  /// cancelled, but their generations are gone, so their answers cannot reach
-  /// a host later discovered under the same name.
+  /// Remembers the newest version this host lifetime has reported for [id].
+  /// A snapshot and a stream frame both move it; a replayed older frame does
+  /// not ask for another read.
+  void _rememberVersion(Host? owner, String id, int version) {
+    if (owner == null) return;
+    final key = (owner, id);
+    final held = _versions[key] ?? 0;
+    if (version > held) _versions[key] = version;
+  }
+
+  int _knownVersion(Host owner, String id) {
+    final held = _versions[(owner, id)] ?? 0;
+    final item = byId(owner.name, id);
+    return item != null && item.version > held ? item.version : held;
+  }
+
+  /// Follows one host's fleet stream. The other stores read the same stream;
+  /// a factory frame belongs to the host whose bridge sent it, never to every
+  /// host with an item of the same id.
+  void _follow(Host owner) {
+    if (_streams.containsKey(owner)) return;
+    final stream = owner.fleet;
+    final wiring = _FactoryStreamWiring(
+      events: stream.events.listen((event) {
+        _applyStreamEvent(owner, event);
+      }),
+      gaps: stream.gaps.listen((_) {
+        _scheduleReconcile(owner);
+      }),
+      state: stream.state,
+    );
+    wiring.listen = () => _streamStateChanged(owner, stream.state.value);
+    _streams[owner] = wiring;
+    wiring.state.addListener(wiring.listen!);
+  }
+
+  /// A stream that reaches live again after it was live once may have missed
+  /// frames while it was gone, so its list is reconciled. The first handshake
+  /// is left to discovery's read: otherwise a live stream adds a second list
+  /// read to the one a newly found host just started.
+  void _streamStateChanged(Host owner, StreamState now) {
+    final wiring = _streams[owner];
+    if (_disposed || wiring == null || !_isLiveHost(owner)) return;
+    final before = wiring.streamState;
+    wiring.streamState = now;
+    if (now != StreamState.live || before == StreamState.live) return;
+    if (!wiring.liveSeen) {
+      wiring.liveSeen = true;
+      return;
+    }
+    _scheduleReconcile(owner);
+  }
+
+  /// Applies one frame from a host's shared stream.
+  ///
+  /// Only a `factory_item` frame is ours. An ordinary change must name an
+  /// item and carry a positive version newer than this host has already seen;
+  /// an explicit resync names no item and asks for the whole list. Both route
+  /// to one coalesced host refresh at this step.
+  void _applyStreamEvent(Host owner, StreamEvent event) {
+    if (_disposed || !_isLiveHost(owner)) return;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(event.data);
+    } catch (_) {
+      return;
+    }
+    if (decoded is! Map<String, dynamic>) return;
+    if (decoded['kind'] != DeltaKind.deltaFactoryItem.wire) return;
+    final FactoryItemDelta delta;
+    try {
+      delta = FactoryItemDelta.fromJson(decoded);
+    } catch (_) {
+      return;
+    }
+    if (delta.resync == true) {
+      _scheduleReconcile(owner);
+      return;
+    }
+    final id = delta.itemID;
+    final version = delta.version;
+    if (id == null || id.isEmpty || version == null || version < 1) return;
+    if (version <= _knownVersion(owner, id)) return;
+    _rememberVersion(owner, id, version);
+    _scheduleReconcile(owner);
+  }
+
+  /// Coalesces every trigger from one host into a single host refresh. A
+  /// timer rather than a microtask lets a burst of frames and a replay gap
+  /// land before the read is asked for, and it can be cancelled when the host
+  /// goes away.
+  void _scheduleReconcile(Host owner) {
+    if (_disposed || !_isLiveHost(owner)) return;
+    final wiring = _streams[owner];
+    if (wiring == null) return;
+    wiring.reconcile?.cancel();
+    wiring.reconcile = Timer(Duration.zero, () {
+      wiring.reconcile = null;
+      if (_disposed || !_isLiveHost(owner)) return;
+      if (!identical(_streams[owner], wiring)) return;
+      unawaited(refresh(owner.name));
+    });
+  }
+
+  /// Releases a forgotten host's flights and stream. The reads themselves
+  /// cannot be cancelled, but their generations are gone, so their answers
+  /// cannot reach a host later discovered under the same name.
   void _dropHostState(Host owner) {
     final routes = _flights.remove(owner);
     if (routes != null) {
@@ -1237,6 +1354,8 @@ class FactoryStore extends ChangeNotifier {
         if (done != null && !done.isCompleted) done.complete();
       }
     }
+    _streams.remove(owner)?.dispose();
+    _versions.removeWhere((key, _) => identical(key.$1, owner));
     _generations.remove(owner);
     _commandGenerations.remove(owner);
     _progressPending.remove(owner);
@@ -1260,6 +1379,10 @@ class FactoryStore extends ChangeNotifier {
         if (!live.contains(owner)) owner,
       for (final owner in _progressPending)
         if (!live.contains(owner)) owner,
+      for (final owner in _streams.keys)
+        if (!live.contains(owner)) owner,
+      for (final key in _versions.keys)
+        if (!live.contains(key.$1)) key.$1,
     };
     for (final owner in stale) {
       _dropHostState(owner);
@@ -1294,6 +1417,9 @@ class FactoryStore extends ChangeNotifier {
       _items[owner.name] = const [];
       added = true;
     }
+    for (final owner in _hosts.hosts) {
+      _follow(owner);
+    }
     if (dropped) notifyListeners();
     // In a browser the hosts are discovered after the store starts, so the
     // first read finds none. Without this, a page showed no work item until the
@@ -1321,8 +1447,45 @@ class FactoryStore extends ChangeNotifier {
     _generations.clear();
     _commandGenerations.clear();
     _progressPending.clear();
+    for (final wiring in _streams.values) {
+      wiring.dispose();
+    }
+    _streams.clear();
+    _versions.clear();
     _hosts.removeListener(_hostsChanged);
     super.dispose();
+  }
+}
+
+/// The one factory reader on a host's shared fleet stream.
+class _FactoryStreamWiring {
+  _FactoryStreamWiring({required this.events, required this.gaps, required this.state})
+    : streamState = state.value,
+      liveSeen = state.value == StreamState.live;
+
+  final StreamSubscription<StreamEvent> events;
+  final StreamSubscription<void> gaps;
+  final ValueListenable<StreamState> state;
+
+  /// The store's listener on [state], kept so it can be taken off again.
+  VoidCallback? listen;
+
+  /// The stream's state as of the last notification.
+  StreamState streamState;
+
+  /// Whether this stream has already reached live. The first handshake is
+  /// covered by the discovery read; only a later return is a reconciliation.
+  bool liveSeen;
+
+  /// One pending coalesced host refresh.
+  Timer? reconcile;
+
+  void dispose() {
+    reconcile?.cancel();
+    events.cancel();
+    gaps.cancel();
+    final listen = this.listen;
+    if (listen != null) state.removeListener(listen);
   }
 }
 

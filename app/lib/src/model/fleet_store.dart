@@ -260,6 +260,11 @@ class FleetStore extends ChangeNotifier {
     return null;
   }
 
+  /// Whether [owner] is still the host behind its name. A bridge callback
+  /// queued before a host was forgotten must not write into the one later
+  /// discovered under the same name.
+  bool _isCurrentOwner(Host owner) => identical(_ownerOf(owner.name), owner);
+
   /// The hosts a read covers, in discovery order.
   Iterable<String> _names(String? host) =>
       host != null ? [host] : [for (final owner in _registry.hosts) owner.name];
@@ -269,6 +274,7 @@ class FleetStore extends ChangeNotifier {
   /// daemon uninstalled — takes everything held for it with it, exactly as the
   /// registry drops the host itself (spec D9).
   void _hostsChanged() {
+    if (_disposed) return;
     var changed = false;
     final listed = {for (final owner in _registry.hosts) owner.name};
     for (final name in _states.keys.toList(growable: false)) {
@@ -277,7 +283,8 @@ class FleetStore extends ChangeNotifier {
       // is gone must not reach the store, or it would re-create the state this
       // drops, and rows nothing can update again would come back.
       _wiring.remove(name)?.dispose();
-      _states.remove(name);
+      final removed = _states.remove(name);
+      removed?.invalidate();
       changed = true;
     }
     for (final owner in _registry.hosts) {
@@ -302,14 +309,19 @@ class FleetStore extends ChangeNotifier {
     final stream = owner.fleet;
     final wiring = _HostWiring(
       events: stream.events.listen((event) {
+        if (_disposed || !_isCurrentOwner(owner)) return;
         _applyDelta(owner.name, event);
       }),
       gaps: stream.gaps.listen((_) {
+        if (_disposed || !_isCurrentOwner(owner)) return;
         unawaited(refresh(owner.name));
       }),
       state: stream.state,
     );
-    wiring.listen = () => _followState(owner.name, stream.state.value);
+    wiring.listen = () {
+      if (_disposed || !_isCurrentOwner(owner)) return;
+      _followState(owner.name, stream.state.value);
+    };
     _wiring[owner.name] = wiring;
     wiring.state.addListener(wiring.listen!);
     if (wiring.streamState != StreamState.connecting) {
@@ -320,7 +332,10 @@ class FleetStore extends ChangeNotifier {
       // HTTP reads still work when a proxy delays or refuses the stream.
       wiring.bootstrap = Timer(
         const Duration(milliseconds: 250),
-        () => unawaited(refresh(owner.name)),
+        () {
+          if (_disposed || !_isCurrentOwner(owner)) return;
+          unawaited(refresh(owner.name));
+        },
       );
     }
   }
@@ -353,6 +368,10 @@ class FleetStore extends ChangeNotifier {
     if (decoded is! Map<String, dynamic>) return;
     final kind = decoded['kind'];
     if (kind is! String) return;
+    // A factory item names no agent row. FactoryStore follows this same
+    // stream for it; parsing it as a FleetDelta would wake every listener
+    // here for a change that cannot change the fleet.
+    if (kind == DeltaKind.deltaFactoryItem.wire) return;
     final state = _state(host);
     try {
       switch (kind) {
@@ -772,6 +791,10 @@ class FleetStore extends ChangeNotifier {
       wiring.dispose();
     }
     _wiring.clear();
+    for (final state in _states.values) {
+      state.invalidate();
+    }
+    _states.clear();
     super.dispose();
   }
 }
@@ -857,6 +880,22 @@ class _HostState {
   /// The projects a delta removed after [since].
   Set<String> removedAfter(int since) =>
       removedSeq > since ? removedProjects : const {};
+
+  /// Discards work still pending for a host that is gone or a store that is
+  /// disposed. A read already in flight carries one of these counters and
+  /// drops its answer rather than writing back to state no one can see.
+  void invalidate() {
+    generation++;
+    agentsReads++;
+    sessionsReads++;
+    budgetReads++;
+    agentsRefetching = false;
+    agentsRefetchPending = false;
+    agentsRefetchFrom.clear();
+    sessionsRefetching = false;
+    sessionsRefetchPending = false;
+    sessionsRefetchRoots.clear();
+  }
 }
 
 /// The listeners one host's stream has in the store.

@@ -2044,4 +2044,191 @@ void main() {
     expect(factory.failure('local'), isNull);
     expect(factory.healthOf('local'), same(before));
   });
+
+  test('one host receives factory change', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'shared', version: 1)],
+      ),
+      FixtureHost(
+        name: 'studio',
+        kind: HostKind.server,
+        projects: [project('/home/u/beta')],
+        factoryItems: [
+          factoryItem(id: 'shared', version: 1, project: '/home/u/beta'),
+        ],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh();
+    final localReads = itemReads(fixture, 'local');
+    final studioReads = itemReads(fixture, 'studio');
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'shared', version: 2).toJson()],
+    });
+    // A malformed frame, an unrelated kind, a missing id and a bad version
+    // are all left with the other stores. None asks either host for items.
+    fixture.frames['local']!.write('data: not json\n\n');
+    fixture.delta('local', {
+      'kind': 'activity',
+      'sessionId': 'a-1',
+      'activity': 'working',
+    });
+    fixture.delta('local', {'kind': 'factory_item', 'version': 9});
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'shared',
+      'version': 0,
+    });
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'shared',
+      'version': 2,
+    });
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'shared',
+      'version': 2,
+    });
+    await eventually(() => factory.byId('local', 'shared')?.version == 2);
+    await settle();
+
+    expect(factory.byId('local', 'shared')?.version, 2);
+    expect(factory.byId('studio', 'shared')?.version, 1);
+    expect(itemReads(fixture, 'local'), localReads + 1);
+    expect(itemReads(fixture, 'studio'), studioReads);
+  });
+
+  test('factory gap resyncs just once', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh();
+    final before = itemReads(fixture, 'local');
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 2).toJson()],
+    });
+
+    // Both gaps and explicit resync frames ask for the same reconciliation;
+    // a burst of them is one host read, not one read per frame.
+    fixture.overflow('local');
+    fixture.overflow('local');
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 2,
+    });
+    fixture.delta('local', {'kind': 'factory_item', 'resync': true});
+    await eventually(() => factory.byId('local', 'item-1')?.version == 2);
+    await settle();
+
+    expect(itemReads(fixture, 'local'), before + 1);
+  });
+
+  test('legacy bridge still polls', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(
+      fixture.registry,
+      now: fixture.clock.now,
+      wait: fixture.clock.wait,
+    );
+    addTearDown(factory.dispose);
+
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await settle();
+    expect(itemReads(fixture, 'local'), 1);
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 2).toJson()],
+    });
+    fixture.clock.advance(factory.activePoll);
+    await settle();
+
+    expect(itemReads(fixture, 'local'), 2);
+    expect(factory.byId('local', 'item-1')?.version, 2);
+  });
+
+  test('reconnect and replaced host', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh();
+    final before = itemReads(fixture, 'local');
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 2).toJson()],
+    });
+
+    // The first live handshake belongs to the discovery read, not to a
+    // second reconciliation.
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+    await settle();
+    expect(itemReads(fixture, 'local'), before);
+
+    await fixture.frames['local']!.end();
+    await eventually(
+      () => fixture.store.reach('local') == HostReach.unreachable,
+    );
+    fixture.frames['local']!
+      ..reopen()
+      ..write(': hb\n\n');
+    fixture.clock.advance(const Duration(seconds: 2));
+    await eventually(() => factory.byId('local', 'item-1')?.version == 2);
+    await settle();
+    final afterReconnect = itemReads(fixture, 'local');
+    expect(afterReconnect, before + 1);
+
+    // A forgotten host takes its wiring with it; a host discovered again
+    // under the same name is a new lifetime and is followed afresh.
+    await fixture.frames['local']!.end();
+    fixture.frames['local']!.reopen();
+    final oldHost = fixture.registry.hosts.single;
+    fixture.registry.forget('local');
+    await settle();
+    expect(factory.items(host: 'local'), isEmpty);
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 3).toJson()],
+    });
+    await fixture.registry.discover();
+    expect(fixture.registry.hosts.single, isNot(same(oldHost)));
+    await factory.refresh();
+    expect(factory.byId('local', 'item-1')?.version, 3);
+    final afterReplace = itemReads(fixture, 'local');
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 4).toJson()],
+    });
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 4,
+    });
+    await eventually(() => factory.byId('local', 'item-1')?.version == 4);
+    await settle();
+    expect(itemReads(fixture, 'local'), afterReplace + 1);
+  });
 }

@@ -24,7 +24,10 @@ def measure(page, url, renderer, reload):
             page.goto(url, wait_until="domcontentloaded")
         page.wait_for_function("Number.isFinite(window.firstFlutterFrame)")
         page.locator("flt-semantics-placeholder").evaluate("(node) => node.click()")
-        page.get_by_role("group", name=re.compile(r"^Factory floor")).wait_for()
+        # The Queue tab exists only on the Factory floor, so it is both the
+        # floor's readiness marker and the control this benchmark presses. The
+        # floor's own sections do not resolve by accessible name: they are
+        # unlabelled wrapper groups whose names come from their text content.
         queue = page.get_by_role("button", name=re.compile(r"^Queue \d+$"))
         queue.wait_for()
 

@@ -5,6 +5,44 @@ The benchmark compares the current JavaScript/CanvasKit release against Flutter'
 floor on an empty, isolated local daemon and selects the Queue tab. The
 benchmark is an opt-in developer tool.
 
+## Results
+
+One Linux host (7.3.4), Flutter 3.50.0 (framework `ab2912035e`, release builds),
+Chromium 159.0.8154.6 driven by Playwright 1.66.0, both builds served on
+loopback with no proxy, no compression and no simulated latency. Five
+cold/reload pairs per build, build order alternated. Values are medians with
+the observed range.
+
+| Measurement | JS / CanvasKit | WASM / Skwasm | Difference |
+| --- | --- | --- | --- |
+| Cold first frame (ms) | 483.4 (481.5–488.4) | 219.8 (218.4–224.0) | −54.5% |
+| Reload first frame (ms) | 248.4 (238.8–250.4) | 140.3 (136.3–163.3) | −43.5% |
+| Cold Queue interaction (ms) | 27.0 (24.1–28.5) | 15.0 (14.5–15.3) | −44.4% |
+| Reload Queue interaction (ms) | 28.5 (27.7–29.8) | 15.9 (15.1–17.6) | −44.2% |
+| Cold transfer (KiB) | 11 067.8 | 8 959.2 | −19.0% |
+
+The WebAssembly build reached its first frame in less than half the time of the
+JavaScript build, on both a cold navigation and a warm reload, and the two
+largest downloads shrank from 9.4 MiB to 7.3 MiB:
+
+| Build | App binary | Renderer engine |
+| --- | --- | --- |
+| JS / CanvasKit | `/main.dart.js` 4 251.6 KiB | `/canvaskit/chromium/canvaskit.wasm` 5 335.5 KiB |
+| WASM / Skwasm | `/main.dart.wasm` 3 941.6 KiB | `/canvaskit/skwasm.wasm` 3 527.4 KiB |
+
+A reload transferred about 28 KiB of the 46–48 requests in both builds — the
+rest came from the HTTP cache — so the reload column compares warm startups of
+comparable cache state, and the cold column is the one that reflects a first
+visit.
+
+Every sample reported `crossOriginIsolated: false`, and the loader selected
+`/canvaskit/skwasm.wasm`. That is the single-threaded Skwasm variant: the
+default webbridge listener serves without the isolation headers, so a threaded
+build was not exercised here. One interaction on an empty floor is a narrow
+proxy for input latency, and this is one machine on loopback, so these numbers
+compare the two release artifacts against each other rather than predicting a
+particular network.
+
 ## Reproduce
 
 From the repository root, build both variants with the same Flutter SDK and

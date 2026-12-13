@@ -919,12 +919,14 @@ class FactoryStore extends ChangeNotifier {
     if (pending != null && !next.isBefore(pending)) return;
     _nextPollAt = next;
     final epoch = _pollEpoch;
-    unawaited(_wait(delay).then((_) {
-      if (_disposed || epoch != _pollEpoch) return;
-      if (_nextPollAt != next) return;
-      _nextPollAt = null;
-      unawaited(refresh());
-    }));
+    unawaited(
+      _wait(delay).then((_) {
+        if (_disposed || epoch != _pollEpoch) return;
+        if (_nextPollAt != next) return;
+        _nextPollAt = null;
+        unawaited(refresh());
+      }),
+    );
   }
 
   String _requestID() =>

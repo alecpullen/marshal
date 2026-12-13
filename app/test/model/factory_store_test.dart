@@ -907,12 +907,8 @@ void main() {
   /// A store over one host whose item-list replies wait on [gate]. Both the
   /// read that is in flight and the next one count, so a restart can be held
   /// back until the test has stopped or restarted the store.
-  Future<(
-    ModelFixture,
-    HeldItemsTransport,
-    Completer<void>,
-    FactoryStore,
-  )> heldFixture() async {
+  Future<(ModelFixture, HeldItemsTransport, Completer<void>, FactoryStore)>
+  heldFixture() async {
     final fixture = await ModelFixture.start([
       FixtureHost(
         name: 'local',
@@ -926,7 +922,11 @@ void main() {
     );
     final registry = HostRegistry(
       discovery: () async => [
-        HostSpec(name: 'local', kind: HostKind.local, client: BridgeClient(held)),
+        HostSpec(
+          name: 'local',
+          kind: HostKind.local,
+          client: BridgeClient(held),
+        ),
       ],
       fleetFor: (_) => fixture.registry.hosts.single.fleet,
     );
@@ -952,7 +952,11 @@ void main() {
     gate.complete();
     await settle();
 
-    expect(factory.loaded('local'), isTrue, reason: 'the read in flight is kept');
+    expect(
+      factory.loaded('local'),
+      isTrue,
+      reason: 'the read in flight is kept',
+    );
     fixture.clock.advance(factory.activePoll + factory.idlePoll);
     await settle();
     expect(held.itemRequests, 1, reason: 'a stopped store arms no next read');
@@ -1078,7 +1082,11 @@ void main() {
 
     fixture.clock.advance(const Duration(milliseconds: 4999));
     await settle();
-    expect(itemReads(fixture, 'local'), 1, reason: 'five seconds have not passed');
+    expect(
+      itemReads(fixture, 'local'),
+      1,
+      reason: 'five seconds have not passed',
+    );
 
     fixture.clock.advance(const Duration(milliseconds: 1));
     await settle();
@@ -1143,7 +1151,11 @@ void main() {
     factory.start();
     fixture.clock.advance(Duration.zero);
     await settle();
-    expect(factory.hasActiveItems, isFalse, reason: 'a plain ready item is idle');
+    expect(
+      factory.hasActiveItems,
+      isFalse,
+      reason: 'a plain ready item is idle',
+    );
     expect(itemReads(fixture, 'local'), 1);
 
     fixture.bridges['local']!.reply(
@@ -1167,11 +1179,7 @@ void main() {
     expect(factory.hasActiveItems, isTrue);
     fixture.serve('local', '/api/factory/items', {
       'items': [
-        factoryItem(
-          id: 'item-1',
-          state: 'implementing',
-          version: 2,
-        ).toJson(),
+        factoryItem(id: 'item-1', state: 'implementing', version: 2).toJson(),
       ],
     });
 

@@ -28,6 +28,7 @@ import '../../model/place_host.dart'
     show OwnerRead, OwnerResolution, OwnerState, placeHost, resolveOwner;
 import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
+import '../../model/plan_usage_model.dart';
 import '../../model/plan_progress.dart';
 import '../../model/plan_snapshot.dart';
 import '../../model/project_model.dart';
@@ -73,6 +74,7 @@ import '../kit/kit.dart';
 import '../marshal/marshal_place.dart';
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
+import '../shared/plan_usage.dart' show PlanUsageScope;
 import '../pulls/fix_control.dart';
 import '../pulls/merge_control.dart';
 import '../pulls/send_back_control.dart';
@@ -866,6 +868,7 @@ class Studio extends StatefulWidget {
     this.settingsFor,
     this.onNavigation,
     this.signals,
+    this.plans,
     this.density = Density.comfortable,
     this.initialPlace = const Place.floor(),
     this.startPage,
@@ -1057,6 +1060,11 @@ class Studio extends StatefulWidget {
   /// Null leaves the Overview's Automations card with nothing to list, so a
   /// test or an embedded host that supplies none still builds.
   final SignalsStore? signals;
+
+  /// The subscription-plan readings, when this build reads them (subscription
+  /// usage design U5). The Overview warns from it, and opening the Overview
+  /// keeps its hosts reading. Null draws no warning and reads nothing.
+  final PlanUsageModel? plans;
 
   /// The density a thread opens at, as Settings' General section set it: what
   /// General picks is what a transcript starts as. A thread's own switch still
@@ -1898,7 +1906,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return _marshal(place, nav, navigation);
     }
     if (place.kind == PlaceKind.overview) {
-      return Overview(
+      final plans = widget.plans;
+      final overview = Overview(
         overview: buildOverview(
           widget.store,
           widget.inbox,
@@ -1913,6 +1922,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         automations: widget.signals?.tripped ?? const [],
         manyHosts: widget.signals?.manyHosts ?? false,
         pulls: widget.pulls?.views ?? const [],
+        // The windows near a limit come from the plan readings, not from the
+        // bridge's attention feed (subscription usage design decision 4).
+        planWarnings: plans?.warnings ?? const [],
         state: _state(widget.store),
         onSelect: navigation.go,
         onAnswer: widget.inbox.answer,
@@ -1922,6 +1934,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // selected, a selector when several could be meant, or Connect
         // repository when none is (agent-first Studio, task 2).
         onNewWork: widget.newWorkFor == null ? null : _newWork,
+      );
+      // Opening the Overview is what keeps the readings live: it is the one
+      // place that warns about every host, so it watches all of them.
+      return PlanUsageScope(
+        model: plans,
+        hosts: {for (final host in widget.store.hosts) host.name},
+        child: overview,
       );
     }
     if (place.kind == PlaceKind.inbox) {

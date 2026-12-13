@@ -105,6 +105,7 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
+import 'package:marshal_app/src/model/plan_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
@@ -580,10 +581,14 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
-Widget _overview({StateKind? state}) => Overview(
+Widget _overview({
+  StateKind? state,
+  List<PlanWarning> planWarnings = const [],
+}) => Overview(
   overview: _overviewModel(stale: state == StateKind.stale),
   now: shellNow,
   hosts: shellHosts,
+  planWarnings: planWarnings,
   pulls: [
     _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
     _pull(
@@ -1602,9 +1607,102 @@ RegistryInstall _installIn(String state) => switch (state) {
   ),
 };
 
+/// The subscription-plan readings the Connections, Usage and Overview fixtures
+/// draw (subscription usage design U5).
+///
+/// Three shapes the readers actually report: a legacy Ollama plan (two windows
+/// and no balance), a current one (a balance out of an allowance, and the month
+/// window it is spent from), and Codex's two windows. Every reading is taken
+/// four minutes ago, so it is old enough to show its age and too fresh to be
+/// stale.
+List<PlanReading> _planReadings() => [
+  PlanReading(
+    host: 'local',
+    provider: 'ollama-cloud',
+    windows: [
+      PlanWindow(
+        label: '5 hours',
+        used: .72,
+        resetAt: shellNow.add(const Duration(hours: 2, minutes: 18)),
+      ),
+      PlanWindow(
+        label: 'week',
+        used: .31,
+        resetAt: shellNow.add(const Duration(days: 3)),
+      ),
+    ],
+    observedAt: shellNow.subtract(const Duration(minutes: 4)),
+    source: 'poll',
+  ),
+  PlanReading(
+    host: 'local',
+    provider: 'ollama-cloud-pro',
+    plan: 'pro',
+    windows: [
+      PlanWindow(
+        label: 'month',
+        used: .275,
+        resetAt: shellNow.add(const Duration(days: 19)),
+      ),
+    ],
+    balances: [
+      PlanBalance(
+        label: 'included',
+        remaining: 72.5,
+        allowance: 100,
+        currency: 'USD',
+      ),
+      PlanBalance(label: 'purchased', remaining: 25, currency: 'USD'),
+    ],
+    observedAt: shellNow.subtract(const Duration(minutes: 4)),
+    source: 'poll',
+  ),
+  PlanReading(
+    host: 'local',
+    provider: 'chatgpt',
+    plan: 'plus',
+    windows: [
+      PlanWindow(
+        label: '5 hours',
+        used: .94,
+        resetAt: shellNow.add(const Duration(minutes: 41)),
+      ),
+      PlanWindow(
+        label: 'week',
+        used: .5,
+        resetAt: shellNow.add(const Duration(days: 2)),
+      ),
+    ],
+    observedAt: shellNow.subtract(const Duration(minutes: 2)),
+    source: 'response',
+  ),
+];
+
+/// The plan readings as the sections hold them, with the clock pinned to
+/// [shellNow] so an age and a reset read the same on every run.
+PlanUsageModel _plans() =>
+    PlanUsageModel.fixture(readings: _planReadings(), now: () => shellNow);
+
+/// The windows at or above 90%, as the Overview warns about them (decision 4):
+/// Codex's five-hour window, and the legacy plan's session window once it is
+/// spent. Two warnings, because two different providers are close to a limit.
+List<PlanWarning> _planWarnings() => [
+  for (final reading in _plans().readings)
+    for (final window in reading.nearLimit)
+      PlanWarning(reading: reading, window: window),
+];
+
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
-Widget _settings({int section = 0, StateKind? state}) {
+///
+/// [plans] is the subscription-plan readings the Connections and Usage
+/// sections draw (subscription usage design U5): null is a build with no plan
+/// reader, which must draw no meter at all.
+Widget _settings({
+  int section = 0,
+  StateKind? state,
+  PlanUsageModel? plans,
+}) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
     [
@@ -1897,8 +1995,12 @@ Widget _settings({int section = 0, StateKind? state}) {
           ),
         ),
       ),
-      SettingsSectionKind.connections: (state) =>
-          ConnectionsSection(model: connections, state: state),
+      SettingsSectionKind.connections: (state) => ConnectionsSection(
+        model: connections,
+        state: state,
+        host: 'local',
+        plans: plans,
+      ),
       SettingsSectionKind.models: (state) =>
           ModelsSection(model: models, state: state),
       SettingsSectionKind.agents: (state) => AgentsSection(
@@ -1914,8 +2016,12 @@ Widget _settings({int section = 0, StateKind? state}) {
           SecretsSection(model: secrets, state: state),
       SettingsSectionKind.network: (state) =>
           NetworkSection(model: network, state: state),
-      SettingsSectionKind.usage: (state) =>
-          UsageSection(model: usage, state: state),
+      SettingsSectionKind.usage: (state) => UsageSection(
+        model: usage,
+        state: state,
+        host: 'local',
+        plans: plans,
+      ),
       SettingsSectionKind.notifications: (state) =>
           NotificationsSection(model: notifications, state: state),
       SettingsSectionKind.access: (state) =>
@@ -2076,6 +2182,17 @@ final screens = <ScreenCase>[
     ready: () => _overview(),
     states: {
       for (final kind in requiredStates) kind: () => _overview(state: kind),
+    },
+  ),
+  // A plan window at or above 90% (subscription usage design decision 4): the
+  // warning names the provider, the host and the reset, and opens that host's
+  // Connections section.
+  ScreenCase(
+    name: 'overview · a plan near its limit',
+    ready: () => _overview(planWarnings: _planWarnings()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(state: kind, planWarnings: _planWarnings()),
     },
   ),
   ScreenCase(
@@ -2624,6 +2741,17 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 2, state: kind),
     },
   ),
+  // The subscription plans a host's providers report (subscription usage design
+  // U5, decision 2): a legacy two-window plan, a current one with a balance and
+  // its month window, and Codex's two windows, all drawn above the rows.
+  ScreenCase(
+    name: 'settings · connections · plans',
+    ready: () => _settings(section: 2, plans: _plans()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 2, state: kind, plans: _plans()),
+    },
+  ),
   ScreenCase(
     name: 'settings · models',
     ready: () => _settings(section: 3),
@@ -2703,6 +2831,16 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 7, state: kind),
+    },
+  ),
+  // The *Plans* group above the spend chart (decision 3): absent without a
+  // reading, present with one.
+  ScreenCase(
+    name: 'settings · usage · plans',
+    ready: () => _settings(section: 7, plans: _plans()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 7, state: kind, plans: _plans()),
     },
   ),
   ScreenCase(

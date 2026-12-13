@@ -272,11 +272,7 @@ void main() {
     await settle();
     expect(transport.requests, hasLength(1));
     expect(stream.state.value, StreamState.stopped);
-    expect(
-      clock.waits,
-      hasLength(1),
-      reason: 'no retry wait follows a stop',
-    );
+    expect(clock.waits, hasLength(1), reason: 'no retry wait follows a stop');
   });
 
   test('stop/start while an old attempt unwinds keeps the new frame', () async {
@@ -311,24 +307,26 @@ void main() {
     expect(events, hasLength(1));
   });
 
-  test('an unauthorized answer from the current attempt stops at once',
-      () async {
-    stream.start();
-    await settle();
-    final attempt = transport.requests.single;
+  test(
+    'an unauthorized answer from the current attempt stops at once',
+    () async {
+      stream.start();
+      await settle();
+      final attempt = transport.requests.single;
 
-    transport.last.addError(Unauthorized());
-    await settle();
-    expect(stream.state.value, StreamState.stopped);
-    expect(transport.requests, hasLength(1));
-    expect(transport.cancellations, hasLength(1));
-    expect(transport.cancellations.single, same(attempt));
-    expect(
-      clock.waits.where((d) => d == const Duration(milliseconds: 500)),
-      isEmpty,
-      reason: 'a 401 is not followed by a retry',
-    );
-  });
+      transport.last.addError(Unauthorized());
+      await settle();
+      expect(stream.state.value, StreamState.stopped);
+      expect(transport.requests, hasLength(1));
+      expect(transport.cancellations, hasLength(1));
+      expect(transport.cancellations.single, same(attempt));
+      expect(
+        clock.waits.where((d) => d == const Duration(milliseconds: 500)),
+        isEmpty,
+        reason: 'a 401 is not followed by a retry',
+      );
+    },
+  );
 
   test('an old attempt\'s late error cannot stop a replacement run', () async {
     stream.start();
@@ -414,10 +412,12 @@ class ScriptedTransport implements Transport {
     connections.add(connection);
     final cancellation = request.cancelled;
     if (cancellation != null) {
-      unawaited(cancellation.then((_) {
-        cancellations.add(request);
-        if (closeOnCancel && !connection.isClosed) connection.close();
-      }));
+      unawaited(
+        cancellation.then((_) {
+          cancellations.add(request);
+          if (closeOnCancel && !connection.isClosed) connection.close();
+        }),
+      );
     }
     return connection.stream;
   }

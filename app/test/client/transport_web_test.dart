@@ -120,9 +120,7 @@ void main() {
     final ended = Completer<void>();
     final errors = <Object>[];
     final sub = WebTransport(base: base)
-        .lines(
-          Request(path: '/api/events', cancelled: cancelled.future),
-        )
+        .lines(Request(path: '/api/events', cancelled: cancelled.future))
         .listen(
           (_) {},
           onError: (Object error, StackTrace _) {
@@ -148,9 +146,7 @@ void main() {
     final cancelled = Completer<void>();
     final ended = Completer<void>();
     final sub = WebTransport(base: base)
-        .lines(
-          Request(path: '/api/events', cancelled: cancelled.future),
-        )
+        .lines(Request(path: '/api/events', cancelled: cancelled.future))
         .listen(
           (_) {},
           onError: (Object _, StackTrace _) {
@@ -177,9 +173,7 @@ void main() {
     final firstEnded = Completer<void>();
     final secondEnded = Completer<void>();
     final sub1 = WebTransport(base: base)
-        .lines(
-          Request(path: '/api/events', cancelled: first.future),
-        )
+        .lines(Request(path: '/api/events', cancelled: first.future))
         .listen(
           (_) {},
           onError: (Object _, StackTrace _) {
@@ -187,9 +181,7 @@ void main() {
           },
         );
     final sub2 = WebTransport(base: base)
-        .lines(
-          Request(path: '/api/events', cancelled: second.future),
-        )
+        .lines(Request(path: '/api/events', cancelled: second.future))
         .listen(
           (_) {},
           onError: (Object _, StackTrace _) {

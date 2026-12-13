@@ -49,9 +49,7 @@ class WebTransport implements Transport {
 
   @override
   Stream<String> lines(Request request) async* {
-    final controller = request.cancelled == null
-        ? null
-        : web.AbortController();
+    final controller = request.cancelled == null ? null : web.AbortController();
     var active = true;
     if (request.cancelled != null) {
       // Registered before fetch: the signal covers the headers, a non-success
@@ -96,7 +94,10 @@ class WebTransport implements Transport {
   }
 
   /// Sends the request and answers the response, before its body is read.
-  Future<web.Response> _fetch(Request request, {web.AbortSignal? signal}) async {
+  Future<web.Response> _fetch(
+    Request request, {
+    web.AbortSignal? signal,
+  }) async {
     final headers = web.Headers();
     // The route's own headers: a conditional write names If-Match here.
     for (final MapEntry(:key, :value) in request.headers.entries) {

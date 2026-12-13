@@ -224,44 +224,48 @@ class EventStream {
 
     // Registered once, before the stream is listened to: the watchdog and a
     // stop both end this attempt locally, whether or not the read unwinds.
-    unawaited(cancel.future.then((_) {
-      active = false;
-      endAttempt();
-    }));
+    unawaited(
+      cancel.future.then((_) {
+        active = false;
+        endAttempt();
+      }),
+    );
 
     // Armed before subscribing, so silence before the first line is covered.
     _restartWatchdog(attempt, generation, cancel);
-    subscription = _transport.lines(request).listen(
-      (line) {
-        if (!active ||
-            !_running ||
-            attempt != _attemptGeneration ||
-            generation != _runGeneration) {
-          return;
-        }
-        _touch(attempt, generation, cancel);
-        _parse(line);
-      },
-      onError: (Object error, StackTrace _) {
-        if (!active ||
-            attempt != _attemptGeneration ||
-            generation != _runGeneration) {
-          return;
-        }
-        attemptError = error;
-        active = false;
-        endAttempt();
-      },
-      onDone: () {
-        if (!active ||
-            attempt != _attemptGeneration ||
-            generation != _runGeneration) {
-          return;
-        }
-        active = false;
-        endAttempt();
-      },
-    );
+    subscription = _transport
+        .lines(request)
+        .listen(
+          (line) {
+            if (!active ||
+                !_running ||
+                attempt != _attemptGeneration ||
+                generation != _runGeneration) {
+              return;
+            }
+            _touch(attempt, generation, cancel);
+            _parse(line);
+          },
+          onError: (Object error, StackTrace _) {
+            if (!active ||
+                attempt != _attemptGeneration ||
+                generation != _runGeneration) {
+              return;
+            }
+            attemptError = error;
+            active = false;
+            endAttempt();
+          },
+          onDone: () {
+            if (!active ||
+                attempt != _attemptGeneration ||
+                generation != _runGeneration) {
+              return;
+            }
+            active = false;
+            endAttempt();
+          },
+        );
 
     try {
       await attemptDone.future;

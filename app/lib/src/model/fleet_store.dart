@@ -496,10 +496,12 @@ class FleetStore extends ChangeNotifier {
       case DeltaKind.deltaInbox:
       case DeltaKind.deltaSessions:
       case DeltaKind.deltaCoordinator:
+      case DeltaKind.deltaFactoryItem:
         // Handled elsewhere, or a kind this build does not know. A project's
         // sessions changed (P7 D9): its index is read in `_applyDelta`, and
         // no agent row changes here. A coordinator delta is recorded in
         // `_applyDelta` for the handoff surfaces, never in this agent list.
+        // A factory item change names no agent row; FactoryStore follows it.
         return;
       case DeltaKind.deltaPull:
         // Pull requests are not agent rows: `PullsStore` follows the same

@@ -30,7 +30,9 @@ class FactoryStore extends ChangeNotifier {
     this.activePoll = const Duration(seconds: 5),
     this.idlePoll = const Duration(seconds: 60),
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now {
+    Future<void> Function(Duration)? wait,
+  }) : _now = now ?? DateTime.now,
+       _wait = wait ?? ((duration) => Future<void>.delayed(duration)) {
     _hosts.addListener(_hostsChanged);
     _hostsChanged();
   }
@@ -44,6 +46,16 @@ class FactoryStore extends ChangeNotifier {
   final Duration idlePoll;
 
   final DateTime Function() _now;
+  final Future<void> Function(Duration) _wait;
+
+  /// The deadline of the one pending recovery tick, or null when none is
+  /// armed. A refresh recomputes it from the read it just finished, so a host
+  /// discovered with live work replaces an idle deadline that was armed when
+  /// there were no hosts at all.
+  DateTime? _nextPollAt;
+
+  /// Invalidates a wake-up left over from a stopped or restarted store.
+  int _pollEpoch = 0;
   final _items = <String, List<FactoryItem>>{};
   // The derived status of each item, per host (legibility spec D1). It is read
   // beside the items and never merged into them: a status is what the bridge
@@ -245,8 +257,12 @@ class FactoryStore extends ChangeNotifier {
     _schedule(Duration.zero);
   }
 
-  /// Stops polling. A read in flight finishes and is kept.
+  /// Stops polling. A read in flight finishes and is kept, but the tick it
+  /// was going to arm is discarded: the store cannot restart itself from an
+  /// answer to a world where it was already stopped.
   void stop() {
+    _pollEpoch++;
+    _nextPollAt = null;
     _timer?.cancel();
     _timer = null;
   }
@@ -272,6 +288,10 @@ class FactoryStore extends ChangeNotifier {
     if (_disposed) return;
     notifyListeners();
     unawaited(_readProgress());
+    // The tick is armed from the read that just finished, not from the one
+    // that armed this call: a host discovered while there were no items must
+    // pull the deadline in from idle to active now, not a minute later.
+    if (_started) _schedule(hasActiveItems ? activePoll : idlePoll);
   }
 
   /// What the bridge last said about how many of [id]'s plan tasks its
@@ -878,15 +898,24 @@ class FactoryStore extends ChangeNotifier {
     _failure.remove(host);
   }
 
-  /// The next poll, timed from now: fast while something is working.
+  /// Arms the next recovery poll unless an earlier deadline is already pending.
+  ///
+  /// The deadline is computed from the read that armed this call, so work
+  /// discovered after an idle tick pulls the next tick in at once. A wake-up
+  /// that outlives a stop or restart carries an old epoch and is ignored.
   void _schedule(Duration delay) {
-    _timer?.cancel();
-    if (_disposed) return;
-    _timer = Timer(delay, () async {
-      await refresh();
-      if (_disposed) return;
-      _schedule(hasActiveItems ? activePoll : idlePoll);
-    });
+    if (_disposed || !_started) return;
+    final next = _now().add(delay);
+    final pending = _nextPollAt;
+    if (pending != null && !next.isBefore(pending)) return;
+    _nextPollAt = next;
+    final epoch = _pollEpoch;
+    unawaited(_wait(delay).then((_) {
+      if (_disposed || epoch != _pollEpoch) return;
+      if (_nextPollAt != next) return;
+      _nextPollAt = null;
+      unawaited(refresh());
+    }));
   }
 
   String _requestID() =>

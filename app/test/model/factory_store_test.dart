@@ -870,6 +870,167 @@ void main() {
     expect(factory.loaded('local'), isTrue);
   });
 
+  /// How many times the fixture's item list has been read for [host].
+  int itemReads(ModelFixture fixture, String host) => fixture
+      .requests(host)
+      .where((request) => request.uri == '/api/factory/items')
+      .length;
+
+  test('late active discovery gets the next active tick', () async {
+    // Discovery re-reads the host at once, but the tick that was armed for the
+    // idle deadline still has to be replaced: otherwise the item first moves
+    // a minute later. Advance the fixture clock to the exact millisecond.
+    final fixture = await ModelFixture.start([
+      const FixtureHost(name: 'local'),
+    ]);
+    final client = fixture.registry.hosts.single.client;
+    var discovered = false;
+    final registry = HostRegistry(
+      discovery: () async => [
+        if (discovered)
+          HostSpec(name: 'local', kind: HostKind.local, client: client),
+      ],
+      fleetFor: (_) => fixture.registry.hosts.single.fleet,
+    );
+    addTearDown(registry.dispose);
+    final factory = FactoryStore(
+      registry,
+      idlePoll: const Duration(hours: 1),
+      now: fixture.clock.now,
+      wait: fixture.clock.wait,
+    );
+    addTearDown(factory.dispose);
+
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await settle();
+    expect(factory.items(), isEmpty, reason: 'no host is known yet');
+    expect(itemReads(fixture, 'local'), 0);
+
+    discovered = true;
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1').toJson()],
+    });
+    await registry.discover();
+    await settle();
+    expect(factory.hasActiveItems, isTrue);
+    expect(itemReads(fixture, 'local'), 1, reason: 'the host is read at once');
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [
+        factoryItem(id: 'item-1', state: 'reviewing', version: 2).toJson(),
+      ],
+    });
+
+    fixture.clock.advance(const Duration(milliseconds: 4999));
+    await settle();
+    expect(itemReads(fixture, 'local'), 1, reason: 'five seconds have not passed');
+
+    fixture.clock.advance(const Duration(milliseconds: 1));
+    await settle();
+    expect(itemReads(fixture, 'local'), 2, reason: 'the active tick landed');
+    expect(factory.byId('local', 'item-1')?.version, 2);
+  });
+
+  test('last active item closes', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(
+      fixture.registry,
+      now: fixture.clock.now,
+      wait: fixture.clock.wait,
+    );
+    addTearDown(factory.dispose);
+
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await settle();
+    expect(itemReads(fixture, 'local'), 1);
+    expect(factory.hasActiveItems, isTrue);
+
+    // The item closes on the next active tick: one final active read, then the
+    // closed-only store settles onto the minute cadence.
+    fixture.serve('local', '/api/factory/items', {
+      'items': [
+        factoryItem(id: 'item-1', state: 'closed', version: 2).toJson(),
+      ],
+    });
+    fixture.clock.advance(const Duration(seconds: 5));
+    await settle();
+    expect(itemReads(fixture, 'local'), 2);
+    expect(factory.hasActiveItems, isFalse);
+
+    fixture.clock.advance(const Duration(milliseconds: 59999));
+    await settle();
+    expect(itemReads(fixture, 'local'), 2, reason: 'idle lasts sixty seconds');
+    fixture.clock.advance(const Duration(milliseconds: 1));
+    await settle();
+    expect(itemReads(fixture, 'local'), 3);
+  });
+
+  test('command wakes idle store', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1', state: 'ready')],
+      ),
+    ]);
+    final factory = FactoryStore(
+      fixture.registry,
+      now: fixture.clock.now,
+      wait: fixture.clock.wait,
+    );
+    addTearDown(factory.dispose);
+
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await settle();
+    expect(factory.hasActiveItems, isFalse, reason: 'a plain ready item is idle');
+    expect(itemReads(fixture, 'local'), 1);
+
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/factory/items/item-1/commands',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'item': factoryItem(
+            id: 'item-1',
+            state: 'implementing',
+            version: 2,
+          ).toJson(),
+        }),
+      ),
+    );
+
+    await factory.command('local', 'item-1', answerCommand());
+    await settle();
+    expect(factory.hasActiveItems, isTrue);
+    fixture.serve('local', '/api/factory/items', {
+      'items': [
+        factoryItem(
+          id: 'item-1',
+          state: 'implementing',
+          version: 2,
+        ).toJson(),
+      ],
+    });
+
+    // The active result replaced the pending minute with a five-second tick.
+    fixture.clock.advance(const Duration(milliseconds: 4999));
+    await settle();
+    expect(itemReads(fixture, 'local'), 1);
+    fixture.clock.advance(const Duration(milliseconds: 1));
+    await settle();
+    expect(itemReads(fixture, 'local'), 2);
+    expect(factory.byId('local', 'item-1')?.version, 2);
+  });
+
   test('a successful read records when it happened', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

@@ -167,6 +167,11 @@ class QueueModel extends ChangeNotifier {
   /// How many lanes an item holds now.
   int get held => _queue?.held ?? 0;
 
+  /// Whether a person has halted the host's factory (factory-pause). Lanes are
+  /// unchanged by a pause: it admits no new step rather than pretending the
+  /// host has fewer lanes.
+  bool get paused => _queue?.paused ?? false;
+
   /// Every owned item, in the rank order the queue is read in.
   List<QueueRow> get rows => _rows;
 

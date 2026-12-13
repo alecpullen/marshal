@@ -1743,6 +1743,21 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  /// POST /api/factory/routes: re-point the named model routes on every
+  /// in-flight item the request's filters reach. The answer is one entry per
+  /// in-scope item, so a refused item is retried on its own.
+  ///
+  /// Only the roles the request names change: an absent role keeps the route
+  /// the item's approval holds, which is why nothing here fills one in.
+  Future<FactoryRouteChangeResult> factoryRoutes(
+    FactoryRouteChangeRequest request,
+  ) => _objectOf(
+    '/api/factory/routes',
+    FactoryRouteChangeResult.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
   /// GET /api/factory/host-settings: the host's factory settings — how many
   /// work items it runs at once — with the host's agent-slot limit, the lanes
   /// actually in use and the ETag naming the stored bytes.
@@ -1764,6 +1779,40 @@ class BridgeClient {
         path: '/api/factory/host-settings',
         body: v,
         headers: {if (etag.isNotEmpty) 'If-Match': etag},
+      ),
+    );
+    return FactoryHostSettingsState.fromJson(_object(response));
+  }
+
+  /// POST /api/factory/pause: halts the host's factory. No new step is
+  /// prepared into dispatch while it is set, work already in flight settles
+  /// normally, and only a person resumes it. It answers the settings state a
+  /// GET would, with the pause recorded in it.
+  ///
+  /// It takes no `If-Match`: a pause is a decision rather than an edit of a
+  /// record a client read first, so last writer wins.
+  Future<FactoryHostSettingsState> pauseFactory({
+    String reason = '',
+    String by = '',
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/factory/pause',
+        body: {'reason': reason, 'by': by},
+      ),
+    );
+    return FactoryHostSettingsState.fromJson(_object(response));
+  }
+
+  /// POST /api/factory/resume: ends the host's pause, and answers the settings
+  /// state a GET would.
+  Future<FactoryHostSettingsState> resumeFactory({String reason = ''}) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/factory/resume',
+        body: {'reason': reason},
       ),
     );
     return FactoryHostSettingsState.fromJson(_object(response));

@@ -137,6 +137,85 @@ Future<void> settle(WidgetTester tester) async {
   await tester.pump();
 }
 
+typedef _ShellCardId = (String host, String itemId);
+
+_ShellCardId _shellCardId(OrderCard card) =>
+    (card.key! as ValueKey).value as _ShellCardId;
+
+List<OrderCard> _shellCards(WidgetTester tester) =>
+    tester.widgetList<OrderCard>(find.byType(OrderCard)).toList();
+
+Map<String, PipelineBay> _shellBays(WidgetTester tester) => {
+  for (final bay in tester.widgetList<PipelineBay>(find.byType(PipelineBay)))
+    bay.label: bay,
+};
+
+Future<void> _sendQuietDelta(
+  WidgetTester tester,
+  ModelFixture fixture,
+) async {
+  fixture.delta('local', {
+    'kind': 'activity',
+    'sessionId': 'not-a-worker',
+    'activity': 'unrelated',
+  });
+  await settle(tester);
+}
+
+/// A Studio over a five-station factory floor, with one order in each bay.
+Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
+  WidgetTester tester,
+) async {
+  tester.view.physicalSize = const Size(1440, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+
+  final fixture = (await tester.runAsync(
+    () => ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        agents: [agent(id: 'a-1')],
+        factoryItems: [
+          factoryItem(id: 'wo-plan', title: 'Plan order', state: 'draft'),
+          factoryItem(
+            id: 'wo-impl',
+            title: 'Implement order',
+            state: 'implementing',
+          ),
+          factoryItem(id: 'wo-check', title: 'Checks order', state: 'checking'),
+          factoryItem(id: 'wo-rev', title: 'Review order', state: 'reviewing'),
+          factoryItem(id: 'wo-ready', title: 'Ready order', state: 'ready'),
+        ],
+      ),
+    ], now: DateTime.utc(2026, 11, 17, 12)),
+  ))!;
+  await tester.runAsync(() => fixture.refresh());
+  final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+  addTearDown(factory.dispose);
+  await tester.runAsync(() => factory.refresh('local'));
+  final asks = inbox.InboxModel(fixture.store, client: fixture.clientFor);
+  addTearDown(asks.dispose);
+  final studio = Studio(
+    store: fixture.store,
+    inbox: asks,
+    factory: factory,
+  );
+
+  await tester.pumpWidget(
+    EmberApp(brightness: Brightness.light, home: studio),
+  );
+  await settle(tester);
+  await tester.runAsync(() async {
+    await eventually(
+      () => fixture.requests('local').any((r) => r.uri == '/api/events'),
+    );
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+  });
+  await tester.pump();
+  return (fixture: fixture, studio: studio);
+}
+
 /// The session thread's place, pumped through the Studio: the only widget that
 /// resolves a thread place to a session (F2 decision 1).
 Future<void> _pumpSessionPlace(
@@ -2286,5 +2365,107 @@ void main() {
       expect(asked, 0);
       expect(sessionReads, isNotEmpty);
     });
+  });
+
+  testWidgets('shell notification keeps quiet bays', (tester) async {
+    final wired = await _pumpQuietStudio(tester);
+    final fixture = wired.fixture;
+    final studio = wired.studio;
+
+    Future<void> repump(Brightness brightness) async {
+      await tester.pumpWidget(
+        EmberApp(brightness: brightness, home: studio),
+      );
+      await tester.pump();
+    }
+
+    List<PipelineBay> bays() =>
+        tester.widgetList<PipelineBay>(find.byType(PipelineBay)).toList();
+
+    void expectSameBays(List<PipelineBay> before) {
+      final after = bays();
+      expect(after.length, 5);
+      for (var i = 0; i < before.length; i++) {
+        expect(after[i].label, before[i].label);
+        expect(after[i], same(before[i]), reason: before[i].label);
+      }
+    }
+
+    void expectFreshBays(List<PipelineBay> before) {
+      final after = bays();
+      expect(after.length, 5);
+      for (var i = 0; i < before.length; i++) {
+        expect(after[i].label, before[i].label);
+        expect(after[i], isNot(same(before[i])), reason: before[i].label);
+      }
+    }
+
+    TelemetryBar inspectorTelemetry() =>
+        tester.widget<TelemetryBar>(find.byType(TelemetryBar));
+    FloorInspector inspector() =>
+        tester.widget<FloorInspector>(find.byType(FloorInspector));
+
+    void expectCurrentSelection({bool docked = true}) {
+      final floor = tester.widget<FloorScreen>(find.byType(FloorScreen));
+      final selected = floor.model.selectedOrder?.item.id;
+      expect(selected, isNotNull);
+      final selectedCards =
+          _shellCards(tester).where((card) => card.selected).toList();
+      expect(selectedCards, hasLength(1));
+      expect(_shellCardId(selectedCards.single).$2, selected);
+      if (docked) {
+        expect(inspector().order.item.id, selected);
+      }
+    }
+
+    void expectUniqueKeys() {
+      final ids = _shellCards(tester).map(_shellCardId).toList();
+      expect(ids, hasLength(5));
+      expect(ids.toSet(), hasLength(5));
+    }
+
+    expectUniqueKeys();
+    expectSameBays(bays());
+    expectCurrentSelection();
+    final beforeNotice = bays();
+    final beforeTelemetry = inspectorTelemetry();
+    final beforeInspector = inspector();
+
+    await _sendQuietDelta(tester, fixture);
+
+    expectSameBays(beforeNotice);
+    expect(inspectorTelemetry(), isNot(same(beforeTelemetry)));
+    expect(inspector(), isNot(same(beforeInspector)));
+    expectUniqueKeys();
+    expectCurrentSelection();
+
+    final beforeQueue = bays();
+    final beforeQueueTelemetry = inspectorTelemetry();
+    final beforeQueueInspector = inspector();
+    tester.widget<Tabs>(find.byType(Tabs)).onChanged(1);
+    await tester.pump();
+    expect(find.byType(PipelineBay), findsNothing);
+    tester.widget<Tabs>(find.byType(Tabs)).onChanged(0);
+    await tester.pump();
+
+    expectSameBays(beforeQueue);
+    expect(inspectorTelemetry(), isNot(same(beforeQueueTelemetry)));
+    expect(inspector(), isNot(same(beforeQueueInspector)));
+    expectUniqueKeys();
+    expectCurrentSelection();
+
+    final beforeTheme = bays();
+    await repump(Brightness.dark);
+    expectSameBays(beforeTheme);
+    expectUniqueKeys();
+    expectCurrentSelection();
+
+    tester.view.physicalSize = const Size(600, 900);
+    await repump(Brightness.dark);
+    expectFreshBays(beforeTheme);
+    expect(find.byType(TelemetryBar), findsNothing);
+    expect(find.byType(FloorInspector), findsNothing);
+    expectUniqueKeys();
+    expectCurrentSelection(docked: false);
   });
 }

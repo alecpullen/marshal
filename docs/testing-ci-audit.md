@@ -133,7 +133,7 @@ migration restart at every boundary. Every one of those still runs in `full` and
 in CI; `quick` trades them for wall-clock time, not for a category of test. CI no
 longer serializes packages: the Go job tests four at a time and then the serial
 group alone, and `scripts/test.sh ci --go-only` is that same run. "Parallel
-package measurement (2026-12-13)" below has the measurement and the eleven tests
+package measurement (2026-12-13)" below has the measurement and the twelve tests
 it found.
 
 The first GitHub run exposed a race in `TestASecondEmbeddingWaitsAndTakesOver`:
@@ -270,8 +270,12 @@ The Go job ran `go test -p=1 ./...`, one package at a time. `-p=1` went in with
 PR 57 to keep package load off the laptop latency budgets, and CI now skips
 those budgets by name (`docs/ci-speed/design.md`, C2), so the serialization
 buys nothing it was added for. The plan asked for the measurement on GitHub
-Actions first. This branch cannot push, so that run has **not** happened; what
-follows is the emulation, and the hosted confirmation is still owed.
+Actions first, twenty times, before the step changed. That run needs a push the
+delivery branch did not have. The reviewer accepted the 4-vCPU emulation below
+as Decision 1's measurement, on the record, and runs the hosted twenty-run
+measurement after merge; the numbers here are what that run should be compared
+against, and a hosted figure far outside them is worth a look before the step is
+trusted.
 
 The emulation is the runner the job gets, not this machine's 32 cores: the
 whole suite under `taskset -c 0-3`, with `GOMAXPROCS=4` and `-p=4`, uncached,
@@ -333,9 +337,11 @@ a product race, now fixed, and isolating the package would have hidden it.
 
 With `./test/daemon` alone in the second phase the step passed all three runs of
 the shipping configuration, at 129–145 s against 116–146 s for the batches where
-it ran beside everything. Three clean runs prove less than thirty-eight; the
-first hosted runs are the real measurement. If either `test/daemon` cause shows
-up there, the fix belongs in that fixture, not in a longer serial list.
+it ran beside everything. Three clean runs prove less than thirty-eight, which
+is the acceptance this measurement was given: an emulation of the runner,
+agreed as Decision 1's measurement, with the hosted twenty-run measurement
+running after merge. If either `test/daemon` cause shows up there, the fix
+belongs in that fixture, not in a longer serial list.
 
 
 ## Performance and security

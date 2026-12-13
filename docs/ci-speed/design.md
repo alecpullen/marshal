@@ -65,13 +65,14 @@ The factory adds its own serial waits on top:
 
 ### C2. Go packages in parallel
 
-**Done on an emulation of the runner; the hosted run is still owed.** The Go
-job runs `scripts/test.sh ci --go-only`: `go test -p=4` over every package, then
-`-p=1` over the serial group `scripts/test.sh` names. Twelve tests failed only
-under parallel load. Ten were the test's own setup and were fixed. One was a
-product race worth the name: `Prune` deleted a work tree a live spawn was
-cloning into, because its in-flight snapshot was older than its walk, and it now
-re-asks per directory. The twelfth is a pair of failures in `./test/daemon`, a
+**Done. Measured on an emulation of the runner, accepted as such, with the
+hosted run after merge.** The Go job runs `scripts/test.sh ci --go-only`:
+`go test -p=4` over every package, then `-p=1` over the serial group
+`scripts/test.sh` names. Twelve tests failed only under parallel load. Ten were
+the test's own setup and were fixed. One was a product race worth the name:
+`Prune` deleted a work tree a live spawn was cloning into, because its
+in-flight snapshot was older than its walk, and it now re-asks per directory.
+The twelfth is a pair of failures in `./test/daemon`, a
 real-daemon suite whose viewer turns are timed against a fixture provider, so
 that package is the serial group's one entry, with the reason beside it in
 `scripts/test.sh`. `web/bridge` stays parallel: isolating it would have hidden
@@ -79,9 +80,12 @@ the prune race instead of fixing it.
 
 A limit is recorded rather than assumed away. The measurement is a 4-vCPU pin
 (`taskset -c 0-3`, `GOMAXPROCS=4`) on a larger machine, because this branch
-cannot push and so cannot run the hand-triggered workflow this decision asked
-for; the first hosted run is the real measurement, and the audit says so.
-`docs/testing-ci-audit.md` records the runs, the causes and the job times.
+cannot push and so cannot run the hand-triggered twenty-run workflow this
+decision asked for. **The reviewer accepted that emulation as Decision 1's
+measurement and runs the hosted twenty-run measurement after merge**, so C2's
+"done" means "measured on the runner's shape", not "measured on the runner".
+`docs/testing-ci-audit.md` records the runs, the causes and the job times, and
+is the table the hosted run is compared against.
 
 - Measure first. Run the whole suite in parallel on a branch, many times on
   CI, and record any test that fails only in parallel.

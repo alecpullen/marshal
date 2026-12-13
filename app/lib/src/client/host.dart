@@ -80,14 +80,15 @@ class Host extends ChangeNotifier {
   Future<String> daemonIdentity() async {
     final generation = _identityGeneration;
     final pending = _daemonIdentity ??= _readDaemonIdentity();
+    final String identity;
     try {
-      final identity = await pending;
-      return generation == _identityGeneration ? identity : daemonIdentity();
+      identity = await pending;
     } catch (_) {
       if (generation != _identityGeneration) return daemonIdentity();
       if (identical(_daemonIdentity, pending)) _daemonIdentity = null;
       rethrow;
     }
+    return generation == _identityGeneration ? identity : daemonIdentity();
   }
 
   Future<String> _readDaemonIdentity() async =>

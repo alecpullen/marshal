@@ -1,5 +1,6 @@
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/library_model.dart';
+import '../../model/nav_model.dart' show projectName;
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
 import '../automations/confirm_action.dart';
@@ -12,17 +13,47 @@ import 'library_place.dart' show LibraryTabs;
 /// A promotion is an action the person approves, never something this section
 /// does on its own.
 class MemoryTab extends StatefulWidget {
-  const MemoryTab({super.key, required this.model, this.tabs, this.state});
+  const MemoryTab({
+    super.key,
+    required this.model,
+    this.tabs,
+    this.state,
+    this.projects = const [],
+    this.project = '',
+    this.modelFor,
+  });
 
   final MemoryModel model;
   final LibraryTabs? tabs;
   final StateKind? state;
+
+  /// The projects the host lists, in its order: what the tab's project menu
+  /// offers. A host that lists none leaves the menu out.
+  final List<String> projects;
+
+  /// The project whose memory is shown. The tab names it, because memory is
+  /// kept per project and a list that did not say which would read as the
+  /// host's (access finding 6).
+  final String project;
+
+  /// The model for another project on the same host, or null when that
+  /// project has one nothing can be read from yet. A null builder leaves the
+  /// tab showing the model it was given.
+  final MemoryModel? Function(String project)? modelFor;
 
   @override
   State<MemoryTab> createState() => _MemoryTabState();
 }
 
 class _MemoryTabState extends State<MemoryTab> {
+  /// The project the tab is showing: the one it opened on, or one a person
+  /// chose from its menu.
+  late String _project = widget.project;
+
+  /// The model for [_project]. It is the one the tab was built with until a
+  /// person chooses another, so the first read is not made twice.
+  late MemoryModel _model = widget.model;
+
   /// The suggestion whose promotion is being confirmed.
   MemorySuggestion? _promoting;
   String? _error;
@@ -34,7 +65,7 @@ class _MemoryTabState extends State<MemoryTab> {
       _error = null;
     });
     try {
-      await widget.model.promote(suggestion);
+      await _model.promote(suggestion);
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -55,7 +86,7 @@ class _MemoryTabState extends State<MemoryTab> {
     return SectionPage<MemoryEntry>(
       title: 'Memory',
       subtitle: 'What this project has learned, and how sure it is',
-      model: widget.model,
+      model: _model,
       tabs: widget.tabs?.items,
       tabIndex: widget.tabs?.index ?? 0,
       onTab: widget.tabs?.onChanged,
@@ -72,18 +103,23 @@ class _MemoryTabState extends State<MemoryTab> {
         onTap: onTap,
       ),
       detail: (context, entry) =>
-          _MemoryDetail(model: widget.model, entry: entry),
+          _MemoryDetail(model: _model, entry: entry),
     );
   }
 
-  /// The suggestions to promote, and the confirmation of the one being
-  /// promoted. An empty list when there is nothing to suggest.
+  /// The project the list belongs to, then the suggestions to promote, then
+  /// the confirmation of the one being promoted.
+  ///
+  /// The project row is always here: memory is kept per project, so a list
+  /// that did not name its own would read as the host's.
   List<Widget> _header(BuildContext context) {
     final e = Ember.of(context);
-    final suggestions = widget.model.suggestions;
-    if (suggestions.isEmpty) return const [];
+    final suggestions = _model.suggestions;
+    final project = _projectRow(context);
+    if (suggestions.isEmpty) return [?project];
     final promoting = _promoting;
     return [
+      if (project != null) ...[project, const SizedBox(height: Space.s16)],
       Label('Suggested promotions', count: suggestions.length),
       const SizedBox(height: Space.s8),
       Rows([
@@ -121,9 +157,55 @@ class _MemoryTabState extends State<MemoryTab> {
     ];
   }
 
+  /// The project the list is for: a row that names it, and a menu of the
+  /// host's other projects when there is more than one to choose.
+  Widget? _projectRow(BuildContext context) {
+    if (widget.project.isEmpty) return null;
+    final chooseable = widget.modelFor != null && widget.projects.length > 1;
+    return Rows([
+      RowItem(
+        name: 'Project',
+        description: chooseable
+            ? 'Memory is kept per project; this is the one shown'
+            : 'Memory is kept per project',
+        value: projectName(_project),
+        onTap: chooseable ? () => _chooseProject(context) : null,
+      ),
+    ]);
+  }
+
+  /// Offers the host's projects, and shows the memory of the one chosen.
+  Future<void> _chooseProject(BuildContext context) async {
+    final build = widget.modelFor;
+    if (build == null) return;
+    final chosen = await Sheet.show<String>(
+      context,
+      Sheet(
+        title: 'Project',
+        actions: [Btn('Cancel', onTap: () => Navigator.maybePop(context))],
+        child: Rows([
+          for (final root in widget.projects)
+            RowItem(
+              name: projectName(root),
+              description: root,
+              value: root == _project ? 'Showing' : null,
+              onTap: () => Navigator.maybePop(context, root),
+            ),
+        ]),
+      ),
+    );
+    if (chosen == null || chosen == _project || !mounted) return;
+    final model = build(chosen);
+    if (model == null) return;
+    setState(() {
+      _project = chosen;
+      _model = model;
+    });
+  }
+
   /// The suggested memory's text, when the list holds it.
   String _content(BuildContext context, MemorySuggestion suggestion) {
-    for (final entry in widget.model.items) {
+    for (final entry in _model.items) {
       if (entry.id == suggestion.memoryID) return entry.content;
     }
     return 'Memory ${suggestion.memoryID}';

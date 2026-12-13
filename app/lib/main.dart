@@ -172,6 +172,7 @@ Future<void> main() async {
     store: store,
     preferences: preferences,
     signals: signals,
+    memory: memory,
   );
   // The appearance and density General sets are the window's, so the root is
   // what listens: every screen is drawn under the theme the person chose, not
@@ -846,6 +847,7 @@ class _Sections {
     required this.store,
     required this.preferences,
     required this.signals,
+    this.memory,
   }) {
     _automations = PerHost<_Automations>(
       (host) => _Automations(
@@ -884,6 +886,11 @@ class _Sections {
   final HostRegistry hosts;
   final FleetStore store;
   final GeneralPreferences preferences;
+
+  /// Where this window remembers the project a person was last in, per host.
+  /// Library's Memory opens on that project rather than on whichever the host
+  /// happens to list first (access finding 6).
+  final ProjectMemory? memory;
 
   /// Every host's signals, re-read whenever an Automations section writes:
   /// the Overview's card and the inbox's asks are that read's (spec D4).
@@ -969,12 +976,15 @@ class _Sections {
     return false;
   }
 
-  /// The project a section that is scoped to one starts at: [host]'s first, in
-  /// the order the fleet lists them, and none where it lists none.
-  String _projectFor(String host) {
-    final projects = store.projects(host: host);
-    return projects.isEmpty ? '' : projects.first.root;
-  }
+  /// The project a section that is scoped to one starts at: the one this
+  /// window last opened on [host], when the host still lists it, and [host]'s
+  /// first otherwise — in the order the fleet lists them, and none where it
+  /// lists none.
+  String _projectFor(String host) => projectForHost(
+    store.projects(host: host),
+    host: host,
+    last: memory?.lastProject,
+  );
 
   /// The three places, each built for [host] — the host the Studio's switcher
   /// names, or the first live host under "All hosts" (spec D1).
@@ -1036,7 +1046,8 @@ class _Sections {
     final client = _clientFor(host);
     if (client == null) return null;
     final models = _library.of(host);
-    final memory = models.memory.of(_projectFor(host));
+    final project = _projectFor(host);
+    final memory = models.memory.of(project);
     return LibraryPlace(
       skills: (tabs, state) =>
           SkillsTab(model: models.skills, tabs: tabs, state: state),
@@ -1051,7 +1062,14 @@ class _Sections {
                   'Memory is kept per project, and this fleet lists none yet.',
               tabs: tabs,
             )
-          : MemoryTab(model: memory, tabs: tabs, state: state),
+          : MemoryTab(
+              model: memory,
+              tabs: tabs,
+              state: state,
+              projects: [for (final listed in store.projects(host: host)) listed.root],
+              project: project,
+              modelFor: models.memory.of,
+            ),
       tab: section,
       state: state,
     );

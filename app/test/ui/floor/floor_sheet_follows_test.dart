@@ -20,9 +20,12 @@ import '../../support/kit.dart';
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
-  FactoryItem ready({int version = 1, FactoryCompletion? completion}) =>
-      factoryItem(
-        id: 'wo-ship',
+  FactoryItem ready({
+    String id = 'wo-ship',
+    int version = 1,
+    FactoryCompletion? completion,
+  }) => factoryItem(
+        id: id,
         title: 'Ship worker rack slots',
         state: completion?.status == 'complete' ? 'closed' : 'ready',
         version: version,
@@ -57,6 +60,7 @@ void main() {
     WidgetTester tester,
     FloorModel first, {
     Widget Function(FloorOrderSummary, FloorDagNode)? inspectorBuilder,
+    void Function(String host, String id)? onSelectOrder,
   }) async {
     final model = ValueNotifier(first);
     addTearDown(model.dispose);
@@ -67,7 +71,7 @@ void main() {
         builder: (context, floor, _) => FloorScreen(
           model: floor,
           now: now,
-          onSelectOrder: (_, _) {},
+          onSelectOrder: onSelectOrder,
           onAttachTui: (_) {},
           inspectorBuilder: inspectorBuilder,
         ),
@@ -237,5 +241,46 @@ void main() {
     expect(find.widgetWithText(Btn, 'Complete'), findsOneWidget);
     finish.complete();
     await tester.pump();
+  });
+
+  testWidgets('same label opens new details', (tester) async {
+    Widget inspector(FloorOrderSummary order, FloorDagNode _) =>
+        Text('version ${order.item.version}');
+    final model = await pumpFloor(
+      tester,
+      floorOf(ready()),
+      inspectorBuilder: inspector,
+    );
+    final before = tester.widget<OrderCard>(find.byType(OrderCard));
+
+    await change(tester, model, floorOf(ready(version: 2)));
+
+    final after = tester.widget<OrderCard>(find.byType(OrderCard));
+    expect(after, same(before));
+    await openSheet(tester);
+    expect(
+      find.descendant(
+        of: find.byType(Sheet),
+        matching: find.text('version 2'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a removed card cannot open an obsolete item', (tester) async {
+    (String, String)? tapped;
+    final model = await pumpFloor(
+      tester,
+      floorOf(ready()),
+      onSelectOrder: (host, id) => tapped = (host, id),
+    );
+    final staleTap = tester.widget<OrderCard>(find.byType(OrderCard)).onTap;
+
+    await change(tester, model, floorOf(ready(id: 'wo-other')));
+    staleTap();
+    await tester.pump();
+
+    expect(tapped, isNull);
+    expect(find.byType(Sheet), findsNothing);
   });
 }

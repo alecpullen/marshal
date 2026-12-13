@@ -86,16 +86,12 @@ class _QueueMemoryTransport implements Transport {
     required this.now,
     List<FactoryItem> items = const [],
     FactoryQueueStatus? queue,
-    List<FactoryQueueStatus>? queueReplies,
-    Duration Function(int read)? queueDelayFor,
-    FakeReply? Function(int read)? queueReplyFor,
-    FakeReply Function(Request request)? commandReplyFor,
+    List<FactoryQueueStatus>? this._queueReplies,
+    Duration Function(int read)? this._queueDelayFor,
+    FakeReply? Function(int read)? this._queueReplyFor,
+    FakeReply Function(Request request)? this._commandReplyFor,
   }) : _items = List.of(items),
-       _queue = queue ?? _emptyQueueStatus(),
-       _queueReplies = queueReplies,
-       _queueDelayFor = queueDelayFor,
-       _queueReplyFor = queueReplyFor,
-       _commandReplyFor = commandReplyFor;
+       _queue = queue ?? _emptyQueueStatus();
 
   final DateTime Function() now;
   List<FactoryItem> _items;

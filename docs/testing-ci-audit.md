@@ -133,8 +133,8 @@ migration restart at every boundary. Every one of those still runs in `full` and
 in CI; `quick` trades them for wall-clock time, not for a category of test. CI no
 longer serializes packages: the Go job tests four at a time and then the serial
 group alone, and `scripts/test.sh ci --go-only` is that same run. "Parallel
-package measurement (2026-12-13)" below has the measurement and the six tests it
-found.
+package measurement (2026-12-13)" below has the measurement and the eleven tests
+it found.
 
 The first GitHub run exposed a race in `TestASecondEmbeddingWaitsAndTakesOver`:
 its first runtime retried at the production 30-second interval after a probe
@@ -286,19 +286,27 @@ The same suite serialized on the same four CPUs (`-p=1`) took **365 s**. At
 `-p=4` the runs below took **118–156 s**, so the Go job is about 2.5–3× faster
 on the runner it gets.
 
-Twenty-five runs at `-p=4`, in three batches — five before any fix, ten with
-the step in place, ten with the tree as it now stands:
+Thirty-eight runs at `-p=4`, in five batches:
 
 | Batch | Runs | Wall time | Failed |
 | --- | ---: | ---: | --- |
 | before fixes | 5 | 122–156 s | 4 of 5 |
 | with the step, mid-fix | 10 | 118–139 s | 3 of 10 |
-| final tree | 10 | 121–146 s | 1 of 10 |
+| after the nine test fixes | 10 | 116–130 s | 1 of 10 |
+| after all eleven fixes | 10 | 117–137 s | 2 of 10 |
+| with `./test/daemon` in the serial group | 3 | 129–145 s | 0 of 3 |
 
-Eleven tests failed at least once. Nine were the test's own setup and are
-fixed, one commit each, each verified by repeating the test alone on two CPUs —
-which is how a failure that only appears under load is reproduced on demand.
-Two are not fixed, and the table says what is known about each:
+The last row is the step as it ships: 144 packages at `-p=4`, then the serial
+group alone. It costs 10–15 s of wall time against the batch before it — the
+price of running that package beside nothing — and it is the first batch of the
+measurement with no failure at all.
+
+Twelve tests failed at least once and each has an outcome. Ten were the test's
+own setup. The eleventh is worth reading twice: it was a product race that the
+test exists to catch, and only the second reproduction named it. The twelfth is
+a pair of failures in one package, which is why that package is now serial. Each
+fix was verified by repeating the test alone on two CPUs — which is how a
+failure that only appears under load is reproduced on demand:
 
 | Test | Seen | Cause, and what changed |
 | --- | --- | --- |
@@ -311,19 +319,23 @@ Two are not fixed, and the table says what is known about each:
 | `web/bridge` `TestTheViewersHearTheDaemonRestart` | 1 of 10 | It swept for a self-restart after attaching a viewer, but the attach counts the viewer before it starts the relay goroutine, and the announcement reaches only tracked relays. It now waits for the relay. 3 of 20 failed alone on two CPUs, which is what proved it was not load. |
 | `internal/tools/native` `TestManagedCommandRejectedCapacityDoesNotExecute` | 1 of 10 | It read the runner's run count before the occupying command's goroutine reached the runner. It now waits for that run. |
 | `internal/app` `TestRuntimeCommandLifecycleSurvivesReloadAndSettlesOnce` | 1 of 10 | It read the running-job count before the completion path decremented it. It now waits for zero. |
-| `web/bridge` `TestDrainOwnerInventory` | 1 of 10 | **Not fixed.** It asserts the destination stopped being a blocker immediately after `d.finish`, and the controller's status still said `Installing`. A wait for the status to settle is the likely fix. |
-| `web/bridge` `TestConcurrentSpawnsSurviveConcurrentPrunes` | 1 of 10 | **Not fixed.** `git clone --mirror` exited 128 while four spawns ran against eight prunes. The failure carries no git stderr, so the cause is unconfirmed — resource pressure under load, or a gap in the leaf locking the test exists to check. |
+| `web/bridge` `TestDrainOwnerInventory` | 1 of 10 | It asserted the destination stopped being a blocker the instant `d.finish` returned, and the controller's status still said `Installing`. Releasing the transfer and the controller's view of it are two steps. It now polls for the status to settle, and reports the blocker it saw if it does not. |
+| `web/bridge` `TestConcurrentSpawnsSurviveConcurrentPrunes` | 2 of 20 | **A product race, and the second reproduction named it.** `Prune` took its in-flight snapshot and then walked: mirrors first, then work trees. A spawn that registered after the snapshot still had its tree on disk by the time the walk reached it, so the prune removed a tree a live `git clone` was writing — `prune work dir …: unlinkat …/.git: directory not empty`, then `create workspace: git clone …: exit status 128` for every spawn in the batch. The first sighting showed only the clone failing, which is why it read as resource pressure. `Prune` now re-asks the in-flight set per directory, at the moment it deletes (`isProvisioning`, `isProvisioningMirror`). |
+| `test/daemon` `TestAPinnedProjectIndexesWithNoSession` | 1 of 10 | **Not fixed; the package is serial.** The pin's startup scan indexed `main.go`, and `later.go` never arrived in sixty seconds — the watcher lost the create rather than being slow, so the window is between the scan and the watcher starting, which sharing four CPUs with the whole suite widens. |
+| `test/daemon` `TestTheFleetCancelsAViewersTurn` | 1 of 10 | **Not fixed; the package is serial.** The fixture provider read the body of the request the fleet had just cancelled and reported `unreadable request body` as a provider failure, so the cancelled prompt came back with no error to show. A cancelled caller's body is expected to be unreadable; the fixture treats it as a fault. |
 
-The serial group therefore stays empty: nine of the eleven were the test's own
-setup, and neither of the two left is shown to be something `-p=1` would
-prevent. The drain test wants a wait for the status to settle, which is a fix
-to the test rather than a package to isolate. The spawn/prune failure has no
-confirmed cause: if it is resource pressure, serialising its package would help,
-and if it is a gap in the leaf locking the test exists to check, serialising
-would hide it. If either fails repeatedly, `web/bridge` is the package to add to
-`serial_packages` in `scripts/test.sh`, with that reason beside it — which is
-what the list is for. The residual rate is about one failure per ten runs of
-the whole suite at `-p=4` on four CPUs, against four in five before the fixes.
+The serial group holds one package, and it earned the place: `./test/daemon`
+runs a real daemon child per test and times its viewer turns against a fixture
+provider, and beside the whole suite on four CPUs it failed twice in ten runs,
+once per test above. `scripts/test.sh` carries the reason beside the entry so
+the entry cannot become a reflex. `web/bridge` stays parallel: what it found was
+a product race, now fixed, and isolating the package would have hidden it.
+
+With `./test/daemon` alone in the second phase the step passed all three runs of
+the shipping configuration, at 129–145 s against 116–146 s for the batches where
+it ran beside everything. Three clean runs prove less than thirty-eight; the
+first hosted runs are the real measurement. If either `test/daemon` cause shows
+up there, the fix belongs in that fixture, not in a longer serial list.
 
 
 ## Performance and security

@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -122,6 +123,91 @@ func TestFactoryContractJSONTagsArePinned(t *testing.T) {
 			for name := range want {
 				if !seen[name] {
 					t.Errorf("%s has no field %s; remove it from factoryJSONTags", typ.Name(), name)
+				}
+			}
+		})
+	}
+}
+
+// TestFactoryLiveWire pins the two shapes a factory item change can take on
+// the host's fleet stream: an append names the item and its version, and an
+// overflow asks for reconciliation without naming one. Neither carries the
+// item body, a prompt or checkout details.
+func TestFactoryLiveWire(t *testing.T) {
+	wantTags := map[string]string{
+		"Kind":    "kind",
+		"ItemID":  "itemId,omitempty",
+		"Version": "version,omitempty",
+		"Resync":  "resync,omitempty",
+	}
+	typ := reflect.TypeOf(FactoryItemDelta{})
+	if got := typ.NumField(); got != len(wantTags) {
+		t.Fatalf("FactoryItemDelta has %d fields, want only the %d declared keys", got, len(wantTags))
+	}
+	declared := map[string]bool{"kind": true, "itemId": true, "version": true, "resync": true}
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		want, ok := wantTags[field.Name]
+		if !ok {
+			t.Errorf("FactoryItemDelta.%s is beyond the four declared keys", field.Name)
+			continue
+		}
+		if tag := field.Tag.Get("json"); tag != want {
+			t.Errorf("FactoryItemDelta.%s tag is %q, want %q", field.Name, tag, want)
+		}
+	}
+
+	cases := []struct {
+		name  string
+		delta FactoryItemDelta
+		want  string
+	}{
+		{
+			name:  "version 9 of item abc",
+			delta: FactoryItemDelta{Kind: DeltaFactoryItem, ItemID: "abc", Version: 9},
+			want:  `{"kind":"factory_item","itemId":"abc","version":9}`,
+		},
+		{
+			name:  "resync",
+			delta: FactoryItemDelta{Kind: DeltaFactoryItem, Resync: true},
+			want:  `{"kind":"factory_item","resync":true}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := json.Marshal(tc.delta)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("encoded bytes changed:\n got: %s\nwant: %s", got, tc.want)
+			}
+
+			// Both shapes must decode to the declared event and write the
+			// same bytes again: omitted fields stay omitted.
+			var decoded FactoryItemDelta
+			if err := json.Unmarshal([]byte(tc.want), &decoded); err != nil {
+				t.Fatalf("Unmarshal(%s): %v", tc.want, err)
+			}
+			if decoded != tc.delta {
+				t.Fatalf("decoded %+v, want %+v", decoded, tc.delta)
+			}
+			back, err := json.Marshal(decoded)
+			if err != nil {
+				t.Fatalf("Marshal after decode: %v", err)
+			}
+			if string(back) != tc.want {
+				t.Fatalf("re-encoded bytes changed:\n got: %s\nwant: %s", back, tc.want)
+			}
+
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(got, &fields); err != nil {
+				t.Fatalf("decode keys: %v", err)
+			}
+			for key := range fields {
+				if !declared[key] {
+					t.Errorf("%s has key %q beyond the four declared keys", tc.want, key)
 				}
 			}
 		})

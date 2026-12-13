@@ -22990,6 +22990,7 @@ enum DeltaKind {
   deltaInbox('inbox'),
   deltaPull('pull'),
   deltaSessions('sessions'),
+  deltaFactoryItem('factory_item'),
   unknown('unknown');
 
   const DeltaKind(this.wire);
@@ -23399,6 +23400,56 @@ class SessionsDelta {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
     json['project'] = project;
+    return json;
+  }
+}
+
+class FactoryItemDelta {
+  const FactoryItemDelta({
+    required this.kind,
+    this.itemID,
+    this.version,
+    this.resync,
+    this.rawEnums = const {},
+  });
+
+  final DeltaKind kind;
+  final String? itemID;
+  final int? version;
+  final bool? resync;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory FactoryItemDelta.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = DeltaKind.fromWire(kindWire);
+    if (kind == DeltaKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return FactoryItemDelta(
+      kind: kind,
+      itemID: json['itemId'] as String?,
+      version: (json['version'] as num?)?.toInt(),
+      resync: json['resync'] as bool?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (itemID != null) {
+      json['itemId'] = itemID;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    if (resync != null) {
+      json['resync'] = resync;
+    }
     return json;
   }
 }

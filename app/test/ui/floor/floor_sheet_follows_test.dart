@@ -25,12 +25,12 @@ void main() {
     int version = 1,
     FactoryCompletion? completion,
   }) => factoryItem(
-        id: id,
-        title: 'Ship worker rack slots',
-        state: completion?.status == 'complete' ? 'closed' : 'ready',
-        version: version,
-        completion: completion,
-      );
+    id: id,
+    title: 'Ship worker rack slots',
+    state: completion?.status == 'complete' ? 'closed' : 'ready',
+    version: version,
+    completion: completion,
+  );
 
   FactoryItem recovering() => factoryItem(
     id: 'wo-ship',
@@ -259,10 +259,7 @@ void main() {
     expect(after, same(before));
     await openSheet(tester);
     expect(
-      find.descendant(
-        of: find.byType(Sheet),
-        matching: find.text('version 2'),
-      ),
+      find.descendant(of: find.byType(Sheet), matching: find.text('version 2')),
       findsOneWidget,
     );
   });

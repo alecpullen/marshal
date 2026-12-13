@@ -14,8 +14,7 @@ import '../../support/kit.dart';
 
 typedef _CardKey = (String host, String itemId);
 
-_CardKey _cardKey(OrderCard card) =>
-    (card.key! as ValueKey).value as _CardKey;
+_CardKey _cardKey(OrderCard card) => (card.key! as ValueKey).value as _CardKey;
 
 Map<String, PipelineBay> _baysByLabel(WidgetTester tester) => {
   for (final bay in tester.widgetList<PipelineBay>(find.byType(PipelineBay)))
@@ -29,7 +28,9 @@ List<_CardKey> _orderIds(PipelineBay bay) => [
 int _replacedBayCount(
   Map<String, PipelineBay> before,
   Map<String, PipelineBay> after,
-) => after.entries.where((entry) => !identical(before[entry.key], entry.value)).length;
+) => after.entries
+    .where((entry) => !identical(before[entry.key], entry.value))
+    .length;
 
 Future<Map<String, PipelineBay>> _pumpBays(
   WidgetTester tester,
@@ -56,40 +57,53 @@ FloorModel fiveStageFloor({
   const host = 'studio-box';
   const project = '/home/u/marshal';
   final now = DateTime.utc(2026, 11, 17, 12);
-  FactoryItem item(
-    String id,
-    String title,
-    String state,
-    DateTime updatedAt,
-  ) => factoryItem(
-    id: id,
-    title: title,
-    state: state,
-    project: project,
-    updatedAt: updatedAt,
-  );
+  FactoryItem item(String id, String title, String state, DateTime updatedAt) =>
+      factoryItem(
+        id: id,
+        title: title,
+        state: state,
+        project: project,
+        updatedAt: updatedAt,
+      );
   return buildFloorModel(
     items: [
       (
         host: host,
-        item: item('wo-plan', 'Plan item', 'draft', now.subtract(const Duration(minutes: 40))),
+        item: item(
+          'wo-plan',
+          'Plan item',
+          'draft',
+          now.subtract(const Duration(minutes: 40)),
+        ),
       ),
       (
         host: host,
-        item: item('wo-impl', 'Implement item', implementState, now.subtract(const Duration(minutes: 30))),
+        item: item(
+          'wo-impl',
+          'Implement item',
+          implementState,
+          now.subtract(const Duration(minutes: 30)),
+        ),
       ),
       (
         host: host,
-        item: item('wo-check', 'Checks item', 'checking', now.subtract(const Duration(minutes: 20))),
+        item: item(
+          'wo-check',
+          'Checks item',
+          'checking',
+          now.subtract(const Duration(minutes: 20)),
+        ),
       ),
       (
         host: host,
-        item: item('wo-rev', 'Review item', 'reviewing', now.subtract(const Duration(minutes: 10))),
+        item: item(
+          'wo-rev',
+          'Review item',
+          'reviewing',
+          now.subtract(const Duration(minutes: 10)),
+        ),
       ),
-      (
-        host: host,
-        item: item('wo-ready', 'Ready item', 'ready', now),
-      ),
+      (host: host, item: item('wo-ready', 'Ready item', 'ready', now)),
     ],
     independentAgents: const [],
     hosts: [

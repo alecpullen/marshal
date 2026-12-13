@@ -175,13 +175,11 @@ class _FloorScreenState extends State<FloorScreen> {
 
   static String _openKey(String host, String agentId) => '$host/$agentId';
 
-  _CardId _cardIdOf(FloorOrderSummary order) =>
-      (order.host, order.item.id);
+  _CardId _cardIdOf(FloorOrderSummary order) => (order.host, order.item.id);
 
   List<_CardId> _visibleCardIds(FloorModel model) => [
     for (final orders in model.byStage.values)
-      for (final order in orders)
-        _cardIdOf(order),
+      for (final order in orders) _cardIdOf(order),
   ];
 
   void _retainCards(Iterable<_CardId> ids) {
@@ -194,7 +192,8 @@ class _FloorScreenState extends State<FloorScreen> {
     FloorOrderSummary order, {
     required bool openSheet,
   }) {
-    final selected = model.selectedOrder != null &&
+    final selected =
+        model.selectedOrder != null &&
         model.selectedOrder!.host == order.host &&
         model.selectedOrder!.item.id == order.item.id;
     return (
@@ -262,8 +261,7 @@ class _FloorScreenState extends State<FloorScreen> {
     if (!identical(oldWidget.model, widget.model)) {
       _retainCards([
         for (final orders in widget.model.byStage.values)
-          for (final order in orders)
-            _cardIdOf(order),
+          for (final order in orders) _cardIdOf(order),
       ]);
     }
     if (!identical(oldWidget.model, widget.model) ||

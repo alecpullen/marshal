@@ -144,6 +144,11 @@ type Registry struct {
 
 	mu       sync.Mutex
 	sessions map[string]*sessionInfo
+	// reattaching is true while resumeAll is learning what a reattached agent
+	// kept running. An ask that arrives then is not stale: it is the agent
+	// re-asking one it held across the hangup, so it is parked and reported
+	// rather than denied (fast restart, R2 decision 1 and 4). Guarded by mu.
+	reattaching bool
 	// followWarned holds the sessions an agent's missing session/follow was
 	// logged for, so an older agent is reported once rather than at every
 	// spawn and restore (P5 F5, plan 4c). Guarded by mu.
@@ -206,6 +211,7 @@ func NewRegistry(child *Child) *Registry {
 		}
 		if method == "session/update" {
 			r.observeFollowedRun(params)
+			r.observeTurnEnd(params)
 			// A Send now receipt is evidence only where it was observed, so it
 			// is captured here rather than inferred later from an idle session.
 			r.observeSteeringReceiptUpdate(params)
@@ -642,30 +648,11 @@ func (r *Registry) Prompt(ctx context.Context, id, text string) error {
 }
 
 func (r *Registry) PromptResult(ctx context.Context, id, text string) (PromptResult, error) {
-	if _, ok := r.lookup(id); !ok {
-		return PromptResult{}, ErrUnknownSession
-	}
-	params := map[string]any{
-		"sessionId": id,
-		"prompt":    []map[string]string{{"type": "text", "text": text}},
-	}
-	if r.OnPrompt != nil {
-		r.OnPrompt(id)
-	}
-	r.beginTurn(id)
-	res, err := r.child.Request(ctx, "session/prompt", params)
-	r.endTurn(id)
+	h, err := r.StartPrompt(ctx, id, text)
 	if err != nil {
-		r.emitEvent(id, map[string]any{"type": "turn_end", "error": err.Error()})
 		return PromptResult{}, err
 	}
-	var out PromptResult
-	if err := json.Unmarshal(res, &out); err != nil {
-		r.emitEvent(id, map[string]any{"type": "turn_end", "error": err.Error()})
-		return PromptResult{}, fmt.Errorf("bridge: decode session/prompt result: %w", err)
-	}
-	r.emitEvent(id, map[string]any{"type": "turn_end", "stopReason": out.StopReason})
-	return out, nil
+	return h.Wait(ctx)
 }
 
 // Cancel interrupts the in-flight turn (session/cancel notification)
@@ -1048,7 +1035,7 @@ func (r *Registry) awaitPermission(ctx context.Context, params json.RawMessage) 
 	// A permission must be keyed to a tracked session with a non-empty
 	// id; otherwise it could never be drained by session cancellation
 	// and would wait forever. Reject malformed requests immediately.
-	if !r.sessionAccepting(req.SessionID) {
+	if !r.sessionTakesAsks(req.SessionID) {
 		return map[string]any{"approved": false}, nil
 	}
 	// Capture the session's generation before registering so a request
@@ -1082,7 +1069,7 @@ func (r *Registry) awaitPermission(ctx context.Context, params json.RawMessage) 
 	// generation capture above and this registration, the drain already
 	// ran and this request would otherwise wait forever on the fresh
 	// context. Detect the bumped generation and deny immediately.
-	if currentGen, accepting := r.sessionState(req.SessionID); currentGen != gen || !accepting {
+	if currentGen, accepting := r.sessionState(req.SessionID); currentGen != gen || (!accepting && !r.sessionReattaching(req.SessionID)) {
 		return map[string]any{"approved": false}, nil
 	}
 	r.emitEvent(req.SessionID, map[string]any{"type": "permission_request", "toolCallId": req.ToolCallID, "params": params})
@@ -1128,7 +1115,7 @@ func (r *Registry) awaitQuestion(ctx context.Context, params json.RawMessage) (a
 	// A question must be keyed to a tracked session with a non-empty id;
 	// otherwise it could never be drained by session cancellation and
 	// would wait forever. Reject malformed requests immediately.
-	if !r.sessionAccepting(req.SessionID) {
+	if !r.sessionTakesAsks(req.SessionID) {
 		return map[string]any{"declined": true}, nil
 	}
 	// Capture the session's generation before registering so a request
@@ -1162,7 +1149,7 @@ func (r *Registry) awaitQuestion(ctx context.Context, params json.RawMessage) (a
 	// generation capture above and this registration, the drain already
 	// ran and this request would otherwise wait forever on the fresh
 	// context. Detect the bumped generation and decline immediately.
-	if currentGen, accepting := r.sessionState(req.SessionID); currentGen != gen || !accepting {
+	if currentGen, accepting := r.sessionState(req.SessionID); currentGen != gen || (!accepting && !r.sessionReattaching(req.SessionID)) {
 		return map[string]any{"declined": true}, nil
 	}
 	r.emitEvent(req.SessionID, map[string]any{"type": "question_request", "questionId": req.QuestionID, "params": params})
@@ -1225,6 +1212,30 @@ func (r *Registry) sessionState(id string) (uint64, bool) {
 func (r *Registry) sessionAccepting(id string) bool {
 	_, accepting := r.sessionState(id)
 	return accepting
+}
+
+// sessionTakesAsks reports whether an ask for this session is parked rather
+// than refused. It is accepting while a turn runs, and it also takes asks while
+// the registry is reattaching: an agent re-sends the ask it held across the
+// hangup before resumeTurns has marked the turn running again (fast restart,
+// R2 decision 1).
+func (r *Registry) sessionTakesAsks(id string) bool {
+	_, accepting := r.sessionState(id)
+	if accepting {
+		return true
+	}
+	return r.sessionReattaching(id)
+}
+
+// sessionReattaching reports whether the registry is reattaching this session.
+func (r *Registry) sessionReattaching(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.reattaching {
+		return false
+	}
+	_, ok := r.sessions[id]
+	return ok
 }
 
 func (r *Registry) beginTurn(id string) {
@@ -1346,6 +1357,18 @@ func (r *Registry) drainSession(id string) {
 func (r *Registry) resumeAll() {
 	r.clearPending()
 	r.clearRevisionReceipts()
+	// An ask the agent held across the hangup is re-sent as soon as the new
+	// connection attaches, which is before the session is known to be running
+	// a turn again. Parking it rather than denying it is what makes the
+	// approval outlive the reconnect (fast restart, R2 decision 1).
+	r.mu.Lock()
+	r.reattaching = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.reattaching = false
+		r.mu.Unlock()
+	}()
 
 	r.mu.Lock()
 	ids := make([]string, 0, len(r.sessions))
@@ -1387,6 +1410,10 @@ func (r *Registry) resumeAll() {
 		}
 		r.emitEvent(id, map[string]any{"type": "bridge_restarted"})
 	}
+	// A listening agent keeps a turn running across the hangup. Ask each
+	// session whether it still has one, so the work the restart handed over is
+	// counted until its turn-end update arrives (fast restart, R2 decision 4).
+	r.resumeTurns(ctx)
 }
 
 // clearPending drains both pending maps, unblocking every waiter with

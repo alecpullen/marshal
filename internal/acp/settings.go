@@ -200,7 +200,7 @@ func (m *SettingsManager) ProviderUsage(ctx context.Context, params json.RawMess
 	}
 	usageCtx, cancel := cancellable(ctx)
 	defer cancel()
-	return host.ProviderUsage(usageCtx, p.Provider)
+	return host.ProviderUsage(usageCtx, p.Provider, !p.NoPoll)
 }
 
 // providerUsageForOthers refuses config/provider_usage for a client that is

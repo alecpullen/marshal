@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,5 +295,40 @@ func TestProviderUsageServesTheDaemon(t *testing.T) {
 	a.mustCall(acpwire.MethodProviderUsage, acpwire.ProviderUsageParams{SessionID: "s1"}, &res)
 	if len(res.Providers) != 1 || res.Providers[0].Provider != "codex" {
 		t.Fatalf("answer = %+v, want the codex reading", res.Providers)
+	}
+}
+
+// TestProviderUsageNoPollAvoidsTheEndpoint pins plan 2's project-child answer:
+// noPoll serves what this host's responses carried and asks no provider's
+// endpoint, so the one agent per host that polls is the daemon's control agent
+// and a provider's limit is spent once rather than once per running child.
+func TestProviderUsageNoPollAvoidsTheEndpoint(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	now := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+
+	store := provider.NewUsageStore()
+	store.Record(codexUsageReading)
+	// The provider is ollama.com's, so it does poll — through this test's own
+	// server, which counts what reached it.
+	s := newUsageSession(t, "s1", config.Config{Providers: usageProviders("https://ollama.com")},
+		store, pollerOver(srv, &now))
+	a := startDaemonSettingsAgent(t, []*settingsSession{s.settingsSession}, otherHandlers())
+
+	var res acpwire.ProviderUsageResult
+	a.mustCall(acpwire.MethodProviderUsage,
+		acpwire.ProviderUsageParams{SessionID: "s1", NoPoll: true}, &res)
+	if len(res.Providers) != 1 || res.Providers[0].Provider != "codex" {
+		t.Fatalf("answer = %+v, want the codex response reading alone", res.Providers)
+	}
+	if got := res.Providers[0].Source; got != schema.UsageSourceResponse {
+		t.Errorf("source = %q, want response", got)
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("noPoll reached the endpoint %d times, want none", n)
 	}
 }

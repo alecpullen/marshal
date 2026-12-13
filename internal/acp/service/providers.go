@@ -203,7 +203,13 @@ func capsWire(caps provider.ModelCapabilities) acpwire.ModelCapabilities {
 // with an empty meter. A poll that fails is an error sentence beside the last
 // good reading, if there is one. only names a single provider; empty asks about
 // all of them, in name order.
-func (h *Host) ProviderUsage(ctx context.Context, only string) (acpwire.ProviderUsageResult, error) {
+//
+// poll false answers from the response readings alone and never asks a
+// provider's endpoint. It is how a project child answers its daemon: the
+// daemon's control agent is the one agent per host that polls, so a provider's
+// own limit is spent once rather than once per running child (subscription
+// usage plan 2, decision 2).
+func (h *Host) ProviderUsage(ctx context.Context, only string, poll bool) (acpwire.ProviderUsageResult, error) {
 	st := h.currentState()
 	if st == nil {
 		return acpwire.ProviderUsageResult{}, errors.New("provider usage: the session has no state")
@@ -238,7 +244,7 @@ func (h *Host) ProviderUsage(ctx context.Context, only string) (acpwire.Provider
 		if reading, ok := h.usageStore.Latest(name); ok {
 			newest = &reading
 		}
-		if provider.PollsUsage(pc) {
+		if poll && provider.PollsUsage(pc) {
 			polled, err := h.usagePoll.Poll(ctx, name, pc)
 			if err != nil {
 				entry.Error = err.Error()

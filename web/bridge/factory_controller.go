@@ -4281,13 +4281,39 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 		return getErr
 	}
 	if len(latest.Effects) == 0 || latest.Effects[len(latest.Effects)-1].ID != e.ID || latest.Effects[len(latest.Effects)-1].Status != "dispatched" {
-		return ErrFactoryConflict
+		// The effect is no longer the one in flight: another writer settled it,
+		// raised its outcome or handed it back while this run was going. What
+		// happens next is already the journal's — a completed effect advances,
+		// an uncertain one is reconciled, a prepared one is dispatched — so
+		// there is nothing to settle here. Returning cleanly is what lets the
+		// scheduler carry on from the record the winner left, which is the
+		// common case: a conflict means the record moved under us.
+		return nil
 	}
 	dispatched = latest
 	// The binding is against the turn the journal holds, not the one this
 	// goroutine was started with: a restart may have reconciled it.
 	e.Delegated = latest.Effects[len(latest.Effects)-1].Delegated
 	if runErr != nil {
+		if errors.Is(runErr, ErrFactoryConflict) {
+			// A conflict is the journal moving on, not an outcome nobody can
+			// read: the item moved, or a concurrent writer won the write this
+			// effect was about to make. Nothing about the work is unknown, so
+			// it is neither an uncertain effect nor a question for a person —
+			// that reading is what told people the factory had lost a worker
+			// when a race had merely been lost.
+			//
+			// It is not enough to hand the conflict back: nothing re-advances a
+			// dispatched effect (dispatch sends only a prepared one, the
+			// scheduler skips an item whose effect is in flight, and
+			// advanceDelegated resumes only a prepared continuation), so the
+			// effect would sit dispatched with nothing running and no journal
+			// entry until a restart, where recovery would raise the very
+			// decision this conflict may not raise. The effect is put back in
+			// the state the scheduler dispatches from and the retry is
+			// journalled, so the item keeps running and a person can see why.
+			return c.settleConflictRetry(dispatched, e, runErr)
+		}
 		if errors.Is(runErr, ErrFactoryNotStarted) {
 			// The worker's process refused the turn before admitting it: nothing
 			// started, so there is no outcome to be unsure of and nothing for a
@@ -4425,6 +4451,58 @@ func (c *FactoryController) settleNotStarted(item FactoryItem, e FactoryEffect, 
 		return nil
 	})
 	return err
+}
+
+// settleConflictRetry hands a dispatched effect that lost a write back to the
+// scheduler, because nothing else re-advances a dispatched effect: dispatch
+// sends only a prepared one, the scheduler skips an item whose effect is in
+// flight, and advanceDelegated resumes only a prepared continuation. Left as it
+// stands the effect would sit dispatched with nothing running and no journal
+// entry until a restart, and recovery would then raise the recovery decision a
+// transient conflict must never raise.
+//
+// Nothing is settled and nothing is re-run here. A conflict means the record
+// moved under the run: the re-read finishEffect already made says whether
+// another writer settled, superseded or rewound the effect, and only an effect
+// that is still dispatched reaches this. Such an effect goes back to the state
+// the scheduler dispatches from — a delegated turn to the continuation identity
+// it already carries, which advanceDelegated sends exactly once, and any other
+// effect to prepared. The retry is journalled as its own event, so the item's
+// history shows what happened, and never as a recovery or a decision.
+//
+// The conflict is still what the caller is answered with: the pass that called
+// this tolerates it, and the effect is now one a later pass sends.
+//
+// The caller holds c.mu.
+func (c *FactoryController) settleConflictRetry(item FactoryItem, e FactoryEffect, cause error) error {
+	_, err := c.internalUpdate(item, "conflict_retry", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "dispatched" {
+			// It moved again between the read and this write: whoever moved it
+			// owns the next step, so there is nothing to hand back.
+			return ErrFactoryConflict
+		}
+		kind := "dispatch_conflict_retry"
+		switch d := last.Delegated; {
+		case d != nil && d.State == factoryDelegatedDispatched:
+			next := *d
+			next.State = factoryDelegatedPrepared
+			last.Delegated = &next
+			kind = "continuation_conflict_retry"
+		case d != nil:
+			// The delegated turn already waits in a state the delegated pass
+			// advances from (on its children), so its own machinery is the
+			// retry and the effect keeps the dispatch it was given.
+		default:
+			last.Status = "prepared"
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: kind, EffectID: e.ID, Message: cause.Error()})
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrFactoryConflict) {
+		return err
+	}
+	return cause
 }
 
 func (c *FactoryController) Command(ctx context.Context, itemID string, cmd FactoryCommand) (FactoryItem, error) {

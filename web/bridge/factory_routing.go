@@ -26,12 +26,14 @@ type factoryRouteSelection struct {
 }
 
 // directRouteSpec is the canonical routing JSON object: the model one pass
-// runs on, and the thinking level it starts at. It is the only shape the
-// bridge writes; the preset-era {"profile": ...} object is read for
+// runs on, the thinking level it starts at, and — for a factory worker's own
+// route — the role whose binding the session's turns run on. It is the only
+// shape the bridge writes; the preset-era {"profile": ...} object is read for
 // compatibility and never produced.
 type directRouteSpec struct {
 	Model    string `json:"model,omitempty"`
 	Thinking string `json:"thinking,omitempty"`
+	Role     string `json:"role,omitempty"`
 }
 
 // factoryRouteRead is what the route rules decode from a stored route: the
@@ -143,7 +145,8 @@ func factoryUnsetRoute(route json.RawMessage) json.RawMessage {
 }
 
 // factoryWorkerRoute is the routing a worker's session is started or restored
-// with: the role's approved route, with the worker's role named.
+// with: the role's approved route, in the canonical shape the wire reads, with
+// the worker's role named.
 //
 // A session's turns resolve a role of the engine's choosing, by task class: an
 // editing turn the implementer, a question turn (every turn of a read-only
@@ -152,8 +155,18 @@ func factoryUnsetRoute(route json.RawMessage) json.RawMessage {
 // binding for the worker's own role unused, whichever other roles the route
 // overrides. Naming the role asks the engine to run the session's turns on
 // that role's binding, which is the one the route was approved for and
-// validated against (factoryValidateRoutes). A route that is not an object, or
-// absent, is returned as it is: nothing was approved to name a role in.
+// validated against (factoryValidateRoutes).
+//
+// A route written before direct models names a preset profile and, beside it,
+// overrides: the model each role ran on. The engine's routing param decodes
+// the canonical triple alone, so a preset-era route is resolved here and its
+// dead keys dropped. The worker's role runs on overrides[role] when that is a
+// canonical "<provider>/<model>" reference; when it names nothing usable the
+// route states no model, which leaves the session on models.default — the very
+// model factoryValidateRoutes checked the route against for that case.
+//
+// A route that is not an object, or absent, or a role the factory does not
+// own, is returned as it is: nothing was approved to name a role in.
 func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 	route = factoryUnsetRoute(route)
 	if len(route) == 0 || (role != "implementer" && role != "reviewer") {
@@ -162,6 +175,13 @@ func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(route, &fields) != nil || fields == nil {
 		return route
+	}
+	var read factoryRouteRead
+	if json.Unmarshal(route, &read) != nil {
+		return route
+	}
+	if strings.TrimSpace(read.Model) == "" && strings.TrimSpace(read.Profile) != "" {
+		return factoryPresetWorkerRoute(read, role)
 	}
 	named, err := json.Marshal(role)
 	if err != nil {
@@ -173,6 +193,48 @@ func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 		return route
 	}
 	return out
+}
+
+// factoryPresetWorkerRoute resolves a preset-era route, which names a profile
+// and the model each role ran on, to the canonical shape for one worker role.
+//
+// overrides[role] is the whole answer: it is the model the route rules accept
+// for this worker's route, and one that is not a canonical reference is a
+// typo rather than a model, so it is never sent. A role the overrides do not
+// name sends the role alone, leaving the session on models.default exactly as
+// the profile-era route did. The preset-era keys are dropped either way:
+// nothing downstream reads them, and passing them on is what let the engine's
+// silent drop of them go unnoticed.
+func factoryPresetWorkerRoute(read factoryRouteRead, role string) json.RawMessage {
+	ref := strings.TrimSpace(read.Overrides[role])
+	if _, _, ok := parseBridgeModelRef(ref); !ok {
+		return factoryWorkerRouteObject("", "", role)
+	}
+	return factoryWorkerRouteObject(ref, read.Thinking, role)
+}
+
+// factoryWorkerRouteObject marshals a worker's canonical route: the direct
+// pair factoryModelRouting writes, with the worker's role named beside it. An
+// empty model or thinking level states none, so the object carries only what
+// the worker's session is to run on.
+func factoryWorkerRouteObject(model, thinking, role string) json.RawMessage {
+	spec := directRouteSpec{Model: model, Thinking: strings.TrimSpace(thinking), Role: role}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		// Three strings always marshal; naming the role alone is the only
+		// safe answer if that ever changed.
+		return factoryRoleRouting(role)
+	}
+	return raw
+}
+
+// factoryRoleRouting marshals a route that names its role and no model.
+func factoryRoleRouting(role string) json.RawMessage {
+	raw, err := json.Marshal(directRouteSpec{Role: role})
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 // factoryApprovedRoute is the route an approval froze for one worker role.

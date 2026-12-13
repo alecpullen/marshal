@@ -218,7 +218,9 @@ type drainReservation struct {
 	// Generation is the owner generation in force when the reservation was
 	// taken, or 0 when the owner was not registered yet.
 	Generation uint64
-	// DrainID is the operation in flight when it was taken, empty when none was.
+	// DrainID is the unsettled operation in flight when it was taken, empty when
+	// there was none or the operation had already settled. A settled operation
+	// does not own the work admitted after it, so it is not named here.
 	DrainID string
 	At      time.Time
 }
@@ -676,7 +678,42 @@ func (c *drainCoordinator) statusLocked() contract.DrainStatus {
 // It is a snapshot, and it is not an answer to "is anything still running?": an
 // owner that has not answered is a blocker, and an empty list is only reached
 // when every registered owner is sealed or verified gone.
+//
+// A settled phase reports no owner hold: `withdrawn`, `active`, `failed` and
+// `overridden` are outcomes, every decision an owner hold could inform is
+// already taken, and nothing advances a gate once the phase is settled (see
+// fleetDrain.ackLocked) — so an owner left at `installing` under a settled
+// record can never resolve, and reporting it made a healthy daemon claim 76
+// holds it did not have: 75 owners the new incarnation had re-registered after
+// an activation, each listed as still installing its gate.
+//
+// A settled phase still reports every outstanding admission. An admission is
+// work that exists whether or not an operation names it, and under a settled
+// record it is necessarily work admitted after settlement: `busy()` has
+// reopened admission, TryActivate commits `activating` only with no reservation
+// outstanding, a withdrawal releases the ones it held, and a `failed` record
+// arrives from the journal to a process whose account starts empty. `overridden`
+// is the one exception to the ordering — a forced restart settles while the work
+// it was waiting on keeps running — and the reservation it reports is still a
+// real, incomplete admission. Hiding any of them would make "no blockers" a lie
+// for as long as the record is held, which for a settled `failed` is
+// indefinitely. The tag says which operation an admission belongs to (reserve
+// names only an unsettled one), never whether the work is real.
+//
+// No record at all is the other state with nothing to drain, and there the
+// account is the fleet's own in the same way: a reservation this process took
+// and has not completed is admitted work, and it is reported
+// (drain_effects_test.go relies on seeing one).
 func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
+	// Owners are the phantom half of a settled record; reservations are not.
+	settled := c.held && !unsettledDrainPhase(contract.DrainPhase(c.rec.Phase))
+	if settled {
+		// No owner line can resolve once the phase has settled, so only the
+		// admissions are left — and each one is reported on its own line,
+		// whether or not its owner is registered: the owner line it would
+		// otherwise be counted on is not drawn at all.
+		return c.reservationBlockersLocked(false)
+	}
 	out := make([]contract.DrainBlocker, 0, len(c.owners)+len(c.reservations))
 	for _, o := range c.owners {
 		switch o.gate {
@@ -702,9 +739,26 @@ func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
 	// A reservation is visible as its owner's count once that owner is
 	// registered; before then it is its own blocker, because a child being
 	// created is exactly the work that would otherwise be invisible.
+	out = append(out, c.reservationBlockersLocked(true)...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Owner < out[j].Owner })
+	return out
+}
+
+// reservationBlockersLocked is every outstanding admission as its own blocker,
+// sorted by owner id.
+//
+// countedOnOwner says whether a reservation whose owner is registered is left to
+// that owner's line, which is what an unsettled operation does: the owner reports
+// the work in its own counts, and listing the reservation again would double it.
+// When the owner lines are not drawn — a settled phase — nothing else would show
+// the admission, so it is always reported on its own line.
+func (c *drainCoordinator) reservationBlockersLocked(countedOnOwner bool) []contract.DrainBlocker {
+	out := make([]contract.DrainBlocker, 0, len(c.reservations))
 	for _, r := range c.reservations {
-		if _, ok := c.owners[r.Owner]; ok {
-			continue
+		if countedOnOwner {
+			if _, ok := c.owners[r.Owner]; ok {
+				continue
+			}
 		}
 		out = append(out, contract.DrainBlocker{
 			Owner:      r.ID,
@@ -924,7 +978,23 @@ func (c *drainCoordinator) RegisterOwner(instanceID, owner, name, process string
 		c.ownersComplete = false
 	}
 	o.name, o.process, o.generation = name, process, c.ownerSeq
-	o.gate = drainGateInstalling
+	// A registration installs a gate only while an operation is being drained.
+	// Once the record has settled there is nothing to install for: the request
+	// is over, admission is open, and the fleet takes no acknowledgement from a
+	// settled phase at all (fleetDrain.ackLocked), so a gate reset to
+	// "installing" here would never advance again. That is what a running daemon
+	// reported after an activation: every owner the new incarnation
+	// re-registered sat at "installing" for the life of the process, and the
+	// operation claimed holds it did not have. The gate a process that starts
+	// under a settled record holds is open, which is the state the fleet records
+	// for one it reopens (fleetDrain.reopen). A later request resets every owner
+	// to "installing" itself (applyStartLocked), so nothing about the next
+	// operation is lost by leaving it open here.
+	if c.held && unsettledDrainPhase(contract.DrainPhase(c.rec.Phase)) {
+		o.gate = drainGateInstalling
+	} else {
+		o.gate = drainGateThawed
+	}
 	o.running, o.waiting = 0, 0
 	o.detail, o.work = "", nil
 	return o.generation, c.statusLocked(), nil
@@ -1079,7 +1149,12 @@ func (c *drainCoordinator) reserve(instanceID, kind, parent, owner string) (drai
 	if o, ok := c.owners[owner]; ok {
 		r.Generation = o.generation
 	}
-	if c.held {
+	// The tag names the operation an admission belongs to, and only an unsettled
+	// one does: a settled record holds no gate open (busy() has reopened
+	// admission), so work taken under it was admitted after that operation
+	// finished and is not its work. Tagging it with the settled request would
+	// report this process's admissions as that operation's leftovers.
+	if c.held && unsettledDrainPhase(contract.DrainPhase(c.rec.Phase)) {
 		r.DrainID = c.rec.RequestID
 	}
 	c.reservations[r.ID] = &r

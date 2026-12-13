@@ -50,19 +50,6 @@ func (s *SemanticSource) cacheCopy() []db.VectorRow {
 	return append([]db.VectorRow(nil), s.cache...)
 }
 
-// maxChunkID returns the highest chunk id among rows, or floor when rows is
-// empty. The cache stamps this rather than the generation it just read: a row
-// can land between the generation query and the load, and stamping it as
-// loaded would hide it until the next change.
-func maxChunkID(rows []db.VectorRow, floor int64) int64 {
-	for _, r := range rows {
-		if r.ChunkID > floor {
-			floor = r.ChunkID
-		}
-	}
-	return floor
-}
-
 func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -71,17 +58,12 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 	// concurrent Retrieve calls must not stamp an older generation over rows a
 	// newer load already installed, which would make the fast path skip an
 	// incremental reload and serve stale chunks.
-	model := s.embedder.Model()
-	// The signal counts vectors, not chunks: the indexer writes a file's chunk
-	// rows and its vectors in two steps, so a chunk can exist for a moment with
-	// no vector. Keyed on the chunk generation, a reader landing in that gap
-	// would stamp the new generation while holding no row for the new chunk and
-	// never load it, because writing the embedding moves neither the chunk
-	// count nor the max chunk id.
-	count, maxID, err := s.db.VectorGeneration(s.projectID, model)
+	count, maxID, err := s.db.ChunkGeneration(s.projectID)
 	if err != nil {
 		return nil, err
 	}
+
+	model := s.embedder.Model()
 
 	// Full reload on first load or model change.
 	//
@@ -95,8 +77,8 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 			return nil, err
 		}
 		s.cache = rows
-		s.cacheN = len(rows)
-		s.cacheGen = maxChunkID(rows, 0)
+		s.cacheN = count
+		s.cacheGen = maxID
 		s.cacheModel = model
 		s.cacheLoaded = true
 		return s.cacheCopy(), nil
@@ -147,24 +129,8 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 
 	// Append new rows.
 	s.cache = append(filtered, newRows...)
-
-	// The since-query only returns rows above the high-water mark, so a vector
-	// written for an older chunk id — LoadVectorsSince's documented blind spot —
-	// can leave the cache short of the database's count. Reload in full rather
-	// than re-running the incremental path on every call.
-	if len(s.cache) != count {
-		rows, err := s.db.LoadVectors(s.projectID, model)
-		if err != nil {
-			return nil, err
-		}
-		s.cache = rows
-	}
-
-	// Stamp what the cache now holds. The generation read above can already be
-	// behind a row that landed while this load ran; stamping that row as loaded
-	// would hide it until the next change.
-	s.cacheN = len(s.cache)
-	s.cacheGen = maxChunkID(s.cache, s.cacheGen)
+	s.cacheN = count
+	s.cacheGen = maxID
 	s.cacheModel = model
 	return s.cacheCopy(), nil
 }

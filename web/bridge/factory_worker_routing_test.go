@@ -15,13 +15,22 @@ func TestFactoryWorkerRouteNamesTheWorkersRole(t *testing.T) {
 		role  string
 		want  string
 	}{
-		{"implementer", `{"profile":"single","overrides":{"implementer":"p/a"}}`, "implementer", `{"overrides":{"implementer":"p/a"},"profile":"single","role":"implementer"}`},
-		{"reviewer", `{"profile":"single","overrides":{"reviewer":"p/b","implementer":"p/b"}}`, "reviewer", `{"overrides":{"reviewer":"p/b","implementer":"p/b"},"profile":"single","role":"reviewer"}`},
-		{"the role the approval carried is replaced by the worker's", `{"profile":"single","role":"planner"}`, "reviewer", `{"profile":"single","role":"reviewer"}`},
+		{"implementer", `{"profile":"single","overrides":{"implementer":"p/a"}}`, "implementer", `{"model":"p/a","role":"implementer"}`},
+		{"reviewer", `{"profile":"single","overrides":{"reviewer":"p/b","implementer":"p/b"}}`, "reviewer", `{"model":"p/b","role":"reviewer"}`},
+		{"the role the approval carried is replaced by the worker's", `{"profile":"single","role":"planner"}`, "reviewer", `{"role":"reviewer"}`},
 		{"absent", ``, "reviewer", ``},
 		{"null", `null`, "reviewer", ``},
 		{"not an object", `"single"`, "reviewer", `"single"`},
 		{"no worker role", `{"model":"test/single"}`, "", `{"model":"test/single"}`},
+		{"a direct route keeps its model and gains the role", `{"model":"test/single"}`, "reviewer", `{"model":"test/single","role":"reviewer"}`},
+		{"a direct route keeps its thinking level too", `{"model":"test/single","thinking":"low"}`, "implementer", `{"model":"test/single","role":"implementer","thinking":"low"}`},
+		{"a preset-era route's thinking level survives resolution", `{"profile":"p","thinking":"high","overrides":{"reviewer":"a/b"}}`, "reviewer", `{"model":"a/b","thinking":"high","role":"reviewer"}`},
+		{"the overrides name only the other role", `{"profile":"single","overrides":{"implementer":"p/a"}}`, "reviewer", `{"role":"reviewer"}`},
+		{"no overrides at all", `{"profile":"single"}`, "implementer", `{"role":"implementer"}`},
+		{"the override is not a provider/model reference", `{"profile":"single","overrides":{"reviewer":"glm-5.4"}}`, "reviewer", `{"role":"reviewer"}`},
+		{"the override's provider is not a token", `{"profile":"single","overrides":{"reviewer":"bad provider/x"}}`, "reviewer", `{"role":"reviewer"}`},
+		{"the override is empty", `{"profile":"single","overrides":{"reviewer":""}}`, "reviewer", `{"role":"reviewer"}`},
+		{"the override names no model", `{"profile":"single","overrides":{"reviewer":"p/"}}`, "reviewer", `{"role":"reviewer"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -30,6 +39,29 @@ func TestFactoryWorkerRouteNamesTheWorkersRole(t *testing.T) {
 				t.Fatalf("route = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// assertCanonicalWorkerRoute checks the routing a session is sent: it names the
+// worker's role, runs on wantModel (or states no model at all when wantModel is
+// empty, which leaves the engine on models.default), and carries none of the
+// preset era's keys — the engine's routing param decodes only model, thinking
+// and role, so a stale key would be dropped silently all over again.
+func assertCanonicalWorkerRoute(t *testing.T, routing map[string]any, role, wantModel string) {
+	t.Helper()
+	if routing == nil {
+		t.Fatalf("no routing was sent, want the %s route", role)
+	}
+	if routing["role"] != role {
+		t.Fatalf("routing = %v, want the %s role", routing, role)
+	}
+	if model, _ := routing["model"].(string); model != wantModel {
+		t.Fatalf("routing = %v, want model %q", routing, wantModel)
+	}
+	for _, key := range []string{"profile", "overrides"} {
+		if _, ok := routing[key]; ok {
+			t.Fatalf("routing = %v, want the canonical shape: %q is not read by the wire", routing, key)
+		}
 	}
 }
 
@@ -111,13 +143,7 @@ func TestFactoryResumeRestoresTheSessionOnItsApprovedRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	routing := sentRouting(t, tr, "session/load")
-	if routing["role"] != "implementer" {
-		t.Fatalf("session/load routing = %v, want the implementer's route naming its role", routing)
-	}
-	overrides, _ := routing["overrides"].(map[string]any)
-	if routing["profile"] != "single" || overrides["implementer"] != "p/impl" {
-		t.Fatalf("session/load routing = %v, want the approved implementer route", routing)
-	}
+	assertCanonicalWorkerRoute(t, routing, "implementer", "p/impl")
 }
 
 // TestFactoryFreshResumeStartsTheSessionOnItsApprovedRoute: the operator's
@@ -131,10 +157,7 @@ func TestFactoryFreshResumeStartsTheSessionOnItsApprovedRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	routing := sentRouting(t, tr, "session/new")
-	overrides, _ := routing["overrides"].(map[string]any)
-	if routing["role"] != "implementer" || overrides["implementer"] != "p/impl" {
-		t.Fatalf("session/new routing = %v, want the approved implementer route naming its role", routing)
-	}
+	assertCanonicalWorkerRoute(t, routing, "implementer", "p/impl")
 }
 
 // TestFactoryRestoreRouteIsTheWorkersOwnRole: each worker restores on the route
@@ -146,11 +169,11 @@ func TestFactoryRestoreRouteIsTheWorkersOwnRole(t *testing.T) {
 	if !ok {
 		t.Fatal("no agent")
 	}
-	if got := string(f.factoryRestoreRoute(a)); got != `{"overrides":{"implementer":"p/impl"},"profile":"single","role":"implementer"}` {
+	if got := string(f.factoryRestoreRoute(a)); got != `{"model":"p/impl","role":"implementer"}` {
 		t.Fatalf("implementer restore route = %s", got)
 	}
 	a.FactoryRole = "reviewer"
-	if got := string(f.factoryRestoreRoute(a)); got != `{"overrides":{"reviewer":"p/rev"},"profile":"single","role":"reviewer"}` {
+	if got := string(f.factoryRestoreRoute(a)); got != `{"model":"p/rev","role":"reviewer"}` {
 		t.Fatalf("reviewer restore route = %s", got)
 	}
 	a.FactoryItemID = ""
@@ -198,14 +221,214 @@ func TestFactorySpawnNamesEachWorkersRoleInItsRoute(t *testing.T) {
 				t.Fatal(err)
 			}
 			routing := sentRouting(t, tr, "session/new")
-			overrides, _ := routing["overrides"].(map[string]any)
-			wantPreset := "p/impl"
+			wantModel := "p/impl"
 			if role == "reviewer" {
-				wantPreset = "p/rev"
+				wantModel = "p/rev"
 			}
-			if routing["role"] != role || routing["profile"] != "single" || overrides[role] != wantPreset {
-				t.Fatalf("session/new routing = %v, want the %s route naming its role", routing, role)
-			}
+			assertCanonicalWorkerRoute(t, routing, role, wantModel)
 		})
 	}
+}
+
+func TestFactoryFollowUpReviewerRoutingLifecycle(t *testing.T) {
+	bare := newBareRepoFixture(t)
+	base := gitText(t, bare, "rev-parse", "main")
+	r1Route := json.RawMessage(`{"model":"test/frontier-review"}`)
+	r2Route := json.RawMessage(`{"model":"test/flash-review"}`)
+	implRoute := json.RawMessage(`{"model":"test/impl"}`)
+
+	newItem := func(followUp json.RawMessage) FactoryItem {
+		return FactoryItem{
+			ID:      "item-1",
+			RepoID:  "repo-1",
+			BaseSHA: base,
+			Approvals: []FactoryApproval{{
+				Revision: 1,
+				Plan:     "plan",
+				Spec:     "spec",
+				PlanHash: FactoryPlanHash("plan", "spec"),
+				Config: FactoryConfig{
+					RepoID:                   "repo-1",
+					ProjectRoot:              t.TempDir(),
+					TargetBranch:             "main",
+					Native:                   true,
+					ImplementerRouting:       implRoute,
+					ReviewerRouting:          r1Route,
+					FollowUpReviewerRouting:  followUp,
+					NoRequiredCIAcknowledged: true,
+					MaxRounds:                5,
+				},
+			}},
+			Rounds: []FactoryRound{{Number: 1, ApprovalRevision: 1, HeadSHA: base}},
+		}
+	}
+
+	spawnModel := func(t *testing.T, item FactoryItem, effectID string) string {
+		t.Helper()
+		ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+		if _, err := ws.Load(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ws.PutRepo(Repo{ID: "repo-1", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+			t.Fatal(err)
+		}
+		f := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+		tr := &captureTransport{}
+		f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
+		t.Cleanup(f.Close)
+		if _, err := f.SpawnFactoryWorker(context.Background(), item, "reviewer", effectID); err != nil {
+			t.Fatal(err)
+		}
+		routing := sentRouting(t, tr, "session/new")
+		if routing["role"] != "reviewer" {
+			t.Fatalf("session/new routing role = %v, want reviewer", routing["role"])
+		}
+		model, _ := routing["model"].(string)
+		return model
+	}
+
+	t.Run("unset followUpReviewerRouting falls back to reviewerRouting for R1 and R2+", func(t *testing.T) {
+		item := newItem(nil)
+		if got := spawnModel(t, item, "spawn-r1"); got != "test/frontier-review" {
+			t.Fatalf("R1 model = %q, want test/frontier-review", got)
+		}
+		item.Rounds[0].Review = &FactoryReport{Outcome: "complete", BaseSHA: base, HeadSHA: base, InputsAccessible: true}
+		item.Rounds = append(item.Rounds, FactoryRound{Number: 2, ApprovalRevision: 1, HeadSHA: base})
+		if got := spawnModel(t, item, "spawn-r2"); got != "test/frontier-review" {
+			t.Fatalf("R2 model without followUpReviewerRouting = %q, want test/frontier-review", got)
+		}
+	})
+
+	t.Run("set followUpReviewerRouting routes R1 to reviewerRouting, R2+ to followUp, and resets on new approval revision", func(t *testing.T) {
+		item := newItem(r2Route)
+		if got := spawnModel(t, item, "spawn-r1"); got != "test/frontier-review" {
+			t.Fatalf("R1 model = %q, want test/frontier-review", got)
+		}
+
+		// A needs_input review in R1 is not complete, so retrying/re-spawning R1 still uses reviewerRouting.
+		item.Rounds[0].Review = &FactoryReport{Outcome: "needs_input", Question: "which?", Reason: "scope"}
+		if got := spawnModel(t, item, "spawn-r1-retry"); got != "test/frontier-review" {
+			t.Fatalf("R1 after needs_input model = %q, want test/frontier-review", got)
+		}
+
+		// Once R1 completes under revision 1, R2 uses followUpReviewerRouting.
+		item.Rounds[0].Review = &FactoryReport{Outcome: "complete", BaseSHA: base, HeadSHA: base, InputsAccessible: true}
+		item.Rounds = append(item.Rounds, FactoryRound{Number: 2, ApprovalRevision: 1, HeadSHA: base})
+		if got := spawnModel(t, item, "spawn-r2"); got != "test/flash-review" {
+			t.Fatalf("R2 model = %q, want test/flash-review", got)
+		}
+
+		// R3 under the same approval revision also uses followUpReviewerRouting.
+		item.Rounds[1].Review = &FactoryReport{Outcome: "complete", BaseSHA: base, HeadSHA: base, InputsAccessible: true}
+		item.Rounds = append(item.Rounds, FactoryRound{Number: 3, ApprovalRevision: 1, HeadSHA: base})
+		if got := spawnModel(t, item, "spawn-r3"); got != "test/flash-review" {
+			t.Fatalf("R3 model = %q, want test/flash-review", got)
+		}
+
+		// A new approval revision (revision 2) resets to reviewerRouting for its first review,
+		// then uses followUpReviewerRouting again once revision 2 has a completed review.
+		rev2 := item.Approvals[0]
+		rev2.Revision = 2
+		item.Approvals = append(item.Approvals, rev2)
+		item.Rounds[2].ApprovalRevision = 2
+		if got := spawnModel(t, item, "spawn-rev2-r1"); got != "test/frontier-review" {
+			t.Fatalf("rev 2 first review model = %q, want test/frontier-review", got)
+		}
+		item.Rounds[2].Review = &FactoryReport{Outcome: "complete", BaseSHA: base, HeadSHA: base, InputsAccessible: true}
+		item.Rounds = append(item.Rounds, FactoryRound{Number: 4, ApprovalRevision: 2, HeadSHA: base})
+		if got := spawnModel(t, item, "spawn-rev2-r2"); got != "test/flash-review" {
+			t.Fatalf("rev 2 follow-up review model = %q, want test/flash-review", got)
+		}
+	})
+
+	t.Run("restore route and fresh resume use followUpReviewerRouting for R2+", func(t *testing.T) {
+		f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+		f.git = nil
+		if err := f.ParkFactoryWorker(context.Background(), w); err != nil {
+			t.Fatal(err)
+		}
+		s, err := OpenFactoryStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		created, err := s.Create(factoryReq(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, ok := f.ws.Agent(w.AgentID)
+		if !ok {
+			t.Fatal("missing agent")
+		}
+		a.FactoryItemID = created.ID
+		a.FactoryRole = "reviewer"
+		if err := f.ws.PutAgent(a); err != nil {
+			t.Fatal(err)
+		}
+		approvals := loopItem().Approvals
+		approvals[0].Config.ImplementerRouting = implRoute
+		approvals[0].Config.ReviewerRouting = r1Route
+		approvals[0].Config.FollowUpReviewerRouting = r2Route
+		parked := w
+		parked.Role = "reviewer"
+		parked.Parked = true
+		updated, err := s.Update(created.ID, "r2-setup", created.Version, json.RawMessage(`{"kind":"r2"}`), func(dst *FactoryItem) error {
+			dst.State = "reviewing"
+			dst.Approvals = approvals
+			dst.Branch = "marshal/factory/" + dst.ID
+			dst.BaseSHA = "base"
+			dst.Rounds = []FactoryRound{
+				{Number: 1, ApprovalRevision: 1, HeadSHA: "h1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "b", HeadSHA: "h1", InputsAccessible: true}},
+				{Number: 2, ApprovalRevision: 1, HeadSHA: "h2"},
+			}
+			dst.Workers = []FactoryWorker{parked}
+			return nil
+		}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.SetFactoryController(NewFactoryController(s, nil, time.Now))
+		if got := string(f.factoryRestoreRoute(a)); got != `{"model":"test/flash-review","role":"reviewer"}` {
+			t.Fatalf("restore route for R2 = %s, want test/flash-review", got)
+		}
+		tr := &captureTransport{}
+		f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
+		if _, err := f.ResumeFactoryWorkerFresh(context.Background(), updated, parked); err != nil {
+			t.Fatal(err)
+		}
+		routing := sentRouting(t, tr, "session/new")
+		if routing["model"] != "test/flash-review" || routing["role"] != "reviewer" {
+			t.Fatalf("fresh resume routing = %v, want test/flash-review", routing)
+		}
+	})
+
+	t.Run("new approval revision after R2 failure detects route change from followUp back to reviewerRouting", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		item := newItem(r2Route)
+		item.State = "reviewing"
+		item.Rounds = []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, HeadSHA: "h1", Review: &FactoryReport{Outcome: "complete", BaseSHA: base, HeadSHA: "h1", InputsAccessible: true}},
+			{Number: 2, ApprovalRevision: 1, HeadSHA: "h2"},
+		}
+		item.Workers = []FactoryWorker{{AgentID: "rev-2", Role: "reviewer", ApprovalRevision: 1, Parked: true}}
+		item.Effects = []FactoryEffect{{ID: "e-park", Kind: "park", WorkerRole: "reviewer", ApprovalRevision: 1, ResumeTo: "review", Status: "completed"}}
+		// Retry changes only implementerRouting, appending approval revision 2.
+		// Because rev 1's R2 worker ran on followUpReviewerRouting and rev 2's first review runs on reviewerRouting,
+		// factoryReviewerRouteChanged must spawn a fresh reviewer rather than resuming the R2 worker.
+		rev2 := item.Approvals[0]
+		rev2.Revision = 2
+		rev2.Config.ImplementerRouting = json.RawMessage(`{"model":"test/impl-2"}`)
+		item.Approvals = append(item.Approvals, rev2)
+
+		if !factoryReviewerRouteChanged(item, 1) {
+			t.Fatal("factoryReviewerRouteChanged(item, 1) = false, want true when moving from rev 1 follow-up route to rev 2 first-review route")
+		}
+		_, e, err := AdvanceFactory(item, FactoryObservation{}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.ApprovalRevision != 2 {
+			t.Fatalf("effect = %+v, want fresh reviewer spawn on revision 2", e)
+		}
+	})
 }

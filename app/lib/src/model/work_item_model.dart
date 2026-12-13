@@ -108,7 +108,9 @@ bool checksWaitIsLong(FactoryItem item) {
   if (found < 0 || item.state != 'checking') return false;
   for (final event in item.history.skip(found + 1)) {
     if (event.kind == 'effect_completed' &&
-        (event.message == 'publish' || event.message == 'restack')) {
+        (event.message == 'publish' ||
+            event.message == 'restack' ||
+            event.message == 'update')) {
       return false;
     }
   }
@@ -121,11 +123,19 @@ bool checksWaitIsLong(FactoryItem item) {
 /// running otherwise.
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
-/// it is idle, never running, however its state reads.
-ThreadStatus statusOfItem(FactoryItem item, {bool held = false}) {
+/// it is idle, never running, however its state reads. So is one the queue says
+/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside` or `disk`,
+/// [waitsOnScheduler]): its next step is derived and has not started, so no
+/// worker is running for it, even while its state still reads reviewing.
+ThreadStatus statusOfItem(
+  FactoryItem item, {
+  bool held = false,
+  String? waiting,
+}) {
   final stopped = item.state == 'stopped';
+  final paused = held || waitsOnScheduler(waiting);
   if (waitsForChecksItself(item)) {
-    return held ? ThreadStatus.idle : ThreadStatus.running;
+    return paused ? ThreadStatus.idle : ThreadStatus.running;
   }
   if (item.decision != null ||
       item.state == 'draft' ||
@@ -140,9 +150,19 @@ ThreadStatus statusOfItem(FactoryItem item, {bool held = false}) {
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
-  if (item.state == 'closed' || stopped || held) return ThreadStatus.idle;
+  if (item.state == 'closed' || stopped || paused) return ThreadStatus.idle;
   return ThreadStatus.running;
 }
+
+/// Whether a queue reason ([QueueRow.waiting], the bridge's
+/// `FactoryQueueEntry.waiting`) means the item's next step waits on the
+/// scheduler rather than on a worker: a lane, a need, a not-alongside partner
+/// holding a lane, or the host's disk floor. `ci` and `person` are not: checks
+/// run, and a decision is drawn as one.
+bool waitsOnScheduler(String? waiting) => switch ((waiting ?? '').trim()) {
+  'lane' || 'need' || 'not_alongside' || 'disk' => true,
+  _ => false,
+};
 
 /// Whether [item] belongs in [filter]. An unknown filter falls back to the
 /// current list rather than emptying it.
@@ -439,7 +459,8 @@ String _effectStatusWords(String status) => switch (status) {
 
 /// A worker's state in the words the Now block uses (D6).
 String _workerStateWords(String state) => switch (state) {
-  'live' => 'running',
+  // Live is the worker's runtime, not a turn: an idle reviewer is live too.
+  'live' => 'runtime up',
   'parked' => 'parked',
   'stopped' => 'not running',
   _ => state,
@@ -784,6 +805,7 @@ String stepWords(String kind) => switch (kind) {
   'set_ready' => 'marking the pull request ready',
   'set_draft' => 'returning the pull request to draft',
   'restack' => 'moving the work onto its new base',
+  'update' => 'bringing the work up to date with its target branch',
   'stack' => 'making the base',
   _ => kind,
 };
@@ -891,6 +913,7 @@ String? nextStepNote(String next, int nextRound) => switch (next) {
   'set_ready' => 'Marks the pull request ready',
   'set_draft' => 'Returns the pull request to draft',
   'restack' => 'Moves the work onto its new base',
+  'update' => 'Brings the work up to date with its target branch',
   _ => null,
 };
 

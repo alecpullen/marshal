@@ -87,6 +87,7 @@ jobs:
         run: |
           flutter pub get
           flutter build web --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+          sh ../scripts/compress-studio.sh ../share/marshal/studio
       - uses: actions/upload-artifact@v4
         with:
           name: studio-web

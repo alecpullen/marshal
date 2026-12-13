@@ -8480,6 +8480,7 @@ class FactoryConfig {
     required this.ciWaitSeconds,
     this.implementerSubagents,
     this.reviewerSubagents,
+    this.followUpReviewerRouting,
   });
 
   final String repoID;
@@ -8506,6 +8507,11 @@ class FactoryConfig {
   /// keeps its bytes.
   final FactorySubagentOverrides? implementerSubagents;
   final FactorySubagentOverrides? reviewerSubagents;
+  /// FollowUpReviewerRouting is the optional route for second and later
+  /// complete reviews under the same approval revision. When empty or unset,
+  /// follow-up reviews fall back to ReviewerRouting. It is omitted when empty,
+  /// so journals written before it existed keep their bytes.
+  final Object? followUpReviewerRouting;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -8535,6 +8541,7 @@ class FactoryConfig {
         json['reviewerSubagents'],
         FactorySubagentOverrides.fromJson,
       ),
+      followUpReviewerRouting: json['followUpReviewerRouting'],
     );
   }
 
@@ -8562,6 +8569,9 @@ class FactoryConfig {
     }
     if (reviewerSubagents != null) {
       json['reviewerSubagents'] = reviewerSubagents!.toJson();
+    }
+    if (followUpReviewerRouting != null) {
+      json['followUpReviewerRouting'] = followUpReviewerRouting;
     }
     return json;
   }
@@ -10159,6 +10169,7 @@ class FactoryCommand {
     this.queue,
     this.settingsVersion,
     this.head,
+    this.followUpReviewerRouting,
   });
 
   final String requestID;
@@ -10204,6 +10215,10 @@ class FactoryCommand {
   /// leaves it empty, so a command those kinds do not carry marshals as it
   /// always did.
   final String? head;
+  /// FollowUpReviewerRouting optionally updates the follow-up reviewer route on
+  /// retry. Every other kind leaves it nil, so commands that do not carry it
+  /// marshal as they always did.
+  final Object? followUpReviewerRouting;
 
   factory FactoryCommand.fromJson(Map<String, dynamic> json) {
     return FactoryCommand(
@@ -10235,6 +10250,7 @@ class FactoryCommand {
       ),
       settingsVersion: json['settingsVersion'] as String?,
       head: json['head'] as String?,
+      followUpReviewerRouting: json['followUpReviewerRouting'],
     );
   }
 
@@ -10265,6 +10281,9 @@ class FactoryCommand {
     }
     if (head != null) {
       json['head'] = head;
+    }
+    if (followUpReviewerRouting != null) {
+      json['followUpReviewerRouting'] = followUpReviewerRouting;
     }
     return json;
   }
@@ -10887,10 +10906,12 @@ class FactoryEffectiveRouting {
   const FactoryEffectiveRouting({
     this.implementer,
     this.reviewer,
+    this.followUpReviewer,
   });
 
   final FactoryEffectiveRoute? implementer;
   final FactoryEffectiveRoute? reviewer;
+  final FactoryEffectiveRoute? followUpReviewer;
 
   factory FactoryEffectiveRouting.fromJson(Map<String, dynamic> json) {
     return FactoryEffectiveRouting(
@@ -10900,6 +10921,10 @@ class FactoryEffectiveRouting {
       ),
       reviewer: _objectOrNull(
         json['reviewer'],
+        FactoryEffectiveRoute.fromJson,
+      ),
+      followUpReviewer: _objectOrNull(
+        json['followUpReviewer'],
         FactoryEffectiveRoute.fromJson,
       ),
     );
@@ -10912,6 +10937,9 @@ class FactoryEffectiveRouting {
     }
     if (reviewer != null) {
       json['reviewer'] = reviewer!.toJson();
+    }
+    if (followUpReviewer != null) {
+      json['followUpReviewer'] = followUpReviewer!.toJson();
     }
     return json;
   }
@@ -10950,22 +10978,48 @@ class FactorySettingsVersion {
 /// slot limit is honoured as the slot limit and reported as such: the stored
 /// value is preserved, so lowering the slot limit and raising it again restores
 /// what the person asked for.
+///
+/// CheckoutGrace and DiskFloor are the host's housekeeping settings: how long a
+/// finished item may keep its checkouts, and how little free disk it takes to
+/// stop starting new workers.
 class FactoryHostSettings {
   const FactoryHostSettings({
     required this.lanes,
+    this.checkoutGrace,
+    this.diskFloor,
   });
 
   final int lanes;
+  /// CheckoutGrace is how long a closed or discarded item keeps its workers'
+  /// checkouts before they are reclaimed, in seconds. It is a pointer because
+  /// the two answers a host can give are different ones: absent is the
+  /// default — one day, so a person can still look at what a finished item
+  /// left behind — and 0 retires at once.
+  final int? checkoutGrace;
+  /// DiskFloor is the free space below which no new factory worker starts: a
+  /// byte count, or a percentage of the state directory's filesystem such as
+  /// "10%". Empty is the default, the larger of a tenth of that filesystem and
+  /// 5 GiB. It is a string because the setting has two forms and a client
+  /// shows whichever the host holds.
+  final String? diskFloor;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
       lanes: (json['lanes'] as num).toInt(),
+      checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
+      diskFloor: json['diskFloor'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['lanes'] = lanes;
+    if (checkoutGrace != null) {
+      json['checkoutGrace'] = checkoutGrace;
+    }
+    if (diskFloor != null) {
+      json['diskFloor'] = diskFloor;
+    }
     return json;
   }
 }
@@ -11047,9 +11101,9 @@ class FactoryQueueStatus {
 /// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 /// by, whether it holds a lane, and why it is waiting when it is not running.
 ///
-/// Waiting is one of lane, need, not_alongside, ci or person, and empty when
-/// the item is not waiting. On names the items a need or a not_alongside wait
-/// refers to; every other reason names none.
+/// Waiting is one of lane, disk, need, not_alongside, ci or person, and empty
+/// when the item is not waiting. On names the items a need or a not_alongside
+/// wait refers to; every other reason names none.
 class FactoryQueueEntry {
   const FactoryQueueEntry({
     required this.itemID,
@@ -11062,7 +11116,7 @@ class FactoryQueueEntry {
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | need | not_alongside | ci | person
+  /// lane | disk | need | not_alongside | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
@@ -11999,7 +12053,7 @@ class FactoryItemStatus {
   /// with no drain in flight.
   final FactoryHold? held;
   /// WaitingOn is who has the item's next move, from a closed vocabulary:
-  /// person, worker, checks, forge, need, lane, none.
+  /// person, worker, checks, forge, need, lane, disk, none.
   final String? waitingOn;
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
@@ -12172,6 +12226,40 @@ class FactoryStatuses {
   }
 }
 
+/// FactoryProviderPause is one model provider the factory has paused.
+class FactoryProviderPause {
+  const FactoryProviderPause({
+    required this.provider,
+    required this.until,
+    this.reason,
+  });
+
+  /// Provider is the provider's name as the agent's configuration has it.
+  final String provider;
+  /// Until is when the pause lifts and the turns it held are sent again.
+  final String until;
+  /// Reason is the provider's own words for the limit, clipped to a line.
+  final String? reason;
+
+  factory FactoryProviderPause.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderPause(
+      provider: json['provider'] as String,
+      until: json['until'] as String,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['provider'] = provider;
+    json['until'] = until;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 /// FactoryHealth is GET /api/factory/health: how the factory's own machinery
 /// is doing, as opposed to any one item.
 ///
@@ -12185,6 +12273,7 @@ class FactoryHealth {
     this.lastError,
     required this.lastErrorAt,
     required this.forgePausedTil,
+    this.providerPauses,
     required this.failingItems,
     this.restart,
   });
@@ -12208,6 +12297,13 @@ class FactoryHealth {
   /// is not paused. It is only ever in the future: a pause that has lifted is
   /// served as no pause at all.
   final String forgePausedTil;
+  /// ProviderPauses are the model providers the factory has paused because
+  /// one refused a worker's turn with a rate, usage or quota limit, the one
+  /// lifting last first. A pause holds the turns on that provider, not the
+  /// items: their workers are parked and give their lanes back, and the turn
+  /// is sent again when the pause lifts. Only pauses still in force are
+  /// served, and none at all is omitted.
+  final List<FactoryProviderPause>? providerPauses;
   /// FailingItems is how many items are in a run of consecutive failed
   /// observations: items the factory cannot read right now but keeps trying.
   final int failingItems;
@@ -12223,6 +12319,10 @@ class FactoryHealth {
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
       forgePausedTil: json['forgePausedUntil'] as String,
+      providerPauses: _listOrNull(
+        json['providerPauses'],
+        (value) => _object(value, FactoryProviderPause.fromJson),
+      ),
       failingItems: (json['failingItems'] as num).toInt(),
       restart: _objectOrNull(
         json['restart'],
@@ -12241,6 +12341,11 @@ class FactoryHealth {
     }
     json['lastErrorAt'] = lastErrorAt;
     json['forgePausedUntil'] = forgePausedTil;
+    if (providerPauses != null) {
+      json['providerPauses'] = [
+        for (final value in providerPauses!) value.toJson(),
+      ];
+    }
     json['failingItems'] = failingItems;
     if (restart != null) {
       json['restart'] = restart!.toJson();
@@ -16472,9 +16577,10 @@ class NotifyTestResult {
 /// It is the identity half of the WorkRef plans 3 and 4 use — an instance, not a
 /// host alias, a public URL or a socket, so a relabeled host or a new origin
 /// keeps naming the same ask, and a replacement daemon at the same alias names a
-/// different one. Kind is the request kind: "approval", "question", "intake" or
-/// "pull". ID is the request's own identifier, which is also its generation: a
-/// new request on the same thread is a new occurrence.
+/// different one. Kind is the request kind: "approval", "question", "intake",
+/// "pull" or "factory" — a work item stopped on a decision, whose ID is the
+/// decision's. ID is the request's own identifier, which is also its generation:
+/// a new request on the same thread is a new occurrence.
 class NotifyOccurrenceRef {
   const NotifyOccurrenceRef({
     required this.instanceID,
@@ -17864,6 +17970,7 @@ class FactoryDefaults {
     this.ciWaitSeconds,
     this.implementerSubagents,
     this.reviewerSubagents,
+    this.followUpReviewerRouting,
   });
 
   final String? targetBranch;
@@ -17878,6 +17985,7 @@ class FactoryDefaults {
   final int? ciWaitSeconds;
   final FactorySubagentOverrides? implementerSubagents;
   final FactorySubagentOverrides? reviewerSubagents;
+  final Object? followUpReviewerRouting;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -17902,6 +18010,7 @@ class FactoryDefaults {
         json['reviewerSubagents'],
         FactorySubagentOverrides.fromJson,
       ),
+      followUpReviewerRouting: json['followUpReviewerRouting'],
     );
   }
 
@@ -17944,6 +18053,9 @@ class FactoryDefaults {
     }
     if (reviewerSubagents != null) {
       json['reviewerSubagents'] = reviewerSubagents!.toJson();
+    }
+    if (followUpReviewerRouting != null) {
+      json['followUpReviewerRouting'] = followUpReviewerRouting;
     }
     return json;
   }
@@ -23088,6 +23200,13 @@ class AuditEvent {
 
 /// DiskStatus is GET /api/disk's answer: the bytes each part of the state
 /// directory takes, and the budget it is held to.
+///
+/// It also answers what the factory holds and what the host keeps free for it
+/// (multi-host factory design H8): the working trees of items it still controls,
+/// the trees of items that have finished and await their retirement, the floor
+/// below which no new factory worker starts, and the free space on the state
+/// directory's filesystem. FreeKnown is false on a host that cannot measure it,
+/// and then the floor holds nothing back.
 class DiskStatus {
   const DiskStatus({
     required this.repos,
@@ -23095,6 +23214,11 @@ class DiskStatus {
     required this.total,
     required this.measuredAt,
     required this.budgetMB,
+    required this.factoryLive,
+    required this.factoryAwaiting,
+    required this.floor,
+    required this.free,
+    required this.freeKnown,
   });
 
   final int repos;
@@ -23102,6 +23226,17 @@ class DiskStatus {
   final int total;
   final String measuredAt;
   final int budgetMB;
+  /// FactoryLive and FactoryAwaiting are the two halves of the factory's
+  /// working trees: the ones a live item still controls, and the ones whose
+  /// item has finished and left them for the grace to reclaim.
+  final int factoryLive;
+  final int factoryAwaiting;
+  /// Floor is the free space below which no factory worker starts, and Free is
+  /// what the filesystem has now. Both are bytes; Free is meaningful only when
+  /// FreeKnown is true.
+  final int floor;
+  final int free;
+  final bool freeKnown;
 
   factory DiskStatus.fromJson(Map<String, dynamic> json) {
     return DiskStatus(
@@ -23110,6 +23245,11 @@ class DiskStatus {
       total: (json['total'] as num).toInt(),
       measuredAt: json['measuredAt'] as String,
       budgetMB: (json['budgetMB'] as num).toInt(),
+      factoryLive: (json['factoryLive'] as num).toInt(),
+      factoryAwaiting: (json['factoryAwaiting'] as num).toInt(),
+      floor: (json['floor'] as num).toInt(),
+      free: (json['free'] as num).toInt(),
+      freeKnown: json['freeKnown'] as bool,
     );
   }
 
@@ -23120,6 +23260,11 @@ class DiskStatus {
     json['total'] = total;
     json['measuredAt'] = measuredAt;
     json['budgetMB'] = budgetMB;
+    json['factoryLive'] = factoryLive;
+    json['factoryAwaiting'] = factoryAwaiting;
+    json['floor'] = floor;
+    json['free'] = free;
+    json['freeKnown'] = freeKnown;
     return json;
   }
 }

@@ -17,19 +17,23 @@ import (
 // per-role override the previous routing object carried is dropped with it:
 // the operator re-stated the route.
 type factoryRouteSelection struct {
-	implementer    json.RawMessage
-	reviewer       json.RawMessage
-	hasImplementer bool
-	hasReviewer    bool
+	implementer         json.RawMessage
+	reviewer            json.RawMessage
+	followUpReviewer    json.RawMessage
+	hasImplementer      bool
+	hasReviewer         bool
+	hasFollowUpReviewer bool
 }
 
 // directRouteSpec is the canonical routing JSON object: the model one pass
-// runs on, and the thinking level it starts at. It is the only shape the
-// bridge writes; the preset-era {"profile": ...} object is read for
+// runs on, the thinking level it starts at, and — for a factory worker's own
+// route — the role whose binding the session's turns run on. It is the only
+// shape the bridge writes; the preset-era {"profile": ...} object is read for
 // compatibility and never produced.
 type directRouteSpec struct {
 	Model    string `json:"model,omitempty"`
 	Thinking string `json:"thinking,omitempty"`
+	Role     string `json:"role,omitempty"`
 }
 
 // factoryRouteRead is what the route rules decode from a stored route: the
@@ -141,7 +145,8 @@ func factoryUnsetRoute(route json.RawMessage) json.RawMessage {
 }
 
 // factoryWorkerRoute is the routing a worker's session is started or restored
-// with: the role's approved route, with the worker's role named.
+// with: the role's approved route, in the canonical shape the wire reads, with
+// the worker's role named.
 //
 // A session's turns resolve a role of the engine's choosing, by task class: an
 // editing turn the implementer, a question turn (every turn of a read-only
@@ -150,8 +155,18 @@ func factoryUnsetRoute(route json.RawMessage) json.RawMessage {
 // binding for the worker's own role unused, whichever other roles the route
 // overrides. Naming the role asks the engine to run the session's turns on
 // that role's binding, which is the one the route was approved for and
-// validated against (factoryValidateRoutes). A route that is not an object, or
-// absent, is returned as it is: nothing was approved to name a role in.
+// validated against (factoryValidateRoutes).
+//
+// A route written before direct models names a preset profile and, beside it,
+// overrides: the model each role ran on. The engine's routing param decodes
+// the canonical triple alone, so a preset-era route is resolved here and its
+// dead keys dropped. The worker's role runs on overrides[role] when that is a
+// canonical "<provider>/<model>" reference; when it names nothing usable the
+// route states no model, which leaves the session on models.default — the very
+// model factoryValidateRoutes checked the route against for that case.
+//
+// A route that is not an object, or absent, or a role the factory does not
+// own, is returned as it is: nothing was approved to name a role in.
 func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 	route = factoryUnsetRoute(route)
 	if len(route) == 0 || (role != "implementer" && role != "reviewer") {
@@ -160,6 +175,13 @@ func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(route, &fields) != nil || fields == nil {
 		return route
+	}
+	var read factoryRouteRead
+	if json.Unmarshal(route, &read) != nil {
+		return route
+	}
+	if strings.TrimSpace(read.Model) == "" && strings.TrimSpace(read.Profile) != "" {
+		return factoryPresetWorkerRoute(read, role)
 	}
 	named, err := json.Marshal(role)
 	if err != nil {
@@ -173,12 +195,74 @@ func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 	return out
 }
 
+// factoryPresetWorkerRoute resolves a preset-era route, which names a profile
+// and the model each role ran on, to the canonical shape for one worker role.
+//
+// overrides[role] is the whole answer: it is the model the route rules accept
+// for this worker's route, and one that is not a canonical reference is a
+// typo rather than a model, so it is never sent. A role the overrides do not
+// name sends the role alone, leaving the session on models.default exactly as
+// the profile-era route did. The preset-era keys are dropped either way:
+// nothing downstream reads them, and passing them on is what let the engine's
+// silent drop of them go unnoticed.
+func factoryPresetWorkerRoute(read factoryRouteRead, role string) json.RawMessage {
+	ref := strings.TrimSpace(read.Overrides[role])
+	if _, _, ok := parseBridgeModelRef(ref); !ok {
+		return factoryWorkerRouteObject("", "", role)
+	}
+	return factoryWorkerRouteObject(ref, read.Thinking, role)
+}
+
+// factoryWorkerRouteObject marshals a worker's canonical route: the direct
+// pair factoryModelRouting writes, with the worker's role named beside it. An
+// empty model or thinking level states none, so the object carries only what
+// the worker's session is to run on.
+func factoryWorkerRouteObject(model, thinking, role string) json.RawMessage {
+	spec := directRouteSpec{Model: model, Thinking: strings.TrimSpace(thinking), Role: role}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		// Three strings always marshal; naming the role alone is the only
+		// safe answer if that ever changed.
+		return factoryRoleRouting(role)
+	}
+	return raw
+}
+
+// factoryRoleRouting marshals a route that names its role and no model.
+func factoryRoleRouting(role string) json.RawMessage {
+	raw, err := json.Marshal(directRouteSpec{Role: role})
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
 // factoryApprovedRoute is the route an approval froze for one worker role.
 func factoryApprovedRoute(conf FactoryConfig, role string) json.RawMessage {
 	if role == "reviewer" {
 		return conf.ReviewerRouting
 	}
 	return conf.ImplementerRouting
+}
+
+// factoryReviewerRouteFor returns the reviewer routing for a review under
+// approvalRev (before round beforeRound, or across all completed rounds of
+// approvalRev when beforeRound <= 0). The first complete review of an approval
+// revision uses conf.ReviewerRouting; once a completed review already exists
+// under that approval revision, any subsequent review under the same approval
+// revision uses conf.FollowUpReviewerRouting when non-empty, falling back to
+// conf.ReviewerRouting otherwise.
+func factoryReviewerRouteFor(item FactoryItem, approvalRev uint64, beforeRound int, conf FactoryConfig) json.RawMessage {
+	followUp := factoryUnsetRoute(conf.FollowUpReviewerRouting)
+	if len(followUp) > 0 {
+		if _, hasPrior := factoryRepairEvidenceOf(item, FactoryEffect{
+			ApprovalRevision: approvalRev,
+			Round:            beforeRound,
+		}); hasPrior {
+			return followUp
+		}
+	}
+	return conf.ReviewerRouting
 }
 
 // factoryModelConfig is the slice of config/get the route rules read: the
@@ -241,14 +325,22 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 	if json.Unmarshal(raw, &modelConfig) != nil {
 		return fmt.Errorf("%w: invalid model configuration", ErrFactoryUnavailable)
 	}
-	for n, route := range []json.RawMessage{c.ImplementerRouting, c.ReviewerRouting} {
-		role := "implementer"
-		if n == 1 {
-			role = "reviewer"
+	for _, spec := range []struct {
+		role     string
+		field    string
+		route    json.RawMessage
+		optional bool
+	}{
+		{"implementer", "config.implementerRouting", c.ImplementerRouting, false},
+		{"reviewer", "config.reviewerRouting", c.ReviewerRouting, false},
+		{"follow-up reviewer", "config.followUpReviewerRouting", factoryUnsetRoute(c.FollowUpReviewerRouting), true},
+	} {
+		role := spec.role
+		field := spec.field
+		route := spec.route
+		if spec.optional && len(route) == 0 {
+			continue
 		}
-		// The field is the request's own path, so a client can put the reason
-		// under the control it rendered.
-		field := "config." + role + "Routing"
 		var read factoryRouteRead
 		if len(route) == 0 || json.Unmarshal(route, &read) != nil {
 			return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
@@ -318,6 +410,12 @@ func factoryRouteSelectionOf(c FactoryCommand) (factoryRouteSelection, error) {
 		}
 		sel.reviewer, sel.hasReviewer = c.ReviewerRouting, true
 	}
+	if c.FollowUpReviewerRouting != nil {
+		if bytes.Equal(bytes.TrimSpace(c.FollowUpReviewerRouting), []byte("null")) {
+			return sel, fmt.Errorf("%w: followUpReviewerRouting must be a routing object, not null", errFactoryInput)
+		}
+		sel.followUpReviewer, sel.hasFollowUpReviewer = c.FollowUpReviewerRouting, true
+	}
 	return sel, nil
 }
 
@@ -329,6 +427,9 @@ func factoryRouteApplied(conf FactoryConfig, sel factoryRouteSelection) FactoryC
 	}
 	if sel.hasReviewer {
 		conf.ReviewerRouting = sel.reviewer
+	}
+	if sel.hasFollowUpReviewer {
+		conf.FollowUpReviewerRouting = sel.followUpReviewer
 	}
 	return conf
 }
@@ -345,7 +446,7 @@ func factoryRouteCandidate(item FactoryItem, cmd FactoryCommand) (FactoryConfig,
 	if err != nil {
 		return FactoryConfig{}, false, err
 	}
-	if !sel.hasImplementer && !sel.hasReviewer {
+	if !sel.hasImplementer && !sel.hasReviewer && !sel.hasFollowUpReviewer {
 		return FactoryConfig{}, false, nil
 	}
 	base := FactoryConfig{}
@@ -373,7 +474,7 @@ func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (F
 	if err != nil {
 		return FactoryApproval{}, false, err
 	}
-	if !sel.hasImplementer && !sel.hasReviewer {
+	if !sel.hasImplementer && !sel.hasReviewer && !sel.hasFollowUpReviewer {
 		return FactoryApproval{}, false, nil
 	}
 	if len(i.Approvals) == 0 {
@@ -381,7 +482,9 @@ func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (F
 	}
 	last := i.Approvals[len(i.Approvals)-1]
 	candidate := factoryRouteApplied(last.Config, sel)
-	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) && bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) {
+	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) &&
+		bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) &&
+		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) {
 		return FactoryApproval{}, false, nil
 	}
 	return FactoryApproval{
@@ -404,6 +507,7 @@ func factoryRouteChangeMessage(before, after FactoryConfig) string {
 	}{
 		{"implementer", before.ImplementerRouting, after.ImplementerRouting},
 		{"reviewer", before.ReviewerRouting, after.ReviewerRouting},
+		{"follow-up reviewer", before.FollowUpReviewerRouting, after.FollowUpReviewerRouting},
 	} {
 		if bytes.Equal(r.old, r.next) {
 			continue

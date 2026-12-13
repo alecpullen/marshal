@@ -676,7 +676,27 @@ func (c *drainCoordinator) statusLocked() contract.DrainStatus {
 // It is a snapshot, and it is not an answer to "is anything still running?": an
 // owner that has not answered is a blocker, and an empty list is only reached
 // when every registered owner is sealed or verified gone.
+//
+// A settled phase has no blockers: `withdrawn`, `active`, `failed` and
+// `overridden` are outcomes, and nothing is being drained for them any more, so
+// nothing registered for the operation can still hold anything. Reporting the
+// membership from a settled record is what made a running daemon claim 76 holds
+// it did not have — every owner the new incarnation re-registered after an
+// activation was still at `installing`, because nothing advances a gate once the
+// phase is settled (see fleetDrain.ackLocked), plus one admission reservation of
+// that same operation. A settled operation that reports blockers is wrong by
+// construction: every decision they could inform — activation, a withdrawal
+// settling — is already taken, and the phase says so.
+//
+// No record at all is the other state with nothing to drain, but there the
+// account is still the fleet's own: a reservation this process took and has not
+// completed is admitted work that exists whether or not an operation names it,
+// and it is reported (drain_effects_test.go relies on seeing one). The same
+// reservation under a settled record is not, because that operation is over.
 func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
+	if c.held && !unsettledDrainPhase(contract.DrainPhase(c.rec.Phase)) {
+		return nil
+	}
 	out := make([]contract.DrainBlocker, 0, len(c.owners)+len(c.reservations))
 	for _, o := range c.owners {
 		switch o.gate {
@@ -924,7 +944,23 @@ func (c *drainCoordinator) RegisterOwner(instanceID, owner, name, process string
 		c.ownersComplete = false
 	}
 	o.name, o.process, o.generation = name, process, c.ownerSeq
-	o.gate = drainGateInstalling
+	// A registration installs a gate only while an operation is being drained.
+	// Once the record has settled there is nothing to install for: the request
+	// is over, admission is open, and the fleet takes no acknowledgement from a
+	// settled phase at all (fleetDrain.ackLocked), so a gate reset to
+	// "installing" here would never advance again. That is what a running daemon
+	// reported after an activation: every owner the new incarnation
+	// re-registered sat at "installing" for the life of the process, and the
+	// operation claimed holds it did not have. The gate a process that starts
+	// under a settled record holds is open, which is the state the fleet records
+	// for one it reopens (fleetDrain.reopen). A later request resets every owner
+	// to "installing" itself (applyStartLocked), so nothing about the next
+	// operation is lost by leaving it open here.
+	if c.held && unsettledDrainPhase(contract.DrainPhase(c.rec.Phase)) {
+		o.gate = drainGateInstalling
+	} else {
+		o.gate = drainGateThawed
+	}
 	o.running, o.waiting = 0, 0
 	o.detail, o.work = "", nil
 	return o.generation, c.statusLocked(), nil

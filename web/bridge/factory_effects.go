@@ -63,20 +63,30 @@ func (f *factoryEffects) drainAccount() *Fleet {
 }
 
 // factoryBridgeEffects are the effect kinds the bridge runs itself, in seconds:
-// a seed, a push, a pull request, a stack, a restack. They are the effects a
-// restart drain keeps admitting while something longer holds it (R6), and the
-// set is deliberately explicit.
+// a seed, a push, a pull request, a stack, a restack, an update. They are the
+// effects a restart drain keeps admitting while something longer holds it (R6),
+// and the set is deliberately explicit.
+//
+// `restack` and `update` are the same class of work — the bridge replays the
+// item onto a base its needs moved to, or merges a target that moved into it,
+// and publishes the result — so a drain that admits one must admit the other.
+// The effect catalogue grows (both of these arrived after the first draft), and a
+// kind is only admitted here by being named here: `TestBridgeEffectKinds` names
+// every one, so a new kind is a decision rather than an omission.
 //
 // `spawn` is not one of them: it starts an agent, which a drain must not do. And
 // a worker's turn — `implement`, `review`, a continuation, a resume — is not
 // either: it goes through the ordinary gate, because a turn is exactly the work a
-// full drain waits for.
+// full drain waits for. Nor are `park`, `resume` or the pull-request state flips:
+// they change an agent's or a forge record's state rather than making progress,
+// and a drain is entitled to hold them.
 var factoryBridgeEffects = map[string]bool{
 	"seed":      true,
 	"publish":   true,
 	"create_pr": true,
 	"stack":     true,
 	"restack":   true,
+	"update":    true,
 }
 
 // admitDispatch reserves one Factory effect before the journal turns it from

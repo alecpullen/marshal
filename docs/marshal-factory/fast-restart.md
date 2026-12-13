@@ -24,13 +24,17 @@ which of the cited decisions are in the tree:
 `drainCoordinator.ReserveBridge` (`web/bridge/drain.go`) decides and takes the
 reservation under one lock, so a check cannot race an activation;
 `FactoryEffects.admitDispatch` sends the kinds in `factoryBridgeEffects`
-(`seed`, `publish`, `create_pr`, `stack`, `restack`) through it while a longer
-blocker holds the operation, and a refusal there leaves the effect `prepared`
-as before. `spawn` and every worker turn take the ordinary gate. Tests:
-`TestPublishRunsWhileAWorkerTurnHoldsTheDrain`,
+(`seed`, `publish`, `create_pr`, `stack`, `restack`, `update`) through it while
+a longer blocker holds the operation, and a refusal there leaves the effect
+`prepared` as before. `spawn` and every worker turn take the ordinary gate.
+Tests: `TestPublishRunsWhileAWorkerTurnHoldsTheDrain`,
 `TestCreatePRRunsWhileAWorkerTurnHoldsTheDrain`,
 `TestBridgeEffectsAreRefusedOnceOnlyBridgeWorkRemains`,
-`TestSpawnIsStillRefusedDuringADrain`, `TestAdmissionAndActivationDoNotRace`.
+`TestSpawnIsStillRefusedDuringADrain`, `TestAdmissionAndActivationDoNotRace`,
+`TestEveryBridgeEffectKindRunsWhileAWorkerTurnHoldsTheDrain` (one subtest per
+kind, `update` included), and `TestBridgeEffectKinds`, which parses
+`factoryEffects.Execute` so a kind added there must be decided one way or the
+other instead of quietly stalling an item.
 
 ## R7, a newer build takes over a waiting drain
 

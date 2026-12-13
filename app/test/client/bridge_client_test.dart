@@ -1384,7 +1384,7 @@ void main() {
       const FakeReply(
         200,
         body:
-            '{"lanes":2,"held":1,"items":['
+            '{"lanes":2,"held":1,"paused":false,"items":['
             '{"itemId":"item-1","rank":"a0","lane":true},'
             '{"itemId":"item-2","rank":"a1","lane":false,"waiting":"need",'
             '"on":["item-1"]}]}',

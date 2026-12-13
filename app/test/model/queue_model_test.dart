@@ -56,7 +56,8 @@ Map<String, Object?> queueStatus(
   List<Map<String, Object?>> items, {
   int lanes = 2,
   int held = 0,
-}) => {'lanes': lanes, 'held': held, 'items': items};
+  bool paused = false,
+}) => {'lanes': lanes, 'held': held, 'items': items, 'paused': paused};
 
 /// The command answer the bridge gives for one item.
 FakeReply answered(FactoryItem item) =>

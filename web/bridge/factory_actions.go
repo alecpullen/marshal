@@ -22,9 +22,10 @@ import (
 // factoryRunControls are the command kinds factory_act runs: the run controls
 // a stop card offers (design D4). The three beside them — approve, answer and
 // accept — are the person's decisions, and each keeps its own tool and its own
-// capability.
+// capability. delivery_choice answers the delivery decision a continued run
+// raises, and is offered for that decision alone.
 var factoryRunControls = []string{
-	"retry", "stop", "reconcile", "drop_need", "adopt_head", "recover", "discard",
+	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "discard",
 }
 
 // factoryActionKinds is every kind a status may offer, in the fixed order it
@@ -32,7 +33,7 @@ var factoryRunControls = []string{
 // kinds that keep a tool of their own. A client renders them in this order
 // rather than rediscovering one.
 var factoryActionKinds = []string{
-	"retry", "stop", "reconcile", "drop_need", "adopt_head", "recover", "discard",
+	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "discard",
 	"approve", "answer", "accept",
 }
 
@@ -148,6 +149,12 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		// that takes one, so the placeholder never reaches a journal.
 		cmd.Answer = factoryActionProbeText
 		cmd.Reason = factoryActionProbeText
+	case "delivery_choice":
+		// The choice is the person's, and the default one is probed: it is the
+		// one that asks the forge for nothing, and a status makes no forge call
+		// (legibility D1). The apply refuses the probe for any decision but a
+		// delivery one, so the list offers the choice for that decision alone.
+		cmd.Delivery = &FactoryDeliveryChoice{Choice: "finish"}
 	}
 	return cmd, true
 }
@@ -246,10 +253,19 @@ func factoryActSummary(action string, items []FactoryItem, args factorySummaryAr
 		return ""
 	}
 	verb, noun := factoryActionWords(action)
+	// A delivery choice is said with the choice the person made, because the
+	// verb alone does not say whether the run ends, continues or hands over.
+	choice := ""
+	if action == "delivery_choice" {
+		choice = strings.TrimSpace(args.Choice)
+	}
 	if len(items) > 1 {
 		names := make([]string, 0, len(items))
 		for _, item := range items {
 			names = append(names, "*"+item.Title+"*")
+		}
+		if choice != "" {
+			return fmt.Sprintf("%s %d %s (%s): %s", verb, len(items), noun, choice, strings.Join(names, ", "))
 		}
 		return fmt.Sprintf("%s %d %s: %s", verb, len(items), noun, strings.Join(names, ", "))
 	}
@@ -269,6 +285,10 @@ func factoryActSummary(action string, items []FactoryItem, args factorySummaryAr
 			return fmt.Sprintf("Adopt head %s for %s", factorySeedShortSHA(head), title)
 		}
 		return "Adopt the pull request's head for " + title
+	case "delivery_choice":
+		if choice != "" {
+			return fmt.Sprintf("%s %s: %s", verb, title, choice)
+		}
 	}
 	return verb + " " + title
 }
@@ -287,6 +307,8 @@ func factoryActionWords(action string) (verb, noun string) {
 		return "Drop a need from", "work items"
 	case "adopt_head":
 		return "Adopt the head for", "work items"
+	case "delivery_choice":
+		return "Choose what happens to the delivery for", "work items"
 	case "recover":
 		return "Record the worker stopped for", "work items"
 	case "discard":

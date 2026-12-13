@@ -845,6 +845,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		}
 	}
 	b.WriteString(factoryAnsweredQuestionSection(item, effect))
+	b.WriteString(factoryDeliveryBriefSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
 }
@@ -919,6 +920,53 @@ func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) stri
 			}
 		}
 		return ""
+	}
+	return ""
+}
+
+// factoryDeliveryBriefSection tells the implementer of the round a new_pr
+// delivery choice started what the person asked that round to do. The choice
+// journals a "delivery_continued_new_pr" event naming the spawn it prepared,
+// and the first implement after that spawn is the round the choice started:
+// that implement is shown the brief, and no later round is, because a later
+// round is a different piece of work. A second dispatch of the same effect (a
+// retry) is the same step and is shown it again. The section is per-item text
+// at the end of the prompt, after everything the item already carried, so a
+// prompt for an item that made no choice, or whose choice carried no brief, is
+// byte for byte what it was.
+func factoryDeliveryBriefSection(item FactoryItem, effect FactoryEffect) string {
+	if effect.Kind != "implement" || item.Delivery == nil || item.Delivery.Choice != "new_pr" {
+		return ""
+	}
+	brief := strings.TrimSpace(item.Delivery.Brief)
+	if brief == "" {
+		return ""
+	}
+	spawnID := ""
+	for h := len(item.History) - 1; h >= 0; h-- {
+		if ev := item.History[h]; ev.Kind == "delivery_continued_new_pr" && ev.EffectID != "" {
+			spawnID = ev.EffectID
+			break
+		}
+	}
+	if spawnID == "" {
+		return ""
+	}
+	at := -1
+	for n := range item.Effects {
+		if item.Effects[n].ID == spawnID {
+			at = n
+			break
+		}
+	}
+	for n := at + 1; n < len(item.Effects); n++ {
+		if item.Effects[n].Kind != "implement" {
+			continue
+		}
+		if item.Effects[n].ID != effect.ID {
+			return ""
+		}
+		return fmt.Sprintf("The person chose to continue this work in a new pull request after the delivery pull request merged, and asked that this round do the following: %s\n", brief)
 	}
 	return ""
 }

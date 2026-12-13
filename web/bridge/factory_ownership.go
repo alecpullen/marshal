@@ -17,8 +17,16 @@ func factoryOwnsState(state string) bool {
 
 // factoryBranchOwned reports whether the item's branch is one the factory made
 // for it, which is what every ownership check reads before a checkout is driven.
+// The branch an item is created on is always its own. So is the one a new_pr
+// delivery choice moved the work to (factoryDeliveryBranch), but only while
+// the item stands on the branch its delivery record names: a record naming
+// another branch makes none of them the item's own.
 func factoryBranchOwned(i FactoryItem) bool {
-	return i.Branch == "marshal/factory/"+i.ID
+	if i.Branch == "marshal/factory/"+i.ID {
+		return true
+	}
+	d := i.Delivery
+	return d != nil && d.Choice == "new_pr" && d.Branch != "" && i.Branch == d.Branch
 }
 func factoryItemOwnsAgent(i FactoryItem, agentID string) bool {
 	for _, w := range i.Workers {

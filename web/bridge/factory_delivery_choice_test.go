@@ -579,3 +579,122 @@ func TestDeliveryBranchIsOwnedByTheFactory(t *testing.T) {
 		t.Fatalf("a delivery record naming another branch made this one the item's")
 	}
 }
+
+// TestDeliveryChoiceEndsTheRunWithoutFurtherWork proves what each ending choice
+// leaves behind, which is the same for finish and hand_over: the item closed
+// with every worker parked and none cancelled, the merged pull request still
+// the only one the item holds, no step prepared or dispatched after the
+// choice, and nothing journalled or sent on the ticks that follow. The forge
+// double panics on a pull request creation, so a new pull request would fail
+// the test rather than slip past it.
+func TestDeliveryChoiceEndsTheRunWithoutFurtherWork(t *testing.T) {
+	for _, choice := range []string{"finish", "hand_over"} {
+		t.Run(choice, func(t *testing.T) {
+			now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+			s, c, effects, item := deliveryRun(t, now)
+			sent := len(effects.kinds())
+			closed, err := c.Command(context.Background(), item.ID, deliveryCommand("delivery-end-"+choice, item, choice, ""))
+			if err != nil {
+				t.Fatalf("%s: %v", choice, err)
+			}
+			if closed.State != "closed" || closed.Decision != nil || closed.Delivery == nil || closed.Delivery.Choice != choice {
+				t.Fatalf("%s left the run %s with decision %+v and record %+v", choice, closed.State, closed.Decision, closed.Delivery)
+			}
+			for _, w := range closed.Workers {
+				if !w.Parked {
+					t.Fatalf("%s left a worker running: %+v", choice, closed.Workers)
+				}
+			}
+			if len(closed.PRs) != 1 || closed.PRs[0].Number != 12 || closed.PRs[0].State != "merged" {
+				t.Fatalf("%s left the item's pull requests %+v, want the merged one alone", choice, closed.PRs)
+			}
+			// The choice prepares no step: the effects the run held when it
+			// stopped are all it holds after the choice.
+			if len(closed.Effects) != len(item.Effects) {
+				t.Fatalf("%s left %d effects, want the %d the run stopped with: %+v", choice, len(closed.Effects), len(item.Effects), closed.Effects)
+			}
+			for n := range item.Effects {
+				if closed.Effects[n].ID != item.Effects[n].ID || closed.Effects[n].Status == "prepared" || closed.Effects[n].Status == "dispatched" {
+					t.Fatalf("%s left effect %+v after the choice", choice, closed.Effects[n])
+				}
+			}
+			for n := 0; n < 3; n++ {
+				runTick(t, c)
+				c.active.Wait()
+				if got := currentItem(t, s, item.ID); got.Version != closed.Version {
+					t.Fatalf("%s: tick %d journalled after the run ended: version %d, want %d; %+v", choice, n, got.Version, closed.Version, got.History)
+				}
+			}
+			if len(effects.kinds()) != sent || len(effects.cancels) != 0 {
+				t.Fatalf("%s: the ticks sent %v and cancelled %v, want nothing", choice, effects.kinds()[sent:], effects.cancels)
+			}
+		})
+	}
+}
+
+// TestDeliveryChoiceHandOverReplaysFromTheJournal proves the close and the
+// draft are two records the journal replays on its own, with nothing in
+// memory to carry across: a store reopened from the same directory holds the
+// closed run with its record and the draft under the id the close's event
+// named, answers the draft for the create's own request, and a controller
+// over the reopened store replays the command without landing a second draft.
+func TestDeliveryChoiceHandOverReplaysFromTheJournal(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, c, _, item := deliveryRun(t, now)
+	brief := "Add retries to the client"
+	cmd := deliveryCommand("delivery-hand-over-reopen", item, "hand_over", brief)
+	closed, err := c.Command(context.Background(), item.ID, cmd)
+	if err != nil {
+		t.Fatalf("hand_over: %v", err)
+	}
+	event, ok := historyOf(closed, "delivery_handed_over")
+	if !ok {
+		t.Fatalf("the close journalled no hand-over event: %+v", closed.History)
+	}
+	dir := s.dir
+	if err := s.Close(); err != nil {
+		t.Fatalf("closing the journal: %v", err)
+	}
+	reopened, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatalf("reopening the journal: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	items := reopened.List()
+	if len(items) != 2 {
+		t.Fatalf("the reopened journal holds %d items, want the closed run and the draft", len(items))
+	}
+	var run, draft *FactoryItem
+	for n := range items {
+		if items[n].ID == closed.ID {
+			run = &items[n]
+		} else {
+			draft = &items[n]
+		}
+	}
+	if run == nil || draft == nil {
+		t.Fatalf("the reopened journal holds %+v, want the closed run and the draft", items)
+	}
+	if run.State != "closed" || run.Delivery == nil || run.Delivery.Choice != "hand_over" || run.Delivery.Brief != brief {
+		t.Fatalf("the replayed run = %s with record %+v", run.State, run.Delivery)
+	}
+	if draft.ID != factoryHandOverID(cmd.RequestID) || !strings.Contains(event.Message, draft.ID) {
+		t.Fatalf("the replayed draft %s is not the one the event %q named (%s)", draft.ID, event.Message, factoryHandOverID(cmd.RequestID))
+	}
+	if draft.State != "draft" || draft.Draft.Plan != brief || draft.Title != brief {
+		t.Fatalf("the replayed draft = %s %q plan %q", draft.State, draft.Title, draft.Draft.Plan)
+	}
+	if got, ok := reopened.ItemForRequest(factoryHandOverRequestID(cmd.RequestID)); !ok || got.ID != draft.ID {
+		t.Fatalf("the create's request answers %+v (%v), want the draft %s", got, ok, draft.ID)
+	}
+	// A controller over the reopened store replays the command: the close
+	// replays as the item it closed, and the create as the draft it made.
+	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
+	again, _ := runController(reopened, forge, mergedObservation(now), func() time.Time { return now })
+	if got, err := again.Command(context.Background(), closed.ID, cmd); err != nil || got.ID != closed.ID || got.State != "closed" {
+		t.Fatalf("the replayed command answered %+v, %v; want the closed run", got, err)
+	}
+	if items := reopened.List(); len(items) != 2 {
+		t.Fatalf("the replayed command left %d items, want the same two", len(items))
+	}
+}

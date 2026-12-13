@@ -550,9 +550,12 @@ func factoryClosureRecorded(i FactoryItem, p FactoryPR) bool {
 	// left to change. It need not be the delivery question — a worker's
 	// question, a failed worker, an exhausted allowance or a recovery hold the
 	// item just the same, and the person's answer is what moves it next. The
-	// no-decision case has to fall through, because that is the pass that raises
-	// the delivery question.
-	return i.Decision != nil
+	// delivery choice the person made is dealt with in the same way
+	// (factoryApplyDeliveryChoice): the question is not raised again, and the
+	// run it continued or ended is the scheduler's to move. The case with
+	// neither has to fall through, because that is the pass that raises the
+	// delivery question.
+	return i.Decision != nil || i.Delivery != nil
 }
 
 // AdvanceFactory derives one next effect from durable state and fresh observations.
@@ -888,7 +891,12 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 				// park an item whose head never reached the remote.
 				kind = "publish"
 				role = "implementer"
-			} else if len(i.PRs) == 0 {
+			} else if !factoryPROnBranch(i) {
+				// The branch has no pull request of the item's own yet, so one
+				// is opened for it as a first run's is. A merged pull request a
+				// new_pr delivery choice left behind on the old branch is not
+				// one (factoryPROnBranch); for an item that never changed
+				// branch this is the answer len(i.PRs) == 0 always gave.
 				kind = "create_pr"
 			} else {
 				kind = "park"
@@ -1253,6 +1261,13 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			factoryDropFailedRound(&i)
 		}
 		round = len(i.Rounds) + 1
+		if factoryDeliveryRoundAwaited(i) {
+			// The round a new_pr delivery choice started is this implement's
+			// (factoryDeliveryRoundAwaited): the choice journalled it with its
+			// base and its start, and no implement has run in it, so the
+			// implement takes it rather than opening a round after it.
+			round = i.Rounds[len(i.Rounds)-1].Number
+		}
 		if len(i.Rounds) > 0 {
 			prev := i.Rounds[len(i.Rounds)-1]
 			// A conflict repair of a ready item follows a round that was reviewed
@@ -2140,9 +2155,9 @@ type FactoryController struct {
 	// a test can prove what a failure between them leaves behind. It is nil
 	// outside tests.
 	beforeHandOverCreate func() error
-	wake           chan struct{}
-	readyWake      chan struct{}
-	after          func(time.Duration) <-chan time.Time
+	wake                 chan struct{}
+	readyWake            chan struct{}
+	after                func(time.Duration) <-chan time.Time
 	// obsMu guards obs and tickObs: the scheduler and the ready monitor both
 	// observe items. See factory_forge_errors.go.
 	obsMu sync.Mutex
@@ -4649,6 +4664,16 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 			return FactoryItem{}, resolveErr
 		}
 		evidence = ev
+	case "delivery_choice":
+		// The new round a new_pr choice starts stands on the target branch's
+		// head, which only the forge can report. It is read here, before the
+		// journal's mutation and outside its lock, exactly as an adoption reads
+		// its head; the other two choices ask the forge for nothing.
+		ev, resolveErr := c.deliveryChoiceEvidence(ctx, before, cmd)
+		if resolveErr != nil {
+			return FactoryItem{}, resolveErr
+		}
+		evidence = ev
 	}
 	raw, err := factoryCommandJournal(cmd, p)
 	if err != nil {
@@ -4675,6 +4700,17 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 				return confirmed, confirmErr
 			}
 			i = confirmed
+		}
+		if cmd.Kind == "delivery_choice" && i.Delivery != nil && i.Delivery.Choice == "hand_over" {
+			// The draft a hand_over starts is created in a second journal
+			// append after the close, under the id the close's event named and
+			// a request identity of its own. It is attempted after a fresh
+			// close and after a replay of one alike, so a repeat of the command
+			// after a failure between the two appends lands that draft and no
+			// other (createHandOverDraft).
+			if _, createErr := c.createHandOverDraft(i, cmd, p, c.now()); createErr != nil {
+				return i, createErr
+			}
 		}
 		if (cmd.Kind == "merge_pr" || cmd.Kind == "merge_and_complete") && cmd.Completion != nil && cmd.Completion.RunChoice == "request_stop" && before.Version == cmd.ExpectedVersion {
 			if stopErr := c.requestCompletionStop(ctx, i); stopErr != nil {
@@ -5016,6 +5052,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplyCompletionLinks(i, c, p, evidence, now)
 	case "adopt_head":
 		return factoryApplyAdoptHead(i, c, p, evidence, now)
+	case "delivery_choice":
+		return factoryApplyDeliveryChoice(i, c, p, evidence, now)
 	case "reconcile", "recover":
 		return fmt.Errorf("%w: %s is handled before the journal's apply and is not applied to an item", ErrFactoryConflict, c.Kind)
 	case "revision_propose":

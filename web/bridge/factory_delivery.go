@@ -215,7 +215,7 @@ func factorySettleClosedRun(i *FactoryItem, preparedError string) {
 // the create that follows must land exactly that item. It has the store's own
 // shape (factory_store.go create: 16 bytes of hex).
 func factoryHandOverID(requestID string) string {
-	return factoryDigest([]byte("delivery-hand-over\x00"+requestID))[:32]
+	return factoryDigest([]byte("delivery-hand-over\x00" + requestID))[:32]
 }
 
 // factoryHandOverRequestID is the journal identity of the create that lands a

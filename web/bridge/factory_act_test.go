@@ -435,3 +435,23 @@ func TestStatusServesActionsWithoutDetail(t *testing.T) {
 		t.Fatalf("the compact status carried detail: %v", view)
 	}
 }
+
+// TestFactoryActTargetBindsTheDeliveryChoice proves the confirmation a
+// delivery choice asks for is bound to the choice and the brief it names: a
+// direction confirmed for one choice does not authorise the same call with
+// another, exactly as a retry's rounds and an adoption's head are bound.
+func TestFactoryActTargetBindsTheDeliveryChoice(t *testing.T) {
+	base := factoryToolActArgs{Items: []factoryToolActItemArg{{ItemID: "i1", ExpectedVersion: 3, Choice: "finish"}}}
+	same := factoryToolActArgs{Items: []factoryToolActItemArg{{ItemID: "i1", ExpectedVersion: 3, Choice: "finish"}}}
+	if got, want := factoryActTargetArguments("delivery_choice", base), factoryActTargetArguments("delivery_choice", same); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the same choice gave two targets %v and %v", got, want)
+	}
+	for name, args := range map[string]factoryToolActArgs{
+		"another choice": {Items: []factoryToolActItemArg{{ItemID: "i1", ExpectedVersion: 3, Choice: "new_pr"}}},
+		"a brief":        {Items: []factoryToolActItemArg{{ItemID: "i1", ExpectedVersion: 3, Choice: "finish", Brief: "keep going"}}},
+	} {
+		if reflect.DeepEqual(factoryActTargetArguments("delivery_choice", base), factoryActTargetArguments("delivery_choice", args)) {
+			t.Fatalf("%s gave the target of a bare finish: %v", name, factoryActTargetArguments("delivery_choice", args))
+		}
+	}
+}

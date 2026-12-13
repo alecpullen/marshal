@@ -1,0 +1,250 @@
+package bridge
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"marshal/web/bridge/contract"
+)
+
+// reviewedItem is an item with one reviewed round whose review carries the
+// findings a test names.
+func reviewedItem(findings ...ReviewFinding) FactoryItem {
+	item := FactoryItem{ID: "item-1", ProjectRoot: backlogTestRoot, Title: "Reliable session recovery"}
+	item.Rounds = []FactoryRound{{Number: 1, HeadSHA: "head-1", Review: &FactoryReport{Outcome: "needs_input", Findings: findings}}}
+	return item
+}
+
+// filedEntries is the project's backlog, in rank order.
+func filedEntries(t *testing.T, env *backlogReconcileEnv) []BacklogEntry {
+	t.Helper()
+	entries, err := env.store.List(backlogTestRoot)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	return entries
+}
+
+func TestBacklogReviewsFilesTheNitsOfAReview(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := reviewedItem(
+		ReviewFinding{Severity: "blocking", Title: "the retry loop", Path: "internal/x.go", Line: 42, Body: "It never ends."},
+		ReviewFinding{Severity: "nit", Title: "name it plainly", Path: "internal/x.go", Line: 42, Body: "call it done"},
+		ReviewFinding{Severity: "nit", Title: "tidy the note", Path: "docs/note.md", ReportedSeverity: "should-fix"},
+	)
+	env.item(item)
+
+	env.follow.Observe(item)
+
+	entries := filedEntries(t, env)
+	if len(entries) != 2 {
+		t.Fatalf("filed %d entries, want the two nits and not the blocker: %+v", len(entries), entries)
+	}
+	first := entries[0]
+	if first.Title != "name it plainly" || first.State != backlogOpen || first.Source != (BacklogSource{Kind: backlogSourceFactory}) {
+		t.Fatalf("first entry = %+v", first)
+	}
+	if got, want := strings.Join(first.Tags, ","), "review,nit"; got != want {
+		t.Fatalf("tags = %q, want %q", got, want)
+	}
+	wantLinks := []BacklogLink{
+		{Kind: "finding", Ref: "item-1/1/1", Title: "name it plainly"},
+		{Kind: "item", Ref: "item-1", Title: "Reliable session recovery"},
+	}
+	if len(first.Links) != 2 || first.Links[0] != wantLinks[0] || first.Links[1] != wantLinks[1] {
+		t.Fatalf("links = %+v, want %+v", first.Links, wantLinks)
+	}
+	wantNotes := "call it done\n\n- Where: internal/x.go:42\n- Severity: nit\n- Item: Reliable session recovery (item-1)\n- Round: 1, head head-1"
+	if first.Notes != wantNotes {
+		t.Fatalf("notes = %q, want %q", first.Notes, wantNotes)
+	}
+	second := entries[1]
+	if second.Title != "tidy the note" {
+		t.Fatalf("second entry = %+v", second)
+	}
+	// A capped should-fix is a nit whose notes keep the severity the reviewer stated.
+	wantNotes = "- Where: docs/note.md\n- Severity: nit (reported as should-fix)\n- Item: Reliable session recovery (item-1)\n- Round: 1, head head-1"
+	if second.Notes != wantNotes {
+		t.Fatalf("capped nit notes = %q, want %q", second.Notes, wantNotes)
+	}
+}
+
+func TestBacklogReviewsFilesAcceptedFindingsOnce(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := reviewedItem(
+		ReviewFinding{Severity: "blocking", Title: "the retry loop", Body: "It never ends."},
+		ReviewFinding{Severity: "should-fix", Title: "log the retry"},
+		ReviewFinding{Severity: "nit", Title: "name it plainly"},
+	)
+	item.Rounds[0].Acceptance = &contract.FactoryAcceptance{
+		DecisionID: "decision-1", HeadSHA: "head-1", Reason: "read it, it can ship",
+		Findings: item.Rounds[0].Review.Findings,
+	}
+	env.item(item)
+
+	env.follow.Observe(item)
+
+	entries := filedEntries(t, env)
+	if len(entries) != 3 {
+		t.Fatalf("filed %d entries, want the nit and the two accepted findings: %+v", len(entries), entries)
+	}
+	byTitle := map[string]BacklogEntry{}
+	for _, e := range entries {
+		byTitle[e.Title] = e
+	}
+	if got, want := strings.Join(byTitle["name it plainly"].Tags, ","), "review,nit"; got != want {
+		t.Fatalf("nit tags = %q, want %q", got, want)
+	}
+	accepted := byTitle["the retry loop"]
+	if got, want := strings.Join(accepted.Tags, ","), "review,accepted"; got != want {
+		t.Fatalf("accepted tags = %q, want %q", got, want)
+	}
+	wantNotes := "It never ends.\n\n- Severity: blocking\n- Item: Reliable session recovery (item-1)\n- Round: 1, head head-1\n- Accepted: read it, it can ship"
+	if accepted.Notes != wantNotes {
+		t.Fatalf("accepted notes = %q, want %q", accepted.Notes, wantNotes)
+	}
+	if _, ok := byTitle["log the retry"]; !ok {
+		t.Fatal("the accepted should-fix finding was not filed")
+	}
+}
+
+func TestBacklogReviewsObserveTwiceFilesNothing(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"})
+	env.item(item)
+
+	env.follow.Observe(item)
+	before := filedEntries(t, env)
+	env.follow.Observe(item)
+	after := filedEntries(t, env)
+
+	if len(before) != 1 || len(after) != 1 || after[0].ID != before[0].ID {
+		t.Fatalf("a second pass filed again: before %+v after %+v", before, after)
+	}
+}
+
+func TestBacklogReviewsLeavesAFindingTheStudioAdded(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := reviewedItem(
+		ReviewFinding{Severity: "nit", Title: "name it plainly"},
+		ReviewFinding{Severity: "nit", Title: "tidy the note"},
+	)
+	env.item(item)
+	// The checks tab's "Add to backlog": the person's entry, linked to the first finding.
+	_, err := env.store.Create(BacklogEntryCreate{
+		RequestID: "studio-1", ProjectRoot: backlogTestRoot, Title: "name it plainly",
+		Links: []BacklogLink{{Kind: backlogLinkFinding, Ref: "item-1/1/0", Title: "name it plainly"}, {Kind: backlogLinkItem, Ref: "item-1"}},
+	}, backlogTestPerson)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env.follow.Observe(item)
+
+	entries := filedEntries(t, env)
+	if len(entries) != 2 || entries[1].Title != "tidy the note" || entries[1].Source.Kind != backlogSourceFactory {
+		t.Fatalf("entries = %+v, want the person's and one filed for the second nit", entries)
+	}
+}
+
+func TestBacklogReviewsFilesAReReportOnce(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := reviewedItem(ReviewFinding{Severity: "nit", Title: "Tidy the comment"})
+	item.Rounds = append(item.Rounds, FactoryRound{Number: 2, HeadSHA: "head-2", Review: &FactoryReport{
+		Outcome: "needs_input",
+		Findings: []ReviewFinding{
+			{Severity: "nit", Title: "tidy the comment  "},
+			{Severity: "nit", Title: "name it plainly"},
+		},
+	}})
+	env.item(item)
+
+	env.follow.Observe(item)
+
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 2 || got[0] != "Tidy the comment" || got[1] != "name it plainly" {
+		t.Fatalf("titles = %v, want the re-report filed once", got)
+	}
+}
+
+func TestBacklogReviewsSkipsATitleAnEntryFromTheItemCarries(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	// A restack carried the review onto round 2 and the item no longer holds
+	// round 1; the entry round 1's pass filed still names the item.
+	item := reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"})
+	item.Rounds[0].Number = 2
+	env.item(item)
+	_, err := env.store.Create(BacklogEntryCreate{
+		RequestID: "review-finding:item-1:1:0", ProjectRoot: backlogTestRoot, Title: "name it plainly",
+		Links: []BacklogLink{{Kind: backlogLinkFinding, Ref: "item-1/1/0"}},
+	}, BacklogSource{Kind: backlogSourceFactory})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env.follow.Observe(item)
+
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 1 {
+		t.Fatalf("titles = %v, want the carried review's nit filed once", got)
+	}
+}
+
+func TestBacklogReviewsSkipsANamelessFinding(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := reviewedItem(ReviewFinding{Severity: "nit", Title: "  "}, ReviewFinding{Severity: "nit", Title: "name it plainly"})
+	env.item(item)
+
+	env.follow.Observe(item)
+
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 1 || got[0] != "name it plainly" {
+		t.Fatalf("titles = %v, want only the named nit", got)
+	}
+}
+
+func TestBacklogReviewsReconcileFilesUnobservedItems(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	env.item(reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"}))
+
+	if err := env.follow.Reconcile(); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 1 || got[0] != "name it plainly" {
+		t.Fatalf("titles = %v, want the start-up pass to file the nit", got)
+	}
+}
+
+func TestBacklogReviewsFailsWhenTheStoreIsClosed(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"})
+	env.item(item)
+	if err := env.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	err := env.follow.fileReviews(item)
+
+	if !errors.Is(err, ErrFactoryUnavailable) {
+		t.Fatalf("fileReviews on a closed store = %v, want ErrFactoryUnavailable", err)
+	}
+}
+
+func TestBacklogReviewsKeepsADeletedEntryDeleted(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	item := reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"})
+	env.item(item)
+	env.follow.Observe(item)
+	entries := filedEntries(t, env)
+	if len(entries) != 1 {
+		t.Fatalf("filed %d entries, want one", len(entries))
+	}
+	if _, err := env.store.Delete(entries[0].ID, "delete-1", entries[0].Version); err != nil {
+		t.Fatal(err)
+	}
+
+	env.follow.Observe(item)
+
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 0 {
+		t.Fatalf("titles = %v, want the deleted entry to stay deleted", got)
+	}
+}

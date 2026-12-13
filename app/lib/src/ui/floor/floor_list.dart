@@ -422,14 +422,17 @@ class FloorList extends StatelessWidget {
                     // Medium folds the stage column in under the title (D10).
                     if (!wide) ...[
                       const SizedBox(height: Space.s6),
-                      _strip(order),
+                      _strip(context, order, compact: false),
                     ],
                   ],
                 ),
               ),
               const SizedBox(width: Space.s12),
               if (wide) ...[
-                Expanded(flex: 3, child: _strip(order)),
+                Expanded(
+                  flex: 3,
+                  child: _strip(context, order, compact: false),
+                ),
                 const SizedBox(width: Space.s12),
               ],
               _forLabel(context, row),
@@ -510,7 +513,7 @@ class FloorList extends StatelessWidget {
               style: e.reading.tint(e.muted),
             ),
             const SizedBox(height: Space.s8),
-            _strip(order),
+            _strip(context, order, compact: true),
             if (you) ...[
               const SizedBox(height: Space.s12),
               SizedBox(
@@ -528,12 +531,35 @@ class FloorList extends StatelessWidget {
     );
   }
 
-  /// The item's stages as the strip draws them.
-  Widget _strip(FloorOrderSummary order) => StageStrip(
-    labels: _stageLabels,
-    current: order.stage.index,
-    status: _statusOf(order.status),
-  );
+  /// The item's stage. Below `Layout.narrow` it is compact — the bar plus the
+  /// stage's own word — because five stage names do not fit across a phone
+  /// without breaking mid-word (D10). Everywhere else it is the full strip.
+  Widget _strip(
+    BuildContext context,
+    FloorOrderSummary order, {
+    required bool compact,
+  }) {
+    final status = _statusOf(order.status);
+    final current = order.stage.index;
+    if (!compact) {
+      return StageStrip(labels: _stageLabels, current: current, status: status);
+    }
+    final e = Ember.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Segments(done: current, total: _stageLabels.length, status: status),
+        const SizedBox(height: Space.s6),
+        Text(
+          _stageLabels[current],
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: e.small.tint(e.muted),
+        ),
+      ],
+    );
+  }
 
   /// How long the item has waited, in mono, in `warn` while it waits on a
   /// person — with the exact time behind it in a tip (D10: the age is never

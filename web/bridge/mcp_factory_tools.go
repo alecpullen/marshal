@@ -169,6 +169,16 @@ type factoryToolFailure struct {
 	Summary string `json:"summary,omitempty"`
 }
 
+// marshalDeniedCapability is the capability a capability denial carries, or
+// "" for any other error.
+func marshalDeniedCapability(err error) string {
+	var denied marshalCapabilityDeniedError
+	if errors.As(err, &denied) {
+		return denied.capability
+	}
+	return ""
+}
+
 // factoryFailureOf classifies one service error into the domain failure a
 // client sees. Unauthorised access and a nonexistent indirect id are the same
 // answer on purpose: no failure may be used to learn which ids exist.
@@ -199,6 +209,13 @@ func factoryFailureOf(err error) factoryToolFailure {
 			failure.Summary = challenge.Summary
 		}
 		return failure
+	case errors.Is(err, errMarshalCapabilityDenied):
+		return factoryToolFailure{
+			Code: factoryCodeDenied,
+			Message: "this session's Studio access does not allow " +
+				marshalCapabilityWords(marshalDeniedCapability(err)) +
+				"; a person can change it in the Studio's Library under Sessions",
+		}
 	case errors.Is(err, errFactoryDenied), errors.Is(err, ErrFactoryNotFound):
 		return factoryToolFailure{Code: factoryCodeNotFound, Message: "not found"}
 	case errors.Is(err, errFactoryToolAuthority):

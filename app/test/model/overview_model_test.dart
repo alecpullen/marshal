@@ -35,6 +35,100 @@ void main() {
     at: now.subtract(age).toIso8601String(),
   );
 
+  Map<String, dynamic> daemonInfo(String identity) => DaemonInfo(
+    version: 'dev',
+    profile: '',
+    pid: 42,
+    startedAt: 0,
+    socket: '',
+    instanceID: identity,
+    projects: const [],
+    pinned: const [],
+    children: const [],
+    hosts: const [],
+  ).toJson();
+
+  test('audit and usage share one daemon identity read per host', () async {
+    final fixture = await ModelFixture.start([
+      const FixtureHost(name: 'local'),
+    ]);
+    fixture.serve('local', '/api/daemon', daemonInfo('instance-1'));
+    fixture.serve('local', '/api/audit', <Object>[]);
+    fixture.serve('local', '/api/usage', {
+      'range': '7d',
+      'totals': {
+        'costUsd': 0,
+        'promptTokens': 0,
+        'completionTokens': 0,
+        'agentHours': 0,
+        'prsShipped': 0,
+      },
+      'series': <Object>[],
+    });
+    const selected = {'local'};
+    final (audit, project) = await (
+      readFleetAudit(fixture.registry, selected),
+      readFleetUsage(fixture.registry, selected, by: 'project'),
+    ).wait;
+    final day = await readFleetUsage(fixture.registry, selected, by: 'day');
+    final role = await readFleetUsage(fixture.registry, selected, by: 'role');
+
+    expect(audit.readings.single.answered, isTrue);
+    expect(audit.readings.single.instanceId, 'instance-1');
+    expect(project.readings.single.answered, isTrue);
+    expect(day.readings.single.answered, isTrue);
+    expect(role.readings.single.answered, isTrue);
+    expect([
+      for (final report in [project, day, role])
+        report.readings.single.instanceId,
+    ], everyElement('instance-1'));
+    expect(
+      fixture
+          .requests('local')
+          .where((request) => request.uri == '/api/daemon'),
+      hasLength(1),
+    );
+  });
+
+  test('an identity read in flight across a reconnect is read again', () async {
+    final fixture = await ModelFixture.start([
+      const FixtureHost(name: 'local'),
+    ]);
+    fixture.frames['local']!.write(': connected\n\n');
+    final host = fixture.registry.hosts.single;
+    await eventually(() => host.reach == HostReach.live);
+
+    fixture.serve(
+      'local',
+      '/api/daemon',
+      daemonInfo('old-instance'),
+      delay: const Duration(milliseconds: 300),
+    );
+    final identity = host.daemonIdentity();
+    await eventually(
+      () => fixture
+          .requests('local')
+          .any((request) => request.uri == '/api/daemon'),
+    );
+    await fixture.frames['local']!.end();
+    await eventually(() => host.reach == HostReach.unreachable);
+
+    fixture.serve('local', '/api/daemon', daemonInfo('new-instance'));
+    fixture.frames['local']!
+      ..reopen()
+      ..write(': connected\n\n');
+    fixture.clock.advance(const Duration(seconds: 2));
+    await eventually(() => host.reach == HostReach.live);
+    expect(await identity, 'new-instance');
+    expect(await host.daemonIdentity(), 'new-instance');
+    expect(
+      fixture
+          .requests('local')
+          .where((request) => request.uri == '/api/daemon'),
+      hasLength(2),
+    );
+  });
+
   test('overview counts equal the store\'s', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

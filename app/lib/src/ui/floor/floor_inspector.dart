@@ -218,7 +218,7 @@ class _FloorInspectorState extends State<FloorInspector> {
               Rows([
                 RowItem(
                   name: 'Host',
-                  description: 'Where this work order runs',
+                  description: 'Where this work item runs',
                   value: order.host,
                   mono: true,
                 ),
@@ -236,7 +236,7 @@ class _FloorInspectorState extends State<FloorInspector> {
                 ),
                 RowItem(
                   name: 'Active workers',
-                  description: 'Unparked workers assigned to this order',
+                  description: 'Unparked workers assigned to this work item',
                   value: '$activeWorkers',
                 ),
               ]),

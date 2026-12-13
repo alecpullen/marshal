@@ -475,9 +475,9 @@ class _FloorScreenState extends State<FloorScreen> {
       StateKind.loading => const StateMessage.loading(lines: 4),
       StateKind.empty => StateMessage.empty(
         message:
-            widget.stateDetail ?? 'No active work orders on the factory floor.',
+            widget.stateDetail ?? 'No active work items on the factory floor.',
         action: StateAction(
-          widget.onNewWorkOrder != null ? 'New work order' : 'Try again',
+          widget.onNewWorkOrder != null ? 'New work item' : 'Try again',
           onTap: widget.onNewWorkOrder ?? widget.onRetry ?? () {},
         ),
       ),
@@ -502,17 +502,6 @@ class _FloorScreenState extends State<FloorScreen> {
         note: 'Not built yet.',
       ),
     };
-  }
-
-  int _runningCount(FloorModel model) {
-    // A parked worker is resting, not running: a rack of nothing else says
-    // nothing about the orders, so they are counted instead.
-    if (model.rack.any((s) => !s.parked)) {
-      return model.rack.where((s) => s.status == ThreadStatus.running).length;
-    }
-    return model.allOrders
-        .where((o) => o.status == ThreadStatus.running)
-        .length;
   }
 
   /// The factory's own troubles, drawn under the telemetry bar (legibility spec
@@ -557,7 +546,6 @@ class _FloorScreenState extends State<FloorScreen> {
     FloorModel model, {
     required bool showPrimaryAction,
   }) {
-    final count = model.allOrders.length;
     final spend = model.spend;
     final spendLabel = spend != null
         ? '\$${spend.spentUSD.toStringAsFixed(2)}'
@@ -574,8 +562,7 @@ class _FloorScreenState extends State<FloorScreen> {
 
     return TelemetryBar(
       title: 'Factory floor',
-      subtitle: '$count active ${count == 1 ? 'order' : 'orders'}',
-      runningCount: _runningCount(model),
+      subtitle: attentionLine(model.allOrders),
       hosts: [
         for (final h in model.hosts)
           HostChip(
@@ -612,7 +599,7 @@ class _FloorScreenState extends State<FloorScreen> {
     final approve = widget.onApproveTogether;
     final primary = newWork == null
         ? null
-        : Btn.primary('New work order', onTap: newWork);
+        : Btn.primary('New work item', onTap: newWork);
     if (approve == null || _draftsOf(model).length < 2) return primary;
     final menu = Menu(
       choices: [
@@ -625,7 +612,7 @@ class _FloorScreenState extends State<FloorScreen> {
       ],
       anchor: (context, toggle) => IconBtn(
         Glyphs.chevron_down,
-        tooltip: 'More work order actions',
+        tooltip: 'More work item actions',
         onTap: toggle,
       ),
     );
@@ -735,8 +722,6 @@ class _FloorScreenState extends State<FloorScreen> {
     required bool showPrimaryAction,
   }) {
     final e = Ember.of(context);
-    final count = model.allOrders.length;
-    final runningCount = _runningCount(model);
     final filterMenu = _filterMenu(model);
     final hostMenu = _hostMenu(model);
     final summary = Row(
@@ -744,25 +729,15 @@ class _FloorScreenState extends State<FloorScreen> {
       children: [
         Flexible(
           child: Text(
-            '$count active ${count == 1 ? 'order' : 'orders'}',
-            maxLines: 1,
+            attentionLine(model.allOrders),
+            // At 390 the line is four counts wide: it wraps rather than
+            // ellipsizing, because a count cut off ("1 queu…") is exactly the
+            // attention the line exists to give (legibility D10).
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: e.monoSmall.tint(e.muted),
           ),
         ),
-        if (runningCount > 0) ...[
-          const SizedBox(width: Space.s8),
-          Dot(Status.running, tooltip: '$runningCount running'),
-          const SizedBox(width: Space.s6),
-          Flexible(
-            child: Text(
-              '$runningCount running',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: e.monoSmall.tint(e.active),
-            ),
-          ),
-        ],
       ],
     );
     // The controls the wide bar keeps in its row: the host whose orders show
@@ -818,7 +793,7 @@ class _FloorScreenState extends State<FloorScreen> {
       choices: [
         MenuChoice(
           'All hosts',
-          'Show orders from every host',
+          'Show work items from every host',
           onSelect: () => widget.onSelectHost!(null),
         ),
         for (final host in model.hosts)
@@ -844,13 +819,13 @@ class _FloorScreenState extends State<FloorScreen> {
       choices: [
         MenuChoice(
           'All projects',
-          'Show orders from every project',
+          'Show work items from every project',
           onSelect: () => widget.onSelectProject!(null),
         ),
         for (final project in model.projects)
           MenuChoice(
             project,
-            'Show only orders in $project',
+            'Show only work items in $project',
             onSelect: () => widget.onSelectProject!(project),
           ),
       ],
@@ -1104,7 +1079,7 @@ class _FloorScreenState extends State<FloorScreen> {
     final parts = [
       '${slot.role} on ${slot.host} · ${slot.detail}',
       if (slot.parked)
-        'parked: its session is saved and its order resumes it'
+        'parked: its session is saved and its work item resumes it'
       else if (slot.summary.isNotEmpty)
         slot.summary,
       if (slot.route.isNotEmpty) 'Model: ${slot.route}',

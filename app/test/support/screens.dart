@@ -180,6 +180,7 @@ import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 
+import '../ui/floor/rack_fixture.dart' show partnerWaitFloor;
 import '../model/support.dart'
     show
         agent,
@@ -1699,6 +1700,11 @@ Widget _settings({int section = 0, StateKind? state}) {
       total: 943718400,
       measuredAt: '2026-11-17T04:00:00Z',
       budgetMB: 4096,
+      factoryLive: 419430400,
+      factoryAwaiting: 104857600,
+      floor: 5368709120,
+      free: 21474836480,
+      freeKnown: true,
     ),
     now: () => shellNow,
   );
@@ -2101,6 +2107,17 @@ final screens = <ScreenCase>[
     ready: () => _floorQueue(),
     states: {
       for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
+    },
+  ),
+  // The strix incident of 13 December: an order whose review finished waits
+  // for its not-alongside partner's lane. Its reviewer is idle, shown with its
+  // last tool and when, and the card says what it waits for in words.
+  ScreenCase(
+    name: 'floor · an idle reviewer waiting on a partner',
+    ready: () => _floorWith(partnerWaitFloor(now: shellNow)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(partnerWaitFloor(now: shellNow), state: kind),
     },
   ),
   // The factory itself unwell (legibility plan 4): a stopped scheduler and a
@@ -3448,6 +3465,17 @@ contract.FactoryItem _workItem({
     'reason': 'the plan names both',
     'effectId': 'effect-implementer',
     'createdAt': '2026-11-17T04:05:00Z',
+    // A question's choices are drawn as option buttons before the free reply
+    // (factory-question-choices C6), which the narrow-width check covers.
+    if (decisionKind == 'question')
+      'choices': <Object?>[
+        {'label': 'The tree', 'detail': 'shows where the work sits'},
+        {
+          'label': 'The activity',
+          'detail': 'shows what happened',
+          'recommended': true,
+        },
+      ],
   },
   'history': legible
       ? _legibilityHistory(decisionKind)

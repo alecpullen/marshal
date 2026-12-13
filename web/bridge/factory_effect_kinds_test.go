@@ -5,20 +5,29 @@ package bridge
 //
 // The set in factoryBridgeEffects is explicit, and the catalogue underneath it
 // grows: `update` — a moved target merged into the published head and pushed —
-// arrived in factoryEffects.Execute after this plan was authored, and nothing
-// then said which side of the drain's decision it was on. The consequence is
-// quiet: an item whose next step is an `update` stays prepared for the whole
-// drain, so the stall R6 removes is still there for that one kind.
+// and then `retire` — a finished item's checkout reclaimed — both arrived in
+// factoryEffects.Execute after this plan was authored, and nothing then said
+// which side of the drain's decision they were on. The consequence is quiet: an
+// item whose next step is an `update` stays prepared for the whole drain, so the
+// stall R6 removes is still there for that one kind.
 //
 // So the classification is tested in both directions. Every kind Execute
 // dispatches must be named either bridge-run or held, so a new kind is a
 // decision rather than an omission, and every kind named bridge-run is proved
 // admitted while a worker turn holds the drain.
+//
+// A kind may reach the switch through a constant rather than a literal —
+// `retire` is `case factoryRetireKind` — so the parse resolves those too. It
+// reads only literals, which is how `retire` sat in neither map while this test
+// passed: the omission it exists to stop, hidden by the form the case was
+// written in.
 
 import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -27,8 +36,8 @@ import (
 
 // heldEffectKinds are the kinds Execute dispatches that a drain holds: a spawn
 // starts an agent, a turn is exactly the work a full drain waits for, and a
-// park, a resume or a pull-request state flip changes an agent's or a forge
-// record's state rather than making progress.
+// park, a resume, a pull-request state flip or a retirement changes an agent's,
+// a forge record's or a checkout's state rather than making progress.
 var heldEffectKinds = map[string]string{
 	"spawn":     "starts an agent, which a full drain must not do",
 	"implement": "a worker turn: exactly the work a full drain waits for",
@@ -37,6 +46,7 @@ var heldEffectKinds = map[string]string{
 	"resume":    "changes a worker's state rather than making progress",
 	"set_ready": "changes a forge record's state rather than making progress",
 	"set_draft": "changes a forge record's state rather than making progress",
+	"retire":    "reclaims a finished item's checkout: housekeeping nobody waits on",
 }
 
 // effectKindSelector reports whether expr is `e.Kind`, the switch Execute
@@ -50,10 +60,71 @@ func effectKindSelector(expr ast.Expr) bool {
 	return ok && ident.Name == "e"
 }
 
+// effectKindConstants reads the bridge package's non-test sources for the string
+// constants a case may name. `retire` is dispatched as `case factoryRetireKind`,
+// and a parser that read only literals skipped it without a word — so it sat in
+// neither map while this test passed.
+func effectKindConstants(t *testing.T) map[string]string {
+	t.Helper()
+	pkgs, err := parser.ParseDir(token.NewFileSet(), ".", func(info os.FileInfo) bool {
+		return !strings.HasSuffix(info.Name(), "_test.go")
+	}, 0)
+	if err != nil {
+		t.Fatalf("parse the bridge package: %v", err)
+	}
+	consts := make(map[string]string)
+	for _, pkg := range pkgs {
+		for _, file := range pkg.Files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				decl, ok := n.(*ast.GenDecl)
+				if !ok || decl.Tok != token.CONST {
+					return true
+				}
+				for _, spec := range decl.Specs {
+					value, ok := spec.(*ast.ValueSpec)
+					if !ok || len(value.Values) != 1 {
+						continue
+					}
+					lit, ok := value.Values[0].(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						continue
+					}
+					for _, name := range value.Names {
+						consts[name.Name] = strings.Trim(lit.Value, `"`)
+					}
+				}
+				return true
+			})
+		}
+	}
+	if len(consts) == 0 {
+		t.Fatal("no string constants in the bridge package: nothing a case names could be resolved")
+	}
+	return consts
+}
+
+// effectKindName is the kind one case expression names: a string literal as
+// written, or the string constant it names. A form neither covers is a failure,
+// not a skip, so a new kind cannot enter the switch unseen.
+func effectKindName(consts map[string]string, expr ast.Expr) (string, bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind != token.STRING {
+			return "", false
+		}
+		return strings.Trim(e.Value, `"`), true
+	case *ast.Ident:
+		kind, ok := consts[e.Name]
+		return kind, ok
+	}
+	return "", false
+}
+
 // dispatchedEffectKinds reads factory_effects.go and returns the kinds
 // factoryEffects.Execute switches on.
 func dispatchedEffectKinds(t *testing.T) []string {
 	t.Helper()
+	consts := effectKindConstants(t)
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "factory_effects.go", nil, 0)
 	if err != nil {
@@ -76,11 +147,13 @@ func dispatchedEffectKinds(t *testing.T) []string {
 					continue
 				}
 				for _, expr := range clause.List {
-					lit, ok := expr.(*ast.BasicLit)
-					if !ok || lit.Kind != token.STRING {
-						continue
+					kind, ok := effectKindName(consts, expr)
+					if !ok {
+						t.Fatalf("factoryEffects.Execute switches on %s, which is neither a string literal "+
+							"nor a string constant this test can resolve: write the kind as one of them, "+
+							"so the drain's classification can see it", types.ExprString(expr))
 					}
-					kinds = append(kinds, strings.Trim(lit.Value, `"`))
+					kinds = append(kinds, kind)
 				}
 			}
 			return true

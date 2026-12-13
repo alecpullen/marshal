@@ -268,6 +268,9 @@ type Fleet struct {
 
 	// ctl is the lazily started control agent (see control.go).
 	ctl *controlRuntime
+	// planUsage keeps the newest subscription-plan reading per provider that
+	// this host's agents have reported (see planusage.go).
+	planUsage planUsageHolder
 	// usage is the monthly spend ledger; budgets enforce caps over it.
 	usage   *UsageLog
 	budgets *budgetState

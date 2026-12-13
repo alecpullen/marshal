@@ -98,4 +98,14 @@ func (s *Server) modelsRoutes() {
 	s.mux.HandleFunc("PUT /api/models/routing", s.modelsMutation(sectionRouting, "config/set_routing"))
 	s.mux.HandleFunc("PUT /api/models/overrides", s.modelsMutation(sectionOverrides, "config/set_overrides"))
 	s.mux.HandleFunc("POST /api/models/probe", s.modelsProbe)
+	s.mux.HandleFunc("GET /api/models/usage", s.modelsUsage)
+}
+
+// modelsUsage answers the plan usage each provider reports on this host
+// (subscription usage design U4, plan 2 decision 4). The bridge asks its agents
+// when the holdings are older than a minute, so a Studio tab that polls this
+// route is what keeps the readings current, and an idle daemon with no client
+// asks nothing.
+func (s *Server) modelsUsage(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.fleet.PlanUsage(r.Context()))
 }

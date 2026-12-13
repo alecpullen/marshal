@@ -38,6 +38,7 @@ var fixtureFiles = []string{
 	"planner.json",
 	"projectsettings.json",
 	"projects.json",
+	"providerusage.json",
 	"recipes.json",
 	"review.json",
 	"runs.json",
@@ -324,6 +325,12 @@ var fixtureTypes = map[string]reflect.Type{
 	"UsagePoint":  reflect.TypeOf(UsagePoint{}),
 	"UsageReport": reflect.TypeOf(UsageReport{}),
 	"UsageTotals": reflect.TypeOf(UsageTotals{}),
+	// providerusage.go — what each subscription plan has left (subscription
+	// usage plan 2).
+	"ProviderUsage":     reflect.TypeOf(ProviderUsage{}),
+	"ProviderUsageList": reflect.TypeOf(ProviderUsageList{}),
+	"UsageBalance":      reflect.TypeOf(UsageBalance{}),
+	"UsageWindow":       reflect.TypeOf(UsageWindow{}),
 	// notifications.go — where Marshal reaches the user.
 	"NotifyConfig":     reflect.TypeOf(NotifyConfig{}),
 	"NotifyEvent":      reflect.TypeOf(NotifyEvent("")),

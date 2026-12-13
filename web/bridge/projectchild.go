@@ -413,7 +413,7 @@ func (f *Fleet) projectHandshake(ctx context.Context, pc *projectChild) error {
 	if child == nil {
 		return fmt.Errorf("bridge: project child for %s is not running", pc.root)
 	}
-	raw, err := child.Request(ctx, "initialize", map[string]any{"protocolVersion": 1})
+	raw, err := child.Request(ctx, "initialize", bridgeInitializeParams())
 	if err != nil {
 		pc.ready = false
 		return fmt.Errorf("bridge: project initialize for %s: %w (stderr: %s)",

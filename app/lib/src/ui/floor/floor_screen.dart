@@ -27,6 +27,30 @@ typedef _CardView = ({
   bool openSheet,
 });
 
+typedef _BayVariant = ({
+  bool emptyOnly,
+  bool openSheet,
+  bool isWide,
+  bool isMedium,
+});
+typedef _BayCacheEntry = ({
+  String ordinal,
+  String label,
+  int count,
+  bool emptyOnly,
+  bool openSheet,
+  List<OrderCard> children,
+  PipelineBay bay,
+});
+
+bool _sameCards(List<OrderCard> a, List<OrderCard> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!identical(a[i], b[i])) return false;
+  }
+  return true;
+}
+
 /// The responsive Factory Floor control plane screen (factory-floor.md §3–§4).
 class FloorScreen extends StatefulWidget {
   const FloorScreen({
@@ -136,6 +160,18 @@ class _FloorScreenState extends State<FloorScreen> {
   /// than by station: an update that leaves a card's view alone keeps the
   /// instance, while a move between stations carries it to the new bay.
   final Map<_CardId, ({_CardView view, OrderCard widget})> _cards = {};
+
+  /// One bay per station, cached by its ordered card widgets and header
+  /// inputs: a rebuild of the shell must not replace a station whose work,
+  /// count and layout did not change. Five stations bound the map.
+  final Map<Stage, _BayCacheEntry> _bays = {};
+  _BayVariant? _bayVariant;
+
+  void _syncBayVariant(_BayVariant variant) {
+    if (_bayVariant == variant) return;
+    _bayVariant = variant;
+    _bays.clear();
+  }
 
   static String _openKey(String host, String agentId) => '$host/$agentId';
 
@@ -253,6 +289,8 @@ class _FloorScreenState extends State<FloorScreen> {
   @override
   void dispose() {
     _cards.clear();
+    _bays.clear();
+    _bayVariant = null;
     _view.dispose();
     super.dispose();
   }
@@ -267,6 +305,8 @@ class _FloorScreenState extends State<FloorScreen> {
         state == StateKind.unauthorized ||
         state == StateKind.planned) {
       _cards.clear();
+      _bays.clear();
+      _bayVariant = null;
     }
 
     return Surface.flush(
@@ -329,10 +369,17 @@ class _FloorScreenState extends State<FloorScreen> {
                 ],
               );
             }
-            final emptyBayLayout = _bayLayout(
-              _pipelineBays(model, emptyOnly: true),
+            final bayVariant = (
+              emptyOnly: true,
+              openSheet: false,
               isWide: isWide,
               isMedium: isMedium,
+            );
+            final emptyBayLayout = _bayLayout(
+              _pipelineBays(model, emptyOnly: true, variant: bayVariant),
+              isWide: isWide,
+              isMedium: isMedium,
+              variant: bayVariant,
             );
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -377,11 +424,22 @@ class _FloorScreenState extends State<FloorScreen> {
             );
           }
 
-          final bays = _pipelineBays(model, openSheet: !isWide);
+          final bayVariant = (
+            emptyOnly: false,
+            openSheet: !isWide,
+            isWide: isWide,
+            isMedium: isMedium,
+          );
+          final bays = _pipelineBays(
+            model,
+            openSheet: !isWide,
+            variant: bayVariant,
+          );
           final bayLayout = _bayLayout(
             bays,
             isWide: isWide,
             isMedium: isMedium,
+            variant: bayVariant,
           );
 
           final rack = _workerRack(model, openSheet: !isWide);
@@ -978,7 +1036,9 @@ class _FloorScreenState extends State<FloorScreen> {
     List<PipelineBay> bays, {
     required bool isWide,
     required bool isMedium,
+    required _BayVariant variant,
   }) {
+    _syncBayVariant(variant);
     if (isWide) {
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1028,7 +1088,9 @@ class _FloorScreenState extends State<FloorScreen> {
     FloorModel model, {
     bool emptyOnly = false,
     bool openSheet = false,
+    required _BayVariant variant,
   }) {
+    _syncBayVariant(variant);
     const stations = [
       (Stage.plan, '01', 'Plan'),
       (Stage.implement, '02', 'Implement'),
@@ -1065,7 +1127,7 @@ class _FloorScreenState extends State<FloorScreen> {
     final orders = emptyOnly
         ? const <FloorOrderSummary>[]
         : (model.byStage[stage] ?? const <FloorOrderSummary>[]);
-    final children = <Widget>[];
+    final children = <OrderCard>[];
     for (final order in orders) {
       final id = _cardIdOf(order);
       final view = _cardViewOf(model, order, openSheet: openSheet);
@@ -1078,12 +1140,32 @@ class _FloorScreenState extends State<FloorScreen> {
       }
       children.add(card);
     }
-    return PipelineBay(
+    final cachedBay = _bays[stage];
+    if (cachedBay != null &&
+        cachedBay.ordinal == ordinal &&
+        cachedBay.label == label &&
+        cachedBay.count == orders.length &&
+        cachedBay.emptyOnly == emptyOnly &&
+        cachedBay.openSheet == openSheet &&
+        _sameCards(cachedBay.children, children)) {
+      return cachedBay.bay;
+    }
+    final bay = PipelineBay(
       ordinal: ordinal,
       label: label,
       count: orders.length,
       children: children,
     );
+    _bays[stage] = (
+      ordinal: ordinal,
+      label: label,
+      count: orders.length,
+      emptyOnly: emptyOnly,
+      openSheet: openSheet,
+      children: children,
+      bay: bay,
+    );
+    return bay;
   }
 
   /// Selects [order]. Where the inspector is not docked (medium and narrow,

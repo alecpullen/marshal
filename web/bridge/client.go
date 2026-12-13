@@ -196,12 +196,12 @@ const marshalStateConnected = "connected"
 
 // marshalFactoryAccessDefault is the effective access of a verified built-in
 // session nothing has been stored for: it may read the project's factory and
-// change nothing.
+// create a draft for a person to review, and may change nothing else.
 func marshalFactoryAccessDefault() MarshalFactoryAccess {
 	none := factoryAuthorityNone
 	return MarshalFactoryAccess{
 		Read:              boolPtr(true),
-		CreateDraft:       boolPtr(false),
+		CreateDraft:       boolPtr(true),
 		EditDraft:         boolPtr(false),
 		AnswerQuestion:    boolPtr(false),
 		ApproveAndQueue:   boolPtr(false),

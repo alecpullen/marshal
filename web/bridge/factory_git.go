@@ -598,6 +598,55 @@ func (g *factoryGit) descends(ctx context.Context, dir, expectedRemote, head str
 // read as an option or a revision expression.
 var factoryCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
 
+// ConfirmsConflict reports whether git's own trial merge of head into base
+// conflicts, computed in the repository's mirror.
+//
+// It is the question a Gitea-like forge cannot answer for itself: its mergeable
+// is a boolean that reads false both for a conflict and for a value the server
+// has not computed (design F4). The answer is git's, and it changes nothing: a
+// merge tree is written into the object database and no working tree is
+// touched, so a confirmation never disturbs a worker's checkout.
+//
+// Every way this can fail answers "not confirmed", which is the safe direction:
+// the factory waits on an unconfirmed conflict, and waiting costs a round while
+// a wrong conflict costs a repair of a branch that was fine.
+func (g *factoryGit) ConfirmsConflict(ctx context.Context, item FactoryItem, head, base string) (bool, error) {
+	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil {
+		return false, fmt.Errorf("factory: git unavailable")
+	}
+	if !factoryCommitPattern.MatchString(head) || !factoryCommitPattern.MatchString(base) {
+		return false, fmt.Errorf("factory: a trial merge needs two full commits")
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return false, ErrUnknownRepo
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return false, err
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return false, err
+	}
+	for _, sha := range []string{base, head} {
+		if _, err := g.git(ctx, mirror, "cat-file", "-e", sha+"^{commit}"); err != nil {
+			return false, fmt.Errorf("factory: %s is not in the checkout", factorySeedShortSHA(sha))
+		}
+	}
+	if _, err := g.fleet.git.runCtx(ctx, mirror, Credential{}, "merge-tree", "--write-tree", base, head); err != nil {
+		// merge-tree exits 1 when its merge has conflicts, which is the answer
+		// being asked for; anything else is git failing, which proves nothing
+		// about the pull request.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
+
 // BaseAdvanced reports whether newBase descends from oldBase in the repository
 // as the remote has it now: the target branch moved forward from the base the
 // journal recorded for a delivery PR, rather than being rewritten or swapped

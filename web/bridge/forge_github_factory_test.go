@@ -298,8 +298,14 @@ func TestFactoryGitHubEvaluation(t *testing.T) {
 		t.Fatal(s)
 	}
 	f, _ := ForgeFor(Repo{Forge: "gitea"}, http.DefaultClient)
-	if _, err := FactoryForgeFor(f); err != ErrFactoryForgeUnsupported {
+	// A forge with no factory lifecycle is refused rather than simulated.
+	var plain Forge = struct{ Forge }{f}
+	if _, err := FactoryForgeFor(plain); err != ErrFactoryForgeUnsupported {
 		t.Fatal(err)
+	}
+	// Gitea carries the whole lifecycle (plan 2), so it is a factory forge now.
+	if _, err := FactoryForgeFor(f); err != nil {
+		t.Fatalf("gitea is a factory forge: %v", err)
 	}
 }
 
@@ -355,8 +361,14 @@ func TestFactoryPRDescriptionCapability(t *testing.T) {
 		t.Fatalf("GitHub forge lost the description capability: %v", err)
 	}
 	f, _ := ForgeFor(Repo{Forge: "gitea"}, http.DefaultClient)
-	if _, err := FactoryPRDescriptionFor(f); !errors.Is(err, ErrFactoryPRDescriptionUnsupported) {
+	// A forge with no description capability is refused rather than simulated.
+	var plain Forge = struct{ Forge }{f}
+	if _, err := FactoryPRDescriptionFor(plain); !errors.Is(err, ErrFactoryPRDescriptionUnsupported) {
 		t.Fatalf("forge without the capability reported %v", err)
+	}
+	// Gitea writes descriptions now (plan 2).
+	if d, err := FactoryPRDescriptionFor(f); err != nil || d == nil {
+		t.Fatalf("gitea lost the description capability: %v", err)
 	}
 }
 

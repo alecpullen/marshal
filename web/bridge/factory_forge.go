@@ -197,6 +197,29 @@ func FactoryCapabilitiesFrom(f Forge) FactoryCapabilitySet {
 
 var ErrFactoryForgeUnsupported = errors.New("forge does not support factory CI and draft lifecycle")
 
+// FactoryConflictConfirmFunc answers whether a pull request's head really
+// conflicts with its base, by a trial merge in the factory's own checkout. A
+// forge whose server reports mergeability as a plain boolean that may not have
+// been computed yet asks this instead of reading a false as a conflict
+// (design F4).
+type FactoryConflictConfirmFunc func(ctx context.Context, head, base string) (bool, error)
+
+// FactoryConflictConfirmer is implemented by a forge that cannot tell a
+// conflict from a value its server has not computed, and so asks the factory's
+// own git before calling one a conflict.
+type FactoryConflictConfirmer interface {
+	SetFactoryConflictConfirmation(FactoryConflictConfirmFunc)
+}
+
+// SetFactoryConflictConfirmation hands a forge the factory's checkout, when the
+// forge is one that needs it. A forge that answers mergeability without git
+// implements neither the setter nor the question, and is left as it is.
+func SetFactoryConflictConfirmation(f Forge, confirm FactoryConflictConfirmFunc) {
+	if v, ok := f.(FactoryConflictConfirmer); ok {
+		v.SetFactoryConflictConfirmation(confirm)
+	}
+}
+
 func FactoryForgeFor(f Forge) (FactoryForge, error) {
 	v, ok := f.(FactoryForge)
 	if !ok {

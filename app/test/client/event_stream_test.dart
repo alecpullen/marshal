@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/event_stream.dart';
 import 'package:marshal_app/src/client/transport.dart';
@@ -367,6 +368,23 @@ void main() {
     clock.advance(const Duration(milliseconds: 500));
     await settle();
     expect(transport.requests.last.query, isNot(contains('lastEventId')));
+  });
+
+  // The production watchdog is a real timer, not the injected clock. Stopping
+  // a stream that has not said anything must release that timer with the read.
+  test('stop cancels the production watchdog timer', () {
+    fakeAsync((async) {
+      final localTransport = ScriptedTransport();
+      final localStream = EventStream(localTransport, '/api/events', jitter: 0);
+      localStream.start();
+      async.flushMicrotasks();
+      expect(async.pendingTimers, hasLength(1));
+
+      localStream.stop();
+      async.flushMicrotasks();
+      expect(async.pendingTimers, isEmpty);
+      expect(localStream.state.value, StreamState.stopped);
+    });
   });
 }
 

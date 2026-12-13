@@ -59,7 +59,9 @@ class EventStream {
     this.jitter = 0.2,
     Random? random,
   }) : _now = now ?? DateTime.now,
-       _wait = wait ?? _delay,
+       _newWait = wait == null
+           ? ((duration) => _TimerWaitHandle(duration))
+           : ((duration) => _InjectedWaitHandle(wait(duration))),
        _random = random ?? Random() {
     _backoff = firstBackoff;
   }
@@ -90,8 +92,32 @@ class EventStream {
   final double jitter;
 
   final DateTime Function() _now;
-  final Future<void> Function(Duration) _wait;
+  final _WaitHandle Function(Duration) _newWait;
   final Random _random;
+
+  // Production waits are real timers: stop and attempt exit must release them.
+  // Injected waits are futures owned by a test clock and need no cancellation.
+  _WaitHandle? _watchdogWait;
+  int _watchdogAttempt = 0;
+  _WaitHandle? _backoffWait;
+
+  void _cancelWatchdog(int attempt) {
+    if (_watchdogAttempt != attempt) return;
+    final pending = _watchdogWait;
+    _watchdogWait = null;
+    _watchdogAttempt = 0;
+    pending?.cancel();
+  }
+
+  void _cancelAllWaits() {
+    final watchdog = _watchdogWait;
+    _watchdogWait = null;
+    _watchdogAttempt = 0;
+    watchdog?.cancel();
+    final backoff = _backoffWait;
+    _backoffWait = null;
+    backoff?.cancel();
+  }
 
   final _events = StreamController<StreamEvent>.broadcast();
   final _gaps = StreamController<void>.broadcast();
@@ -157,6 +183,7 @@ class EventStream {
     _running = false;
     _runGeneration++;
     _watchGeneration++;
+    _cancelAllWaits();
     final pending = _cancelled;
     _cancelled = null;
     // A stopped attempt cannot hand a half-read frame to a later start.
@@ -192,7 +219,13 @@ class EventStream {
       if (_state.value != StreamState.stale) {
         _state.value = StreamState.connecting;
       }
-      await _wait(_nextBackoff());
+      final backoff = _newWait(_nextBackoff());
+      _backoffWait = backoff;
+      try {
+        await backoff.future;
+      } finally {
+        if (identical(_backoffWait, backoff)) _backoffWait = null;
+      }
       if (!_running || generation != _runGeneration) return;
     }
   }
@@ -278,6 +311,7 @@ class EventStream {
       // A half-read frame belongs to this attempt only. A replacement may
       // already own the pending fields, in which case it must keep them.
       if (attempt == _attemptGeneration) {
+        _cancelWatchdog(attempt);
         _eventId = 0;
         _data.clear();
       }
@@ -310,8 +344,18 @@ class EventStream {
   /// the attempt and run that armed it may act on its expiry.
   void _restartWatchdog(int attempt, int generation, Completer<void> cancel) {
     final watch = ++_watchGeneration;
+    // A heartbeat re-arms the deadline: release the previous production timer
+    // instead of leaving it pending until its original duration expires.
+    _cancelWatchdog(attempt);
+    final pending = _newWait(staleAfter);
+    _watchdogWait = pending;
+    _watchdogAttempt = attempt;
     unawaited(
-      _wait(staleAfter).then((_) {
+      pending.future.then((_) {
+        if (identical(_watchdogWait, pending)) {
+          _watchdogWait = null;
+          _watchdogAttempt = 0;
+        }
         if (attempt != _attemptGeneration ||
             generation != _runGeneration ||
             !_running ||
@@ -384,5 +428,40 @@ class EventStream {
   }
 }
 
-/// The production wait: a timer.
-Future<void> _delay(Duration duration) => Future<void>.delayed(duration);
+/// A wait owned by the stream. Production waits are timers so a stop can
+/// release them; injected waits stay futures owned by a test clock.
+abstract class _WaitHandle {
+  Future<void> get future;
+
+  void cancel();
+}
+
+class _InjectedWaitHandle implements _WaitHandle {
+  _InjectedWaitHandle(this.future);
+
+  @override
+  final Future<void> future;
+
+  @override
+  void cancel() {}
+}
+
+class _TimerWaitHandle implements _WaitHandle {
+  _TimerWaitHandle(Duration duration) {
+    _timer = Timer(duration, () {
+      if (!_completer.isCompleted) _completer.complete();
+    });
+  }
+
+  final Completer<void> _completer = Completer<void>();
+  late final Timer _timer;
+
+  @override
+  Future<void> get future => _completer.future;
+
+  @override
+  void cancel() {
+    _timer.cancel();
+    if (!_completer.isCompleted) _completer.complete();
+  }
+}

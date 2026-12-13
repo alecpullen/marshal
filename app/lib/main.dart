@@ -53,6 +53,7 @@ import 'src/model/schedules_model.dart';
 import 'src/model/secrets_model.dart';
 import 'src/model/section_model.dart';
 import 'src/model/selection.dart' show ProjectMemory, SharedPlaces;
+import 'src/model/session_access_model.dart';
 import 'src/model/share_model.dart';
 import 'src/model/signals_store.dart';
 import 'src/model/stack_store.dart';
@@ -77,6 +78,7 @@ import 'src/ui/library/mcp_tab.dart';
 import 'src/ui/library/memory_tab.dart';
 import 'src/ui/library/plugins_tab.dart';
 import 'src/ui/library/placeholder.dart';
+import 'src/ui/library/sessions_tab.dart';
 import 'src/ui/library/skills_tab.dart';
 import 'src/ui/settings/access_section.dart';
 import 'src/ui/settings/agents_section.dart';
@@ -1035,6 +1037,8 @@ class _Sections {
               tabs: tabs,
             )
           : MemoryTab(model: memory, tabs: tabs, state: state),
+      sessions: (tabs, state) =>
+          SessionsTab(model: models.sessions, tabs: tabs, state: state),
       tab: section,
       state: state,
     );
@@ -1144,18 +1148,24 @@ class _Automations {
   }
 }
 
-/// Library's four sections' models (F7 decision 5), read once.
+/// Library's five sections' models (F7 decision 5), read once.
 class _Library {
   _Library(BridgeClient client, {required List<GrantProject> projects})
     : skills = SkillsModel(client, scope: 'global'),
       plugins = PluginsModel(client, scope: 'global'),
       clients = ClientsModel(client, projects: projects),
+      sessions = SessionAccessModel(client),
       memory = ForProject<MemoryModel>((project) {
         final model = MemoryModel(client, project: project);
         unawaited(model.load());
         return model;
       }, dispose: (model) => model.dispose()) {
-    for (final model in <SectionModel<Object>>[skills, plugins, clients]) {
+    for (final model in <SectionModel<Object>>[
+      skills,
+      plugins,
+      clients,
+      sessions,
+    ]) {
       unawaited(model.load());
     }
   }
@@ -1164,13 +1174,22 @@ class _Library {
   final PluginsModel plugins;
   final ClientsModel clients;
 
+  /// The daemon's own agent sessions' Studio access: the projects it holds,
+  /// each one's default, and each session's override.
+  final SessionAccessModel sessions;
+
   /// Memory is kept per project, so it waits for the host to list one.
   final ForProject<MemoryModel> memory;
 
-  /// Disposes the four models this set built, and nothing that is not its own.
+  /// Disposes the five models this set built, and nothing that is not its own.
   void dispose() {
     memory.dispose();
-    for (final model in <SectionModel<Object>>[skills, plugins, clients]) {
+    for (final model in <SectionModel<Object>>[
+      skills,
+      plugins,
+      clients,
+      sessions,
+    ]) {
       model.dispose();
     }
   }

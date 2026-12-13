@@ -4,7 +4,12 @@ import '../client/transport.dart' show BridgeFailure;
 import 'section_model.dart';
 
 export '../client/contract.g.dart'
-    show MarshalAccessView, MarshalFactoryAccess, ProjectStatus, SessionSummary;
+    show
+        MarshalAccessLayer,
+        MarshalAccessView,
+        MarshalFactoryAccess,
+        ProjectStatus,
+        SessionSummary;
 
 /// What one save left behind: the view the bridge holds now, and whether the
 /// bridge refused the write because the layer changed underneath.

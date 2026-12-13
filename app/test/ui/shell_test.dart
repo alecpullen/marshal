@@ -1881,10 +1881,14 @@ void main() {
     addTearDown(tester.view.reset);
     final fixture = (await tester.runAsync(
       () => ModelFixture.start([
-        FixtureHost(name: 'local'),
+        FixtureHost(
+          name: 'local',
+          agents: [agent(id: 'a-1')],
+        ),
         FixtureHost(name: 'studio'),
       ]),
     ))!;
+    await tester.runAsync(() => fixture.refresh());
     final asks = InboxModel(fixture.store, client: fixture.clientFor);
     addTearDown(asks.dispose);
     final audit = <String, Completer<FleetAudit>>{};
@@ -1909,7 +1913,8 @@ void main() {
     await tester.pump();
     final original = audit.keys.single;
     expect(original.split(','), unorderedEquals(['local', 'studio']));
-    await chooseHost(tester, 'studio');
+    tester.widget<Shell>(find.byType(Shell)).onHostScope!('studio');
+    await tester.pump();
     final report = FleetUsage(
       by: 'project',
       readings: [HostReading(host: 'studio', at: now, failure: 'Offline')],

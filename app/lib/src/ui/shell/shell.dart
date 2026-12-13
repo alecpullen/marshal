@@ -520,8 +520,10 @@ class _ShellState extends State<Shell> {
   /// The screen above hears the change as well: the audit and usage figures it
   /// reads are scoped to the hosts this switcher names (remote-studio F06).
   void _setHost(String? host) {
-    widget.onHostScope?.call(host);
-    _leave(() => setState(() => _host = host));
+    _leave(() {
+      setState(() => _host = host);
+      widget.onHostScope?.call(host);
+    });
   }
 
   /// Opens [place], after asking about an unsaved edit when there is one:

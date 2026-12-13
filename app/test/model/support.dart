@@ -56,7 +56,8 @@ AgentStatus agent({
 );
 
 /// One project as a test writes one.
-ProjectStatus project(String root) => ProjectStatus(
+ProjectStatus project(String root, {String? id}) => ProjectStatus(
+  id: id,
   root: root,
   available: true,
   trust: TrustState.trustTrusted,

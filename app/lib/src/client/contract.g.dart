@@ -17585,6 +17585,7 @@ enum TrustState {
 /// ProjectStatus is one project as GET /api/projects reports it.
 class ProjectStatus {
   const ProjectStatus({
+    this.id,
     required this.root,
     required this.available,
     this.error,
@@ -17596,6 +17597,12 @@ class ProjectStatus {
     this.rawEnums = const {},
   });
 
+  /// ID is the daemon's opaque project id: the key every project-scoped
+  /// route that cannot take a path uses, `PUT /api/marshal/access/default`
+  /// among them. It is empty for a root the daemon has not minted one for,
+  /// which is what lets a client tell "no id yet" from an id it did not
+  /// expect.
+  final String? id;
   final String root;
   final bool available;
   final String? error;
@@ -17632,6 +17639,7 @@ class ProjectStatus {
       rawEnums['trust'] = trustWire;
     }
     return ProjectStatus(
+      id: json['id'] as String?,
       root: json['root'] as String,
       available: json['available'] as bool,
       error: json['error'] as String?,
@@ -17649,6 +17657,9 @@ class ProjectStatus {
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
+    if (id != null) {
+      json['id'] = id;
+    }
     json['root'] = root;
     json['available'] = available;
     if (error != null) {

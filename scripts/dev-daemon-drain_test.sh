@@ -82,6 +82,7 @@ begin() {
 	unit_hash=""
 	launcher_argv=""
 	cp "$here/dev-daemon.sh" "$work/repo/scripts/dev-daemon.sh"
+	cp "$here/compress-studio.sh" "$work/repo/scripts/compress-studio.sh"
 	: >"$work/repo/app/pubspec.yaml"
 	printf 'FROM scratch\n' >"$work/repo/build/Dockerfile.dev"
 	printf 'FROM golang:1\n' >"$work/repo/build/Dockerfile"

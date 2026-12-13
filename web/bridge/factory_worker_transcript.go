@@ -101,6 +101,41 @@ func (f *Fleet) factoryWorkerForTranscript(id string) (Agent, bool) {
 			return a, a.FactoryItemID != ""
 		}
 	}
+	// A retired worker's record is gone (factory_retire.go), but its transcript
+	// is not: the transcript lives in the project's database, and the journal
+	// still names the session and the project it belongs to. Answering from
+	// there is what keeps a finished item's history readable after its checkout
+	// was reclaimed.
+	return f.retiredWorkerForTranscript(id)
+}
+
+// retiredWorkerForTranscript answers a worker the journal records and the
+// workspace no longer holds, in the shape the transcript read needs: its
+// session, and the project whose database holds its history.
+//
+// It answers only for a worker whose agent record is gone, so a live or parked
+// worker is always read through the workspace above, where its own record says
+// what it is.
+func (f *Fleet) retiredWorkerForTranscript(id string) (Agent, bool) {
+	if f.factory == nil || f.factory.store == nil {
+		return Agent{}, false
+	}
+	for _, item := range f.factory.store.List() {
+		for _, w := range item.Workers {
+			if w.AgentID != id && (w.SessionID == "" || w.SessionID != id) {
+				continue
+			}
+			if _, held := f.ws.Agent(w.AgentID); held {
+				// The record is there after all: the workspace lookup above is
+				// the answer, and this one must not stand in for it.
+				return Agent{}, false
+			}
+			if item.ProjectRoot == "" || w.SessionID == "" {
+				return Agent{}, false
+			}
+			return Agent{ID: w.AgentID, SessionID: w.SessionID, Project: item.ProjectRoot, FactoryItemID: item.ID, FactoryRole: w.Role}, true
+		}
+	}
 	return Agent{}, false
 }
 

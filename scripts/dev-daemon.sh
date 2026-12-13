@@ -519,6 +519,7 @@ if [ "$studio" -eq 1 ]; then
 	# the daemon looks — beside the binaries, which is what this checkout is.
 	echo "building the Studio into share/marshal/studio with ${flutter_cmd[*]}"
 	(cd app && "${flutter_cmd[@]}" build web --base-href / --no-web-resources-cdn --output ../share/marshal/studio)
+	sh scripts/compress-studio.sh share/marshal/studio
 fi
 
 # sign_development_build signs the two binaries just built with this machine's

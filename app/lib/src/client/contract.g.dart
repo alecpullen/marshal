@@ -12170,6 +12170,221 @@ class FactoryWorkerProgress {
   }
 }
 
+/// FactoryRouteSet names the routes a bulk model change replaces. Only the
+/// roles named change: an absent role keeps the route the approval holds.
+class FactoryRouteSet {
+  const FactoryRouteSet({
+    this.implementer,
+    this.reviewer,
+    this.followUpReviewer,
+  });
+
+  final Object? implementer;
+  final Object? reviewer;
+  final Object? followUpReviewer;
+
+  factory FactoryRouteSet.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteSet(
+      implementer: json['implementer'],
+      reviewer: json['reviewer'],
+      followUpReviewer: json['followUpReviewer'],
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (implementer != null) {
+      json['implementer'] = implementer;
+    }
+    if (reviewer != null) {
+      json['reviewer'] = reviewer;
+    }
+    if (followUpReviewer != null) {
+      json['followUpReviewer'] = followUpReviewer;
+    }
+    return json;
+  }
+}
+
+/// FactoryRouteChangeRequest is POST /api/factory/routes's body.
+///
+/// ProjectRoot and ItemIDs are optional filters, intersected when both are
+/// given. Reason is journaled and never blocks. RequestID is recorded for a
+/// reader, not used as a dedupe key: the operation is naturally idempotent
+/// because an item already on the target route is reported unchanged.
+class FactoryRouteChangeRequest {
+  const FactoryRouteChangeRequest({
+    this.requestID,
+    required this.routes,
+    this.projectRoot,
+    this.itemIDs,
+    this.reason,
+  });
+
+  final String? requestID;
+  final FactoryRouteSet routes;
+  final String? projectRoot;
+  final List<String>? itemIDs;
+  final String? reason;
+
+  factory FactoryRouteChangeRequest.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteChangeRequest(
+      requestID: json['requestId'] as String?,
+      routes: _object(
+        json['routes'],
+        FactoryRouteSet.fromJson,
+      ),
+      projectRoot: json['projectRoot'] as String?,
+      itemIDs: _listOrNull(
+        json['itemIds'],
+        (value) => value as String,
+      ),
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (requestID != null) {
+      json['requestId'] = requestID;
+    }
+    json['routes'] = routes.toJson();
+    if (projectRoot != null) {
+      json['projectRoot'] = projectRoot;
+    }
+    if (itemIDs != null) {
+      json['itemIds'] = itemIDs!;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// FactoryRouteRoleChange names one role whose route moved, as labels a person
+/// reads: a role with no route reads "-".
+class FactoryRouteRoleChange {
+  const FactoryRouteRoleChange({
+    required this.role,
+    required this.from,
+    required this.to,
+  });
+
+  /// implementer | reviewer | followUpReviewer
+  final String role;
+  final String from;
+  final String to;
+
+  factory FactoryRouteRoleChange.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteRoleChange(
+      role: json['role'] as String,
+      from: json['from'] as String,
+      to: json['to'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['role'] = role;
+    json['from'] = from;
+    json['to'] = to;
+    return json;
+  }
+}
+
+/// FactoryRouteChange is one item's outcome. Roles is set for changed and
+/// unchanged only; error is set for refused only.
+class FactoryRouteChange {
+  const FactoryRouteChange({
+    required this.itemID,
+    required this.outcome,
+    this.roles,
+    this.revision,
+    this.error,
+  });
+
+  final String itemID;
+  final String outcome;
+  final List<FactoryRouteRoleChange>? roles;
+  final int? revision;
+  final String? error;
+
+  factory FactoryRouteChange.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteChange(
+      itemID: json['itemId'] as String,
+      outcome: json['outcome'] as String,
+      roles: _listOrNull(
+        json['roles'],
+        (value) => _object(value, FactoryRouteRoleChange.fromJson),
+      ),
+      revision: (json['revision'] as num?)?.toInt(),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['outcome'] = outcome;
+    if (roles != null) {
+      json['roles'] = [
+        for (final value in roles!) value.toJson(),
+      ];
+    }
+    if (revision != null) {
+      json['revision'] = revision;
+    }
+    if (error != null) {
+      json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// FactoryRouteChangeResult is the whole operation's answer: four counts and
+/// one entry per in-scope item.
+class FactoryRouteChangeResult {
+  const FactoryRouteChangeResult({
+    required this.changed,
+    required this.unchanged,
+    required this.skipped,
+    required this.refused,
+    required this.results,
+  });
+
+  final int changed;
+  final int unchanged;
+  final int skipped;
+  final int refused;
+  final List<FactoryRouteChange> results;
+
+  factory FactoryRouteChangeResult.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteChangeResult(
+      changed: (json['changed'] as num).toInt(),
+      unchanged: (json['unchanged'] as num).toInt(),
+      skipped: (json['skipped'] as num).toInt(),
+      refused: (json['refused'] as num).toInt(),
+      results: _list(
+        json['results'],
+        (value) => _object(value, FactoryRouteChange.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['changed'] = changed;
+    json['unchanged'] = unchanged;
+    json['skipped'] = skipped;
+    json['refused'] = refused;
+    json['results'] = [
+      for (final value in results) value.toJson(),
+    ];
+    return json;
+  }
+}
+
 /// FactoryItemStatus is what the bridge derives about one factory item when it
 /// is asked: why it stopped, what it continues into, and what its worker and
 /// retained checkout hold. It is served beside the journal record, never stored.

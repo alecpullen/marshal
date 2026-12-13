@@ -25,6 +25,11 @@ import (
 // Adding a field is a deliberate edit to this table as well: the test fails on
 // a field it does not list, and on an entry the type no longer has.
 var factoryJSONTags = map[reflect.Type]map[string]string{
+	reflect.TypeOf(FactoryRouteSet{}):                    {"FollowUpReviewer": "followUpReviewer,omitempty", "Implementer": "implementer,omitempty", "Reviewer": "reviewer,omitempty"},
+	reflect.TypeOf(FactoryRouteRoleChange{}):             {"From": "from", "Role": "role", "To": "to"},
+	reflect.TypeOf(FactoryRouteChangeResult{}):           {"Changed": "changed", "Refused": "refused", "Results": "results", "Skipped": "skipped", "Unchanged": "unchanged"},
+	reflect.TypeOf(FactoryRouteChangeRequest{}):          {"ItemIDs": "itemIds,omitempty", "ProjectRoot": "projectRoot,omitempty", "Reason": "reason,omitempty", "RequestID": "requestId,omitempty", "Routes": "routes"},
+	reflect.TypeOf(FactoryRouteChange{}):                 {"Error": "error,omitempty", "ItemID": "itemId", "Outcome": "outcome", "Revision": "revision,omitempty", "Roles": "roles,omitempty"},
 	reflect.TypeOf(BacklogEntry{}):                       {"CreatedAt": "createdAt", "ID": "id", "Links": "links,omitempty", "Note": "note,omitempty", "Notes": "notes,omitempty", "Priority": "priority,omitempty", "ProjectRoot": "projectRoot", "Rank": "rank", "Source": "source", "Started": "started,omitempty", "State": "state", "Tags": "tags,omitempty", "Title": "title", "UpdatedAt": "updatedAt", "Version": "version"},
 	reflect.TypeOf(BacklogEntryCreate{}):                 {"Links": "links,omitempty", "Notes": "notes,omitempty", "Priority": "priority,omitempty", "ProjectRoot": "projectRoot", "RequestID": "requestId", "Tags": "tags,omitempty", "Title": "title"},
 	reflect.TypeOf(BacklogEntryUpdate{}):                 {"After": "after,omitempty", "Before": "before,omitempty", "ExpectedVersion": "expectedVersion", "Links": "links,omitempty", "Notes": "notes,omitempty", "Priority": "priority,omitempty", "RequestID": "requestId", "State": "state,omitempty", "Tags": "tags,omitempty", "Title": "title,omitempty"},

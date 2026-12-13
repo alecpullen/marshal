@@ -251,9 +251,16 @@ class FactoryStore extends ChangeNotifier {
   }
 
   /// Starts polling. It is idempotent, and the first read happens at once so a
-  /// screen is not blank for a poll interval.
+  /// screen is not blank for a poll interval. A start while a read is still in
+  /// flight (a restart after a stop) asks that read to make one fresh pass,
+  /// rather than arming a second poller beside it.
   void start() {
+    if (_disposed || _started) return;
     _started = true;
+    if (_reading) {
+      _again = true;
+      return;
+    }
     _schedule(Duration.zero);
   }
 
@@ -261,6 +268,8 @@ class FactoryStore extends ChangeNotifier {
   /// was going to arm is discarded: the store cannot restart itself from an
   /// answer to a world where it was already stopped.
   void stop() {
+    _started = false;
+    _again = false;
     _pollEpoch++;
     _nextPollAt = null;
     _timer?.cancel();

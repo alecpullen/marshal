@@ -576,6 +576,13 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if factoryDrainRefusedDispatch(item, e) && !c.executing(e.ID) {
 				return c.settleDrainRefusal(item, e)
 			}
+			// A turn the worker's model provider refused with a limit ended
+			// without an outcome to doubt. Older journals recorded it as
+			// uncertain with a recovery decision, which a retry refuses and an
+			// attestation cannot clear while the worker's runtime is live.
+			if provider, ok := factoryProviderLimitedDispatch(item, e); ok && !c.executing(e.ID) {
+				return c.settleProviderLimitRecovery(item, e, provider)
+			}
 			// A turn that handed back delegated work is reconciled against the
 			// continuation it journaled, never against the observation alone.
 			if e.Delegated != nil {

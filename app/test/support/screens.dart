@@ -180,6 +180,7 @@ import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 
+import '../ui/floor/rack_fixture.dart' show partnerWaitFloor;
 import '../model/support.dart'
     show
         agent,
@@ -2106,6 +2107,17 @@ final screens = <ScreenCase>[
     ready: () => _floorQueue(),
     states: {
       for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
+    },
+  ),
+  // The strix incident of 13 December: an order whose review finished waits
+  // for its not-alongside partner's lane. Its reviewer is idle, shown with its
+  // last tool and when, and the card says what it waits for in words.
+  ScreenCase(
+    name: 'floor · an idle reviewer waiting on a partner',
+    ready: () => _floorWith(partnerWaitFloor(now: shellNow)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(partnerWaitFloor(now: shellNow), state: kind),
     },
   ),
   // The factory itself unwell (legibility plan 4): a stopped scheduler and a

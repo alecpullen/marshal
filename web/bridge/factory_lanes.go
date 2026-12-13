@@ -133,6 +133,48 @@ func (c *FactoryController) clearLaneWant(id string) {
 	c.obsMu.Unlock()
 }
 
+// notePartnerWait remembers that the item's derivation reached a lane step
+// that a not-alongside partner's lane refused. It is the lane want's twin, kept
+// apart from it because it is no claim on a lane: an item whose partner holds
+// one could not use a free lane, and it must not hold one back from anyone
+// (factoryLaneWaitersAhead). It is memory, not journal, and stands exactly as a
+// lane want does: until the item's state moves, it is asked a question, takes a
+// lane, or does not renew it in time.
+func (c *FactoryController) notePartnerWait(i, next FactoryItem) {
+	state := i.State
+	if factoryLaneStarted(i) {
+		state = next.State
+	}
+	now := c.now()
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	if c.obs.partnerWaits == nil {
+		c.obs.partnerWaits = map[string]factoryLaneWant{}
+	}
+	c.obs.partnerWaits[i.ID] = factoryLaneWant{state: state, at: now}
+}
+
+// clearPartnerWait forgets the item's wait for its partner.
+func (c *FactoryController) clearPartnerWait(id string) {
+	c.obsMu.Lock()
+	delete(c.obs.partnerWaits, id)
+	c.obsMu.Unlock()
+}
+
+// factoryPartnerWaited reports whether the item is known to be waiting for a
+// not-alongside partner to give back its lane: a derivation was refused for it
+// and nothing has made that untrue since.
+func (c *FactoryController) factoryPartnerWaited(i FactoryItem) bool {
+	if c == nil {
+		return false
+	}
+	c.obsMu.Lock()
+	w, ok := c.obs.partnerWaits[i.ID]
+	pause := c.obs.pauseUntil
+	c.obsMu.Unlock()
+	return ok && c.factoryLaneWantStands(w, i, c.now(), pause)
+}
+
 // factoryLaneWanted reports whether the item is known to be waiting for a lane:
 // a derivation found none for it and nothing has made that untrue since. A want
 // remembered for the disk floor is not a lane wait, so it answers false here

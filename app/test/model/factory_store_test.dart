@@ -2308,7 +2308,9 @@ void main() {
         'version': version,
       });
     }
-    await eventually(() => detailReads(fixture, 'local', 'item-1') == localDetails + 1);
+    await eventually(
+      () => detailReads(fixture, 'local', 'item-1') == localDetails + 1,
+    );
     fixture.delta('local', {
       'kind': 'factory_item',
       'itemId': 'item-1',

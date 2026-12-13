@@ -545,9 +545,9 @@ class FactoryStore extends ChangeNotifier {
         }
         next.add(item);
         _rememberVersion(owner, item.id, item.version);
-      // A newer version has moved past whatever a command answered, so the
-      // line it left describes an answer that no longer applies
-      // (factory-legibility D5).
+        // A newer version has moved past whatever a command answered, so the
+        // line it left describes an answer that no longer applies
+        // (factory-legibility D5).
         final key = _key(name, item.id);
         final outcome = _outcomes[key];
         if (outcome != null && item.version > outcome.version) {
@@ -1384,8 +1384,7 @@ class FactoryStore extends ChangeNotifier {
     }
     _fetching.remove(key);
     if (_disposed) return;
-    if (!_isCurrentOwner(owner) ||
-        generation != _membershipGeneration(owner)) {
+    if (!_isCurrentOwner(owner) || generation != _membershipGeneration(owner)) {
       // A snapshot started after this read may already have applied the
       // version it asked for. That is the coalesced reconciliation; asking
       // again for the same version would make one burst into two list reads.
@@ -1475,9 +1474,11 @@ class FactoryStore extends ChangeNotifier {
       wiring.reconcile = null;
       if (_disposed || !_isLiveHost(owner)) return;
       if (!identical(_streams[owner], wiring)) return;
-      unawaited(refresh(owner.name).whenComplete(() {
-        if (identical(_streams[owner], wiring)) wiring.reconciling = false;
-      }));
+      unawaited(
+        refresh(owner.name).whenComplete(() {
+          if (identical(_streams[owner], wiring)) wiring.reconciling = false;
+        }),
+      );
     });
   }
 

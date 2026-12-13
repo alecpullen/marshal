@@ -1261,10 +1261,7 @@ void main() {
               unpushedKnown: false,
               observedAt: '2026-11-17T09:45:00Z',
               waitingSince: '2026-11-17T09:45:00Z',
-              held: const FactoryHold(
-                reason: 'daemon_update',
-                step: 'review',
-              ),
+              held: const FactoryHold(reason: 'daemon_update', step: 'review'),
             ),
           },
         ),
@@ -1291,11 +1288,7 @@ void main() {
     });
     await pumpKit(
       tester,
-      _LiveFactoryFloor(
-        store: factory,
-        now: now,
-        selectedItemId: 'wo-impl',
-      ),
+      _LiveFactoryFloor(store: factory, now: now, selectedItemId: 'wo-impl'),
       width: 1440,
       height: 900,
     );

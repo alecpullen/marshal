@@ -330,13 +330,10 @@ class FleetStore extends ChangeNotifier {
       // The bridge subscribes before sending its first line. Give that
       // handshake a head start so the first snapshot has live delta coverage.
       // HTTP reads still work when a proxy delays or refuses the stream.
-      wiring.bootstrap = Timer(
-        const Duration(milliseconds: 250),
-        () {
-          if (_disposed || !_isCurrentOwner(owner)) return;
-          unawaited(refresh(owner.name));
-        },
-      );
+      wiring.bootstrap = Timer(const Duration(milliseconds: 250), () {
+        if (_disposed || !_isCurrentOwner(owner)) return;
+        unawaited(refresh(owner.name));
+      });
     }
   }
 

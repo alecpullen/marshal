@@ -1895,6 +1895,13 @@ void main() {
     final usage = <(String, String), Completer<FleetUsage>>{};
     String scope(Set<String> hosts) => hosts.join(',');
     final now = DateTime.utc(2026, 12, 13);
+    // A report is awaited inside the screen, so its continuation runs after the
+    // frame a pump draws: the first pump delivers the answer, the second draws
+    // what the screen did with it.
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump();
+    }
 
     await tester.pumpWidget(
       EmberApp(
@@ -1921,7 +1928,7 @@ void main() {
     );
     usage[('studio', 'project')]!.complete(report);
     usage[('studio', 'role')]!.completeError(StateError('role read failed'));
-    await tester.pump();
+    await settle();
     Overview overview() => tester.widget<Overview>(find.byType(Overview));
     expect(overview().overview.usageByProject, same(report));
     expect(overview().overview.usageByProject!.missing, ['studio']);
@@ -1938,7 +1945,7 @@ void main() {
     for (final by in ['project', 'day', 'role']) {
       usage[(original, by)]!.complete(FleetUsage(by: by));
     }
-    await tester.pump();
+    await settle();
     expect(overview().overview.audit, same(latestAudit));
     expect(overview().overview.usageByProject, same(report));
     expect(overview().overview.usageByDay, isNotNull);

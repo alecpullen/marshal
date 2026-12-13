@@ -3824,11 +3824,20 @@ func (s *Server) factoryToolDetail(projectID string, item FactoryItem) factoryTo
 		view.Conflict = &factoryToolConflictView{State: state, Reason: factoryToolClip(reason, factoryToolTextLimit)}
 	}
 	if s.fleet != nil {
-		if hold := s.fleet.factoryHold(item); hold != nil {
+		var pause *contract.FactoryPause
+		if concrete, ok := s.factory.(*factoryAPI); ok && concrete.controller != nil {
+			pause = concrete.controller.factoryPause()
+		}
+		if hold := s.fleet.factoryHold(item, pause); hold != nil {
+			message := "Waiting for the daemon update: the " + hold.Step + " step is recorded and has not started. " +
+				"Nothing is running for this item; the updated daemon starts the step."
+			if hold.Reason == contract.FactoryHoldPaused {
+				message = hold.Detail + ": the " + hold.Step + " step is recorded and has not started. " +
+					"Nothing is dispatched for this item until the factory is resumed."
+			}
 			view.Held = &factoryToolHeldView{
 				Reason: hold.Reason, Step: hold.Step, DrainID: hold.DrainID,
-				Message: "Waiting for the daemon update: the " + hold.Step + " step is recorded and has not started. " +
-					"Nothing is running for this item; the updated daemon starts the step.",
+				Message: message,
 			}
 		}
 	}

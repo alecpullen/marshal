@@ -2727,7 +2727,7 @@ func (c *FactoryController) factoryLanesNow() int {
 // call, exactly as the scheduler derives it, so the answer can never drift from
 // the work the controller would dispatch next.
 func (c *FactoryController) Queue() FactoryQueueStatus {
-	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Items: []FactoryQueueEntry{}}
+	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Paused: c.factoryPause() != nil, Items: []FactoryQueueEntry{}}
 	if c == nil || c.store == nil {
 		return status
 	}

@@ -90,13 +90,13 @@ func TestDrainHoldsAPreparedFactoryStep(t *testing.T) {
 		// A person's question is not the deploy's hold.
 		asked := item
 		asked.Decision = &FactoryDecision{ID: "d1", Kind: "question"}
-		if got := x.f.factoryHold(asked); got != nil {
+		if got := x.f.factoryHold(asked, nil); got != nil {
 			t.Fatalf("an item waiting on a person is reported held by the deploy: %+v", got)
 		}
 		// Work that is running is not held: its effect is dispatched.
 		running := item
 		running.Effects = []FactoryEffect{{ID: "op6", Kind: "implement", Status: "dispatched"}}
-		if got := x.f.factoryHold(running); got != nil {
+		if got := x.f.factoryHold(running, nil); got != nil {
 			t.Fatalf("a dispatched effect is reported held: %+v", got)
 		}
 	})

@@ -193,6 +193,136 @@ void main() {
     );
   });
 
+  testWidgets(
+    'FloorInspector shows active merge progress and completion receipt',
+    (tester) async {
+      final activeItem = factoryItem(
+        id: 'item-1',
+        state: 'ready',
+        prs: [factoryPR(number: 271)],
+        completion: FactoryCompletion.fromJson({
+          'status': 'open',
+          'links': [],
+          'records': [],
+          'batch': {
+            'id': 'batch-1',
+            'requestId': 'req-1',
+            'state': 'active',
+            'completeAfter': true,
+            'steps': [
+              {
+                'repoId': 'acme/marshal',
+                'number': 271,
+                'nodeId': 'node-271',
+                'headSha': 'head',
+                'baseRef': 'main',
+                'strategy': 'squash',
+                'state': 'dispatched',
+              },
+            ],
+          },
+        }),
+      );
+      final activeFloor = buildFloorModel(
+        items: [(host: 'studio-box', item: activeItem)],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        selectedItemId: activeItem.id,
+        selectedNodeId: 'ready',
+      );
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: Layout.inspectorFloor,
+          height: 900,
+          child: FloorInspector(
+            order: activeFloor.selectedOrder!,
+            node: activeFloor.selectedNode!,
+            now: now,
+            itemView: WorkItemView.of(
+              activeFloor.selectedOrder!.host,
+              activeFloor.selectedOrder!.item,
+            ),
+          ),
+        ),
+        width: 500,
+        height: 1000,
+      );
+
+      expect(find.text(mergeActiveAskTitle), findsOneWidget);
+      expect(find.text('Merging…'), findsOneWidget);
+      final mergeBtn = tester.widget<Btn>(
+        find.widgetWithText(Btn, 'Merge and complete'),
+      );
+      expect(mergeBtn.onTap, isNull);
+
+      final completedItem = factoryItem(
+        id: 'item-1',
+        state: 'ready',
+        prs: [factoryPR(number: 271, state: 'merged')],
+        completion: FactoryCompletion.fromJson({
+          'status': 'complete',
+          'links': [],
+          'records': [],
+          'batch': {
+            'id': 'batch-1',
+            'requestId': 'req-1',
+            'state': 'complete',
+            'completeAfter': true,
+            'steps': [
+              {
+                'repoId': 'acme/marshal',
+                'number': 271,
+                'nodeId': 'node-271',
+                'headSha': 'head',
+                'baseRef': 'main',
+                'strategy': 'squash',
+                'state': 'confirmed',
+                'result': 'merged',
+              },
+            ],
+          },
+        }),
+      );
+      final completedFloor = buildFloorModel(
+        items: [(host: 'studio-box', item: completedItem)],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        selectedItemId: completedItem.id,
+        selectedNodeId: 'ready',
+      );
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: Layout.inspectorFloor,
+          height: 900,
+          child: FloorInspector(
+            order: completedFloor.selectedOrder!,
+            node: completedFloor.selectedNode!,
+            now: now,
+            itemView: WorkItemView.of(
+              completedFloor.selectedOrder!.host,
+              completedFloor.selectedOrder!.item,
+            ),
+          ),
+        ),
+        width: 500,
+        height: 1000,
+      );
+
+      expect(find.text('Merge and complete'), findsNothing);
+      expect(find.text('Merged #271 and completed'), findsOneWidget);
+      expect(
+        find.text('The merge succeeded; closing the work item.'),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('renders ItemAsks when itemView has a pending decision', (
     tester,
   ) async {

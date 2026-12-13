@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"marshal/internal/db"
+	"marshal/internal/repo"
 )
 
 // SymbolRequest is one symbols lookup. Op is find, definition, references or
@@ -339,6 +340,16 @@ func (q *SymbolQuery) find(ctx context.Context, req SymbolRequest, r *symbolReso
 func (q *SymbolQuery) resolve(ctx context.Context, req SymbolRequest, r *symbolResolution) (resolvedSymbol, SymbolResult, bool) {
 	base, container := splitQualified(req.Name)
 
+	// A requested path is caller-supplied, so it must be contained in the
+	// workspace root before it reaches a file read or the server. A "../.."
+	// or symlink escape is answered as not found rather than read.
+	if req.Path != "" && !insideRoot(r.root, req.Path) {
+		return resolvedSymbol{}, SymbolResult{
+			Summary: "outside workspace",
+			Content: fmt.Sprintf("%s is outside the workspace root", req.Path),
+		}, false
+	}
+
 	// Path plus a line addresses one occurrence directly: the identifier is
 	// on that line, so no symbol search is needed.
 	if req.Path != "" && req.Line > 0 {
@@ -518,6 +529,11 @@ func (q *SymbolQuery) references(ctx context.Context, req SymbolRequest, r *symb
 // hover answers op=hover at res. The index cannot answer it, so a missing
 // server is reported.
 func (q *SymbolQuery) hover(ctx context.Context, req SymbolRequest, r *symbolResolution, res resolvedSymbol) SymbolResult {
+	// res.path can come from an index row as well as a validated request, so
+	// it is re-checked here before it is sent to a server.
+	if !insideRoot(r.root, res.path) {
+		return SymbolResult{Summary: "outside workspace", Content: fmt.Sprintf("%s is outside the workspace root", res.path)}
+	}
 	client, lang, ok := r.clientFor(res.path)
 	if !ok {
 		return SymbolResult{Summary: "no server", Content: needServer("hover needs a language server for", lang, r.note)}
@@ -643,6 +659,26 @@ func renderExcerpt(root, path string, line int) string {
 		b.WriteString(l)
 	}
 	return b.String()
+}
+
+// insideRoot reports whether path, resolved against root when relative and
+// with symlinks canonicalized, stays inside root. Both sides are canonicalized
+// so a symlink inside the workspace cannot name a file outside it.
+func insideRoot(root, path string) bool {
+	if root == "" {
+		return true
+	}
+	abs := path
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(root, abs)
+	}
+	resolvedRoot := repo.Canonical(root)
+	resolvedTarget := repo.Canonical(filepath.Clean(abs))
+	rel, err := filepath.Rel(resolvedRoot, resolvedTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // relPath returns uri as a path relative to root, or "" when it does not

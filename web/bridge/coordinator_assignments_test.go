@@ -1410,3 +1410,74 @@ func TestCoordinatorPeerRoutesAreOffTheBrowserSurface(t *testing.T) {
 		}
 	}
 }
+
+// TestCoordinatorRetryAssignmentSerializesWithStop covers the lock a retry shares
+// with the other attempts on the same assignment.
+//
+// A retry resets the record to dispatching, and a stop (or a second retry) racing
+// it must see either side of that reset whole rather than reading a state the
+// other is halfway through rewriting.
+func TestCoordinatorRetryAssignmentSerializesWithStop(t *testing.T) {
+	fx := newAssignmentFixture(t)
+	fx.grant(fx.projectA, MarshalFactoryAccess{Read: boolPtr(true), CreateDraft: boolPtr(false)})
+	task := fx.createTask("retry-lock", fx.projectA)
+	dispatched := fx.dispatch(task, contract.CoordinatorAssignRequest{
+		RequestID: "retry-lock-a",
+		Targets:   []contract.CoordinatorAssignTarget{{ProjectID: fx.projectA, Instruction: "Fix the redirect bug"}},
+	})
+	assignment := dispatched.Assignments[0]
+	if assignment.State != contract.CoordinatorAssignmentFailed {
+		t.Fatalf("assignment = %s, want the refusal that leaves it failed", assignment.State)
+	}
+	svc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Holding the assignment's lock is what a stop in flight does.
+	release := svc.lockAssignment(assignment.ID)
+	done := make(chan error, 1)
+	go func() {
+		_, rerr := fx.srv.coordinatorRetryAssignment(context.Background(), task, assignment.ID, "")
+		done <- rerr
+	}()
+	select {
+	case <-done:
+		t.Fatal("the retry reset the assignment while another attempt held it")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the retry never took the assignment lock")
+	}
+}
+
+// TestDeliverInstructionReportsAFailedDelivery covers the outcome the durable
+// claim is taken back on: a delivery that never reached a worker is reported, so a
+// later pass sends the instruction instead of it being recorded as handed over.
+func TestDeliverInstructionReportsAFailedDelivery(t *testing.T) {
+	fx := newAssignmentFixture(t)
+	for _, tc := range []struct {
+		name   string
+		agent  string
+		prompt string
+	}{
+		{"an unknown worker", "no-such-agent", "do the thing"},
+		{"no worker at all", "", "do the thing"},
+		{"no instruction", "some-agent", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := make(chan error, 1)
+			fx.f.deliverInstructionThen(tc.agent, tc.prompt, func(err error) { done <- err })
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("a delivery that reached no worker reported success")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the delivery never reported an outcome")
+			}
+		})
+	}
+}

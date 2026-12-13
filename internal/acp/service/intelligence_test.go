@@ -54,6 +54,10 @@ func TestIntelligenceChecksEmptyProject(t *testing.T) {
 	if c := intelligenceCheckByName(t, checks, "Embeddings"); c.Status != "off" {
 		t.Fatalf("Embeddings = %+v, want off (not configured)", c)
 	}
+	if c := intelligenceCheckByName(t, checks, "Embeddings"); !strings.Contains(c.Detail, "semantic off") ||
+		!strings.Contains(c.Detail, "lexical matching") {
+		t.Fatalf("Embeddings detail = %q, want it to report the semantic state and the lexical fallback", c.Detail)
+	}
 	if c := intelligenceCheckByName(t, checks, "LSP"); c.Status != "off" {
 		t.Fatalf("LSP = %+v, want off (nothing on PATH)", c)
 	}
@@ -85,21 +89,36 @@ func TestIntelligenceChecksEmbeddings(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Indexing.EmbeddingModel = "ollama/nomic-embed-text"
 
-	// Configured but nothing embedded yet: warn.
+	// Configured but nothing embedded yet: warn, and lexical search is named.
 	checks := intelligenceChecks(cfg, database, projectID)
-	if c := intelligenceCheckByName(t, checks, "Embeddings"); c.Status != "warn" {
+	c := intelligenceCheckByName(t, checks, "Embeddings")
+	if c.Status != "warn" {
 		t.Fatalf("Embeddings = %+v, want warn (configured, no embeddings)", c)
+	}
+	if !strings.Contains(c.Detail, "no embeddings written yet") || !strings.Contains(c.Detail, "lexical matching") {
+		t.Fatalf("Embeddings detail = %q, want the pending state and the lexical fallback", c.Detail)
 	}
 
 	// One embedded chunk: ok.
-	if err := database.ReplaceFileChunks(projectID, "a.go", "h1", []db.ChunkWithVector{
-		{Chunk: db.Chunk{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 3, Content: "package x", TokenCount: 2}, Model: "test-embed", Dim: 4, Vector: []float32{1, 2, 3, 4}},
+	if err := database.ReplaceFileChunks(projectID, "a.go", "h1", []db.Chunk{
+		{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 3, Content: "package x", TokenCount: 2},
 	}); err != nil {
 		t.Fatalf("replace file chunks: %v", err)
 	}
+	chunkRows, err := database.FileChunkRows(projectID, "a.go")
+	if err != nil || len(chunkRows) != 1 {
+		t.Fatalf("FileChunkRows = %#v err=%v", chunkRows, err)
+	}
+	if err := database.SetVectors(projectID, "test-embed", []int64{chunkRows[0].ID}, [][]float32{{1, 2, 3, 4}}); err != nil {
+		t.Fatalf("set vectors: %v", err)
+	}
 	checks = intelligenceChecks(cfg, database, projectID)
-	if c := intelligenceCheckByName(t, checks, "Embeddings"); c.Status != "ok" {
+	c = intelligenceCheckByName(t, checks, "Embeddings")
+	if c.Status != "ok" {
 		t.Fatalf("Embeddings = %+v, want ok after an embedding landed", c)
+	}
+	if !strings.Contains(c.Detail, "semantic on") || !strings.Contains(c.Detail, "chunks indexed lexically") {
+		t.Fatalf("Embeddings detail = %q, want the embedded and lexical counts", c.Detail)
 	}
 
 	// Embeddings alone do NOT enable the watcher (matches config.WatchEnabled:

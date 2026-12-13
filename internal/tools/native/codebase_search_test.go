@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -28,59 +29,156 @@ func (f *fakeEmbedder) Embed(_ context.Context, texts []string) ([][]float32, er
 func (f *fakeEmbedder) Model() string { return f.model }
 func (f *fakeEmbedder) Dims() int     { return 2 }
 
-func TestCodebaseSearchNotConfigured(t *testing.T) {
-	ts := newTestToolSetWithRepo(t)
-	ts.resolveEmbedder = func() (embedding.Embedder, error) { return nil, routing.ErrEmbeddingNotConfigured }
+// errEmbedder is a backend that is down: every embed call fails.
+type errEmbedder struct{ model string }
+
+func (e *errEmbedder) Embed(_ context.Context, _ []string) ([][]float32, error) {
+	return nil, errors.New("backend unreachable")
+}
+func (e *errEmbedder) Model() string { return e.model }
+func (e *errEmbedder) Dims() int     { return 2 }
+
+// splitQueryEmbedder returns two vectors for the one query text, which makes
+// the semantic source answer with no candidates while the project does hold
+// vectors for its model: the semantic "no match" case.
+type splitQueryEmbedder struct{ model string }
+
+func (e *splitQueryEmbedder) Embed(_ context.Context, _ []string) ([][]float32, error) {
+	return [][]float32{{1, 0}, {1, 0}}, nil
+}
+func (e *splitQueryEmbedder) Model() string { return e.model }
+func (e *splitQueryEmbedder) Dims() int     { return 2 }
+
+// seedChunks writes chunk rows for a file and returns their ids.
+func seedChunks(t *testing.T, ts *toolSet, path, hash string, contents ...string) []int64 {
+	t.Helper()
+	chunks := make([]db.Chunk, len(contents))
+	for i, content := range contents {
+		chunks[i] = db.Chunk{
+			FilePath: path, FileHash: hash, Kind: "code",
+			StartLine: i + 1, EndLine: i + 1, Content: content, TokenCount: 1,
+		}
+	}
+	if err := ts.db.ReplaceFileChunks(ts.projectID, path, hash, chunks); err != nil {
+		t.Fatalf("ReplaceFileChunks: %v", err)
+	}
+	rows, err := ts.db.FileChunkRows(ts.projectID, path)
+	if err != nil {
+		t.Fatalf("FileChunkRows: %v", err)
+	}
+	ids := make([]int64, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	return ids
+}
+
+func runCodebaseSearch(t *testing.T, ts *toolSet, query string) registry.ToolResult {
+	t.Helper()
+	args, err := json.Marshal(codebaseSearchArgs{Query: query})
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
+	}
 	res, err := ts.codebaseSearchTool().Handler(context.Background(),
-		registry.ToolCall{Args: json.RawMessage(`{"query":"x"}`)})
+		registry.ToolCall{Args: args})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(res.Content, "not configured") {
-		t.Fatalf("expected 'not configured' in content, got: %q", res.Content)
+	return res
+}
+
+func TestCodebaseSearchUsesLexicalWithoutAnEmbedder(t *testing.T) {
+	ts := newTestToolSetWithRepo(t)
+	ts.resolveEmbedder = func() (embedding.Embedder, error) { return nil, routing.ErrEmbeddingNotConfigured }
+	seedChunks(t, ts, "src/retry.go", "h1", "func retry() {}\n")
+
+	res := runCodebaseSearch(t, ts, "retry")
+	if !strings.Contains(res.Content, "src/retry.go") {
+		t.Fatalf("expected the lexical hit in content, got: %q", res.Content)
+	}
+	if !strings.Contains(res.Summary, "(lexical)") {
+		t.Fatalf("summary must name the lexical source, got: %q", res.Summary)
 	}
 }
 
 func TestCodebaseSearchEmptyIndex(t *testing.T) {
 	ts := newTestToolSetWithRepo(t)
 	ts.resolveEmbedder = func() (embedding.Embedder, error) { return &fakeEmbedder{model: "m"}, nil }
-	res, err := ts.codebaseSearchTool().Handler(context.Background(),
-		registry.ToolCall{Args: json.RawMessage(`{"query":"x"}`)})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(res.Content, "No semantic index") {
-		t.Fatalf("expected 'No semantic index' in content, got: %q", res.Content)
+	res := runCodebaseSearch(t, ts, "x")
+	if !strings.Contains(res.Content, "No index yet") {
+		t.Fatalf("expected 'No index yet' in content, got: %q", res.Content)
 	}
 }
 
-func TestCodebaseSearchReturnsHits(t *testing.T) {
+func TestCodebaseSearchPrefersSemanticHits(t *testing.T) {
 	ts := newTestToolSetWithRepo(t)
 	ts.resolveEmbedder = func() (embedding.Embedder, error) { return &fakeEmbedder{model: "m"}, nil }
 
-	// Seed a chunk with a vector aligned to the fake embedder's query vector {1,0}.
-	err := ts.db.ReplaceFileChunks(ts.projectID, "src/main.go", "abc123", []db.ChunkWithVector{{
-		Chunk: db.Chunk{
-			FilePath: "src/main.go", FileHash: "abc123", Kind: "code",
-			StartLine: 1, EndLine: 10, Content: "package main\n\nfunc main() {}",
-			TokenCount: 5,
-		},
-		Model: "m", Dim: 2, Vector: []float32{1, 0},
-	}})
-	if err != nil {
-		t.Fatalf("ReplaceFileChunks: %v", err)
+	// A chunk whose vector is aligned with the fake embedder's query vector.
+	ids := seedChunks(t, ts, "src/main.go", "abc123", "package main\n\nfunc main() {}")
+	if err := ts.db.SetVectors(ts.projectID, "m", ids, [][]float32{{1, 0}}); err != nil {
+		t.Fatalf("SetVectors: %v", err)
 	}
 
-	res, err := ts.codebaseSearchTool().Handler(context.Background(),
-		registry.ToolCall{Args: json.RawMessage(`{"query":"main function"}`)})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	res := runCodebaseSearch(t, ts, "main function")
 	if !strings.Contains(res.Content, "src/main.go") {
 		t.Fatalf("expected file path in content, got: %q", res.Content)
 	}
-	if !strings.Contains(res.Summary, "1 match") {
-		t.Fatalf("expected '1 match' in summary, got: %q", res.Summary)
+	if !strings.Contains(res.Summary, "(semantic)") {
+		t.Fatalf("summary must name the semantic source, got: %q", res.Summary)
+	}
+}
+
+func TestCodebaseSearchFallsBackToLexicalWhenSemanticFails(t *testing.T) {
+	ts := newTestToolSetWithRepo(t)
+	ts.resolveEmbedder = func() (embedding.Embedder, error) { return &errEmbedder{model: "m"}, nil }
+	seedChunks(t, ts, "src/retry.go", "h1", "func retry() {}\n")
+
+	res := runCodebaseSearch(t, ts, "retry")
+	if !strings.Contains(res.Content, "src/retry.go") {
+		t.Fatalf("expected lexical hits after a semantic failure, got: %q", res.Content)
+	}
+	if !strings.Contains(res.Content, "Semantic search was unavailable") {
+		t.Fatalf("content must say semantic was unavailable, got: %q", res.Content)
+	}
+	if !strings.Contains(res.Summary, "(lexical)") {
+		t.Fatalf("summary must name the lexical source, got: %q", res.Summary)
+	}
+}
+
+func TestCodebaseSearchFallsBackToLexicalWithoutVectorsForTheModel(t *testing.T) {
+	ts := newTestToolSetWithRepo(t)
+	// The project has chunks but no vectors for this embedder's model, so
+	// semantic had nothing to search.
+	ts.resolveEmbedder = func() (embedding.Embedder, error) { return &fakeEmbedder{model: "fresh"}, nil }
+	seedChunks(t, ts, "src/retry.go", "h1", "func retry() {}\n")
+
+	res := runCodebaseSearch(t, ts, "retry")
+	if !strings.Contains(res.Content, "src/retry.go") {
+		t.Fatalf("expected lexical hits when the model has no vectors, got: %q", res.Content)
+	}
+	if !strings.Contains(res.Summary, "(lexical)") {
+		t.Fatalf("summary must name the lexical source, got: %q", res.Summary)
+	}
+}
+
+func TestCodebaseSearchKeepsSemanticNoMatchAuthoritative(t *testing.T) {
+	ts := newTestToolSetWithRepo(t)
+	ts.resolveEmbedder = func() (embedding.Embedder, error) { return &splitQueryEmbedder{model: "m"}, nil }
+	ids := seedChunks(t, ts, "src/retry.go", "h1", "func retry() {}\n")
+	if err := ts.db.SetVectors(ts.projectID, "m", ids, [][]float32{{1, 0}}); err != nil {
+		t.Fatalf("SetVectors: %v", err)
+	}
+
+	res := runCodebaseSearch(t, ts, "retry")
+	if strings.Contains(res.Content, "src/retry.go") {
+		t.Fatalf("lexical hits leaked into an authoritative semantic no-match: %q", res.Content)
+	}
+	if !strings.Contains(res.Content, "No semantic matches") {
+		t.Fatalf("expected the semantic no-match content, got: %q", res.Content)
+	}
+	if res.Summary != "no matches" {
+		t.Fatalf("summary = %q, want 'no matches'", res.Summary)
 	}
 }
 
@@ -116,16 +214,16 @@ func TestCodebaseSearchRegistered(t *testing.T) {
 	}
 }
 
-// TestCodebaseSearchRegisteredOnlyWithEmbeddings pins the Tier 2a cut: the
-// tool only works with an embedding route, so offering it otherwise teaches
-// the model a tool whose only answer is "unavailable".
-func TestCodebaseSearchRegisteredOnlyWithEmbeddings(t *testing.T) {
+// TestCodebaseSearchRegisteredWithoutEmbeddings pins the unconditional
+// registration: the tool answers lexically when no route resolves, so it must
+// be offered.
+func TestCodebaseSearchRegisteredWithoutEmbeddings(t *testing.T) {
 	reg := registry.New()
 	if err := RegisterAll(reg, Options{WorkspaceRoot: t.TempDir(), CommandRunner: &fakeRunner{}, Config: config.Default()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := reg.Lookup("codebase_search"); ok {
-		t.Fatal("codebase_search must not be registered without an embedding route")
+	if _, ok := reg.Lookup("codebase_search"); !ok {
+		t.Fatal("codebase_search must be registered without an embedding route")
 	}
 }
 

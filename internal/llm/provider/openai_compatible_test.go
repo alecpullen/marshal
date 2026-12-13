@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -3275,4 +3277,284 @@ func TestBuildResponsesInputPlacesReasoningBeforeFunctionCall(t *testing.T) {
 	if _, hasRole := parsed.Input[1]["role"]; hasRole {
 		t.Errorf("input[1] = %+v, want no message role on a reasoning item", parsed.Input[1])
 	}
+}
+
+// trackingTransport records the response body it handed to the provider, so a
+// test can prove the producer goroutine reached its deferred Close instead of
+// leaking on an abandoned channel. The http client never closes that body
+// itself.
+type trackingTransport struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	body *trackingReadCloser
+}
+
+type trackingReadCloser struct {
+	io.ReadCloser
+	closed atomic.Bool
+}
+
+func (b *trackingReadCloser) Close() error {
+	b.closed.Store(true)
+	return b.ReadCloser.Close()
+}
+
+func (t *trackingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	tracked := &trackingReadCloser{ReadCloser: resp.Body}
+	t.mu.Lock()
+	t.body = tracked
+	t.mu.Unlock()
+	resp.Body = tracked
+	return resp, nil
+}
+
+func (t *trackingTransport) hasBody() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.body != nil
+}
+
+// waitBody waits until the request has reached the transport.
+func (t *trackingTransport) waitBody(tb testing.TB) {
+	tb.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if t.hasBody() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tb.Fatal("request never reached the transport")
+}
+
+// waitBodyClosed waits for the provider to close the streamed body, which it
+// only does once its producer goroutine returns.
+func (t *trackingTransport) waitBodyClosed(tb testing.TB) {
+	tb.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		t.mu.Lock()
+		closed := t.body != nil && t.body.closed.Load()
+		t.mu.Unlock()
+		if closed {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tb.Fatal("streamed response body was never closed: the producer goroutine leaked on a cancelled peek")
+}
+
+// A first-event peek that is cancelled before any event arrives must not cost
+// a goroutine and an HTTP connection: the producer selects every send against
+// ctx and closes the body on its way out.
+func TestOpenAICompatibleFirstEventCancelDoesNotLeakGoroutineOrBody(t *testing.T) {
+	gate := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		// No event is ever written, so the peek has nothing to return and
+		// the producer is still holding the body when the context dies.
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+	defer close(gate)
+
+	transport := &trackingTransport{base: http.DefaultTransport}
+	p, err := NewOpenAICompatible(Options{
+		Name:       "leak",
+		BaseURL:    server.URL,
+		HTTPClient: &http.Client{Transport: transport},
+	})
+	if err != nil {
+		t.Fatalf("NewOpenAICompatible: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Chat(ctx, chatReq(true))
+		done <- err
+	}()
+
+	transport.waitBody(t)
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Chat error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Chat did not return after the context was cancelled")
+	}
+	transport.waitBodyClosed(t)
+}
+
+// A server (or the proxy in front of it) that reuses one tool-call index for
+// two distinct parallel calls must not have their argument streams spliced
+// into a single corrupt call.
+func TestOpenAICompatibleStreamingToolCallIndexCollisionPreservesDistinctCalls(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"read","arguments":"{\"p\":\"a\"}"}}]}}]}` + "\n\n" +
+				`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_b","type":"function","function":{"name":"grep","arguments":"{\"q\":"}}]}}]}` + "\n\n" +
+				`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"b\"}"}}]}}]}` + "\n\n" +
+				`data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" +
+				"data: [DONE]\n\n",
+		))
+	}))
+	defer server.Close()
+
+	p := newTestProvider(t, server.URL)
+	events, err := p.Chat(t.Context(), chatReq(true))
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+
+	var done schema.ChatEvent
+	for {
+		ev, ok := recvEvent(t, events)
+		if !ok {
+			t.Fatal("channel closed before a Done event")
+		}
+		if ev.Type == schema.ChatEventDone {
+			done = ev
+			break
+		}
+	}
+	if len(done.ToolCalls) != 2 {
+		t.Fatalf("ToolCalls = %+v, want the two distinct parallel calls", done.ToolCalls)
+	}
+	want := []struct{ id, name, args string }{
+		{"call_a", "read", `{"p":"a"}`},
+		{"call_b", "grep", `{"q":"b"}`},
+	}
+	for i, w := range want {
+		got := done.ToolCalls[i]
+		if got.ID != w.id || got.Name != w.name || string(got.Args) != w.args {
+			t.Errorf("call %d = %+v (%s), want %s/%s/%s", i, got, got.Args, w.id, w.name, w.args)
+		}
+	}
+}
+
+// A non-streaming answer's inline  thinking block must be split out exactly as
+// a streaming one is, or the reasoning leaks into the visible answer.
+func TestOpenAICompatibleNonStreamingExtractsThinkTags(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"before \u003cthink\u003einner\u003c/think\u003eafter"},"finish_reason":"stop"}]}`))
+	}))
+	defer server.Close()
+
+	p := newTestProvider(t, server.URL)
+	events, err := p.Chat(t.Context(), chatReq(false))
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	var thinking, answer string
+	var done schema.ChatEvent
+	for {
+		ev, ok := recvEvent(t, events)
+		if !ok {
+			t.Fatal("channel closed before a Done event")
+		}
+		switch ev.Type {
+		case schema.ChatEventError:
+			t.Fatalf("unexpected error event: %v", ev.Err)
+		case schema.ChatEventDelta:
+			if ev.Kind == schema.DeltaThinking {
+				thinking += ev.Delta
+			} else {
+				answer += ev.Delta
+			}
+		case schema.ChatEventDone:
+			done = ev
+		}
+		if ev.Type == schema.ChatEventDone {
+			break
+		}
+	}
+	if thinking != "inner" {
+		t.Errorf("thinking = %q, want inner", thinking)
+	}
+	if answer != "before after" {
+		t.Errorf("answer = %q, want the think block removed", answer)
+	}
+	if done.FinishReason != "stop" {
+		t.Errorf("FinishReason = %q, want stop", done.FinishReason)
+	}
+}
+
+// collectResponsesStream runs streamResponsesEvents over a canned SSE body.
+func collectResponsesStream(t *testing.T, sse string) []schema.ChatEvent {
+	t.Helper()
+	events := make(chan schema.ChatEvent, 32)
+	go streamResponsesEvents(io.NopCloser(strings.NewReader(sse)), newWireCapture("test"), events)
+	var out []schema.ChatEvent
+	for ev := range events {
+		out = append(out, ev)
+	}
+	return out
+}
+
+func responsesDoneEvent(t *testing.T, events []schema.ChatEvent) schema.ChatEvent {
+	t.Helper()
+	for _, ev := range events {
+		if ev.Type == schema.ChatEventError {
+			t.Fatalf("unexpected error event: %v", ev.Err)
+		}
+		if ev.Type == schema.ChatEventDone {
+			return ev
+		}
+	}
+	t.Fatal("stream produced no Done event")
+	return schema.ChatEvent{}
+}
+
+// response.incomplete is a successful completion that stopped short: it must
+// report "length" even when the gateway leaves status empty or reports
+// something else. And a completed response that carries function calls but no
+// status must report "tool_calls" rather than "stop", so the caller executes
+// them instead of ending the turn.
+func TestResponsesStreamIncompleteAndEmptyOutputFinishReason(t *testing.T) {
+	t.Run("incomplete reports length", func(t *testing.T) {
+		events := collectResponsesStream(t, ""+
+			"event: response.output_text.delta\n"+
+			`data: {"type":"response.output_text.delta","delta":"partial"}`+"\n\n"+
+			"event: response.incomplete\n"+
+			`data: {"type":"response.incomplete","response":{"status":"","output":[]}}`+"\n\n")
+		done := responsesDoneEvent(t, events)
+		if done.FinishReason != "length" {
+			t.Fatalf("FinishReason = %q, want length", done.FinishReason)
+		}
+	})
+
+	t.Run("completed with calls reports tool_calls", func(t *testing.T) {
+		events := collectResponsesStream(t, ""+
+			"event: response.output_item.added\n"+
+			`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_1","name":"read"}}`+"\n\n"+
+			"event: response.function_call_arguments.delta\n"+
+			`data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"p\":\"a\"}"}`+"\n\n"+
+			"event: response.completed\n"+
+			`data: {"type":"response.completed","response":{"status":"","output":[]}}`+"\n\n")
+		done := responsesDoneEvent(t, events)
+		if done.FinishReason != "tool_calls" {
+			t.Fatalf("FinishReason = %q, want tool_calls", done.FinishReason)
+		}
+		if len(done.ToolCalls) != 1 || done.ToolCalls[0].Name != "read" {
+			t.Fatalf("ToolCalls = %+v, want the streamed function call", done.ToolCalls)
+		}
+	})
 }

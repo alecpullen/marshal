@@ -108,8 +108,16 @@ func (c NotifyConfig) Validate() error {
 		}
 		seen[w.ID] = true
 		if w.SecretRef != "" {
-			if _, err := ParseSecretRef(w.SecretRef); err != nil {
+			path, err := ParseSecretRef(w.SecretRef)
+			if err != nil {
 				return bad("secretRef: %v", err)
+			}
+			if isReservedSecretPath(path) {
+				// The bridge's workspace CA private keys live under this
+				// prefix. A webhook secret is handed to an HMAC, so naming a
+				// CA path here would let a receiver derive a MAC from the key
+				// that mints every agent's TLS certificate.
+				return bad("secretRef %q: the bridge's own CA material is not a webhook secret", w.SecretRef)
 			}
 		}
 		for _, e := range w.Events {
@@ -760,6 +768,12 @@ func (n *notifier) sign(ref string, body []byte) (string, error) {
 	path, err := ParseSecretRef(ref)
 	if err != nil {
 		return "", err
+	}
+	if isReservedSecretPath(path) {
+		// Validate refuses this too; the check is here as well so a webhook
+		// stored before that rule existed can never MAC its payload with the
+		// bridge's own CA key.
+		return "", fmt.Errorf("webhook secretRef %q: the bridge's own CA material is not a webhook secret", ref)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), notifySecretTimeout)
 	defer cancel()

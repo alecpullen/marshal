@@ -62,11 +62,15 @@ type FileMount struct {
 	Readonly bool   `json:"readonly" toml:"readonly,omitempty"`
 }
 
-// Inject is one [secrets.inject] entry (layer 6).
+// Inject is one [secrets.inject] entry (layer 6). AllowHTTP lets the proxy put
+// the credential on a cleartext http:// request or on a port other than 443;
+// without it the proxy refuses both, because a secret written in the clear has
+// already leaked.
 type Inject struct {
-	Ref    string `json:"ref" toml:"ref"`
-	Header string `json:"header" toml:"header,omitempty"`
-	Format string `json:"format" toml:"format,omitempty"`
+	Ref       string `json:"ref" toml:"ref"`
+	Header    string `json:"header" toml:"header,omitempty"`
+	Format    string `json:"format" toml:"format,omitempty"`
+	AllowHTTP bool   `json:"allowHttp,omitempty" toml:"allow_http,omitempty"`
 }
 
 // Network is the [network] table (layer 7).

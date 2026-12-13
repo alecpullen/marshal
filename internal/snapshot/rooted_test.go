@@ -337,9 +337,10 @@ func TestRootedMaintenanceCoversBothRootsAcrossRebind(t *testing.T) {
 	}
 }
 
-// A workspace whose checkout no longer exists is still maintained: its manifest
-// is the only record of where it came from, and its expired generations must be
-// reclaimable like any other.
+// A workspace whose checkout no longer exists is still maintained: its expired
+// generations must be reclaimable like any other, and once it holds nothing at
+// all its store directory is removed so every later whole-root scan stops
+// walking it.
 func TestRootedMaintainsInactiveStoreWhoseCheckoutIsGone(t *testing.T) {
 	requireServiceGit(t)
 
@@ -385,10 +386,14 @@ func TestRootedMaintainsInactiveStoreWhoseCheckoutIsGone(t *testing.T) {
 	for _, e := range entries {
 		t.Errorf("maintenance left generation %s in the inactive workspace", e.Name())
 	}
-	// The manifest itself survives: forgetting it would leave orphaned storage
-	// with no way to know where it came from.
-	if _, err := os.Stat(filepath.Join(dataDir, snapshotsDirName, v2DirName, goneHash, manifestFileName)); err != nil {
-		t.Fatalf("maintenance removed the inactive workspace's manifest: %v", err)
+	// An EMPTY store whose checkout is gone is removed entirely. Keeping the
+	// manifest would keep the whole workspace directory alive for every later
+	// whole-root scan to walk, and with no generation left there is nothing in
+	// it to restore — so there is no source left for a manifest to report. A
+	// store that still holds generations is kept (see the protection tests):
+	// only an empty, dead one is taken.
+	if _, err := os.Stat(filepath.Join(dataDir, snapshotsDirName, v2DirName, goneHash)); !os.IsNotExist(err) {
+		t.Fatalf("maintenance kept an empty store whose checkout is gone (stat err = %v)", err)
 	}
 }
 

@@ -80,9 +80,9 @@ embedding_preset = "embed/e"
 
 func chunkedFile(t *testing.T, database *db.DB, projectID int64, path string) bool {
 	t.Helper()
-	files, err := database.ChunkedFiles(projectID)
+	files, err := database.ChunkFileStates(projectID)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	_, ok := files[path]
 	return ok

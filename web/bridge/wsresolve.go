@@ -75,10 +75,13 @@ type WSFile struct {
 	Readonly bool   `json:"readonly,omitempty"`
 }
 
+// WSInject is one [secrets.inject] entry. AllowHTTP is the workspace's own
+// opt-in for putting the credential on cleartext HTTP or a non-443 port.
 type WSInject struct {
-	Ref    string `json:"ref"`
-	Header string `json:"header,omitempty"`
-	Format string `json:"format,omitempty"`
+	Ref       string `json:"ref"`
+	Header    string `json:"header,omitempty"`
+	Format    string `json:"format,omitempty"`
+	AllowHTTP bool   `json:"allowHttp,omitempty"`
 }
 
 type WSNetwork struct {
@@ -364,9 +367,15 @@ func (f *Fleet) ResolveWorkspaceIn(ctx context.Context, ref WSRef, templateRoot,
 		if !trusted {
 			return Resolved{}, ErrUntrustedRepoTemplate
 		}
-		src, err := os.ReadFile(filepath.Join(templateRoot, ".marshal", "workspaces", ref.Name+".toml"))
+		// Read through readRepoTemplate rather than os.ReadFile: the template
+		// ships in the agent's own checkout, so its path is agent-controlled,
+		// and a symlinked .marshal/ (or a symlinked leaf) must not turn this
+		// read into a read of any file on the host. It also bounds the size,
+		// since the file is parsed in memory.
+		src, err := readRepoTemplate(ctx, f, templateRoot, trustRoot,
+			filepath.ToSlash(filepath.Join(".marshal", "workspaces", ref.Name+".toml")))
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			if errors.Is(err, ErrTemplateNotFound) || errors.Is(err, os.ErrNotExist) {
 				return Resolved{}, fmt.Errorf("%w: repo:%s", ErrTemplateNotFound, ref.Name)
 			}
 			return Resolved{}, err

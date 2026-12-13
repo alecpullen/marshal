@@ -65,6 +65,60 @@ func failedPatchTargetHint(r *Runner, toolName string, args json.RawMessage, exe
 // newline keeps the line-count arithmetic above free of escape noise.
 const newline = "\n"
 
+// neverReadMarker is the phrase the file tools use when they refuse an edit
+// because the target was never read this session. It is one constant so the
+// tool's own error text and this coach cannot drift apart, and it stays verbatim
+// because postmortem matchers and the repeat ladder key on it.
+const neverReadMarker = "was never read this session"
+
+// neverReadEditHint builds the tier-2+ hint for a write tool that failed because
+// its target file was never read this session.
+//
+// The tool's error names the read, but that is exactly where models stalled in
+// production: the model re-sent the same edit and burned the repeat ladder
+// instead of spending one cheap read. This repeats the directive as the NEXT
+// call, naming the path the tool was given.
+//
+// It returns "" for anything but an unread-file failure of a write tool below
+// the nudge threshold, so it can never add text to an unrelated failure.
+func neverReadEditHint(toolName string, args json.RawMessage, execErr error, tier int) string {
+	if execErr == nil || tier < failedRepeatNudge {
+		return ""
+	}
+	switch toolName {
+	case "file.edit", "file.write", "file.write_patch":
+	default:
+		return ""
+	}
+	if !strings.Contains(execErr.Error(), neverReadMarker) {
+		return ""
+	}
+	path := toolPathArg(args)
+	if path == "" {
+		// file.write_patch carries its target inside the patch text, so the
+		// tool's own error is the only place the path is spelled out.
+		return fmt.Sprintf("\n\nthis %s was refused because the file was never read this session: call file.read on the target file, then retry %s.",
+			toolName, toolName)
+	}
+	return fmt.Sprintf("\n\nthis %s was refused because the file was never read this session: call file.read %s now (the whole file, no line range), then retry %s with the bytes it returns.",
+		toolName, path, toolName)
+}
+
+// toolPathArg returns a write tool's "path" argument verbatim, which is
+// already the workspace-relative spelling file.read accepts.
+func toolPathArg(args json.RawMessage) string {
+	if len(args) == 0 {
+		return ""
+	}
+	var m struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &m); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(m.Path)
+}
+
 // maxHintReadBytes bounds how much of a target file the hint reader loads. It
 // is a safety bound rather than a semantic limit: a file this large simply
 // loses the hint (no region can be located in the prefix read) and never

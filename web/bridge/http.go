@@ -1057,8 +1057,14 @@ func ValidateProjectRoot(root string) error {
 		bases = append(bases, p)
 	}
 	if wd, err := os.Getwd(); err == nil {
-		if p, err := filepath.EvalSymlinks(wd); err == nil {
-			bases = append(bases, p)
+		// A service manager can start the bridge in "/", where the working
+		// directory is the filesystem root. Trusting it would make every
+		// absolute path a "trusted root", silently disabling this allowlist;
+		// the root itself is never a project, so it is not a base.
+		if wd != string(filepath.Separator) && filepath.Dir(wd) != wd {
+			if p, err := filepath.EvalSymlinks(wd); err == nil {
+				bases = append(bases, p)
+			}
 		}
 	}
 	for _, base := range bases {
@@ -2582,6 +2588,24 @@ func validateMarshalAccessLayer(a MarshalFactoryAccess) error {
 	}
 	if a.ApproveAndQueue != nil && *a.ApproveAndQueue && a.ApprovalAuthority != nil && *a.ApprovalAuthority == factoryAuthorityNone {
 		return fmt.Errorf("%w: approveAndQueue requires user_directed or standing authority", errFactoryGrantInvalid)
+	}
+	// The run controls' authority is optional, so a layer written before it
+	// existed still validates, and a layer that turns operate on while leaving
+	// the authority unset inherits it, exactly as approval does. Only an
+	// explicit `none` beside the flag is the contradiction worth refusing: the
+	// editors save one field at a time, so a toggle cannot be required to name
+	// its authority before it can be stored.
+	if a.OperateAuthority != nil {
+		switch *a.OperateAuthority {
+		case factoryAuthorityNone, factoryAuthorityUserDirected, factoryAuthorityStanding:
+		case "":
+			return fmt.Errorf("%w: operateAuthority must be none, user_directed or standing", errFactoryGrantInvalid)
+		default:
+			return fmt.Errorf("%w: operateAuthority must be none, user_directed or standing", errFactoryGrantInvalid)
+		}
+	}
+	if a.Operate != nil && *a.Operate && a.OperateAuthority != nil && *a.OperateAuthority == factoryAuthorityNone {
+		return fmt.Errorf("%w: operate requires user_directed or standing authority", errFactoryGrantInvalid)
 	}
 	return nil
 }

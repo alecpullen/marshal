@@ -984,6 +984,14 @@ type FactoryHostSettings struct {
 	// 5 GiB. It is a string because the setting has two forms and a client
 	// shows whichever the host holds.
 	DiskFloor string `json:"diskFloor,omitempty"`
+
+	// Paused is a person's halt of the host's factory: no new step is prepared
+	// into dispatch while it is set, and work already in flight settles
+	// normally. PausedAt, PausedBy and PausedReason record the decision.
+	Paused       bool   `json:"paused,omitempty"`
+	PausedAt     string `json:"pausedAt,omitempty"`
+	PausedBy     string `json:"pausedBy,omitempty"`
+	PausedReason string `json:"pausedReason,omitempty"`
 }
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
@@ -1002,6 +1010,10 @@ type FactoryQueueStatus struct {
 	Lanes int                 `json:"lanes"`
 	Held  int                 `json:"held"`
 	Items []FactoryQueueEntry `json:"items"`
+	// Paused is true while a person has halted the host's factory. Lanes is
+	// deliberately unchanged: pausing does not pretend the host has fewer
+	// lanes, it just admits no new step.
+	Paused bool `json:"paused"`
 }
 
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered

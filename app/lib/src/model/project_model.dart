@@ -933,7 +933,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
 
   /// Whether this host can ask the project's forge for contexts at all: no
   /// reader, or a project with no repository, has nothing to ask.
-  bool get canDiscoverContexts => _readStatusContexts != null && repoID.isNotEmpty;
+  bool get canDiscoverContexts =>
+      _readStatusContexts != null && repoID.isNotEmpty;
 
   /// Whether the person has asked for the contexts at all, so the editor can
   /// say "nothing seen yet" only after asking.

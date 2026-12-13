@@ -445,6 +445,11 @@ class ConnectionsModel extends SectionModel<Connection> {
 
   /// Points [repoID] at [credentialID], or at none. The repo is registered
   /// again whole, so nothing else about it changes.
+  ///
+  /// The report on file was the previous credential's answer: a missing token
+  /// is exactly what makes a forge unaskable, so the old one is dropped and
+  /// the forge asked again. Otherwise a repository that was just given a
+  /// token would keep saying it could not be asked (decision 2).
   Future<void> useCredential(String repoID, String? credentialID) async {
     final repo = _repos.firstWhere((one) => one.id == repoID);
     await _bridge().registerRepo(
@@ -460,13 +465,25 @@ class ConnectionsModel extends SectionModel<Connection> {
         watchLabel: repo.watchLabel,
       ),
     );
+    _forgetCapabilities(repoID);
     await _refresh();
+    await loadCapabilities(repoID);
+    replaceItems(_connections());
   }
 
   /// Forgets a repository. Its credential stays.
   Future<void> removeRepository(String id) async {
     await _bridge().removeRepo(id);
+    _forgetCapabilities(id);
     await _refresh();
+  }
+
+  /// Drops what was known about [id]'s forge, so nothing answers for a
+  /// repository that has changed or is gone.
+  void _forgetCapabilities(String id) {
+    _capabilities.remove(id);
+    _capabilityErrors.remove(id);
+    _capabilityLoading.remove(id);
   }
 
   /// Stores a credential named [id], and — for a pasted token — the token in

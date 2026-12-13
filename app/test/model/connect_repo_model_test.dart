@@ -113,14 +113,26 @@ void main() {
     });
 
     test('must be an absolute http(s) URL with a host', () {
-      expect(ConnectRepoModel.apiBaseProblem('https://git.example.com/api/v1'), isNull);
-      expect(ConnectRepoModel.apiBaseProblem('http://127.0.0.1:3000/api/v1'), isNull);
+      expect(
+        ConnectRepoModel.apiBaseProblem('https://git.example.com/api/v1'),
+        isNull,
+      );
+      expect(
+        ConnectRepoModel.apiBaseProblem('http://127.0.0.1:3000/api/v1'),
+        isNull,
+      );
       // Empty, relative, schemeless and hostless are all refused.
       expect(ConnectRepoModel.apiBaseProblem(''), isNotNull);
       expect(ConnectRepoModel.apiBaseProblem('/api/v1'), isNotNull);
-      expect(ConnectRepoModel.apiBaseProblem('git.example.com/api/v1'), isNotNull);
+      expect(
+        ConnectRepoModel.apiBaseProblem('git.example.com/api/v1'),
+        isNotNull,
+      );
       expect(ConnectRepoModel.apiBaseProblem('https://'), isNotNull);
-      expect(ConnectRepoModel.apiBaseProblem('ftp://git.example.com/api/v1'), isNotNull);
+      expect(
+        ConnectRepoModel.apiBaseProblem('ftp://git.example.com/api/v1'),
+        isNotNull,
+      );
     });
 
     test('is sent with the repository, and GitHub sends none', () async {

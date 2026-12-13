@@ -1950,12 +1950,14 @@ class BridgeClient {
   /// GET /api/repos/{id}/status-contexts: the commit status contexts the
   /// branch's recent commits carry, for the expected-checks editor. No branch
   /// asks for the repository's own.
-  Future<CommitStatusContexts> statusContexts(String repoID, {String? branch}) =>
-      _objectOf(
-        '/api/repos/${Uri.encodeComponent(repoID)}/status-contexts',
-        CommitStatusContexts.fromJson,
-        query: {if (branch != null && branch.isNotEmpty) 'branch': branch},
-      );
+  Future<CommitStatusContexts> statusContexts(
+    String repoID, {
+    String? branch,
+  }) => _objectOf(
+    '/api/repos/${Uri.encodeComponent(repoID)}/status-contexts',
+    CommitStatusContexts.fromJson,
+    query: {if (branch != null && branch.isNotEmpty) 'branch': branch},
+  );
 
   /// GET /api/runs: every plan run the bridge knows, with the digest each
   /// agent last sent (F6 decision 11). A run's entry carries the whole digest,

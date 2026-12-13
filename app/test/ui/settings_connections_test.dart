@@ -281,10 +281,7 @@ void main() {
       await tester.tap(find.text('Connect the repository'));
       await tester.pumpAndSettle();
 
-      expect(
-        find.textContaining('The API base is a full URL'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('The API base is a full URL'), findsOneWidget);
       expect(bridge.sent('POST', '/api/repos'), isEmpty);
       // Still open, holding what was typed.
       expect(find.text('Connect the repository'), findsOneWidget);
@@ -375,6 +372,40 @@ void main() {
       // The detail reads what is true now, and the row no longer needs you.
       expect(find.text('Change credential'), findsOneWidget);
       expect(find.textContaining('needs you'), findsNothing);
+    });
+
+    testWidgets('a token just attached asks the forge again', (tester) async {
+      // A repository with no credential could not be asked at all. Attaching
+      // one must not leave its row and detail saying so: the report on file
+      // was the answer to a question the missing token prevented.
+      final bridge = _Bridge()
+        ..repos.add({
+          'id': 'acme-widgets',
+          'url': 'https://git.example.com/acme/widgets.git',
+          'ownerId': 'o',
+          'forge': 'gitea',
+          'apiBase': 'https://git.example.com/api/v1',
+        })
+        ..capabilityWithoutCredential = 'gitea credential unavailable';
+      await open(tester, bridge: bridge);
+
+      await tester.tap(find.text('acme-widgets'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('gitea credential unavailable'), findsWidgets);
+
+      await tester.tap(find.text('Choose a credential'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('A new credential'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(Field, 'Token'), 'gt_secret');
+      await tester.pump();
+      await tester.tap(find.text('Save credential'));
+      await tester.pumpAndSettle();
+
+      // The new token earned a real answer, so nothing still reports the
+      // refusal the old one caused.
+      expect(find.textContaining('gitea credential unavailable'), findsNothing);
+      expect(find.textContaining('2 of 2 operations'), findsWidgets);
     });
 
     testWidgets('a repository named by its path suggests an id the bridge '
@@ -580,6 +611,10 @@ class _Bridge implements Transport {
   /// two-operation default.
   Map<String, dynamic>? capability;
 
+  /// When set, the capabilities route refuses while the repository has no
+  /// credential, with these words: the state a token just clears.
+  String? capabilityWithoutCredential;
+
   /// When set, every write is refused with this message.
   String? refuse;
 
@@ -632,6 +667,14 @@ class _Bridge implements Transport {
           ..add({...body!, 'ownerId': 'o'});
         return _json(repos.last);
       case 'GET /api/repos/acme-widgets/factory-capabilities':
+        final repo = repos.firstWhere(
+          (one) => one['id'] == 'acme-widgets',
+          orElse: () => const {},
+        );
+        final refusal = capabilityWithoutCredential;
+        if (refusal != null && ((repo['credRef'] as String?) ?? '').isEmpty) {
+          return _json({'error': refusal}, 400);
+        }
         return _json(
           capability ??
               {
@@ -642,11 +685,7 @@ class _Bridge implements Transport {
                     'supported': true,
                     'required': true,
                   },
-                  {
-                    'operation': 'find',
-                    'supported': true,
-                    'required': true,
-                  },
+                  {'operation': 'find', 'supported': true, 'required': true},
                 ],
               },
         );

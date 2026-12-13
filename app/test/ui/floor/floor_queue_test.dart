@@ -154,7 +154,9 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.text('Not alongside Prioritize intake queue labels'),
+      find.text(
+        'Waiting for Prioritize intake queue labels to finish (not run alongside)',
+      ),
       findsOneWidget,
     );
     expect(find.text('Waiting for CI'), findsOneWidget);

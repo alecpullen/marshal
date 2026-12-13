@@ -182,3 +182,105 @@ FloorModel busyRackFloor({DateTime? now}) {
     selectedItemId: implementing.id,
   );
 }
+
+/// The Floor of the strix incident of 13 December: an order whose review has
+/// finished waits for the lane its not-alongside partner holds. Its reviewer
+/// has reported and gone idle, its last tool still on record, and the queue
+/// names the partner. Nothing of the waiting order is running.
+FloorModel partnerWaitFloor({DateTime? now}) {
+  final at = now ?? DateTime.utc(2026, 11, 17, 12);
+  const host = 'strix';
+  const project = '/home/u/marshal';
+
+  final partner = factoryItem(
+    id: '3985f4c1',
+    title: 'Journal size 3: compaction',
+    state: 'implementing',
+    project: project,
+    repo: 'acme/marshal',
+    workers: [
+      factoryWorker(
+        agentId: 'ag-impl-p',
+        role: 'implementer',
+        spawnEffectId: 'effect-p',
+      ),
+    ],
+  );
+  final waiting = factoryItem(
+    id: '05f6edb2',
+    title: 'Fast restart 1: agents survive re-exec',
+    state: 'reviewing',
+    project: project,
+    repo: 'acme/marshal',
+    notAlongside: [partner.id],
+    workers: [
+      factoryWorker(agentId: 'ag-impl-w', role: 'implementer', parked: true),
+      factoryWorker(agentId: 'ag-rev-w', role: 'reviewer'),
+    ],
+  );
+
+  QueueRow row(
+    contract.FactoryItem item, {
+    bool lane = false,
+    String? waiting,
+  }) {
+    final on = waiting == null ? const <String>[] : [partner.id];
+    return QueueRow(
+      entry: contract.FactoryQueueEntry.fromJson({
+        'itemId': item.id,
+        'rank': lane ? 'a0' : 'a1',
+        'lane': lane,
+        'waiting': waiting,
+        'on': on,
+      }),
+      item: item,
+      on: on,
+    );
+  }
+
+  return buildFloorModel(
+    items: [(host: host, item: partner), (host: host, item: waiting)],
+    queueRows: [
+      row(partner, lane: true),
+      row(waiting, waiting: 'not_alongside'),
+    ],
+    lanes: 1,
+    held: 1,
+    queueHost: host,
+    workerAgents: [
+      threadFor(
+        host,
+        agent(
+          id: 'ag-impl-p',
+          project: project,
+          status: contract.AgentState.agentRunning,
+          activity: 'file.edit web/bridge/factory_journal.go',
+          lastActive: at.subtract(const Duration(seconds: 30)),
+        ),
+      ),
+      threadFor(
+        host,
+        agent(
+          id: 'ag-rev-w',
+          project: project,
+          status: contract.AgentState.agentIdle,
+          activity: 'file.read go.mod',
+          lastActive: at.subtract(const Duration(hours: 3)),
+        ),
+      ),
+    ],
+    independentAgents: const [],
+    hosts: [
+      HostCapacity(
+        host: host,
+        reach: HostReach.live,
+        lastContact: at,
+        threads: 2,
+        needsYou: 0,
+      ),
+    ],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    selectedItemId: waiting.id,
+  );
+}

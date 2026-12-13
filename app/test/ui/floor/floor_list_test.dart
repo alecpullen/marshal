@@ -1,0 +1,427 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/model/floor_list_model.dart';
+import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/ui/floor/floor_list.dart';
+import 'package:marshal_app/src/ui/floor/floor_screen.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
+
+import '../../model/support.dart';
+import '../../support/floor_list.dart';
+import '../../support/kit.dart';
+
+/// The Floor's attention list (floor-attention D1, D3, D4, D9, D10): the rows,
+/// the three groupings, the folds and the one health line.
+void main() {
+  // The morning of 12 December, 09:35: four items stopped overnight and the
+  // person looked about eight hours later.
+  final now = DateTime.utc(2026, 12, 12, 9, 35);
+
+  /// A work item a person must answer: it waited on a question since 03:35.
+  FactoryItem answeredQuestion() => factoryItem(
+    id: 'wo-answer',
+    title: 'Restack the capture branch',
+    state: 'needs_input',
+    project: '/home/u/marshal',
+    decision: FactoryDecision.fromJson({
+      'id': 'dec-answer',
+      'kind': 'question',
+      'question': 'Should the capture branch keep the old shim?',
+      'reason': '',
+      'effectId': '',
+      'createdAt': '2026-12-12T03:35:00Z',
+    }),
+  );
+
+  /// A restack whose outcome the factory could not read: a lost span.
+  FactoryItem uncertainRestack() => factoryItem(
+    id: 'wo-lost',
+    title: 'Restack after the rebase',
+    state: 'needs_input',
+    project: '/home/u/marshal',
+    decision: FactoryDecision.fromJson({
+      'id': 'dec-lost',
+      'kind': 'recovery',
+      'question': '',
+      'reason': 'factory effect outcome uncertain: restack',
+      'effectId': 'restack-2',
+      'createdAt': '2026-12-12T04:55:00Z',
+    }),
+  );
+
+  /// A queued chain: nothing starts until the answered question clears.
+  FactoryItem queuedBehind(String id, String title) => factoryItem(
+    id: id,
+    title: title,
+    state: 'queued',
+    project: '/home/u/marshal',
+    needs: const ['wo-answer'],
+  );
+
+  /// An item today merged, at 08:10.
+  FactoryItem mergedAt(String id, String title) {
+    final json = factoryItem(
+      id: id,
+      title: title,
+      state: 'closed',
+      project: '/home/u/marshal',
+      updatedAt: DateTime.utc(2026, 12, 12, 8, 10),
+    ).toJson();
+    json['prs'] = [
+      {
+        'number': 290,
+        'url': 'https://forge.test/o/r/pull/290',
+        'nodeId': 'node-290',
+        'headRef': 'factory/$id',
+        'baseRef': 'main',
+        'headSha': 'sha290',
+        'baseSha': 'sha289',
+        'state': 'merged',
+        'draft': false,
+      },
+    ];
+    return FactoryItem.fromJson(json);
+  }
+
+  FloorModel floor(
+    List<FactoryItem> items, {
+    // No lanes: a lane's slot repeats its item's title, and these tests are
+    // about the rows.
+    int lanes = 0,
+    int held = 0,
+    String queueHost = 'strix',
+  }) => buildFloorModel(
+    items: [for (final item in items) (host: 'strix', item: item)],
+    independentAgents: const [],
+    hosts: [
+      HostCapacity(
+        host: 'strix',
+        reach: HostReach.live,
+        lastContact: now,
+        threads: items.length,
+        needsYou: 0,
+      ),
+    ],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    lanes: lanes,
+    held: held,
+    queueHost: queueHost,
+    // The pinned clock: today's merges are measured against it.
+    now: now,
+  );
+
+  /// The four shapes of 12 December, as the bridge's statuses name them.
+  Map<(String, String), FactoryItemStatus> decemberStatuses() => {
+    ('strix', 'wo-answer'): factoryStatusOf(
+      'wo-answer',
+      waitingOn: 'person',
+      since: DateTime.utc(2026, 12, 12, 3, 35),
+    ),
+    ('strix', 'wo-lost'): factoryStatusOf(
+      'wo-lost',
+      waitingOn: 'person',
+      since: DateTime.utc(2026, 12, 12, 4, 55),
+    ),
+    ('strix', 'wo-chain'): factoryStatusOf(
+      'wo-chain',
+      waitingOn: 'need',
+      since: DateTime.utc(2026, 12, 12, 5, 10),
+    ),
+    ('strix', 'wo-merged'): factoryStatusOf('wo-merged', waitingOn: 'none'),
+  };
+
+  Widget screen(
+    FloorModel model, {
+    Map<(String, String), FactoryItemStatus> statuses = const {},
+    FloorGrouping grouping = FloorGrouping.waitingOn,
+    Set<String>? folded,
+    FloorHealthLine health = const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 1,
+      lanes: 4,
+      lostRecent: Duration.zero,
+    ),
+    void Function(FloorListRow row)? onOpen,
+    void Function(String host, String id)? onSelectOrder,
+    void Function(FloorGrouping grouping)? onGrouping,
+    void Function(Set<String> folded)? onFolded,
+  }) => FloorScreen(
+    model: model,
+    now: now,
+    groups: floorListGroups(model.allOrders, statuses, grouping, now),
+    grouping: grouping,
+    folded: folded,
+    health: health,
+    onSelectOrder: onSelectOrder,
+    onGrouping: onGrouping,
+    onFolded: onFolded,
+    onAttachTui: (_) {},
+  );
+
+  testWidgets('the you group comes first and its rows act', (tester) async {
+    final model = floor([
+      answeredQuestion(),
+      uncertainRestack(),
+      mergedAt('wo-merged', 'Merged overnight'),
+    ]);
+
+    await pumpKit(
+      tester,
+      screen(model, statuses: decemberStatuses()),
+      width: 1440,
+      height: 900,
+    );
+
+    // Waiting on you is the first group: what needs the person leads the page.
+    expect(find.text('Waiting on you'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Waiting on you')).dy,
+      lessThan(tester.getTopLeft(find.text('Merged today')).dy),
+    );
+
+    // The longest wait comes first inside it (03:35 before 04:55). The finder
+    // is scoped to the list: the docked inspector names the same item.
+    double rowTop(String title) => tester
+        .getTopLeft(
+          find.descendant(
+            of: find.byType(FloorList),
+            matching: find.text(title),
+          ),
+        )
+        .dy;
+    expect(
+      rowTop('Restack the capture branch'),
+      lessThan(rowTop('Restack after the rebase')),
+    );
+
+    // Each row carries its one action, and the ages are in the rows.
+    expect(
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.widgetWithText(Btn, 'Answer'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('6h'), findsOneWidget);
+    expect(find.text('4h 40m'), findsOneWidget);
+  });
+
+  testWidgets('the action button opens the item and answers nothing', (
+    tester,
+  ) async {
+    final model = floor([answeredQuestion()]);
+    final selected = <String>[];
+
+    // The fixture holds one item, and the list draws it once.
+    expect(model.allOrders, hasLength(1));
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: decemberStatuses(),
+        onSelectOrder: (host, id) => selected.add(id),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // The row's one button opens the item at its ask; it never answers from
+    // the row (D3: the AskCard stays the only way an ask is shown). The
+    // docked inspector is not the row: this finder is scoped to the list.
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.widgetWithText(Btn, 'Answer'),
+      ),
+    );
+    await tester.pump();
+
+    expect(selected, ['wo-answer']);
+    // The list itself never draws an ask: the AskCard belongs to the inspector
+    // the row opened, not to the row (D3).
+    expect(
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.byType(AskCard),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a folded group shows its count and no rows', (tester) async {
+    final model = floor([
+      answeredQuestion(),
+      queuedBehind('wo-chain', 'Chained plan'),
+    ]);
+
+    await pumpKit(
+      tester,
+      screen(model, statuses: decemberStatuses()),
+      width: 1440,
+      height: 900,
+    );
+
+    // Queued folds by default at every width (D10): its heading keeps the
+    // count and its row is not drawn.
+    expect(find.text('Queued'), findsOneWidget);
+    expect(find.text('1'), findsWidgets);
+    expect(find.text('Chained plan'), findsNothing);
+
+    await tester.tap(find.text('Queued'));
+    await tester.pump();
+
+    expect(find.text('Chained plan'), findsOneWidget);
+  });
+
+  testWidgets('the grouping is remembered', (tester) async {
+    final model = floor([answeredQuestion()]);
+    final chosen = <FloorGrouping>[];
+
+    await pumpKit(
+      tester,
+      screen(model, statuses: decemberStatuses(), onGrouping: chosen.add),
+      width: 1440,
+      height: 900,
+    );
+
+    await tester.tap(find.text('Programme'));
+    await tester.pump();
+
+    // The screen hands the choice to its caller, which is the layer that keeps
+    // it with `PreferenceStore` (`ui/` may not reach the client lane).
+    expect(chosen, [FloorGrouping.programme]);
+
+    // A reload with that grouping opens on it, with Programme selected.
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: decemberStatuses(),
+        grouping: FloorGrouping.programme,
+      ),
+      width: 1440,
+      height: 900,
+    );
+    expect(
+      tester
+          .widget<Btn>(
+            find.ancestor(
+              of: find.text('Programme'),
+              matching: find.byType(Btn),
+            ),
+          )
+          .primary,
+      isTrue,
+    );
+  });
+
+  testWidgets('narrow rows are cards with a 44-tall action', (tester) async {
+    final model = floor([answeredQuestion(), mergedAt('wo-merged', 'Merged')]);
+
+    await pumpKit(
+      tester,
+      screen(model, statuses: decemberStatuses()),
+      width: 390,
+      height: 900,
+    );
+
+    final action = find.widgetWithText(Btn, 'Answer');
+    expect(action, findsOneWidget);
+    expect(tester.getSize(action).height, Sizes.touch);
+    // The card is full width: the row fills the column it is in.
+    expect(tester.getSize(find.byType(Surface).first).width, greaterThan(300));
+  });
+
+  testWidgets('the health line shows lanes and lost now', (tester) async {
+    final model = floor([answeredQuestion(), uncertainRestack()]);
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: decemberStatuses(),
+        health: const FloorHealthLine(
+          scheduler: 'stopped',
+          lostNow: 1,
+          lanesBusy: 2,
+          lanes: 4,
+          lostRecent: Duration.zero,
+        ),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // Always present (D9): the scheduler, the lanes in use and lost items.
+    expect(find.text('Stopped'), findsOneWidget);
+    expect(find.text('Lanes 2 of 4'), findsOneWidget);
+    expect(find.text('Lost now 1'), findsOneWidget);
+    // No timeline has been read, so no lost time is claimed (task 2).
+    expect(find.textContaining('Lost in 12h'), findsNothing);
+  });
+
+  testWidgets('a forge-failing item sits in waiting on checks', (tester) async {
+    final model = floor([
+      factoryItem(
+        id: 'wo-forge',
+        title: 'Waiting on the forge',
+        state: 'checking',
+        project: '/home/u/marshal',
+      ),
+    ]);
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: {
+          ('strix', 'wo-forge'): factoryStatusOf(
+            'wo-forge',
+            waitingOn: 'forge',
+          ),
+        },
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // D3 puts a forge the factory cannot read in Waiting on checks, and says
+    // so in the row rather than claiming the checks are pending.
+    expect(find.text('Waiting on checks'), findsOneWidget);
+    expect(
+      find.text("GitHub can't be read; the factory retries"),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('items without a submission group as other work items', (
+    tester,
+  ) async {
+    final model = floor([answeredQuestion()]);
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: decemberStatuses(),
+        grouping: FloorGrouping.programme,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('Other work items'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Restack the capture branch'),
+      ),
+      findsOneWidget,
+    );
+  });
+}

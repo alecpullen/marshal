@@ -10,6 +10,7 @@ import '../../model/composer_model.dart';
 import '../../model/dag_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_store.dart';
+import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/marshal_model.dart';
@@ -869,6 +870,8 @@ class Studio extends StatefulWidget {
     this.density = Density.comfortable,
     this.initialPlace = const Place.floor(),
     this.startPage,
+    this.readPreference,
+    this.writePreference,
   });
 
   final FleetStore store;
@@ -1066,6 +1069,14 @@ class Studio extends StatefulWidget {
   /// The place a deep link names.
   final Place initialPlace;
 
+  /// Reads this device's own preferences, or null where the build keeps none
+  /// (a test, and a desktop without its config dir). The Floor keeps its
+  /// grouping and its folded groups here (floor-attention D4, D10).
+  final String? Function(String key)? readPreference;
+
+  /// Keeps one of this device's preferences.
+  final void Function(String key, String value)? writePreference;
+
   /// The place the page's own address names, when the app was started by
   /// opening a link (F8 decision 2). Null leaves [initialPlace] in charge: a
   /// test, and a window the tray opened, name their place.
@@ -1097,6 +1108,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _floorItemId;
   String? _floorProjectFilter;
   String? _floorHostFilter;
+
+  /// How the Floor's attention list groups its rows (floor-attention D4) and
+  /// the groups a person has folded (D10). Both are this device's, read from
+  /// and kept in the preference store, so a reload opens on the same list.
+  late FloorGrouping _floorGrouping = floorGroupingOf(
+    widget.readPreference?.call(floorGroupingPreference),
+  );
+  late Set<String>? _floorFolded = _readFloorFolded();
+
+  /// The folded set this device kept, or null when it kept none — which leaves
+  /// the width's own defaults to the screen, since only it knows the width.
+  Set<String>? _readFloorFolded() {
+    final stored = widget.readPreference?.call(floorFoldedPreference);
+    return stored == null ? null : floorFoldedOf(stored);
+  }
 
   /// The host scope the shell's switcher names, or null for every host: what
   /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
@@ -2894,12 +2920,51 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         hostFilter: hostFilter,
         hasOrders: floorModel.allOrders.isNotEmpty,
       );
+      // Who has each item's next move, as the bridge derived it (floor-attention
+      // D2): the list never infers a party, or a time, from history prose.
+      final statuses = {
+        for (final entry in items)
+          (entry.host, entry.item.id): ?widget.factory?.statusOf(
+            entry.host,
+            entry.item.id,
+          ),
+      };
       return FloorScreen(
         model: floorModel,
         now: store.now,
         state: state,
         stateDetail: detail,
         staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
+        // The attention list's three groupings, its folded groups and its one
+        // health line (D3, D4, D9).
+        groups: floorListGroups(
+          floorModel.allOrders,
+          statuses,
+          _floorGrouping,
+          store.now,
+        ),
+        grouping: _floorGrouping,
+        folded: _floorFolded,
+        health: floorHealthLine(
+          scheduler: queueHost == null
+              ? null
+              : widget.factory?.healthOf(queueHost)?.scheduler,
+          orders: floorModel.allOrders,
+          statuses: statuses,
+          lanes: queue?.lanes ?? 0,
+          held: queue?.held ?? 0,
+        ),
+        onGrouping: (grouping) {
+          setState(() => _floorGrouping = grouping);
+          widget.writePreference?.call(floorGroupingPreference, grouping.name);
+        },
+        onFolded: (folded) {
+          setState(() => _floorFolded = folded);
+          widget.writePreference?.call(
+            floorFoldedPreference,
+            floorFoldedValue(folded),
+          );
+        },
         onRetry: () {
           unawaited(_reread());
           if (detail != null) unawaited(widget.factory?.refresh(hostFilter));

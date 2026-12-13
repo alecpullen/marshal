@@ -11,6 +11,7 @@ import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
+import '../../support/floor_list.dart';
 import '../../support/kit.dart';
 
 /// The inspector Sheet a phone opens from an order card follows the floor: it
@@ -67,6 +68,9 @@ void main() {
         builder: (context, floor, _) => FloorScreen(
           model: floor,
           now: now,
+          groups: floorGroupsOf(floor, now),
+          // Queued folds by default (D10); these tests open a queued item.
+          folded: const <String>{},
           onSelectOrder: (_, _) {},
           onAttachTui: (_) {},
           inspectorBuilder: inspectorBuilder,
@@ -79,12 +83,9 @@ void main() {
   }
 
   Future<void> openSheet(WidgetTester tester) async {
-    final card = find.descendant(
-      of: find.byType(OrderCard),
-      matching: find.text('Ship worker rack slots'),
-    );
-    await tester.scrollUntilVisible(card, 200);
-    await tester.tap(card);
+    final row = find.text('Ship worker rack slots').first;
+    await tester.scrollUntilVisible(row, 200);
+    await tester.tap(row);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(Sheet), findsOneWidget);

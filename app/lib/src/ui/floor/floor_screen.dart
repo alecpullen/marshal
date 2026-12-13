@@ -2,6 +2,7 @@ import 'package:flutter/scheduler.dart';
 
 import '../../model/age.dart';
 import '../../model/dag_model.dart';
+import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/overview_model.dart' show HostCapacity;
 import '../../model/rack_model.dart' show RackChildTint, RackSlot;
@@ -10,6 +11,7 @@ import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
 import '../kit/kit.dart';
 import 'floor_inspector.dart';
+import 'floor_list.dart';
 import 'floor_queue.dart';
 
 /// The responsive Factory Floor control plane screen (factory-floor.md §3–§4).
@@ -33,6 +35,18 @@ class FloorScreen extends StatefulWidget {
     this.openChildren = const {},
     this.inspectorBuilder,
     this.showQueue = false,
+    this.groups = const <FloorListGroup>[],
+    this.grouping = FloorGrouping.waitingOn,
+    this.folded,
+    this.health = const FloorHealthLine(
+      scheduler: 'unknown',
+      lostNow: 0,
+      lanesBusy: 0,
+      lanes: 0,
+      lostRecent: Duration.zero,
+    ),
+    this.onGrouping,
+    this.onFolded,
     this.queueState,
     this.queueDetail,
     this.queueStaleAge,
@@ -71,8 +85,29 @@ class FloorScreen extends StatefulWidget {
   final Widget Function(FloorOrderSummary order, FloorDagNode node)?
   inspectorBuilder;
 
-  /// Whether the screen opens on the queue rather than the bays.
+  /// Whether the screen opens on the queue rather than the list.
   final bool showQueue;
+
+  /// The attention list's groups, worked out by `floorListGroups` from the
+  /// orders and the bridge's statuses (floor-attention D3, D4).
+  final List<FloorListGroup> groups;
+
+  /// How the groups are grouped.
+  final FloorGrouping grouping;
+
+  /// The keys of the folded groups, or null to fold the groups that start
+  /// folded at this width (D10).
+  final Set<String>? folded;
+
+  /// The Floor's one health line (D9).
+  final FloorHealthLine health;
+
+  /// Chooses a grouping. Null leaves the choice inert, as a caller that keeps
+  /// no preference does.
+  final void Function(FloorGrouping grouping)? onGrouping;
+
+  /// Keeps the folded set, once a person has folded or unfolded a group.
+  final void Function(Set<String> folded)? onFolded;
 
   /// The queue read's own state: loading, empty, stale, error, unavailable or
   /// unauthorized. Null draws it.
@@ -116,6 +151,18 @@ class _FloorScreenState extends State<FloorScreen> {
   /// screen's state, not the card's, so a disclosure stays open across the
   /// rebuilds a live floor makes, and for as long as the Floor is shown.
   late final _openChildren = <String>{...widget.openChildren};
+
+  /// The folded groups once a person has folded or unfolded one, or null while
+  /// the width's own defaults still apply (D10).
+  late Set<String>? _folded = widget.folded;
+
+  /// Folds or unfolds one group, keeping the result for the caller's own store.
+  void _toggleGroup(String key, Set<String> current) {
+    final next = {...current};
+    if (!next.remove(key)) next.add(key);
+    setState(() => _folded = next);
+    widget.onFolded?.call(next);
+  }
 
   static String _openKey(String host, String agentId) => '$host/$agentId';
 
@@ -172,7 +219,6 @@ class _FloorScreenState extends State<FloorScreen> {
           final width = constraints.maxWidth;
           final isNarrow = width < Layout.narrow;
           final isWide = width >= Layout.medium;
-          final isMedium = !isNarrow && !isWide;
           final isEmpty =
               state == StateKind.empty ||
               (state == null && model.allOrders.isEmpty);
@@ -195,90 +241,45 @@ class _FloorScreenState extends State<FloorScreen> {
             );
           }
 
-          if (isEmpty) {
-            final emptyMessage = _stateMessage(StateKind.empty, model);
-            final rack = model.rack.isNotEmpty || model.lanes.isNotEmpty
-                ? _workerRack(model)
-                : null;
-            if (isNarrow) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  bar,
-                  _healthSection(
-                    model,
-                    maxHeight: constraints.maxHeight * 0.25,
-                  ),
-                  Expanded(child: _centeredState(emptyMessage)),
-                  // The rack grows with its workers' lines and the text size,
-                  // so it scrolls inside a share of the screen rather than
-                  // pushing the message out of it.
-                  if (rack != null)
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: constraints.maxHeight * 0.5,
-                      ),
-                      child: SingleChildScrollView(child: rack),
-                    ),
-                ],
-              );
-            }
-            final emptyBayLayout = _bayLayout(
-              _pipelineBays(model, emptyOnly: true),
-              isWide: isWide,
-              isMedium: isMedium,
-            );
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                bar,
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, area) => Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxHeight: area.maxHeight / 2,
-                          ),
-                          child: SingleChildScrollView(
-                            child: Padding(
-                              padding: const EdgeInsets.all(Space.s16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (model.health.isNotEmpty) ...[
-                                    _healthSection(model),
-                                    const SizedBox(height: Space.s12),
-                                  ],
-                                  _bayHeader(model),
-                                  const SizedBox(height: Space.s12),
-                                  emptyBayLayout,
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                        const Hairline(),
-                        Expanded(child: _centeredState(emptyMessage)),
-                      ],
-                    ),
-                  ),
-                ),
-                if (rack != null) _rackStrip(rack, constraints),
-              ],
-            );
-          }
+          final emptyMessage = _stateMessage(StateKind.empty, model);
 
-          final bays = _pipelineBays(model, openSheet: !isWide);
-          final bayLayout = _bayLayout(
-            bays,
+          // The rack is drawn whenever it has something in it — a lane or a
+          // worker — and an idle floor with neither says so by drawing none
+          // (the empty floor test has always required this).
+          final hasRack = model.rack.isNotEmpty || model.lanes.isNotEmpty;
+          final rack = !isEmpty || hasRack
+              ? _workerRack(model, openSheet: !isWide)
+              : null;
+          // The attention list (floor-attention D1): every open work item and
+          // today's merges, grouped by who has the next move. The assembly
+          // line's stations survive as the Stage grouping, so no bay and no
+          // order card is drawn here any more.
+          //
+          // The folded groups are the width's own defaults until a person
+          // folds one, which is why the screen, not the caller, resolves them.
+          //
+          // A caller that wired no bridge statuses still sees its items: the
+          // groups then fall back to the thread statuses the model already
+          // carries, with no age on any row — the same fallback `floorListGroups`
+          // applies to a row whose item the bridge did not name.
+          final groups = widget.groups.isNotEmpty
+              ? widget.groups
+              : floorListGroups(
+                  model.allOrders,
+                  const {},
+                  widget.grouping,
+                  widget.now,
+                );
+          final folded =
+              _folded ?? defaultFloorFolded(groups, narrow: isNarrow);
+          final list = _floorList(
+            model,
             isWide: isWide,
-            isMedium: isMedium,
+            isNarrow: isNarrow,
+            rack: rack,
+            groups: groups,
+            folded: folded,
           );
-
-          final rack = _workerRack(model, openSheet: !isWide);
           // What the floor says above its two views: the factory's own
           // troubles, then any submission of drafts waiting for one person's
           // approval, then the assembly line and the queue.
@@ -296,7 +297,7 @@ class _FloorScreenState extends State<FloorScreen> {
               ask,
               const SizedBox(height: Space.s12),
             ],
-            _bayHeader(model),
+            _viewTabs(model),
           ];
           final queueSection = _queueSection(model);
 
@@ -322,7 +323,7 @@ class _FloorScreenState extends State<FloorScreen> {
                               ),
                             ),
                           ),
-                          _rackStrip(rack, constraints),
+                          if (rack != null) _rackStrip(rack, constraints),
                         ],
                       )
                     : SingleChildScrollView(
@@ -341,7 +342,7 @@ class _FloorScreenState extends State<FloorScreen> {
                                 ],
                               ),
                             ),
-                            rack,
+                            ?rack,
                           ],
                         ),
                       ))
@@ -349,7 +350,7 @@ class _FloorScreenState extends State<FloorScreen> {
                     ? Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          // The assembly line takes the whole height above
+                          // The attention list takes the whole height above
                           // the rack (factory-floor.md §7, A1).
                           Expanded(
                             child: SingleChildScrollView(
@@ -362,13 +363,19 @@ class _FloorScreenState extends State<FloorScreen> {
                                   children: [
                                     ...header,
                                     const SizedBox(height: Space.s12),
-                                    bayLayout,
+                                    isEmpty
+                                        ? _emptyBody(
+                                            emptyMessage,
+                                            isNarrow: false,
+                                            rack: rack,
+                                          )
+                                        : list,
                                   ],
                                 ),
                               ),
                             ),
                           ),
-                          _rackStrip(rack, constraints),
+                          if (rack != null) _rackStrip(rack, constraints),
                         ],
                       )
                     : SingleChildScrollView(
@@ -383,11 +390,20 @@ class _FloorScreenState extends State<FloorScreen> {
                                 children: [
                                   ...header,
                                   const SizedBox(height: Space.s12),
-                                  bayLayout,
+                                  isEmpty
+                                      ? _emptyBody(
+                                          emptyMessage,
+                                          isNarrow: isNarrow,
+                                          rack: rack,
+                                        )
+                                      : list,
                                 ],
                               ),
                             ),
-                            rack,
+                            // Below `Layout.narrow` the rack is the list's own
+                            // Workers group; from there up to `Layout.medium`
+                            // it keeps its strip under the list (D10).
+                            if (!isNarrow && rack != null) rack,
                           ],
                         ),
                       ));
@@ -837,24 +853,78 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  /// The bays' header: the two views of the floor, the assembly line and the
-  /// queue, with how much is in each.
-  Widget _bayHeader(FloorModel model) {
+  /// The Floor's three views (floor-attention D1): the attention list, the
+  /// Timeline and the queue, with how much is in the list and the queue.
+  ///
+  /// Timeline is drawn and not offered: plan 5 builds it, and a tab that opens
+  /// nothing is worse than a tab that says why.
+  Widget _viewTabs(FloorModel model) {
     return Row(
       children: [
         Expanded(
           child: Tabs(
             tabs: [
-              TabItem('Assembly line', count: model.lineCount),
+              TabItem('List', count: model.allOrders.length),
+              const TabItem(
+                'Timeline',
+                enabled: false,
+                tip: 'Coming in the next update',
+              ),
               TabItem('Queue', count: model.queue.length),
             ],
-            index: _queue ? 1 : 0,
-            onChanged: (index) => setState(() => _queue = index == 1),
+            index: _queue ? 2 : 0,
+            onChanged: (index) => setState(() => _queue = index == 2),
           ),
         ),
       ],
     );
   }
+
+  /// The attention list, with the worker rack folded into it below
+  /// `Layout.narrow` (D10) and left under it at every other width.
+  Widget _floorList(
+    FloorModel model, {
+    required bool isWide,
+    required bool isNarrow,
+    required Widget? rack,
+    required Set<String> folded,
+    required List<FloorListGroup> groups,
+  }) {
+    final openSheet = !isWide;
+    return FloorList(
+      groups: groups,
+      grouping: widget.grouping,
+      folded: folded,
+      health: widget.health,
+      onOpen: (row) => _selectOrder(row.order, openSheet: openSheet),
+      // The row's one action opens the item at its ask; it never answers from
+      // the row (D3: the AskCard stays the only way an ask is shown).
+      onAct: (row) => _selectOrder(row.order, openSheet: openSheet),
+      onGrouping: widget.onGrouping ?? (_) {},
+      onToggleGroup: (key) => _toggleGroup(key, folded),
+      // A floor showing more than one host names each row's, so two daemons
+      // whose project roots read the same are never confused (F06).
+      showHosts: model.hosts.length > 1,
+      workers: isNarrow ? rack : null,
+    );
+  }
+
+  /// What an idle floor draws where the rows would be: the empty state, then —
+  /// below `Layout.narrow`, where the rack is a group of the list rather than a
+  /// strip under it — the rack, so an idle phone still shows which workers are
+  /// free.
+  Widget _emptyBody(
+    Widget message, {
+    required bool isNarrow,
+    required Widget? rack,
+  }) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Padding(padding: const EdgeInsets.all(Space.s24), child: message),
+      if (isNarrow && rack != null) rack,
+    ],
+  );
 
   Widget _queueSection(FloorModel model) => FloorQueue(
     model: model,
@@ -867,123 +937,6 @@ class _FloorScreenState extends State<FloorScreen> {
     onOpenOrder: widget.onSelectOrder,
     onShowBays: () => setState(() => _queue = false),
   );
-
-  Widget _bayLayout(
-    List<PipelineBay> bays, {
-    required bool isWide,
-    required bool isMedium,
-  }) {
-    if (isWide) {
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (var i = 0; i < bays.length; i++) ...[
-            if (i > 0) const SizedBox(width: Space.s12),
-            Expanded(child: bays[i]),
-          ],
-        ],
-      );
-    }
-    if (isMedium) {
-      // Two bays to a row: five stations are two, two and one.
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < bays.length; i += 2) ...[
-            if (i > 0) const SizedBox(height: Space.s12),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: bays[i]),
-                const SizedBox(width: Space.s12),
-                Expanded(
-                  child: i + 1 < bays.length ? bays[i + 1] : const SizedBox(),
-                ),
-              ],
-            ),
-          ],
-        ],
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (var i = 0; i < bays.length; i++) ...[
-          if (i > 0) const SizedBox(height: Space.s12),
-          bays[i],
-        ],
-      ],
-    );
-  }
-
-  List<PipelineBay> _pipelineBays(
-    FloorModel model, {
-    bool emptyOnly = false,
-    bool openSheet = false,
-  }) {
-    const stations = [
-      (Stage.plan, '01', 'Plan'),
-      (Stage.implement, '02', 'Implement'),
-      (Stage.checks, '03', 'Checks'),
-      (Stage.review, '04', 'Review'),
-      (Stage.ready, '05', 'Ready'),
-    ];
-    return [
-      for (final (stage, ordinal, label) in stations)
-        _bayFor(
-          model,
-          stage,
-          ordinal,
-          label,
-          emptyOnly: emptyOnly,
-          openSheet: openSheet,
-        ),
-    ];
-  }
-
-  PipelineBay _bayFor(
-    FloorModel model,
-    Stage stage,
-    String ordinal,
-    String label, {
-    bool emptyOnly = false,
-    bool openSheet = false,
-  }) {
-    final orders = emptyOnly
-        ? const <FloorOrderSummary>[]
-        : (model.byStage[stage] ?? const <FloorOrderSummary>[]);
-    return PipelineBay(
-      ordinal: ordinal,
-      label: label,
-      count: orders.length,
-      children: [
-        for (final order in orders)
-          OrderCard(
-            code: order.code,
-            // The owner is part of the card's identity, not decoration
-            // (remote-studio F06): two daemons can hold work whose project
-            // roots read the same, and a decision card must say which one it
-            // is asking about.
-            project: '${order.projectName} · ${order.host}',
-            title: order.item.title.trim().isEmpty
-                ? order.item.id
-                : order.item.title.trim(),
-            status: _status(order.status),
-            doneSteps: order.doneSteps,
-            totalSteps: order.totalSteps,
-            progressLabel: order.progressLabel,
-            summaryLabel: order.summaryLabel,
-            summaryStatus: _status(order.summaryStatus),
-            selected:
-                model.selectedOrder?.item.id == order.item.id &&
-                model.selectedOrder?.host == order.host,
-            onTap: () => _selectOrder(order, openSheet: openSheet),
-          ),
-      ],
-    );
-  }
 
   /// Selects [order]. Where the inspector is not docked (medium and narrow,
   /// factory-floor.md §7, A4) it also opens in a sheet on the order's current

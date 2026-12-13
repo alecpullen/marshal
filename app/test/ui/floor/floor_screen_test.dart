@@ -4,10 +4,12 @@ import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
+import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
+import '../../support/floor_list.dart';
 import '../../support/kit.dart';
 
 void main() {
@@ -103,7 +105,7 @@ void main() {
     );
   }
 
-  testWidgets('renders all 5 pipeline bays, worker rack and inspector', (
+  testWidgets('renders the attention list, worker rack and the three views', (
     tester,
   ) async {
     final floor = sampleFloor();
@@ -112,6 +114,9 @@ void main() {
       FloorScreen(
         model: floor,
         now: now,
+        // Every group open: this test is about what a row draws, and Queued
+        // folds by default (D10).
+        folded: const <String>{},
         onNewWorkOrder: () {},
         onSelectProject: (_) {},
         onAttachTui: (_) {},
@@ -121,16 +126,36 @@ void main() {
     );
 
     expect(find.text('Factory floor'), findsOneWidget);
-    expect(find.text('PLAN'), findsOneWidget);
-    expect(find.text('IMPLEMENT'), findsOneWidget);
-    expect(find.text('CHECKS'), findsOneWidget);
-    expect(find.text('REVIEW'), findsOneWidget);
-    expect(find.text('READY'), findsOneWidget);
+    // The Floor opens on the attention list (floor-attention D1): the three
+    // views, the grouping control and a row per item.
+    expect(find.text('List'), findsOneWidget);
+    expect(find.text('Timeline'), findsOneWidget);
+    expect(find.text('Queue'), findsOneWidget);
+    expect(find.byType(FloorList), findsOneWidget);
+    expect(find.text('Group by'), findsOneWidget);
+    expect(find.text('Waiting on'), findsOneWidget);
+    expect(find.text('Programme'), findsOneWidget);
+    expect(find.text('Stage'), findsOneWidget);
+    for (final title in const [
+      'Draft intake workflow',
+      'Stacked PR DAG & conduits',
+      'Verify telemetry host chips',
+      'Ship worker rack slots',
+    ]) {
+      expect(
+        find.descendant(of: find.byType(FloorList), matching: find.text(title)),
+        findsOneWidget,
+        reason: title,
+      );
+    }
 
-    expect(find.byType(OrderCard), findsNWidgets(4));
-    // The order graph is gone from the assembly line (factory-floor.md §7).
+    // The order graph is gone from the floor (factory-floor.md §7), and the
+    // rack keeps its place under the list.
     expect(find.byType(DagCanvas), findsNothing);
     expect(find.byType(WorkerRack), findsOneWidget);
+    // The assembly line's bays and cards are no longer drawn here (D1).
+    expect(find.byType(PipelineBay), findsNothing);
+    expect(find.byType(OrderCard), findsNothing);
   });
 
   testWidgets('the header shows the attention line', (tester) async {
@@ -218,34 +243,36 @@ void main() {
         height: 900,
       );
 
-      final bays = tester.widgetList<PipelineBay>(find.byType(PipelineBay));
-      expect(bays.map((b) => b.label), [
-        'Plan',
-        'Implement',
-        'Checks',
-        'Review',
-        'Ready',
-      ]);
-      expect(bays.map((b) => b.ordinal), ['01', '02', '03', '04', '05']);
-      expect(bays.map((b) => b.count), [0, 0, 3, 1, 0]);
+      // Who has each item's next move: the three checking items wait on CI and
+      // the reviewing one on its worker (floor-attention D2, D3).
+      final statuses = {
+        ('local', 'wo-ok'): factoryStatusOf('wo-ok', waitingOn: 'checks'),
+        ('local', 'wo-bad'): factoryStatusOf('wo-bad', waitingOn: 'checks'),
+        ('local', 'wo-new'): factoryStatusOf('wo-new', waitingOn: 'checks'),
+        ('local', 'wo-rev'): factoryStatusOf('wo-rev', waitingOn: 'worker'),
+      };
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          groups: floorGroupsOf(model, now, statuses: statuses),
+          onNewWorkOrder: () {},
+        ),
+        width: 1440,
+        height: 900,
+      );
 
+      // Grouped by who has the next move, the three that wait on CI sit in one
+      // group and say what the checks are doing; the reviewer is working.
+      expect(find.text('Waiting on checks'), findsOneWidget);
+      expect(find.text('Agents working'), findsOneWidget);
       expect(find.text('1 of 2 checks passed'), findsOneWidget);
       expect(find.text('Waiting for checks to start'), findsOneWidget);
       expect(find.text('Reviewing'), findsOneWidget);
 
-      // The failed check reads in the error colour; the others do not.
-      final e = tokens();
-      Color? colourOf(String text) => tester
-          .widget<Text>(
-            find.descendant(
-              of: find.byType(OrderCard),
-              matching: find.text(text),
-            ),
-          )
-          .style
-          ?.color;
-      expect(colourOf('1 of 2 checks passed · 1 failed'), e.err);
-      expect(colourOf('1 of 2 checks passed'), isNot(e.err));
+      // The stage is a fact about the item, so every row still shows it.
+      expect(find.byType(StageStrip), findsWidgets);
     },
   );
 
@@ -270,7 +297,7 @@ void main() {
 
       await tester.tap(
         find.descendant(
-          of: find.byType(OrderCard),
+          of: find.byType(FloorList),
           matching: find.text('Verify telemetry host chips'),
         ),
       );
@@ -308,7 +335,7 @@ void main() {
 
       await tester.tap(
         find.descendant(
-          of: find.byType(OrderCard),
+          of: find.byType(FloorList),
           matching: find.text('Draft intake workflow'),
         ),
       );
@@ -330,6 +357,8 @@ void main() {
         FloorScreen(
           model: floor,
           now: now,
+          // Queued folds by default, and the item tapped here is queued.
+          folded: const <String>{},
           onSelectOrder: (_, _) {},
           onAttachTui: (_) {},
         ),
@@ -338,7 +367,7 @@ void main() {
       );
 
       final card = find.descendant(
-        of: find.byType(OrderCard),
+        of: find.byType(FloorList),
         matching: find.text('Ship worker rack slots'),
       );
       await tester.scrollUntilVisible(card, 200);
@@ -347,7 +376,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
 
       expect(find.byType(Sheet), findsOneWidget);
-      expect(find.byType(StageStrip), findsOneWidget);
+      expect(find.byType(StageStrip), findsWidgets);
     },
   );
 
@@ -371,7 +400,7 @@ void main() {
 
     await tester.tap(
       find.descendant(
-        of: find.byType(OrderCard),
+        of: find.byType(FloorList),
         matching: find.text('Draft intake workflow'),
       ),
     );
@@ -382,7 +411,7 @@ void main() {
     expect(find.byType(Sheet), findsNothing);
   });
 
-  testWidgets('the assembly line is not capped at half the floor at 1440x900', (
+  testWidgets('the list is not capped at half the floor at 1440x900', (
     tester,
   ) async {
     final items = [
@@ -418,12 +447,12 @@ void main() {
       height: 900,
     );
 
-    // The assembly line's scroll area runs down to the rack: more than the
-    // half of the floor the order graph used to leave it.
+    // The list's scroll area runs down to the rack: more than the half of the
+    // floor the order graph used to leave it.
     final line = tester.getRect(
       find
           .ancestor(
-            of: find.byType(PipelineBay).first,
+            of: find.byType(FloorList),
             matching: find.byType(Scrollable),
           )
           .first,
@@ -464,7 +493,10 @@ void main() {
       expect(messages, contains(kind));
       if (kind == StateKind.empty) {
         expect(messages, [StateKind.empty]);
-        expect(find.byType(PipelineBay), findsNWidgets(5));
+        // An empty floor draws one empty state: no bays, no list and no rows
+        // (floor-attention D1).
+        expect(find.byType(PipelineBay), findsNothing);
+        expect(find.byType(FloorList), findsNothing);
         expect(find.byType(OrderCard), findsNothing);
         expect(find.text('New work item'), findsOneWidget);
       }
@@ -501,7 +533,7 @@ void main() {
   );
 
   testWidgets(
-    'idle floor on desktop keeps 5 empty bays, empty state, active rack, and one CTA',
+    'idle floor on desktop keeps one empty state, active rack, and one CTA',
     (tester) async {
       String? attached;
       var newWorkOrderTaps = 0;
@@ -519,13 +551,10 @@ void main() {
       );
 
       expect(find.byType(TelemetryBar), findsOneWidget);
-      expect(find.byType(PipelineBay), findsNWidgets(5));
-      expect(find.text('PLAN'), findsOneWidget);
-      expect(find.text('IMPLEMENT'), findsOneWidget);
-      expect(find.text('CHECKS'), findsOneWidget);
-      expect(find.text('REVIEW'), findsOneWidget);
-      expect(find.text('READY'), findsOneWidget);
-      expect(find.text('Nothing in this station'), findsNWidgets(5));
+      // The bays and their "Nothing in this station" lines are gone: an idle
+      // floor is one empty state above its rack (floor-attention D1).
+      expect(find.byType(PipelineBay), findsNothing);
+      expect(find.byType(FloorList), findsNothing);
       expect(find.byType(OrderCard), findsNothing);
 
       final emptyState = tester.widget<StateMessage>(find.byType(StateMessage));
@@ -560,7 +589,7 @@ void main() {
       height: 900,
     );
 
-    expect(find.byType(PipelineBay), findsNWidgets(5));
+    expect(find.byType(PipelineBay), findsNothing);
     expect(find.byType(StateMessage), findsOneWidget);
     expect(find.byType(WorkerRack), findsNothing);
   });
@@ -619,6 +648,8 @@ void main() {
         FloorScreen(
           model: floor,
           now: now,
+          // Every group open, so every host has a row to be named in (D10).
+          folded: const <String>{},
           onNewWorkOrder: () {},
           onSelectProject: (_) {},
           onSelectHost: (_) {},
@@ -628,15 +659,24 @@ void main() {
         height: 900,
       );
 
-      // Two daemons can hold work whose project roots read the same, so the
-      // card says which host it is about at either width (F06, F13).
-      final cards = tester
-          .widgetList<OrderCard>(find.byType(OrderCard))
-          .map((card) => card.project)
-          .toSet();
-      expect(cards, contains('marshal · studio-box'), reason: 'at $width');
-      expect(cards, contains('widgets · mac-mini'), reason: 'at $width');
-      expect(cards, contains('widgets · local'), reason: 'at $width');
+      // Two daemons can hold work whose project roots read the same, so every
+      // row says which host it is about at either width (F06, F13).
+      final rowTexts = tester
+          .widgetList<Text>(
+            find.descendant(
+              of: find.byType(FloorList),
+              matching: find.byType(Text),
+            ),
+          )
+          .map((t) => t.data ?? '')
+          .toList();
+      for (final host in const ['studio-box', 'mac-mini', 'local']) {
+        expect(
+          rowTexts.any((t) => t.contains(host)),
+          isTrue,
+          reason: 'a row names $host at $width',
+        );
+      }
 
       // A wide floor keeps the host chips in the bar and the 390 strip keeps
       // the switcher: either way the operator can pick the host. The wide bar
@@ -1118,11 +1158,11 @@ void main() {
       ),
       findsOneWidget,
     );
-    // The block sits above the line it is about: its label is above the first
-    // stage column, not beside or below it.
+    // The block sits above the list it is about: its label is above the rows,
+    // not beside or below them.
     final healthTop = tester.getTopLeft(find.text('FACTORY HEALTH')).dy;
-    final firstStageTop = tester.getTopLeft(find.text('PLAN')).dy;
-    expect(healthTop, lessThan(firstStageTop));
+    final listTop = tester.getTopLeft(find.byType(FloorList)).dy;
+    expect(healthTop, lessThan(listTop));
   });
 
   testWidgets('an order a daemon update holds shows waiting, not running', (
@@ -1152,10 +1192,8 @@ void main() {
       height: 900,
     );
 
-    final card = tester.widget<OrderCard>(find.byType(OrderCard));
-    expect(card.status, Status.idle);
-    expect(card.summaryStatus, Status.idle);
-    expect(card.summaryLabel, 'Waiting for the daemon update');
+    // The row says it waits for the daemon update, in words, rather than
+    // reading as a running item: the step is journalled and not started.
     expect(find.text('Waiting for the daemon update'), findsWidgets);
   });
 }

@@ -1,6 +1,9 @@
 package db
 
-import "database/sql"
+import (
+	"database/sql"
+	"fmt"
+)
 
 const schema = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -255,6 +258,30 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS idx_chunks_project ON chunks(project_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_project_file ON chunks(project_id, file_path);
 
+-- chunk_fts is the lexical index over chunks: a contentless FTS5 table keyed by
+-- chunks.id, so a lexical query joins back to chunks for the display content
+-- and no second copy of the text is stored.
+--
+-- The order matters. The whole schema above is one Exec, and SQLite resolves a
+-- trigger's target table when the trigger is created: a trigger declared before
+-- chunks exists fails with "no such table: main.chunks" and no database opens.
+--
+-- contentless_delete=1 is load-bearing: it is what permits the plain DELETE
+-- below to remove a row's tokens. Without it, contentless tables accept only
+-- the special 'delete' command (which generation_turns_fts uses).
+CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
+    search_text,
+    content='',
+    contentless_delete=1,
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_chunks_fts_delete
+AFTER DELETE ON chunks
+BEGIN
+    DELETE FROM chunk_fts WHERE rowid = OLD.id;
+END;
+
 CREATE TABLE IF NOT EXISTS embeddings (
     chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
     model    TEXT NOT NULL,
@@ -315,6 +342,49 @@ func init() {
 	migrations = append(migrations, migrateMemoryScopes)
 	migrations = append(migrations, migrateMessageImages)
 	migrations = append(migrations, migrateSubagentWorkspaces)
+	migrations = append(migrations, migrateChunkLexicalIndex)
+}
+
+// migrateChunkLexicalIndex (version 6) populates chunk_fts for the chunk rows
+// written before the lexical index existed. Their file hashes have not
+// changed, so the chunk phase will not rewrite them.
+//
+// The derived text is computed here, in the same package as the write path, so
+// the backfill and the write path cannot disagree about what indexed text is.
+func migrateChunkLexicalIndex(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id, content FROM chunks`)
+	if err != nil {
+		return fmt.Errorf("read chunks for lexical backfill: %w", err)
+	}
+	type row struct {
+		id      int64
+		content string
+	}
+	var pending []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.content); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan chunk for lexical backfill: %w", err)
+		}
+		pending = append(pending, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("read chunks for lexical backfill: %w", err)
+	}
+	rows.Close()
+	// Collect before inserting: tx is one connection, so an insert while the
+	// select's rows are open fails.
+	for _, r := range pending {
+		if _, err := tx.Exec(`DELETE FROM chunk_fts WHERE rowid = ?`, r.id); err != nil {
+			return fmt.Errorf("clear lexical index for chunk %d: %w", r.id, err)
+		}
+		if _, err := tx.Exec(`INSERT INTO chunk_fts(rowid, search_text) VALUES (?, ?)`, r.id, deriveSearchText(r.content)); err != nil {
+			return fmt.Errorf("backfill chunk %d into chunk_fts: %w", r.id, err)
+		}
+	}
+	return nil
 }
 
 // migrateSubagentWorkspaces (version 5) adds the owner-scoped table of subagent

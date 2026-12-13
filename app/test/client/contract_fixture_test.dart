@@ -144,6 +144,7 @@ final _codecs = <String, _Codec>{
   'FactoryPR': (json) => FactoryPR.fromJson(_object(json)).toJson(),
   'FactoryCheckKey': (json) => FactoryCheckKey.fromJson(_object(json)).toJson(),
   'FactoryCheck': (json) => FactoryCheck.fromJson(_object(json)).toJson(),
+  'FactoryChoice': (json) => FactoryChoice.fromJson(_object(json)).toJson(),
   'FactoryCI': (json) => FactoryCI.fromJson(_object(json)).toJson(),
   'FactoryRound': (json) => FactoryRound.fromJson(_object(json)).toJson(),
   'FactoryReport': (json) => FactoryReport.fromJson(_object(json)).toJson(),

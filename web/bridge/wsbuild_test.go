@@ -1,12 +1,72 @@
 package bridge
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+// fakeRuntime writes an executable shell script standing in for the
+// container runtime, so the production (nil runner) path is exercised.
+func fakeRuntimeScript(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "runtime")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+		t.Fatalf("write fake runtime: %v", err)
+	}
+	return path
+}
+
+func TestBuildDerivedStreamLongLineDoesNotDeadlock(t *testing.T) {
+	// One output line past bufio.Scanner's old 1 MiB ceiling used to stop
+	// the reader while the runtime kept writing, wedging cmd.Wait for
+	// ever. The reader must drain and truncate instead.
+	runtime := fakeRuntimeScript(t, `exec awk 'BEGIN{for(i=0;i<2097152;i++)printf "x"; printf "\n"; print "done"}'`)
+	f := &Fleet{}
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- f.buildDerivedStream(context.Background(), runtime, "tag", "FROM scratch\n", &out) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("buildDerivedStream: %v", err)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("buildDerivedStream deadlocked on a >1 MiB output line")
+	}
+	if !strings.Contains(out.String(), "[truncated]") {
+		t.Fatalf("an oversized line was not reported as truncated:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "done") {
+		t.Fatalf("output after the oversized line was lost:\n%s", out.String())
+	}
+}
+
+func TestBuildDerivedStreamRespectsContextCancel(t *testing.T) {
+	// exec so the sleeping process is the runtime command itself: killing
+	// it releases the output pipe without relying on process groups.
+	runtime := fakeRuntimeScript(t, "exec sleep 30")
+	f := &Fleet{}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	err := f.buildDerivedStream(ctx, runtime, "tag", "FROM scratch\n", &bytes.Buffer{})
+	if err == nil {
+		t.Fatal("a cancelled build reported success")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("a cancelled build took %s to return", d)
+	}
+}
 
 func buildLines(f *Fleet, name string, n int) (lines []string, status string) {
 	for _, ev := range f.buildLog.Tail(buildKey(name, n)) {

@@ -222,34 +222,76 @@ class _ItemAsksState extends State<ItemAsks> {
   @override
   Widget build(BuildContext context) {
     final asks = widget.item.asks;
-    if (asks.isEmpty) return const SizedBox.shrink();
-    final e = Ember.of(context);
+    final receipt = asks.isEmpty ? widget.item.completionReceipt : null;
     final conflict = widget.conflict;
     final outcome = widget.outcome;
+    final hasConflict = conflict != null && conflict.isNotEmpty;
+    final hasOutcome = outcome != null && outcome.isNotEmpty;
+    if (asks.isEmpty && receipt == null && !hasConflict && !hasOutcome) {
+      return const SizedBox.shrink();
+    }
+    final e = Ember.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (conflict != null && conflict.isNotEmpty) ...[
+        if (hasConflict) ...[
           Text(conflict, style: e.small.tint(e.err)),
-          const SizedBox(height: Space.s8),
+          if (hasOutcome || asks.isNotEmpty || receipt != null)
+            const SizedBox(height: Space.s8),
         ],
         // A command the bridge took but that changed nothing says so, muted:
         // it is a fact about the answer, not a failure (factory-legibility D5).
-        if (outcome != null && outcome.isNotEmpty) ...[
+        if (hasOutcome) ...[
           Text(outcome, style: e.small.tint(e.muted)),
-          const SizedBox(height: Space.s8),
+          if (asks.isNotEmpty || receipt != null)
+            const SizedBox(height: Space.s8),
         ],
         for (final ask in asks) ...[
           _card(context, ask),
           const SizedBox(height: Space.s8),
         ],
+        if (receipt != null) _receipt(context, receipt),
       ],
+    );
+  }
+
+  Widget _receipt(BuildContext context, CompletionReceipt receipt) {
+    final e = Ember.of(context);
+    return Box(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s2),
+            child: Icon(
+              Glyphs.checkmark_circle_fill,
+              size: Sizes.iconInline,
+              color: e.ok,
+            ),
+          ),
+          const SizedBox(width: Space.s8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(receipt.title, style: e.bodyStrong.tint(e.ok)),
+                if (receipt.detail.isNotEmpty) ...[
+                  const SizedBox(height: Space.s2),
+                  Text(receipt.detail, style: e.small.tint(e.muted)),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _card(BuildContext context, model.Ask ask) {
     final pending = _draft.isPending(ask.id);
-    final enabled = !pending;
+    final merging =
+        ask.kind == model.AskKind.completion && widget.item.activeMerge != null;
+    final enabled = !pending && !merging;
     final waiting = relativeAgeWords(widget.now, ask.since);
     final body = ask.body.trim();
     final convergence = _convergenceOf(ask);
@@ -334,10 +376,10 @@ class _ItemAsksState extends State<ItemAsks> {
             onCancel: () => setState(() => _attesting = null),
           ),
         ],
-        if (pending) ...[
+        if (pending || merging) ...[
           const SizedBox(height: Space.s4),
           Text(
-            'Sending…',
+            pending ? 'Sending…' : 'Merging…',
             style: Ember.of(context).small.tint(Ember.of(context).muted),
           ),
         ],
@@ -384,6 +426,8 @@ class _ItemAsksState extends State<ItemAsks> {
     model.AskAction action,
     bool enabled,
   ) {
+    final merging =
+        ask.kind == model.AskKind.completion && widget.item.activeMerge != null;
     final blocked =
         ask.kind == model.AskKind.completion &&
         action.label == _mergeLabel &&
@@ -404,14 +448,16 @@ class _ItemAsksState extends State<ItemAsks> {
     final unaccepted = action.label == acceptLabel
         ? _convergenceOf(ask)?.acceptBlocker
         : null;
-    final blocked0 = blocked || unaccepted != null;
+    final blocked0 = merging || blocked || unaccepted != null;
     return AskAction(
       action.label,
       primary: action.primary,
       onTap: enabled && !blocked0 && !noNeed && !unanswered && problem == null
           ? () => _act(context, ask, action)
           : null,
-      note: blocked
+      note: merging
+          ? mergeActiveNote
+          : blocked
           ? noMergeTargetNote
           : unaccepted ??
                 (noNeed
@@ -544,6 +590,24 @@ class _ItemAsksState extends State<ItemAsks> {
   /// not worth a round trip.
   static const _emptyAnswerNote = 'Type your answer first';
 
+  /// The label of the choice [action] answers with, read from the item's
+  /// choices by the action's position among the ask's actions
+  /// (factory-question-choices C6).
+  ///
+  /// The ask draws one option action per choice, in the worker's order, before
+  /// the reply, so the position is the match. The action's own label is not
+  /// used: a recommended choice's drawn label carries its suffix and the answer
+  /// the worker reads must not.
+  String? _choiceOf(model.Ask ask, model.AskAction action) {
+    final choices = widget.item.questionChoices;
+    // The action drawn is the model's own, so identity places it; equal labels
+    // fall back to the first match, which is the position the card drew.
+    var index = ask.actions.indexWhere((each) => identical(each, action));
+    if (index < 0) index = ask.actions.indexOf(action);
+    if (index < 0 || index >= choices.length) return null;
+    return choices[index];
+  }
+
   /// What one action does. A retry sends the fields its form holds.
   void _act(BuildContext context, model.Ask ask, model.AskAction action) {
     switch (ask.kind) {
@@ -556,6 +620,19 @@ class _ItemAsksState extends State<ItemAsks> {
           widget.onProposeChange?.call();
         }
       case model.AskKind.decision:
+        // A choice is one tap: its own label is the answer the worker reads,
+        // so nothing is typed (factory-question-choices C4, C6). The label is
+        // read from the item's choices by the action's position, because the
+        // drawn label of a recommended choice carries its suffix and the sent
+        // answer must not.
+        if (action.kind == model.AskActionKind.option) {
+          final choice = _choiceOf(ask, action);
+          if (choice == null) return;
+          _run(ask.id, () async {
+            await widget.onAnswer?.call(choice);
+          });
+          return;
+        }
         final answer = _draft.answer.text.trim();
         if (answer.isEmpty) return;
         _run(ask.id, () async {

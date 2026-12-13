@@ -59,7 +59,7 @@ class DagCanvas extends StatelessWidget {
     super.key,
     required this.nodes,
     required this.edges,
-    this.empty = 'Select a work order to inspect its pipeline',
+    this.empty = 'Select a work item to inspect its pipeline',
   });
 
   final List<DagNodeData> nodes;

@@ -82,6 +82,7 @@ begin() {
 	unit_hash=""
 	launcher_argv=""
 	cp "$here/dev-daemon.sh" "$work/repo/scripts/dev-daemon.sh"
+	cp "$here/compress-studio.sh" "$work/repo/scripts/compress-studio.sh"
 	: >"$work/repo/app/pubspec.yaml"
 	printf 'FROM scratch\n' >"$work/repo/build/Dockerfile.dev"
 	printf 'FROM golang:1\n' >"$work/repo/build/Dockerfile"
@@ -910,7 +911,7 @@ case_studio_only() {
 	expect_empty "$work/log/go.log"
 	expect_no_log "$work/log/marshal.log" 'stage from='
 	expect_no_log "$work/log/marshal.log" 'drain target='
-	expect_log "$work/log/studio.log" 'build web'
+	expect_log "$work/log/studio.log" 'build web --wasm'
 	expect_no_service_mutation
 	expect_binaries_untouched
 	if ! grep -q 'new studio' "$work/repo/share/marshal/studio/index.html"; then

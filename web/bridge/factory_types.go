@@ -35,6 +35,8 @@ type (
 	FactoryCheckKey = contract.FactoryCheckKey
 	// FactoryCheck is contract.FactoryCheck.
 	FactoryCheck = contract.FactoryCheck
+	// FactoryChoice is contract.FactoryChoice.
+	FactoryChoice = contract.FactoryChoice
 	// FactoryCI is contract.FactoryCI.
 	FactoryCI = contract.FactoryCI
 	// FactoryReport is contract.FactoryReport.
@@ -64,6 +66,9 @@ type (
 	// FactoryHealth is contract.FactoryHealth: how the factory's own machinery
 	// is doing, served beside the journal routes.
 	FactoryHealth = contract.FactoryHealth
+	// FactoryProviderPause is contract.FactoryProviderPause: one model
+	// provider the factory has paused for a limit.
+	FactoryProviderPause = contract.FactoryProviderPause
 	// FactoryProvenance is contract.FactoryProvenance.
 	FactoryProvenance = contract.FactoryProvenance
 	// FactoryEvent is contract.FactoryEvent.
@@ -213,6 +218,14 @@ type FactoryChildSession struct {
 	Children  []FactoryChild `json:"children,omitempty"`
 }
 
+// FactoryBaseAdvance says that commit To descends from commit From, as the
+// bridge's own git read it: From is the base the journal recorded for the
+// delivery PR, and To is the base the forge reports for it now.
+type FactoryBaseAdvance struct {
+	From string
+	To   string
+}
+
 type FactoryObservation struct {
 	Workers         []FactoryWorker `json:"workers"`
 	RuntimeKnown    bool            `json:"runtimeKnown"`
@@ -253,10 +266,19 @@ type FactoryObservation struct {
 	ErrorCause error     `json:"-"`
 	ObservedAt time.Time `json:"observedAt"`
 	// TargetHead is the head of the item's target branch as the remote has it
-	// now. It is read only while the delivery PR conflicts with that branch,
-	// because only a repair of that conflict has a use for it; otherwise it is
-	// empty.
+	// now. It is read only while the delivery PR conflicts with that branch, or
+	// while an update to a target that moved waits to run, because only a
+	// repair of that conflict or that update merges it; otherwise it is empty.
 	TargetHead string `json:"targetHead,omitempty"`
+	// BaseAdvance is the bridge's git proof that the base the forge reports
+	// for an unstacked delivery PR descends from the base the journal recorded
+	// for it: the target branch moved forward under the pull request, and a
+	// forge reports a pull request's base as the target's tip at its last
+	// synchronisation. It is read only when that is the one difference the
+	// observation shows (factoryBaseAdvanceCandidate), and it is nil when the
+	// ancestry could not be established. It is bridge-internal and never
+	// serialized.
+	BaseAdvance *FactoryBaseAdvance `json:"-"`
 	// Branch is the branch the implementer's checkout has checked out, empty
 	// when HEAD is detached (a rebase detaches it) or the read failed.
 	// InProgress says the checkout is in the middle of a rebase or a merge.
@@ -360,13 +382,17 @@ func marshalScopedRequestID(instanceID, projectID, sessionID, workerID, requestI
 
 // principal is the journaled identity of one mutation a verified built-in
 // session performed: the scope its request identity is namespaced by and the
-// attribution it is recorded under. Its authority is the effective approval
-// authority and its origin is standing, because the store — not the caller —
+// attribution it is recorded under.
+//
+// Its authority is the one the stored access carries for the capability being
+// used — the run controls have their own, and every other capability reads
+// approval's — so an operation is decided and journalled under the authority
+// that admitted it. Its origin is standing, because the store, not the caller,
 // holds that authority.
-func (b MarshalSessionBinding) principal(action string, access MarshalFactoryAccess) factoryPrincipal {
+func (b MarshalSessionBinding) principal(capability string, access MarshalFactoryAccess) factoryPrincipal {
 	authority := ""
-	if access.ApprovalAuthority != nil {
-		authority = *access.ApprovalAuthority
+	if chosen := access.authorityFor(capability); chosen != nil {
+		authority = *chosen
 	}
 	return factoryPrincipal{
 		InstanceID:      b.InstanceID,
@@ -374,7 +400,7 @@ func (b MarshalSessionBinding) principal(action string, access MarshalFactoryAcc
 		SessionID:       b.SessionID,
 		WorkerID:        b.WorkerID,
 		Role:            b.Role,
-		Action:          action,
+		Action:          capability,
 		Authority:       authority,
 		AuthorityOrigin: factoryAuthorityOriginStanding,
 	}

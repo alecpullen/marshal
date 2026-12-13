@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // workspaceDirFor is the host directory bind-mounted at /work for one agent.
@@ -60,9 +61,50 @@ func (g *gitRunner) PrepareTreeIn(dir, mirror, url, ref string) (string, error) 
 	return g.cloneTree(dir, mirror, url, ref, true)
 }
 
+// validateGitRef rejects a ref git would read as one of its own options, or as
+// something other than the single ref the caller meant. SpawnRequest.Ref comes
+// from the Studio and from an agent's own request, so it is untrusted: a
+// leading "-" turns it into a flag (-f, --upload-pack=..., --output=...), ".."
+// turns one ref into a range of commits, and whitespace or a control character
+// splits it into more arguments than the caller wrote.
+func validateGitRef(ref string) error {
+	if ref == "" {
+		return errors.New("ref is required")
+	}
+	if strings.HasPrefix(ref, "-") {
+		return errors.New(`ref must not start with "-"`)
+	}
+	if strings.HasSuffix(ref, "/") {
+		return errors.New(`ref must not end with "/"`)
+	}
+	for _, r := range ref {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			return errors.New("ref must not contain control characters")
+		case unicode.IsSpace(r):
+			return errors.New("ref must not contain whitespace")
+		}
+	}
+	if strings.Contains(ref, "..") {
+		return errors.New(`ref must not contain ".."`)
+	}
+	if strings.Contains(ref, "@{") {
+		return errors.New(`ref must not contain "@{"`)
+	}
+	return nil
+}
+
 // cloneTree clones the mirror into an empty dir and checks out ref. It
 // removes dir's contents on failure, and dir itself unless keepDir.
 func (g *gitRunner) cloneTree(dir, mirror, url, ref string, keepDir bool) (string, error) {
+	if ref != "" {
+		// Checked here as well as at the request boundary: the checkout below
+		// passes ref as an argument, and this is the last place that knows it
+		// is one argument and not a flag.
+		if err := validateGitRef(ref); err != nil {
+			return "", fmt.Errorf("checkout: %w", err)
+		}
+	}
 	clean := func() {
 		if entries, err := os.ReadDir(dir); err == nil {
 			for _, e := range entries {

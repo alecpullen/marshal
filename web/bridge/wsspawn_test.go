@@ -142,6 +142,10 @@ func TestSpawnWorkspaceNotBuilt(t *testing.T) {
 func TestSpawnWorkspaceSetupRunsBeforeTheAgentAndFailureAborts(t *testing.T) {
 	e := newWSSpawnEnv(t)
 	doc := sampleDoc("svc")
+	// This test is about the setup step's ordering, not about network policy:
+	// an open workspace keeps it out of the fail-closed rule for a restricted
+	// workspace on a bridge with no egress proxy.
+	doc.Network.Mode = EgressModeOpen
 	doc.Setup = WSSetup{Run: "make deps"}
 	e.builtTemplate(t, "svc", doc)
 
@@ -239,6 +243,38 @@ func TestSpawnWorkspaceRefusesBadMountTargets(t *testing.T) {
 	e.builtTemplate(t, "svc", doc)
 	if _, err := e.spawn(t, SpawnOptions{Workspace: "svc"}); !errors.Is(err, ErrWorkspaceMountTarget) {
 		t.Fatalf("file escape err = %v", err)
+	}
+}
+
+func TestWorkspaceFilesRejectsDotSource(t *testing.T) {
+	// "." is the files/ store itself: mounting it would hand a template
+	// every file any workspace of the store declares.
+	f := &Fleet{stateDir: t.TempDir()}
+	doc := WSDoc{Files: map[string]WSFile{".": {Target: "/opt/store"}}}
+	if _, err := f.workspaceMounts(context.Background(), doc, "svc"); !errors.Is(err, ErrWorkspaceMountTarget) {
+		t.Fatalf("workspaceMounts with src %q = %v, want ErrWorkspaceMountTarget", ".", err)
+	}
+}
+
+func TestValidateMountTargetRejectsReservedAncestors(t *testing.T) {
+	// An ancestor of a reserved path replaces the reserved path wholesale:
+	// /run would shadow /run/marshal, /var /var/run/docker.sock, and /usr
+	// the marshal binary a derived image copies into /usr/local/bin.
+	for _, target := range []string{
+		"/run", "/var", "/var/run",
+		"/usr", "/usr/local", "/usr/local/bin", "/usr/local/bin/marshal",
+		"/work", "/marshal", "/run/marshal/sub", "/var/run/docker.sock",
+	} {
+		if err := validateMountTarget(target); !errors.Is(err, ErrWorkspaceMountTarget) {
+			t.Errorf("validateMountTarget(%q) = %v, want a refusal", target, err)
+		}
+	}
+	// A mount beside a reserved path, or deeper inside an ancestor, shadows
+	// nothing the bridge owns.
+	for _, target := range []string{"/run/app", "/var/lib/app", "/usr/local/share/data", "/home/dev", "/opt/data"} {
+		if err := validateMountTarget(target); err != nil {
+			t.Errorf("validateMountTarget(%q) = %v, want acceptance", target, err)
+		}
 	}
 }
 
@@ -409,7 +445,12 @@ func TestSpawnRepoTemplateOnAGitAgentTakesTrustFromTheRegisteredProject(t *testi
 		e := newWSSpawnEnv(t)
 		fakeHome(t)
 		e.f.git = testGitRunner(t)
-		e.builtTemplate(t, "svc", sampleDoc("svc"))
+		// This test is about where the repo template's trust comes from, not
+		// about network policy: its base workspace is open, so the fail-closed
+		// rule for a restricted workspace with no egress proxy does not fire.
+		base := sampleDoc("svc")
+		base.Network.Mode = EgressModeOpen
+		e.builtTemplate(t, "svc", base)
 		if err := e.f.ws.PutRepo(Repo{ID: "r1", URL: gitRepoWithTemplate(t), Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
 			t.Fatal(err)
 		}

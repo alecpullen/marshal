@@ -44,7 +44,18 @@ type factoryLaneWant struct {
 	state string
 	// at is when the item last found no lane for the step.
 	at time.Time
+	// reason is why the step did not run: factoryWaitLane when every lane is
+	// held, factoryWaitDisk when the host has less free space than its disk
+	// floor. A want is one wait either way, so the queue reads the same
+	// remembered step and reports the reason the gate gave.
+	reason string
 }
+
+// The reasons a gated step did not run, as the queue reports them.
+const (
+	factoryWaitLane = "lane"
+	factoryWaitDisk = "disk"
+)
 
 // factoryLaneStarted reports whether the item has already started: it has a
 // worker, a round or a pull request of its own, or it is past the queued state.
@@ -95,6 +106,13 @@ func (c *FactoryController) factoryLaneWantStands(w factoryLaneWant, i FactoryIt
 // found no lane free. next is the item as derived, whose state is the one the
 // item is in once the evidence is journalled.
 func (c *FactoryController) noteLaneWant(i, next FactoryItem) {
+	c.noteStepWant(i, next, factoryWaitLane)
+}
+
+// noteStepWant remembers that the item's derivation reached a step the gate
+// refused, and why. A disk refusal is remembered the same way a lane one is:
+// the queue reads the same want and says which reason the gate gave.
+func (c *FactoryController) noteStepWant(i, next FactoryItem, reason string) {
 	state := i.State
 	if factoryLaneStarted(i) {
 		state = next.State
@@ -105,7 +123,7 @@ func (c *FactoryController) noteLaneWant(i, next FactoryItem) {
 	if c.obs.laneWants == nil {
 		c.obs.laneWants = map[string]factoryLaneWant{}
 	}
-	c.obs.laneWants[i.ID] = factoryLaneWant{state: state, at: now}
+	c.obs.laneWants[i.ID] = factoryLaneWant{state: state, at: now, reason: reason}
 }
 
 // clearLaneWant forgets the item's want.
@@ -115,17 +133,81 @@ func (c *FactoryController) clearLaneWant(id string) {
 	c.obsMu.Unlock()
 }
 
-// factoryLaneWanted reports whether the item is known to be waiting for a lane:
-// a derivation found none for it and nothing has made that untrue since.
-func (c *FactoryController) factoryLaneWanted(i FactoryItem) bool {
+// notePartnerWait remembers that the item's derivation reached a lane step
+// that a not-alongside partner's lane refused. It is the lane want's twin, kept
+// apart from it because it is no claim on a lane: an item whose partner holds
+// one could not use a free lane, and it must not hold one back from anyone
+// (factoryLaneWaitersAhead). It is memory, not journal, and stands exactly as a
+// lane want does: until the item's state moves, it is asked a question, takes a
+// lane, or does not renew it in time.
+func (c *FactoryController) notePartnerWait(i, next FactoryItem) {
+	state := i.State
+	if factoryLaneStarted(i) {
+		state = next.State
+	}
+	now := c.now()
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	if c.obs.partnerWaits == nil {
+		c.obs.partnerWaits = map[string]factoryLaneWant{}
+	}
+	c.obs.partnerWaits[i.ID] = factoryLaneWant{state: state, at: now}
+}
+
+// clearPartnerWait forgets the item's wait for its partner.
+func (c *FactoryController) clearPartnerWait(id string) {
+	c.obsMu.Lock()
+	delete(c.obs.partnerWaits, id)
+	c.obsMu.Unlock()
+}
+
+// factoryPartnerWaited reports whether the item is known to be waiting for a
+// not-alongside partner to give back its lane: a derivation was refused for it
+// and nothing has made that untrue since.
+func (c *FactoryController) factoryPartnerWaited(i FactoryItem) bool {
 	if c == nil {
 		return false
+	}
+	c.obsMu.Lock()
+	w, ok := c.obs.partnerWaits[i.ID]
+	pause := c.obs.pauseUntil
+	c.obsMu.Unlock()
+	return ok && c.factoryLaneWantStands(w, i, c.now(), pause)
+}
+
+// factoryLaneWanted reports whether the item is known to be waiting for a lane:
+// a derivation found none for it and nothing has made that untrue since. A want
+// remembered for the disk floor is not a lane wait, so it answers false here
+// and true from factoryDiskWanted.
+func (c *FactoryController) factoryLaneWanted(i FactoryItem) bool {
+	return c.factoryWantReason(i) == factoryWaitLane
+}
+
+// factoryDiskWanted reports whether the item is known to be waiting on the
+// host's disk floor: a derivation reached a spawn and the host had less free
+// space than its floor, and nothing has made that untrue since.
+func (c *FactoryController) factoryDiskWanted(i FactoryItem) bool {
+	return c.factoryWantReason(i) == factoryWaitDisk
+}
+
+// factoryWantReason answers why the item's step is remembered as gated, or ""
+// when no want stands. A want recorded before the reason existed reads as a
+// lane wait, which is what every want was then.
+func (c *FactoryController) factoryWantReason(i FactoryItem) string {
+	if c == nil {
+		return ""
 	}
 	c.obsMu.Lock()
 	w, ok := c.obs.laneWants[i.ID]
 	pause := c.obs.pauseUntil
 	c.obsMu.Unlock()
-	return ok && c.factoryLaneWantStands(w, i, c.now(), pause)
+	if !ok || !c.factoryLaneWantStands(w, i, c.now(), pause) {
+		return ""
+	}
+	if w.reason == factoryWaitDisk {
+		return factoryWaitDisk
+	}
+	return factoryWaitLane
 }
 
 // factoryLaneFree reports whether the item may take a lane now: the lanes every

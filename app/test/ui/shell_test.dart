@@ -26,6 +26,10 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/overview_model.dart'
+    show FleetAudit, FleetUsage, HostReading;
+import 'package:marshal_app/src/model/selection.dart'
+    show ProjectMemory, SharedPlace, SharedPlaces;
 import 'package:marshal_app/src/model/place_host.dart'
     show OwnerRead, readOwner;
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
@@ -34,6 +38,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/sections/unsaved_guard.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/shell/host_switcher.dart';
+import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -1783,7 +1788,171 @@ void main() {
     },
   );
 
-  testWidgets('New work order on Factory floor opens Work Order modal', (
+  testWidgets(
+    'Factory floor waits for orders but renders before optional reads',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final fixture = (await tester.runAsync(
+        () => ModelFixture.start([
+          FixtureHost(
+            name: 'local',
+            factoryItems: [factoryItem(title: 'First factory order')],
+          ),
+        ]),
+      ))!;
+      final factory = FactoryStore(fixture.registry);
+      addTearDown(factory.dispose);
+      final asks = InboxModel(fixture.store, client: fixture.clientFor);
+      addTearDown(asks.dispose);
+      final discovery = Completer<void>();
+      final audit = Completer<FleetAudit>();
+      final recent = Completer<List<SharedPlace>>();
+      final usage = <String, Completer<FleetUsage>>{};
+      var readRecent = false;
+      var readAudit = false;
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(
+            store: fixture.store,
+            factory: factory,
+            inbox: asks,
+            read: () => discovery.future,
+            memory: ProjectMemory(
+              shared: SharedPlaces(
+                read: () {
+                  readRecent = true;
+                  return recent.future;
+                },
+                remember: (_) async {},
+              ),
+            ),
+            readAudit: (_) {
+              readAudit = true;
+              return audit.future;
+            },
+            readUsage: (_, {by = 'project'}) =>
+                (usage[by] = Completer<FleetUsage>()).future,
+          ),
+        ),
+      );
+      FloorScreen floor() =>
+          tester.widget<FloorScreen>(find.byType(FloorScreen));
+      expect(floor().state, StateKind.loading);
+      expect(readRecent, isFalse);
+      expect(readAudit, isFalse);
+      expect(usage, isEmpty);
+
+      discovery.complete();
+      await tester.pump();
+      expect(floor().state, StateKind.loading);
+      expect(
+        find.text('No active work items on the factory floor.'),
+        findsNothing,
+      );
+      expect(readRecent, isTrue);
+      expect(readAudit, isTrue);
+      expect(usage.keys, unorderedEquals(['project', 'day', 'role']));
+
+      await tester.runAsync(() => factory.refresh('local'));
+      await tester.pump();
+      expect(floor().state, isNull);
+      expect(find.text('First factory order'), findsWidgets);
+      expect(recent.isCompleted, isFalse);
+      expect(audit.isCompleted, isFalse);
+
+      recent.complete([]);
+      audit.complete(const FleetAudit());
+      for (final MapEntry(:key, :value) in usage.entries) {
+        value.complete(FleetUsage(by: key));
+      }
+      await tester.pump();
+    },
+  );
+
+  testWidgets('a newer report scope keeps its own partial usage and audit', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          agents: [agent(id: 'a-1')],
+        ),
+        FixtureHost(name: 'studio'),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final asks = InboxModel(fixture.store, client: fixture.clientFor);
+    addTearDown(asks.dispose);
+    final audit = <String, Completer<FleetAudit>>{};
+    final usage = <(String, String), Completer<FleetUsage>>{};
+    String scope(Set<String> hosts) => hosts.join(',');
+    final now = DateTime.utc(2026, 12, 13);
+    // A report is awaited inside the screen, so its continuation runs after the
+    // frame a pump draws: the first pump delivers the answer, the second draws
+    // what the screen did with it.
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump();
+    }
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: asks,
+          initialPlace: const Place(PlaceKind.overview),
+          readAudit: (hosts) =>
+              (audit[scope(hosts)] = Completer<FleetAudit>()).future,
+          readUsage: (hosts, {by = 'project'}) =>
+              (usage[(scope(hosts), by)] = Completer<FleetUsage>()).future,
+        ),
+      ),
+    );
+    await tester.pump();
+    final original = audit.keys.single;
+    expect(original.split(','), unorderedEquals(['local', 'studio']));
+    tester.widget<Shell>(find.byType(Shell)).onHostScope!('studio');
+    await tester.pump();
+    final report = FleetUsage(
+      by: 'project',
+      readings: [HostReading(host: 'studio', at: now, failure: 'Offline')],
+    );
+    usage[('studio', 'project')]!.complete(report);
+    usage[('studio', 'role')]!.completeError(StateError('role read failed'));
+    await settle();
+    Overview overview() => tester.widget<Overview>(find.byType(Overview));
+    expect(overview().overview.usageByProject, same(report));
+    expect(overview().overview.usageByProject!.missing, ['studio']);
+    expect(overview().overview.usageByDay, isNull);
+
+    final latestAudit = FleetAudit(
+      readings: [
+        HostReading(host: 'studio', at: now, value: const <AuditEvent>[]),
+      ],
+    );
+    audit['studio']!.complete(latestAudit);
+    usage[('studio', 'day')]!.complete(const FleetUsage(by: 'day'));
+    audit[original]!.complete(const FleetAudit());
+    for (final by in ['project', 'day', 'role']) {
+      usage[(original, by)]!.complete(FleetUsage(by: by));
+    }
+    await settle();
+    expect(overview().overview.audit, same(latestAudit));
+    expect(overview().overview.usageByProject, same(report));
+    expect(overview().overview.usageByDay, isNotNull);
+    expect(overview().overview.usageByRole, isNull);
+  });
+
+  testWidgets('New work item on Factory floor opens New work item modal', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1200, 900);
@@ -1836,7 +2005,7 @@ void main() {
     }
     await tester.pump();
 
-    await tester.tap(find.text('New work order'));
+    await tester.tap(find.text('New work item'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -1844,11 +2013,11 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(Sheet),
-        matching: find.text('New work order'),
+        matching: find.text('New work item'),
       ),
       findsOneWidget,
     );
-    expect(find.text('Work order brief'), findsOneWidget);
+    expect(find.text('Work item brief'), findsOneWidget);
     expect(find.text('Review handoff'), findsOneWidget);
     expect(find.text('Start a new agent'), findsNothing);
     expect(find.text('Send'), findsNothing);

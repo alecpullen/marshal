@@ -41,6 +41,26 @@ void main() {
     'createdAt': '2026-11-17T11:00:00Z',
   });
 
+  /// A question that offers choices, one of them recommended: what the card
+  /// draws as option buttons before the free reply (factory-question-choices
+  /// C1, C6).
+  FactoryDecision choosing() => FactoryDecision.fromJson({
+    'id': 'decision-1',
+    'kind': 'question',
+    'question': 'Which inspection does the inspector show?',
+    'reason': 'the plan names both',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T11:00:00Z',
+    'choices': [
+      {'label': 'The tree', 'detail': 'shows where the work sits'},
+      {
+        'label': 'The activity',
+        'detail': 'shows what happened',
+        'recommended': true,
+      },
+    ],
+  });
+
   /// A completion the factory judged and found wanting, as it reports one.
   FactoryCompletion failedCompletion() => FactoryCompletion.fromJson({
     'status': 'failed',
@@ -305,6 +325,48 @@ void main() {
       width: 1000,
       height: 2000,
     );
+    await tester.enterText(find.byType(EditableText), 'the rounds');
+    await tester.pump();
+    await tester.tap(find.text('Answer'));
+    await tester.pump();
+    expect(answered, 'the rounds');
+  });
+
+  testWidgets('tapping a choice answers with its label', (tester) async {
+    String? answered;
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of('local', item(pending: choosing())),
+        now: now,
+        onAnswer: (answer) async => answered = answer,
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    // The recommended one, so the answer must be its label without the suffix
+    // the button is drawn with (factory-question-choices C6).
+    await tester.tap(find.text('The activity (recommended)'));
+    await tester.pump();
+    expect(answered, 'The activity');
+  });
+
+  testWidgets('typing still answers beside the choices', (tester) async {
+    String? answered;
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of('local', item(pending: choosing())),
+        now: now,
+        onAnswer: (answer) async => answered = answer,
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    // The reply is not disabled by the choices being there, and it sends what
+    // was typed rather than a label (C4: free text stays available).
     await tester.enterText(find.byType(EditableText), 'the rounds');
     await tester.pump();
     await tester.tap(find.text('Answer'));
@@ -1310,6 +1372,148 @@ void main() {
 
     expect(find.text('Complete'), findsNothing);
     expect(find.text('Merge and complete'), findsNothing);
+    expect(find.text('Completed'), findsOneWidget);
+  });
+
+  testWidgets('an active merge batch disables completion actions and says '
+      'Merging', (tester) async {
+    var calls = 0;
+    final active = FactoryCompletion.fromJson({
+      'status': 'open',
+      'links': [],
+      'records': [],
+      'batch': {
+        'id': 'batch-1',
+        'requestId': 'req-1',
+        'state': 'active',
+        'completeAfter': true,
+        'steps': [
+          {
+            'repoId': 'repo-1',
+            'number': 271,
+            'nodeId': 'node-271',
+            'headSha': 'head',
+            'baseRef': 'main',
+            'strategy': 'squash',
+            'state': 'dispatched',
+          },
+        ],
+      },
+    });
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            completion: active,
+            prs: [factoryPR(number: 271)],
+          ),
+        ),
+        now: now,
+        onComplete: () async => calls++,
+        onMergeAndComplete: () async => calls++,
+        onReopen: () async => calls++,
+      ),
+      width: 1000,
+      height: 2200,
+    );
+
+    expect(find.text(mergeActiveAskTitle), findsOneWidget);
+    expect(find.text('Merging #271 and completing (squash)…'), findsOneWidget);
+    expect(find.text('Merging…'), findsOneWidget);
+    for (final label in const ['Complete', 'Merge and complete', 'Reopen']) {
+      final btn = tester.widget<Btn>(find.widgetWithText(Btn, label));
+      expect(btn.onTap, isNull, reason: '$label is disabled while merging');
+      expect(
+        hasTip(tester, find.widgetWithText(Btn, label), mergeActiveNote),
+        isTrue,
+      );
+      await tester.tap(find.text(label));
+    }
+    await tester.pump();
+    expect(calls, 0);
+  });
+
+  testWidgets('a completed merge acknowledges the merge on ready and closed '
+      'work items', (tester) async {
+    final completed = FactoryCompletion.fromJson({
+      'status': 'complete',
+      'links': [],
+      'records': [],
+      'batch': {
+        'id': 'batch-1',
+        'requestId': 'req-1',
+        'state': 'complete',
+        'completeAfter': true,
+        'steps': [
+          {
+            'repoId': 'repo-1',
+            'number': 271,
+            'nodeId': 'node-271',
+            'headSha': 'head',
+            'baseRef': 'main',
+            'strategy': 'squash',
+            'state': 'confirmed',
+            'result': 'merged',
+          },
+        ],
+      },
+    });
+
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            completion: completed,
+            prs: [factoryPR(number: 271, state: 'merged')],
+          ),
+        ),
+        now: now,
+      ),
+      width: 1000,
+      height: 2200,
+    );
+
+    expect(find.text('Merge and complete'), findsNothing);
+    expect(find.text('Merged #271 and completed'), findsOneWidget);
+    expect(
+      find.text('The merge succeeded; closing the work item.'),
+      findsOneWidget,
+    );
+
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'closed',
+            completion: completed,
+            prs: [factoryPR(number: 271, state: 'merged')],
+          ),
+        ),
+        now: now,
+        conflict: 'It was merged and closed.',
+      ),
+      width: 1000,
+      height: 2200,
+    );
+
+    expect(find.text('Merged #271 and completed'), findsOneWidget);
+    expect(
+      find.text('The pull request merged and this work item is closed.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('It was merged and closed.'),
+      findsOneWidget,
+      reason: 'conflict text stays visible even after asks clear',
+    );
   });
 
   testWidgets('a merged pull request does not complete the item by itself', (

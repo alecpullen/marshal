@@ -25,6 +25,7 @@ class ThreadRef {
     required this.status,
     required this.headline,
     required this.lastActive,
+    this.activity,
     this.stepsDone,
     this.todosDone,
     this.todosTotal,
@@ -71,6 +72,12 @@ class ThreadRef {
   /// One line about what it is doing now, for a tile or a tooltip. Empty when
   /// there is nothing to say beyond the status.
   final String headline;
+
+  /// The last thing the agent reported doing — a tool and its argument, such
+  /// as "file.read go.mod" — or null when it reported nothing. It is what the
+  /// agent did last, not what it is doing: a screen shows it as current only
+  /// while the agent is running, and as last activity with its time otherwise.
+  final String? activity;
 
   /// How many steps the turn in flight has taken, or null when the agent has
   /// not reported one. A turn's steps are discovered as the model narrates,
@@ -123,6 +130,7 @@ class ThreadRef {
       other.kind == kind &&
       other.status == status &&
       other.headline == headline &&
+      other.activity == activity &&
       other.stepsDone == stepsDone &&
       other.todosDone == todosDone &&
       other.todosTotal == todosTotal &&
@@ -135,7 +143,7 @@ class ThreadRef {
       other.lastActive == lastActive;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     host,
     id,
     planning,
@@ -146,6 +154,7 @@ class ThreadRef {
     kind,
     status,
     headline,
+    activity,
     stepsDone,
     todosDone,
     todosTotal,
@@ -156,7 +165,7 @@ class ThreadRef {
     agent,
     Object.hashAll(subagents ?? const <WorkerSubagent>[]),
     lastActive,
-  );
+  ]);
 
   @override
   String toString() => 'ThreadRef($host/$id, ${status.name})';
@@ -209,6 +218,7 @@ ThreadRef threadFor(String host, AgentStatus agent) {
     kind: ThreadKind.agent,
     status: statusOfAgent(agent),
     headline: headlineFor(agent),
+    activity: _nonEmpty(agent.activity?.trim()),
     stepsDone: agent.stepsDone,
     todosDone: agent.todosDone,
     todosTotal: agent.todosTotal,

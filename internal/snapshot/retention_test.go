@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1421,5 +1422,398 @@ func TestReclamationRequiresTheStoreLock(t *testing.T) {
 	}
 	if _, err := env.manager.ReclaimExpired(context.Background(), 0); !errors.Is(err, ErrNotOwned) {
 		t.Fatalf("unowned ReclaimExpired = %v, want ErrNotOwned", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Dead-workspace reclamation under global pressure
+// ---------------------------------------------------------------------------
+
+// A store left behind by an ephemeral worktree that has since been removed is
+// never captured into again, so nothing would ever seal its active generation.
+// Under global pressure that store must be sealed, reclaimed, and its directory
+// removed, or the global ceiling is pinned permanently and every later capture
+// fails with budget_exhausted.
+func TestReclaimForAdmissionGlobalSealsAndRemovesDeletedWorktreeStore(t *testing.T) {
+	requireGit(t)
+	limits := testLimits()
+	// The global ceiling, not the per-workspace one, is what binds here.
+	limits.GlobalMaxBytes = 3 << 20
+	env := newRetentionEnv(t, limits)
+	dead := env.addWorkspace(t, "dead")
+	live := env.addWorkspace(t, "live")
+
+	env.capture(t, dead, "abandoned worktree\n")
+	deadMan, err := dead.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load dead: %v", err)
+	}
+	deadID := deadMan.ActiveID
+	if deadID == "" {
+		t.Fatal("the dead workspace has no active generation")
+	}
+	if deadMan.Root == "" {
+		t.Fatal("the manifest records no workspace root")
+	}
+	// Deleting the checkout is what makes this store unreachable: nothing will
+	// capture into it, and nothing will seal it.
+	if err := os.RemoveAll(dead.root); err != nil {
+		t.Fatalf("remove the dead workspace's checkout: %v", err)
+	}
+	env.advance(time.Hour)
+
+	env.capture(t, live, "live workspace\n")
+	liveMan, err := live.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load live: %v", err)
+	}
+	liveActive := liveMan.ActiveID
+
+	usage, err := env.manager.UsageContext(context.Background())
+	if err != nil {
+		t.Fatalf("UsageContext: %v", err)
+	}
+	need := limits.GlobalMaxBytes - usage.GlobalAllocated + 1
+	if need >= limits.WorkspaceMaxBytes {
+		t.Fatalf("the test's shortfall (%d) exceeds the workspace ceiling, so the wrong pressure binds", need)
+	}
+
+	reclaimed, err := env.manager.ReclaimForAdmission(context.Background(), live.catalog, need, "")
+	if err != nil {
+		t.Fatalf("ReclaimForAdmission: %v", err)
+	}
+	if len(reclaimed) == 0 {
+		t.Fatal("global pressure reclaimed nothing from the deleted checkout's store")
+	}
+	if reclaimed[0] != deadID {
+		t.Fatalf("global pressure reclaimed %s first, want the deleted checkout's active generation %s",
+			reclaimed[0], deadID)
+	}
+	if _, err := os.Lstat(dead.catalog.Root()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the emptied dead workspace store still exists (stat err = %v)", err)
+	}
+	// The live workspace keeps the capture target it was using.
+	afterLive, err := live.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load live: %v", err)
+	}
+	if afterLive.ActiveID != liveActive {
+		t.Fatalf("the current workspace's capture target changed from %q to %q", liveActive, afterLive.ActiveID)
+	}
+	// And it can capture again rather than reporting budget_exhausted.
+	env.capture(t, live, "after reclamation\n")
+}
+
+// When nothing is dead and nothing is already sealed, global pressure must fall
+// back to sealing the oldest inactive workspace's unprotected active generation
+// — never the asking workspace's, and never a protected one.
+func TestReclaimForAdmissionGlobalFallsBackToOldestInactiveWorkspaceActiveGen(t *testing.T) {
+	requireGit(t)
+	limits := testLimits()
+	limits.GlobalMaxBytes = 3 << 20
+	env := newRetentionEnv(t, limits)
+	oldest := env.addWorkspace(t, "oldest")
+	middle := env.addWorkspace(t, "middle")
+	current := env.addWorkspace(t, "current")
+
+	// A protected (legacy-origin) generation in the oldest workspace, which no
+	// pressure may ever take.
+	env.capture(t, oldest, "legacy history\n")
+	oldestMan, err := oldest.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load oldest: %v", err)
+	}
+	protectedID := oldestMan.ActiveID
+	for i := range oldestMan.Generations {
+		if oldestMan.Generations[i].ID == protectedID {
+			oldestMan.Generations[i].Origin = OriginLegacy
+			oldestMan.Generations[i].State = GenerationSealed
+		}
+	}
+	oldestMan.ActiveID = ""
+	if err := oldest.catalog.Save(oldestMan); err != nil {
+		t.Fatalf("Save oldest: %v", err)
+	}
+	env.advance(time.Hour)
+
+	// A fresh active generation in the oldest workspace: the one global
+	// pressure must pick, because it published first.
+	env.capture(t, oldest, "oldest active\n")
+	oldestMan, err = oldest.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load oldest: %v", err)
+	}
+	oldestActive := oldestMan.ActiveID
+	env.advance(time.Hour)
+
+	env.capture(t, middle, "middle active\n")
+	middleMan, err := middle.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load middle: %v", err)
+	}
+	middleActive := middleMan.ActiveID
+	env.advance(time.Hour)
+
+	env.capture(t, current, "current active\n")
+	currentMan, err := current.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load current: %v", err)
+	}
+	currentActive := currentMan.ActiveID
+
+	usage, err := env.manager.UsageContext(context.Background())
+	if err != nil {
+		t.Fatalf("UsageContext: %v", err)
+	}
+	need := limits.GlobalMaxBytes - usage.GlobalAllocated + 1
+	if need >= limits.WorkspaceMaxBytes {
+		t.Fatalf("the test's shortfall (%d) exceeds the workspace ceiling, so the wrong pressure binds", need)
+	}
+
+	reclaimed, err := env.manager.ReclaimForAdmission(context.Background(), current.catalog, need, "")
+	if err != nil {
+		t.Fatalf("ReclaimForAdmission: %v", err)
+	}
+	if len(reclaimed) == 0 {
+		t.Fatal("global pressure reclaimed nothing")
+	}
+	if reclaimed[0] != oldestActive {
+		t.Fatalf("global pressure reclaimed %s first, want the oldest inactive workspace's active generation %s",
+			reclaimed[0], oldestActive)
+	}
+	for _, id := range reclaimed {
+		if id == middleActive || id == currentActive || id == protectedID {
+			t.Fatalf("reclamation took %s, which it must not touch (middle %s, current %s, protected %s)",
+				id, middleActive, currentActive, protectedID)
+		}
+	}
+	afterCurrent, err := current.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load current: %v", err)
+	}
+	if afterCurrent.ActiveID != currentActive {
+		t.Fatalf("the asking workspace's capture target changed from %q to %q", currentActive, afterCurrent.ActiveID)
+	}
+	afterOldest, err := oldest.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load oldest: %v", err)
+	}
+	if afterOldest.Generation(protectedID) == nil {
+		t.Fatal("the protected generation was reclaimed")
+	}
+	// The oldest workspace still holds its protected generation, so its store
+	// directory survives: only an EMPTY dead store is removed.
+	if _, err := os.Lstat(oldest.catalog.Root()); err != nil {
+		t.Fatalf("the oldest workspace's store was removed while it still holds a protected generation: %v", err)
+	}
+}
+
+// A whole-root retention pass finishes off a store whose checkout is gone,
+// including an active generation that never published anything: nothing can
+// capture into it, and leaving it active keeps the directory alive for every
+// later whole-root scan to walk.
+func TestReclaimExpiredRemovesEmptyDeadWorkspaceStore(t *testing.T) {
+	requireGit(t)
+	env := newRetentionEnv(t, testLimits())
+	dead := env.addWorkspace(t, "dead")
+
+	// An active generation with no snapshot at all, which is exactly what a
+	// cleaned-up but never-captured worktree leaves behind.
+	created, err := dead.catalog.CreateGeneration(context.Background(), "")
+	if err != nil {
+		t.Fatalf("CreateGeneration: %v", err)
+	}
+	if err := dead.catalog.ActivateGeneration(created.ID); err != nil {
+		t.Fatalf("ActivateGeneration: %v", err)
+	}
+	man, err := dead.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if man.Root == "" {
+		t.Fatal("the manifest records no workspace root")
+	}
+	if err := os.RemoveAll(dead.root); err != nil {
+		t.Fatalf("remove the dead workspace's checkout: %v", err)
+	}
+
+	report, err := env.manager.ReclaimExpired(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("ReclaimExpired: %v", err)
+	}
+	if _, err := os.Lstat(dead.catalog.Root()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the whole-root retention pass left an empty dead workspace store behind (stat err = %v, report %s)",
+			err, report)
+	}
+}
+
+// A live workspace's empty active generation must survive the same pass: it is
+// the capture target the next capture writes into.
+func TestReclaimExpiredKeepsLiveWorkspaceActiveGeneration(t *testing.T) {
+	requireGit(t)
+	env := newRetentionEnv(t, testLimits())
+	live := env.addWorkspace(t, "live")
+
+	created, err := live.catalog.CreateGeneration(context.Background(), "")
+	if err != nil {
+		t.Fatalf("CreateGeneration: %v", err)
+	}
+	if err := live.catalog.ActivateGeneration(created.ID); err != nil {
+		t.Fatalf("ActivateGeneration: %v", err)
+	}
+
+	if _, err := env.manager.ReclaimExpired(context.Background(), 0); err != nil {
+		t.Fatalf("ReclaimExpired: %v", err)
+	}
+	man, err := live.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if man == nil || man.Generation(created.ID) == nil {
+		t.Fatal("the live workspace's active generation was reclaimed")
+	}
+	if man.ActiveID != created.ID {
+		t.Fatalf("the live workspace's capture target = %q, want %q", man.ActiveID, created.ID)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// SealWorkspace
+// ---------------------------------------------------------------------------
+
+// Sealing is what makes a store's history eligible for whole-generation
+// reclamation, and it must not cost the rollback points it already holds.
+func TestSealWorkspaceSealsActiveGenerationWithoutDeletingSnapshots(t *testing.T) {
+	requireGit(t)
+	env := newRetentionEnv(t, testLimits())
+	ws := env.addWorkspace(t, "a")
+
+	env.capture(t, ws, "content\n")
+	man, err := ws.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	id := man.ActiveID
+	if id == "" {
+		t.Fatal("the workspace has no active generation")
+	}
+
+	if err := env.manager.SealWorkspace(context.Background(), ws.root); err != nil {
+		t.Fatalf("SealWorkspace: %v", err)
+	}
+	after, err := ws.catalog.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	rec := after.Generation(id)
+	if rec == nil {
+		t.Fatal("the generation was forgotten, not sealed")
+	}
+	if rec.State != GenerationSealed {
+		t.Fatalf("generation %s state = %s, want %s", id, rec.State, GenerationSealed)
+	}
+	if after.ActiveID != "" {
+		t.Fatalf("sealing left an active generation behind: %q", after.ActiveID)
+	}
+	// The rollback history is preserved: the refs are still readable and the
+	// generation directory is still there.
+	times, err := env.manager.generationRefTimes(context.Background(), ws.catalog, id)
+	if err != nil {
+		t.Fatalf("generationRefTimes: %v", err)
+	}
+	if len(times) == 0 {
+		t.Fatal("sealing removed the generation's snapshot refs")
+	}
+	dir, err := ws.catalog.GenerationDir(id)
+	if err != nil {
+		t.Fatalf("GenerationDir: %v", err)
+	}
+	if _, err := os.Lstat(dir); err != nil {
+		t.Fatalf("sealing removed the generation directory: %v", err)
+	}
+
+	// Sealing again, and sealing a workspace that never captured, are both
+	// no-ops rather than errors.
+	if err := env.manager.SealWorkspace(context.Background(), ws.root); err != nil {
+		t.Fatalf("second SealWorkspace: %v", err)
+	}
+	if err := env.manager.SealWorkspace(context.Background(), filepath.Join(env.dataDir, "never-captured")); err != nil {
+		t.Fatalf("SealWorkspace for a workspace with no store: %v", err)
+	}
+}
+
+// SealWorkspace takes the store lock itself when its caller does not hold it,
+// because a lifecycle path that owns only the workspace record still has to be
+// able to make an ephemeral store reclaimable.
+func TestSealWorkspaceAcquiresOwnershipWhenUnowned(t *testing.T) {
+	requireGit(t)
+	dataDir := t.TempDir()
+	root := filepath.Join(dataDir, "ws")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+
+	// One manager captures and releases, so the store exists and nothing holds
+	// the lock when the second manager runs.
+	capturing, err := NewManager(dataDir,
+		WithLimits(testLimits()),
+		WithManifestBound(testManifestBound),
+		WithMaintenanceAllowance(testMaintenanceBytes),
+	)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if err := capturing.Bootstrap(context.Background()); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+	if _, err := capturing.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	cat, err := capturing.CatalogForRoot(root)
+	if err != nil {
+		t.Fatalf("CatalogForRoot: %v", err)
+	}
+	writeWorkspaceFile(t, root, "content.txt", "sealed by a later manager\n")
+	if _, _, err := capturing.AdmitAndCaptureWithCleanup(context.Background(), cat, CaptureRequest{WorkspaceRoot: root}); err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	man, err := cat.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	id := man.ActiveID
+	if err := capturing.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	sealing, err := NewManager(dataDir,
+		WithLimits(testLimits()),
+		WithManifestBound(testManifestBound),
+		WithMaintenanceAllowance(testMaintenanceBytes),
+	)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if sealing.Owned() {
+		t.Fatal("the sealing manager unexpectedly owns the store")
+	}
+	if err := sealing.SealWorkspace(context.Background(), root); err != nil {
+		t.Fatalf("SealWorkspace: %v", err)
+	}
+	if sealing.Owned() {
+		t.Fatal("SealWorkspace left the store lock held")
+	}
+
+	if _, err := sealing.Acquire(context.Background()); err != nil {
+		t.Fatalf("Acquire after sealing: %v", err)
+	}
+	defer func() { _ = sealing.Release() }()
+	after, err := cat.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	rec := after.Generation(id)
+	if rec == nil || rec.State != GenerationSealed {
+		t.Fatalf("generation %s was not sealed by an unowned manager", id)
 	}
 }

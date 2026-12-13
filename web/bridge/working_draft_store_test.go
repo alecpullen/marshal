@@ -498,8 +498,10 @@ func TestWorkingDraftRestartAndPermissions(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, workingDraftLockName)); !os.IsNotExist(err) {
-		t.Fatalf("close left the ownership lock: %v", err)
+	// The ownership is released, not the file removed: on Unix the kernel's
+	// flock is the lock and the file stays, so unlink is never the release.
+	if lockHeld(t, filepath.Join(dir, workingDraftLockName)) {
+		t.Fatal("close left the ownership lock held")
 	}
 	// The store is private to the user: no group or other access at all.
 	for path, want := range map[string]os.FileMode{dir: 0700, workingDraftTestJournalPath(dir): 0600} {
@@ -640,8 +642,11 @@ func TestWorkingDraftCorruptionFailsClosed(t *testing.T) {
 			if !bytes.Equal(before, after) {
 				t.Fatal("a failed open rewrote the journal instead of failing closed")
 			}
-			if _, err := os.Stat(filepath.Join(dir, workingDraftLockName)); !os.IsNotExist(err) {
-				t.Fatalf("a failed open left the ownership lock: %v", err)
+			// A failed open releases the ownership it took, so the next
+			// opener is not told the store is owned by a process that already
+			// gave up on it.
+			if lockHeld(t, filepath.Join(dir, workingDraftLockName)) {
+				t.Fatal("a failed open left the ownership lock held")
 			}
 		})
 	}

@@ -280,3 +280,34 @@ func subagentSnapshotAt(state *session.State) func(context.Context, string) (str
 		return bindSubagentSnapshotter(snap, root).Track(ctx)
 	}
 }
+
+// subagentSealSnapshots returns the callback a managed lifecycle mutation uses
+// after it removes a worktree: it seals that root's snapshot store so the store
+// becomes eligible for oldest-first reclamation instead of staying
+// GenerationActive forever.
+//
+// It is deliberately unbound — the root comes from the record, not from the
+// session's current workspace — and it is best-effort: the cleanup it follows
+// has already succeeded, so a store that will not seal is logged and the
+// mutation still completes.
+func subagentSealSnapshots(state *session.State) func(context.Context, string) {
+	return func(ctx context.Context, root string) {
+		if state == nil || strings.TrimSpace(root) == "" {
+			return
+		}
+		sealer, ok := state.Snapshotter().(interface {
+			SealWorkspace(context.Context, string) error
+		})
+		if !ok {
+			// A build with no snapshotter, or a test fake: there is no store to
+			// seal, and fabricating one would be worse than doing nothing.
+			return
+		}
+		if err := sealer.SealWorkspace(ctx, root); err != nil {
+			if logger := state.Logger(); logger != nil {
+				logger.Warn("the removed subagent worktree's snapshot store could not be sealed",
+					"root", root, "error", err)
+			}
+		}
+	}
+}

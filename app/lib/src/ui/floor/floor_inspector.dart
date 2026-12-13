@@ -147,7 +147,11 @@ class _FloorInspectorState extends State<FloorInspector> {
                 endWord: itemView?.endWord,
               ),
               const SizedBox(height: Space.s16),
-              if (itemView != null && itemView.asks.isNotEmpty) ...[
+              if (itemView != null &&
+                  (itemView.asks.isNotEmpty ||
+                      itemView.completionReceipt != null ||
+                      (widget.conflict?.isNotEmpty ?? false) ||
+                      (widget.outcome?.isNotEmpty ?? false))) ...[
                 ItemAsks(
                   item: itemView,
                   now: widget.now,
@@ -214,7 +218,7 @@ class _FloorInspectorState extends State<FloorInspector> {
               Rows([
                 RowItem(
                   name: 'Host',
-                  description: 'Where this work order runs',
+                  description: 'Where this work item runs',
                   value: order.host,
                   mono: true,
                 ),
@@ -232,7 +236,7 @@ class _FloorInspectorState extends State<FloorInspector> {
                 ),
                 RowItem(
                   name: 'Active workers',
-                  description: 'Unparked workers assigned to this order',
+                  description: 'Unparked workers assigned to this work item',
                   value: '$activeWorkers',
                 ),
               ]),

@@ -11,11 +11,18 @@ import (
 // first fetch.
 const stackCallTimeout = 5 * time.Second
 
-// sheetEntry is one mirrored sheet: the last sheet the session holds, and
-// whether an update replaced it since the entry's call went out.
+// sheetEntry is one mirrored sheet and the bookkeeping that keeps concurrent
+// readers and writers honest. gen is bumped by every write — a completed fetch,
+// a refresh, a pushed update — so a response the agent computed before a newer
+// write never overwrites it. ready is closed when the entry's initial fetch
+// finishes, so a second reader waits for that fetch instead of reading an entry
+// that holds nothing yet. failed marks a fetch that ended without leaving an
+// entry behind, which is what the reader that waited on it asks again for.
 type sheetEntry struct {
-	sheet   acpwire.SessionSheet
-	updated bool
+	sheet  acpwire.SessionSheet
+	gen    uint64
+	ready  chan struct{}
+	failed bool
 }
 
 // Stack is the transcript the TUI renders: the session's own when subagentID
@@ -100,42 +107,81 @@ func (s *Session) Callers(ctx context.Context, nodeID string) ([]string, error) 
 // read it. The first read fetches it with session/sheet, which subscribes the
 // connection; a fetch the agent refuses leaves no entry, so the next read asks
 // again.
+//
+// A second read while the first fetch is still in flight waits for it rather
+// than answering the empty entry the fetch has not filled in yet: two screens
+// opening the same sheet at once must not draw an empty one.
 func (s *Session) Sheet(subagentID int64) acpwire.SessionSheet {
-	s.mu.Lock()
-	if entry, ok := s.sheets[subagentID]; ok {
-		sheet := entry.sheet
+	// Each pass either answers from the mirror, waits for a fetch already in
+	// flight, or starts one. The loop is bounded because only the wait goes
+	// round again, and a started fetch always answers.
+	for pass := 0; pass < 4; pass++ {
+		s.mu.Lock()
+		entry, known := s.sheets[subagentID]
+		if known && entry.ready != nil {
+			// A fetch is in flight. Wait for it, then look again: it may have
+			// filled the entry, been replaced, or failed and left none.
+			ready := entry.ready
+			s.mu.Unlock()
+			<-ready
+			continue
+		}
+		if known {
+			sheet := entry.sheet
+			s.mu.Unlock()
+			return sheet
+		}
+
+		// This read performs the fetch, and any read that arrives meanwhile
+		// waits on ready for it.
+		entry = &sheetEntry{ready: make(chan struct{})}
+		s.sheets[subagentID] = entry
+		startGen := entry.gen
+		s.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), stackCallTimeout)
+		var sheet acpwire.SessionSheet
+		params := acpwire.SheetParams{SessionID: s.id, SubagentID: subagentID}
+		err := s.conn.Call(ctx, acpwire.MethodSheet, params, &sheet)
+		cancel()
+
+		s.mu.Lock()
+		close(entry.ready)
+		entry.ready = nil
+		if err != nil {
+			// The entry belongs to the response only if nothing newer wrote to
+			// it: an update that arrived during the call is what the next read
+			// wants, and it stays.
+			if s.sheets[subagentID] == entry && entry.gen == startGen {
+				entry.failed = true
+				delete(s.sheets, subagentID)
+				s.mu.Unlock()
+				return acpwire.SessionSheet{}
+			}
+			if current, ok := s.sheets[subagentID]; ok {
+				sheet = current.sheet
+			}
+			s.mu.Unlock()
+			return sheet
+		}
+		if s.sheets[subagentID] == entry {
+			// An update or a refresh that landed during the call is newer than
+			// the result the agent computed before sending it.
+			if entry.gen == startGen {
+				entry.sheet = sheet
+				entry.gen++
+				s.signalLocked()
+			}
+			sheet = entry.sheet
+		}
 		s.mu.Unlock()
 		return sheet
 	}
-	entry := &sheetEntry{}
-	s.sheets[subagentID] = entry
-	s.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), stackCallTimeout)
-	defer cancel()
-
-	var sheet acpwire.SessionSheet
-	params := acpwire.SheetParams{SessionID: s.id, SubagentID: subagentID}
-	if err := s.conn.Call(ctx, acpwire.MethodSheet, params, &sheet); err != nil {
-		s.mu.Lock()
-		if s.sheets[subagentID] == entry {
-			delete(s.sheets, subagentID)
-		}
-		s.mu.Unlock()
-		return acpwire.SessionSheet{}
-	}
-
+	// Every pass waited on a fetch that was replaced before it answered. The
+	// mirror is still the best answer this read has.
 	s.mu.Lock()
-	if s.sheets[subagentID] == entry {
-		if !entry.updated {
-			// An update that arrived during the call is newer than the result
-			// the agent computed before sending it.
-			entry.sheet = sheet
-		}
-		sheet = entry.sheet
-	}
-	s.mu.Unlock()
-	return sheet
+	defer s.mu.Unlock()
+	return s.sheets[subagentID].sheet
 }
 
 // RefreshSheet re-reads the sheet values req names, then fires Changed even
@@ -145,17 +191,22 @@ func (s *Session) RefreshSheet(ctx context.Context, req acpwire.SheetRefresh) er
 	s.mu.Lock()
 	entry, ok := s.sheets[0]
 	if !ok {
+		// A refresh is an explicit fetch, so its entry needs no ready channel:
+		// a read that finds it before this returns gets the empty sheet it
+		// holds, as it always did.
 		entry = &sheetEntry{}
 		s.sheets[0] = entry
 	}
-	entry.updated = false
+	startGen := entry.gen
 	s.mu.Unlock()
 
 	var sheet acpwire.SessionSheet
 	params := acpwire.SheetParams{SessionID: s.id, Refresh: &req}
 	if err := s.conn.Call(ctx, acpwire.MethodSheet, params, &sheet); err != nil {
 		s.mu.Lock()
-		if !ok && s.sheets[0] == entry {
+		// Only the entry this refresh made is dropped, and only if nothing has
+		// written to it since: another refresh or an update owns it now.
+		if !ok && s.sheets[0] == entry && entry.gen == startGen {
 			delete(s.sheets, 0)
 		}
 		s.mu.Unlock()
@@ -164,8 +215,11 @@ func (s *Session) RefreshSheet(ctx context.Context, req acpwire.SheetRefresh) er
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sheets[0] == entry && !entry.updated {
+	// A push, a completed first read or another refresh that landed while this
+	// call was in flight is newer than this response, and it wins.
+	if s.sheets[0] == entry && entry.gen == startGen {
 		entry.sheet = sheet
+		entry.gen++
 	}
 	s.signalLocked()
 	return nil
@@ -198,6 +252,8 @@ func (s *Session) applySheet(update acpwire.SheetUpdate) {
 		return
 	}
 	entry.sheet = update.Sheet
-	entry.updated = true
+	// The bump is what makes a read or refresh already in flight keep this
+	// update rather than overwrite it with an older result.
+	entry.gen++
 	s.signalLocked()
 }

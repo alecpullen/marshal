@@ -233,6 +233,16 @@ type factoryObserveState struct {
 	// (factory_lanes.go). It is memory, not journal, so it can never count as
 	// a held lane, and it expires unless the item renews it.
 	laneWants map[string]factoryLaneWant
+	// partnerWaits is, per item, the not-alongside partner's lane it was last
+	// found waiting on (factory_lanes.go). Like laneWants it is memory, and it
+	// never counts as a lane or as a claim on one.
+	partnerWaits map[string]factoryLaneWant
+	// providers is, per model provider, the pause a limited worker turn set
+	// (factory_provider_limits.go).
+	providers map[string]*factoryProviderPause
+	// providerItems is, per item, the provider whose limit stopped its
+	// worker's last turn: the item waits while that provider is paused.
+	providerItems map[string]string
 }
 
 type factoryObserveFailing struct {

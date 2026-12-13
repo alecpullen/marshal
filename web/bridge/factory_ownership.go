@@ -119,7 +119,12 @@ func (f *Fleet) factoryRestoreRoute(a Agent) json.RawMessage {
 	if err != nil || len(item.Approvals) == 0 {
 		return nil
 	}
-	return factoryWorkerRoute(factoryApprovedRoute(item.Approvals[len(item.Approvals)-1].Config, a.FactoryRole), a.FactoryRole)
+	approval := item.Approvals[len(item.Approvals)-1]
+	route := factoryApprovedRoute(approval.Config, a.FactoryRole)
+	if a.FactoryRole == "reviewer" {
+		route = factoryReviewerRouteFor(item, approval.Revision, 0, approval.Config)
+	}
+	return factoryWorkerRoute(route, a.FactoryRole)
 }
 
 // reattachFactoryWorker brings an exact persisted, unparked factory worker back
@@ -286,9 +291,8 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		return FactoryWorker{}, ErrFactoryConflict
 	}
 	if f.git != nil {
-		_, _, branch, _, err := newFactoryGit(f).state(ctx, a.Project)
-		if err != nil || branch != item.Branch {
-			return FactoryWorker{}, fmt.Errorf("%w: retained checkout branch unconfirmed", ErrFactoryConflict)
+		if err := f.confirmRetainedFactoryCheckout(ctx, a.Project, previous.Role, item.Branch); err != nil {
+			return FactoryWorker{}, err
 		}
 	}
 	child, err := f.newRuntime(a)
@@ -341,14 +345,49 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		}
 		return FactoryWorker{}, err
 	}
+	// Past this point the concurrency slot and the runtime are the fresh
+	// worker's, and every failure below has to give them back: a session the
+	// agent refused, an identity it could not confirm, or an agent record that
+	// could not be written would otherwise leave a slot held and a process
+	// running for a worker nothing owns. The retained checkout stays the
+	// item's, exactly as it does for a worker the fleet stops for a retry.
+	//
+	// The compute goes back too, not only the bookkeeping. releaseAgent detaches
+	// a child rather than ending it, and a detached container keeps running
+	// under its own name — which this method refuses to start over ("previous
+	// container still running"), so one refused fresh resume would block every
+	// later retry of that worker until someone removed its container by hand.
+	// The stop is confirmed for the same reason a failed attested resume's is
+	// (restoreSession above): the retry reads the container list as its
+	// evidence that nothing survived.
+	succeeded := false
+	defer func() {
+		if succeeded {
+			return
+		}
+		if err := f.stopFactoryRuntimeForRetry(rt, a); err != nil {
+			if rt == nil || rt.child == nil {
+				// Nothing was started, so there is no process to stop: only the
+				// slot this resume took has to go back.
+				f.releaseAgent(a.ID, false)
+				return
+			}
+			// The stop could not be confirmed. The runtime stays tracked and its
+			// slot stays held, because a process that may still be alive is not
+			// a slot the factory may hand to anything else; a later stop reaches
+			// the runtime through the bookkeeping this leaves in place.
+			slog.Default().Warn("webbridge: a refused fresh resume could not stop its runtime",
+				"agent", a.ID, "err", err)
+		}
+	}()
 	cwd, err := rt.agentPath(a.Project)
 	if err != nil {
 		return FactoryWorker{}, err
 	}
-	conf := item.Approvals[len(item.Approvals)-1].Config
+	conf := approval.Config
 	mode, auto, route := "act", conf.ImplementerAuto, conf.ImplementerRouting
 	if previous.Role == "reviewer" {
-		mode, auto, route = "ask", false, conf.ReviewerRouting
+		mode, auto, route = "ask", false, factoryReviewerRouteFor(item, approval.Revision, 0, conf)
 	}
 	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": map[string]any{"mode": mode, "auto": auto}}
 	if route = factoryWorkerRoute(route, previous.Role); len(route) > 0 {
@@ -384,5 +423,55 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	previous.SessionID = result.SessionID
 	previous.ApprovalRevision = approval.Revision
 	previous.Subagents = subagents
+	succeeded = true
 	return previous, nil
+}
+
+// confirmRetainedFactoryCheckout confirms the checkout a fresh resume retains
+// is still the one the factory owns for this role. It reads the checkout and
+// changes nothing.
+//
+// The branch is the implementer's ownership evidence: its checkout must be on
+// the item's branch, and one on another branch, detached or unreadable is not
+// the factory's to resume. A reviewer owns no branch. SpawnFactoryWorker cuts
+// its checkout at the round's head, a commit, which leaves HEAD detached, and
+// nothing moves it afterwards: the review effect refuses a checkout whose head
+// moved rather than moving it (factoryWorkers.Execute), and Seed, Publish,
+// Restack and MergeTarget are the implementer's alone. A reviewer's checkout is
+// therefore confirmed as a readable checkout with a detached HEAD. One put on
+// a branch by hand was moved outside factory ownership, and is refused exactly
+// as an implementer's off-branch checkout is.
+func (f *Fleet) confirmRetainedFactoryCheckout(ctx context.Context, dir, role, branch string) error {
+	g := newFactoryGit(f)
+	head, err := g.git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("%w: retained checkout HEAD unreadable: %v", ErrFactoryConflict, err)
+	}
+	if _, err := g.git(ctx, dir, "rev-parse", "HEAD^{tree}"); err != nil {
+		return fmt.Errorf("%w: retained checkout tree unreadable: %v", ErrFactoryConflict, err)
+	}
+	// A checkout is a working tree as well: the status read fails in a bare
+	// repository, which resolves HEAD and its tree but has nothing to resume a
+	// worker into. What the tree holds is not judged here; a fresh resume
+	// continues the work the retained checkout already carries.
+	if _, err := g.git(ctx, dir, "status", "--porcelain", "--untracked-files=all"); err != nil {
+		return fmt.Errorf("%w: retained checkout working tree unreadable: %v", ErrFactoryConflict, err)
+	}
+	// symbolic-ref exits non-zero when HEAD is not a symbolic ref, which a
+	// detached HEAD is not; a checkout the three reads above resolved leaves no
+	// other reason for it to fail.
+	current, branchErr := g.git(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if role == "reviewer" {
+		if branchErr == nil {
+			return fmt.Errorf("%w: retained reviewer checkout is on branch %s, not detached", ErrFactoryConflict, current)
+		}
+		return nil
+	}
+	if branchErr != nil {
+		return fmt.Errorf("%w: retained checkout branch unconfirmed: detached at %s, not on %s", ErrFactoryConflict, factorySeedShortSHA(head), branch)
+	}
+	if current != branch {
+		return fmt.Errorf("%w: retained checkout branch unconfirmed: on %s, not %s", ErrFactoryConflict, current, branch)
+	}
+	return nil
 }

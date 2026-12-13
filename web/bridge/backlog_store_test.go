@@ -157,8 +157,10 @@ func TestBacklogStoreReplaysAfterRestart(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, backlogLockName)); !os.IsNotExist(err) {
-		t.Fatalf("close left the ownership lock: %v", err)
+	// Released, not removed: on Unix the kernel's flock is the ownership and
+	// the lock file stays in place.
+	if lockHeld(t, filepath.Join(dir, backlogLockName)) {
+		t.Fatal("close left the ownership lock held")
 	}
 	// The store is private to the user: no group or other access at all.
 	for path, want := range map[string]os.FileMode{dir: 0700, backlogTestJournalPath(dir): 0600} {

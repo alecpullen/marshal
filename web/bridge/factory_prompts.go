@@ -698,6 +698,11 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	a := item.Approvals[len(item.Approvals)-1]
 	var b strings.Builder
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\nApproved spec:\n%s\n", effect.ID, item.Title, a.Plan, a.Spec)
+	// A review is built from the approved plan, the spec, the round's base and
+	// head, the reviewer's instructions and this approval's earlier findings —
+	// and from nothing the checks produce. No CI state, check name or log tail
+	// reaches it (design C3, finding 3), which is what lets the factory start a
+	// reviewer on the pushed head while those checks are still running.
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))

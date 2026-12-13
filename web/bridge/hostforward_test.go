@@ -3,6 +3,7 @@ package bridge
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -680,5 +682,131 @@ func TestAForwardStreams(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the first event did not arrive before the host wrote the second")
+	}
+}
+
+// TestHostForwardShutdownCancelsEventStream proves a forwarded stream ends
+// when the service context is canceled, the upstream request is canceled with
+// it, and an ordinary forwarded request still completes.
+func TestHostForwardShutdownCancelsEventStream(t *testing.T) {
+	shutdownCtx, stop := context.WithCancel(context.Background())
+	s := NewServer(testFleet(t))
+	s.SetStreamShutdown(shutdownCtx)
+
+	upstreamCanceled := make(chan struct{})
+	finiteStarted := make(chan struct{})
+	finiteRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	tunnel := newFakeTunnel(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, ": connected\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			close(upstreamCanceled)
+		case "/api/agents":
+			close(finiteStarted)
+			<-finiteRelease
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		default:
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		}
+	}))
+	reportHosts(t, s, liveHost("box", tunnel.socket))
+
+	ts := httptest.NewServer(s)
+	t.Cleanup(ts.Close)
+	t.Cleanup(stop)
+	t.Cleanup(func() { releaseOnce.Do(func() { close(finiteRelease) }) })
+
+	finiteDone := make(chan int, 1)
+	go func() {
+		resp, err := ts.Client().Get(ts.URL + hostForwardPrefix + "box/api/agents")
+		if err != nil {
+			finiteDone <- -1
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		finiteDone <- resp.StatusCode
+	}()
+	select {
+	case <-finiteStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the ordinary forwarded request did not enter its handler")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+hostForwardPrefix+"box/api/events", nil)
+	if err != nil {
+		t.Fatalf("new forwarded stream request: %v", err)
+	}
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("open forwarded stream: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("forwarded stream status = %d, want 200", resp.StatusCode)
+	}
+	rd := bufio.NewReader(resp.Body)
+	if got := readSSELineWithDeadline(t, rd); got != ": connected\n" {
+		t.Fatalf("first line = %q, want %q", got, ": connected\n")
+	}
+
+	stop()
+	assertSSEEOF(t, rd)
+	select {
+	case <-upstreamCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the upstream request was not canceled")
+	}
+
+	select {
+	case code := <-finiteDone:
+		t.Fatalf("ordinary forwarded request ended before release with %d", code)
+	default:
+	}
+	releaseOnce.Do(func() { close(finiteRelease) })
+	select {
+	case code := <-finiteDone:
+		if code != http.StatusOK {
+			t.Fatalf("ordinary forwarded request after shutdown = %d, want 200", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the ordinary forwarded request did not finish after release")
+	}
+}
+
+func TestForwardedEventRouteMatcher(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		raw    string
+		want   bool
+	}{
+		{"events", http.MethodGet, "api/events", true},
+		{"shell events", http.MethodGet, "api/workspaces/w/shell/t/events", true},
+		{"build events", http.MethodGet, "api/workspaces/w/builds/12/events", true},
+		{"escaped ids", http.MethodGet, "api/workspaces/w%2Fx/shell/t%2Fy/events", true},
+		{"post is not an event stream", http.MethodPost, "api/events", false},
+		{"events suffix", http.MethodGet, "api/events/extra", false},
+		{"events trailing slash", http.MethodGet, "api/events/", false},
+		{"escaped suffix", http.MethodGet, "api/events%2Fextra", false},
+		{"shell suffix", http.MethodGet, "api/workspaces/w/shell/t/events/extra", false},
+		{"build suffix", http.MethodGet, "api/workspaces/w/builds/12/events/extra", false},
+		{"empty shell id", http.MethodGet, "api/workspaces/w/shell//events", false},
+		{"empty name", http.MethodGet, "api/workspaces//shell/t/events", false},
+		{"wrong middle", http.MethodGet, "api/workspaces/w/status/t/events", false},
+		{"wrong count", http.MethodGet, "api/workspaces/w/shell", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := forwardedEventRoute(tc.method, hopPath{path: tc.raw, raw: tc.raw})
+			if got != tc.want {
+				t.Fatalf("forwardedEventRoute(%s, %q) = %v, want %v", tc.method, tc.raw, got, tc.want)
+			}
+		})
 	}
 }

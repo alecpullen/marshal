@@ -184,3 +184,29 @@ func factoryCIWaitNoted(i FactoryItem, since time.Time) bool {
 	}
 	return false
 }
+
+// factoryNoteChecksWait journals, once per pushed head, that the checks are
+// taking longer than the item's wait allowance. Slow checks are a wait the
+// factory keeps itself, reading the forge on its own cadence until they finish:
+// nothing here is a question for a person, and the item stays where it is.
+//
+// The wait is the checks of the head the item last pushed — a publish, or a
+// restack that published the rebased head — so it is counted from that step and
+// not from an earlier one, which would spend the whole wait before the checks
+// of a head pushed a moment ago could even start.
+func factoryNoteChecksWait(i *FactoryItem, r FactoryRound, conf FactoryConfig, now time.Time) {
+	if i == nil || conf.CIWaitSeconds <= 0 {
+		return
+	}
+	since := r.StartedAt
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		if e := i.Effects[n]; e.Kind == "publish" || (e.Kind == "restack" && !factoryRestackRepair(&e) && (e.Outcome == nil || e.Outcome.Error == "")) {
+			since = e.CreatedAt
+			break
+		}
+	}
+	if since.IsZero() || now.Sub(since) < time.Duration(conf.CIWaitSeconds)*time.Second || factoryCIWaitNoted(*i, since) {
+		return
+	}
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventCIWait, Message: "required checks are still pending; the factory keeps reading them and carries on when they finish"})
+}

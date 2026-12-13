@@ -973,30 +973,26 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 						conflictRepair = conflictTarget
 						break
 					}
-					i.State = "checking"
 					if factoryStackedConflictPersists(i, observed) {
 						factoryDecision(&i, "restack_conflict", factoryStackedConflictReason(i, observed), now)
 						return i, nil, nil
 					}
-					// The wait is for the checks of the head the item last pushed:
-					// a publish, or a restack that published the rebased head.
-					// Counting from an earlier publish would spend the whole wait
-					// before the checks of a head pushed a moment ago could start.
-					since := r.StartedAt
-					for n := len(i.Effects) - 1; n >= 0; n-- {
-						if e := i.Effects[n]; e.Kind == "publish" || (e.Kind == "restack" && !factoryRestackRepair(&e) && (e.Outcome == nil || e.Outcome.Error == "")) {
-							since = e.CreatedAt
-							break
-						}
+					if factoryReviewCarried(i) {
+						// The restack replayed the reviewed patches onto the new
+						// base, so the review the item already had describes this
+						// head and nothing is reviewed again: readiness waits on
+						// the checks alone (spec §4.3).
+						i.State = "checking"
+						factoryNoteChecksWait(&i, *r, conf, now)
+						return i, nil, nil
 					}
-					if !since.IsZero() && now.Sub(since) >= time.Duration(conf.CIWaitSeconds)*time.Second && !factoryCIWaitNoted(i, since) {
-						// Slow checks are a wait the factory keeps itself, reading
-						// the forge on its own cadence until they finish: nothing
-						// here is a question for a person. The journal says the
-						// wait is long, once, and the item stays in checking.
-						i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventCIWait, Message: "required checks are still pending; the factory keeps reading them and carries on when they finish"})
-					}
-					return i, nil, nil
+					// The reviewer reads the round's diff and the plan, and never
+					// the checks (design C3, finding 3), so it starts on the head
+					// the factory just pushed: from here the review's time and the
+					// checks' run beside each other rather than one after the
+					// other (design C3, decision 1).
+					kind = "spawn"
+					role = "reviewer"
 				default:
 					// The reason is shared with factoryStopCause, which classifies
 					// it as `checks_blocked`: a cancelled, skipped or timed-out
@@ -1006,21 +1002,92 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 					return i, nil, nil
 				}
 			} else {
-				if len(i.Rounds) > 0 {
-					r := i.Rounds[len(i.Rounds)-1]
-					if r.Review != nil && r.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && r.Review.Outcome == "complete" && factoryRoundReviewClears(i, r) && factoryRoundCIState(i, r) == "passed" {
-						kind = "set_ready"
-					} else {
-						if r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
-							kind = "spawn"
-							role = "implementer"
-						} else {
-							kind = "resume"
-							role = "implementer"
-						}
-					}
-				} else {
+				if len(i.Rounds) == 0 {
 					return i, nil, fmt.Errorf("factory: no round after reviewer park")
+				}
+				// The reviewer read this head while its checks were still running,
+				// so the round's evidence is copied here as it is after a publish:
+				// the join below is on what the forge says now, not on what it said
+				// when the reviewer started (design C3, decision 2).
+				r := &i.Rounds[len(i.Rounds)-1]
+				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
+					c := factoryCopy(*observed.CI)
+					r.CI = &c
+				}
+				conf := i.Approvals[len(i.Approvals)-1].Config
+				if r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
+					// The review and the checks answer the plan this round ran
+					// under, and that plan is no longer the item's: a replacement
+					// or an amendment supersedes both, so the item continues under
+					// the current approval instead of waiting on them.
+					if factoryImplementerRouteChanged(i) {
+						kind = "spawn"
+					} else {
+						kind = "resume"
+					}
+					role = "implementer"
+					break
+				}
+				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
+				ciState := "waiting"
+				if evidence {
+					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				}
+				// A delivery PR that conflicts with its target gets no workflow run
+				// from the forge, so the checks this join waits for would never
+				// come: the repair that merges the target is derived here, exactly
+				// as it is before the reviewer runs (spec §4.3). It is the one
+				// repair, and it carries the review's findings too.
+				if conflictTarget := factoryConflictTarget(i, observed); conflictTarget != "" {
+					kind = "resume"
+					role = "implementer"
+					conflictRepair = conflictTarget
+				} else {
+					switch ciState {
+					case "waiting":
+						if factoryStackedConflictPersists(i, observed) {
+							factoryDecision(&i, "restack_conflict", factoryStackedConflictReason(i, observed), now)
+							return i, nil, nil
+						}
+						// The review has reported and the checks have not: the item
+						// waits for them, and the one repair that follows carries both
+						// the findings and the failures (design C3, decisions 2 and 3).
+						// A repair started on the review alone would be followed by a
+						// second one answering the checks.
+						i.State = "checking"
+						factoryNoteChecksWait(&i, *r, conf, now)
+						return i, nil, nil
+					case "blocked", "unavailable":
+						// A required check that was cancelled, skipped or timed out is
+						// not a repair the implementer can make, and it is the same
+						// question it was before the reviewer ran: a person is told the
+						// one thing they can act on.
+						factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
+						return i, nil, nil
+					}
+					switch {
+					case ciState == "passed" && factoryRoundReviewed(i, *r):
+						// Both clear on the head the round stands on: nothing is left
+						// for a repair to answer.
+						kind = "set_ready"
+						role = ""
+					case factoryRoundReviewOfAnOlderHead(i, *r):
+						// The head moved while the reviewer was reading it, and no
+						// restack carried that review across: it describes a head the
+						// item has left, so it neither marks this one ready nor is
+						// repaired. The head the round stands on is reviewed instead
+						// (design C3, decision 4).
+						kind = "review"
+						role = "reviewer"
+					case r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i):
+						kind = "spawn"
+						role = "implementer"
+					default:
+						// A failed check, or findings a repair has to answer: one round
+						// answering both, exactly as the plan's repair turn always did.
+						kind = "resume"
+						role = "implementer"
+					}
 				}
 			}
 		case "review":
@@ -1562,6 +1629,27 @@ func factoryRoundReviewCovers(i FactoryItem, r FactoryRound) bool {
 	// A carried review saw the head the restack rebased from: the patch ids
 	// matched, which is what makes it the review of this head too.
 	return r.CarriedReviewFrom != "" && r.Review.HeadSHA == r.CarriedReviewFrom
+}
+
+// factoryRoundReviewOfAnOlderHead reports whether the round's review is a
+// complete review of a head the round has since left, which no restack carried
+// across (spec §4.3). The reviewer read one head while the item moved to
+// another, so the review describes work the item no longer stands on: it neither
+// marks the new head ready nor is what a repair answers (design C3, decision 4).
+func factoryRoundReviewOfAnOlderHead(i FactoryItem, r FactoryRound) bool {
+	rev := r.Review
+	if rev == nil || rev.Outcome != "complete" || rev.HeadSHA == "" || r.HeadSHA == "" {
+		return false
+	}
+	if rev.HeadSHA == r.HeadSHA || r.CarriedReviewFrom == rev.HeadSHA {
+		return false
+	}
+	if len(i.Approvals) > 0 && r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
+		// A review under an older approval is answered by the step that
+		// continues under the new one, not by reviewing the same head again.
+		return false
+	}
+	return true
 }
 
 // factoryRoundReviewClears reports whether the round's review leaves readiness

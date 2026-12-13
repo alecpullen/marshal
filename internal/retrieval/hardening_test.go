@@ -47,9 +47,10 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
 	// Warm the cache, then add a file while concurrent readers run. A reader
-	// must not fail, and one must not drop the row the cache already holds: the
-	// generation the cache stamps is the chunk rows (ChunkGeneration), so the
-	// state between the two writes is one a reader can legitimately stamp.
+	// must not fail and must not drop the row the cache already holds: the
+	// generation the cache stamps counts the rows that have a vector
+	// (VectorGeneration), so the state between the two writes is never one a
+	// reader stamps over embeddings it has not loaded.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -75,14 +76,10 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	put("b.go", []float32{0, 1})
 	wg.Wait()
 
-	// The new file is visible to a source built after the write. It is not
-	// visible to a cache that stamped the state between the chunk and the
-	// vector write: a vector-only write does not move the generation, which is
-	// the limitation the lexical-search plan records for this cache ("the
-	// vector-only-write case the semantic source's cache cannot see"). Both
-	// production call sites build a source per query, so that cache is cold at
-	// every query.
-	rows, err := NewSemanticSource(database, fakeEmbedder{}, pid).vectors()
+	// The warmed cache must see the file written while it was being read: the
+	// vector write moves the generation it stamped, so it reloads rather than
+	// keep a state it took before that embedding existed.
+	rows, err := src.vectors()
 	if err != nil {
 		t.Fatalf("vectors: %v", err)
 	}
@@ -91,6 +88,19 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 		files[r.FilePath] = true
 	}
 	if !files["a.go"] || !files["b.go"] {
-		t.Fatalf("vectors = %+v, want both files after the write", files)
+		t.Fatalf("warm cache = %+v, want both files after the write", files)
+	}
+
+	// A source built after the write agrees.
+	rows, err = NewSemanticSource(database, fakeEmbedder{}, pid).vectors()
+	if err != nil {
+		t.Fatalf("vectors: %v", err)
+	}
+	files = map[string]bool{}
+	for _, r := range rows {
+		files[r.FilePath] = true
+	}
+	if !files["a.go"] || !files["b.go"] {
+		t.Fatalf("fresh cache = %+v, want both files after the write", files)
 	}
 }

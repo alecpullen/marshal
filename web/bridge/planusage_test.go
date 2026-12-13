@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -165,5 +167,109 @@ func TestModelsUsageKeepsTheLastGoodReadingOnFailure(t *testing.T) {
 	}
 	if entry.AgeSeconds <= 60 {
 		t.Errorf("ageSeconds = %d, want the reading to have aged", entry.AgeSeconds)
+	}
+}
+
+// usageChildFleet is a fleet whose control agent and one running project child
+// are fakes the test answers for, with a session tracked on the child.
+func usageChildFleet(t *testing.T, now *time.Time) (*Server, *Fleet, *fakeAgent, *fakeAgent) {
+	t.Helper()
+	ctl := newFakeAgent()
+	f := ctlFleet(t, ctl)
+	f.clock = func() time.Time { return *now }
+	child := newFakeAgent()
+	f.newProjectChild = func(root, socket string) (*Child, error) {
+		return &Child{Transport: child}, nil
+	}
+	root := t.TempDir()
+	pc, err := f.projectChildFor(context.Background(), root)
+	if err != nil {
+		t.Fatalf("projectChildFor: %v", err)
+	}
+	pc.reg.TrackFleet("s-child", AgentPath(root))
+	return NewServer(f), f, ctl, child
+}
+
+// TestModelsUsageMergesACodexAChildAndAnOllamaTheControlAgent pins decision 2:
+// a reading a project child's sessions saw and one the control agent polled
+// both reach the Studio, and the child never polls — its call carries noPoll.
+func TestModelsUsageMergesACodexAChildAndAnOllamaTheControlAgent(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 5, 0, 0, time.UTC)
+	s, _, ctl, child := usageChildFleet(t, &now)
+	ctl.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{usageReading("ollama-cloud", "2026-12-13T10:04:00Z", 0.2)},
+	}
+	child.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{usageReading("codex", "2026-12-13T10:04:30Z", 0.5)},
+	}
+
+	rec := doReq(t, s, http.MethodGet, "/api/models/usage", nil, nil)
+	var got struct {
+		Providers []struct {
+			Provider string `json:"provider"`
+		} `json:"providers"`
+	}
+	decodeBody(t, rec, &got)
+	if len(got.Providers) != 2 {
+		t.Fatalf("providers = %+v, want the child's codex and the control's ollama", got.Providers)
+	}
+	if got.Providers[0].Provider != "codex" || got.Providers[1].Provider != "ollama-cloud" {
+		t.Fatalf("order = %+v, want codex then ollama-cloud", got.Providers)
+	}
+	calls := child.calls("config/provider_usage")
+	if len(calls) != 1 || !strings.Contains(calls[0], `"noPoll":true`) {
+		t.Fatalf("child calls = %v, want one asking from responses alone", calls)
+	}
+}
+
+// TestModelsUsageNewerReadingWins pins decision 1: of two readings for one
+// provider, the one observed later is the answer, whichever agent reported it.
+func TestModelsUsageNewerReadingWins(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 5, 0, 0, time.UTC)
+	s, _, ctl, child := usageChildFleet(t, &now)
+	ctl.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{usageReading("codex", "2026-12-13T10:04:30Z", 0.5)},
+	}
+	child.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{usageReading("codex", "2026-12-13T10:00:00Z", 0.1)},
+	}
+
+	rec := doReq(t, s, http.MethodGet, "/api/models/usage", nil, nil)
+	var got struct {
+		Providers []struct {
+			Windows []struct {
+				Used float64 `json:"used"`
+			} `json:"windows"`
+		} `json:"providers"`
+	}
+	decodeBody(t, rec, &got)
+	if len(got.Providers) != 1 {
+		t.Fatalf("providers = %+v, want one", got.Providers)
+	}
+	if used := got.Providers[0].Windows[0].Used; used != 0.5 {
+		t.Fatalf("used = %v, want the later reading's 0.5", used)
+	}
+}
+
+// TestModelsUsageSkipsAStoppedChild pins task 2: a child that is not running is
+// not called, because no session of its can have seen a response.
+func TestModelsUsageSkipsAStoppedChild(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 5, 0, 0, time.UTC)
+	s, f, ctl, child := usageChildFleet(t, &now)
+	ctl.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{usageReading("ollama-cloud", "2026-12-13T10:04:00Z", 0.2)},
+	}
+	f.projMu.Lock()
+	for _, pc := range f.projects {
+		pc.stop()
+	}
+	f.projMu.Unlock()
+
+	rec := doReq(t, s, http.MethodGet, "/api/models/usage", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if calls := child.calls("config/provider_usage"); len(calls) != 0 {
+		t.Fatalf("a stopped child was asked %d times, want 0", len(calls))
 	}
 }

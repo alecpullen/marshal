@@ -190,6 +190,18 @@ func (f *Fleet) refreshPlanUsage(ctx context.Context) {
 		// provider's endpoint (decision 2).
 		return f.controlCall(ctx, "config/provider_usage", nil, true)
 	})
+	for _, target := range f.planUsageChildren() {
+		target := target
+		f.askPlanUsage(ctx, target.root, func(ctx context.Context) (json.RawMessage, error) {
+			// A project child answers from the readings its own sessions'
+			// responses carried and never polls, so a provider's limit is
+			// spent once per host rather than once per running child.
+			return target.child.Request(ctx, "config/provider_usage", map[string]any{
+				"sessionId": target.sessionID,
+				"noPoll":    true,
+			})
+		})
+	}
 }
 
 // askPlanUsage asks one agent and merges its answer, or records its failure
@@ -212,6 +224,56 @@ func (f *Fleet) askPlanUsage(ctx context.Context, agent string, ask func(context
 		return
 	}
 	f.planUsage.record(agent, answer)
+}
+
+// planUsageChild is one running project child and a session to ask it through.
+type planUsageChild struct {
+	root      string
+	child     *Child
+	sessionID string
+}
+
+// planUsageChildren lists the running project children, sorted by root so the
+// ask order is stable. A stopped child is not called (task 2): it has no
+// sessions whose responses could have carried a reading.
+func (f *Fleet) planUsageChildren() []planUsageChild {
+	f.projMu.Lock()
+	children := make([]*projectChild, 0, len(f.projects))
+	for _, pc := range f.projects {
+		children = append(children, pc)
+	}
+	f.projMu.Unlock()
+
+	out := make([]planUsageChild, 0, len(children))
+	for _, pc := range children {
+		pc.mu.Lock()
+		child, reg := pc.child, pc.reg
+		pc.mu.Unlock()
+		if child == nil || reg == nil {
+			continue
+		}
+		sessionID, ok := firstSession(reg.Sessions())
+		if !ok {
+			// A child with no session has no response reading to answer with.
+			continue
+		}
+		out = append(out, planUsageChild{root: pc.root, child: child, sessionID: sessionID})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].root < out[j].root })
+	return out
+}
+
+// firstSession names one of the sessions a child tracks, in a stable order.
+func firstSession(sessions map[string]sessionInfo) (string, bool) {
+	if len(sessions) == 0 {
+		return "", false
+	}
+	ids := make([]string, 0, len(sessions))
+	for id := range sessions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids[0], true
 }
 
 // PlanUsage answers what this host's agents have reported, asking them first

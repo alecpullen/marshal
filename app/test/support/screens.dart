@@ -3338,6 +3338,23 @@ final screens = <ScreenCase>[
         kind: () => _floorPassStuck(state: kind),
     },
   ),
+  // A host a person has halted (factory-pause): the standing banner naming who
+  // and why, the resume control it carries, and the work a paused host holds.
+  ScreenCase(
+    name: 'floor · factory paused',
+    ready: () => _floorPaused(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorPaused(state: kind),
+    },
+  ),
+  // The same floor with the host running, where the pause control is offered.
+  ScreenCase(
+    name: 'floor · factory running',
+    ready: () => _floorRunning(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorRunning(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'edges sheet',
     ready: () => _edgesSheet(),
@@ -9053,6 +9070,9 @@ FloorModel _floorModel({
   List<HealthRow> health = const [],
   List<contract.FactoryQueueNext>? queueNext,
   int? queueFree,
+  bool paused = false,
+  String pausedBy = '',
+  String pausedReason = '',
 }) {
   final planItem = factoryItem(
     id: 'wo-15',
@@ -9405,6 +9425,9 @@ FloorModel _floorModel({
     ),
     selectedItemId: multiPrItem.id,
     health: health,
+    paused: paused,
+    pausedBy: pausedBy,
+    pausedReason: pausedReason,
   );
   assert(floor.rack.length == 4);
   return floor;
@@ -9984,6 +10007,7 @@ Widget _floorWith(
   Map<String, bool>? foldOverrides,
   bool pinned = false,
   bool itemBuilder = false,
+  bool pauseWired = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
@@ -10012,6 +10036,10 @@ Widget _floorWith(
   onCloseOrder: () {},
   onRetry: () {},
   onNewWorkOrder: () {},
+  // A paused floor offers resuming, and an unpaused one pausing; a fixture that
+  // is about the pause wires both so the controls are drawn.
+  onPause: pauseWired ? (_) async {} : null,
+  onResume: pauseWired ? (_) async {} : null,
   onSelectOrder: (_, _) {},
   onSelectProject: (_) {},
   onSelectHost: (_) {},
@@ -10194,6 +10222,24 @@ Widget _floorTimeline({StateKind? state}) {
     onRetry: () {},
   );
 }
+
+/// The Floor while a person has halted the factory (factory-pause): the banner
+/// naming who and why, the resume control beside it, and the work-starting
+/// action of a paused host.
+Widget _floorPaused({StateKind? state}) => _floorWith(
+  _floorModel(
+    paused: true,
+    pausedBy: 'operator',
+    pausedReason: 'the forge is rate limiting',
+  ),
+  state: state,
+  pauseWired: true,
+);
+
+/// The Floor reading a host that is not paused, where the pause control is what
+/// a person reaches for.
+Widget _floorRunning({StateKind? state}) =>
+    _floorWith(_floorModel(), state: state, pauseWired: true);
 
 /// The children an implementer reports, as its card lists them: a failed child
 /// first, one that finished and was merged, and two still running with the

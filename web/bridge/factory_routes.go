@@ -1,6 +1,134 @@
 package bridge
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// factoryRouteFilter narrows which items a bulk route change reaches.
+type factoryRouteFilter struct {
+	ProjectRoot string
+	ItemIDs     []string
+}
+
+// ChangeRoutes re-points the routes one request names on every in-scope item.
+//
+// It is a fan-out of independent durable writes, not a transaction: an item
+// that cannot be written is refused on its own and the rest still change.
+// A turn that is already running keeps the route it started with, because the
+// new approval revision is read when the item next prepares a step, and a
+// pending decision stays pending so the person still answers what they were
+// asked.
+func (c *FactoryController) ChangeRoutes(sel factoryRouteSelection, f factoryRouteFilter, requestID, reason string) contract.FactoryRouteChangeResult {
+	out := contract.FactoryRouteChangeResult{Results: []contract.FactoryRouteChange{}}
+	if c == nil || c.store == nil {
+		return out
+	}
+	named := make(map[string]bool, len(f.ItemIDs))
+	for _, id := range f.ItemIDs {
+		named[strings.TrimSpace(id)] = true
+	}
+	items := c.Items()
+	sort.Slice(items, func(a, b int) bool { return items[a].ID < items[b].ID })
+	now := c.now()
+	for _, item := range items {
+		change := factoryRouteChangeFor(c, item, sel, f, named, now)
+		switch change.Outcome {
+		case contract.FactoryRouteChanged:
+			out.Changed++
+		case contract.FactoryRouteUnchanged:
+			out.Unchanged++
+		case contract.FactoryRouteRefused:
+			out.Refused++
+		default:
+			out.Skipped++
+		}
+		out.Results = append(out.Results, change)
+	}
+	return out
+}
+
+// factoryRouteChangeFor decides one item's outcome and, when it changes,
+// writes it.
+func factoryRouteChangeFor(c *FactoryController, item FactoryItem, sel factoryRouteSelection, f factoryRouteFilter, named map[string]bool, now time.Time) contract.FactoryRouteChange {
+	skip := func(why string) contract.FactoryRouteChange {
+		return contract.FactoryRouteChange{ItemID: item.ID, Outcome: contract.FactoryRouteSkipped, Error: why}
+	}
+	if f.ProjectRoot != "" && item.ProjectRoot != f.ProjectRoot {
+		return skip("the item belongs to another project")
+	}
+	if len(named) > 0 && !named[item.ID] {
+		return skip("the item is not one of the items named")
+	}
+	if !factoryOwnsState(item.State) {
+		return skip("the item has ended")
+	}
+	if item.State == "stopping" {
+		return skip("the item is stopping")
+	}
+	if len(item.Approvals) == 0 {
+		return skip("the item has no approval to change")
+	}
+	if last := factoryLastEffect(item); last != nil && last.Status == "uncertain" {
+		return contract.FactoryRouteChange{
+			ItemID:  item.ID,
+			Outcome: contract.FactoryRouteRefused,
+			Error:   factoryUnsettledEffectText(last, "retry"),
+		}
+	}
+	approval, changed, err := factoryRouteApproval(item, sel, now)
+	if err != nil {
+		return contract.FactoryRouteChange{ItemID: item.ID, Outcome: contract.FactoryRouteRefused, Error: err.Error()}
+	}
+	if !changed {
+		last := item.Approvals[len(item.Approvals)-1]
+		return contract.FactoryRouteChange{
+			ItemID:   item.ID,
+			Outcome:  contract.FactoryRouteUnchanged,
+			Roles:    factoryRouteRoleChanges(last.Config, last.Config),
+			Revision: last.Revision,
+		}
+	}
+	roles := factoryRouteRoleChanges(item.Approvals[len(item.Approvals)-1].Config, approval.Config)
+	saved, err := c.internalUpdate(item, "routes", func(dst *FactoryItem) error {
+		if len(dst.Approvals) == 0 {
+			return fmt.Errorf("%w: no approved configuration to change", errFactoryConfig)
+		}
+		previous := dst.Approvals[len(dst.Approvals)-1]
+		next := approval
+		next.Revision = uint64(len(dst.Approvals) + 1)
+		// The approved work is carried over, not re-derived: a route change
+		// moves a model, not what was approved.
+		next.EditSnapshot = factoryCloneSnapshot(previous.EditSnapshot)
+		next.ImplementerSubagents = previous.ImplementerSubagents
+		next.ReviewerSubagents = previous.ReviewerSubagents
+		dst.Approvals = append(dst.Approvals, next)
+		dst.History = append(dst.History, FactoryEvent{
+			At:      c.now(),
+			Kind:    "route_changed",
+			Message: factoryRouteChangeMessage(previous.Config, next.Config),
+		})
+		return nil
+	})
+	if err != nil {
+		why := "the route change could not be written"
+		if errors.Is(err, ErrFactoryConflict) {
+			why = "the item changed while the route update ran; try again"
+		}
+		return contract.FactoryRouteChange{ItemID: item.ID, Outcome: contract.FactoryRouteRefused, Error: why}
+	}
+	return contract.FactoryRouteChange{
+		ItemID:   item.ID,
+		Outcome:  contract.FactoryRouteChanged,
+		Roles:    roles,
+		Revision: saved.Approvals[len(saved.Approvals)-1].Revision,
+	}
+}
 
 // factoryUnsettledEffectText is the sentence for an effect whose outcome is not
 // settled. It restates, for this command, the text factory_controller.go's

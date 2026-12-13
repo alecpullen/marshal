@@ -16010,6 +16010,10 @@ class FactoryHostSettings {
     this.providerPools,
     this.providerBudgets,
     this.stackedEarlyStart,
+    this.paused,
+    this.pausedAt,
+    this.pausedBy,
+    this.pausedReason,
   });
 
   final int lanes;
@@ -16076,6 +16080,13 @@ class FactoryHostSettings {
   /// when absent, so a host settings file written before the field keeps its
   /// bytes.
   final bool? stackedEarlyStart;
+  /// Paused is a person's halt of the host's factory: no new step is prepared
+  /// into dispatch while it is set, and work already in flight settles
+  /// normally. PausedAt, PausedBy and PausedReason record the decision.
+  final bool? paused;
+  final String? pausedAt;
+  final String? pausedBy;
+  final String? pausedReason;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -16099,6 +16110,10 @@ class FactoryHostSettings {
         (value) => _object(value, FactoryProviderBudget.fromJson),
       ),
       stackedEarlyStart: json['stackedEarlyStart'] as bool?,
+      paused: json['paused'] as bool?,
+      pausedAt: json['pausedAt'] as String?,
+      pausedBy: json['pausedBy'] as String?,
+      pausedReason: json['pausedReason'] as String?,
     );
   }
 
@@ -16136,6 +16151,18 @@ class FactoryHostSettings {
     }
     if (stackedEarlyStart != null) {
       json['stackedEarlyStart'] = stackedEarlyStart;
+    }
+    if (paused != null) {
+      json['paused'] = paused;
+    }
+    if (pausedAt != null) {
+      json['pausedAt'] = pausedAt;
+    }
+    if (pausedBy != null) {
+      json['pausedBy'] = pausedBy;
+    }
+    if (pausedReason != null) {
+      json['pausedReason'] = pausedReason;
     }
     return json;
   }
@@ -16336,6 +16363,7 @@ class FactoryQueueStatus {
     required this.free,
     required this.next,
     required this.items,
+    required this.paused,
   });
 
   final int lanes;
@@ -16345,6 +16373,10 @@ class FactoryQueueStatus {
   final int free;
   final List<FactoryQueueNext> next;
   final List<FactoryQueueEntry> items;
+  /// Paused is true while a person has halted the host's factory. Lanes is
+  /// deliberately unchanged: pausing does not pretend the host has fewer
+  /// lanes, it just admits no new step.
+  final bool paused;
 
   factory FactoryQueueStatus.fromJson(Map<String, dynamic> json) {
     return FactoryQueueStatus(
@@ -16359,6 +16391,7 @@ class FactoryQueueStatus {
         json['items'],
         (value) => _object(value, FactoryQueueEntry.fromJson),
       ),
+      paused: json['paused'] as bool,
     );
   }
 
@@ -16373,6 +16406,7 @@ class FactoryQueueStatus {
     json['items'] = [
       for (final value in items) value.toJson(),
     ];
+    json['paused'] = paused;
     return json;
   }
 }
@@ -18094,6 +18128,49 @@ class FactoryUsageReport {
   }
 }
 
+/// FactoryPause is a person's halt of a host's factory: whether it is set, when
+/// it was set, who set it and why. It is nil on a health read when the factory
+/// is not paused.
+class FactoryPause {
+  const FactoryPause({
+    required this.paused,
+    this.at,
+    this.by,
+    this.reason,
+  });
+
+  final bool paused;
+  /// RFC3339, UTC
+  final String? at;
+  /// empty records "operator"
+  final String? by;
+  final String? reason;
+
+  factory FactoryPause.fromJson(Map<String, dynamic> json) {
+    return FactoryPause(
+      paused: json['paused'] as bool,
+      at: json['at'] as String?,
+      by: json['by'] as String?,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['paused'] = paused;
+    if (at != null) {
+      json['at'] = at;
+    }
+    if (by != null) {
+      json['by'] = by;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 /// FactoryWorkerProgress is how far a work item's implementer has got through
 /// the plan's tasks, as its retained checkout's own commits say.
 ///
@@ -18658,15 +18735,19 @@ class FactoryItemStatus {
 class FactoryHold {
   const FactoryHold({
     required this.reason,
+    this.detail,
     required this.step,
     this.drainID,
     this.provider,
     required this.until,
   });
 
-  /// Reason is a closed vocabulary: FactoryHoldDaemonUpdate or
-  /// FactoryHoldProviderLimit.
+  /// Reason is a closed vocabulary: FactoryHoldDaemonUpdate,
+  /// FactoryHoldProviderLimit or FactoryHoldPaused.
   final String reason;
+  /// Detail carries the person's words about a pause. Reason is a closed
+  /// vocabulary and cannot, so a person's reason and name go here.
+  final String? detail;
   /// Step is the kind of the journalled effect that waits (publish, implement,
   /// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
   final String step;
@@ -18682,6 +18763,7 @@ class FactoryHold {
   factory FactoryHold.fromJson(Map<String, dynamic> json) {
     return FactoryHold(
       reason: json['reason'] as String,
+      detail: json['detail'] as String?,
       step: json['step'] as String,
       drainID: json['drainId'] as String?,
       provider: json['provider'] as String?,
@@ -18692,6 +18774,9 @@ class FactoryHold {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['reason'] = reason;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
     json['step'] = step;
     if (drainID != null) {
       json['drainId'] = drainID;
@@ -18995,6 +19080,7 @@ class FactoryHealth {
     required this.lastErrorAt,
     required this.forgePausedTil,
     this.providerPauses,
+    this.pause,
     this.providerHolds,
     this.providerPools,
     required this.failingItems,
@@ -19034,6 +19120,10 @@ class FactoryHealth {
   /// is sent again when the pause lifts. Only pauses still in force are
   /// served, and none at all is omitted.
   final List<FactoryProviderPause>? providerPauses;
+  /// Pause is a person's halt of the host's factory, or nil when it is not
+  /// paused. It carries who set it and why, which the closed Scheduler
+  /// vocabulary cannot.
+  final FactoryPause? pause;
   /// ProviderHolds are the model providers a fresh plan reading holds the
   /// factory off before any turn fails: a window of their subscription is at
   /// or above the host's threshold, so no worker turn starts on them until it
@@ -19073,6 +19163,10 @@ class FactoryHealth {
         json['providerPauses'],
         (value) => _object(value, FactoryProviderPause.fromJson),
       ),
+      pause: _objectOrNull(
+        json['pause'],
+        FactoryPause.fromJson,
+      ),
       providerHolds: _listOrNull(
         json['providerHolds'],
         (value) => _object(value, FactoryProviderHold.fromJson),
@@ -19107,6 +19201,9 @@ class FactoryHealth {
       json['providerPauses'] = [
         for (final value in providerPauses!) value.toJson(),
       ];
+    }
+    if (pause != null) {
+      json['pause'] = pause!.toJson();
     }
     if (providerHolds != null) {
       json['providerHolds'] = [

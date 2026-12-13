@@ -2261,6 +2261,14 @@ type FactoryHostSettings struct {
 	// when absent, so a host settings file written before the field keeps its
 	// bytes.
 	StackedEarlyStart *bool `json:"stackedEarlyStart,omitempty"`
+
+	// Paused is a person's halt of the host's factory: no new step is prepared
+	// into dispatch while it is set, and work already in flight settles
+	// normally. PausedAt, PausedBy and PausedReason record the decision.
+	Paused       bool   `json:"paused,omitempty"`
+	PausedAt     string `json:"pausedAt,omitempty"`
+	PausedBy     string `json:"pausedBy,omitempty"`
+	PausedReason string `json:"pausedReason,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical
@@ -2341,6 +2349,10 @@ type FactoryQueueStatus struct {
 	Free  int                 `json:"free"`
 	Next  []FactoryQueueNext  `json:"next"`
 	Items []FactoryQueueEntry `json:"items"`
+	// Paused is true while a person has halted the host's factory. Lanes is
+	// deliberately unchanged: pausing does not pretend the host has fewer
+	// lanes, it just admits no new step.
+	Paused bool `json:"paused"`
 }
 
 // FactoryQueueNext is one item in the queue's claim order: the item that would

@@ -30,6 +30,11 @@ class _FactoryFlight {
   bool get active => done != null;
 }
 
+/// One host lifetime, work item and current implementer. A worker hint is
+/// scoped to all three: equal ids on two hosts, or a worker replaced on one,
+/// never borrow another's progress read.
+typedef _ProgressKey = (Host host, String itemId, String agentId);
+
 /// Every factory work item the app knows, per host (F6 decision 14).
 ///
 /// It is the one reader of the item list and the only poller: a screen
@@ -156,6 +161,21 @@ class FactoryStore extends ChangeNotifier {
   /// again: the item's version does not move while one turn commits task after
   /// task, so the count would otherwise freeze at the first read.
   static const _progressStale = Duration(seconds: 15);
+
+  /// A worker's activity is a hint to recheck committed tasks, not a count in
+  /// itself. Hints for one key in one fixed window become one progress read:
+  /// the window starts at the first hint, later hints only leave the key
+  /// dirty, and a key starts at most once a second. No more than two targeted
+  /// reads for one host run at once; the 15-second stale check above remains
+  /// the recovery when a hint is dropped by either limit.
+  static const _progressWindow = Duration(milliseconds: 250);
+  static const _progressInterval = Duration(seconds: 1);
+  static const _progressHostBudget = 2;
+
+  final _progressTimers = <_ProgressKey, Timer>{};
+  final _progressBusy = <_ProgressKey>{};
+  final _progressDirty = <_ProgressKey>{};
+  final _progressStarted = <_ProgressKey, DateTime>{};
 
   /// Whether [start] has been called: a host that appears after it is read at
   /// once, rather than at the next poll.
@@ -670,6 +690,84 @@ class FactoryStore extends ChangeNotifier {
       _progressing = false;
     }
     if (changed && !_disposed) notifyListeners();
+  }
+
+  /// One worker hint: activity, telemetry or todos from the implementer's
+  /// session. The first hint opens a fixed window; hints inside it only leave
+  /// the key dirty, so a burst never opens more than one read per window.
+  void _hintProgress(Host owner, String itemId, String agentId) {
+    if (_disposed || !_isLiveHost(owner)) return;
+    final key = (owner, itemId, agentId);
+    _progressDirty.add(key);
+    if (_progressTimers.containsKey(key)) return;
+    _progressTimers[key] = Timer(_progressWindow, () {
+      _progressTimers.remove(key);
+      if (_disposed || !_isLiveHost(owner)) return;
+      _drainProgressHints(owner);
+    });
+  }
+
+  /// Starts the dirty hints this host can run now. A key starts at most once
+  /// a second; a host has at most two targeted reads in flight. Keys held back
+  /// by either limit stay dirty for the next hint or the stale recovery.
+  void _drainProgressHints(Host owner) {
+    if (_disposed || !_isLiveHost(owner)) return;
+    var active = _progressBusy.where((key) => identical(key.$1, owner)).length;
+    for (final key in _progressDirty.toList()) {
+      if (active >= _progressHostBudget) break;
+      if (!identical(key.$1, owner)) continue;
+      final started = _progressStarted[key];
+      if (started != null && _now().difference(started) < _progressInterval) {
+        continue;
+      }
+      if (!_progressBusy.add(key)) continue;
+      active++;
+      _progressDirty.remove(key);
+      _progressStarted[key] = _now();
+      unawaited(_readHintedProgress(key));
+    }
+  }
+
+  /// Reads one hinted item's progress from the bridge. Only this answer may
+  /// change the count: a frame never supplies a completed task. The host
+  /// lifetime, list generation and implementer are checked again before the
+  /// answer is kept, so a worker replaced while the read ran cannot write into
+  /// another worker's progress.
+  Future<void> _readHintedProgress(_ProgressKey key) async {
+    final owner = key.$1;
+    final itemId = key.$2;
+    final agentId = key.$3;
+    final name = owner.name;
+    final generation = _generations[owner]?[_FactoryRead.items];
+    FactoryWorkerProgress? read;
+    try {
+      read = await owner.client.factoryWorkerProgress(itemId);
+    } catch (_) {
+      read = null;
+    }
+    _progressBusy.remove(key);
+    if (_disposed ||
+        !_isCurrentOwner(owner) ||
+        !_isCurrent(owner, _FactoryRead.items, generation ?? -1)) {
+      return;
+    }
+    final item = byId(name, itemId);
+    if (item == null ||
+        !_wantsProgress(item) ||
+        (item.state != 'implementing' && item.state != 'repairing') ||
+        !item.workers.any(
+          (worker) =>
+              worker.role == 'implementer' && worker.agentID == agentId,
+        )) {
+      return;
+    }
+    final cacheKey = _key(name, itemId);
+    final held = _progress[cacheKey];
+    final changed = held?.read?.known != read?.known ||
+        !listEquals(held?.read?.tasksDone, read?.tasksDone);
+    _progress[cacheKey] = (version: item.version, at: _now(), read: read);
+    if (changed && !_disposed) notifyListeners();
+    _drainProgressHints(owner);
   }
 
   /// Sends one command for [host]'s item and keeps what it answered.
@@ -1275,10 +1373,11 @@ class FactoryStore extends ChangeNotifier {
 
   /// Applies one frame from a host's shared stream.
   ///
-  /// Only a `factory_item` frame is ours. An ordinary change to a known item
-  /// names the one item to read; an unknown id, a resync, a gap or a replay
-  /// hole is a membership question and asks for one host snapshot. A replayed
-  /// or older version is already held and asks for nothing.
+  /// A `factory_item` frame names a changed item: an ordinary change reads
+  /// that one item, while an unknown id, a resync, a gap or a replay hole asks
+  /// for one host snapshot. Activity, telemetry and todos from an
+  /// implementer's session are hints to recheck that implementer's committed
+  /// tasks; every other kind belongs to another store.
   void _applyStreamEvent(Host owner, StreamEvent event) {
     if (_disposed || !_isLiveHost(owner)) return;
     final Object? decoded;
@@ -1288,7 +1387,47 @@ class FactoryStore extends ChangeNotifier {
       return;
     }
     if (decoded is! Map<String, dynamic>) return;
-    if (decoded['kind'] != DeltaKind.deltaFactoryItem.wire) return;
+    final kind = decoded['kind'];
+    if (kind == DeltaKind.deltaActivity.wire ||
+        kind == DeltaKind.deltaTelemetry.wire ||
+        kind == DeltaKind.deltaTodos.wire) {
+      _applyWorkerHint(owner, decoded);
+      return;
+    }
+    if (kind != DeltaKind.deltaFactoryItem.wire) return;
+    _applyFactoryItemDelta(owner, decoded);
+  }
+
+  /// Reads an implementer's activity frame as a hint for its own item only.
+  /// The classifier here is the fleet store's: a delta's session ID is the
+  /// agent row's ID, which for a factory worker is its agent ID. A session
+  /// from another agent, a reviewer, or a frame that does not parse is not a
+  /// hint and changes nothing.
+  void _applyWorkerHint(Host owner, Map<String, dynamic> decoded) {
+    final FleetDelta delta;
+    try {
+      delta = FleetDelta.fromJson(decoded);
+    } catch (_) {
+      return;
+    }
+    final session = delta.sessionID;
+    if (session.isEmpty) return;
+    for (final item in List.of(_items[owner.name] ?? const <FactoryItem>[])) {
+      if (!_wantsProgress(item)) continue;
+      if (item.state != 'implementing' && item.state != 'repairing') continue;
+      for (final worker in item.workers) {
+        if (worker.role == 'implementer' && worker.agentID == session) {
+          _hintProgress(owner, item.id, worker.agentID);
+          break;
+        }
+      }
+    }
+  }
+
+  /// Applies one `factory_item` frame: an ordinary change to a known item
+  /// reads that one item, and a membership question asks for a host snapshot.
+  /// A replayed or older version is already held and asks for nothing.
+  void _applyFactoryItemDelta(Host owner, Map<String, dynamic> decoded) {
     final FactoryItemDelta delta;
     try {
       delta = FactoryItemDelta.fromJson(decoded);
@@ -1502,6 +1641,28 @@ class FactoryStore extends ChangeNotifier {
     _generations.remove(owner);
     _commandGenerations.remove(owner);
     _progressPending.remove(owner);
+    _dropProgressHints(owner);
+  }
+
+  /// Cancels a host's pending hint windows and forgets its hint state. Reads
+  /// already in flight cannot be cancelled, but their answers are discarded
+  /// by the host and generation checks in [_readHintedProgress].
+  void _dropProgressHints(Host owner) {
+    for (final entry in _progressTimers.entries.toList()) {
+      if (identical(entry.key.$1, owner)) {
+        entry.value.cancel();
+        _progressTimers.remove(entry.key);
+      }
+    }
+    for (final key in _progressBusy.toList()) {
+      if (identical(key.$1, owner)) _progressBusy.remove(key);
+    }
+    for (final key in _progressDirty.toList()) {
+      if (identical(key.$1, owner)) _progressDirty.remove(key);
+    }
+    for (final key in _progressStarted.keys.toList()) {
+      if (identical(key.$1, owner)) _progressStarted.remove(key);
+    }
   }
 
   /// The registry changed: every host it lists has an item list, and a host it
@@ -1596,6 +1757,13 @@ class FactoryStore extends ChangeNotifier {
     _wanted.clear();
     _fetching.clear();
     _progressPending.clear();
+    for (final timer in _progressTimers.values) {
+      timer.cancel();
+    }
+    _progressTimers.clear();
+    _progressBusy.clear();
+    _progressDirty.clear();
+    _progressStarted.clear();
     for (final wiring in _streams.values) {
       wiring.dispose();
     }

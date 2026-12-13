@@ -90,6 +90,47 @@ void main() {
     );
   });
 
+  test('the first stream line starts one concurrent snapshot', () async {
+    final fixture = await fixtureWith();
+    fixture.serve('local', '/api/agents', [
+      agent().toJson(),
+    ], delay: const Duration(milliseconds: 400));
+    fixture.frames['local']!.write(': connected\n\n');
+
+    const routes = {
+      '/api/agents',
+      '/api/projects',
+      '/api/inbox',
+      '/api/budgets',
+      '/api/sessions/all',
+    };
+    List<String> snapshotRoutes() => [
+      for (final request in fixture.requests('local'))
+        if (routes.contains(request.uri)) request.uri,
+    ];
+    await eventually(() => snapshotRoutes().toSet().containsAll(routes));
+    expect(
+      fixture.store.agents(),
+      isEmpty,
+      reason: 'agents are still in flight',
+    );
+
+    await eventually(() => fixture.store.agents().isNotEmpty);
+    expect(snapshotRoutes(), unorderedEquals(routes));
+  });
+
+  test('a silent stream does not block the HTTP snapshot', () async {
+    final fixture = await fixtureWith();
+    await eventually(() => fixture.store.agents().isNotEmpty);
+    expect(fixture.store.reach('local'), HostReach.connecting);
+    expect(
+      fixture
+          .requests('local')
+          .where((request) => request.uri == '/api/agents'),
+      hasLength(1),
+    );
+  });
+
   test('an activity delta says what the agent is doing', () async {
     final fixture = await fixtureWith();
     await fixture.refresh();
@@ -546,6 +587,39 @@ void main() {
       7.0,
       reason: 'an answer read before a newer snapshot is not the current spend',
     );
+  });
+
+  test('a slow snapshot does not replace a newer budget report', () async {
+    final fixture = await fixtureWith();
+    fixture.frames['local']!.write(': connected\n\n');
+    await eventually(() => fixture.store.budgets('local') != null);
+
+    fixture.serve(
+      'local',
+      '/api/budgets',
+      report().toJson(),
+      delay: const Duration(milliseconds: 300),
+    );
+    int budgetReads() => fixture
+        .requests('local')
+        .where((request) => request.uri == '/api/budgets')
+        .length;
+    final before = budgetReads();
+    final snapshot = fixture.store.refresh('local');
+    await eventually(() => budgetReads() > before);
+
+    fixture.serve('local', '/api/budgets', report(spent: 7).toJson());
+    fixture.delta('local', {
+      'kind': 'budget',
+      'sessionId': 'a-1',
+      'scope': 'daily',
+      'spentUsd': 7.0,
+      'capUsd': 10.0,
+      'action': 'warn',
+    });
+    await eventually(() => fixture.store.budgets('local')?.daily.spentUSD == 7);
+    await snapshot;
+    expect(fixture.store.budgets('local')?.daily.spentUSD, 7);
   });
 
   test('an inbox delta replaces the queue', () async {

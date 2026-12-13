@@ -48,7 +48,7 @@ type FactoryItemStatus struct {
 	// with no drain in flight.
 	Held *FactoryHold `json:"held,omitempty"`
 	// WaitingOn is who has the item's next move, from a closed vocabulary:
-	// person, worker, checks, forge, need, lane, none.
+	// person, worker, checks, forge, need, lane, disk, none.
 	WaitingOn string `json:"waitingOn,omitempty"`
 	// WaitingSince is when the item began waiting on WaitingOn, or zero when
 	// it is not known.
@@ -72,7 +72,11 @@ const (
 	FactoryWaitingForge  = "forge"
 	FactoryWaitingNeed   = "need"
 	FactoryWaitingLane   = "lane"
-	FactoryWaitingNone   = "none"
+	// FactoryWaitingDisk is a factory spawn the host's free space held back:
+	// the state directory's filesystem is below the host's disk floor, so no
+	// new checkout is made until it is above it again.
+	FactoryWaitingDisk = "disk"
+	FactoryWaitingNone = "none"
 )
 
 // FactoryHoldDaemonUpdate is the hold a deploy puts on an item: the daemon is

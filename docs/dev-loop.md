@@ -542,7 +542,10 @@ mid-flight.
    ```
 
    The run builds the Studio into `share/marshal/studio` with `flutter build
-   web`, builds both binaries, writes the unit, enables and starts it.
+   web`, generates gzip sidecars for large JavaScript and WebAssembly files,
+   builds both binaries, writes the unit, enables and starts it. For a manual
+   Flutter build, run `sh scripts/compress-studio.sh share/marshal/studio`
+   from the repository root to generate the same sidecars.
    `--install` implies a start; no separate `start` is needed.
    `--dev-image` adds the agent image in the same run. This is the one path
    that still publishes in place, and it is only for a host with no unit: once

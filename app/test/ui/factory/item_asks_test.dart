@@ -11,6 +11,7 @@ import 'package:marshal_app/src/model/revision_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/factory/adopt_head_sheet.dart';
+import 'package:marshal_app/src/ui/factory/delivery_choice_sheet.dart';
 import 'package:marshal_app/src/ui/factory/item_asks.dart';
 import 'package:marshal_app/src/ui/factory/pulls_tab.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart';
@@ -1197,6 +1198,157 @@ void main() {
       'I rebased it by hand',
     );
   });
+
+  /// A delivery decision: the completion merged the delivery pull request,
+  /// and the person says what the continued run does next
+  /// (web/bridge/factory_controller.go).
+  FactoryDecision deliveryDecision() => FactoryDecision.fromJson({
+    'id': 'decision-10',
+    'kind': 'delivery_decision',
+    'question': '',
+    'reason': 'the completion merged delivery pull request #412',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T11:00:00Z',
+  });
+
+  test(
+    'a delivery choice posts its decision, its choice and its brief',
+    () async {
+      final subject = item(state: 'needs_input', pending: deliveryDecision());
+      final started = await start(subject);
+
+      await started.store.deliveryChoice(
+        'local',
+        subject.id,
+        'decision-10',
+        'new_pr',
+        brief: 'Add the docs',
+      );
+      var body = lastCommand(started.fixture);
+      expect(body['kind'], 'delivery_choice');
+      expect(
+        body['decisionId'],
+        'decision-10',
+        reason: 'the choice answers the decision the item is stopped on',
+      );
+      expect(body['delivery'], {'choice': 'new_pr', 'brief': 'Add the docs'});
+      expect(
+        body['expectedVersion'],
+        subject.version,
+        reason: 'the command names the version the person decided against',
+      );
+
+      // A choice with no brief sends no brief field: the wire's brief is optional.
+      await started.store.deliveryChoice(
+        'local',
+        subject.id,
+        'decision-10',
+        'finish',
+      );
+      body = lastCommand(started.fixture);
+      expect(body['delivery'], {'choice': 'finish'});
+    },
+  );
+
+  testWidgets(
+    'a delivery choice is finished at once, and the other two ask for a brief',
+    (tester) async {
+      final sent = <(String, String)>[];
+      await pumpKit(
+        tester,
+        ItemAsks(
+          item: WorkItemView.of(
+            'local',
+            item(state: 'needs_input', pending: deliveryDecision()),
+          ),
+          now: now,
+          onDeliveryChoice: (choice, brief) async => sent.add((choice, brief)),
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      // Finish is the card's one primary: it changes nothing on the forge, so
+      // it is sent at once with no brief.
+      expect(find.text(finishHereLabel), findsOneWidget);
+      expect(
+        tester.widget<Btn>(find.widgetWithText(Btn, finishHereLabel)).primary,
+        isTrue,
+      );
+      await tester.tap(find.text(finishHereLabel));
+      await tester.pumpAndSettle();
+      expect(sent, [('finish', '')]);
+
+      // The other two choices open the sheet for their brief, and send
+      // nothing until it does.
+      await tester.tap(find.text(newPullRequestLabel));
+      await tester.pumpAndSettle();
+      expect(find.byType(DeliveryChoiceSheet), findsOneWidget);
+      expect(
+        find.text(deliverySheetTitle(newPullRequestLabel)),
+        findsOneWidget,
+      );
+      expect(sent, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'a host that cannot answer a delivery choice draws none of them',
+    (tester) async {
+      await pumpKit(
+        tester,
+        ItemAsks(
+          item: WorkItemView.of(
+            'local',
+            item(state: 'needs_input', pending: deliveryDecision()),
+          ),
+          now: now,
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      expect(find.text(finishHereLabel), findsNothing);
+      expect(find.text(newPullRequestLabel), findsNothing);
+      expect(find.text(handOverLabel), findsNothing);
+      expect(
+        find.text('the completion merged delivery pull request #412'),
+        findsOneWidget,
+        reason: 'the bridge\u2019s own sentence is still the card\u2019s body',
+      );
+    },
+  );
+
+  testWidgets(
+    'a refused finish says the bridge\u2019s reason and is offered again',
+    (tester) async {
+      const refusal = 'the delivery pull request is still open';
+      await pumpKit(
+        tester,
+        ItemAsks(
+          item: WorkItemView.of(
+            'local',
+            item(state: 'needs_input', pending: deliveryDecision()),
+          ),
+          now: now,
+          onDeliveryChoice: (choice, brief) async => throw BridgeFailure(
+            409,
+            jsonEncode({'error': refusal, 'code': 'conflict'}),
+          ),
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      await tester.tap(find.text(finishHereLabel));
+      await tester.pumpAndSettle();
+
+      // The bridge's own words beneath the card, and the choice still there
+      // to take again (§7), as a refused adoption is.
+      expect(find.text(refusal), findsOneWidget);
+      expect(find.text(finishHereLabel), findsOneWidget);
+    },
+  );
 
   /// The thread of [subject] — the fixture item unless one is named — with
   /// [pulls], its Pull requests tab open.

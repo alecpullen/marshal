@@ -27,6 +27,7 @@ class FloorInspector extends StatefulWidget {
     this.onAnswer,
     this.onAccept,
     this.onAdoptHead,
+    this.onDeliveryChoice,
     this.onRetryWork,
     this.onReconcile,
     this.onComplete,
@@ -59,6 +60,11 @@ class FloorInspector extends StatefulWidget {
   /// reason. It is thrown to the card, as the acceptance is, so a refusal is
   /// shown there with the reason kept.
   final Future<void> Function(String reason)? onAdoptHead;
+
+  /// Says what the continued run does once its delivery pull request merged,
+  /// with the person's brief when the choice takes one. It is thrown to the
+  /// card or the sheet, as the adoption is, so a refusal is shown there.
+  final Future<void> Function(String choice, String brief)? onDeliveryChoice;
   final Future<void> Function(RecoveryChoice choice)? onRetryWork;
   final Future<void> Function({bool stopped})? onReconcile;
   final Future<void> Function()? onComplete;
@@ -162,6 +168,7 @@ class _FloorInspectorState extends State<FloorInspector> {
                   onAnswer: widget.onAnswer,
                   onAccept: widget.onAccept,
                   onAdoptHead: widget.onAdoptHead,
+                  onDeliveryChoice: widget.onDeliveryChoice,
                   onRetryWork: widget.onRetryWork,
                   onReconcile: widget.onReconcile,
                   onComplete: widget.onComplete,

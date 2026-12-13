@@ -61,6 +61,7 @@ class WorkItemScreen extends StatefulWidget {
     this.pullActionsFor,
     this.onAccept,
     this.onAdoptHead,
+    this.onDeliveryChoice,
   });
 
   final WorkItemView item;
@@ -165,6 +166,12 @@ class WorkItemScreen extends StatefulWidget {
   /// (`web/bridge/factory_adopt_head.go`). The decision it answers is the
   /// item's own, as the acceptance's is.
   final Future<void> Function(String reason)? onAdoptHead;
+
+  /// Says what the continued run does once its delivery pull request merged,
+  /// with the person's brief when the choice takes one
+  /// (`web/bridge/factory_controller.go`). The decision it answers is the
+  /// item's own, as the adoption's is.
+  final Future<void> Function(String choice, String brief)? onDeliveryChoice;
 
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
@@ -281,6 +288,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onDropNeed: widget.onDropNeed,
             onAccept: widget.onAccept,
             onAdoptHead: widget.onAdoptHead,
+            onDeliveryChoice: widget.onDeliveryChoice,
             // Stopping from an ask takes the same confirmation the header's
             // menu does: it is destructive either way (§9).
             onStop: widget.onStop == null ? null : () => _confirmStop(context),

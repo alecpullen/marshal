@@ -166,7 +166,7 @@ agent's `marshal` comes from the **container image**, not from the bridge's
 workspace containerises when a rootless runtime is present). The image is built
 from the marshal this run staged, and the helper reports it separately: a
 container that is already running keeps the image it was started with. A change
-under `app/` needs `--studio`, which runs `flutter build web` into
+under `app/` needs `--studio`, which runs `flutter build web --wasm` into
 `share/marshal/studio`: the daemon reads that directory on each request, so a
 Studio-only change needs `--studio --no-build --no-restart` — no relink, no
 stage, no restart, and no turn ended.

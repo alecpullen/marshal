@@ -314,6 +314,198 @@ void main() {
       await eventually(() => progressReads(fixture) == 3);
       expect(factory.progressOf('local', 'item-1')!.tasksDone, [1, 2]);
     });
+
+    test('replacement worker rejects old response', () async {
+      final (fixture, factory) = await start(state: 'implementing');
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [1],
+      });
+
+      await factory.refresh('local');
+      await eventually(
+        () => factory.progressOf('local', 'item-1')?.tasksDone?.single == 1,
+      );
+      expect(progressReads(fixture), 1);
+
+      // Hold a-1's next answer behind the worker replacement. The reply is
+      // chosen when the request arrives, so the later [3] route belongs to
+      // a-2's read only.
+      fixture.serve(
+        'local',
+        '/api/factory/items/item-1/progress',
+        {'itemId': 'item-1', 'known': true, 'tasksDone': [2]},
+        delay: const Duration(milliseconds: 250),
+      );
+      fixture.delta('local', {
+        'kind': 'telemetry',
+        'sessionId': 'a-1',
+        'todosDone': 1,
+        'todosTotal': 2,
+      });
+      await eventually(() => progressReads(fixture) == 2);
+
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [3],
+      });
+      final replacement = factoryItem(
+        id: 'item-1',
+        state: 'implementing',
+        plan: plan,
+        version: 2,
+        workers: [factoryWorker(agentId: 'a-2', role: 'implementer')],
+      );
+      fixture.bridges['local']!.reply(
+        'GET',
+        '/api/factory/items/item-1',
+        FakeReply(
+          200,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({'item': replacement.toJson()}),
+        ),
+      );
+      fixture.delta('local', {
+        'kind': 'factory_item',
+        'itemId': 'item-1',
+        'version': 2,
+      });
+
+      await eventually(
+        () => factory.byId('local', 'item-1')?.version == 2 &&
+            factory.progressOf('local', 'item-1')?.tasksDone?.single == 3,
+      );
+      fixture.clock.advance(const Duration(seconds: 16));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await settle();
+
+      expect(factory.progressOf('local', 'item-1')!.tasksDone, [3]);
+      expect(progressReads(fixture), 3);
+    });
+
+    test('busy hints cause one trailing read', () async {
+      final (fixture, factory) = await start(state: 'implementing');
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [1],
+      });
+
+      await factory.refresh('local');
+      await eventually(
+        () => factory.progressOf('local', 'item-1')?.tasksDone?.single == 1,
+      );
+      expect(progressReads(fixture), 1);
+
+      fixture.serve(
+        'local',
+        '/api/factory/items/item-1/progress',
+        {'itemId': 'item-1', 'known': true, 'tasksDone': [2]},
+        delay: const Duration(milliseconds: 400),
+      );
+      fixture.delta('local', {
+        'kind': 'telemetry',
+        'sessionId': 'a-1',
+        'todosDone': 1,
+        'todosTotal': 2,
+      });
+      await eventually(() => progressReads(fixture) == 2);
+
+      // Hints arriving while the key is busy leave it dirty once. Advancing
+      // the fixture clock past the rate window lets completion drain exactly
+      // one trailing read.
+      for (final kind in ['activity', 'telemetry', 'todos']) {
+        fixture.delta('local', {
+          'kind': kind,
+          'sessionId': 'a-1',
+          'activity': 'working',
+          'todosDone': 2,
+          'todosTotal': 2,
+        });
+      }
+      fixture.clock.advance(const Duration(seconds: 16));
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [3],
+      });
+
+      var lastReads = 0;
+      Object? lastTasks;
+      for (var i = 0; i < 200; i++) {
+        lastReads = progressReads(fixture);
+        lastTasks = factory.progressOf('local', 'item-1')?.tasksDone;
+        if (lastReads == 3 &&
+            factory.progressOf('local', 'item-1')?.tasksDone?.single == 3) {
+          break;
+        }
+        await pumpEventQueue();
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      if (lastReads != 3 ||
+          factory.progressOf('local', 'item-1')?.tasksDone?.single != 3) {
+        fail('busy hints: reads=$lastReads tasks=$lastTasks');
+      }
+      await settle();
+
+      expect(progressReads(fixture), 3);
+      expect(factory.progressOf('local', 'item-1')!.tasksDone, [3]);
+    });
+
+    test('host removal cancels progress', () async {
+      final (fixture, factory) = await start(state: 'implementing');
+      fixture.serve(
+        'local',
+        '/api/factory/items/item-1/progress',
+        {'itemId': 'item-1', 'known': true, 'tasksDone': [2]},
+        delay: const Duration(milliseconds: 250),
+      );
+
+      await factory.refresh('local');
+      await eventually(() => progressReads(fixture) == 1);
+      fixture.registry.forget('local');
+      fixture.clock.advance(const Duration(seconds: 16));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await settle();
+
+      expect(factory.progressOf('local', 'item-1'), isNull);
+      expect(progressReads(fixture), 1);
+    });
+
+    test('silent worker falls back', () async {
+      final (fixture, factory) = await start(state: 'implementing');
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [1],
+      });
+
+      await factory.refresh('local');
+      await eventually(
+        () => factory.progressOf('local', 'item-1')?.tasksDone?.single == 1,
+      );
+      expect(progressReads(fixture), 1);
+
+      fixture.serve(
+        'local',
+        '/api/factory/items/item-1/progress',
+        {'itemId': 'item-1', 'known': true, 'tasksDone': [2]},
+        delay: const Duration(milliseconds: 50),
+      );
+      fixture.clock.advance(const Duration(seconds: 16));
+      await factory.refresh('local');
+
+      await eventually(
+        () => progressReads(fixture) == 2 &&
+            factory.progressOf('local', 'item-1')?.tasksDone?.single == 2,
+      );
+      await settle();
+
+      expect(progressReads(fixture), 2);
+      expect(factory.progressOf('local', 'item-1')!.tasksDone, [2]);
+    });
   });
 
   test('a worker is not an independent agent', () async {

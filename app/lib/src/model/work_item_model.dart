@@ -7,6 +7,7 @@ import 'attention.dart';
 import 'inbox_model.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
+import 'provider_words.dart';
 import 'thread_ref.dart';
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
@@ -336,11 +337,45 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
       return 'The worker was parked while the item waits';
     case 'operator_attestation':
       return 'You said the worker had stopped';
+    case 'provider_limited':
+      return _providerLimitedSentence(
+        event.message,
+        DateTime.tryParse(event.at),
+      );
+    case 'provider_limit_settled':
+      final settled = _providerLimitFacts.firstMatch(event.message);
+      return settled == null
+          ? 'A model provider had refused the turn with a limit; it is sent '
+                'again'
+          : '${providerDisplayName(settled.group(1)!)} had refused the '
+                '${settled.group(2)} turn with a limit; it is sent again';
   }
   // A decision's kind reads as the title its card gives it (D3). One the table
   // does not name has no words of its own and keeps the bridge's.
   final copy = stopCopyOf(kind, '');
   return copy.title == failedAskTitle ? null : copy.title;
+}
+
+/// The provider and step a provider-limit history message names
+/// (`provider "ollama-cloud" limited the review turn, ...`).
+final _providerLimitFacts = RegExp(
+  r'provider "([^"]+)"[^"]*?(?:limited|refused) the (\w+) turn',
+);
+
+/// A turn a model provider's limit ended, in a sentence: which provider, which
+/// step, and until when the factory holds it. The bridge's own message stays
+/// beside it as the entry's detail.
+String _providerLimitedSentence(String message, DateTime? reference) {
+  final facts = _providerLimitFacts.firstMatch(message);
+  final until = RegExp(r'paused the provider until (\S+?) ')
+      .firstMatch(message);
+  final at = until == null ? null : DateTime.tryParse(until.group(1)!);
+  final tail = at == null
+      ? 'the factory sends the turn again when the limit lifts'
+      : 'the factory sends the turn again at ${localClockLabel(at, reference ?? at)}';
+  if (facts == null) return 'A model provider’s limit stopped the turn; $tail';
+  return '${providerDisplayName(facts.group(1)!)}’s limit stopped the '
+      '${facts.group(2)} turn; $tail';
 }
 
 /// The branch [item]'s pull request lands on, as its approved revision froze

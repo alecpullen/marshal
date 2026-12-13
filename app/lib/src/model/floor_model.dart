@@ -6,6 +6,7 @@ import 'dag_model.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'plan_progress.dart' show PlanTaskProgress;
+import 'provider_words.dart';
 import 'queue_model.dart' show QueueRow;
 import 'rack_model.dart';
 import 'thread_ref.dart';
@@ -238,6 +239,23 @@ List<HealthRow> factoryHealthRows(
         'GitHub',
         '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from GitHub. '
             'The factory keeps trying',
+      ),
+    );
+  }
+
+  // A paused model provider: its limit holds the turns on it, not the items,
+  // so the Floor says which provider, until when and in the provider's words.
+  // Only a pause still in force is drawn, so the row goes when the pause lifts.
+  for (final pause in health.providerPauses ?? const <FactoryProviderPause>[]) {
+    final until = DateTime.tryParse(pause.until);
+    if (until == null || !until.isAfter(now)) continue;
+    final reason = providerLimitWords(pause.reason);
+    rows.add(
+      HealthRow(
+        providerDisplayName(pause.provider),
+        'Paused until ${localClockLabel(until, now)}'
+        '${reason.isEmpty ? '' : ' — $reason'}',
+        value: 'paused',
       ),
     );
   }

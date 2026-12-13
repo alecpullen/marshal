@@ -567,7 +567,9 @@ void main() {
       int failingItems = 0,
       String waitingFor = '',
       String refused = '',
+      List<FactoryProviderPause>? providerPauses,
     }) => FactoryHealth(
+      providerPauses: providerPauses,
       scheduler: scheduler,
       lastPassAt: '2026-11-17T09:55:00Z',
       failures: failures,
@@ -618,6 +620,90 @@ void main() {
         contains(exactTimeLabel(DateTime.utc(2026, 11, 17, 10, 15))),
       );
     });
+
+    // A model provider's usage limit holds its turns: the Floor says which
+    // provider, until when and in the provider's own words.
+    String hhmm(DateTime at) {
+      final local = at.toLocal();
+      String two(int v) => v.toString().padLeft(2, '0');
+      return '${two(local.hour)}:${two(local.minute)}';
+    }
+
+    test('a paused provider names the time and the provider’s reason', () {
+      final until = now.add(const Duration(minutes: 70));
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPauses: [
+            FactoryProviderPause(
+              provider: 'ollama-cloud',
+              until: until.toIso8601String(),
+              reason:
+                  'HTTP 429: {"error":"you have reached your weekly usage '
+                  'limit, upgrade for higher limits"}',
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Ollama Cloud');
+      expect(
+        rows.single.description,
+        'Paused until ${hhmm(until)} — you have reached your weekly usage '
+        'limit, upgrade for higher limits',
+      );
+      expect(rows.single.value, 'paused');
+    });
+
+    test('a long or plain reason is clipped to a line', () {
+      final until = now.add(const Duration(minutes: 5));
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPauses: [
+            FactoryProviderPause(
+              provider: 'acme',
+              until: until.toIso8601String(),
+              reason: 'HTTP 429: ${'slow down ' * 40}\nsecond line',
+            ),
+          ],
+        ),
+        now,
+      );
+      final text = rows.single.description;
+      expect(text, endsWith('…'));
+      expect(text, isNot(contains('second line')));
+      expect(text.length, lessThan(130));
+    });
+
+    test(
+      'a pause that has lifted draws nothing, and no pauses draw nothing',
+      () {
+        expect(
+          factoryHealthRows(
+            'local',
+            health(
+              providerPauses: [
+                FactoryProviderPause(
+                  provider: 'ollama-cloud',
+                  until: now
+                      .subtract(const Duration(minutes: 1))
+                      .toIso8601String(),
+                  reason: 'HTTP 429: limit',
+                ),
+              ],
+            ),
+            now,
+          ),
+          isEmpty,
+        );
+        expect(
+          factoryHealthRows('local', health(providerPauses: []), now),
+          isEmpty,
+        );
+      },
+    );
 
     test('a pending restart names the command and what it waits for', () {
       final rows = factoryHealthRows(

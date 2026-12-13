@@ -226,6 +226,33 @@ void main() {
       );
     });
 
+    test('a provider limit says which provider stopped which turn', () {
+      final entry = entryOf(
+        'provider_limited',
+        'provider "ollama-cloud" limited the review turn, so the factory '
+            'paused the provider until 2026-12-14T01:10:00Z and sends the '
+            'turn again then: HTTP 429: weekly usage limit',
+      );
+      expect(
+        entry.text,
+        startsWith(
+          'Ollama Cloud’s limit stopped the review '
+          'turn; the factory sends the turn again at ',
+        ),
+      );
+      expect(entry.text, isNot(contains('provider "')));
+      expect(entry.detail, contains('HTTP 429'));
+      expect(
+        entryOf(
+          'provider_limit_settled',
+          'provider "ollama-cloud" refused the implement turn with a limit, '
+              'so the turn ended without an outcome to confirm',
+        ).text,
+        'Ollama Cloud had refused the implement turn with a limit; it is sent '
+        'again',
+      );
+    });
+
     test('an unknown kind keeps the bridge’s words', () {
       final entry = entryOf(
         'a_kind_from_a_newer_bridge',

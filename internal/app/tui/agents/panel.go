@@ -67,7 +67,19 @@ type Panel struct {
 	// active provider reports one (OAuth-backed providers). nil hides the
 	// quota line entirely.
 	quota *acpwire.Quota
+
+	// saveBlocked records why project config writes are currently blocked
+	// (empty clears it). While it is set the panel keeps the user's edits in
+	// the working config and reports the reason instead of writing a file
+	// the trust decision refuses.
+	saveBlocked string
 }
+
+// SetSaveBlocked records why project config writes are currently blocked, or
+// clears the block with an empty reason. It mirrors
+// settings.BrowserPanel.SetSaveBlocked so both surfaces obey the same trust
+// decision.
+func (p *Panel) SetSaveBlocked(reason string) { p.saveBlocked = reason }
 
 // SetQuota supplies the session's latest subscription quota reading. A nil
 // value hides the quota line, which is the normal case for providers that
@@ -186,20 +198,28 @@ func (p *Panel) matchedFields() []*settings.Field {
 	settings.SetFieldBuild(sddField, func() *settings.Frame { return settings.SDDFrame(p.state) })
 	fields = append(fields, sddField)
 
-	// Filter by query if non-empty.
+	// Filter by query if non-empty. A section header survives only when a
+	// matching row follows it: a divider over an empty section is noise, and
+	// with a filter applied most sections lose every row.
 	if query != "" {
-		var filtered []*settings.Field
+		var kept []*settings.Field
+		var pending *settings.Field // the header awaiting a matching row
 		for _, f := range fields {
 			if f.Kind == settings.KindHeader {
-				filtered = append(filtered, f)
+				pending = f
 				continue
 			}
 			haystack := settings.FieldID(f) + " " + settings.FieldTitle(f) + " " + settings.FieldDesc(f)
-			if len(fuzzy.Rank(query, []string{haystack})) > 0 {
-				filtered = append(filtered, f)
+			if len(fuzzy.Rank(query, []string{haystack})) == 0 {
+				continue
 			}
+			if pending != nil {
+				kept = append(kept, pending)
+				pending = nil
+			}
+			kept = append(kept, f)
 		}
-		fields = filtered
+		fields = kept
 	}
 
 	return fields
@@ -482,10 +502,9 @@ func (p *Panel) createCustomAgent(name string) error {
 	if _, exists := cfg.CustomAgents[name]; exists {
 		return fmt.Errorf("a custom agent named %q already exists", name)
 	}
-	if cfg.CustomAgents == nil {
-		cfg.CustomAgents = map[string]routing.CustomAgent{}
-	}
-	cfg.CustomAgents[name] = routing.CustomAgent{Name: name}
+	// Write through the state: StateCfg returns a copy, so assigning into a
+	// nil map on it faults (or, once allocated, leaves the state untouched).
+	settings.SetStateCustomAgent(p.state, name, routing.CustomAgent{Name: name})
 	p.pushFrame(p.customAgentFrame(name))
 	return nil
 }
@@ -604,9 +623,20 @@ func (p *Panel) Update(msg tea.Msg) tea.Cmd {
 
 // persistNow saves the working config to disk and emits a ChangedMsg
 // unconditionally. Used for picker commits and other explicit gestures.
+//
+// A blocked project config never reaches the writer: the edit stays in the
+// working config, the list carries the reason, and the change is reported as
+// blocked so the model can show the same explanation the browser does.
 func (p *Panel) persistNow() tea.Cmd {
 	cfg := settings.StateCfg(p.state)
 	sess := p.sess
+	blocked := p.saveBlocked
+	if blocked != "" {
+		p.activeList().ErrMsg = blocked
+		return func() tea.Msg {
+			return settings.ChangedMsg{Cfg: cfg, BlockedReason: blocked}
+		}
+	}
 	return func() tea.Msg {
 		if sess == nil {
 			return settings.ChangedMsg{Cfg: cfg, Receipts: nil}
@@ -623,15 +653,7 @@ func (p *Panel) maybePersist(inner tea.Cmd) tea.Cmd {
 	if !settings.FieldListCommitted(p.activeList()) {
 		return inner
 	}
-	cfg := settings.StateCfg(p.state)
-	sess := p.sess
-	changed := func() tea.Msg {
-		if sess == nil {
-			return settings.ChangedMsg{Cfg: cfg, Receipts: nil}
-		}
-		saveErr := sess.SaveProjectConfig(context.Background(), cfg)
-		return settings.ChangedMsg{Cfg: cfg, Receipts: nil, SaveErr: saveErr}
-	}
+	changed := p.persistNow()
 	if inner == nil {
 		return changed
 	}

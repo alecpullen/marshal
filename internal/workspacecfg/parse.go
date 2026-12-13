@@ -146,6 +146,7 @@ func Parse(src []byte) (Doc, []Section, []Diagnostic) {
 				inj.Ref, _ = m["ref"].(string)
 				inj.Header, _ = m["header"].(string)
 				inj.Format, _ = m["format"].(string)
+				inj.AllowHTTP, _ = m["allow_http"].(bool)
 				d.Inject[h] = inj
 			}
 		default:

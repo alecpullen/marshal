@@ -42,11 +42,90 @@ type factoryPayload struct {
 	ItemID      string      `json:"itemId"`
 	CommandHash string      `json:"commandHash"`
 	Item        FactoryItem `json:"item"`
+	// Kind, Base and Index are format 2's own fields, and are omitted from a
+	// format 1 record, so every record written before compaction existed still
+	// re-encodes to exactly the bytes it was written with.
+	Kind  string              `json:"kind,omitempty"`
+	Base  *factoryCompactBase `json:"base,omitempty"`
+	Index []factoryIndexEntry `json:"index,omitempty"`
 }
 type factoryRecord struct {
 	Payload  json.RawMessage `json:"payload"`
 	Checksum string          `json:"checksum"`
 }
+
+// The journal's formats. Format 1 is an ordinary record: one request, one item
+// version, whole. Format 2 is a compacted journal's preamble: a base, then one
+// snapshot per item, then the request index, then ordinary records as before.
+const (
+	factoryFormatOrdinary  = 1
+	factoryFormatCompacted = 2
+
+	factoryKindBase     = "base"
+	factoryKindSnapshot = "snapshot"
+	factoryKindIndex    = "index"
+)
+
+// factoryCompactBase is the first record of a format 2 journal: the sequence
+// the compacted journal continues from (the last the old file reached), when it
+// was written, and the previous file's size and record count.
+type factoryCompactBase struct {
+	WrittenAt time.Time `json:"writtenAt"`
+	PrevSize  int64     `json:"previousSize"`
+	PrevCount uint64    `json:"previousRecords"`
+}
+
+// factoryIndexEntry is one request's entry in a format 2 journal's index: the
+// identity a retry is checked against and the version the request produced.
+// The record that version was read from no longer exists once the journal has
+// been compacted, so an index entry carries no offset.
+type factoryIndexEntry struct {
+	RequestID   string `json:"requestId"`
+	ItemID      string `json:"itemId"`
+	CommandHash string `json:"commandHash"`
+	Version     uint64 `json:"version"`
+}
+
+// factoryRequestEntry is what the request index keeps for one journalled
+// request: the identity a retry is checked against, and where the record that
+// request wrote is.
+//
+// The journal already holds every record; the index holds no item, only where
+// one is, so a store with thousands of requests costs a few hundred bytes each
+// in memory instead of a copy of the item the request produced. A retried
+// request reads its one record back (readRecordAt). The entry carries the
+// version the request produced as well, so the record it reads is checked to be
+// the one the index described.
+type factoryRequestEntry struct {
+	ItemID      string
+	CommandHash string
+	Version     uint64
+	Offset      int64
+	Length      int64
+}
+
+// FactoryStore is the factory's journal and the state it serves: the items the
+// journal holds, and a small index of the requests that wrote it.
+//
+// The journal keeps every record — an item's each version, whole — because a
+// record is what the store replays and what a retried request is answered from.
+// Memory deliberately does not follow it: `items` holds each item's latest
+// version, and `requests` holds one factoryRequestEntry per request id — where
+// that request's record is, not the item it carries — so a retried request
+// reads its own record back and a store of thousands of records costs the size
+// of the items it serves.
+//
+// Compaction bounds the file itself. When a journal is over 64 MiB and over
+// four times the bytes of its latest record per item, open rewrites it before
+// serving as a format 2 journal: one base record naming the sequence it
+// continues from, one snapshot per item at its current version, then an index
+// of every request the store has seen. Ordinary records follow as before. The
+// new file is written beside the old one, synced and replayed in memory to
+// check it gives the same items and requests; then the old file is renamed to
+// `journal.<UTC timestamp>.jsonl` and the new one renamed into place, and only
+// one previous journal is kept. A crash at any point leaves one complete
+// journal under the name the store opens. A request whose record compaction
+// removed answers the item at its current version.
 type FactoryStore struct {
 	mu          sync.Mutex
 	dir         string
@@ -54,7 +133,7 @@ type FactoryStore struct {
 	lock        *os.File
 	lockPath    string
 	items       map[string]FactoryItem
-	requests    map[string]factoryPayload
+	requests    map[string]factoryRequestEntry
 	seq         uint64
 	unavailable bool
 	closed      bool
@@ -66,7 +145,36 @@ type FactoryStore struct {
 	attempt []byte
 	write   func([]byte) (int, error)
 	sync    func() error
+	// records is how many records the current file holds, so the base record a
+	// compaction writes can report the count it replaced.
+	records uint64
+	// phase is where replay is in a compacted journal's preamble: base, then
+	// snapshots, then the index, then ordinary records as before.
+	phase factoryReplayPhase
+	// live, while replay runs, is the length of each item's latest record, so
+	// the bytes the journal must keep can be compared with its size. It is nil
+	// once open has decided whether to compact.
+	live map[string]int64
+	// rename and remove are the swap's filesystem operations. They are fields
+	// so a test can fail one and leave the state a crash would.
+	rename func(string, string) error
+	remove func(string) error
+	// compactFloor overrides the 64 MiB size below which compaction is not
+	// worth it, for a test that cannot write a journal that large.
+	compactFloor int64
 }
+
+// factoryReplayPhase is how far replay has moved through a compacted journal's
+// preamble. A format 2 record is only legal before the first ordinary one, and
+// base, snapshots and index only in that order.
+type factoryReplayPhase int
+
+const (
+	factoryPhaseStart factoryReplayPhase = iota
+	factoryPhaseSnapshots
+	factoryPhaseIndex
+	factoryPhaseOrdinary
+)
 
 func factoryCopy[T any](v T) T      { b, _ := json.Marshal(v); var c T; _ = json.Unmarshal(b, &c); return c }
 func factoryDigest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -267,7 +375,22 @@ func factoryCanonical(b []byte) ([]byte, error) {
 	}
 	return json.Marshal(v)
 }
+
+// factoryStoreOptions carries the two seams a test needs: the swap's
+// filesystem operations, which a test fails to leave the state a crash would,
+// and a lower compaction floor than 64 MiB, which a test cannot afford to
+// write.
+type factoryStoreOptions struct {
+	rename       func(string, string) error
+	remove       func(string) error
+	compactFloor int64
+}
+
 func OpenFactoryStore(dir string) (*FactoryStore, error) {
+	return openFactoryStore(dir, factoryStoreOptions{})
+}
+
+func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
@@ -279,7 +402,13 @@ func OpenFactoryStore(dir string) (*FactoryStore, error) {
 	if e != nil {
 		return nil, e
 	}
-	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryPayload{}}
+	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor}
+	if s.rename == nil {
+		s.rename = os.Rename
+	}
+	if s.remove == nil {
+		s.remove = os.Remove
+	}
 	fail := func(e error) (*FactoryStore, error) { s.Close(); return nil, e }
 	token := make([]byte, 32)
 	if _, e = rand.Read(token); e != nil {
@@ -291,15 +420,36 @@ func OpenFactoryStore(dir string) (*FactoryStore, error) {
 	if e = l.Sync(); e != nil {
 		return fail(e)
 	}
-	s.file, e = os.OpenFile(filepath.Join(dir, "journal.jsonl"), os.O_CREATE|os.O_RDWR, 0600)
+	journal := filepath.Join(dir, "journal.jsonl")
+	// A previous swap may have been cut short. Settle what the journal's name
+	// holds before opening it.
+	if e = s.recoverSwap(journal); e != nil {
+		return fail(e)
+	}
+	s.file, e = os.OpenFile(journal, os.O_CREATE|os.O_RDWR, 0600)
 	if e != nil {
 		return fail(e)
 	}
-	if e = s.replay(); e != nil {
+	live, e := s.replay()
+	if e != nil {
 		return fail(e)
 	}
 	if s.size, e = s.file.Seek(0, io.SeekEnd); e != nil {
 		return fail(e)
+	}
+	// Compaction happens here, before the store serves: the lock is held, so no
+	// other process has the file, and replay has just said how large the live
+	// records are.
+	if s.compactAllowed(live) {
+		if e := s.compact(); e != nil {
+			// A failed swap is not a failed journal. If the file the store
+			// opened is still the one under the journal's name, it is complete
+			// and is served as before; otherwise there is nothing to serve.
+			if !s.journalIntact(journal) {
+				return fail(e)
+			}
+			slog.Default().Warn("webbridge: factory journal compaction failed; keeping the journal", "dir", dir, "err", e)
+		}
 	}
 	// Persist the journal directory entry before acknowledging any mutation.
 	d, err := os.Open(dir)
@@ -317,6 +467,364 @@ func OpenFactoryStore(dir string) (*FactoryStore, error) {
 	s.write = s.file.Write
 	s.sync = s.file.Sync
 	return s, nil
+}
+
+// factoryCompactFloor is the size below which compaction is never worth it, and
+// factoryCompactRatio is how many times the live records the journal must have
+// grown past before it is rewritten.
+const (
+	factoryCompactFloor = 64 << 20
+	factoryCompactRatio = 4
+)
+
+// factoryCompactNeeded reports whether a journal of size bytes, whose latest
+// record per item is live bytes, has grown well past the records it must keep.
+func factoryCompactNeeded(size, live int64) bool {
+	return compactNeeded(size, live, 0)
+}
+
+func compactNeeded(size, live, floor int64) bool {
+	if floor <= 0 {
+		floor = factoryCompactFloor
+	}
+	return size > floor && size > factoryCompactRatio*live
+}
+
+// compactAllowed answers whether this open should rewrite the journal:
+// the threshold by default, never or always when an operator or a test says so.
+func (s *FactoryStore) compactAllowed(live int64) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MARSHAL_FACTORY_COMPACT"))) {
+	case "never":
+		return false
+	case "always":
+		return s.size > 0
+	default:
+		return compactNeeded(s.size, live, s.compactFloor)
+	}
+}
+
+// journalIntact reports whether the file the store opened is the one under the
+// journal's name: a failed swap that renamed it away leaves this false.
+func (s *FactoryStore) journalIntact(journal string) bool {
+	if s.file == nil {
+		return false
+	}
+	open, e := s.file.Stat()
+	if e != nil {
+		return false
+	}
+	named, e := os.Stat(journal)
+	return e == nil && os.SameFile(open, named)
+}
+
+// recoverSwap settles the journal's name after a swap that may have been cut
+// short. A temporary file beside a complete journal is debris and goes. A
+// journal that is missing is a swap interrupted after the old file was renamed
+// away: the temporary file was written and synced first, so it is a complete
+// journal and is promoted; if it is gone, the old journal is still under its
+// kept name.
+//
+// A missing journal with neither file beside it is not necessarily a crash: a
+// journal removed by hand takes this path too, and the store then serves the
+// newest kept journal's state rather than starting empty. That is the intended
+// recovery — the kept journal is the last complete state the store wrote — but
+// it is a restore, not a fresh start.
+func (s *FactoryStore) recoverSwap(journal string) error {
+	tmp := filepath.Join(s.dir, "journal.compact.tmp")
+	if _, e := os.Stat(journal); e == nil {
+		if e := s.remove(tmp); e != nil && !os.IsNotExist(e) {
+			return e
+		}
+		return nil
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	if _, e := os.Stat(tmp); e == nil {
+		return s.rename(tmp, journal)
+	}
+	kept, e := s.keptJournals()
+	if e != nil {
+		return e
+	}
+	if len(kept) > 0 {
+		return s.rename(kept[len(kept)-1], journal)
+	}
+	return nil
+}
+
+// keptJournals lists the previous journals a compaction has kept, oldest first.
+// The timestamp in each name sorts, so the last is the most recent.
+func (s *FactoryStore) keptJournals() ([]string, error) {
+	entries, e := os.ReadDir(s.dir)
+	if e != nil {
+		return nil, e
+	}
+	var kept []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || name == "journal.jsonl" ||
+			!strings.HasPrefix(name, "journal.") || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		kept = append(kept, filepath.Join(s.dir, name))
+	}
+	sort.Strings(kept)
+	return kept, nil
+}
+
+// factoryEncodeRecord is one journal line: the payload's checksum and bytes,
+// newline included, refused if it would near the record limit.
+func factoryEncodeRecord(p factoryPayload) ([]byte, error) {
+	payload, e := json.Marshal(p)
+	if e != nil {
+		return nil, e
+	}
+	line, e := json.Marshal(factoryRecord{Payload: payload, Checksum: factoryDigest(payload)})
+	if e != nil {
+		return nil, e
+	}
+	line = append(line, '\n')
+	if len(line) > factoryRecordLimit {
+		return nil, fmt.Errorf("journal record exceeds 16 MiB")
+	}
+	return line, nil
+}
+
+// factoryIndexChunkBytes bounds one index record: the design lets the index be
+// split across several records so none nears the journal's record limit.
+const factoryIndexChunkBytes = 1 << 20
+
+// compact rewrites the journal to its live records: a base, a snapshot per
+// item, the request index, then no ordinary records until the next append. The
+// old journal is kept once, for an operator; the swap is ordered so a crash
+// leaves one complete journal under the name the store opens.
+func (s *FactoryStore) compact() error {
+	started := time.Now()
+	dir := s.dir
+	journal := filepath.Join(dir, "journal.jsonl")
+	tmp := filepath.Join(dir, "journal.compact.tmp")
+	before, beforeRecords := s.size, s.records
+
+	f, e := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0600)
+	if e != nil {
+		return e
+	}
+	records, e := s.writeCompacted(f)
+	if e == nil {
+		e = f.Sync()
+	}
+	if closeErr := f.Close(); e == nil {
+		e = closeErr
+	}
+	if e != nil {
+		s.remove(tmp)
+		return e
+	}
+	// The new journal is only swapped in once it is shown to describe the same
+	// items and requests the store already holds.
+	if e := s.verifyCompacted(tmp); e != nil {
+		s.remove(tmp)
+		return e
+	}
+
+	kept := filepath.Join(dir, "journal."+time.Now().UTC().Format("20060102T150405.000000000Z")+".jsonl")
+	if e := s.rename(journal, kept); e != nil {
+		s.remove(tmp)
+		return e
+	}
+	if e := s.rename(tmp, journal); e != nil {
+		// The old journal is complete under its kept name. Put it back so the
+		// store keeps serving it, and drop the temporary file: it never reached
+		// the journal's name, so it is debris.
+		if r := s.rename(kept, journal); r != nil {
+			return fmt.Errorf("renaming the compacted journal into place: %v; restoring the old journal: %v", e, r)
+		}
+		s.remove(tmp)
+		return e
+	}
+	// The swap is done. The directory entry must be durable before the store
+	// trusts it, and the new file is opened for appending.
+	if d, e := os.Open(dir); e == nil {
+		if e := d.Sync(); e != nil {
+			slog.Default().Warn("webbridge: syncing the journal directory after compaction", "dir", dir, "err", e)
+		}
+		d.Close()
+	} else {
+		slog.Default().Warn("webbridge: opening the journal directory after compaction", "dir", dir, "err", e)
+	}
+	nf, e := os.OpenFile(journal, os.O_RDWR, 0600)
+	if e != nil {
+		return e
+	}
+	old := s.file
+	s.file = nf
+	if s.size, e = nf.Seek(0, io.SeekEnd); e != nil {
+		return e
+	}
+	s.records = records
+	// Compaction kept each request's identity, not the offset of its record. A
+	// retry now answers the item at its current version.
+	for request, entry := range s.requests {
+		entry.Offset, entry.Length = 0, 0
+		s.requests[request] = entry
+	}
+	if e := old.Close(); e != nil {
+		slog.Default().Warn("webbridge: closing the journal a compaction replaced", "dir", dir, "err", e)
+	}
+	// One previous journal is kept for an operator to inspect; an older one
+	// goes.
+	s.removeOlderJournals(kept)
+	slog.Default().Info("webbridge: compacted the factory journal",
+		"dir", dir,
+		"before", before, "after", s.size,
+		"recordsBefore", beforeRecords, "recordsAfter", s.records,
+		"took", time.Since(started))
+	return nil
+}
+
+// writeCompacted writes the new journal's preamble: one base, a snapshot per
+// item in id order, then the request index in as many records as it takes.
+func (s *FactoryStore) writeCompacted(f *os.File) (uint64, error) {
+	var records uint64
+	write := func(p factoryPayload) error {
+		line, e := factoryEncodeRecord(p)
+		if e != nil {
+			return e
+		}
+		if _, e := f.Write(line); e != nil {
+			return e
+		}
+		records++
+		return nil
+	}
+	if e := write(factoryPayload{
+		Format: factoryFormatCompacted, Sequence: s.seq, Kind: factoryKindBase,
+		Base: &factoryCompactBase{WrittenAt: time.Now().UTC(), PrevSize: s.size, PrevCount: s.records},
+	}); e != nil {
+		return 0, e
+	}
+	ids := make([]string, 0, len(s.items))
+	for id := range s.items {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if e := write(factoryPayload{
+			Format: factoryFormatCompacted, Kind: factoryKindSnapshot,
+			ItemID: id, Item: s.items[id],
+		}); e != nil {
+			return 0, e
+		}
+	}
+	requests := make([]string, 0, len(s.requests))
+	for request := range s.requests {
+		requests = append(requests, request)
+	}
+	sort.Strings(requests)
+	var chunk []factoryIndexEntry
+	size := 0
+	flush := func() error {
+		if len(chunk) == 0 {
+			return nil
+		}
+		if e := write(factoryPayload{Format: factoryFormatCompacted, Kind: factoryKindIndex, Index: chunk}); e != nil {
+			return e
+		}
+		chunk, size = nil, 0
+		return nil
+	}
+	for _, request := range requests {
+		entry := s.requests[request]
+		index := factoryIndexEntry{RequestID: request, ItemID: entry.ItemID, CommandHash: entry.CommandHash, Version: entry.Version}
+		b, e := json.Marshal(index)
+		if e != nil {
+			return 0, e
+		}
+		if size+len(b) > factoryIndexChunkBytes && len(chunk) > 0 {
+			if e := flush(); e != nil {
+				return 0, e
+			}
+		}
+		chunk = append(chunk, index)
+		size += len(b)
+	}
+	if e := flush(); e != nil {
+		return 0, e
+	}
+	return records, nil
+}
+
+// verifyCompacted replays the new journal in memory and checks it gives the
+// same items, request identities and sequence the store holds. Offsets are not
+// compared: compaction keeps a request's identity, not where its record was.
+func (s *FactoryStore) verifyCompacted(path string) error {
+	f, e := os.OpenFile(path, os.O_RDWR, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	t := &FactoryStore{
+		dir: s.dir, file: f,
+		items:    make(map[string]FactoryItem, len(s.items)),
+		requests: make(map[string]factoryRequestEntry, len(s.requests)),
+	}
+	if _, e := t.replay(); e != nil {
+		return fmt.Errorf("replaying the compacted journal: %w", e)
+	}
+	if t.seq != s.seq {
+		return fmt.Errorf("compacted journal continues from sequence %d, want %d", t.seq, s.seq)
+	}
+	if len(t.items) != len(s.items) {
+		return fmt.Errorf("compacted journal holds %d items, want %d", len(t.items), len(s.items))
+	}
+	for id, want := range s.items {
+		got, ok := t.items[id]
+		if !ok {
+			return fmt.Errorf("compacted journal lost item %s", id)
+		}
+		a, e := json.Marshal(got)
+		if e != nil {
+			return e
+		}
+		b, e := json.Marshal(want)
+		if e != nil {
+			return e
+		}
+		if !bytes.Equal(a, b) {
+			return fmt.Errorf("compacted journal changed item %s", id)
+		}
+	}
+	if len(t.requests) != len(s.requests) {
+		return fmt.Errorf("compacted journal holds %d requests, want %d", len(t.requests), len(s.requests))
+	}
+	for request, want := range s.requests {
+		got, ok := t.requests[request]
+		if !ok {
+			return fmt.Errorf("compacted journal lost request %s", request)
+		}
+		if got.ItemID != want.ItemID || got.CommandHash != want.CommandHash || got.Version != want.Version {
+			return fmt.Errorf("compacted journal changed request %s", request)
+		}
+	}
+	return nil
+}
+
+// removeOlderJournals keeps the one previous journal a compaction just made and
+// removes any older one, so the directory does not grow a journal per swap.
+func (s *FactoryStore) removeOlderJournals(keep string) {
+	kept, e := s.keptJournals()
+	if e != nil {
+		slog.Default().Warn("webbridge: listing previous factory journals", "dir", s.dir, "err", e)
+		return
+	}
+	for _, path := range kept {
+		if path == keep {
+			continue
+		}
+		if e := s.remove(path); e != nil && !os.IsNotExist(e) {
+			slog.Default().Warn("webbridge: removing a previous factory journal", "path", path, "err", e)
+		}
+	}
 }
 
 // refused reports whether the store cannot take a write now. A store that
@@ -382,23 +890,27 @@ func (s *FactoryStore) recover() error {
 	return nil
 }
 
-func (s *FactoryStore) replay() error {
+// replay reads the journal and returns the bytes of the latest record per
+// item: what a compacted journal would have to keep.
+func (s *FactoryStore) replay() (int64, error) {
 	// Read bounded records, so a corrupt or hostile journal cannot allocate without limit.
 	var line []byte
 	buf := make([]byte, 32<<10)
 	var offset int64
+	s.live = make(map[string]int64, len(s.items))
+	var live int64
 	for {
 		n, e := s.file.Read(buf)
 		for _, c := range buf[:n] {
 			line = append(line, c)
 			if len(line) > factoryRecordLimit {
-				return ErrFactoryCorrupt
+				return 0, ErrFactoryCorrupt
 			}
 			if c != '\n' {
 				continue
 			}
-			if e := s.replayRecord(line[:len(line)-1]); e != nil {
-				return e
+			if e := s.replayRecord(line[:len(line)-1], offset, int64(len(line))); e != nil {
+				return 0, e
 			}
 			offset += int64(len(line))
 			line = nil
@@ -407,38 +919,195 @@ func (s *FactoryStore) replay() error {
 			break
 		}
 		if e != nil {
-			return e
+			return 0, e
 		}
 	}
+	// The file's tail, if any, is a record a crash cut short. No acknowledged
+	// append left it, so it is cut, exactly as before.
 	if len(line) > 0 {
 		if e := s.file.Truncate(offset); e != nil {
-			return e
+			return 0, e
 		}
-		return s.file.Sync()
+		if e := s.file.Sync(); e != nil {
+			return 0, e
+		}
 	}
-	return nil
+	for _, n := range s.live {
+		live += n
+	}
+	s.live = nil
+	return live, nil
 }
-func (s *FactoryStore) replayRecord(line []byte) error {
+
+func (s *FactoryStore) replayRecord(line []byte, offset, length int64) error {
 	var r factoryRecord
 	var p factoryPayload
 	if json.Unmarshal(line, &r) != nil || factoryDigest(r.Payload) != r.Checksum || json.Unmarshal(r.Payload, &p) != nil {
 		return ErrFactoryCorrupt
 	}
+	// A record is what it says it is: the payload re-encodes to the bytes that
+	// were written, whichever format it is. Format 1 is checked further below;
+	// a format 2 record is only legal in a compacted journal's preamble.
 	canonical, e := json.Marshal(p)
-	if e != nil || !bytes.Equal(canonical, r.Payload) || p.Format != 1 || p.Sequence != s.seq+1 || p.RequestID == "" || p.ItemID != p.Item.ID || p.ItemID == "" {
+	if e != nil || !bytes.Equal(canonical, r.Payload) {
+		return ErrFactoryCorrupt
+	}
+	switch p.Format {
+	case factoryFormatOrdinary:
+		return s.replayOrdinary(p, offset, length)
+	case factoryFormatCompacted:
+		return s.replayCompacted(p, length)
+	default:
+		return ErrFactoryCorrupt
+	}
+}
+
+// replayOrdinary applies one format 1 record under the rules the journal has
+// always had: one sequence above the last, one request id, an item version one
+// above the item's last, and an item the store accepts. The first ordinary
+// record after a compacted preamble ends that preamble for good.
+func (s *FactoryStore) replayOrdinary(p factoryPayload, offset, length int64) error {
+	if p.Kind != "" || p.Base != nil || p.Index != nil {
+		return ErrFactoryCorrupt
+	}
+	s.phase = factoryPhaseOrdinary
+	if p.Sequence != s.seq+1 || p.RequestID == "" || p.ItemID != p.Item.ID || p.ItemID == "" {
 		return ErrFactoryCorrupt
 	}
 	if _, ok := s.requests[p.RequestID]; ok {
 		return ErrFactoryCorrupt
 	}
 	old := s.items[p.ItemID]
+	factoryBoundCheckLogs(&p.Item)
 	if p.Item.Version != old.Version+1 || validateFactoryItem(p.Item) != nil {
 		return ErrFactoryCorrupt
 	}
 	s.items[p.ItemID] = p.Item
-	s.requests[p.RequestID] = p
+	// The request's own record stays where it is; the index keeps only where.
+	s.requests[p.RequestID] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: offset, Length: length}
 	s.seq = p.Sequence
+	s.records++
+	if s.live != nil {
+		s.live[p.ItemID] = length
+	}
 	return nil
+}
+
+// replayCompacted applies one format 2 record: a base, then a snapshot per
+// item in any order, then index records, then ordinary records. Anything out
+// of that order is corruption, and so is a format 2 record after the first
+// ordinary one.
+func (s *FactoryStore) replayCompacted(p factoryPayload, length int64) error {
+	if s.phase == factoryPhaseOrdinary {
+		return ErrFactoryCorrupt
+	}
+	switch p.Kind {
+	case factoryKindBase:
+		if s.phase != factoryPhaseStart || p.Base == nil || p.Index != nil ||
+			p.RequestID != "" || p.ItemID != "" || p.CommandHash != "" {
+			return ErrFactoryCorrupt
+		}
+		// The base names the sequence the old file reached; the ordinary
+		// records that follow continue one above it.
+		s.seq = p.Sequence
+		s.phase = factoryPhaseSnapshots
+	case factoryKindSnapshot:
+		if s.phase != factoryPhaseSnapshots || p.Base != nil || p.Index != nil ||
+			p.RequestID != "" || p.CommandHash != "" || p.Sequence != 0 ||
+			p.ItemID == "" || p.Item.ID != p.ItemID {
+			return ErrFactoryCorrupt
+		}
+		if _, ok := s.items[p.ItemID]; ok {
+			return ErrFactoryCorrupt
+		}
+		factoryBoundCheckLogs(&p.Item)
+		if p.Item.Version == 0 || validateFactoryItem(p.Item) != nil {
+			return ErrFactoryCorrupt
+		}
+		s.items[p.ItemID] = p.Item
+		if s.live != nil {
+			s.live[p.ItemID] = length
+		}
+	case factoryKindIndex:
+		if (s.phase != factoryPhaseSnapshots && s.phase != factoryPhaseIndex) ||
+			p.Base != nil || len(p.Index) == 0 || p.RequestID != "" || p.ItemID != "" ||
+			p.CommandHash != "" || p.Sequence != 0 {
+			return ErrFactoryCorrupt
+		}
+		for _, entry := range p.Index {
+			if entry.RequestID == "" || entry.ItemID == "" || entry.CommandHash == "" || entry.Version == 0 {
+				return ErrFactoryCorrupt
+			}
+			if _, ok := s.requests[entry.RequestID]; ok {
+				return ErrFactoryCorrupt
+			}
+			if _, ok := s.items[entry.ItemID]; !ok {
+				return ErrFactoryCorrupt
+			}
+			// Commpaction kept the request's identity, not its record: the
+			// entry names an item and a version, and no offset.
+			s.requests[entry.RequestID] = factoryRequestEntry{ItemID: entry.ItemID, CommandHash: entry.CommandHash, Version: entry.Version}
+		}
+		s.phase = factoryPhaseIndex
+	default:
+		return ErrFactoryCorrupt
+	}
+	s.records++
+	return nil
+}
+
+// readRecordAt reads the one journal record that starts at offset and is
+// length bytes long, trailing newline included, with a positioned read.
+//
+// A positioned read leaves the file's own offset — the append position —
+// alone, so answering a retry cannot disturb a write. The bytes are checked
+// exactly as replay checks a record it read in sequence: an unreadable or
+// altered record is the store's corruption error, not a miss, because the
+// index says the record is there.
+func (s *FactoryStore) readRecordAt(offset, length int64) (factoryPayload, error) {
+	if s.file == nil || offset < 0 || length < 2 || length > factoryRecordLimit {
+		return factoryPayload{}, ErrFactoryCorrupt
+	}
+	line := make([]byte, length)
+	if _, e := s.file.ReadAt(line, offset); e != nil {
+		return factoryPayload{}, ErrFactoryCorrupt
+	}
+	if line[length-1] != '\n' {
+		return factoryPayload{}, ErrFactoryCorrupt
+	}
+	var r factoryRecord
+	var p factoryPayload
+	if json.Unmarshal(line[:length-1], &r) != nil || factoryDigest(r.Payload) != r.Checksum || json.Unmarshal(r.Payload, &p) != nil {
+		return factoryPayload{}, ErrFactoryCorrupt
+	}
+	canonical, e := json.Marshal(p)
+	if e != nil || !bytes.Equal(canonical, r.Payload) || p.Format != 1 || p.RequestID == "" || p.ItemID != p.Item.ID || p.ItemID == "" {
+		return factoryPayload{}, ErrFactoryCorrupt
+	}
+	return p, nil
+}
+
+// itemForEntry answers the item an index entry names. An entry that names a
+// record — one an ordinary append wrote — is read back and checked against the
+// entry. An entry compaction kept has no record any more: the request's answer
+// is the item at its current version, a later version than the one the entry
+// names, which is what the version itself says.
+func (s *FactoryStore) itemForEntry(entry factoryRequestEntry) (FactoryItem, error) {
+	if entry.Length == 0 {
+		i, ok := s.items[entry.ItemID]
+		if !ok {
+			return FactoryItem{}, ErrFactoryCorrupt
+		}
+		return factoryCopy(i), nil
+	}
+	p, e := s.readRecordAt(entry.Offset, entry.Length)
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	if p.ItemID != entry.ItemID || p.CommandHash != entry.CommandHash || p.Item.Version != entry.Version {
+		return FactoryItem{}, ErrFactoryCorrupt
+	}
+	return factoryCopy(p.Item), nil
 }
 func (s *FactoryStore) Close() error {
 	s.mu.Lock()
@@ -698,6 +1367,29 @@ func factoryNormalize(r *FactoryCreate) error {
 	r.NotAlongside = factoryEdges(r.NotAlongside)
 	return nil
 }
+
+// factoryBoundCheckLogs brings every stored check log to valid UTF-8 within
+// checkLogLimit. CheckLog already returns such a tail, so this changes nothing
+// for a log written now. It exists for the two places a log can be otherwise:
+// an item that carries one a caller built by hand, and a record an earlier
+// build journalled after the store's JSON copy had grown a byte-cut log past
+// the limit (each invalid byte became a three-byte U+FFFD). Bounding the tail
+// repairs that item where it stands; the validator still refuses a log that
+// is over the limit once this has run.
+func factoryBoundCheckLogs(i *FactoryItem) {
+	for n := range i.Rounds {
+		ci := i.Rounds[n].CI
+		if ci == nil {
+			continue
+		}
+		for k := range ci.Checks {
+			if len(ci.Checks[k].LogTail) > 0 {
+				ci.Checks[k].LogTail = tailString(ci.Checks[k].LogTail, checkLogLimit)
+			}
+		}
+	}
+}
+
 func validateFactoryItem(i FactoryItem) error {
 	switch i.State {
 	case "draft", "queued", "preparing", "implementing", "checking", "reviewing", "repairing", "needs_input", "stopping", "stopped", "recovering", "ready", "closed", "discarded":
@@ -1026,30 +1718,56 @@ func (e *factoryStaleError) Error() string {
 
 func (e *factoryStaleError) Is(target error) bool { return target == ErrFactoryConflict }
 
+// replayRequest resolves a request's journal identity before anything is
+// written, and answers what the request already produced. The caller holds the
+// store's lock.
+//
+// A conflict is decided from the index alone: a request id reused for another
+// item or another command is refused without reading the record, because the
+// entry already says so. Only a request that is genuinely being retried reads
+// its record back.
 func (s *FactoryStore) replayRequest(request, id, hash string) (FactoryItem, bool, error) {
-	if p, ok := s.requests[request]; ok {
-		if p.ItemID != id && id != "" || p.CommandHash != hash {
-			return FactoryItem{}, true, fmt.Errorf("%w: the request id was already used for a different command", ErrFactoryConflict)
-		}
-		return factoryCopy(p.Item), true, nil
+	entry, ok := s.requests[request]
+	if !ok {
+		return FactoryItem{}, false, nil
 	}
-	return FactoryItem{}, false, nil
+	if entry.ItemID != id && id != "" || entry.CommandHash != hash {
+		return FactoryItem{}, true, fmt.Errorf("%w: the request id was already used for a different command", ErrFactoryConflict)
+	}
+	i, e := s.itemForEntry(entry)
+	if e != nil {
+		return FactoryItem{}, true, e
+	}
+	return i, true, nil
 }
 
 // ItemForRequest returns the item a journaled request produced, so a durable
 // intent whose association was lost can be reconciled with the record the same
-// request already created instead of creating a second one.
+// request already created instead of creating a second one. It answers under
+// the store's lock, as a retry does: a request whose record compaction removed
+// answers the item at its current version rather than the item that request
+// produced.
+//
+// A record the index names but cannot read answers false: there is no item to
+// reconcile with, and the failure is logged. A caller that goes on to create an
+// item under that same request id is refused there by replayRequest, which
+// reports the corruption, so a second item cannot be made under it.
 func (s *FactoryStore) ItemForRequest(request string) (FactoryItem, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if strings.TrimSpace(request) == "" {
 		return FactoryItem{}, false
 	}
-	p, ok := s.requests[request]
+	entry, ok := s.requests[request]
 	if !ok {
 		return FactoryItem{}, false
 	}
-	return factoryCopy(p.Item), true
+	i, e := s.itemForEntry(entry)
+	if e != nil {
+		slog.Default().Error("webbridge: factory request record unreadable", "request", request, "item", entry.ItemID, "err", e)
+		return FactoryItem{}, false
+	}
+	return i, true
 }
 
 // Create stores a handoff whose replay identity and content are both the
@@ -1257,6 +1975,7 @@ func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, comm
 	}
 	i.Version++
 	i.UpdatedAt = now.UTC()
+	factoryBoundCheckLogs(&i)
 	if e = validateFactoryItem(i); e != nil {
 		return FactoryItem{}, e
 	}
@@ -1332,19 +2051,17 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 	}, now)
 }
 func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem, error) {
-	p := factoryPayload{1, s.seq + 1, request, i.ID, hash, i}
-	payload, e := json.Marshal(p)
+	// The journal holds exactly what the store will hold: a log bounded here
+	// is the same after the copy below, so replay never meets one it refuses.
+	factoryBoundCheckLogs(&i)
+	p := factoryPayload{Format: factoryFormatOrdinary, Sequence: s.seq + 1, RequestID: request, ItemID: i.ID, CommandHash: hash, Item: i}
+	line, e := factoryEncodeRecord(p)
 	if e != nil {
 		return FactoryItem{}, e
 	}
-	line, e := json.Marshal(factoryRecord{payload, factoryDigest(payload)})
-	if e != nil {
-		return FactoryItem{}, e
-	}
-	line = append(line, '\n')
-	if len(line) > factoryRecordLimit {
-		return FactoryItem{}, fmt.Errorf("journal record exceeds 16 MiB")
-	}
+	// A record is written where the journal ends, so its offset is the store's
+	// length before the write: the index records that, not the item.
+	at := s.size
 	n, e := s.write(line)
 	if e == nil && n != len(line) {
 		e = io.ErrShortWrite
@@ -1358,8 +2075,9 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 		return FactoryItem{}, fmt.Errorf("%w: %v", ErrFactoryUnavailable, e)
 	}
 	s.size += int64(len(line))
+	s.records++
 	s.seq = p.Sequence
 	s.items[i.ID] = factoryCopy(i)
-	s.requests[request] = factoryCopy(p)
+	s.requests[request] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: at, Length: int64(len(line))}
 	return factoryCopy(i), nil
 }

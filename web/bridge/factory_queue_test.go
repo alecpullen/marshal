@@ -766,3 +766,90 @@ func TestFactoryLegacyItemsKeepApprovalOrder(t *testing.T) {
 	}
 	assertOrder(t, reopened, "alpha", "beta", "gamma")
 }
+
+// needItem journals one item in a named state, which is the only thing a
+// dependent's need is read from.
+func needItem(t *testing.T, s *FactoryStore, request, title, state string, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID, req.Title = request, title
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Update(created.ID, request+"-shape", created.Version, json.RawMessage(`{"need":true}`), func(dst *FactoryItem) error {
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.State = state
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// TestStartedDependentRaisesNeedFailedWhenNeedStops covers a dependent that has
+// already started and loses the ground it stands on: the need it was built on
+// stopped without merging. The person is asked once, with the failing need named
+// structurally, instead of the item sitting in checking forever.
+func TestStartedDependentRaisesNeedFailedWhenNeedStops(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	need := needItem(t, s, "need-create", "the need", "stopped", now)
+	dependent := needItem(t, s, "dependent-create", "the dependent", "checking", now)
+	dependent, err = s.Update(dependent.ID, "dependent-started", dependent.Version, json.RawMessage(`{"started":true}`), func(dst *FactoryItem) error {
+		dst.Needs = []string{need.ID}
+		dst.Workers = []FactoryWorker{{AgentID: "dep-impl", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn"}}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "op1", BaseSHA: "base"}}
+		dst.Effects = []FactoryEffect{{
+			ID: "op1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+			Worker: &dst.Workers[0], Outcome: &FactoryOutcome{EffectID: "op1", Confirmed: true, HeadSHA: "head", Report: &FactoryReport{OperationID: "op1", Outcome: "complete"}},
+		}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &loopEffects{store: s, observation: FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now,
+	}}
+	c := NewFactoryController(s, f, func() time.Time { return now })
+	c.admitAfterRecovery()
+	runTick(t, c)
+
+	saved := currentItem(t, s, dependent.ID)
+	if saved.Decision == nil || saved.Decision.Kind != "need_failed" {
+		t.Fatalf("the started dependent asks %+v, want the need it lost raised", saved.Decision)
+	}
+	if saved.Decision.NeedID != need.ID {
+		t.Fatalf("the decision names %q, want %q", saved.Decision.NeedID, need.ID)
+	}
+	if saved.State != "needs_input" {
+		t.Fatalf("the item is %q, want the person to be asked", saved.State)
+	}
+	// The question is raised once, not rewritten on every pass: the passes that
+	// follow park the waiting worker but ask nothing new.
+	for pass := 0; pass < 3; pass++ {
+		runTick(t, c)
+	}
+	after := currentItem(t, s, dependent.ID)
+	raised := 0
+	for _, ev := range after.History {
+		if ev.Kind == "need_failed" {
+			raised++
+		}
+	}
+	if raised != 1 {
+		t.Fatalf("the need was raised %d times, want the one question", raised)
+	}
+	if after.Decision == nil || after.Decision.NeedID != need.ID {
+		t.Fatalf("the question was lost on a later pass: %+v", after.Decision)
+	}
+}

@@ -2538,6 +2538,36 @@ func buildSubagentFactory(cfg config.Config, parentState *session.State, parentP
 // wrapper, or a scope with no command tools) simply leaves the child with no
 // command owner, and a dispatch through one fails clearly instead of
 // supervising commands into a registry nothing owns.
+// builtinSubagentRole reports the built-in role a name stands for.
+//
+// It is what lets agent.run treat a role name passed in its `agent` parameter as
+// the role request it plainly is, instead of refusing the whole call with
+// "custom agent not found". Only roles a child runner can actually be built for
+// are recognised; routing-only roles (router, summarizer, title, embedding) are
+// deliberately absent, because none of them is a dispatchable agent.
+func builtinSubagentRole(name string) (agent.AgentRole, bool) {
+	switch role := agent.AgentRole(strings.ToLower(strings.TrimSpace(name))); role {
+	case agent.RoleGeneral, agent.RoleSubtask, agent.RoleReviewer, agent.RolePlanner,
+		agent.RoleImplementer, agent.RoleTester, agent.RoleRepoScout:
+		return role, true
+	case "scout":
+		// The short spelling models reach for; RoleRepoScout is the role it
+		// names.
+		return agent.RoleRepoScout, true
+	}
+	return "", false
+}
+
+// builtinRoleForAgentParam reports the built-in role an agent.run call's `agent`
+// parameter stands for, and only when the call did not also name a role: an
+// explicit `role` is the caller's own answer, so the two are never mixed.
+func builtinRoleForAgentParam(req agent.SubagentRequest) (agent.AgentRole, bool) {
+	if strings.TrimSpace(req.Agent) == "" || strings.TrimSpace(string(req.Role)) != "" {
+		return "", false
+	}
+	return builtinSubagentRole(req.Agent)
+}
+
 func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State, parentProvider provider.Provider, parentReg *registry.Registry, pol *policy.PolicyEngine, defaultModel string, router *routing.StaticRouter, resolver *routedProviderResolver, database *db.DB, projectID int64, parentPricing pricing.ModelPricing, writeLock *swarm.WriteLock, baseNativeOpts native.Options, watchTransferrer agent.WatchTransferrer, commandService *conversationCommandService) (agent.SubagentRunnerFactory, agent.SubagentModelResolver) {
 	// A child tool ceiling is opt-in. An unset value, like an explicit zero,
 	// leaves the child unlimited. Negative values are treated as unset.
@@ -2582,16 +2612,33 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 			}
 		}
 		if req.Agent != "" && router != nil {
+			roleName, builtinRoleMatches := builtinRoleForAgentParam(req)
 			route, err := router.ResolveCustomAgent(req.Agent, agent.RoleSubtask)
-			if err != nil {
+			switch {
+			case err == nil:
+				if req.Model == "" {
+					return agent.SubagentModelPreview{
+						Model:    route.Preset.Model,
+						Provider: route.Preset.Provider,
+						Pricing:  pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
+					}, nil
+				}
+			case builtinRoleMatches:
+				// A built-in role name in `agent` is a role request, not a typo:
+				// preview the model the role is bound to, and fall through to
+				// the default preview when the role is unbound (exactly as an
+				// explicit `role` does).
+				if req.Model == "" {
+					if roleRoute, bound := router.ResolveRoleIfBound(roleName); bound {
+						return agent.SubagentModelPreview{
+							Model:    roleRoute.Preset.Model,
+							Provider: roleRoute.Preset.Provider,
+							Pricing:  pricing.Lookup(roleRoute.Preset.Provider, roleRoute.Preset.Model, roleRoute.Preset.Pricing, parentState.Logger()),
+						}, nil
+					}
+				}
+			default:
 				return agent.SubagentModelPreview{}, fmt.Errorf("agent.run: %w", err)
-			}
-			if req.Model == "" {
-				return agent.SubagentModelPreview{
-					Model:    route.Preset.Model,
-					Provider: route.Preset.Provider,
-					Pricing:  pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
-				}, nil
 			}
 		}
 		return agent.SubagentModelPreview{Model: model, Provider: providerName, Pricing: parentPricing}, nil
@@ -2601,6 +2648,13 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 		// A named custom agent may narrow the child's immutable ceiling. Its
 		// Mode/Auto are restrictions only; the live owner tuple still decides.
 		childCeiling := interaction.Ceiling{Act: true, Auto: true, System: true}
+		if parentState.InteractionState().Mode == interaction.ModeAsk {
+			// A child spawned under Ask (e.g. a shared-workspace read-only
+			// delegation) must stay read-only for its lifetime and never
+			// escalate to Act even if the parent later switches modes.
+			childCeiling.Act = false
+			childCeiling.Auto = false
+		}
 		if req.Agent != "" && router != nil {
 			if route, err := router.ResolveCustomAgent(req.Agent, agent.RoleSubtask); err == nil {
 				childCeiling = narrowAgentCeiling(childCeiling, route.CustomAgent)
@@ -2758,32 +2812,48 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 			}
 		}
 		if req.Agent != "" && router != nil {
+			roleName, builtinRoleMatches := builtinRoleForAgentParam(req)
 			route, err := router.ResolveCustomAgent(req.Agent, agent.RoleSubtask)
-			if err != nil {
+			switch {
+			case err == nil:
+				if req.Model == "" {
+					model = route.Preset.Model
+					pricingRates = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger())
+					targetRoute = route
+				}
+				if route.CustomAgent != nil {
+					ca := route.CustomAgent
+					addendum = ca.SystemPrompt
+					if len(ca.ToolDenylist) > 0 {
+						roReg = agent.DenylistView(roReg, ca.ToolDenylist)
+					}
+					if ca.MaxIterationsUnlimited {
+						iters = 0 // unlimited, matching DefaultMaxToolIterations semantics
+					} else if ca.MaxIterations > 0 {
+						iters = ca.MaxIterations
+					}
+					if tempOverride == nil {
+						tempOverride = ca.Temperature
+					}
+					if thinkOverride == "" {
+						thinkOverride = ca.Thinking
+					}
+				}
+			case builtinRoleMatches:
+				// `agent` naming a built-in role is treated exactly as if it
+				// had been passed in `role`: the role's bound model applies, and
+				// there is no custom-agent override set to apply. Failing the
+				// whole dispatch here was the bug — a model asking for
+				// "reviewer" or "general" is naming a role, not a missing agent.
+				if req.Model == "" {
+					if roleRoute, bound := router.ResolveRoleIfBound(roleName); bound {
+						model = roleRoute.Preset.Model
+						pricingRates = pricing.Lookup(roleRoute.Preset.Provider, roleRoute.Preset.Model, roleRoute.Preset.Pricing, parentState.Logger())
+						targetRoute = roleRoute
+					}
+				}
+			default:
 				return nil, nil, fmt.Errorf("agent.run: %w", err)
-			}
-			if req.Model == "" {
-				model = route.Preset.Model
-				pricingRates = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger())
-				targetRoute = route
-			}
-			if route.CustomAgent != nil {
-				ca := route.CustomAgent
-				addendum = ca.SystemPrompt
-				if len(ca.ToolDenylist) > 0 {
-					roReg = agent.DenylistView(roReg, ca.ToolDenylist)
-				}
-				if ca.MaxIterationsUnlimited {
-					iters = 0 // unlimited, matching DefaultMaxToolIterations semantics
-				} else if ca.MaxIterations > 0 {
-					iters = ca.MaxIterations
-				}
-				if tempOverride == nil {
-					tempOverride = ca.Temperature
-				}
-				if thinkOverride == "" {
-					thinkOverride = ca.Thinking
-				}
 			}
 		}
 		if targetRoute.Preset.Provider != "" && (parentProvider == nil || targetRoute.Preset.Provider != parentProvider.Name()) {

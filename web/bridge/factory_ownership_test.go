@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -170,4 +172,88 @@ func TestFactoryWorkerSubagentSettingsRecovery(t *testing.T) {
 			t.Fatal("a legacy approval sent subagentSettings on recovery")
 		}
 	})
+}
+
+// freshResumeTransport records how a failed fresh resume let go of the child it
+// started: a stop, which signals the generation, or a detach, which releases it
+// without ending it — a container then keeps running under its own name, and
+// the resume that would come next refuses to start over it.
+type freshResumeTransport struct {
+	*captureTransport
+	mu       sync.Mutex
+	signals  int
+	detached bool
+}
+
+func (t *freshResumeTransport) Signal(sig os.Signal) error {
+	t.mu.Lock()
+	t.signals++
+	t.mu.Unlock()
+	return t.captureTransport.Signal(sig)
+}
+
+func (t *freshResumeTransport) Detach() error {
+	t.mu.Lock()
+	t.detached = true
+	t.mu.Unlock()
+	return t.captureTransport.Detach()
+}
+
+// letGo reports how the transport was released: the number of signals it
+// received (the child's Stop and stopConfirmed paths) and whether it was
+// detached instead.
+func (t *freshResumeTransport) letGo() (int, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.signals, t.detached
+}
+
+// TestResumeFactoryWorkerFreshReleasesSlotAndRuntimeOnSessionNewError covers the
+// fresh resume an attested worker is brought back with.
+//
+// The runtime starts and then the agent refuses the new session. Nothing owns
+// that runtime, so the slot it took and the process it started have to go back:
+// without this the factory leaked one concurrency slot and one live process per
+// refused recovery.
+//
+// The process is stopped, not detached. A detached container keeps running under
+// its name, and the next attempt at this resume refuses to start a worker whose
+// container is still up, so a detach would block every later retry of the worker
+// until its container was removed by hand.
+func TestResumeFactoryWorkerFreshReleasesSlotAndRuntimeOnSessionNewError(t *testing.T) {
+	fx := newFactorySubagentWorkerFixture(t)
+	fx.silenceSettings()
+	item := fx.item("i-1", fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{}))
+	previous := fx.recoverableWorker(t, item, "implementer", FactoryWorker{})
+	// The runtime starts, but the agent refuses the session it is asked for.
+	var tr *freshResumeTransport
+	fx.f.newRuntime = func(a Agent) (*Child, error) {
+		tr = &freshResumeTransport{captureTransport: &captureTransport{
+			results: map[string]json.RawMessage{},
+			errs:    map[string]*rpcError{"session/new": {Code: -32603, Message: "the session could not be created"}},
+		}}
+		fx.mu.Lock()
+		fx.runtimes[a.ID] = tr.captureTransport
+		fx.mu.Unlock()
+		// The child the fleet starts below is this transport's: Start closes
+		// stdin and reaps it, so a stop is the path that lets go of it.
+		return &Child{Transport: tr}, nil
+	}
+	before, _ := fx.f.slots.stats()
+
+	if _, err := fx.f.ResumeFactoryWorkerFresh(context.Background(), item, previous); err == nil {
+		t.Fatal("a refused session/new was accepted as a fresh worker")
+	}
+	if after, _ := fx.f.slots.stats(); after != before {
+		t.Fatalf("the refused fresh resume leaked %d slots", after-before)
+	}
+	if _, err := fx.f.runtimeForAgent(previous.AgentID); err == nil {
+		t.Fatal("the refused fresh resume left a runtime running")
+	}
+	if a, ok := fx.f.ws.Agent(previous.AgentID); !ok || a.SessionID != previous.SessionID {
+		t.Fatalf("the refused fresh resume moved the saved session: %+v", a)
+	}
+	if signals, detached := tr.letGo(); signals == 0 || detached {
+		t.Fatalf("the refused fresh resume let its process go with %d signals and detach=%v, want a stop and no detach", signals, detached)
+	}
 }

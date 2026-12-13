@@ -157,6 +157,30 @@ func TestRepoRoutes(t *testing.T) {
 	}
 }
 
+// TestRegisterRepoRejectsLeadingDashURL: Repo.URL reaches git as an argument, so
+// a value git would read as a flag is refused at registration rather than
+// smuggled into a clone. Local bare-repo paths and remote URLs still register.
+func TestRegisterRepoRejectsLeadingDashURL(t *testing.T) {
+	s, _ := testCredServer(t)
+	for _, url := range []string{
+		"--upload-pack=touch /tmp/pwned",
+		"-c core.pager=sh",
+		"https://example.com/a.git\n--upload-pack=x",
+		"ext::sh -c touch% /tmp/pwned",
+	} {
+		rec := doReq(t, s, http.MethodPost, "/api/repos", map[string]any{"id": "r1", "url": url}, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("url %q = %d %s, want 400", url, rec.Code, rec.Body)
+		}
+	}
+	for i, url := range []string{"https://github.com/a/b.git", "/srv/git/mirror.git", "git@github.com:a/b.git"} {
+		id := fmt.Sprintf("ok%d", i)
+		if rec := doReq(t, s, http.MethodPost, "/api/repos", map[string]any{"id": id, "url": url}, nil); rec.Code != http.StatusOK {
+			t.Errorf("url %q = %d %s, want it registrable", url, rec.Code, rec.Body)
+		}
+	}
+}
+
 // TestALegacyPathRepoCanBeGivenACredential pins that a repo the v2 -> v3
 // migration registered under its path can still be updated. Its id would be
 // refused as a new one, and refusing it on re-registration left no way to

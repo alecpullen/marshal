@@ -155,14 +155,20 @@ func publicHostName(base string) (string, bool) {
 }
 
 // requestHasBody reports whether the request carries a body. A length of -1 is
-// an unknown length, which is a body only when the transfer encoding says it is
-// chunked.
+// an unknown length, which is a body when the transfer encoding says it is
+// chunked, or when the request is HTTP/2: a streamed HTTP/2 request carries
+// neither a Content-Length nor a Transfer-Encoding, so an HTTP/2 caller could
+// otherwise send an arbitrary body past the JSON content-type check this
+// answers for.
 func requestHasBody(r *http.Request) bool {
 	if r.ContentLength > 0 {
 		return true
 	}
 	if r.ContentLength != -1 {
 		return false
+	}
+	if r.ProtoMajor >= 2 {
+		return r.Body != nil && r.Body != http.NoBody
 	}
 	for _, te := range r.TransferEncoding {
 		if strings.EqualFold(strings.TrimSpace(te), "chunked") {

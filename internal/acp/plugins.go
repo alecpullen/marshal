@@ -230,7 +230,7 @@ func (m *PluginsManager) PluginsInstallScan(ctx context.Context, params json.Raw
 		return nil, &jsonRPCError{Code: internalError, Message: fmt.Sprintf("scan plugin: %v", err)}
 	}
 
-	token := fmt.Sprintf("stg_%d", time.Now().UnixNano())
+	token := newStagingToken()
 	m.scansMu.Lock()
 	if m.scans[p.SessionID] == nil {
 		m.scans[p.SessionID] = map[string]*scannedPlugin{}

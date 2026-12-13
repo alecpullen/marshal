@@ -71,6 +71,7 @@ func (a *factoryAPI) factoryResolveDefaultsWithSources(req FactoryCreate) (Facto
 	// journal hashed for a replay keeps its own bytes.
 	req.Config.ImplementerRouting = factoryUnsetRoute(req.Config.ImplementerRouting)
 	req.Config.ReviewerRouting = factoryUnsetRoute(req.Config.ReviewerRouting)
+	req.Config.FollowUpReviewerRouting = factoryUnsetRoute(req.Config.FollowUpReviewerRouting)
 	// What the request states itself, recorded once, before any layer runs.
 	sources := factoryRequestSources(req.Config)
 	if a == nil || a.fleet == nil || a.fleet.ws == nil {
@@ -155,6 +156,7 @@ var factoryInheritableFields = []struct {
 	{"hostId", func(c FactoryConfig) bool { return c.HostID != "" }},
 	{"implementerRouting", func(c FactoryConfig) bool { return len(c.ImplementerRouting) != 0 }},
 	{"reviewerRouting", func(c FactoryConfig) bool { return len(c.ReviewerRouting) != 0 }},
+	{"followUpReviewerRouting", func(c FactoryConfig) bool { return len(c.FollowUpReviewerRouting) != 0 }},
 	{"reviewerInstructions", func(c FactoryConfig) bool { return c.ReviewerInstructions != "" }},
 	{"expectedChecks", func(c FactoryConfig) bool { return c.ExpectedChecks != nil }},
 	{"maxRounds", func(c FactoryConfig) bool { return c.MaxRounds != 0 }},
@@ -227,12 +229,13 @@ func factoryApplyProjectAgentDefaults(c FactoryConfig, ps ProjectSettings) Facto
 	if len(c.ReviewerRouting) == 0 {
 		c.ReviewerRouting = route
 	}
-	var defaultsImplementer, defaultsReviewer json.RawMessage
+	var defaultsImplementer, defaultsReviewer, defaultsFollowUpReviewer json.RawMessage
 	if ps.FactoryDefaults != nil {
-		defaultsImplementer, defaultsReviewer = ps.FactoryDefaults.ImplementerRouting, ps.FactoryDefaults.ReviewerRouting
+		defaultsImplementer, defaultsReviewer, defaultsFollowUpReviewer = ps.FactoryDefaults.ImplementerRouting, ps.FactoryDefaults.ReviewerRouting, ps.FactoryDefaults.FollowUpReviewerRouting
 	}
 	c.ImplementerRouting = factoryRouteInheritingModel(c.ImplementerRouting, route, defaultsImplementer)
 	c.ReviewerRouting = factoryRouteInheritingModel(c.ReviewerRouting, route, defaultsReviewer)
+	c.FollowUpReviewerRouting = factoryRouteInheritingModel(c.FollowUpReviewerRouting, route, defaultsFollowUpReviewer)
 	return c
 }
 
@@ -323,6 +326,9 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 	}
 	if len(c.ReviewerRouting) == 0 {
 		c.ReviewerRouting = d.ReviewerRouting
+	}
+	if len(c.FollowUpReviewerRouting) == 0 {
+		c.FollowUpReviewerRouting = d.FollowUpReviewerRouting
 	}
 	if c.ReviewerInstructions == "" {
 		c.ReviewerInstructions = d.ReviewerInstructions
@@ -507,7 +513,7 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	if d.HostID != "" && d.HostID != "local" {
 		return fmt.Errorf("factory defaults: hostId must be local, got %q", d.HostID)
 	}
-	for n, route := range []json.RawMessage{d.ImplementerRouting, d.ReviewerRouting} {
+	for n, route := range []json.RawMessage{d.ImplementerRouting, d.ReviewerRouting, d.FollowUpReviewerRouting} {
 		if err := factoryValidateDefaultRoute(route); err != nil {
 			return fmt.Errorf("factory defaults: routing[%d] %v", n, err)
 		}

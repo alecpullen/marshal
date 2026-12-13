@@ -769,3 +769,18 @@ func TestACorruptCacheIsAnError(t *testing.T) {
 		t.Fatalf("Cached = %v, %v for a corrupt cache; want an error", ok, err)
 	}
 }
+
+// TestCommandInsideRejectsDot: "." names the unpacked tree itself, not a file
+// inside it, and a target's command is launched as a file.
+func TestCommandInsideRejectsDot(t *testing.T) {
+	for _, cmd := range []string{".", "./", "a/..", "a/../."} {
+		if commandInside(cmd) {
+			t.Errorf("commandInside(%q) = true, want a rejection", cmd)
+		}
+	}
+	for _, cmd := range []string{"bin/agent", "./bin/agent", "a/../bin/agent"} {
+		if !commandInside(cmd) {
+			t.Errorf("commandInside(%q) = false, want it kept", cmd)
+		}
+	}
+}

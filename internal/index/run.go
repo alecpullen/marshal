@@ -135,6 +135,7 @@ func Run(ctx context.Context, deps Deps, projectID int64) (Report, error) {
 	if err != nil {
 		rep.Warnings = append(rep.Warnings, "embedding: "+err.Error())
 	}
+	rep.Warnings = append(rep.Warnings, st.Warnings...)
 	rep.FilesEmbedded = st.FilesEmbedded
 	rep.ChunksWritten = st.ChunksWritten
 	return rep, nil

@@ -1556,3 +1556,129 @@ func TestFactoryParkedWaitingSurvivesRestart(t *testing.T) {
 		t.Fatalf("the restarted item resumed into %s, want the publish the park recorded", last.Kind)
 	}
 }
+
+// seedInFlightItem journals a seed that was dispatched and whose outcome nobody
+// can read yet: the checkout is still clean at the approved base.
+func seedInFlightItem(t *testing.T, s *FactoryStore) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID, req.Title = "seed-create", "seed"
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Update(created.ID, "seed-in-flight", created.Version, json.RawMessage(`{"seed":true}`), func(dst *FactoryItem) error {
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: time.Now()}}
+		dst.State = "preparing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Workers = []FactoryWorker{{AgentID: "impl", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn"}}
+		dst.Effects = []FactoryEffect{{ID: "seed-1", Kind: "seed", Status: "dispatched", WorkerRole: "implementer"}}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// TestReconcileSeedNotRunSkippedWhileExecuting covers the guard a seed shares
+// with a spawn: an execution still in flight is not evidence that nothing ran, so
+// a recovery pass that sees a clean checkout at the approved base settles nothing
+// for it. Without the guard the seed was declared "did not run" while it was
+// running, and the turn it belonged to was then dispatched a second time.
+func TestReconcileSeedNotRunSkippedWhileExecuting(t *testing.T) {
+	observation := FactoryObservation{BaseSHA: "base", HeadSHA: "base"}
+	for _, tc := range []struct {
+		name       string
+		executing  bool
+		wantNotRun bool
+	}{
+		{"the seed is still executing", true, false},
+		{"the seed is not executing", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := OpenFactoryStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			item := seedInFlightItem(t, s)
+			c := NewFactoryController(s, &recoveryEffects{observation: observation}, time.Now)
+			if tc.executing {
+				c.execCancels["seed-1"] = func() {}
+			}
+			if _, err := c.reconcile(context.Background(), item, false, ""); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Get(item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := got.Effects[len(got.Effects)-1]
+			notRun := last.Outcome != nil && strings.Contains(last.Outcome.Error, "seed did not run")
+			if notRun != tc.wantNotRun {
+				t.Fatalf("seed did not run = %v, want %v: %+v", notRun, tc.wantNotRun, last)
+			}
+			if tc.executing && last.Status != "dispatched" {
+				t.Fatalf("a running seed was settled: %s", last.Status)
+			}
+		})
+	}
+}
+
+// TestReconcileCreatePRAdoptsStackedPRBase covers a stacked item's draft pull
+// request: it merges into the branch the stack was made on, not the project's
+// target branch, so a recovery compares it against the base the factory made it
+// against. Comparing the target branch instead never adopted a stacked draft and
+// left the item uncertain over a pull request that was its own.
+func TestReconcileCreatePRAdoptsStackedPRBase(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	req := factoryReq()
+	req.RequestID, req.Title = "pr-create", "pr"
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := FactoryPR{
+		Number: 5, NodeID: "node-5", State: "open", Draft: true,
+		HeadRef: "marshal/factory/" + created.ID, BaseRef: factoryIntegrationBranch(created.ID),
+		HeadSHA: "head", BaseSHA: "base",
+	}
+	item, err := s.Update(created.ID, "pr-in-flight", created.Version, json.RawMessage(`{"pr":true}`), func(dst *FactoryItem) error {
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: time.Now()}}
+		dst.State = "preparing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Stack = &FactoryStack{Kind: factoryStackIntegration, BaseBranch: factoryIntegrationBranch(created.ID), State: factoryStackStacked}
+		dst.Effects = []FactoryEffect{{ID: "pr-1", Kind: "create_pr", Status: "dispatched", ExpectedBase: "base"}}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewFactoryController(s, &recoveryEffects{observation: FactoryObservation{BaseSHA: "base", PR: &pr}}, time.Now)
+	if _, err := c.reconcile(context.Background(), item, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("the stacked draft was not adopted: %s %+v", last.Status, last.Outcome)
+	}
+	if last.Outcome.PR == nil || last.Outcome.PR.Number != 5 {
+		t.Fatalf("the adopted pull request = %+v, want the draft the observation read", last.Outcome.PR)
+	}
+	if got.Decision != nil && got.Decision.Kind == "recovery" {
+		t.Fatalf("the adopted item was left on a recovery question: %+v", got.Decision)
+	}
+}

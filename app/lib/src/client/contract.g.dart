@@ -9996,6 +9996,7 @@ class FactoryItem {
     this.decision,
     required this.history,
     this.completion,
+    this.delivery,
     required this.createdAt,
     required this.approvedAt,
     required this.updatedAt,
@@ -10042,6 +10043,11 @@ class FactoryItem {
   /// item journalled before completion existed replays unchanged, and a nil
   /// record (or one whose status is empty) is open.
   final FactoryCompletion? completion;
+  /// Delivery records the choice the person made once the run's delivery pull
+  /// request merged: the run ends, continues in a new pull request, or hands
+  /// over to a new item. It is optional, so an item journalled before the
+  /// choice existed replays unchanged.
+  final FactoryDeliveryRecord? delivery;
   final String createdAt;
   final String approvedAt;
   final String updatedAt;
@@ -10124,6 +10130,10 @@ class FactoryItem {
         json['completion'],
         FactoryCompletion.fromJson,
       ),
+      delivery: _objectOrNull(
+        json['delivery'],
+        FactoryDeliveryRecord.fromJson,
+      ),
       createdAt: json['createdAt'] as String,
       approvedAt: json['approvedAt'] as String,
       updatedAt: json['updatedAt'] as String,
@@ -10191,6 +10201,9 @@ class FactoryItem {
     if (completion != null) {
       json['completion'] = completion!.toJson();
     }
+    if (delivery != null) {
+      json['delivery'] = delivery!.toJson();
+    }
     json['createdAt'] = createdAt;
     json['approvedAt'] = approvedAt;
     json['updatedAt'] = updatedAt;
@@ -10231,6 +10244,7 @@ class FactoryCommand {
     required this.confirmPreviousWorkerStopped,
     this.revision,
     this.completion,
+    this.delivery,
     this.queue,
     this.settingsVersion,
     this.head,
@@ -10262,6 +10276,10 @@ class FactoryCommand {
   /// leaves it nil, so a command those kinds do not carry marshals as it
   /// always did.
   final FactoryCompletionCommand? completion;
+  /// Delivery is the structured payload of the `delivery_choice` command: the
+  /// choice and the brief. Every other kind leaves it nil, so a command those
+  /// kinds do not carry marshals as it always did.
+  final FactoryDeliveryChoice? delivery;
   /// Queue is the structured payload of the `rank` command: the neighbour the
   /// item is placed beside, or neither for the bottom of the queue. Every
   /// other kind leaves it nil, so a command those kinds do not carry marshals
@@ -10309,6 +10327,10 @@ class FactoryCommand {
         json['completion'],
         FactoryCompletionCommand.fromJson,
       ),
+      delivery: _objectOrNull(
+        json['delivery'],
+        FactoryDeliveryChoice.fromJson,
+      ),
       queue: _objectOrNull(
         json['queue'],
         FactoryQueueCommand.fromJson,
@@ -10338,6 +10360,9 @@ class FactoryCommand {
     if (completion != null) {
       json['completion'] = completion!.toJson();
     }
+    if (delivery != null) {
+      json['delivery'] = delivery!.toJson();
+    }
     if (queue != null) {
       json['queue'] = queue!.toJson();
     }
@@ -10349,6 +10374,80 @@ class FactoryCommand {
     }
     if (followUpReviewerRouting != null) {
       json['followUpReviewerRouting'] = followUpReviewerRouting;
+    }
+    return json;
+  }
+}
+
+/// FactoryDeliveryChoice is the structured payload of the `delivery_choice`
+/// command: what a continued run does once its delivery pull request has merged.
+/// Choice is `finish` (the run ends here and its worker is released), `new_pr`
+/// (the work continues on a new branch off the target, in a new pull request) or
+/// `hand_over` (a new draft item starts from this one's work and this item
+/// ends). Brief is the person's words for the round a `new_pr` choice starts or
+/// the plan a `hand_over` choice seeds its draft with; it may be empty.
+class FactoryDeliveryChoice {
+  const FactoryDeliveryChoice({
+    required this.choice,
+    this.brief,
+  });
+
+  final String choice;
+  final String? brief;
+
+  factory FactoryDeliveryChoice.fromJson(Map<String, dynamic> json) {
+    return FactoryDeliveryChoice(
+      choice: json['choice'] as String,
+      brief: json['brief'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['choice'] = choice;
+    if (brief != null) {
+      json['brief'] = brief;
+    }
+    return json;
+  }
+}
+
+/// FactoryDeliveryRecord is the item's durable record of the delivery choice
+/// its person made: the choice, when, the brief they gave, and for `new_pr` the
+/// new branch the continued work stands on. It is optional, so an item
+/// journalled before the choice existed replays unchanged, and a nil record
+/// means the run has not been asked, or has not answered, what comes next.
+class FactoryDeliveryRecord {
+  const FactoryDeliveryRecord({
+    required this.choice,
+    this.brief,
+    required this.at,
+    this.branch,
+  });
+
+  final String choice;
+  final String? brief;
+  final String at;
+  final String? branch;
+
+  factory FactoryDeliveryRecord.fromJson(Map<String, dynamic> json) {
+    return FactoryDeliveryRecord(
+      choice: json['choice'] as String,
+      brief: json['brief'] as String?,
+      at: json['at'] as String,
+      branch: json['branch'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['choice'] = choice;
+    if (brief != null) {
+      json['brief'] = brief;
+    }
+    json['at'] = at;
+    if (branch != null) {
+      json['branch'] = branch;
     }
     return json;
   }

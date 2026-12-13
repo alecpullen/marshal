@@ -91,6 +91,30 @@ class HeldItemsTransport implements Transport {
   Stream<String> lines(Request request) => _inner.lines(request);
 }
 
+/// Holds an item-list answer after the bridge has chosen it, so the test can
+/// forget the host that asked while that snapshot is still on its way back.
+class LateItemsTransport implements Transport {
+  LateItemsTransport(this._inner, this._gate);
+
+  final Transport _inner;
+  final Future<void> _gate;
+
+  int itemRequests = 0;
+
+  @override
+  Future<Response> send(Request request) async {
+    final response = await _inner.send(request);
+    if (request.method == 'GET' && request.path == '/api/factory/items') {
+      itemRequests++;
+      await _gate;
+    }
+    return response;
+  }
+
+  @override
+  Stream<String> lines(Request request) => _inner.lines(request);
+}
+
 void main() {
   test('reads a host\u2019s items and keeps them', () async {
     final fixture = await ModelFixture.start([
@@ -1866,5 +1890,158 @@ void main() {
       reason: 'two refreshes leave one follow-up, not a queue',
     );
     factory.stop();
+  });
+
+  test('late list loses to command', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1', version: 1)],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    expect(factory.byId('local', 'item-1')?.version, 1);
+
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/factory/items/item-1/commands',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'item': factoryItem(id: 'item-1', version: 2).toJson(),
+        }),
+      ),
+    );
+    fixture.serve('local', '/api/factory/items', {
+      'items': [
+        factoryItem(id: 'item-1', version: 2).toJson(),
+        factoryItem(id: 'item-2', version: 1).toJson(),
+      ],
+    });
+    // The first reply after this is the stale snapshot already taken before
+    // the command. The fallback is the list the fresh pass will read.
+    fixture.bridges['local']!.replyOnce(
+      'GET',
+      '/api/factory/items',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'items': [factoryItem(id: 'item-1', version: 1).toJson()],
+        }),
+        delay: const Duration(milliseconds: 200),
+      ),
+    );
+
+    final reading = factory.refresh('local');
+    await eventually(() => itemReads(fixture, 'local') == 2);
+    final answered = await factory.command(
+      'local',
+      'item-1',
+      answerCommand(),
+    );
+    expect(answered.version, 2);
+    await reading;
+    await settle();
+
+    expect(factory.byId('local', 'item-1')?.version, 2);
+    expect(factory.byId('local', 'item-2'), isNotNull);
+    expect(
+      itemReads(fixture, 'local'),
+      3,
+      reason: 'the command queued one fresh list with the unrelated change',
+    );
+  });
+
+  test('host name reused while reading', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1', version: 1)],
+      ),
+    ]);
+    final gate = Completer<void>();
+    final late = LateItemsTransport(
+      unixTransport(fixture.bridges['local']!.socketPath!),
+      gate.future,
+    );
+    final oldClient = BridgeClient(late);
+    final newClient = fixture.clientFor('local');
+    var replaced = false;
+    final registry = HostRegistry(
+      discovery: () async => [
+        HostSpec(
+          name: 'local',
+          kind: HostKind.local,
+          client: replaced ? newClient : oldClient,
+        ),
+      ],
+      fleetFor: (_) => fixture.registry.hosts.single.fleet,
+    );
+    addTearDown(registry.dispose);
+    await registry.discover();
+    final factory = FactoryStore(registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    final reading = factory.refresh('local');
+    await eventually(() => late.itemRequests == 1);
+    registry.forget('local');
+    // The waiter is released by the host going away, not by this answer.
+    await reading.timeout(const Duration(milliseconds: 200));
+    expect(factory.items(host: 'local'), isEmpty);
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 2).toJson()],
+    });
+    replaced = true;
+    await registry.discover();
+    await factory.refresh('local');
+    expect(factory.byId('local', 'item-1')?.version, 2);
+
+    gate.complete();
+    await settle();
+
+    // The stale answer belonged to the forgotten Host, so it cannot put its
+    // old item back under the name the new Host now owns.
+    expect(factory.byId('local', 'item-1')?.version, 2);
+    expect(factory.byId('local', 'item-stale'), isNull);
+  });
+
+  test('failed health keeps last success', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1', version: 1)],
+        factoryHealth: fixtureHealth(),
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    final before = factory.healthOf('local');
+    expect(before, isNotNull);
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 2).toJson()],
+    });
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/factory/health',
+      const FakeReply(500, body: '{"error":"health is down"}'),
+    );
+
+    await factory.refresh('local');
+
+    // The item list answered, but the health derivation did not: what the
+    // bridge last said about the factory stays on screen.
+    expect(factory.byId('local', 'item-1')?.version, 2);
+    expect(factory.failure('local'), isNull);
+    expect(factory.healthOf('local'), same(before));
   });
 }

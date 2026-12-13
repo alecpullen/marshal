@@ -601,18 +601,29 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 		childUse, useErr := acquireChildWorkspaceUse(childCtx, record, string(workID))
 		if useErr != nil {
 			cancel()
+			// The card is already registered above, so this refusal has to settle
+			// it: leaving the view SubagentRunning would keep a zombie card whose
+			// done channel never closes (agent.await on it would block until the
+			// session ends) and whose stop group would leak for the life of the
+			// conversation. The dispatch never started, so the card fails with the
+			// lease error and nothing else happens to it.
 			state.ExitSubagentWork(workID)
 			cfg.workspaces.complete(ctx, state, record, subagentwork.OutcomeFailed, 0)
+			state.FinishSubagent(view.ID, "", fmt.Errorf("agent.run: lease the child workspace: %w", useErr))
+			state.ClearSubagentStopGroup(view.ID)
 			return registry.ToolResult{}, fmt.Errorf("agent.run: lease the child workspace: %w", useErr)
 		}
+		// releaseUse drops the child's shared root-use lease exactly once. Every
+		// settlement path calls it BEFORE announcing completion (ExitSubagentWork,
+		// FinishSubagent, which closes the done channel an agent.await caller is
+		// blocked on): a caller told the child is done may immediately run
+		// agent.integrate/agent.discard, which take the exclusive target lock and
+		// are refused with ErrTargetBusy while this lease is still held. The
+		// deferred call below is only a fallback for an early return.
+		releaseUse := sync.OnceFunc(func() { _ = childUse.Release(true) })
 		go func() {
 			defer cancel()
-			if childUse != nil {
-				// Registered first so it runs LAST: the lease covers the child's
-				// whole model lifetime, including the record, report and stop-group
-				// settlement below.
-				defer func() { _ = childUse.Release(true) }()
-			}
+			defer releaseUse()
 			// The completion path re-observes and settles its own copy of the
 			// record: the dispatch receipt below was built from the record as
 			// it stood at allocation, and sharing the variable would race the
@@ -653,6 +664,11 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 					}
 					cfg.workspaces.complete(childCtx, state, completed, subagentwork.OutcomeFailed, panicReportID)
 					state.PushSubagentReport(panicReport)
+					// Release the workspace lease before the child is announced
+					// terminal: the caller unblocked by FinishSubagent may
+					// immediately run agent.integrate/agent.discard, which take
+					// the exclusive target lock.
+					releaseUse()
 					state.ExitSubagentWork(workID)
 					state.FinishSubagent(view.ID, "", fmt.Errorf("subagent %d panicked: %v", view.ID, r))
 					// Mirror the normal completion path: the panicked child's
@@ -768,6 +784,11 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 			// there is no happens-before edge and the caller can race the
 			// report push / ExitSubagent.
 			state.PushSubagentReport(report)
+			// Release the workspace lease BEFORE the child is announced terminal.
+			// A WaitSubagent caller unblocks on FinishSubagent's done close and may
+			// immediately run agent.integrate/agent.discard, which take the
+			// exclusive target lock this shared lease refuses with ErrTargetBusy.
+			releaseUse()
 			state.ExitSubagentWork(workID)
 			state.FinishSubagent(view.ID, summary, runErr)
 			// The child finished on its own, so its explicit-stop group is done:

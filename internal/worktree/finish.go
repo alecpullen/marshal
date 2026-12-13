@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -161,6 +162,17 @@ func FinishBranch(git GitOps, repoRoot, target string, wt Worktree, opts FinishO
 		// `git add -A` in the operator's checkout and sweep their untracked
 		// files into the commit.
 		if _, cerr := git.CommitIndex(repoRoot, msg); cerr != nil {
+			// The squash merged cleanly but the commit failed, so the index and
+			// the working tree carry staged work the operator never asked for
+			// and git left .git/SQUASH_MSG behind. Leaving that behind hands
+			// the next command a checkout that looks like an unfinished squash
+			// — possibly committed into by an unrelated `git commit`. reset
+			// --merge is the same undo the failed-merge path uses, and is safe
+			// here because guard 2 verified no tracked file was dirty before
+			// the merge; the message file is removed explicitly rather than
+			// relying on the git version's reset doing it.
+			_ = git.ResetMerge(repoRoot)
+			removeSquashMsg(repoRoot)
 			return FinishResult{}, fmt.Errorf("worktree: commit squash: %w", cerr)
 		}
 	} else if merr := git.Merge(repoRoot, wt.Branch); merr != nil {
@@ -180,6 +192,31 @@ func FinishBranch(git GitOps, repoRoot, target string, wt Worktree, opts FinishO
 		return FinishResult{}, fmt.Errorf("worktree: resolve merged HEAD: %w", err)
 	}
 	return FinishResult{Merged: true, Commit: commit, SquashCommit: opts.Squash}, nil
+}
+
+// removeSquashMsg deletes the SQUASH_MSG git writes for an in-flight
+// `merge --squash`. It is best-effort by design: the index has already been
+// reset, and a checkout whose .git is a file (a linked worktree) keeps the
+// message in its own git dir, where a failed removal must not turn a cleanup
+// into an error the caller has to report.
+func removeSquashMsg(repoRoot string) {
+	gitPath := filepath.Join(repoRoot, ".git")
+	if info, err := os.Stat(gitPath); err == nil && !info.IsDir() {
+		// .git is a file ("gitdir: <path>") in a linked worktree.
+		data, err := os.ReadFile(gitPath)
+		if err != nil {
+			return
+		}
+		line := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(data)), "gitdir:"))
+		if line == "" {
+			return
+		}
+		if !filepath.IsAbs(line) {
+			line = filepath.Join(repoRoot, line)
+		}
+		gitPath = line
+	}
+	_ = os.Remove(filepath.Join(gitPath, "SQUASH_MSG"))
 }
 
 // OwnedByAgentDir reports whether wtPath is inside the repo's agent

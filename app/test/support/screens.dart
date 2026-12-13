@@ -2191,6 +2191,26 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // An unknown outcome whose worker's runtime is still live: the attestation
+  // would be refused, so the card offers to stop the worker and record it
+  // stopped instead (web/bridge/factory_stop_worker.go).
+  ScreenCase(
+    name: 'work item · a live worker to stop',
+    ready: () => _workItemScreen(
+      decisionKind: 'recovery',
+      stopWorker: true,
+      status: _liveWorkerStatus(),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'recovery',
+          stopWorker: true,
+          status: _liveWorkerStatus(),
+        ),
+    },
+  ),
   // A delivery choice: the completion merged the delivery pull request, and
   // the person says what the continued run does next — finish here, keep going
   // in a new pull request, or hand over to a new item, the last two with a
@@ -3647,6 +3667,7 @@ Widget _workItemScreen({
   contract.FactoryItemStatus? status,
   bool adoptHead = false,
   bool deliveryChoice = false,
+  bool stopWorker = false,
   bool legible = false,
   contract.FactoryDeliveryRecord? delivery,
 }) => WorkItemScreen(
@@ -3670,6 +3691,7 @@ Widget _workItemScreen({
     ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
   ],
   onAdoptHead: adoptHead ? (_) async {} : null,
+  onStopWorker: stopWorker ? () async {} : null,
   onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
 );
 
@@ -3685,8 +3707,10 @@ contract.FactoryItemStatus _workItemStatus({
   bool unpushedKnown = false,
   String mergeable = '',
   contract.FactoryWorkerStatus? worker,
+  List<String>? actions,
 }) => contract.FactoryItemStatus(
   itemID: 'item-8',
+  actions: actions,
   cause: cause,
   next: next,
   nextRound: nextRound,
@@ -3697,6 +3721,17 @@ contract.FactoryItemStatus _workItemStatus({
   worker: worker,
   observedAt: '2026-11-17T04:05:00Z',
   waitingSince: '2026-11-17T04:05:00Z',
+);
+
+/// The status of an item whose worker has a runtime the bridge cannot let the
+/// person attest away: it names stop_worker among the actions it admits.
+contract.FactoryItemStatus _liveWorkerStatus() => _workItemStatus(
+  worker: const contract.FactoryWorkerStatus(
+    agentID: 'agent-imp',
+    role: 'implementer',
+    state: 'live',
+  ),
+  actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
 );
 
 /// One finding a review recorded (design C5): the severity the bridge kept, the

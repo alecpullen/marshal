@@ -59,7 +59,7 @@ type FactoryItemStatus struct {
 	// never refused for the item's state, and an action absent here is one the
 	// item does not take. The vocabulary is closed and shared with the
 	// controller: retry, stop, reconcile, drop_need, adopt_head,
-	// delivery_choice, recover, discard, approve, answer, accept.
+	// delivery_choice, recover, stop_worker, discard, approve, answer, accept.
 	Actions []string `json:"actions,omitempty"`
 }
 

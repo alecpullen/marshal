@@ -518,6 +518,50 @@ void main() {
     ], reason: 'a recovery is read again or attested, never retried');
   });
 
+  test('a live runtime is stopped by the factory, not attested away', () {
+    final item = factoryItem(
+      state: 'recovering',
+      decision: decisionOf('recovery'),
+      workers: [factoryWorker(agentId: 'agent-1')],
+    );
+    final live = asksOf(
+      'local',
+      item,
+      status: FactoryItemStatus(
+        itemID: 'item-1',
+        retryNeedsRounds: false,
+        unpushed: 0,
+        unpushedKnown: false,
+        observedAt: '2026-11-17T09:45:00Z',
+        waitingSince: '2026-11-17T09:45:00Z',
+        actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
+      ),
+    ).single;
+    // The attestation is refused while a runtime is live, so it is not drawn
+    // beside the action that stops the runtime first.
+    expect(live.actions, [
+      const AskAction(checkAgainLabel, primary: true),
+      const AskAction(stopWorkerLabel),
+    ]);
+    final gone = asksOf(
+      'local',
+      item,
+      status: FactoryItemStatus(
+        itemID: 'item-1',
+        retryNeedsRounds: false,
+        unpushed: 0,
+        unpushedKnown: false,
+        observedAt: '2026-11-17T09:45:00Z',
+        waitingSince: '2026-11-17T09:45:00Z',
+        actions: const ['retry', 'stop', 'reconcile', 'recover'],
+      ),
+    ).single;
+    expect(gone.actions, [
+      const AskAction(checkAgainLabel, primary: true),
+      const AskAction(workerStoppedLabel),
+    ], reason: 'with no runtime the attestation stands on its own');
+  });
+
   test('an attestation is offered only where a worker is named', () {
     final ask = asksOf(
       'local',

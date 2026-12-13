@@ -2937,7 +2937,7 @@ func factoryActArgsRefusal(action string, entry factoryToolActItemArg, item Fact
 		return refuse("brief", "brief is the argument a delivery_choice takes")
 	}
 	switch action {
-	case "recover":
+	case "recover", "stop_worker":
 		if len(item.Workers) == 0 {
 			return refuse("itemId", "the item has no worker whose stop could be confirmed")
 		}
@@ -3002,6 +3002,12 @@ func factoryActCommand(action string, entry factoryToolActItemArg, item FactoryI
 			need = factoryDecisionNeed(item)
 		}
 		cmd.Queue = &FactoryQueueCommand{ItemID: need}
+	case "stop_worker":
+		// The factory ends the worker's runtime on the person's word and then
+		// records the attestation, which names the worker and so needs no
+		// argument of its own: the command carries the decision it answers and
+		// the person's words. The controller refuses a worker that is busy.
+		cmd.Reason = factoryActReason(reason, action)
 	case "recover":
 		// The attestation is a person's word that a named worker stopped, so
 		// the reason names it: the controller refuses one that does not, and
@@ -5021,7 +5027,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolAct,
-			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, delivery_choice, recover or discard. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
+			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker or discard. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

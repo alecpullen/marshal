@@ -1699,6 +1699,11 @@ Widget _settings({int section = 0, StateKind? state}) {
       total: 943718400,
       measuredAt: '2026-11-17T04:00:00Z',
       budgetMB: 4096,
+      factoryLive: 419430400,
+      factoryAwaiting: 104857600,
+      floor: 5368709120,
+      free: 21474836480,
+      freeKnown: true,
     ),
     now: () => shellNow,
   );

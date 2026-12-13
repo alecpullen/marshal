@@ -182,6 +182,12 @@ the same model, so the seam is cut after it, not before.
 
 ### H8. Checkouts are reclaimed
 
+**Done** in [plan 1](plan.md): retirement is the `retire` effect kind
+(`web/bridge/factory_retire.go`), the floor is enforced in the scheduler
+(`web/bridge/factory_disk.go`), and the report is `GET /api/disk`. What the plan
+did not carry — other hosts, a shared dependency store, and retiring a running
+item's parked reviewers between rounds — is still open below.
+
 - When an item closes or is discarded, each host holding its checkouts
   releases them after a grace period (`checkoutGrace`, 24 hours by default,
   so a person can still look).

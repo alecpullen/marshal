@@ -518,6 +518,16 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return o, err
 		}
 		return o, nil
+	case factoryRetireKind:
+		if e.Worker == nil {
+			return out, fmt.Errorf("%w: retire worker missing", ErrFactoryRefused)
+		}
+		if err := f.fleet.RetireFactoryWorker(ctx, item, *e.Worker); err != nil {
+			// A checkout that could not be removed is retried by the pass that
+			// journalled it (factory_retire.go), not raised as a question: the
+			// item is finished and nobody is waiting on it.
+			return out, fmt.Errorf("%w: retire: %v", ErrFactoryRefused, err)
+		}
 	case "park":
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: park worker missing", ErrFactoryRefused)

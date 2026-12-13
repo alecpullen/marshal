@@ -69,6 +69,11 @@ void main() {
     'total': 943718400,
     'measuredAt': '2026-11-17T04:00:00Z',
     'budgetMB': 4096,
+    'factoryLive': 419430400,
+    'factoryAwaiting': 104857600,
+    'floor': 5368709120,
+    'free': 21474836480,
+    'freeKnown': true,
   };
 
   testWidgets('grouping changes the series', (tester) async {
@@ -125,6 +130,11 @@ void main() {
         total: 943718400,
         measuredAt: '2026-11-17T04:00:00Z',
         budgetMB: 4096,
+        factoryLive: 419430400,
+        factoryAwaiting: 104857600,
+        floor: 5368709120,
+        free: 21474836480,
+        freeKnown: true,
       ),
     );
     addTearDown(model.dispose);
@@ -144,6 +154,73 @@ void main() {
 
     expect(find.text('spawn'), findsNothing);
     expect(find.text('prune'), findsOneWidget);
+  });
+
+  testWidgets('the disk row reports what the factory holds and its floor', (
+    tester,
+  ) async {
+    final model = UsageModel.fixture(
+      report: null,
+      audit: const [],
+      disk: const DiskStatus(
+        repos: 734003200,
+        work: 209715200,
+        total: 943718400,
+        measuredAt: '2026-11-17T04:00:00Z',
+        budgetMB: 4096,
+        factoryLive: 419430400,
+        factoryAwaiting: 104857600,
+        floor: 5368709120,
+        free: 21474836480,
+        freeKnown: true,
+      ),
+    );
+    addTearDown(model.dispose);
+
+    await pump(tester, UsageSection(model: model));
+    await tester.tap(find.text('Disk'));
+    await tester.pumpAndSettle();
+
+    // The factory's share of the working trees, split by whether a live item
+    // still holds them (multi-host factory design H8).
+    expect(find.text('Factory checkouts'), findsOneWidget);
+    expect(find.text(UsageModel.bytes(419430400)), findsOneWidget);
+    expect(find.text('Awaiting retirement'), findsOneWidget);
+    expect(find.text(UsageModel.bytes(104857600)), findsOneWidget);
+    // The floor the host will not start a worker below, beside the room it has.
+    expect(find.text('Free'), findsOneWidget);
+    expect(
+      find.text('${UsageModel.bytes(21474836480)} above a ${UsageModel.bytes(5368709120)} floor'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a host that cannot measure its room says so', (tester) async {
+    final model = UsageModel.fixture(
+      report: null,
+      audit: const [],
+      disk: const DiskStatus(
+        repos: 734003200,
+        work: 209715200,
+        total: 943718400,
+        measuredAt: '2026-11-17T04:00:00Z',
+        budgetMB: 4096,
+        factoryLive: 0,
+        factoryAwaiting: 0,
+        floor: 0,
+        free: 0,
+        freeKnown: false,
+      ),
+    );
+    addTearDown(model.dispose);
+
+    await pump(tester, UsageSection(model: model));
+    await tester.tap(find.text('Disk'));
+    await tester.pumpAndSettle();
+
+    // A zero would claim a floor the host is not keeping; the row names the
+    // absence instead.
+    expect(find.text('not measurable on this host'), findsOneWidget);
   });
 
   testWidgets('prune confirms and names what goes', (tester) async {

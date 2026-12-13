@@ -159,7 +159,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
             ? 'Starting…'
             : (isWorkOrder ? 'Review handoff' : 'Send');
         final promptLabel = isWorkOrder
-            ? 'Work order brief'
+            ? 'Work item brief'
             : (model.promptOptional
                   ? 'What should it do? (optional)'
                   : 'What should it do?');
@@ -237,7 +237,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
         return PageBody(
           // The page's own name is what it does; the project it does it in
           // sits above the input, where a person checks it before typing.
-          title: isWorkOrder ? 'New work order' : 'Start a new agent',
+          title: isWorkOrder ? 'New work item' : 'Start a new agent',
           subtitle: '${projectName(root)} on $activeHost',
           children: children,
         );

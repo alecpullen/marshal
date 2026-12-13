@@ -118,9 +118,8 @@ class FleetStore extends ChangeNotifier {
   /// Reads one host's snapshot: its agents, projects, inbox and budgets,
   /// and, beside the budgets, the session index.
   ///
-  /// The four are read together so the rows and the queue describe the same
-  /// moment. The index is a second, independent read ([_sessions]), so an
-  /// older bridge's refusal of it never fails the snapshot.
+  /// The routes are read concurrently and applied together. An older bridge's
+  /// refusal of the budget or session routes does not fail the snapshot.
   ///
   /// A snapshot takes time to arrive and the stream does not wait for it: a
   /// delta that landed while the read was in flight is newer than any answer
@@ -128,23 +127,29 @@ class FleetStore extends ChangeNotifier {
   Future<void> refresh(String host) async {
     final owner = _ownerOf(host);
     if (owner == null) return;
+    _wiring[host]?.bootstrap?.cancel();
     final state = _state(host);
     final generation = ++state.generation;
     final agentsRead = ++state.agentsReads;
     final sessionsRead = ++state.sessionsReads;
+    final budgetRead = ++state.budgetReads;
     final since = state.deltaSeq;
     try {
-      final agents = await owner.client.agents();
-      final projects = await owner.client.projects();
-      final inbox = await owner.client.inbox();
-      final budgets = await _budgets(owner.client, state);
-      final sessions = await _sessions(owner.client, state);
+      final (agents, projects, inbox, budgets, sessions) = await (
+        owner.client.agents(),
+        owner.client.projects(),
+        owner.client.inbox(),
+        _budgets(owner.client, state),
+        _sessions(owner.client, state),
+      ).wait;
       if (_disposed || generation != state.generation) return;
       state
         ..projects = _projectsFrom(projects, state, since)
         ..queue = _queueFrom(inbox.queue, state, since)
-        ..budgets = budgets
         ..failure = null;
+      if (budgetRead == state.budgetReads) {
+        state.budgets = budgets;
+      }
       // The rows only while no read of them was asked for after this one: a
       // delta that names an unknown agent re-reads them itself (see
       // [_applyInbox]), and that later answer is the newer list. This
@@ -164,7 +169,16 @@ class FleetStore extends ChangeNotifier {
       notifyListeners();
     } catch (error) {
       if (_disposed || generation != state.generation) return;
-      state.failure = describeFailure(error);
+      Object cause = error;
+      if (error case ParallelWaitError<
+        Object?,
+        (AsyncError?, AsyncError?, AsyncError?, AsyncError?, AsyncError?)
+      >(
+        :final errors,
+      )) {
+        cause = (errors.$1 ?? errors.$2 ?? errors.$3)?.error ?? error;
+      }
+      state.failure = describeFailure(cause);
       notifyListeners();
     }
   }
@@ -298,7 +312,17 @@ class FleetStore extends ChangeNotifier {
     wiring.listen = () => _followState(owner.name, stream.state.value);
     _wiring[owner.name] = wiring;
     wiring.state.addListener(wiring.listen!);
-    unawaited(refresh(owner.name));
+    if (wiring.streamState != StreamState.connecting) {
+      unawaited(refresh(owner.name));
+    } else {
+      // The bridge subscribes before sending its first line. Give that
+      // handshake a head start so the first snapshot has live delta coverage.
+      // HTTP reads still work when a proxy delays or refuses the stream.
+      wiring.bootstrap = Timer(
+        const Duration(milliseconds: 250),
+        () => unawaited(refresh(owner.name)),
+      );
+    }
   }
 
   /// A host's stream moved: a live stream the store was not following is a
@@ -308,7 +332,8 @@ class FleetStore extends ChangeNotifier {
     if (wiring == null) return;
     final before = wiring.streamState;
     wiring.streamState = now;
-    if (now == StreamState.live && before != StreamState.live) {
+    if ((now == StreamState.live && before != StreamState.live) ||
+        (now == StreamState.stopped && (wiring.bootstrap?.isActive ?? false))) {
       unawaited(refresh(host));
     }
   }
@@ -847,7 +872,11 @@ class _HostWiring {
   /// The stream's state as of the last notification.
   StreamState streamState;
 
+  /// Fallback for a fleet stream that has not sent its first line.
+  Timer? bootstrap;
+
   void dispose() {
+    bootstrap?.cancel();
     events.cancel();
     gaps.cancel();
     final listen = this.listen;

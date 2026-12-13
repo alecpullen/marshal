@@ -374,6 +374,30 @@ void main() {
       expect(holder.status, ThreadStatus.running);
     });
 
+    // The disk floor holds a spawn back the way the lane gate does, so an
+    // order it stops is waiting, not running: no worker was started for it.
+    test('an order the disk floor holds back is waiting and not running', () {
+      final waiting = queued(
+        'item-2',
+        title: 'Reclaim checkouts',
+        state: 'reviewing',
+      );
+      final model = project([
+        row(queued('item-1', state: 'implementing'), rank: 'a0', lane: true),
+        row(waiting, rank: 'a1', waiting: 'disk'),
+      ]);
+
+      final order = model.allOrders.firstWhere((o) => o.item.id == 'item-2');
+      expect(order.status, ThreadStatus.idle);
+      expect(order.summaryLabel, 'Waiting for disk');
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+        reason: 'no step of an order the floor holds back is running',
+      );
+      expect(model.queue.single.reason, 'Waiting for disk');
+    });
+
     test('the queue draws needs between orders, layered by what they need', () {
       final base = queued('item-1', title: 'Base order', state: 'ready');
       final stacked = queued('item-2', needs: ['item-1']);
@@ -733,6 +757,38 @@ void main() {
       );
       expect(model.lanes.single.itemID, 'wo-held');
       expect(model.lanes.single.status, ThreadStatus.idle);
+    });
+  });
+
+  group('the attention line', () {
+    FloorModel floorOf(List<FactoryItem> items) => buildFloorModel(
+      items: [for (final item in items) (host: 'local', item: item)],
+      independentAgents: const [],
+      hosts: [_host('local')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+    );
+
+    test('leaves out zeros', () {
+      final model = floorOf([
+        factoryItem(id: 'ask-1', state: 'draft'),
+        factoryItem(id: 'ask-2', state: 'needs_input'),
+        factoryItem(id: 'run-1', state: 'implementing'),
+      ]);
+
+      expect(attentionLine(model.allOrders), '2 need you · 1 running');
+    });
+
+    test('counts a checking item once, as waiting on checks', () {
+      final model = floorOf([factoryItem(id: 'ci-1', state: 'checking')]);
+
+      // The item's own status is running: the wait is what the count is for.
+      expect(model.allOrders.single.status, ThreadStatus.running);
+      expect(attentionLine(model.allOrders), '1 waiting on checks');
+    });
+
+    test('an empty floor says so', () {
+      expect(attentionLine(const []), 'Nothing on the floor');
     });
   });
 }

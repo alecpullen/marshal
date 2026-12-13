@@ -124,7 +124,7 @@ bool checksWaitIsLong(FactoryItem item) {
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
 /// it is idle, never running, however its state reads. So is one the queue says
-/// is [waiting] on the scheduler (`lane`, `need` or `not_alongside`,
+/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside` or `disk`,
 /// [waitsOnScheduler]): its next step is derived and has not started, so no
 /// worker is running for it, even while its state still reads reviewing.
 ThreadStatus statusOfItem(
@@ -156,11 +156,11 @@ ThreadStatus statusOfItem(
 
 /// Whether a queue reason ([QueueRow.waiting], the bridge's
 /// `FactoryQueueEntry.waiting`) means the item's next step waits on the
-/// scheduler rather than on a worker: a lane, a need, or a not-alongside
-/// partner holding a lane. `ci` and `person` are not: checks run, and a
-/// decision is drawn as one.
+/// scheduler rather than on a worker: a lane, a need, a not-alongside partner
+/// holding a lane, or the host's disk floor. `ci` and `person` are not: checks
+/// run, and a decision is drawn as one.
 bool waitsOnScheduler(String? waiting) => switch ((waiting ?? '').trim()) {
-  'lane' || 'need' || 'not_alongside' => true,
+  'lane' || 'need' || 'not_alongside' || 'disk' => true,
   _ => false,
 };
 

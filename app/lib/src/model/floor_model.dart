@@ -349,6 +349,42 @@ String departureWords(String code, FactoryItem? item) {
       : '$code is closed. It left the floor';
 }
 
+/// The Floor header's attention line (factory-legibility D10): counts that
+/// are not zero, joined with " · ", or "Nothing on the floor" when all are.
+///
+/// It answers "what needs me?" rather than "how many are there?": an order
+/// that needs the person, one waiting on checks and one running are each
+/// counted once, and a running order whose item is `checking` is counted as
+/// waiting on checks (its turn is over until the checks answer). Queued is the
+/// exception: it counts every item the host has queued whether or not it also
+/// needs the person, because how deep the queue is and what needs answering
+/// now are different questions.
+String attentionLine(List<FloorOrderSummary> orders) {
+  var needsYou = 0;
+  var waiting = 0;
+  var running = 0;
+  var queued = 0;
+  for (final order in orders) {
+    final checking = order.item.state == 'checking';
+    if (order.status == ThreadStatus.needsYou) {
+      needsYou++;
+    } else if (checking) {
+      waiting++;
+    }
+    if (order.status == ThreadStatus.running && !checking) {
+      running++;
+    }
+    if (order.item.state == 'queued') queued++;
+  }
+  final parts = <String>[
+    if (needsYou > 0) '$needsYou need you',
+    if (waiting > 0) '$waiting waiting on checks',
+    if (running > 0) '$running running',
+    if (queued > 0) '$queued queued',
+  ];
+  return parts.isEmpty ? 'Nothing on the floor' : parts.join(' · ');
+}
+
 /// Projects active factory items, independent agents, host capacities,
 /// selection state and the host's queue into a [FloorModel].
 ///
@@ -418,7 +454,7 @@ FloorModel buildFloorModel({
   String orderTitle(String id) {
     final name = titles[id] ?? '';
     if (name.isNotEmpty) return name;
-    return id.trim().isEmpty ? 'an order' : _orderCode(id);
+    return id.trim().isEmpty ? 'a work item' : _orderCode(id);
   }
 
   final allOrders = [
@@ -512,7 +548,7 @@ _QueueProjection _projectQueue(
   String title(String id) {
     final name = titleOf[id]?.trim() ?? '';
     if (name.isNotEmpty) return name;
-    return id.trim().isEmpty ? 'an order' : id;
+    return id.trim().isEmpty ? 'a work item' : id;
   }
 
   // One slot per lane: filled by the orders holding one, in rank order, and
@@ -632,7 +668,7 @@ int _queueOrderOf(List<QueueRow> rows, String itemID) {
 
 /// Why a waiting order waits, in words: "Waiting for a lane", "Waiting for
 /// *title*", "Waiting for *title* to finish (not run alongside)", "Waiting for
-/// CI", "Waiting for you".
+/// disk", "Waiting for CI", "Waiting for you".
 ///
 /// A reason a newer bridge sent is shown as it names it rather than hidden.
 String _queueReason(QueueRow row, String Function(String) title) {
@@ -643,8 +679,9 @@ String _queueReason(QueueRow row, String Function(String) title) {
       names.isEmpty ? 'Waiting for a need' : 'Waiting for ${names.join(', ')}',
     'not_alongside' =>
       names.isEmpty
-          ? 'Waiting for another order to finish (not run alongside)'
+          ? 'Waiting for another work item to finish (not run alongside)'
           : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
+    'disk' => 'Waiting for disk',
     'ci' => 'Waiting for CI',
     'person' => 'Waiting for you',
     final other when other.isNotEmpty =>

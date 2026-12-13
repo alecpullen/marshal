@@ -15,11 +15,17 @@ import (
 
 // diskUsage is a snapshot of how much disk the state directory consumes,
 // split between git mirrors (repos) and agent working trees (work).
+//
+// WorkByAgent is the work subtree split per agent directory, which is what lets
+// the factory report say how much of it the factory's own checkouts take
+// without walking the tree a second time (design H8). A worker's tree is
+// work/<agent id>, so the top-level directory name is the agent it belongs to.
 type diskUsage struct {
-	Repos      int64
-	Work       int64
-	Total      int64
-	MeasuredAt time.Time
+	Repos       int64
+	Work        int64
+	Total       int64
+	WorkByAgent map[string]int64
+	MeasuredAt  time.Time
 }
 
 // measureDisk walks the repos and work subtrees of stateDir and sums the
@@ -29,19 +35,49 @@ type diskUsage struct {
 func measureDisk(stateDir string) (diskUsage, error) {
 	var d diskUsage
 	d.MeasuredAt = time.Now()
+	d.WorkByAgent = map[string]int64{}
 
 	repos, err := sumTree(filepath.Join(stateDir, "repos"))
 	if err != nil {
 		return d, err
 	}
-	work, err := sumTree(filepath.Join(stateDir, "work"))
+	work, byAgent, err := sumWorkTree(filepath.Join(stateDir, "work"))
 	if err != nil {
 		return d, err
 	}
 	d.Repos = repos
 	d.Work = work
+	d.WorkByAgent = byAgent
 	d.Total = repos + work
 	return d, nil
+}
+
+// sumWorkTree sums the work subtree and, in the same walk, the size of each
+// top-level directory under it — one agent's working tree. A file sitting
+// directly in work/ rather than under an agent's directory counts towards the
+// total and towards no agent, because nothing but a tree belongs there and a
+// stray file must not be attributed to whichever agent sorts first.
+func sumWorkTree(root string) (total int64, byAgent map[string]int64, err error) {
+	byAgent = map[string]int64{}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, byAgent, nil
+		}
+		return 0, byAgent, err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(root, entry.Name())
+		n, err := sumTree(path)
+		if err != nil {
+			return total, byAgent, err
+		}
+		total += n
+		if entry.IsDir() {
+			byAgent[entry.Name()] = n
+		}
+	}
+	return total, byAgent, nil
 }
 
 // sumTree returns the total size in bytes of every regular file under
@@ -94,6 +130,32 @@ func (f *Fleet) invalidateDisk() {
 	f.diskCacheMu.Lock()
 	f.diskCacheOK = false
 	f.diskCacheMu.Unlock()
+}
+
+// factoryCheckouts splits what the factory's own working trees take into the
+// two halves a host reports (design H8): the checkouts a live item still
+// controls, and the ones whose item has finished and left them for the grace to
+// reclaim. Everything else under work/ belongs to an ordinary agent and is not
+// the factory's.
+//
+// A worker whose record is already gone has no tree to count, and a tree whose
+// agent no longer exists is an orphan Prune owns rather than the factory.
+func (f *Fleet) factoryCheckouts(u diskUsage) (live, awaiting int64) {
+	if f == nil || f.factory == nil {
+		return 0, 0
+	}
+	for agentID, bytes := range u.WorkByAgent {
+		a, ok := f.ws.Agent(agentID)
+		if !ok || a.FactoryItemID == "" {
+			continue
+		}
+		if f.factoryControlsAgent(a) {
+			live += bytes
+			continue
+		}
+		awaiting += bytes
+	}
+	return live, awaiting
 }
 
 // mirrorDirForSource resolves the mirror directory a git source maps

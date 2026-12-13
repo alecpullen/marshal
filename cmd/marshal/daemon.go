@@ -1314,6 +1314,23 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 		status.Answering = true
 		status.Daemon = &info
 		status.Drain = info.Drain
+		// What the next restart applies (R9 decision 4): the installed unit's
+		// service arguments against the ones this daemon reports it was started
+		// with. The unit is read here rather than in the daemon so a file an
+		// operator edited while the daemon runs is what they are told about; a
+		// unit that cannot be read, and a daemon older than ServiceArgs, say
+		// nothing rather than something wrong.
+		//
+		// An empty ServiceArgs is silence too: the field is omitted when empty,
+		// so a daemon running with no service arguments at all cannot be told
+		// from one that predates the field, and comparing a unit against that
+		// absence would name every flag it carries a value for with an empty
+		// running side.
+		if len(info.ServiceArgs) > 0 {
+			if installed, ierr := daemon.InstalledServiceArgs(m.GOOS, home, paths.Dir); ierr == nil && len(installed) > 0 {
+				status.PendingArgs = daemon.PendingServiceArgs(installed[1:], info.ServiceArgs)
+			}
+		}
 	} else {
 		generation = daemon.ReadGenerationState(paths)
 		status.Drain = daemon.DrainFromGeneration(generation)
@@ -1364,6 +1381,9 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 		fmt.Fprintln(stdout, line)
 	}
 	for _, line := range daemonDrainLines(info.Drain) {
+		fmt.Fprintln(stdout, line)
+	}
+	if line := daemonPendingArgsLine(status.PendingArgs); line != "" {
 		fmt.Fprintln(stdout, line)
 	}
 	fmt.Fprintln(stdout, daemonRefreshLine(info))
@@ -1710,6 +1730,33 @@ func daemonPrintDrain(stdout io.Writer, st *daemon.DrainStatus) {
 	for _, line := range daemonDrainLines(st) {
 		fmt.Fprintln(stdout, line)
 	}
+}
+
+// daemonPendingArgsLine is the one line `status` prints when the installed
+// unit asks for something the running daemon is not doing: what the next
+// restart applies (fast-restart R9, decision 4). It prints nothing when the
+// unit matches the process, so a healthy daemon says nothing new.
+//
+// A flag the unit drops is named too: the next restart runs without it, which
+// is as much a change as a new value. A bare flag the unit adds has no value to
+// print on either side, so the flag alone is the change — which is why a
+// dropped one is read from PendingArg.Dropped rather than from an empty value.
+func daemonPendingArgsLine(pending []daemon.PendingArg) string {
+	if len(pending) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(pending))
+	for _, p := range pending {
+		switch {
+		case p.Dropped:
+			parts = append(parts, p.Flag+" (dropped)")
+		case p.Installed == "":
+			parts = append(parts, p.Flag)
+		default:
+			parts = append(parts, p.Flag+" "+p.Installed)
+		}
+	}
+	return "the next restart applies: " + strings.Join(parts, ", ")
 }
 
 // daemonDrainLines renders one durable restart operation: its phase and

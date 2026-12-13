@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sort"
 	"time"
 
 	"marshal/internal/acpwire"
@@ -189,4 +192,110 @@ func capsWire(caps provider.ModelCapabilities) acpwire.ModelCapabilities {
 		ContextWindow: caps.ContextWindow,
 		Reasoning:     caps.Reasoning,
 	}
+}
+
+// ProviderUsage answers the plan usage each configured provider reports
+// (subscription usage design U1–U3, plan 1 decision 6): for every provider, the
+// newest of the reading its responses carried and the reading its endpoint
+// answered.
+//
+// A provider with no reader and no response reading is left out, never answered
+// with an empty meter. A poll that fails is an error sentence beside the last
+// good reading, if there is one. only names a single provider; empty asks about
+// all of them, in name order.
+func (h *Host) ProviderUsage(ctx context.Context, only string) (acpwire.ProviderUsageResult, error) {
+	st := h.currentState()
+	if st == nil {
+		return acpwire.ProviderUsageResult{}, errors.New("provider usage: the session has no state")
+	}
+	providers := st.ConfigSnapshot().Providers
+	names := make([]string, 0, len(providers))
+	if only != "" {
+		if _, ok := providers[only]; !ok {
+			return acpwire.ProviderUsageResult{}, fmt.Errorf("unknown provider: %s", only)
+		}
+		names = append(names, only)
+	} else {
+		for name := range providers {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+	}
+
+	out := make([]acpwire.ProviderUsage, 0, len(names))
+	for _, name := range names {
+		pc := providers[name]
+		// The key is the provider's own, restored from the stored config the
+		// way every other host call restores it, and it never enters an answer.
+		if restored, ok := config.RestoreProviderKey(name, pc, nil, h.stored()...); ok {
+			pc = restored
+		} else {
+			pc.APIKey = ""
+		}
+
+		entry := acpwire.ProviderUsage{Provider: name}
+		var newest *schema.UsageReading
+		if reading, ok := h.usageStore.Latest(name); ok {
+			newest = &reading
+		}
+		if provider.PollsUsage(pc) {
+			polled, err := h.usagePoll.Poll(ctx, name, pc)
+			if err != nil {
+				entry.Error = err.Error()
+			}
+			if polled != nil && (newest == nil || polled.ObservedAt.After(newest.ObservedAt)) {
+				newest = polled
+			}
+		}
+		if newest == nil {
+			// Nothing to show: no reader, or a reader that has not reported
+			// yet. A failure is still worth saying, so it is the one entry a
+			// provider with no reading may have.
+			if entry.Error != "" {
+				out = append(out, entry)
+			}
+			continue
+		}
+		entry.Plan = newest.Plan
+		entry.ObservedAt = newest.ObservedAt.UTC().Format(time.RFC3339)
+		entry.Source = newest.Source
+		entry.Windows = usageWindowsWire(newest.Windows)
+		entry.Balances = usageBalancesWire(newest.Balances)
+		out = append(out, entry)
+	}
+	return acpwire.ProviderUsageResult{Providers: out}, nil
+}
+
+// usageWindowsWire mirrors a reading's windows onto the wire, with resets as
+// RFC 3339.
+func usageWindowsWire(in []schema.UsageWindow) []acpwire.UsageWindow {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]acpwire.UsageWindow, 0, len(in))
+	for _, w := range in {
+		window := acpwire.UsageWindow{Label: w.Label, Used: w.Used}
+		if w.ResetsAt != nil {
+			window.ResetAt = w.ResetsAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, window)
+	}
+	return out
+}
+
+// usageBalancesWire mirrors a reading's balances onto the wire.
+func usageBalancesWire(in []schema.UsageBalance) []acpwire.UsageBalance {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]acpwire.UsageBalance, 0, len(in))
+	for _, b := range in {
+		out = append(out, acpwire.UsageBalance{
+			Label:     b.Label,
+			Remaining: b.Remaining,
+			Allowance: b.Allowance,
+			Currency:  b.Currency,
+		})
+	}
+	return out
 }

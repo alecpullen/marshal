@@ -299,6 +299,14 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 			out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the update merged the target branch without changing the item's own patches"}
 		}
 	}
+	// The merge ran and was pushed: the outcome is known, exactly as it is for
+	// the merge git could not make above. Execute returns this outcome from the
+	// "update" case rather than falling through to the confirmation every other
+	// mechanical effect gets, so an unconfirmed success reaches
+	// CompleteFactoryEffect, is refused as a conflict, and is journalled as an
+	// uncertain effect with a recovery decision — the factory telling a person
+	// it lost a worker it never lost.
+	out.Confirmed = true
 	return out, nil
 }
 

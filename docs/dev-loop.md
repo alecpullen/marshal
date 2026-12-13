@@ -50,6 +50,18 @@ the work depending on the old build has finished. Closing the shell, losing
 SSH, or ctrl+c does not withdraw it, and the helper never sends the withdrawal:
 `marshal daemon restart --cancel-drain ID` is a separate, explicit action.
 
+**A restart runs the unit's arguments.** The activation and the re-execution of
+a running build both start the new process with the arguments the instance's
+installed unit (or launchd plist) holds, not the ones the retiring process was
+started with. A flag changed there — a raised `--max-concurrent`, say — applies
+at the next deploy, and `systemctl --user restart` (or `launchctl kickstart`) is
+not needed for it: one of those ends every agent, which is exactly what the
+drain exists to avoid. An unreadable, unmanaged or invalid unit keeps the
+running arguments and logs one warning naming why. `marshal daemon status` says
+which flags the next restart will change, and `--json` carries the same as
+`pendingArgs`. Only the argument list is taken: the process keeps the
+environment the unit gives it, as before.
+
 The version string comes from `buildinfo`: `dev+<12 hex of the commit>`, with
 `+dirty` for a modified tree. Two `+dirty` builds of one commit share it, so the
 pair ID (derived from the two executable digests) is what identifies a staged
@@ -542,7 +554,10 @@ mid-flight.
    ```
 
    The run builds the Studio into `share/marshal/studio` with `flutter build
-   web`, builds both binaries, writes the unit, enables and starts it.
+   web`, generates gzip sidecars for large JavaScript and WebAssembly files,
+   builds both binaries, writes the unit, enables and starts it. For a manual
+   Flutter build, run `sh scripts/compress-studio.sh share/marshal/studio`
+   from the repository root to generate the same sidecars.
    `--install` implies a start; no separate `start` is needed.
    `--dev-image` adds the agent image in the same run. This is the one path
    that still publishes in place, and it is only for a host with no unit: once

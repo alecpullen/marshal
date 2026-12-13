@@ -700,6 +700,16 @@ class FactoryStore extends ChangeNotifier {
         if (entry.value.held != null) (host, entry.key): entry.value.held!,
   };
 
+  /// The items a person's pause holds, with the bridge's words about who set
+  /// it and why. A drain hold is not a pause hold: while one is in flight the
+  /// status names the drain instead, and the card shows that first.
+  Map<(String, String), String> get pausedItems => {
+    for (final host in hosts)
+      for (final entry in (_statuses[host] ?? const {}).entries)
+        if (entry.value.held?.reason == 'paused')
+          (host, entry.key): _holdWords(entry.value.held),
+  };
+
   /// Every check this project's recorded work has observed, newest first and
   /// deduped by (kind, name, appID): the evidence an editor may suggest.
   ///
@@ -3492,3 +3502,10 @@ bool isActiveItem(FactoryItem item) => switch (item.state) {
   'draft' || 'needs_input' || 'stopped' || 'closed' || 'discarded' => false,
   _ => true,
 };
+
+/// The one line a hold gives the Floor: the bridge's own words when it sent
+/// them, or a plain word when an older bridge sent a hold without detail.
+String _holdWords(FactoryHold? hold) {
+  final words = hold?.detail?.trim() ?? '';
+  return words.isEmpty ? 'Paused' : words;
+}

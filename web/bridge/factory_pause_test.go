@@ -238,6 +238,35 @@ func TestFactoryPauseIsDurableAcrossAController(t *testing.T) {
 	}
 }
 
+// TestFactoryPauseIsVisibleBeforeTheFirstPass: a restart during a pause does
+// not report a running factory until the first tick refreshes the mirror.
+// Health and the queue read the same mirror the admission gate does, so a
+// replacement controller must load the durable pause before either is asked.
+func TestFactoryPauseIsVisibleBeforeTheFirstPass(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	first := NewFactoryController(s, newPauseEffects(), time.Now)
+	if _, err := first.SetFactoryPause(true, "alec", "across a restart"); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+
+	next := NewFactoryController(s, newPauseEffects(), time.Now)
+	if next.factoryPause() == nil {
+		t.Fatal("the replacement controller did not load the persisted pause")
+	}
+	health := next.Health()
+	if health.Scheduler != factorySchedulerPaused || health.Pause == nil || !health.Pause.Paused {
+		t.Fatalf("health = %+v, want the persisted pause before the first pass", health)
+	}
+	if !next.Queue().Paused {
+		t.Fatal("the queue did not report the persisted pause")
+	}
+}
+
 // TestFactoryPauseHoldsAContinuation: the gate covers the continuation path
 // too, so a prepared delegated turn is held and not journaled as sent.
 func TestFactoryPauseHoldsAContinuation(t *testing.T) {

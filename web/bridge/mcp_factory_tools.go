@@ -3521,7 +3521,7 @@ func (s *Server) factoryToolHostAction(ctx context.Context, c MCPClient, action 
 		if named := strings.TrimSpace(a.ProjectRoot); named != "" && named != root {
 			return nil, errFactoryDenied
 		}
-		return concrete.controller.SetFactoryPause(true, a.By, a.Reason)
+		return concrete.setFactoryPause(true, a.By, a.Reason)
 	case "resume":
 		if named := strings.TrimSpace(a.ProjectRoot); named != "" && named != root {
 			return nil, errFactoryDenied
@@ -3529,7 +3529,7 @@ func (s *Server) factoryToolHostAction(ctx context.Context, c MCPClient, action 
 		if strings.TrimSpace(a.By) != "" {
 			return nil, fmt.Errorf("%w: by belongs to pause, and resume clears the record", errFactoryInput)
 		}
-		return concrete.controller.SetFactoryPause(false, "", a.Reason)
+		return concrete.setFactoryPause(false, "", a.Reason)
 	}
 	return nil, fmt.Errorf("%w: %q is not a host action", errFactoryInput, action)
 }
@@ -6572,7 +6572,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 						"enum":        factoryActActions(),
 						"description": "The control to run, named by the item's actions; set_routes, pause and resume are host-scoped and take no item",
 					},
-					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and journalled"},
+					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and recorded in the bridge log"},
 					"implementerRouting": map[string]any{
 						"type":        "object",
 						"description": "set_route only: the route new implementer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"}; omit to leave the implementer route as it is",

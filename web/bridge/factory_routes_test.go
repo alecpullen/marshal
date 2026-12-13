@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,35 @@ func routeChangeItem(t *testing.T, f *factoryDefaultsFixture, root, requestID st
 		t.Fatalf("journal %s: %v", requestID, err)
 	}
 	return item
+}
+
+// TestFactoryChangeRoutesRecordsRequestIdentity: the accepted request id and
+// reason cannot be dropped. The approved plan forbids adding them to an item's
+// journal event, so the shared command records them in the bridge's log once,
+// whichever surface called it.
+func TestFactoryChangeRoutesRecordsRequestIdentity(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	f := newFactoryDefaultsFixture(t)
+	item := routeChangeItem(t, f, f.root, "create-1", nil)
+	api := f.api.(*factoryAPI)
+	res, err := api.changeFactoryRoutes(context.Background(), contract.FactoryRouteChangeRequest{
+		RequestID: "routes-1",
+		Routes:    contract.FactoryRouteSet{Reviewer: json.RawMessage(`{"model":"test/alternate"}`)},
+		Reason:    "reviewer model stalls",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Changed != 1 || routeChangeOf(t, res, item.ID).Outcome != contract.FactoryRouteChanged {
+		t.Fatalf("the route did not change: %+v", res)
+	}
+	if got := logs.String(); !strings.Contains(got, "requestId=routes-1") || !strings.Contains(got, `reason="reviewer model stalls"`) {
+		t.Fatalf("the bridge log did not record the request identity: %s", got)
+	}
 }
 
 // routeChangeOf answers one item's entry from a result, and fails when the

@@ -1810,18 +1810,10 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if !factoryDecode(w, r, &body) {
 			return
 		}
-		wasPaused := concrete.controller.factoryPause() != nil
-		state, err := concrete.controller.SetFactoryPause(true, body.By, body.Reason)
+		state, err := concrete.setFactoryPause(true, body.By, body.Reason)
 		if err != nil {
 			factoryWriteError(w, err, "", 0)
 			return
-		}
-		// A pause is a host fact, so it is audited here and never in an item's
-		// journal. A repeat of the same request records nothing: the switch is
-		// idempotent, and an audit line per retry would bury the one that
-		// mattered.
-		if !wasPaused {
-			concrete.auditHostAction("factory_pause", body.Reason, body.By)
 		}
 		w.Header().Set("ETag", `"`+state.ETag+`"`)
 		writeJSON(w, 200, state)
@@ -1836,14 +1828,10 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if !factoryDecode(w, r, &body) {
 			return
 		}
-		wasPaused := concrete.controller.factoryPause() != nil
-		state, err := concrete.controller.SetFactoryPause(false, "", body.Reason)
+		state, err := concrete.setFactoryPause(false, "", body.Reason)
 		if err != nil {
 			factoryWriteError(w, err, "", 0)
 			return
-		}
-		if wasPaused {
-			concrete.auditHostAction("factory_resume", body.Reason, "")
 		}
 		w.Header().Set("ETag", `"`+state.ETag+`"`)
 		writeJSON(w, 200, state)

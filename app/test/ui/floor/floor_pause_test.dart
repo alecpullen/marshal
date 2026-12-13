@@ -15,7 +15,10 @@ void main() {
 
   /// The Floor with one order in flight and one draft to approve, halted or
   /// running. The draft is what draws a work-starting action.
-  FloorModel floor({required bool paused}) => buildFloorModel(
+  FloorModel floor({
+    required bool paused,
+    Map<(String, String), String> pausedItems = const {},
+  }) => buildFloorModel(
     items: [
       (
         host: 'studio-box',
@@ -52,6 +55,7 @@ void main() {
     paused: paused,
     pausedBy: paused ? 'operator' : '',
     pausedReason: paused ? 'the forge is rate limiting' : '',
+    pausedItems: pausedItems,
   );
 
   /// Every reason a pause or a resume was sent with, in order.
@@ -60,7 +64,11 @@ void main() {
   setUp(() => sent = []);
 
   /// Pumps the Floor at a wide window, where the header shows its actions.
-  Future<void> pump(WidgetTester tester, {required bool paused}) async {
+  Future<void> pump(
+    WidgetTester tester, {
+    required bool paused,
+    Map<(String, String), String> pausedItems = const {},
+  }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1440, 1600);
     addTearDown(tester.view.reset);
@@ -68,7 +76,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: FloorScreen(
-          model: floor(paused: paused),
+          model: floor(paused: paused, pausedItems: pausedItems),
           now: now,
           onRetry: () {},
           onNewWorkOrder: () {},
@@ -107,6 +115,24 @@ void main() {
     );
     // Resuming is one control, in the banner the pause put there.
     expect(find.widgetWithText(Btn, 'Resume'), findsOneWidget);
+  });
+
+  testWidgets('a pause-held order says who paused it instead of its activity', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      paused: true,
+      pausedItems: const {
+        ('studio-box', 'wo-12'): 'Paused by alec: the forge is rate limiting',
+      },
+    );
+
+    expect(
+      find.text('Paused by alec: the forge is rate limiting'),
+      findsOneWidget,
+    );
+    expect(find.text('Implementing'), findsNothing);
   });
 
   testWidgets('a running floor offers to pause', (tester) async {

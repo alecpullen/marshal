@@ -56,6 +56,32 @@ func (c *FactoryController) SetFactoryPause(paused bool, by, reason string) (con
 	return c.factoryHostSettingsState(settings, etag), nil
 }
 
+// setFactoryPause is the one host-scoped pause transition every surface uses.
+//
+// The controller owns the durable switch; this wrapper owns the audit line
+// that belongs to a person's decision. Reading the previous state here keeps
+// HTTP and MCP idempotent on the same mirror: a repeat records nothing, and a
+// real change records exactly one line whichever door was used.
+func (a *factoryAPI) setFactoryPause(paused bool, by, reason string) (contract.FactoryHostSettingsState, error) {
+	if a == nil || a.controller == nil {
+		return contract.FactoryHostSettingsState{}, ErrFactoryUnavailable
+	}
+	wasPaused := a.controller.factoryPause() != nil
+	state, err := a.controller.SetFactoryPause(paused, by, reason)
+	if err != nil {
+		return contract.FactoryHostSettingsState{}, err
+	}
+	if wasPaused == paused {
+		return state, nil
+	}
+	if paused {
+		a.auditHostAction("factory_pause", reason, by)
+	} else {
+		a.auditHostAction("factory_resume", reason, "")
+	}
+	return state, nil
+}
+
 // factoryHoldStep derives which step a held item waits on, from its journal:
 // the last effect's kind when it is prepared, "continuation" for a prepared
 // delegated step whose status is dispatched or uncertain, and no step

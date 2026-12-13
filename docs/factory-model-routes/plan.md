@@ -62,9 +62,10 @@ type FactoryRouteSet struct {
 // FactoryRouteChangeRequest is POST /api/factory/routes's body.
 //
 // ProjectRoot and ItemIDs are optional filters, intersected when both are
-// given. Reason is journaled and never blocks. RequestID is recorded for a
-// reader, not used as a dedupe key: the operation is naturally idempotent
-// because an item already on the target route is reported unchanged.
+// given. Reason and RequestID are recorded in the bridge log, not in the item's
+// route_changed event, and never block. RequestID is not a dedupe key: the
+// operation is naturally idempotent because an item already on the target
+// route is reported unchanged.
 type FactoryRouteChangeRequest struct {
 	RequestID   string          `json:"requestId,omitempty"`
 	Routes      FactoryRouteSet `json:"routes"`

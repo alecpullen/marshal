@@ -9073,6 +9073,7 @@ FloorModel _floorModel({
   bool paused = false,
   String pausedBy = '',
   String pausedReason = '',
+  Map<(String, String), String> pausedItems = const {},
 }) {
   final planItem = factoryItem(
     id: 'wo-15',
@@ -9428,6 +9429,7 @@ FloorModel _floorModel({
     paused: paused,
     pausedBy: pausedBy,
     pausedReason: pausedReason,
+    pausedItems: pausedItems,
   );
   assert(floor.rack.length == 4);
   return floor;
@@ -10231,6 +10233,9 @@ Widget _floorPaused({StateKind? state}) => _floorWith(
     paused: true,
     pausedBy: 'operator',
     pausedReason: 'the forge is rate limiting',
+    pausedItems: const {
+      ('studio-box', 'wo-12'): 'Paused by operator: the forge is rate limiting',
+    },
   ),
   state: state,
   pauseWired: true,

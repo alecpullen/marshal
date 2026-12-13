@@ -34,6 +34,7 @@ class FloorOrderSummary {
     required this.dag,
     this.held = false,
     this.hold,
+    this.pauseWords,
     this.handover = false,
     this.workerAsk,
     this.priority = const PriorityInfo.normal(),
@@ -75,6 +76,11 @@ class FloorOrderSummary {
   /// plan window with the provider and the time it resets (subscription usage
   /// plan 4 decision 7).
   final FactoryHold? hold;
+
+  /// Who paused the host and why, when this item's next step is held by that
+  /// pause. It replaces the card's activity line; an item with a decision of
+  /// its own is not reported held, so its question stays on the card.
+  final String? pauseWords;
 
   /// The request the order's worker agent is parked on when the queue says the
   /// order waits on a person and the order holds no decision: a tool approval
@@ -1258,6 +1264,7 @@ FloorModel buildFloorModel({
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
+  Map<(String, String), String> pausedItems = const {},
   Set<String> handoverHosts = const {},
   Map<(String, String), FactoryHold> holds = const {},
   List<FloorUnreadableRow> unreadable = const [],
@@ -1363,6 +1370,7 @@ FloorModel buildFloorModel({
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
         hold: holds[(entry.host, entry.item.id)],
+        pauseWords: pausedItems[(entry.host, entry.item.id)],
         handover: handoverHosts.contains(entry.host),
         // A wait reason is the queue's own rule for an id, read from the host
         // that served the queue: an item on another host, or a Floor with no
@@ -2036,6 +2044,7 @@ FloorOrderSummary _summarize(
   FactoryItem item, {
   required bool held,
   FactoryHold? hold,
+  String? pauseWords,
   bool handover = false,
   QueueRow? wait,
   FactoryItemStatus? itemStatus,
@@ -2043,8 +2052,9 @@ FloorOrderSummary _summarize(
 }) {
   final stage = stageOf(item);
   final waiting = wait?.waiting ?? itemStatus?.waitingOn;
-  final status = statusOfItem(item, held: held, waiting: waiting);
-  final dag = buildItemDag(item, held: held, waiting: waiting);
+  final paused = pauseWords?.trim().isNotEmpty ?? false;
+  final status = statusOfItem(item, held: held || paused, waiting: waiting);
+  final dag = buildItemDag(item, held: held || paused, waiting: waiting);
   final doneSteps = dag.nodes
       .where((node) => node.status == ThreadStatus.ready)
       .length;
@@ -2064,23 +2074,27 @@ FloorOrderSummary _summarize(
     doneSteps: doneSteps,
     totalSteps: totalSteps,
     progressLabel: progressLabel,
-    summaryLabel: _summaryLabel(
-      item,
-      stage,
-      status,
-      held,
-      wait == null ? null : _queueReason(wait, title),
-      hold,
-    ),
-    summaryStatus:
-        stage == Stage.checks &&
-            item.decision == null &&
-            ChecksProgress.of(item).hasFailure
+    summaryLabel: paused
+        ? pauseWords!.trim()
+        : _summaryLabel(
+            item,
+            stage,
+            status,
+            held,
+            wait == null ? null : _queueReason(wait, title),
+            hold,
+          ),
+    summaryStatus: paused
+        ? ThreadStatus.idle
+        : stage == Stage.checks &&
+              item.decision == null &&
+              ChecksProgress.of(item).hasFailure
         ? ThreadStatus.failed
         : status,
     dag: dag,
     held: held,
     hold: hold,
+    pauseWords: paused ? pauseWords!.trim() : null,
     handover: handover,
     workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
     priority: _priorityOf(

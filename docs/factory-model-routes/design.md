@@ -69,11 +69,13 @@ and without discarding anybody's pending question.
 - `projectRoot` and `itemIds` are optional filters, intersected when both are
   given. With neither, the operation covers the whole host. `itemIds` naming an
   item that is not in scope is not an error; it is reported `skipped`.
-- `reason` is optional and is only journaled. It never blocks the operation.
-- `requestId` is optional and only recorded, so a repeated request is readable
-  in the journal as the same intent. It is not a dedupe key: the operation is
+- `reason` is optional and is only recorded in the bridge log. It never blocks
+  the operation.
+- `requestId` is optional and recorded in the same log, so a repeated request
+  is readable as the same intent. It is not a dedupe key: the operation is
   naturally idempotent because an item already on the target route is
-  `unchanged`.
+  `unchanged`. Neither field is added to the item's `route_changed` event, whose
+  kind and message are the journal's fixed vocabulary.
 
 An empty `routes` object is a `400` — a request that names nothing to change is
 a client bug, not a no-op. A role written as JSON `null` is also a `400`: with

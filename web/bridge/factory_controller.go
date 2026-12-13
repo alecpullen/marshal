@@ -4451,6 +4451,10 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 		}
 	}
 	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	// Health, the queue and the admission gate all read this mirror. A pause
+	// survives a restart, so the replacement must report it before its first
+	// tick — and before an HTTP or MCP pause measures an idempotent repeat.
+	c.refreshPause()
 	if store != nil {
 		store.hostKnown = func(name string) bool {
 			if name == factoryHostLocal {

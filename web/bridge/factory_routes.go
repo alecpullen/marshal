@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -184,5 +185,17 @@ func (a *factoryAPI) changeFactoryRoutes(ctx context.Context, req contract.Facto
 	if a.controller == nil {
 		return contract.FactoryRouteChangeResult{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}
-	return a.controller.ChangeRoutes(sel, factoryRouteFilter{ProjectRoot: req.ProjectRoot, ItemIDs: req.ItemIDs}, req.RequestID, req.Reason), nil
+	result := a.controller.ChangeRoutes(sel, factoryRouteFilter{ProjectRoot: req.ProjectRoot, ItemIDs: req.ItemIDs}, req.RequestID, req.Reason)
+	// The plan keeps request identity out of an item's FactoryEvent: that
+	// event's kind and message are the journal's fixed vocabulary. The bridge
+	// log is the place for an accepted command's own identity and reason.
+	slog.Default().Info("webbridge: factory routes changed",
+		"requestId", strings.TrimSpace(req.RequestID),
+		"reason", strings.TrimSpace(req.Reason),
+		"changed", result.Changed,
+		"unchanged", result.Unchanged,
+		"skipped", result.Skipped,
+		"refused", result.Refused,
+	)
+	return result, nil
 }

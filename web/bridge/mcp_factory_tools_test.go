@@ -3391,6 +3391,37 @@ func stateOf(t *testing.T, value map[string]any) FactoryHostSettingsState {
 	return state
 }
 
+// TestFactoryActPauseAuditsTransitions: a pause is a host decision whichever
+// door reaches it. The MCP action must append the same one audit line the HTTP
+// route does on a change, and none on a repeat.
+func TestFactoryActPauseAuditsTransitions(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, operateGrant(factoryAuthorityStanding))
+
+	act := func(action, reason string) {
+		t.Helper()
+		args := map[string]any{
+			"projectId": f.projectID, "requestId": "pause-audit-" + action, "action": action,
+			"reason": reason,
+		}
+		if action == "pause" {
+			args["by"] = "alec"
+		}
+		factoryToolOK(t, f.srv, f.token, factoryToolAct, args)
+	}
+
+	act("pause", "investigating the disk")
+	act("pause", "investigating the disk again")
+	if got := pauseAuditEvents(t, f.factoryDefaultsFixture, "factory_pause"); got != 1 {
+		t.Fatalf("pause audit lines = %d, want one for the transition", got)
+	}
+
+	act("resume", "the disk is fine")
+	act("resume", "the disk is fine again")
+	if got := pauseAuditEvents(t, f.factoryDefaultsFixture, "factory_resume"); got != 1 {
+		t.Fatalf("resume audit lines = %d, want one for the transition", got)
+	}
+}
+
 // TestFactoryActPauseMatchesHTTP proves the host-scoped pause and resume actions
 // and the two HTTP routes are one implementation: each surface writes the record
 // the other reads, and both answer the same settings state.

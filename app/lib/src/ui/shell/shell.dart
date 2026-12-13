@@ -4189,6 +4189,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         health: health,
         now: store.now,
         heldItems: widget.factory?.heldItems ?? const {},
+        pausedItems: widget.factory?.pausedItems ?? const {},
         // The hosts whose restart is a hand-over: the items they hold say the
         // restart will not interrupt their worker (fast restart, R3/R8).
         handoverHosts: {

@@ -4227,4 +4227,55 @@ void main() {
       expect(refreshNoticeWords(moved), 'Already current');
     });
   });
+  test('pausedItems names only pause holds, in the bridge words', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [
+          factoryItem(id: 'item-1'),
+          factoryItem(id: 'item-2'),
+        ],
+        factoryStatuses: {
+          'item-1': FactoryItemStatus(
+            itemID: 'item-1',
+            cause: '',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '2026-11-17T09:45:00Z',
+            waitingSince: '2026-11-17T09:45:00Z',
+            held: FactoryHold(
+              reason: 'paused',
+              step: 'implement',
+              detail: 'Paused by alec: the forge is rate limiting',
+            ),
+          ),
+          'item-2': FactoryItemStatus(
+            itemID: 'item-2',
+            cause: '',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '2026-11-17T09:45:00Z',
+            waitingSince: '2026-11-17T09:45:00Z',
+            held: FactoryHold(
+              reason: 'daemon_update',
+              step: 'review',
+              drainID: 'drain-1',
+            ),
+          ),
+        },
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh('local');
+
+    expect(factory.pausedItems, {
+      ('local', 'item-1'): 'Paused by alec: the forge is rate limiting',
+    });
+    expect(factory.isHeld('local', 'item-2'), isTrue);
+  });
 }

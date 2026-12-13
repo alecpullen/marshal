@@ -31,12 +31,19 @@ func factoryAllowance(i FactoryItem) int {
 	}
 	return n
 }
+
+// factoryWorker answers the newest worker of one role that the item can still
+// drive. A worker whose checkout has been retired is skipped: its agent record
+// is gone and its tree with it, so a step that resumes it would find nothing —
+// a run that starts again after a retirement spawns a fresh worker from the
+// published head instead (factory_retire.go).
 func factoryWorker(i FactoryItem, role string) *FactoryWorker {
 	for n := len(i.Workers) - 1; n >= 0; n-- {
-		if i.Workers[n].Role == role {
-			w := i.Workers[n]
-			return &w
+		if i.Workers[n].Role != role || factoryWorkerRetired(i, i.Workers[n].AgentID) {
+			continue
 		}
+		w := i.Workers[n]
+		return &w
 	}
 	return nil
 }
@@ -567,16 +574,16 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 	return advanceFactoryGated(view, item, observed, now, nil)
 }
 
-// advanceFactoryGated is advanceFactory with the scheduler's lane gate. When
-// the step it derives is a spawn or a resume, which need a lane, it asks the
-// gate before it journals the effect: a gate that answers false makes it return
-// the item as derived so far, with no effect appended. What the derivation
-// learned on the way (the round's CI evidence, a recorded base, history) is
-// still in the returned item, and nothing about the step is: the effect must
-// not be prepared, because a prepared lane effect holds a lane (see
-// factoryHoldsLane) and items waiting for one another's phantom lanes would
-// never start.
-func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, laneGate func() bool) (FactoryItem, *FactoryEffect, error) {
+// advanceFactoryGated is advanceFactory with the scheduler's step gate. When
+// the step it derives is a spawn or a resume, which need a lane (and a spawn
+// also needs room on the host's disk), it asks the gate before it journals the
+// effect: a gate that answers false makes it return the item as derived so
+// far, with no effect appended. What the derivation learned on the way (the
+// round's CI evidence, a recorded base, history) is still in the returned item,
+// and nothing about the step is: the effect must not be prepared, because a
+// prepared lane effect holds a lane (see factoryHoldsLane) and items waiting
+// for one another's phantom lanes would never start.
+func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind string) bool) (FactoryItem, *FactoryEffect, error) {
 	i := factoryCopy(item)
 	now = now.UTC()
 	if i.State == "queued" && i.BaseSHA == "" {
@@ -1229,6 +1236,15 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			}
 			i.State = "needs_input"
 			return i, nil, nil
+		case factoryRetireKind:
+			// A retirement is housekeeping, not a step of the run: an item that
+			// is running again after one starts fresh, because the workers it
+			// retired are gone and nothing could resume them (factory_retire.go,
+			// design H8). Spawn is where the derivation starts an item with no
+			// usable worker, and it cuts the new checkout from the published
+			// head.
+			kind = "spawn"
+			role = "implementer"
 		default:
 			return i, nil, fmt.Errorf("factory: unsupported completed effect %q", last.Kind)
 		}
@@ -1349,7 +1365,7 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			}
 		}
 	}
-	if laneGate != nil && factoryLaneEffects[kind] && !laneGate() {
+	if stepGate != nil && factoryLaneEffects[kind] && !stepGate(kind) {
 		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
@@ -1829,6 +1845,12 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	e.Outcome = &o
 	i.Stage = e.Kind
 	now = now.UTC()
+	if e.Kind == factoryRetireKind {
+		// A retirement is housekeeping on an item that is already over, so it
+		// is settled here rather than by any of the rules below: it never
+		// raises a decision and never moves the item's state (factory_retire.go).
+		return completeRetirement(i, *e, effectID, o, now)
+	}
 	if outcome.Error != "" {
 		if e.Kind == "set_ready" && outcome.PR != nil && len(i.PRs) > 0 {
 			i.PRs[len(i.PRs)-1] = *outcome.PR
@@ -2150,6 +2172,11 @@ type FactoryController struct {
 	// run. A host setting above it is honoured as the limit and reported as
 	// such, so the stored value is kept and the effective one is capped.
 	slotLimit int
+	// diskSpace measures the free and total bytes of the filesystem holding a
+	// path (factory_disk.go). It is a seam so a test can state a host's room
+	// without filling a disk, and so a platform that cannot answer reports
+	// unknown rather than zero. Nil is the platform default.
+	diskSpace func(path string) (free, total int64, ok bool)
 }
 
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
@@ -2162,7 +2189,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	// that waits, a retarget, a resume after waiting) take theirs from here.
 	clock := now
 	now = func() time.Time { return clock().UTC() }
-	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After}
+	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, diskSpace: defaultDiskSpace()}
 }
 
 // SetPullRecorder installs the recorder the controller calls when it first
@@ -2707,6 +2734,11 @@ func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string
 	if on := c.factoryQueueNotAlongsideBlocked(i); len(on) > 0 {
 		return "not_alongside", on
 	}
+	// A spawn the host's disk floor holds back is waiting for room, not for a
+	// lane: the scheduler records which gate refused it (factory_disk.go).
+	if c.factoryQueueDiskBlocked(i) {
+		return "disk", nil
+	}
 	// A item that holds a lane is running, so it is not waiting for CI even
 	// while it is checking: spec §3.1 has a waiting item hold no lane.
 	//
@@ -2778,6 +2810,8 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 			return contract.FactoryWaitingNeed, since
 		case "lane":
 			return contract.FactoryWaitingLane, since
+		case "disk":
+			return contract.FactoryWaitingDisk, since
 		case "ci":
 			return contract.FactoryWaitingChecks, since
 		}
@@ -2840,6 +2874,25 @@ func (c *FactoryController) factoryQueueLaneBlocked(i FactoryItem) bool {
 		return false
 	}
 	return !c.factoryLaneFree(i.ID)
+}
+
+// factoryQueueDiskBlocked reports whether the item's next step is a spawn the
+// host's disk floor holds back (design H8): the state directory's filesystem
+// has less free space than the floor, so no new checkout is made until it is
+// above it again. It reads the same remembered want factoryQueueLaneBlocked
+// does, because the scheduler records a refused spawn there whichever reason it
+// refused for.
+func (c *FactoryController) factoryQueueDiskBlocked(i FactoryItem) bool {
+	if e := factoryLastEffect(i); e != nil {
+		if e.Status == "prepared" && factoryLaneEffects[e.Kind] {
+			return e.Kind == "spawn" && !c.factoryDiskAllowsSpawn()
+		}
+		return c.factoryDiskWanted(i)
+	}
+	if i.State != "queued" {
+		return false
+	}
+	return !c.factoryDiskAllowsSpawn()
 }
 
 // factoryNeedView reads the journal's items the way the need rules do: one item
@@ -3078,6 +3131,13 @@ func (c *FactoryController) tick(ctx context.Context) error {
 			c.logItemError(item.ID, err)
 			itemErrs = append(itemErrs, fmt.Errorf("item %s: %w", item.ID, err))
 		}
+	}
+	// Finished items give their checkouts back once their grace has passed.
+	// The pass runs after the scheduler so an item that closed on this very tick
+	// is retired from the next one: the closure is journalled here, and the
+	// grace is measured from it (factory_retire.go).
+	if err := c.retireFinishedCheckouts(ctx); err != nil {
+		itemErrs = append(itemErrs, err)
 	}
 	return errors.Join(itemErrs...)
 }
@@ -3659,37 +3719,48 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	}
 	// The scheduler holds the journal's view, and a restack is a rule that spans
 	// two items: it reads the needs the item is built on through it.
+	//
 	// A spawn or a resume needs a lane, and the lanes are rationed by priority
-	// (factory_lanes.go). The gate is asked only when the derivation reaches
-	// such a step, and it remembers why it refused.
-	var gated, countBlocked, partnerBlocked bool
-	laneGate := func() bool {
+	// (factory_lanes.go); a spawn also needs room on the host's disk
+	// (factory_disk.go, design H8). The gate is asked only when the derivation
+	// reaches such a step, and it remembers why it refused: a full lane count,
+	// a partner holding a lane, or the host's disk floor.
+	var gated, countBlocked, partnerBlocked, diskBlocked bool
+	stepGate := func(kind string) bool {
+		// The host's disk floor refuses a spawn whatever the lanes say, and
+		// never a resume: the resume reloads a checkout that already exists
+		// rather than making one.
+		diskBlocked = kind == "spawn" && !c.factoryDiskAllowsSpawn()
 		free := c.factoryLaneFree(i.ID)
 		partner := c.factoryNotAlongsideLaneHeld(i.ID) != ""
-		if free && !partner {
+		if free && !partner && !diskBlocked {
 			return true
 		}
 		gated, countBlocked, partnerBlocked = true, !free, partner
 		return false
 	}
-	next, e, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), laneGate)
+	next, e, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), stepGate)
 	if err != nil {
 		return err
 	}
 	if gated {
-		// The step this pass derived has no lane to run on. The effect is not
-		// journalled: prepared, it would count as holding a lane, so two items
-		// waiting for a lane would each wait for the other's phantom one
-		// (spec §3.1). The item is revisited on the next tick.
+		// The step this pass derived has no lane to run on, or the host has no
+		// room for another checkout. The effect is not journalled: prepared, it
+		// would count as holding a lane, so two items waiting for a lane would
+		// each wait for the other's phantom one (spec §3.1). The item is
+		// revisited on the next tick.
 		//
 		// What the derivation learned is still the item's: a started item's
 		// fresh CI evidence, and the state that says it is waiting. It is
 		// journalled once, when it differs in substance, and never as a
 		// prepared effect. A queued item starting fresh keeps nothing, so its
 		// base is fixed when it actually starts and not while it waits.
-		if countBlocked {
+		switch {
+		case diskBlocked:
+			c.noteStepWant(i, next, factoryWaitDisk)
+		case countBlocked:
 			c.noteLaneWant(i, next)
-		} else {
+		default:
 			c.clearLaneWant(i.ID)
 		}
 		// A partner holding a lane is a reason of its own, and the queue

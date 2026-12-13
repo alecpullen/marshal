@@ -10978,22 +10978,48 @@ class FactorySettingsVersion {
 /// slot limit is honoured as the slot limit and reported as such: the stored
 /// value is preserved, so lowering the slot limit and raising it again restores
 /// what the person asked for.
+///
+/// CheckoutGrace and DiskFloor are the host's housekeeping settings: how long a
+/// finished item may keep its checkouts, and how little free disk it takes to
+/// stop starting new workers.
 class FactoryHostSettings {
   const FactoryHostSettings({
     required this.lanes,
+    this.checkoutGrace,
+    this.diskFloor,
   });
 
   final int lanes;
+  /// CheckoutGrace is how long a closed or discarded item keeps its workers'
+  /// checkouts before they are reclaimed, in seconds. It is a pointer because
+  /// the two answers a host can give are different ones: absent is the
+  /// default — one day, so a person can still look at what a finished item
+  /// left behind — and 0 retires at once.
+  final int? checkoutGrace;
+  /// DiskFloor is the free space below which no new factory worker starts: a
+  /// byte count, or a percentage of the state directory's filesystem such as
+  /// "10%". Empty is the default, the larger of a tenth of that filesystem and
+  /// 5 GiB. It is a string because the setting has two forms and a client
+  /// shows whichever the host holds.
+  final String? diskFloor;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
       lanes: (json['lanes'] as num).toInt(),
+      checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
+      diskFloor: json['diskFloor'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['lanes'] = lanes;
+    if (checkoutGrace != null) {
+      json['checkoutGrace'] = checkoutGrace;
+    }
+    if (diskFloor != null) {
+      json['diskFloor'] = diskFloor;
+    }
     return json;
   }
 }
@@ -11075,9 +11101,9 @@ class FactoryQueueStatus {
 /// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 /// by, whether it holds a lane, and why it is waiting when it is not running.
 ///
-/// Waiting is one of lane, need, not_alongside, ci or person, and empty when
-/// the item is not waiting. On names the items a need or a not_alongside wait
-/// refers to; every other reason names none.
+/// Waiting is one of lane, disk, need, not_alongside, ci or person, and empty
+/// when the item is not waiting. On names the items a need or a not_alongside
+/// wait refers to; every other reason names none.
 class FactoryQueueEntry {
   const FactoryQueueEntry({
     required this.itemID,
@@ -11090,7 +11116,7 @@ class FactoryQueueEntry {
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | need | not_alongside | ci | person
+  /// lane | disk | need | not_alongside | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
@@ -12027,7 +12053,7 @@ class FactoryItemStatus {
   /// with no drain in flight.
   final FactoryHold? held;
   /// WaitingOn is who has the item's next move, from a closed vocabulary:
-  /// person, worker, checks, forge, need, lane, none.
+  /// person, worker, checks, forge, need, lane, disk, none.
   final String? waitingOn;
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
@@ -23173,6 +23199,13 @@ class AuditEvent {
 
 /// DiskStatus is GET /api/disk's answer: the bytes each part of the state
 /// directory takes, and the budget it is held to.
+///
+/// It also answers what the factory holds and what the host keeps free for it
+/// (multi-host factory design H8): the working trees of items it still controls,
+/// the trees of items that have finished and await their retirement, the floor
+/// below which no new factory worker starts, and the free space on the state
+/// directory's filesystem. FreeKnown is false on a host that cannot measure it,
+/// and then the floor holds nothing back.
 class DiskStatus {
   const DiskStatus({
     required this.repos,
@@ -23180,6 +23213,11 @@ class DiskStatus {
     required this.total,
     required this.measuredAt,
     required this.budgetMB,
+    required this.factoryLive,
+    required this.factoryAwaiting,
+    required this.floor,
+    required this.free,
+    required this.freeKnown,
   });
 
   final int repos;
@@ -23187,6 +23225,17 @@ class DiskStatus {
   final int total;
   final String measuredAt;
   final int budgetMB;
+  /// FactoryLive and FactoryAwaiting are the two halves of the factory's
+  /// working trees: the ones a live item still controls, and the ones whose
+  /// item has finished and left them for the grace to reclaim.
+  final int factoryLive;
+  final int factoryAwaiting;
+  /// Floor is the free space below which no factory worker starts, and Free is
+  /// what the filesystem has now. Both are bytes; Free is meaningful only when
+  /// FreeKnown is true.
+  final int floor;
+  final int free;
+  final bool freeKnown;
 
   factory DiskStatus.fromJson(Map<String, dynamic> json) {
     return DiskStatus(
@@ -23195,6 +23244,11 @@ class DiskStatus {
       total: (json['total'] as num).toInt(),
       measuredAt: json['measuredAt'] as String,
       budgetMB: (json['budgetMB'] as num).toInt(),
+      factoryLive: (json['factoryLive'] as num).toInt(),
+      factoryAwaiting: (json['factoryAwaiting'] as num).toInt(),
+      floor: (json['floor'] as num).toInt(),
+      free: (json['free'] as num).toInt(),
+      freeKnown: json['freeKnown'] as bool,
     );
   }
 
@@ -23205,6 +23259,11 @@ class DiskStatus {
     json['total'] = total;
     json['measuredAt'] = measuredAt;
     json['budgetMB'] = budgetMB;
+    json['factoryLive'] = factoryLive;
+    json['factoryAwaiting'] = factoryAwaiting;
+    json['floor'] = floor;
+    json['free'] = free;
+    json['freeKnown'] = freeKnown;
     return json;
   }
 }

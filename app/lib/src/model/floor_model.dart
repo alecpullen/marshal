@@ -632,7 +632,7 @@ int _queueOrderOf(List<QueueRow> rows, String itemID) {
 
 /// Why a waiting order waits, in words: "Waiting for a lane", "Waiting for
 /// *title*", "Waiting for *title* to finish (not run alongside)", "Waiting for
-/// CI", "Waiting for you".
+/// disk", "Waiting for CI", "Waiting for you".
 ///
 /// A reason a newer bridge sent is shown as it names it rather than hidden.
 String _queueReason(QueueRow row, String Function(String) title) {
@@ -645,6 +645,7 @@ String _queueReason(QueueRow row, String Function(String) title) {
       names.isEmpty
           ? 'Waiting for another order to finish (not run alongside)'
           : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
+    'disk' => 'Waiting for disk',
     'ci' => 'Waiting for CI',
     'person' => 'Waiting for you',
     final other when other.isNotEmpty =>

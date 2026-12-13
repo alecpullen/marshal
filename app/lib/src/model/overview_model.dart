@@ -87,8 +87,10 @@ class HostFailure {
   /// Why it gave no answer, as the store worded it.
   final String failure;
 
+  /// The host alone: the words are worded for a screen, and a model's debug
+  /// text is not where a person reads them.
   @override
-  String toString() => 'HostFailure($host, $failure)';
+  String toString() => 'HostFailure($host)';
 }
 
 /// The fleet's usage for one grouping (`project`, `day` or `role`), read from

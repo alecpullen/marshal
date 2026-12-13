@@ -63,9 +63,10 @@ class BacklogTab extends StatefulWidget {
     _ => state.isEmpty ? 'Unknown' : state,
   };
 
-  /// Who asked for an entry, in the design's words (§8): the person, or the
-  /// client by its id.
+  /// Who asked for an entry, in the design's words (§8): the person, the
+  /// client by its id, or the bridge for one it filed from a review.
   static String sourceWords(String kind, String? clientID) {
+    if (kind == 'factory') return 'From a review';
     if (kind != 'client') return 'Added by you';
     final client = clientID ?? '';
     return client.isEmpty ? 'Added by a client' : 'Added by $client';
@@ -359,6 +360,7 @@ class _BacklogTabState extends State<BacklogTab> {
         entryID: id,
         now: widget.now,
         onOpenDraft: widget.onOpenDraft,
+        onOpenItem: widget.onOpenItem,
       ),
     ),
   );
@@ -408,6 +410,7 @@ class _EntrySheet extends StatefulWidget {
     required this.entryID,
     this.now,
     this.onOpenDraft,
+    this.onOpenItem,
   });
 
   final BacklogModel model;
@@ -417,6 +420,9 @@ class _EntrySheet extends StatefulWidget {
   /// Opens the working draft a start created, as the composer's Drafts menu
   /// does.
   final void Function(DraftVersion draft)? onOpenDraft;
+
+  /// Opens the work item an entry's item link names, when the tab can.
+  final void Function(String itemID)? onOpenItem;
 
   @override
   State<_EntrySheet> createState() => _EntrySheetState();
@@ -597,6 +603,10 @@ class _EntrySheetState extends State<_EntrySheet> {
       );
     }
     final links = entry.links;
+    String? itemRef;
+    for (final link in links ?? const []) {
+      if (link.kind == 'item') itemRef = link.ref;
+    }
     final open = entry.state == 'open';
     final editable = !_busy && entry.state != 'dropped';
     return Column(
@@ -662,6 +672,11 @@ class _EntrySheetState extends State<_EntrySheet> {
           spacing: Space.s8,
           runSpacing: Space.s8,
           children: [
+            if (itemRef != null && widget.onOpenItem != null)
+              Btn(
+                'Open the item',
+                onTap: () => widget.onOpenItem!(itemRef!),
+              ),
             if (open)
               Btn(
                 'Start it',

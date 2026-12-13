@@ -28,6 +28,7 @@ Map<String, Object?> entry({
   List<String>? tags,
   Map<String, Object?>? source,
   Map<String, Object?>? started,
+  List<Map<String, Object?>>? links,
 }) => {
   'id': id,
   'projectRoot': '/home/u/alpha',
@@ -38,6 +39,7 @@ Map<String, Object?> entry({
   'state': state,
   'source': source ?? {'kind': 'person'},
   'started': ?started,
+  'links': ?links,
   'version': version,
   'createdAt': '2026-11-17T04:00:00Z',
   'updatedAt': '2026-11-17T04:00:00Z',
@@ -155,10 +157,16 @@ Future<void> _pump(
   WidgetTester tester,
   BacklogModel model, {
   void Function(DraftVersion draft)? onOpenDraft,
+  void Function(String itemID)? onOpenItem,
 }) async {
   await pumpKit(
     tester,
-    BacklogTab(backlog: model, now: _now, onOpenDraft: onOpenDraft),
+    BacklogTab(
+      backlog: model,
+      now: _now,
+      onOpenDraft: onOpenDraft,
+      onOpenItem: onOpenItem,
+    ),
     width: 900,
     height: 1400,
   );
@@ -420,5 +428,41 @@ void main() {
 
     expect(bridge.calls, contains('DELETE /api/factory/backlog/entry-1'));
     expect(model.entryOf('entry-1'), isNull);
+  });
+
+  test('a review is named as the source', () {
+    expect(BacklogTab.sourceWords('factory', null), 'From a review');
+  });
+
+  testWidgets('an entry from a review can open its item', (tester) async {
+    final bridge = _Backlog(
+      entries: [
+        entry(
+          id: 'entry-1',
+          title: 'Name it plainly',
+          tags: ['review', 'nit'],
+          source: {'kind': 'factory'},
+          links: [
+            {'kind': 'finding', 'ref': 'item-1/1/0', 'title': 'Name it plainly'},
+            {'kind': 'item', 'ref': 'item-1', 'title': 'Draft the intake'},
+          ],
+        ),
+      ],
+    );
+    final model = _model(bridge);
+    addTearDown(model.dispose);
+    final opened = <String>[];
+
+    await _pump(tester, model, onOpenItem: opened.add);
+    await tester.tap(find.text('Name it plainly'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Backlog entry'), findsOneWidget);
+    // The row's description and the sheet's heading both carry the source words.
+    expect(find.textContaining('From a review'), findsWidgets);
+    await tester.tap(find.text('Open the item'));
+    await tester.pump();
+
+    expect(opened, ['item-1']);
   });
 }

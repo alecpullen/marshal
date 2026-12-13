@@ -2,9 +2,11 @@ import 'dart:async';
 
 import '../../model/connections_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/plan_usage_model.dart';
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
+import '../shared/plan_usage.dart';
 import 'connection_forms.dart';
 import 'webhook_setup.dart';
 
@@ -18,19 +20,34 @@ import 'webhook_setup.dart';
 /// repository's credential, a provider's key and their removal are in the
 /// row's detail. Keys and tokens go one way: nothing here reads them back.
 class ConnectionsSection extends StatelessWidget {
-  const ConnectionsSection({super.key, required this.model, this.state});
+  const ConnectionsSection({
+    super.key,
+    required this.model,
+    this.state,
+    this.plans,
+    this.host,
+  });
 
   final ConnectionsModel model;
 
   /// The state the shell knows, when it knows more than the model does.
   final StateKind? state;
 
+  /// The subscription-plan readings, when this build has any (subscription
+  /// usage design U5): a provider that reports usage draws its windows under
+  /// its own detail. Null draws none, and reads nothing.
+  final PlanUsageModel? plans;
+
+  /// The host [model] reads, which is the one [plans] is asked about.
+  final String? host;
+
   @override
   Widget build(BuildContext context) {
     // Listening here, not only in the page, so the note above the rows is
     // drawn again when a fix removes the last thing it counted.
+    final listen = Listenable.merge([model, ?plans]);
     return AnimatedBuilder(
-      animation: model,
+      animation: listen,
       builder: (context, _) => _page(context),
     );
   }
@@ -57,7 +74,13 @@ class ConnectionsSection extends StatelessWidget {
           : null,
       group: (connection) =>
           connection.isProvider ? 'Model providers' : 'Repositories',
-      header: [if (attention > 0) _AttentionNote(attention)],
+      header: [
+        if (attention > 0) _AttentionNote(attention),
+        if (plans != null && host != null) ...[
+          if (attention > 0) const SizedBox(height: Space.s16),
+          _Plans(plans: plans!, host: host!),
+        ],
+      ],
       row: (connection, onTap) => RowItem(
         name: connection.name,
         description: connection.description,
@@ -100,6 +123,28 @@ class ConnectionsSection extends StatelessWidget {
       'A repository Marshal can read issues from and push branches to';
   static const _providerHint =
       'A local server or a hosted API that answers with models';
+}
+
+/// The subscription plans this host's providers report (subscription usage
+/// design decision 2): one card per provider that reports usage, with a meter
+/// per window and a line per balance, above the connections they belong to.
+///
+/// A provider that reports nothing draws nothing, so a host with no plan reader
+/// shows no group at all rather than an empty meter.
+class _Plans extends StatelessWidget {
+  const _Plans({required this.plans, required this.host});
+
+  final PlanUsageModel plans;
+  final String host;
+
+  @override
+  Widget build(BuildContext context) {
+    return PlanUsagePlans(
+      readings: plans.on(host),
+      now: plans.now,
+      title: 'Plans',
+    );
+  }
 }
 
 /// The line above the rows when something needs the person: how many

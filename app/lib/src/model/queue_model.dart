@@ -222,6 +222,8 @@ class QueueModel extends ChangeNotifier {
   Future<void> refresh() async {
     if (_disposed) return;
     if (_reading) {
+      // One follow-up is enough however many callers ask while a read is in
+      // flight: the read at the end of this loop takes the latest stamp.
       _again = true;
       return;
     }
@@ -229,6 +231,7 @@ class QueueModel extends ChangeNotifier {
     try {
       do {
         _again = false;
+        _consumeReread();
         await _read();
       } while (_again && !_disposed);
     } finally {
@@ -469,6 +472,18 @@ class QueueModel extends ChangeNotifier {
     // The rank is the order and the edges are the reasons, so both are read
     // again: what moved is the queue, not this one item's fields.
     await refresh();
+  }
+
+  /// Cancels a settled wait that this read already covers.
+  ///
+  /// The read starts after whatever store change armed the wait, so it sees
+  /// that change's stamp too. Without this, a write's explicit refresh would
+  /// be followed by the timer it had already made unnecessary.
+  void _consumeReread() {
+    final timer = _reread;
+    if (timer == null) return;
+    timer.cancel();
+    _reread = null;
   }
 
   /// Reads the host's queue and joins it with the items the store holds.

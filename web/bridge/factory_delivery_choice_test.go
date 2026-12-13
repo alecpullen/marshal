@@ -121,7 +121,16 @@ func historyOf(i FactoryItem, kind string) (FactoryEvent, bool) {
 // next derivation sees a settled step. It answers the kind derived.
 func landStep(t *testing.T, s *FactoryStore, item FactoryItem, now time.Time, outcome func(FactoryEffect) FactoryOutcome, mutate func(*FactoryItem)) (FactoryItem, string) {
 	t.Helper()
-	next, e, err := AdvanceFactory(item, FactoryObservation{}, now)
+	return landStepObserved(t, s, item, FactoryObservation{}, now, outcome, mutate)
+}
+
+// landStepObserved is landStep driven by the observation the test names, which
+// is how the production effects see an item (factory_effects.go Observe): its
+// newest recorded pull request, read back by number, whatever branch the item
+// stands on now.
+func landStepObserved(t *testing.T, s *FactoryStore, item FactoryItem, observed FactoryObservation, now time.Time, outcome func(FactoryEffect) FactoryOutcome, mutate func(*FactoryItem)) (FactoryItem, string) {
+	t.Helper()
+	next, e, err := AdvanceFactory(item, observed, now)
 	if err != nil || e == nil {
 		t.Fatalf("nothing was derived after the %s step: %v %v", item.Effects[len(item.Effects)-1].Kind, e, err)
 	}
@@ -363,6 +372,179 @@ func TestDeliveryChoiceNewPRStartsAFreshRound(t *testing.T) {
 	plain.Delivery = nil
 	if plainPrompt, err := BuildFactoryPrompt(plain, *implement); err != nil || strings.Contains(plainPrompt, brief) {
 		t.Fatalf("an item that made no choice had its prompt changed: %v", err)
+	}
+}
+
+// TestDeliveryChoiceNewPRProgressesUnderTheMergedObservation covers the fresh
+// path under the observation the production effects make (factory_effects.go
+// Observe): the item's newest recorded pull request, read back by number,
+// which for a new_pr item is the merged pull request on the branch the work
+// left. The journal already holds that closure and the choice answered it, so
+// the derivation must not stop on it: the seed is derived once the spawn lands,
+// the seed is published, a pull request is opened for the new branch, the
+// awaited round takes its implement, and the item leaves preparing.
+func TestDeliveryChoiceNewPRProgressesUnderTheMergedObservation(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, c, _, item := deliveryRun(t, now)
+	continued, err := c.Command(context.Background(), item.ID, deliveryCommand("delivery-new-pr-observed", item, "new_pr", "Add retries to the client"))
+	if err != nil {
+		t.Fatalf("new_pr: %v", err)
+	}
+	branch := continued.Branch
+	runTick(t, c)
+	c.active.Wait()
+	landed := currentItem(t, s, item.ID)
+	// The journal still records the old pull request, merged, on the branch
+	// the work left: what the production effects read back by number.
+	if landed.State != "preparing" || len(landed.PRs) != 1 || landed.PRs[0].State != "merged" || landed.PRs[0].HeadRef == landed.Branch {
+		t.Fatalf("the landed spawn left the item %s with pull requests %+v, want the merged one on the old branch", landed.State, landed.PRs)
+	}
+	observed := mergedObservation(now)
+	if observed.PR.Number != landed.PRs[0].Number || observed.PR.State != "merged" {
+		t.Fatalf("the observation reports %+v, want the journal's pull request #%d merged", observed.PR, landed.PRs[0].Number)
+	}
+	next, seed, err := AdvanceFactory(landed, observed, now)
+	if err != nil || seed == nil || seed.Kind != "seed" {
+		t.Fatalf("under the merged observation the scheduler derived %v (state %s, decision %+v, err %v), want the seed of the new branch", seed, next.State, next.Decision, err)
+	}
+	seeded, kind := landStepObserved(t, s, landed, observed, now, func(e FactoryEffect) FactoryOutcome {
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "seed-head", TreeSHA: "seed-tree"}
+	}, nil)
+	if kind != "seed" {
+		t.Fatalf("after the fresh worker the scheduler derived %s, want the seed", kind)
+	}
+	published, kind := landStepObserved(t, s, seeded, observed, now, func(e FactoryEffect) FactoryOutcome {
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "seed-head", TreeSHA: "seed-tree"}
+	}, func(dst *FactoryItem) {
+		dst.Rounds[len(dst.Rounds)-1].HeadSHA = "seed-head"
+		dst.Rounds[len(dst.Rounds)-1].TreeSHA = "seed-tree"
+	})
+	if kind != "publish" {
+		t.Fatalf("after the seed the scheduler derived %s, want the publish", kind)
+	}
+	newPR := reviewedPR(13)
+	newPR.HeadRef, newPR.BaseSHA, newPR.Draft = branch, deliveryTarget, true
+	opened, kind := landStepObserved(t, s, published, observed, now, func(e FactoryEffect) FactoryOutcome {
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, PR: &newPR}
+	}, func(dst *FactoryItem) {
+		dst.PRs = append(dst.PRs, newPR)
+	})
+	if kind != "create_pr" {
+		t.Fatalf("after the publish the scheduler derived %s, want a pull request of the new branch's own", kind)
+	}
+	// From here the production effects read the new pull request back.
+	fresh := mergedObservation(now)
+	open := newPR
+	fresh.PR = &open
+	last, implement, err := AdvanceFactory(opened, fresh, now)
+	if err != nil || implement == nil || implement.Kind != "implement" {
+		t.Fatalf("after the new pull request the scheduler derived %v (state %s, decision %+v, err %v), want the implement", implement, last.State, last.Decision, err)
+	}
+	if implement.Round != 2 || implement.Worker == nil || implement.Worker.AgentID != "worker" || last.Rounds[1].ImplementEffectID != implement.ID {
+		t.Fatalf("the implement = %+v, rounds %+v: want the awaited round taken by the fresh worker", implement, last.Rounds)
+	}
+	if last.State == "preparing" {
+		t.Fatalf("the item stayed in preparing with the implement %s prepared", implement.ID)
+	}
+}
+
+// TestDeliveryChoiceSecondMergeAsksAgain covers the continued run's own pull
+// request merging: a completion merged it and the person chose to carry the
+// run on again, so the run is asked afresh what it does next, exactly as the
+// first merge asked it, and is never derived against a pull request that has
+// merged. The question survives an effect in flight when the merge is first
+// seen, as the first merge's does, and the second choice is applied as the
+// first was.
+func TestDeliveryChoiceSecondMergeAsksAgain(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, c, _, item := deliveryRun(t, now)
+	continued, err := c.Command(context.Background(), item.ID, deliveryCommand("delivery-new-pr-twice", item, "new_pr", "Add retries to the client"))
+	if err != nil {
+		t.Fatalf("new_pr: %v", err)
+	}
+	branch := continued.Branch
+	runTick(t, c)
+	c.active.Wait()
+	landed := currentItem(t, s, item.ID)
+	observed := mergedObservation(now)
+	seeded, kind := landStepObserved(t, s, landed, observed, now, func(e FactoryEffect) FactoryOutcome {
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "seed-head", TreeSHA: "seed-tree"}
+	}, nil)
+	if kind != "seed" {
+		t.Fatalf("after the fresh worker the scheduler derived %s, want the seed", kind)
+	}
+	published, kind := landStepObserved(t, s, seeded, observed, now, func(e FactoryEffect) FactoryOutcome {
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "seed-head", TreeSHA: "seed-tree"}
+	}, func(dst *FactoryItem) {
+		dst.Rounds[len(dst.Rounds)-1].HeadSHA = "seed-head"
+		dst.Rounds[len(dst.Rounds)-1].TreeSHA = "seed-tree"
+	})
+	if kind != "publish" {
+		t.Fatalf("after the seed the scheduler derived %s, want the publish", kind)
+	}
+	newPR := reviewedPR(13)
+	newPR.HeadRef, newPR.BaseSHA, newPR.Draft = branch, deliveryTarget, true
+	opened, kind := landStepObserved(t, s, published, observed, now, func(e FactoryEffect) FactoryOutcome {
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, PR: &newPR}
+	}, func(dst *FactoryItem) {
+		dst.PRs = append(dst.PRs, newPR)
+	})
+	if kind != "create_pr" {
+		t.Fatalf("after the publish the scheduler derived %s, want a pull request of the new branch's own", kind)
+	}
+	// The new pull request is reviewed, and a completion merges it and carries
+	// the run on again.
+	opened = seedBatch(t, s, opened, FactoryMergeBatch{
+		ID: "batch-again", RequestID: "merge-again", State: "complete", CompleteAfter: true, RunChoice: "continue",
+		Steps: []FactoryMergeStep{seedStep(13, "confirmed", "merged")},
+	})
+	merged := newPR
+	merged.State = "merged"
+	observedAgain := mergedObservation(now)
+	observedAgain.PR = &merged
+	// An effect still in flight when the merge is first seen: the merge is
+	// journalled and the question waits for the effect to settle, exactly as the
+	// first merge's does, and is asked once it has.
+	inFlight := factoryCopy(opened)
+	inFlight.Effects = append(inFlight.Effects, FactoryEffect{ID: opened.ID + "-in-flight", Kind: "park", Status: "dispatched", WorkerRole: "implementer", CreatedAt: now})
+	waiting, e, err := AdvanceFactory(inFlight, observedAgain, now)
+	if err != nil || e != nil || waiting.Decision != nil || waiting.PRs[len(waiting.PRs)-1].State != "merged" {
+		t.Fatalf("with an effect in flight the scheduler derived %v and left decision %+v, pull requests %+v (err %v), want the merge journalled and nothing asked yet", e, waiting.Decision, waiting.PRs, err)
+	}
+	settled := factoryCopy(waiting)
+	settled.Effects[len(settled.Effects)-1].Status = "completed"
+	asked, e, err := AdvanceFactory(settled, observedAgain, now)
+	if err != nil || e != nil || asked.Decision == nil || asked.Decision.Kind != "delivery_decision" {
+		t.Fatalf("once the effect settled the scheduler derived %v and left decision %+v (state %s, err %v), want the delivery question asked again", e, asked.Decision, asked.State, err)
+	}
+	// Through the controller: the closure pass journals the merge and stops the
+	// run on the question.
+	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12), 13: newPR}}
+	c2, _ := deliveryController(s, forge, observedAgain, now)
+	runTick(t, c2)
+	c2.active.Wait()
+	stopped := currentItem(t, s, item.ID)
+	if stopped.State != "needs_input" || stopped.Decision == nil || stopped.Decision.Kind != "delivery_decision" || stopped.PRs[len(stopped.PRs)-1].State != "merged" {
+		t.Fatalf("the second merge left the run %s with decision %+v and pull requests %+v, want it stopped on a fresh delivery decision", stopped.State, stopped.Decision, stopped.PRs)
+	}
+	if event, ok := historyOf(stopped, "delivery_merge_continued"); !ok || !strings.Contains(event.Message, "#13") {
+		t.Fatalf("the second merge journalled %+v, want the continued merge of pull request #13", event)
+	}
+	// The second choice is applied as the first was.
+	again, err := c2.Command(context.Background(), item.ID, deliveryCommand("delivery-new-pr-again", stopped, "new_pr", "Once more, with retries"))
+	if err != nil {
+		t.Fatalf("the second new_pr: %v", err)
+	}
+	r3 := "marshal/factory/" + item.ID + "-r3"
+	if again.Decision != nil || again.Delivery == nil || again.Delivery.Choice != "new_pr" || again.Delivery.Brief != "Once more, with retries" || again.Delivery.Branch != r3 || again.Branch != r3 || again.BaseSHA != deliveryTarget {
+		t.Fatalf("the second new_pr left the run on %q (base %q) with record %+v and decision %+v, want the work on %q off %q", again.Branch, again.BaseSHA, again.Delivery, again.Decision, r3, deliveryTarget)
+	}
+	if len(again.Rounds) != 3 || again.Rounds[2].Number != 3 || again.Rounds[2].ImplementEffectID != "" || again.Rounds[2].BaseSHA != deliveryTarget {
+		t.Fatalf("the second new_pr left rounds %+v, want the merged round, the first new round and a third awaiting its implement", again.Rounds)
+	}
+	last := again.Effects[len(again.Effects)-1]
+	if last.Kind != "spawn" || last.Status != "prepared" || last.Worker != nil || last.WorkerRole != "implementer" || last.ExpectedBase != deliveryTarget || again.State != "preparing" {
+		t.Fatalf("the step after the second choice = %+v, state %s", last, again.State)
 	}
 }
 

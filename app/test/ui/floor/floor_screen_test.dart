@@ -892,7 +892,7 @@ void main() {
     await tester.tap(
       find.byWidgetPredicate(
         (widget) =>
-            widget is IconBtn && widget.tooltip == 'More work item actions',
+            widget is IconBtn && widget.tooltip == 'More floor actions',
       ),
     );
     await tester.pump();
@@ -953,7 +953,7 @@ void main() {
       await tester.tap(
         find.byWidgetPredicate(
           (widget) =>
-              widget is IconBtn && widget.tooltip == 'More work item actions',
+              widget is IconBtn && widget.tooltip == 'More floor actions',
         ),
       );
       await tester.pump();

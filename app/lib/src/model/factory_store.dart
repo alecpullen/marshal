@@ -658,6 +658,28 @@ class FactoryStore extends ChangeNotifier {
     return result;
   }
 
+  /// Halts [host]'s factory with the person's reason (factory-pause): no new
+  /// step is prepared into dispatch, work already in flight settles normally,
+  /// and only a person resumes it.
+  ///
+  /// The bridge's answer is the state, so nothing here is set optimistically: a
+  /// local flag would contradict the floor's own read the moment the two
+  /// disagreed.
+  Future<void> pause(String host, {String reason = '', String by = ''}) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    await owner.client.pauseFactory(reason: reason, by: by);
+    await refresh(host);
+  }
+
+  /// Ends [host]'s pause, with the person's reason when they gave one.
+  Future<void> resume(String host, {String reason = ''}) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    await owner.client.resumeFactory(reason: reason);
+    await refresh(host);
+  }
+
   /// Re-points the models of the roles the person named on every work item of
   /// [host] that is already in flight, and answers what happened in words a
   /// screen reads (factory-model-routes).

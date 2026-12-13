@@ -285,6 +285,9 @@ class FloorModel {
     this.health = const [],
     this.spend,
     this.departed = const {},
+    this.paused = false,
+    this.pausedBy = '',
+    this.pausedReason = '',
   });
 
   final Map<Stage, List<FloorOrderSummary>> byStage;
@@ -351,6 +354,28 @@ class FloorModel {
   /// How many work items a bulk model change reaches: every order on the floor
   /// that has not ended, which is what [allOrders] holds.
   int get changeableItems => allOrders.length;
+
+  /// Whether a person has halted this host's factory (factory-pause): no new
+  /// step is admitted, work already in flight settles, and only a person
+  /// resumes it.
+  final bool paused;
+
+  /// Who halted it, or '' when the bridge recorded no name. The bridge records
+  /// "operator" for a pause nobody signed, so an empty value here is a bridge
+  /// that said nothing.
+  final String pausedBy;
+
+  /// Why they halted it, in their own words, or '' when they gave none.
+  final String pausedReason;
+
+  /// The pause in one line for a person: who halted the factory and why, in the
+  /// same words the bridge gives an item it holds.
+  String? get pauseWords {
+    if (!paused) return null;
+    final by = pausedBy.trim().isEmpty ? 'operator' : pausedBy.trim();
+    final why = pausedReason.trim();
+    return why.isEmpty ? 'Paused by $by' : 'Paused by $by: $why';
+  }
 }
 
 /// The route each role runs on for [item]: the newest approval's configuration,
@@ -448,6 +473,9 @@ FloorModel buildFloorModel({
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
+  bool paused = false,
+  String pausedBy = '',
+  String pausedReason = '',
 }) {
   final activeItems = [
     for (final entry in items)
@@ -552,6 +580,9 @@ FloorModel buildFloorModel({
     readyPullCount: readyPullCount,
     health: List<HealthRow>.unmodifiable(health),
     spend: spend,
+    paused: paused,
+    pausedBy: pausedBy,
+    pausedReason: pausedReason,
     departed: {
       for (final entry in items)
         if (isHistoricalItem(entry.item))

@@ -1784,6 +1784,40 @@ class BridgeClient {
     return FactoryHostSettingsState.fromJson(_object(response));
   }
 
+  /// POST /api/factory/pause: halts the host's factory. No new step is
+  /// prepared into dispatch while it is set, work already in flight settles
+  /// normally, and only a person resumes it. It answers the settings state a
+  /// GET would, with the pause recorded in it.
+  ///
+  /// It takes no `If-Match`: a pause is a decision rather than an edit of a
+  /// record a client read first, so last writer wins.
+  Future<FactoryHostSettingsState> pauseFactory({
+    String reason = '',
+    String by = '',
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/factory/pause',
+        body: {'reason': reason, 'by': by},
+      ),
+    );
+    return FactoryHostSettingsState.fromJson(_object(response));
+  }
+
+  /// POST /api/factory/resume: ends the host's pause, and answers the settings
+  /// state a GET would.
+  Future<FactoryHostSettingsState> resumeFactory({String reason = ''}) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/factory/resume',
+        body: {'reason': reason},
+      ),
+    );
+    return FactoryHostSettingsState.fromJson(_object(response));
+  }
+
   /// GET /api/factory/queue: the host's queue as the scheduler derives it —
   /// how many lanes it runs, how many an item holds now, and one entry per item
   /// the controller owns, in rank order, saying whether it holds a lane and why

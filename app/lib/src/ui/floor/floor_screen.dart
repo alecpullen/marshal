@@ -5,6 +5,7 @@ import 'package:flutter/scheduler.dart';
 import '../../model/age.dart';
 import '../../model/dag_model.dart';
 import '../../model/factory_store.dart' show RouteChangeReport;
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/floor_model.dart';
 import '../../model/model_choices.dart' show ModelChoice, RouteRole, RouteSpec;
 import '../../model/overview_model.dart' show HostCapacity;
@@ -48,6 +49,8 @@ class FloorScreen extends StatefulWidget {
     this.onChangeModels,
     this.models = const [],
     this.readModels,
+    this.onPause,
+    this.onResume,
   });
 
   final FloorModel model;
@@ -122,6 +125,13 @@ class FloorScreen extends StatefulWidget {
   /// change-models sheet's pickers: a floor is built before a host's models are
   /// read, so they are read when the sheet opens rather than on every rebuild.
   final Future<List<ModelChoice>> Function()? readModels;
+
+  /// Halts the factory with the person's reason (factory-pause). Null leaves
+  /// the control off: a floor with nowhere to send one offers none.
+  final Future<void> Function(String reason)? onPause;
+
+  /// Ends the pause, with the person's reason when they gave one.
+  final Future<void> Function(String reason)? onResume;
 
   /// The workers whose children start open, by `host/agentId`. Empty draws
   /// every card closed, which is the screen's own default: a caller that knows
@@ -205,6 +215,24 @@ class _FloorScreenState extends State<FloorScreen> {
               ? _narrowStatusStrip(context, model, showPrimaryAction: !isEmpty)
               : _telemetryBar(model, showPrimaryAction: !isEmpty);
 
+          // A paused factory says so under its header, on every branch that has
+          // read the factory: a host that could not be read is not reported as
+          // paused (factory-pause §4).
+          final banner =
+              model.paused &&
+                  (state == null ||
+                      state == StateKind.stale ||
+                      state == StateKind.empty)
+              ? _pauseBanner(model)
+              : null;
+          final top = banner == null
+              ? bar
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [bar, banner],
+                );
+
           if (state == StateKind.loading ||
               state == StateKind.error ||
               state == StateKind.unavailable ||
@@ -229,11 +257,22 @@ class _FloorScreenState extends State<FloorScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   bar,
+                  // The pause banner is content here, not chrome: at a doubled
+                  // text scale a fixed block above three capped ones would
+                  // overflow the narrow layout instead of scrolling (§4).
+                  Expanded(
+                    child: _centeredState(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [?banner, emptyMessage],
+                      ),
+                    ),
+                  ),
                   _healthSection(
                     model,
                     maxHeight: constraints.maxHeight * 0.25,
                   ),
-                  Expanded(child: _centeredState(emptyMessage)),
                   // The rack grows with its workers' lines and the text size,
                   // so it scrolls inside a share of the screen rather than
                   // pushing the message out of it.
@@ -272,6 +311,10 @@ class _FloorScreenState extends State<FloorScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  if (banner != null) ...[
+                                    banner,
+                                    const SizedBox(height: Space.s12),
+                                  ],
                                   if (model.health.isNotEmpty) ...[
                                     _healthSection(model),
                                     const SizedBox(height: Space.s12),
@@ -440,7 +483,7 @@ class _FloorScreenState extends State<FloorScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              bar,
+              top,
               if (state == StateKind.stale)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -636,6 +679,8 @@ class _FloorScreenState extends State<FloorScreen> {
     final newWork = widget.onNewWorkOrder;
     final approve = widget.onApproveTogether;
     final changeModels = widget.onChangeModels;
+    final pause = widget.onPause;
+    final resume = widget.onResume;
     final primary = newWork == null
         ? null
         : Btn.primary('New work item', onTap: newWork);
@@ -653,6 +698,20 @@ class _FloorScreenState extends State<FloorScreen> {
           'Re-point a model on every work item already in flight, without '
               'cancelling a turn',
           onSelect: () => unawaited(_openChangeModels(model)),
+        ),
+      // A paused floor offers resuming here and in the banner above it, which
+      // is the one thing a paused host needs a person to do (factory-pause).
+      if (model.paused && resume != null)
+        MenuChoice(
+          'Resume the factory',
+          'Admit new work again; work already in flight is not affected',
+          onSelect: () => unawaited(_openPauseSheet(model)),
+        ),
+      if (!model.paused && pause != null)
+        MenuChoice(
+          'Pause the factory',
+          'Start no new step until a person resumes it; running turns settle',
+          onSelect: () => unawaited(_openPauseSheet(model)),
         ),
     ];
     if (choices.isEmpty) return primary;
@@ -712,6 +771,67 @@ class _FloorScreenState extends State<FloorScreen> {
   /// What the last change-models action did, or null before one answered.
   RouteChangeReport? _modelsOutcome;
 
+  /// Opens the pause or the resume sheet (factory-pause): one field for the
+  /// person's reason and one action, which confirms with or without words.
+  Future<void> _openPauseSheet(FloorModel model) async {
+    final paused = model.paused;
+    final send = paused ? widget.onResume : widget.onPause;
+    if (send == null) return;
+    await Sheet.show<void>(
+      context,
+      Sheet(
+        title: paused ? _FactoryPauseSheet.resumeTitle : _FactoryPauseSheet.pauseTitle,
+        child: _FactoryPauseSheet(paused: paused, send: send),
+      ),
+    );
+  }
+
+  /// The standing banner a paused floor draws: who halted the factory and why,
+  /// and the one control that ends it.
+  ///
+  /// It is page-level chrome rather than a row of the line, because a paused
+  /// host is a fact about every order: nothing new starts anywhere until it is
+  /// lifted (factory-pause §4).
+  Widget _pauseBanner(FloorModel model) {
+    final e = Ember.of(context);
+    final resume = widget.onResume;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, Space.s8),
+      child: Box(
+        tone: BoxTone.attention,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('The factory is paused', style: e.bodyStrong),
+                  const SizedBox(height: Space.s2),
+                  Text(
+                    model.pauseWords ?? 'Paused by operator',
+                    style: e.small.tint(e.muted),
+                  ),
+                  const SizedBox(height: Space.s2),
+                  Text(
+                    'Work already running finishes its turn. Nothing new '
+                    'starts until you resume it.',
+                    style: e.small.tint(e.muted),
+                  ),
+                ],
+              ),
+            ),
+            if (resume != null) ...[
+              const SizedBox(width: Space.s12),
+              Btn('Resume', onTap: () => unawaited(_openPauseSheet(model))),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   /// The drafts of the host whose queue the Floor reads: the orders still
   /// waiting for an approval. They are the ones "Approve drafts together"
   /// covers, so the entry and the sheet count the same set.
@@ -758,10 +878,13 @@ class _FloorScreenState extends State<FloorScreen> {
           waiting: _ageOf(group.at),
           waitingSince: null,
           actions: [
+            // Approving starts work, so a paused factory keeps the control where
+            // it is and says why it cannot start any (§9).
             AskAction(
               'Review the plans',
               primary: true,
-              onTap: () => approve(id),
+              onTap: model.paused ? null : () => approve(id),
+              note: model.paused ? pauseActionNote : null,
             ),
           ],
         ),
@@ -777,7 +900,8 @@ class _FloorScreenState extends State<FloorScreen> {
             AskAction(
               unsubmittedCount == 1 ? 'Review the draft' : 'Review the drafts',
               primary: true,
-              onTap: () => approve(null),
+              onTap: model.paused ? null : () => approve(null),
+              note: model.paused ? pauseActionNote : null,
             ),
           ],
         ),
@@ -1337,4 +1461,114 @@ String _hostTooltip(HostCapacity host, {int? lanes, int? held}) {
       : ', $lanes ${lanes == 1 ? 'lane' : 'lanes'}'
             '${held != null && held > 0 ? ' ($held held)' : ''}';
   return '${host.host} ($reachWord): $threads$needs$laneWords';
+}
+
+/// The note a work-starting action carries while the factory is paused (§9):
+/// the control stays where it is and says why it cannot start work.
+const pauseActionNote =
+    'The factory is paused, so no new work starts until you resume it';
+
+/// Asks why the factory is being paused or resumed (factory-pause): one field,
+/// and one action that confirms with or without words.
+///
+/// A pause needs no reason to be taken — the bridge journals whatever is typed
+/// and never blocks on it — so unlike `ReasonSheet` the confirm is offered with
+/// an empty field. A refusal is the bridge's own answer, said here where the
+/// person acted (§7), and the action is offered again.
+class _FactoryPauseSheet extends StatefulWidget {
+  const _FactoryPauseSheet({required this.paused, required this.send});
+
+  /// The sheet's title when it halts the factory, and when it resumes one.
+  static const String pauseTitle = 'Pause the factory';
+  static const String resumeTitle = 'Resume the factory';
+
+  /// Whether this sheet ends a pause rather than starting one.
+  final bool paused;
+
+  /// Sends the decision with the person's reason. Throwing says the bridge
+  /// refused it, in its own words.
+  final Future<void> Function(String reason) send;
+
+  @override
+  State<_FactoryPauseSheet> createState() => _FactoryPauseSheetState();
+}
+
+class _FactoryPauseSheetState extends State<_FactoryPauseSheet> {
+  final _reason = TextEditingController();
+  bool _sending = false;
+  String? _failure;
+
+  @override
+  void dispose() {
+    _reason.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    if (_sending) return;
+    setState(() {
+      _sending = true;
+      _failure = null;
+    });
+    try {
+      await widget.send(_reason.text.trim());
+      if (!mounted) return;
+      Navigator.of(context).maybePop();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _failure = describeFailure(error);
+        _sending = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final paused = widget.paused;
+    final label = paused
+        ? _FactoryPauseSheet.resumeTitle
+        : _FactoryPauseSheet.pauseTitle;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          paused
+              ? 'The factory starts admitting steps again as soon as you '
+                    'resume it. A turn already running is not affected.'
+              : 'No new step starts while the factory is paused. Work already '
+                    'in flight finishes its turn, and what is queued waits '
+                    'until you resume it.',
+          style: e.small.tint(e.muted),
+        ),
+        const SizedBox(height: Space.s12),
+        Field(
+          label: 'Reason',
+          controller: _reason,
+          hint: paused ? 'Why you are resuming it' : 'Why you are pausing it',
+          enabled: !_sending,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _send(),
+        ),
+        if (_failure case final failure?) ...[
+          const SizedBox(height: Space.s12),
+          StateMessage.error(
+            message: failure,
+            retry: StateAction('Try again', onTap: _send),
+          ),
+        ],
+        const SizedBox(height: Space.s16),
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            Btn.primary(_sending ? 'Sending…' : label, onTap: _sending ? null : _send),
+            Btn('Cancel', onTap: () => Navigator.of(context).maybePop()),
+          ],
+        ),
+      ],
+    );
+  }
 }

@@ -83,15 +83,23 @@ const (
 // draining toward a staged build and admits no new step until it restarts.
 const FactoryHoldDaemonUpdate = "daemon_update"
 
+// FactoryHoldPaused is the hold a person's pause puts on an item: the host's
+// factory is halted and admits no new step until a person resumes it.
+const FactoryHoldPaused = "paused"
+
 // FactoryHold says why a factory item's next step has not started.
 type FactoryHold struct {
-	// Reason is a closed vocabulary; today only FactoryHoldDaemonUpdate.
+	// Reason is a closed vocabulary: FactoryHoldDaemonUpdate or
+	// FactoryHoldPaused.
 	Reason string `json:"reason"`
 	// Step is the kind of the journalled effect that waits (publish, implement,
 	// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
 	Step string `json:"step"`
 	// DrainID names the drain that holds admission, empty when it is not known.
 	DrainID string `json:"drainId,omitempty"`
+	// Detail carries the person's words about a pause. Reason is a closed
+	// vocabulary and cannot, so a person's reason and name go here.
+	Detail string `json:"detail,omitempty"`
 }
 
 // FactoryWorkerStatus is the newest worker of an item as the fleet holds it.
@@ -128,6 +136,10 @@ type FactoryHealth struct {
 	// Scheduler is "waiting" (start-up recovery has not admitted it),
 	// "running" or "stopped".
 	Scheduler string `json:"scheduler"`
+	// Pause is a person's halt of the host's factory, or nil when it is not
+	// paused. It carries who set it and why, which the closed Scheduler
+	// vocabulary cannot.
+	Pause *FactoryPause `json:"pause,omitempty"`
 	// LastPassAt is when a pass last completed without failing, or zero when
 	// none has. It is the last good pass and not the last attempt, so an
 	// outage does not make a stale pass look current.

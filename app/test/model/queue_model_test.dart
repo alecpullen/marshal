@@ -181,11 +181,8 @@ class _QueueMemoryTransport implements Transport {
   );
 }
 
-FactoryQueueStatus _emptyQueueStatus() => FactoryQueueStatus(
-  lanes: 2,
-  held: 0,
-  items: const [],
-);
+FactoryQueueStatus _emptyQueueStatus() =>
+    FactoryQueueStatus(lanes: 2, held: 0, items: const []);
 
 FactoryQueueStatus _queueState(
   List<Map<String, Object?>> items, {
@@ -268,14 +265,13 @@ _QueueTimeFixture _startQueueFixture(
       for (final entry in clients.entries)
         HostSpec(name: entry.key, kind: HostKind.local, client: entry.value),
     ],
-    fleetFor:
-        (client) => EventStream(
-          transportsByClient[client]!,
-          '/api/events',
-          now: clock.now,
-          // A parked wait keeps the fleet stream from opening a timer.
-          wait: (_) => Completer<void>().future,
-        ),
+    fleetFor: (client) => EventStream(
+      transportsByClient[client]!,
+      '/api/events',
+      now: clock.now,
+      // A parked wait keeps the fleet stream from opening a timer.
+      wait: (_) => Completer<void>().future,
+    ),
   );
   unawaited(registry.discover());
   async.flushMicrotasks();
@@ -770,9 +766,12 @@ void main() {
 
     test('continuous changes cannot starve the queue', () {
       fakeAsync((async) {
-        final fixture = _startQueueFixture(async, items: {
-          'local': [item(id: 'item-1')],
-        });
+        final fixture = _startQueueFixture(
+          async,
+          items: {
+            'local': [item(id: 'item-1')],
+          },
+        );
         try {
           expect(fixture.readOffsets, [0]);
 
@@ -904,8 +903,9 @@ void main() {
           fixture.clock.advance(async, 40);
           unawaited(fixture.queue.move('item-1'));
           async.flushMicrotasks();
-          final move = fixture.localTransport.commandRequests.single.body
-              as Map<String, dynamic>;
+          final move =
+              fixture.localTransport.commandRequests.single.body
+                  as Map<String, dynamic>;
           expect(move['expectedVersion'], 1);
 
           fixture.clock.advance(async, 120);
@@ -920,8 +920,9 @@ void main() {
           // store's older copy: the failed read did not clear the receipt.
           unawaited(fixture.queue.setEdges('item-1'));
           async.flushMicrotasks();
-          final edges = fixture.localTransport.commandRequests.last.body
-              as Map<String, dynamic>;
+          final edges =
+              fixture.localTransport.commandRequests.last.body
+                  as Map<String, dynamic>;
           expect(edges['expectedVersion'], 2);
           expect(fixture.queue.failure, contains('queue is down'));
         } finally {
@@ -932,15 +933,16 @@ void main() {
 
     test('dispose cancels waiting window', () {
       fakeAsync((async) {
-        final fixture = _startQueueFixture(async, items: {
-          'local': [item(id: 'item-1')],
-        });
+        final fixture = _startQueueFixture(
+          async,
+          items: {
+            'local': [item(id: 'item-1')],
+          },
+        );
         try {
           expect(fixture.readOffsets, [0]);
           fixture.clock.advance(async, 20);
-          fixture.localTransport.setItems([
-            item(id: 'item-1', version: 2),
-          ]);
+          fixture.localTransport.setItems([item(id: 'item-1', version: 2)]);
           unawaited(fixture.factory.refresh('local'));
           async.flushMicrotasks();
 
@@ -959,14 +961,10 @@ void main() {
             'local': [item(id: 'item-1')],
           },
           queueReplies: [
-            _queueState([
-              entry('item-1', rank: 'a0', lane: true),
-            ], held: 1),
+            _queueState([entry('item-1', rank: 'a0', lane: true)], held: 1),
           ],
           queueReplyFor: (read) => read == 1
-              ? _queueFailure(
-                  delay: const Duration(milliseconds: 100),
-                )
+              ? _queueFailure(delay: const Duration(milliseconds: 100))
               : null,
         );
         var notices = 0;
@@ -995,10 +993,13 @@ void main() {
 
     test('unchanged and other-host notifications stay quiet', () {
       fakeAsync((async) {
-        final fixture = _startQueueFixture(async, items: {
-          'local': [item(id: 'item-1')],
-          'other': [item(id: 'other-1')],
-        });
+        final fixture = _startQueueFixture(
+          async,
+          items: {
+            'local': [item(id: 'item-1')],
+            'other': [item(id: 'other-1')],
+          },
+        );
         try {
           expect(fixture.readOffsets, [0]);
 

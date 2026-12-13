@@ -9,6 +9,7 @@ import '../client/event_stream.dart';
 import '../client/host.dart';
 import '../client/transport.dart';
 import 'age.dart';
+import 'setup_model.dart';
 
 /// The one writer of the fleet's state (F2 decision 6).
 ///
@@ -71,6 +72,24 @@ class FleetStore extends ChangeNotifier {
 
   /// Today's spend against the caps on [host], or null before it answered.
   BudgetReport? budgets(String host) => _state(host).budgets;
+
+  /// [host]'s providers, model slots and overrides, or null when no read has
+  /// answered: GET /api/models as the host last gave it. It is read with the
+  /// snapshot, once per refresh, and a failed read keeps the last answer.
+  ModelsConfig? models(String host) => _state(host).models;
+
+  /// What [host] still needs before its first agent can run, read from the
+  /// reach, the models document and the projects the store already holds.
+  ///
+  /// [externalAgent] says whether a person's own start on this host runs on a
+  /// configured external agent, which makes the provider and model steps done.
+  HostSetup setup(String host, {bool externalAgent = false}) => HostSetup.of(
+    host: host,
+    reachable: reach(host) == HostReach.live,
+    models: _state(host).models,
+    hasProject: _state(host).projects.isNotEmpty,
+    externalAgent: externalAgent,
+  );
 
   /// The sessions every host's index lists, or one host's: each row with the
   /// host it came from and the root it lives under, as the bridge sorted
@@ -138,12 +157,14 @@ class FleetStore extends ChangeNotifier {
       final projects = await owner.client.projects();
       final inbox = await owner.client.inbox();
       final budgets = await _budgets(owner.client, state);
+      final models = await _models(owner.client, state);
       final sessions = await _sessions(owner.client, state);
       if (_disposed || generation != state.generation) return;
       state
         ..projects = _projectsFrom(projects, state, since)
         ..queue = _queueFrom(inbox.queue, state, since)
         ..budgets = budgets
+        ..models = models
         ..failure = null;
       // The rows only while no read of them was asked for after this one: a
       // delta that names an unknown agent re-reads them itself (see
@@ -213,6 +234,17 @@ class FleetStore extends ChangeNotifier {
       return await client.budgets();
     } catch (_) {
       return state.budgets;
+    }
+  }
+
+  /// The models document, or the one already held: a bridge that does not
+  /// serve the route leaves the held answer (none, first time), so a failed
+  /// read never fails the snapshot and never makes a host look ready.
+  Future<ModelsConfig?> _models(BridgeClient client, _HostState state) async {
+    try {
+      return await client.models();
+    } catch (_) {
+      return state.models;
     }
   }
 
@@ -762,6 +794,11 @@ class _HostState {
   List<ProjectSessions> sessions = const [];
 
   BudgetReport? budgets;
+
+  /// GET /api/models as the host last answered it: the providers and slots a
+  /// start's readiness is read from ([HostSetup]). A failed read keeps the
+  /// last answer, and null means none has answered yet.
+  ModelsConfig? models;
   String? failure;
 
   /// The newest coordinator delta [host] sent: one task's assignments and the

@@ -3197,6 +3197,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             project: project,
             host: host,
             inSheet: true,
+            // A host that cannot run a model is one step from being able to:
+            // the link closes this sheet and opens the place that fixes it.
+            onSetUpModel: () {
+              Navigator.of(context).maybePop();
+              _go(const Place(PlaceKind.settings));
+            },
             onStarted: (agentId) {
               Navigator.of(context).maybePop();
               final targetHost = composerModel.host;

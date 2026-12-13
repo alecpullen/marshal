@@ -13,6 +13,7 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'fleet_store.dart' show describeFailure;
+import 'setup_model.dart';
 
 /// What a new work item may start (spec decision 11). Only an agent is built
 /// in this phase; a "Plan first" run and a work item are drawn in the planned
@@ -260,7 +261,9 @@ class NewWorkModel extends ChangeNotifier {
     Future<ExternalAgents> Function(String project)? agents,
     Future<void> Function(String project)? allowAgents,
     Future<String?> Function(String project)? projectAgent,
+    HostSetup? setup,
   }) : _host = defaults.host,
+       _setup = setup,
        _routes = {
          defaults.host: NewWorkRoutes(
            project: defaults.project,
@@ -399,6 +402,25 @@ class NewWorkModel extends ChangeNotifier {
   /// the dialog starts on now (decision 6).
   Map<String, NewWorkRoutes> _routes;
   String _host;
+
+  /// What the host a start would run on still needs, when the caller knows:
+  /// with it, an agent start is blocked while the host cannot run one, and
+  /// the dialog names the step instead of offering a start that would sit
+  /// idle. Null is "not read", as a fixture and the planner hold it.
+  final HostSetup? _setup;
+
+  /// What still stops an agent start on this host, or null when it can run.
+  /// A work item and a planned run are not blocked: the factory and the
+  /// planner check their own routes.
+  String? get startBlocker {
+    if (_kind != NewWorkKind.agent) return null;
+    final setup = _setup;
+    if (setup == null || setup.canStart) return null;
+    return setup.startBlocker;
+  }
+
+  /// Whether an agent start is refused because the host is not set up yet.
+  bool get startBlocked => startBlocker != null;
 
   /// The routes of the host the dialog starts on.
   NewWorkRoutes get _current => _routes[_host]!;
@@ -782,7 +804,12 @@ class NewWorkModel extends ChangeNotifier {
   /// requirement, so those two still need one.
   bool get canStart =>
       !_kind.planned &&
-      (_kind == NewWorkKind.agent || _prompt.trim().isNotEmpty);
+      (_kind == NewWorkKind.agent || _prompt.trim().isNotEmpty) &&
+      // An agent start on a host that cannot run one is refused here rather
+      // than accepted and left idle: the bridge would answer 201, the first
+      // prompt would be refused with no runner, and the thread would sit
+      // silent. A work item and a planned run check their own routes.
+      !startBlocked;
 
   /// Whether the prompt may be left empty, which only an agent allows. The
   /// dialog says so beside the field, and Start stays live with the box blank.

@@ -1,5 +1,57 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
+
+import '../support/fake_bridge.dart';
+import '../support/sockets.dart';
+
+/// A models document as GET /api/models answers it, with the fast slot set so
+/// a test can see whether a slot write left it alone.
+String _modelsJson({String defaultSlot = ''}) => jsonEncode({
+  'providers': {
+    'local': {
+      'type': 'ollama',
+      'baseUrl': 'http://127.0.0.1:11434',
+      'toolCalling': true,
+      'hasKey': false,
+      'keySource': 'none',
+    },
+  },
+  'models': {'default': defaultSlot, 'fast': 'local/small'},
+  'overrides': <String, dynamic>{},
+  'discovered': <String, dynamic>{},
+  'customAgents': <String>[],
+  'budgets': {
+    'dailyUsd': 0,
+    'perAgentUsd': 0,
+    'onDailyCap': 'pause',
+    'onAgentCap': 'pause',
+  },
+});
+
+/// A connections model over a fake bridge that answers the reads `load`
+/// makes.
+Future<(ConnectionsModel, FakeBridge)> _model({
+  String defaultSlot = '',
+}) async {
+  final box = await socketBridge();
+  final bridge = box.bridge;
+  bridge
+    ..reply('GET', '/api/repos', const FakeReply(200, body: '[]'))
+    ..reply('GET', '/api/credentials', const FakeReply(200, body: '[]'))
+    ..reply(
+      'GET',
+      '/api/models',
+      FakeReply(200, body: _modelsJson(defaultSlot: defaultSlot)),
+    )
+    ..reply('PUT', '/api/models/routing', const FakeReply(200, body: '{}'));
+  final model = ConnectionsModel(BridgeClient(box.transport));
+  await model.load();
+  return (model, bridge);
+}
 
 void main() {
   group('credentialIDFor', () {
@@ -30,5 +82,32 @@ void main() {
     expect(credentialIDProblem('-leading'), isNotNull);
     expect(credentialIDProblem('x' * 65), isNotNull);
     expect(credentialIDProblem('ok.id_1-2'), isNull);
+  });
+
+  test('using a model sets only the default slot', () async {
+    // flutter_test's binding answers every HttpClient with 400; the fake
+    // bridge is on this machine, so the real client is wanted back.
+    HttpOverrides.global = null;
+    final (model, bridge) = await _model();
+    addTearDown(model.dispose);
+
+    // The write is followed by a re-read, which now answers the document the
+    // bridge would hold afterwards.
+    bridge.replyOnce(
+      'GET',
+      '/api/models',
+      FakeReply(200, body: _modelsJson(defaultSlot: 'local/qwen3-8b')),
+    );
+
+    await model.useAsDefault('local', 'qwen3-8b');
+
+    final writes = bridge.requests
+        .where((r) => r.method == 'PUT' && r.uri == '/api/models/routing')
+        .toList();
+    expect(writes, hasLength(1));
+    // Only the default slot is sent: the fast slot the document already
+    // holds is a null here, and a null leaves a slot as it was.
+    expect(jsonDecode(writes.single.body), {'default': 'local/qwen3-8b'});
+    expect(model.defaultModel, 'local/qwen3-8b');
   });
 }

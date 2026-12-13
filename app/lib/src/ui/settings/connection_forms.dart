@@ -431,6 +431,20 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
   /// The URL follows the type until someone edits it themselves.
   var _urlEdited = false;
 
+  /// The template the form was filled from, or null while the list is still
+  /// being chosen from or after "Something else" was picked.
+  ProviderTemplateChoice? _template;
+
+  /// Whether the person has left the list for the fields: a chosen template,
+  /// or "Something else" on a catalog host.
+  var _chosen = false;
+
+  /// The template's tool-calling support, saved with the provider.
+  var _toolCalling = true;
+
+  /// The key field's hint: the chosen template's, or the generic one.
+  String? _keyHint;
+
   @override
   void dispose() {
     _name.dispose();
@@ -445,26 +459,164 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
     _ => 'http://127.0.0.1:1234/v1',
   };
 
+  /// Fills the fields from [template], which they can still be edited from.
+  void _useTemplate(ProviderTemplateChoice template) {
+    setState(() {
+      _template = template;
+      _chosen = true;
+      // A type the protocol menu does not know is left as it was: the fields
+      // stay editable, and the save would otherwise have no protocol.
+      if (providerTypes.any((one) => one.$1 == template.type)) {
+        _type = template.type;
+      }
+      final name = template.id.trim();
+      if (name.isNotEmpty) _name.text = name;
+      final url = template.baseURL;
+      if (url.isNotEmpty) {
+        _url.text = url;
+        _urlEdited = true;
+      }
+      _toolCalling = template.toolCalling;
+      final hint = template.keyHint.trim();
+      _keyHint = hint.isEmpty ? null : hint;
+    });
+  }
+
   Future<void> _save() async {
+    final name = _name.text.trim();
+    final baseURL = _url.text.trim();
+    final local = _template?.local ?? false;
+    setState(() => failure = null);
     final done = await submit(
       () => widget.model.saveProvider(
-        name: _name.text.trim(),
+        name: name,
         type: _type,
-        baseURL: _url.text.trim(),
+        baseURL: baseURL,
         key: _optional(_key.text),
+        toolCalling: _toolCalling,
       ),
     );
-    if (done && mounted) Navigator.of(context).maybePop();
+    if (!done || !mounted) return;
+    // A local server is the one case where "saved" and "works" are different
+    // things: it is saved and probed here, so a server that is not running is
+    // said where it was added rather than left to be discovered later. The
+    // provider is kept either way — starting the server is all it needs.
+    if (local) {
+      ProbeAnswer answer;
+      try {
+        answer = await widget.model.probeProviderNamed(name);
+      } catch (error) {
+        answer = ProbeAnswer(models: const [], error: describeFailure(error));
+      }
+      if (!mounted) return;
+      if (answer.failed) {
+        setState(
+          () => failure =
+              'Nothing answered at $baseURL. Start the server, then probe '
+              'again.',
+        );
+        return;
+      }
+    }
+    if (mounted) Navigator.of(context).maybePop();
+  }
+
+  /// The list a person adds a provider from: the agent's catalog, the local
+  /// servers first, then the hosted ones, then a blank form.
+  Widget _templateList(BuildContext context) {
+    final e = Ember.of(context);
+    final templates = widget.model.templates;
+    final local = [
+      for (final one in templates)
+        if (one.local) one,
+    ];
+    final hosted = [
+      for (final one in templates)
+        if (!one.local && !one.terminalSignIn) one,
+    ];
+    final oauth = [
+      for (final one in templates)
+        if (!one.local && one.terminalSignIn) one,
+    ];
+    Widget heading(String text) => Padding(
+      padding: const EdgeInsets.only(top: Space.s12, bottom: Space.s4),
+      child: Text(text, style: e.small.tint(e.muted)),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (local.isNotEmpty) ...[
+          heading('On this machine'),
+          for (final one in local)
+            _TemplateRow(template: one, onChoose: _useTemplate),
+        ],
+        if (hosted.isNotEmpty) ...[
+          heading('Hosted'),
+          for (final one in hosted)
+            _TemplateRow(template: one, onChoose: _useTemplate),
+        ],
+        if (oauth.isNotEmpty) ...[
+          heading('Sign in from the terminal'),
+          for (final one in oauth)
+            Tip(
+              message:
+                  'Sign in from the terminal: run marshal, then /connect',
+              child: _TemplateRow(template: one, onChoose: null),
+            ),
+        ],
+        heading('Something else'),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn('Set the fields myself', onTap: () {
+            setState(() => _chosen = true);
+          }),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final typeName = providerTypes.firstWhere((one) => one.$1 == _type).$2;
+    // A host with no catalog — an agent too old to hold the method, or a
+    // catalog read that failed — offers the fields straight away, exactly as
+    // it did before the catalog existed.
+    if (!_chosen && widget.model.templates.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [_templateList(context)],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (_template case final template?)
+          Padding(
+            padding: const EdgeInsets.only(bottom: Space.s16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    template.label,
+                    style: e.small.tint(e.muted),
+                  ),
+                ),
+                Btn(
+                  'Choose another',
+                  onTap: busy
+                      ? null
+                      : () => setState(() {
+                          _template = null;
+                          _chosen = false;
+                        }),
+                ),
+              ],
+            ),
+          ),
         Field(
           label: 'Name',
           hint: 'lmstudio',
@@ -507,7 +659,7 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
         const SizedBox(height: Space.s16),
         Field(
           label: 'API key',
-          hint: 'optional: a local server needs none',
+          hint: _keyHint ?? 'optional: a local server needs none',
           controller: _key,
           enabled: !busy,
           onChanged: typed,
@@ -532,6 +684,46 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// One entry of the provider catalog: its name, what it is, and the action
+/// that fills the form from it. A null [onChoose] draws it disabled — the
+/// OAuth entries, which are signed in from the terminal — inside a [Tip] that
+/// says where.
+class _TemplateRow extends StatelessWidget {
+  const _TemplateRow({required this.template, required this.onChoose});
+
+  final ProviderTemplateChoice template;
+  final void Function(ProviderTemplateChoice template)? onChoose;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final about = [
+      if (template.baseURL.isNotEmpty) template.baseURL,
+      if (template.keyEnv.isNotEmpty) template.keyEnv,
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(template.label, style: e.body),
+                if (about.isNotEmpty) Text(about, style: e.small.tint(e.muted)),
+              ],
+            ),
+          ),
+          Btn(
+            'Use',
+            onTap: onChoose == null ? null : () => onChoose!(template),
+          ),
+        ],
+      ),
     );
   }
 }

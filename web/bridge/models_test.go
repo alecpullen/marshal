@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"marshal/web/bridge/contract"
 )
 
 func TestModelsRoutesProxyToConfigMethods(t *testing.T) {
@@ -154,6 +156,60 @@ func TestModelsUnsupportedAgentIs501(t *testing.T) {
 	rec := doReq(t, s, http.MethodGet, "/api/models", nil, nil)
 	if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), "get_unsupported") {
 		t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestModelsTemplatesRelaysTheCatalog pins the catalog relay: every field of
+// every entry crosses unchanged, and the read names no session.
+func TestModelsTemplatesRelaysTheCatalog(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	agent.results["config/provider_templates"] = []map[string]any{
+		{"id": "lmstudio", "label": "LM Studio", "type": "openai", "baseUrl": "http://localhost:1234/v1",
+			"local": true, "toolCalling": true, "models": []string{"qwen3-8b"}},
+		{"id": "openai", "label": "OpenAI", "type": "openai", "keyEnv": "OPENAI_API_KEY", "keyHint": "sk-..."},
+	}
+	rec := doReq(t, s, http.MethodGet, "/api/models/templates", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var got []contract.ProviderTemplate
+	decodeBody(t, rec, &got)
+	if len(got) != 2 {
+		t.Fatalf("templates = %s, want two", rec.Body.String())
+	}
+	if got[0].ID != "lmstudio" || !got[0].Local || got[0].BaseURL != "http://localhost:1234/v1" ||
+		!got[0].ToolCalling || len(got[0].Models) != 1 || got[0].Models[0] != "qwen3-8b" {
+		t.Errorf("local template = %+v", got[0])
+	}
+	if got[1].KeyEnv != "OPENAI_API_KEY" || got[1].KeyHint != "sk-..." || got[1].Local {
+		t.Errorf("hosted template = %+v", got[1])
+	}
+	calls := agent.calls("config/provider_templates")
+	if len(calls) != 1 {
+		t.Fatalf("config/provider_templates sent %d times", len(calls))
+	}
+	if strings.Contains(calls[0], "sessionId") {
+		t.Errorf("the catalog takes no session: %s", calls[0])
+	}
+}
+
+// TestModelsTemplatesWithoutTheMethodIsEmpty pins the older-agent case: a
+// method the control agent does not hold is an empty catalog, not a failure,
+// so a client falls back to its blank form.
+func TestModelsTemplatesWithoutTheMethodIsEmpty(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	agent.handler = func(m string, _ json.RawMessage) (any, *rpcError, bool) {
+		if m == "config/provider_templates" {
+			return nil, &rpcError{Code: -32601, Message: "method not found"}, true
+		}
+		return nil, nil, false
+	}
+	rec := doReq(t, s, http.MethodGet, "/api/models/templates", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("body = %s, want an empty list", rec.Body.String())
 	}
 }
 

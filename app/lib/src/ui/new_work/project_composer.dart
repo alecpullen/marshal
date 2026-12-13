@@ -29,6 +29,7 @@ class ProjectComposer extends StatefulWidget {
     this.now,
     this.onStarted,
     this.onWorkItem,
+    this.onSetUpModel,
     this.inSheet = false,
     this.state,
   });
@@ -55,6 +56,11 @@ class ProjectComposer extends StatefulWidget {
   /// opened with.
   final void Function(String agentId)? onStarted;
   final void Function(String prompt)? onWorkItem;
+
+  /// Opens the place that finishes what the host still needs — Connections,
+  /// for a model. Null leaves the link off, so a host without a way there
+  /// still names the missing step in the button's tooltip.
+  final VoidCallback? onSetUpModel;
 
   /// Whether this composer is hosted inside a `Sheet` whose header already
   /// supplies the title. When true, the composer omits its own `PageBody`
@@ -204,6 +210,16 @@ class _ProjectComposerState extends State<ProjectComposer> {
             AgentPermissionBox(model: model),
           ],
           const SizedBox(height: Space.s12),
+          // A host that cannot run an agent yet is not a host to press Start
+          // on: the bridge would answer 201, the first prompt would be
+          // refused with no runner, and the thread would sit there silent.
+          // The button says what is missing, and the link beside it opens the
+          // place that fixes it.
+          if (model.startBlocker case final blocker?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Space.s8),
+              child: Text(blocker, style: e.small.tint(e.muted)),
+            ),
           Wrap(
             spacing: Space.s8,
             runSpacing: Space.s8,
@@ -211,10 +227,18 @@ class _ProjectComposerState extends State<ProjectComposer> {
             children: [
               // A request in flight is not asked twice: the button goes
               // quiet until the bridge answers.
-              Btn.primary(
-                submitLabel,
-                onTap: model.starting ? null : () => unawaited(_send()),
-              ),
+              if (model.startBlocked)
+                Tip(
+                  message: model.startBlocker!,
+                  child: Btn.primary(submitLabel, onTap: null),
+                )
+              else
+                Btn.primary(
+                  submitLabel,
+                  onTap: model.starting ? null : () => unawaited(_send()),
+                ),
+              if (model.startBlocked && widget.onSetUpModel != null)
+                Btn('Set up a model', onTap: widget.onSetUpModel),
               Btn(
                 ProjectComposer.optionsLabel,
                 icon: _options ? Glyphs.chevron_down : Glyphs.chevron_right,

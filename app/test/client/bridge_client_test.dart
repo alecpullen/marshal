@@ -95,6 +95,34 @@ void main() {
     expect(fake.requests.single.uri, '/api/hosts');
   });
 
+  test('providerTemplates reads the catalog as a list', () async {
+    fake.reply(
+      'GET',
+      '/api/models/templates',
+      const FakeReply(
+        200,
+        body:
+            '[{"id":"lmstudio","label":"LM Studio","type":"openai",'
+            '"baseUrl":"http://localhost:1234/v1","local":true,'
+            '"toolCalling":true,"models":["qwen3-8b"]},'
+            '{"id":"openai","label":"OpenAI","type":"openai",'
+            '"keyEnv":"OPENAI_API_KEY","keyHint":"sk-..."}]',
+      ),
+    );
+
+    final templates = await client.providerTemplates();
+
+    expect(templates, hasLength(2));
+    expect(templates.first.id, 'lmstudio');
+    expect(templates.first.local, isTrue);
+    expect(templates.first.baseURL, 'http://localhost:1234/v1');
+    expect(templates.first.models, ['qwen3-8b']);
+    expect(templates.last.keyEnv, 'OPENAI_API_KEY');
+    expect(templates.last.local, isNull);
+    expect(fake.requests.single.method, 'GET');
+    expect(fake.requests.single.uri, '/api/models/templates');
+  });
+
   test('addHost posts the host and reads the list', () async {
     fake.reply(
       'POST',

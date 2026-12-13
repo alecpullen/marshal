@@ -80,16 +80,21 @@ func executeCommand(ctx context.Context, cmd *exec.Cmd, req native.CommandReques
 		} else {
 			meta.KilledReason = "cancelled"
 		}
-		// A grandchild that escaped the process group and still holds the
-		// captured pipes is an expected cleanup outcome here: WaitDelay closed
-		// them once the tree was killed. The cancellation is the outcome to
-		// report, not the fact that Wait stopped draining a dead pipe.
-		if errors.Is(waitErr, exec.ErrWaitDelay) {
-			waitErr = nil
-		}
+	}
+	// exec.ErrWaitDelay means the process itself had already exited with status
+	// 0 and only a grandchild that escaped the process group still held the
+	// captured pipes, so WaitDelay closed them. That is a cleanup detail on
+	// both paths — a cancelled tree, and a command that succeeded but left a
+	// daemon behind — and never a command failure: surfacing it made
+	// `sh -c "npm start &"` come back as an error with exit code 0.
+	pipeClosed := errors.Is(waitErr, exec.ErrWaitDelay)
+	if pipeClosed {
+		waitErr = nil
 	}
 	meta.DurationMS = time.Since(start).Milliseconds()
-	meta.OutputTruncated = stdout.Truncated() || stderr.Truncated()
+	// The close can cut the captured output short; the truncation flag already
+	// tells the caller that, so nothing is lost by dropping the error.
+	meta.OutputTruncated = stdout.Truncated() || stderr.Truncated() || pipeClosed
 	result := native.CommandResult{
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),

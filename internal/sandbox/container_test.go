@@ -829,11 +829,14 @@ func (noCapabilityRunner) Run(context.Context, native.CommandRequest) (native.Co
 }
 
 // writeCleanupRuntime writes a fake container runtime that records the
-// container ID it was asked to run into the --cidfile, logs every `rm`
-// invocation to logPath, and otherwise executes the command like the shared
-// fake runtime.
-func writeCleanupRuntime(t *testing.T, logPath string) string {
+// container ID it was asked to run into the --cidfile, drops a "started"
+// marker beside logPath once it has done so, logs every `rm` invocation to
+// logPath, and otherwise executes the command like the shared fake runtime.
+// The marker is what lets a test cancel only after the cidfile exists instead
+// of guessing with a sleep.
+func writeCleanupRuntime(t *testing.T, logPath string) (runtimePath, startedPath string) {
 	t.Helper()
+	startedPath = logPath + ".started"
 	path := filepath.Join(t.TempDir(), "fake-runtime-cleanup")
 	content := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "rm" ]; then
@@ -851,6 +854,7 @@ done
 if [ -n "$cid" ]; then
     printf 'fakecid123\n' > "$cid"
 fi
+printf 'started\n' > %q
 prev=
 for arg; do
     if [ "$prev" = "-lc" ]; then
@@ -859,11 +863,11 @@ for arg; do
     prev="$arg"
 done
 exit 1
-`, logPath)
+`, logPath, startedPath)
 	if err := os.WriteFile(path, []byte(content), 0755); err != nil {
 		t.Fatalf("writeCleanupRuntime: %v", err)
 	}
-	return path
+	return path, startedPath
 }
 
 // TestContainerRunCleansUpContainerOnCancel is the regression test for an
@@ -873,7 +877,7 @@ exit 1
 // recorded.
 func TestContainerRunCleansUpContainerOnCancel(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "runtime.log")
-	runtimePath := writeCleanupRuntime(t, logPath)
+	runtimePath, startedPath := writeCleanupRuntime(t, logPath)
 
 	c := &Container{
 		cfg:         Config{},
@@ -890,8 +894,22 @@ func TestContainerRunCleansUpContainerOnCancel(t *testing.T) {
 		_, _ = c.Run(ctx, native.CommandRequest{Command: "sleep 30", Dir: dir})
 	}()
 
-	// Let the runtime write the cidfile and start the command before cancelling.
-	time.Sleep(300 * time.Millisecond)
+	// Cancel only once the fake runtime has recorded the container ID. A fixed
+	// sleep raced it: on a loaded machine the cancel could arrive before the
+	// cidfile existed, leaving nothing to remove, so the test failed for a
+	// timing reason rather than a real one.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, statErr := os.Stat(startedPath); statErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("fake runtime never recorded the container ID; the cleanup path cannot be tested")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	cancel()
 
 	select {

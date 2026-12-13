@@ -1061,6 +1061,47 @@ func TestValidateRestoreEntriesBatchesLargeObjectListings(t *testing.T) {
 	}
 }
 
+// TestRestoreSnapshotRecreatesSymlinkInANewDirectory pins the link branch of
+// restoreTreeEntry. A tree that adds sub/link has no sub/ in the workspace yet,
+// and os.Root's Symlink fails with ENOENT rather than creating the parents. The
+// regular-file branch below it has always made them with MkdirAll; the link
+// branch did not, so restoring such a snapshot failed outright.
+func TestRestoreSnapshotRecreatesSymlinkInANewDirectory(t *testing.T) {
+	requireServiceGit(t)
+
+	dir := t.TempDir()
+	writeWorkspaceFile(t, dir, "a.txt", "a-snapshot")
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir sub: %v", err)
+	}
+	if err := os.Symlink("../a.txt", filepath.Join(dir, "sub", "link")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	svc := New(t.TempDir(), dir, 2_000_000, nil, testLogger())
+	hash, err := svc.Track(context.Background())
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+
+	// The whole directory is gone at restore time, so the restore has to create
+	// sub/ before it can create the link inside it.
+	if err := os.RemoveAll(filepath.Join(dir, "sub")); err != nil {
+		t.Fatalf("remove sub: %v", err)
+	}
+	if err := svc.Restore(context.Background(), hash); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	target, err := os.Readlink(filepath.Join(dir, "sub", "link"))
+	if err != nil {
+		t.Fatalf("the restore did not recreate the symlink in a new directory: %v", err)
+	}
+	if target != "../a.txt" {
+		t.Fatalf("link target = %q, want %q", target, "../a.txt")
+	}
+}
+
 // Rooted must keep working: it is what the runtime actually wires up, and it
 // resolves a service per active root.
 func TestRootedTrackDiffRestoreThroughNewPath(t *testing.T) {

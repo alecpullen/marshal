@@ -3,7 +3,6 @@ package native
 import (
 	"bytes"
 	"context"
-	"errors"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -312,13 +311,17 @@ func TestRunCmdDoesNotHangWhenGrandchildKeepsStdoutOpen(t *testing.T) {
 	if limit := commandWaitDelay + 3*time.Second; elapsed > limit {
 		t.Fatalf("Run took %v, want under %v", elapsed, limit)
 	}
-	// The command itself exited 0. WaitDelay reporting that it force-closed the
-	// capture pipes is not a command failure, so it may surface as
-	// exec.ErrWaitDelay but the exit code stays 0.
-	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		t.Fatalf("Run returned %v, want nil or exec.ErrWaitDelay", err)
+	// The command itself exited 0. WaitDelay force-closing the capture pipes is
+	// a cleanup detail, not a command failure: it is reported as a successful
+	// result whose output may be truncated, so a command that leaves a daemon
+	// behind does not come back as an error carrying exit code 0.
+	if err != nil {
+		t.Fatalf("Run returned %v, want nil: a detached grandchild is not a command failure", err)
 	}
 	if result.ExitCode != 0 {
 		t.Fatalf("ExitCode = %d, want 0", result.ExitCode)
+	}
+	if !result.Meta.OutputTruncated {
+		t.Fatal("OutputTruncated = false, want true: WaitDelay closed the capture pipes early")
 	}
 }

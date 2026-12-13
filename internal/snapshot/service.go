@@ -1364,6 +1364,14 @@ func restoreTreeEntry(ctx context.Context, m *Manager, loc *SnapshotLocation, ro
 		if err != nil {
 			return fmt.Errorf("read symlink %s from snapshot %s: %w", e.path, loc.Hash, err)
 		}
+		// The directory holding the link may itself be new: a tree that adds
+		// dir/link has no dir in the workspace yet, and Symlink fails with
+		// ENOENT rather than creating it. The regular-file branch below makes
+		// its parents the same way; without this, restoring such a tree failed
+		// outright.
+		if err := root.MkdirAll(parentDir(name), 0o755); err != nil {
+			return storeError(ReasonUnreadableFile, fmt.Errorf("create workspace directory for %s: %w", e.path, err))
+		}
 		if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return storeError(ReasonUnreadableFile, fmt.Errorf("clear workspace path %s: %w", e.path, err))
 		}

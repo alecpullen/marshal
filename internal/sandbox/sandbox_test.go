@@ -367,8 +367,10 @@ func TestRestrictedRunsCompoundCommands(t *testing.T) {
 }
 
 // TestClampUlimit verifies that clampUlimit clamps ulimit values to
-// reasonable bounds (TOOLS-MIN-F20): values below 1 are raised to 1, and
-// values above the system RLIMIT_NOFILE hard limit are lowered to it.
+// reasonable bounds (TOOLS-MIN-F20): values below 1 are raised to 1, and a
+// value above the hard limit of the resource it names is lowered to that
+// resource's limit — not to RLIMIT_NOFILE, which is what the memory (KiB) and
+// file-size (blocks) limits used to be clamped against.
 func TestClampUlimit(t *testing.T) {
 	// Lower bound: values < 1 are clamped to 1.
 	if got := clampUlimit(unix.RLIMIT_CPU, 0, "cpu_seconds"); got != 1 {

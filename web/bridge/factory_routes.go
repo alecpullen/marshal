@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -9,6 +10,32 @@ import (
 
 	"marshal/web/bridge/contract"
 )
+
+// factoryRouteNamedRoles reports every role the selection names, with the route
+// it holds both before and after: the spec's `from == to`.
+//
+// It is what an item already on the requested route reports. An empty list
+// would leave a reader unable to tell "no role moved" from "no role was asked
+// about at all", and the Studio's confirmation says which roles it asked.
+func factoryRouteNamedRoles(conf FactoryConfig, sel factoryRouteSelection) []contract.FactoryRouteRoleChange {
+	out := []contract.FactoryRouteRoleChange{}
+	for _, r := range []struct {
+		role  string
+		named bool
+		route json.RawMessage
+	}{
+		{"implementer", sel.hasImplementer, conf.ImplementerRouting},
+		{"reviewer", sel.hasReviewer, conf.ReviewerRouting},
+		{"followUpReviewer", sel.hasFollowUpReviewer, conf.FollowUpReviewerRouting},
+	} {
+		if !r.named {
+			continue
+		}
+		label := factoryRouteLabel(r.route)
+		out = append(out, contract.FactoryRouteRoleChange{Role: r.role, From: label, To: label})
+	}
+	return out
+}
 
 // factoryRouteFilter narrows which items a bulk route change reaches.
 type factoryRouteFilter struct {
@@ -90,7 +117,7 @@ func factoryRouteChangeFor(c *FactoryController, item FactoryItem, sel factoryRo
 		return contract.FactoryRouteChange{
 			ItemID:   item.ID,
 			Outcome:  contract.FactoryRouteUnchanged,
-			Roles:    factoryRouteRoleChanges(last.Config, last.Config),
+			Roles:    factoryRouteNamedRoles(last.Config, sel),
 			Revision: last.Revision,
 		}
 	}

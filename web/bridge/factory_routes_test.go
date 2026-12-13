@@ -439,10 +439,9 @@ func TestFactoryChangeRoutesReportsRoleLabels(t *testing.T) {
 			t.Fatalf("role %d = %+v, want %+v", n, changed.Roles[n], want[n])
 		}
 	}
-	// Every role a changed entry names states a move, which is what makes an
-	// unchanged entry's `from == to` its way of saying "nothing to report": the
-	// table is built from the routes in force against themselves, so it is
-	// empty.
+	// Every role a changed entry names states a move. An unchanged entry names
+	// the same roles with `from == to`, which is how it says "nothing to
+	// change" while still reporting what was asked about.
 	for _, r := range changed.Roles {
 		if r.From == r.To {
 			t.Fatalf("the changed entry names %+v, a role whose route did not move", r)
@@ -453,7 +452,16 @@ func TestFactoryChangeRoutesReportsRoleLabels(t *testing.T) {
 	if unchanged.Outcome != contract.FactoryRouteUnchanged {
 		t.Fatalf("outcome = %q, want unchanged", unchanged.Outcome)
 	}
-	if len(unchanged.Roles) != 0 {
-		t.Fatalf("an unchanged item names %+v, want no role whose route moved", unchanged.Roles)
+	wantSame := []contract.FactoryRouteRoleChange{
+		{Role: "reviewer", From: "test/alternate", To: "test/alternate"},
+		{Role: "followUpReviewer", From: "test/fast", To: "test/fast"},
+	}
+	if len(unchanged.Roles) != len(wantSame) {
+		t.Fatalf("roles = %+v, want %+v", unchanged.Roles, wantSame)
+	}
+	for n := range wantSame {
+		if unchanged.Roles[n] != wantSame[n] {
+			t.Fatalf("role %d = %+v, want %+v", n, unchanged.Roles[n], wantSame[n])
+		}
 	}
 }

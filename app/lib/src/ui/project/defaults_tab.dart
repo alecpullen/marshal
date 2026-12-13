@@ -5,6 +5,7 @@ import '../../model/expected_checks.dart';
 import '../../model/model_choices.dart';
 import '../../model/project_model.dart';
 import '../../model/section_model.dart' show SaveState;
+import '../../model/marshal_access_model.dart';
 import '../kit/kit.dart';
 
 /// A project's defaults (F6 decision 12): what new agents of the project run
@@ -22,9 +23,15 @@ class DefaultsTab extends StatelessWidget {
     this.state,
     this.now,
     this.observedChecks = const <ObservedCheck>[],
+    this.access,
   });
 
   final ProjectModel model;
+
+  /// What Marshal's own session may do in this project's factory, and the
+  /// project's stored default for it. Null leaves the section out rather than
+  /// drawing controls whose read could only fail.
+  final MarshalAccessModel? access;
 
   /// The tab's data state, when it is not ready (§7).
   final StateKind? state;
@@ -304,6 +311,8 @@ class DefaultsTab extends StatelessWidget {
           ),
         ]),
         const SizedBox(height: Space.s20),
+        ..._marshalAccess(context),
+        const SizedBox(height: Space.s20),
         Label('Planning'),
         const SizedBox(height: Space.s8),
         Rows([
@@ -334,6 +343,181 @@ class DefaultsTab extends StatelessWidget {
       ],
     );
   }
+
+  /// What Marshal's own session may do in this project's factory
+  /// (access findings 1-4): one row per capability, and the approval
+  /// authority.
+  ///
+  /// Every row shows the project's stored choice and, beside it, what that
+  /// resolves to, so a field left to inherit says what it inherits rather than
+  /// looking unset. A view the bridge reports as not editable draws the same
+  /// rows disabled, with one tooltip naming the state, instead of a control
+  /// whose write would only be refused.
+  List<Widget> _marshalAccess(BuildContext context) {
+    final access = this.access;
+    if (access == null) return const [];
+    final e = Ember.of(context);
+    final heading = [
+      Label('What Marshal may do here'),
+      const SizedBox(height: Space.s8),
+      Text(
+        'Marshal\'s own conversation acts within these. Anything left to '
+        'inherit is read only.',
+        style: e.small.tint(e.muted),
+      ),
+      const SizedBox(height: Space.s8),
+    ];
+    // A project the daemon has minted no id for cannot key the route at all,
+    // so the section says that rather than drawing eight controls that could
+    // only fail.
+    if (!access.hasProjectId) {
+      return [
+        ...heading,
+        Text(
+          'This project has no id on its host yet, so Marshal\'s access '
+          'cannot be set.',
+          style: e.small.tint(e.muted),
+        ),
+      ];
+    }
+    final failure = access.failure;
+    if (!access.loaded) {
+      if (failure != null) {
+        return [
+          ...heading,
+          StateMessage.error(
+            message: failure,
+            retry: StateAction(
+              'Read the access again',
+              onTap: () => unawaited(access.load()),
+            ),
+          ),
+        ];
+      }
+      return [...heading, const StateMessage.loading(lines: 3)];
+    }
+
+    final rows = <RowItem>[
+      for (final (field, label) in marshalAccessFields)
+        RowItem(
+          name: label,
+          description: _accessChoiceWords(access.choiceOf(field)),
+          value: access.effectiveWords(field),
+          onTap: access.editable
+              ? () => _accessChoice(context, access, field, label)
+              : null,
+        ),
+      RowItem(
+        name: 'Approve on its own authority',
+        description: access.authority == null
+            ? 'Inherited'
+            : _authorityWords(access.authority),
+        value: access.effectiveWords(marshalAuthorityField),
+        onTap: access.editable
+            ? () => _accessAuthority(context, access)
+            : null,
+      ),
+    ];
+
+    return [
+      ...heading,
+      if (access.stale) ...[
+        Text(
+          'Someone else changed this project\'s access. Your choice was kept.',
+          style: e.small.tint(e.attention),
+        ),
+        const SizedBox(height: Space.s8),
+        Row(
+          children: [
+            Btn(
+              'Apply my choice',
+              onTap: () => unawaited(access.applyPending()),
+            ),
+            const SizedBox(width: Space.s8),
+            Btn('Discard it', onTap: access.dismissPending),
+          ],
+        ),
+        const SizedBox(height: Space.s8),
+      ],
+      if (failure != null) ...[
+        Text(failure, style: e.small.tint(e.err)),
+        const SizedBox(height: Space.s8),
+      ],
+      if (access.editable)
+        Rows(rows)
+      else
+        Tip(
+          message:
+              'This project\'s access cannot be changed from here: the '
+              'bridge reports it as ${access.view?.state ?? 'unavailable'}.',
+          onTapOwned: false,
+          child: Rows([for (final row in rows) row]),
+        ),
+    ];
+  }
+
+  /// One capability's three values, in the tab's sheet: inherit, allow, deny.
+  Future<void> _accessChoice(
+    BuildContext context,
+    MarshalAccessModel access,
+    String field,
+    String label,
+  ) => _choose(
+    context,
+    title: label,
+    current: _accessChoiceWords(access.choiceOf(field)),
+    choices: const [
+      ('Inherit', 'inherit'),
+      ('Allow', 'allow'),
+      ('Deny', 'deny'),
+    ],
+    onChosen: (value) => unawaited(
+      access.set(field, AccessChoice.values.byName(value)),
+    ),
+    onReset: () => unawaited(access.set(field, AccessChoice.inherit)),
+    note:
+        'Anything left to inherit is read only. Deny is a decision that stays '
+        'one until it is reset.',
+  );
+
+  /// The approval authority: its three values, or inherit.
+  Future<void> _accessAuthority(
+    BuildContext context,
+    MarshalAccessModel access,
+  ) => _choose(
+    context,
+    title: 'Approve on its own authority',
+    current: access.authority == null
+        ? 'Inherit'
+        : _authorityWords(access.authority),
+    choices: const [
+      ('Inherit', 'inherit'),
+      ('None', 'none'),
+      ('When you direct it', 'user_directed'),
+      ('Standing', 'standing'),
+    ],
+    onChosen: (value) => unawaited(
+      access.setAuthority(value == 'inherit' ? null : value),
+    ),
+    onReset: () => unawaited(access.setAuthority(null)),
+    note:
+        'Standing approves without asking each time; a directed approval '
+        'still needs you.',
+  );
+
+  /// A stored boolean as the row says it.
+  static String _accessChoiceWords(AccessChoice choice) => switch (choice) {
+    AccessChoice.inherit => 'Inherited',
+    AccessChoice.allow => 'Allowed',
+    AccessChoice.deny => 'Denied',
+  };
+
+  /// An approval authority as the row says it.
+  static String _authorityWords(String? authority) => switch (authority) {
+    'standing' => 'Standing',
+    'user_directed' => 'When you direct it',
+    _ => 'None',
+  };
 
   DateTime get _now => now ?? DateTime.now();
 

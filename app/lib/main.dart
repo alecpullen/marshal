@@ -32,6 +32,7 @@ import 'src/model/hosts_model.dart';
 import 'src/model/inbox_model.dart';
 import 'src/model/inspector_state.dart';
 import 'src/model/library_model.dart';
+import 'src/model/marshal_access_model.dart';
 import 'src/model/marshal_model.dart';
 import 'src/model/models_model.dart';
 import 'src/model/network_model.dart';
@@ -571,6 +572,22 @@ Future<void> main() async {
             hosts.hosts.firstWhere((owner) => owner.name == host).client,
             projectRoot: root,
           ),
+          // What Marshal's own session may do in one project's factory
+          // (access findings 1-4): the project's default layer, keyed by the
+          // daemon's opaque id rather than by the path. A project whose id the
+          // host has not reported yet is built with none, so its section says
+          // so instead of reading a route it cannot name.
+          marshalAccessFor: (host, root) {
+            final client = hosts.hosts
+                .firstWhere((owner) => owner.name == host)
+                .client;
+            final id = store.projectId(host, root) ?? '';
+            return MarshalAccessModel(
+              projectId: id,
+              read: () => client.marshalAccess(projectId: id),
+              write: client.putMarshalAccessDefault,
+            );
+          },
         ),
       ),
     ),

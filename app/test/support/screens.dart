@@ -150,6 +150,7 @@ import 'package:marshal_app/src/ui/inspector/preview_tab.dart';
 import 'package:marshal_app/src/ui/inspector/terminal_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/overview/overview.dart';
+import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
@@ -4572,9 +4573,14 @@ BacklogModel _backlogModel() => BacklogModel(
 );
 
 /// The project's page, or one of its §7 states, on one tab.
-Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
+Widget _projectScreen({
+  int tab = 0,
+  StateKind? state,
+  MarshalAccessModel? access,
+}) => ProjectPage(
   model: _projectModel(),
   backlog: _backlogModel(),
+  access: access ?? MarshalAccessModel.fixture(),
   items: [
     for (final item in [
       factoryItem(id: 'item-1', title: 'Draft the intake', state: 'queued'),

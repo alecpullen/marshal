@@ -1,0 +1,328 @@
+import 'package:flutter/foundation.dart';
+
+import '../client/contract.g.dart';
+import '../client/transport.dart';
+import 'fleet_store.dart' show describeFailure;
+
+/// What a person may choose for one part of Marshal's factory access.
+///
+/// Three values, not two: a field left to `inherit` follows the layer beneath
+/// it, which is the read-only default for a project and the project's own
+/// value for a session. An explicit `deny` is a decision that stays one until
+/// it is reset, so it is never the same answer as "nothing said".
+enum AccessChoice { inherit, allow, deny }
+
+/// The boolean fields of Marshal's factory access, in the order the section
+/// shows them: the wire name, and the label a person reads.
+const marshalAccessFields = <(String, String)>[
+  ('read', 'Read the factory'),
+  ('createDraft', 'Create drafts'),
+  ('editDraft', 'Edit drafts'),
+  ('answerQuestion', 'Answer questions'),
+  ('approveAndQueue', 'Approve and queue'),
+];
+
+/// The one field that is a choice of authority rather than a yes or no.
+const marshalAuthorityField = 'approvalAuthority';
+
+/// One project's default factory access for Marshal's own session: read from
+/// the bridge by the daemon's opaque project id, written back as the whole
+/// layer with the version it was read with.
+///
+/// The write is the whole layer because that is the route's shape: every field
+/// is a pointer, and unset inherits. [set] therefore sends the layer that was
+/// read with exactly one field changed, so an edit to one row cannot silently
+/// clear another — a field this build does not know travels back as it came.
+///
+/// A write answered `409` is a conflict rather than a failure: the bridge
+/// holds a version this screen has not seen, so the model reads the winning
+/// value again and keeps the person's choice for them to apply to it.
+class MarshalAccessModel extends ChangeNotifier {
+  MarshalAccessModel({
+    required this.projectId,
+    required this.read,
+    required this.write,
+  });
+
+  /// One loaded view, for a test or the gallery, which reads back what it was
+  /// built with and writes nothing.
+  MarshalAccessModel.fixture({
+    this.projectId = 'p-1',
+    MarshalAccessView? view,
+  }) : _view = view ?? marshalAccessFixture(),
+       _loaded = true,
+       read = (() async => view ?? marshalAccessFixture()),
+       write = ((_) async => view ?? marshalAccessFixture());
+
+  /// The daemon's opaque id for the project whose access this edits. Never a
+  /// path: the route is keyed by the id alone.
+  final String projectId;
+
+  /// GET /api/marshal/access for this project.
+  final Future<MarshalAccessView> Function() read;
+
+  /// PUT /api/marshal/access/default.
+  final Future<MarshalAccessView> Function(MarshalAccessDefaultWrite) write;
+
+  MarshalAccessView? _view;
+  String? _failure;
+  bool _stale = false;
+  bool _loading = false;
+  bool _saving = false;
+  bool _loaded = false;
+
+  /// The layer a refused write tried to store, kept so the person can apply
+  /// their own choice to the value that won instead of retyping it.
+  MarshalFactoryAccess? _pending;
+
+  /// The view the bridge last answered, or null before it has answered.
+  MarshalAccessView? get view => _view;
+
+  /// Why the last read or write failed, in the bridge's words.
+  String? get failure => _failure;
+
+  /// The last write was refused because the layer had moved. [pending] holds
+  /// what the person chose, and [applyPending] writes it onto the new version.
+  bool get stale => _stale;
+
+  /// The choice a stale write tried to store, or null when there is none.
+  MarshalFactoryAccess? get pending => _pending;
+
+  /// Whether the view has been read at least once.
+  bool get loaded => _loaded;
+
+  /// A read is in flight.
+  bool get loading => _loading;
+
+  /// A write is in flight.
+  bool get saving => _saving;
+
+  /// Whether the bridge lets this surface write at all. It follows the policy
+  /// the bridge stores, not the connection state.
+  bool get editable => _view?.editable ?? false;
+
+  /// Whether this project has an id to key the route by. A project the
+  /// daemon has not minted one for cannot be read or written at all.
+  bool get hasProjectId => projectId.trim().isNotEmpty;
+
+  /// The project's stored choice for one boolean field: unset inherits,
+  /// true allows and false denies.
+  AccessChoice choiceOf(String field) {
+    final access = _view?.default_.access;
+    final value = _valueOf(access, field);
+    if (value == null) return AccessChoice.inherit;
+    return value ? AccessChoice.allow : AccessChoice.deny;
+  }
+
+  /// The stored authority, or null when it inherits.
+  String? get authority => _view?.default_.access.approvalAuthority;
+
+  /// What one field resolves to once every layer is applied, in words.
+  ///
+  /// It reads the view's `effective`, which the bridge has already resolved,
+  /// so the section never recomputes another surface's policy.
+  String effectiveWords(String field) {
+    final effective = _view?.effective;
+    if (field == marshalAuthorityField) {
+      return _authorityWords(effective?.approvalAuthority);
+    }
+    return (_valueOf(effective, field) ?? false)
+        ? 'Allowed'
+        : 'Not allowed';
+  }
+
+  /// Reads the project's default layer and what it resolves to.
+  Future<void> load() async {
+    if (!hasProjectId || _loading) return;
+    _loading = true;
+    _failure = null;
+    notifyListeners();
+    try {
+      _apply(await read());
+    } catch (error) {
+      _failure = describeFailure(error);
+    } finally {
+      _loading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Sets one boolean field, sending the whole layer with that field changed.
+  Future<void> set(String field, AccessChoice choice) async {
+    final current = _view;
+    if (current == null) return;
+    await _writeLayer(
+      _withField(current.default_.access, field, _boolOf(choice)),
+    );
+  }
+
+  /// Sets the approval authority, or null to inherit it.
+  ///
+  /// A null is written as a null rather than kept, because inheriting is a
+  /// choice: it hands the field back to the layer beneath.
+  Future<void> setAuthority(String? authorityValue) async {
+    final base = _view?.default_.access;
+    if (base == null) return;
+    await _writeLayer(
+      MarshalFactoryAccess(
+        read: base.read,
+        createDraft: base.createDraft,
+        editDraft: base.editDraft,
+        answerQuestion: base.answerQuestion,
+        approveAndQueue: base.approveAndQueue,
+        approvalAuthority: authorityValue,
+        operate: base.operate,
+        operateAuthority: base.operateAuthority,
+      ),
+    );
+  }
+
+  /// Writes the choice a stale write kept, against the version that won.
+  Future<void> applyPending() async {
+    final pending = _pending;
+    if (pending == null) return;
+    await _writeLayer(pending);
+  }
+
+  /// Drops a kept choice without writing it.
+  void dismissPending() {
+    if (_pending == null) return;
+    _pending = null;
+    _stale = false;
+    notifyListeners();
+  }
+
+  Future<void> _writeLayer(MarshalFactoryAccess access) async {
+    final current = _view;
+    if (current == null || _saving || !hasProjectId) return;
+    if (!editable) {
+      _failure = 'This project\'s access cannot be changed from here.';
+      notifyListeners();
+      return;
+    }
+    _saving = true;
+    _failure = null;
+    notifyListeners();
+    try {
+      _apply(
+        await write(
+          MarshalAccessDefaultWrite(
+            projectID: projectId,
+            access: access,
+            version: current.default_.version,
+          ),
+        ),
+      );
+      _stale = false;
+      _pending = null;
+    } on BridgeFailure catch (failure) {
+      if (failure.status == 409) {
+        // The layer moved. Keep the person's choice, and read what won, so
+        // the retry is theirs to make against the value they now see.
+        _stale = true;
+        _pending = access;
+        try {
+          _apply(await read());
+        } catch (error) {
+          _failure = describeFailure(error);
+        }
+      } else {
+        _failure = describeFailure(failure);
+      }
+    } catch (error) {
+      _failure = describeFailure(error);
+    } finally {
+      _saving = false;
+      notifyListeners();
+    }
+  }
+
+  void _apply(MarshalAccessView view) {
+    _view = view;
+    _loaded = true;
+  }
+
+  static bool? _valueOf(MarshalFactoryAccess? access, String field) {
+    if (access == null) return null;
+    return switch (field) {
+      'read' => access.read,
+      'createDraft' => access.createDraft,
+      'editDraft' => access.editDraft,
+      'answerQuestion' => access.answerQuestion,
+      'approveAndQueue' => access.approveAndQueue,
+      'operate' => access.operate,
+      _ => null,
+    };
+  }
+
+  static bool? _boolOf(AccessChoice choice) => switch (choice) {
+    AccessChoice.inherit => null,
+    AccessChoice.allow => true,
+    AccessChoice.deny => false,
+  };
+
+  static String _authorityWords(String? authority) => switch (authority) {
+    'standing' => 'Standing',
+    'user_directed' => 'When you direct it',
+    'none' => 'None',
+    _ => 'None',
+  };
+
+  /// [access] with one boolean field replaced and every other field exactly as
+  /// it was read — including the ones this build draws no control for.
+  ///
+  /// The comparison is per field rather than a `??` default, because `null` is
+  /// a value here: it is the inherit a person chooses, and defaulting it to the
+  /// stored field would make "Inherit" impossible to set.
+  static MarshalFactoryAccess _withField(
+    MarshalFactoryAccess base,
+    String field,
+    bool? value,
+  ) => MarshalFactoryAccess(
+    read: field == 'read' ? value : base.read,
+    createDraft: field == 'createDraft' ? value : base.createDraft,
+    editDraft: field == 'editDraft' ? value : base.editDraft,
+    answerQuestion: field == 'answerQuestion' ? value : base.answerQuestion,
+    approveAndQueue: field == 'approveAndQueue' ? value : base.approveAndQueue,
+    approvalAuthority: base.approvalAuthority,
+    operate: field == 'operate' ? value : base.operate,
+    operateAuthority: base.operateAuthority,
+  );
+}
+
+/// One view with nothing stored for it: the read-only default as the bridge
+/// resolves it, editable, on project `p-1`.
+///
+/// It is what a test and the gallery start from, and it lives here rather than
+/// as a constructor on the generated class so the contract module stays
+/// generated.
+MarshalAccessView marshalAccessFixture({
+  String projectId = 'p-1',
+  MarshalFactoryAccess? stored,
+  MarshalFactoryAccess? effective,
+  bool editable = true,
+  String version = 'v1',
+}) => MarshalAccessView(
+  state: 'connected',
+  projectID: projectId,
+  default_: MarshalAccessLayer(
+    access: stored ?? const MarshalFactoryAccess(),
+    version: version,
+  ),
+  effective: effective ?? _resolved(stored ?? const MarshalFactoryAccess()),
+  editable: editable,
+);
+
+/// The read-only default with [stored] applied on top, as the bridge resolves
+/// a project's layer: a field the layer leaves unset keeps the default.
+MarshalFactoryAccess _resolved(MarshalFactoryAccess stored) =>
+    MarshalFactoryAccess(
+      read: stored.read ?? true,
+      createDraft: stored.createDraft ?? false,
+      editDraft: stored.editDraft ?? false,
+      answerQuestion: stored.answerQuestion ?? false,
+      approveAndQueue: stored.approveAndQueue ?? false,
+      approvalAuthority: stored.approvalAuthority ?? 'none',
+      operate: stored.operate ?? false,
+      operateAuthority: stored.operateAuthority ?? 'none',
+    );

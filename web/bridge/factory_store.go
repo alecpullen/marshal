@@ -1180,8 +1180,27 @@ func (s *FactoryStore) List() []FactoryItem {
 const factoryHostSettingsFile = "host-settings.json"
 
 // factoryDefaultHostSettings is what a host that never wrote its settings runs:
-// one lane, which is what the factory did before lanes existed.
+// one lane, which is what the factory did before lanes existed. The grace and
+// the floor are absent, so the host runs their defaults (see
+// factoryCheckoutGrace and factoryDiskFloor).
 var factoryDefaultHostSettings = FactoryHostSettings{Lanes: 1}
+
+// factoryValidateHostSettings refuses settings the factory cannot run. It is
+// applied on the way in, so a host cannot store a value the scheduler would
+// have to reinterpret, and on the way out of a hand-edited file, so corruption
+// is named where it is read.
+func factoryValidateHostSettings(v FactoryHostSettings) error {
+	if v.Lanes < 1 {
+		return fmt.Errorf("host settings lanes %d", v.Lanes)
+	}
+	if v.CheckoutGrace != nil && *v.CheckoutGrace < 0 {
+		return fmt.Errorf("host settings checkout grace %d", *v.CheckoutGrace)
+	}
+	if _, err := factoryParseDiskFloor(v.DiskFloor); err != nil {
+		return fmt.Errorf("host settings disk floor %q: %w", v.DiskFloor, err)
+	}
+	return nil
+}
 
 // factoryHostSettingsPath is the settings file's path in this store's
 // directory.
@@ -1218,10 +1237,10 @@ func (s *FactoryStore) hostSettings() (FactoryHostSettings, string, error) {
 	if e := json.Unmarshal(raw, &v); e != nil {
 		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings: %v", ErrFactoryCorrupt, e)
 	}
-	if v.Lanes < 1 {
+	if e := factoryValidateHostSettings(v); e != nil {
 		// The store never writes one of these, so a file that holds one was
 		// edited by hand into a value the factory cannot run.
-		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings lanes %d", ErrFactoryCorrupt, v.Lanes)
+		return FactoryHostSettings{}, "", fmt.Errorf("%w: %v", ErrFactoryCorrupt, e)
 	}
 	return v, factoryDigest(raw), nil
 }
@@ -1237,6 +1256,9 @@ func (s *FactoryStore) hostSettings() (FactoryHostSettings, string, error) {
 func (s *FactoryStore) PutHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, string, error) {
 	if v.Lanes < 1 {
 		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
+	}
+	if e := factoryValidateHostSettings(v); e != nil {
+		return FactoryHostSettings{}, "", fmt.Errorf("%w: %v", errFactoryInput, e)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

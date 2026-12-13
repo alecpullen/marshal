@@ -291,9 +291,8 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		return FactoryWorker{}, ErrFactoryConflict
 	}
 	if f.git != nil {
-		_, _, branch, _, err := newFactoryGit(f).state(ctx, a.Project)
-		if err != nil || branch != item.Branch {
-			return FactoryWorker{}, fmt.Errorf("%w: retained checkout branch unconfirmed", ErrFactoryConflict)
+		if err := f.confirmRetainedFactoryCheckout(ctx, a.Project, previous.Role, item.Branch); err != nil {
+			return FactoryWorker{}, err
 		}
 	}
 	child, err := f.newRuntime(a)
@@ -426,4 +425,53 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	previous.Subagents = subagents
 	succeeded = true
 	return previous, nil
+}
+
+// confirmRetainedFactoryCheckout confirms the checkout a fresh resume retains
+// is still the one the factory owns for this role. It reads the checkout and
+// changes nothing.
+//
+// The branch is the implementer's ownership evidence: its checkout must be on
+// the item's branch, and one on another branch, detached or unreadable is not
+// the factory's to resume. A reviewer owns no branch. SpawnFactoryWorker cuts
+// its checkout at the round's head, a commit, which leaves HEAD detached, and
+// nothing moves it afterwards: the review effect refuses a checkout whose head
+// moved rather than moving it (factoryWorkers.Execute), and Seed, Publish,
+// Restack and MergeTarget are the implementer's alone. A reviewer's checkout is
+// therefore confirmed as a readable checkout with a detached HEAD. One put on
+// a branch by hand was moved outside factory ownership, and is refused exactly
+// as an implementer's off-branch checkout is.
+func (f *Fleet) confirmRetainedFactoryCheckout(ctx context.Context, dir, role, branch string) error {
+	g := newFactoryGit(f)
+	head, err := g.git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("%w: retained checkout HEAD unreadable: %v", ErrFactoryConflict, err)
+	}
+	if _, err := g.git(ctx, dir, "rev-parse", "HEAD^{tree}"); err != nil {
+		return fmt.Errorf("%w: retained checkout tree unreadable: %v", ErrFactoryConflict, err)
+	}
+	// A checkout is a working tree as well: the status read fails in a bare
+	// repository, which resolves HEAD and its tree but has nothing to resume a
+	// worker into. What the tree holds is not judged here; a fresh resume
+	// continues the work the retained checkout already carries.
+	if _, err := g.git(ctx, dir, "status", "--porcelain", "--untracked-files=all"); err != nil {
+		return fmt.Errorf("%w: retained checkout working tree unreadable: %v", ErrFactoryConflict, err)
+	}
+	// symbolic-ref exits non-zero when HEAD is not a symbolic ref, which a
+	// detached HEAD is not; a checkout the three reads above resolved leaves no
+	// other reason for it to fail.
+	current, branchErr := g.git(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if role == "reviewer" {
+		if branchErr == nil {
+			return fmt.Errorf("%w: retained reviewer checkout is on branch %s, not detached", ErrFactoryConflict, current)
+		}
+		return nil
+	}
+	if branchErr != nil {
+		return fmt.Errorf("%w: retained checkout branch unconfirmed: detached at %s, not on %s", ErrFactoryConflict, factorySeedShortSHA(head), branch)
+	}
+	if current != branch {
+		return fmt.Errorf("%w: retained checkout branch unconfirmed: on %s, not %s", ErrFactoryConflict, current, branch)
+	}
+	return nil
 }

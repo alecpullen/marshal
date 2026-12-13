@@ -360,7 +360,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          'Each order is approved in the order its needs require. A refusal '
+          'Each work item is approved in the order its needs require. A refusal '
           'stops the rest, and you can start them again.',
           style: e.small.tint(e.muted),
         ),

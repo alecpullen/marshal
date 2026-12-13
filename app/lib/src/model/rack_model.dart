@@ -249,7 +249,11 @@ List<RackSlot> buildWorkerRack({
           host: entry.host,
           role: _roleLabel(worker.role),
           detail: item.title.trim().isNotEmpty ? item.title.trim() : item.id,
-          status: _workerSlotStatus(item, worker),
+          status: _workerSlotStatus(
+            item,
+            worker,
+            agentOf[(entry.host, worker.agentID)],
+          ),
           agentId: worker.agentID,
           itemId: item.id,
           projectRoot: item.projectRoot.isEmpty ? null : item.projectRoot,
@@ -579,7 +583,13 @@ _Extra _extraOf(ThreadRef? agent, {PlanTaskProgress? plan, String? waiting}) {
     );
   }
   final headline = agent.headline.trim();
-  final summary = headline.isNotEmpty
+  final activity = (agent.activity ?? '').trim();
+  // A tool the agent reported is what it did last. While it runs, that is what
+  // it is doing; once it is idle, it is only the last thing it did, and the
+  // card's age says when.
+  final summary = !agentIsBusy(agent) && activity.isNotEmpty
+      ? '$lastActivityWords $activity'
+      : headline.isNotEmpty
       ? headline
       : switch (agent.status) {
           ThreadStatus.running => 'Working',
@@ -604,20 +614,48 @@ _Extra _extraOf(ThreadRef? agent, {PlanTaskProgress? plan, String? waiting}) {
   );
 }
 
-ThreadStatus _workerSlotStatus(FactoryItem item, FactoryWorker worker) {
+/// The words before the last thing an idle agent did: "Last: file.read go.mod".
+const lastActivityWords = 'Last:';
+
+/// Whether the fleet reports [agent] as busy: running a turn, or parked on a
+/// request for a person. An idle agent, and one that finished with changes, is
+/// not, whatever the item it works for is doing.
+bool agentIsBusy(ThreadRef agent) =>
+    agent.status == ThreadStatus.running ||
+    agent.status == ThreadStatus.needsYou;
+
+/// A worker slot's status: a decision on the worker's step is the person's,
+/// else what the item's record says of the worker — corrected by what the fleet
+/// says of the agent ([agent], null when it has not been heard from).
+///
+/// The item's record cannot see a turn end: a reviewing item whose reviewer
+/// reported and went idle still reads as reviewing. The agent's own status is
+/// the truth about whether it is running, so an agent the fleet reports idle
+/// is never drawn as running.
+ThreadStatus _workerSlotStatus(
+  FactoryItem item,
+  FactoryWorker worker,
+  ThreadRef? agent,
+) {
   final decision = item.decision;
   if (decision != null &&
       (decision.effectID == worker.spawnEffectID ||
           worker.agentID == workerIDOf(item))) {
     return ThreadStatus.needsYou;
   }
-  return switch (workerStateOf(item, worker)) {
+  final recorded = switch (workerStateOf(item, worker)) {
     WorkerState.working => ThreadStatus.running,
     WorkerState.failed => ThreadStatus.failed,
     WorkerState.finished => ThreadStatus.ready,
     WorkerState.parked => ThreadStatus.idle,
     WorkerState.unknown => statusOfItem(item),
   };
+  if (recorded == ThreadStatus.running &&
+      agent != null &&
+      !agentIsBusy(agent)) {
+    return ThreadStatus.idle;
+  }
+  return recorded;
 }
 
 String _roleLabel(String role) {

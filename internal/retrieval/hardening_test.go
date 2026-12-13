@@ -48,7 +48,7 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 
 	// Warm the cache, then add a file while concurrent readers run. A reader
 	// must not fail, and one must not drop the row the cache already holds: the
-	// generation the cache stamps is the chunk rows (ChunkGeneration), so the
+	// generation the cache stamps is the vectors (VectorsGeneration), so the
 	// state between the two writes is one a reader can legitimately stamp.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {

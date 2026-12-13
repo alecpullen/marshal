@@ -39,6 +39,8 @@ type (
 	FactoryCheckKey = contract.FactoryCheckKey
 	// FactoryCheck is contract.FactoryCheck.
 	FactoryCheck = contract.FactoryCheck
+	// FactoryChoice is contract.FactoryChoice.
+	FactoryChoice = contract.FactoryChoice
 	// FactoryCI is contract.FactoryCI.
 	FactoryCI = contract.FactoryCI
 	// FactoryReport is contract.FactoryReport.

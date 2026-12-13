@@ -646,6 +646,8 @@ class InboxModel extends ChangeNotifier {
   /// A blocked request is not fleet state the store's stream carries in the
   /// queue yet, so the section hands it over as the drafts are handed over.
   void showPendingBlocks(String host, List<NetPending> blocks) {
+    final previous = _blocks[host] ?? const [];
+    if (_sameRows(previous, blocks, _blockFields)) return;
     _blocks[host] = List.unmodifiable(blocks);
     _rebuild();
   }
@@ -657,6 +659,8 @@ class InboxModel extends ChangeNotifier {
   /// A draft is not fleet state — it lives in the bridge's own store — so the
   /// caller hands it over rather than the store reporting it.
   void showHeldDrafts(String host, List<ReviewDraft> drafts) {
+    final previous = _drafts[host] ?? const [];
+    if (_sameRows(previous, drafts, _draftFields)) return;
     _drafts[host] = List.unmodifiable(drafts);
     _rebuild();
   }
@@ -1044,9 +1048,83 @@ class InboxModel extends ChangeNotifier {
       final byTime = a.since.compareTo(b.since);
       return byTime != 0 ? byTime : a.id.compareTo(b.id);
     });
-    _asks = List.unmodifiable(asks);
     _overlays.removeWhere((key, _) => !seen.contains(key));
+    if (_sameRows(_asks, asks, _askFields) && _sameAskDetails(_asks, asks)) {
+      return;
+    }
+    _asks = List.unmodifiable(asks);
     notifyListeners();
+  }
+
+  static bool _sameRows<T>(
+    List<T> previous,
+    List<T> next,
+    Object Function(T) fields,
+  ) {
+    if (previous.length != next.length) return false;
+    for (var i = 0; i < previous.length; i++) {
+      if (fields(previous[i]) != fields(next[i])) return false;
+    }
+    return true;
+  }
+
+  // Compare the fields used to build the ask and post its answer.
+  static Object _blockFields(NetPending block) =>
+      (block.agentID, block.host, block.workspace, block.at);
+
+  static Object _draftFields(ReviewDraft draft) => (
+    draft.id,
+    draft.repoID,
+    draft.number,
+    draft.title,
+    draft.createdAt,
+    draft.findings.length,
+  );
+
+  static Object _askFields(Ask ask) => (
+    ask.host,
+    ask.id,
+    ask.kind,
+    ask.thread,
+    ask.title,
+    ask.body,
+    ask.since,
+    ask.source,
+    ask.project,
+    ask.scope,
+    ask.step,
+    ask.state,
+    ask.error,
+    (ask.network?.agentID, ask.network?.host, ask.network?.workspace),
+  );
+
+  static bool _sameAskDetails(List<Ask> previous, List<Ask> next) {
+    for (var i = 0; i < previous.length; i++) {
+      final a = previous[i];
+      final b = next[i];
+      if (!listEquals(a.actions, b.actions) ||
+          !mapEquals(a.pull?.toJson(), b.pull?.toJson()) ||
+          !_sameQuestions(a.questions, b.questions)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _sameQuestions(List<AskQuestion> a, List<AskQuestion> b) {
+    if (!_sameRows(a, b, (question) => (question.text, question.multi))) {
+      return false;
+    }
+    for (var i = 0; i < a.length; i++) {
+      if (!_sameRows(
+        a[i].options,
+        b[i].options,
+        (option) => (option.label, option.value, option.description),
+      )) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// One work item's asks as the list shows them.

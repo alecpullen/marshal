@@ -115,6 +115,15 @@ class FactoryStore extends ChangeNotifier {
   /// not a new change.
   final _versions = <(Host, String), int>{};
 
+  /// The version a changed item still owes a detail read, and the item reads
+  /// already in flight. Both are keyed by host lifetime and item, so a replay
+  /// from one host never borrows another host's item, and a burst of changes
+  /// cannot leave an unbounded list of reads behind. More reads than the
+  /// batch can run wait here; [factory_item] frames for known ids add to it
+  /// and drain it as places free.
+  final _wanted = <(Host, String), int>{};
+  final _fetching = <(Host, String)>{};
+
   /// One generation per host object for writes that fold an item into the
   /// list. A command taken out before a newer one arrives must not put the
   /// older answer back when it finally answers.
@@ -123,6 +132,13 @@ class FactoryStore extends ChangeNotifier {
   /// How many hosts a route may read at once. The other hosts wait for a
   /// free place, not for the slow one that is already reading.
   static const _flightBatch = 4;
+
+  /// How many item reads one host may have at once, and how many distinct
+  /// ids may be queued before the burst is answered by one host snapshot.
+  /// An ordinary version advance asks only for the item that moved; a large
+  /// membership burst is a list read, not hundreds of details.
+  static const _itemFlightBatch = 4;
+  static const _itemBurstLimit = 32;
   Timer? _timer;
 
   /// What the bridge last said about each implementer's committed plan tasks,
@@ -440,6 +456,27 @@ class FactoryStore extends ChangeNotifier {
   int _generationOf(Host owner, _FactoryRead route) =>
       _generations[owner]?[route] ?? 0;
 
+  /// The host's item-generation fence. A read that captured this before a
+  /// membership change or an applied item must not write an older snapshot
+  /// over what the newer change put on screen.
+  int _membershipGeneration(Host owner) =>
+      _generationOf(owner, _FactoryRead.items);
+
+  /// Moves the item generation without asking for another pass. A detail that
+  /// applied already holds the newer truth; a list still in flight from before
+  /// it describes a snapshot that no longer applies and is discarded.
+  void _bumpMembership(Host owner) {
+    final routes = _generations.putIfAbsent(owner, () => {});
+    routes[_FactoryRead.items] = (routes[_FactoryRead.items] ?? 0) + 1;
+  }
+
+  /// Whether [owner] is still the host in the registry, not a lifetime the
+  /// app forgot and later replaced under the same name.
+  bool _isCurrentOwner(Host owner) =>
+      !_disposed &&
+      _isLiveHost(owner) &&
+      identical(_ownerOf(owner.name), owner);
+
   int _nextCommandGeneration(Host owner) {
     final generation = (_commandGenerations[owner] ?? 0) + 1;
     _commandGenerations[owner] = generation;
@@ -491,23 +528,42 @@ class FactoryStore extends ChangeNotifier {
     try {
       final items = await owner.client.factoryItems();
       if (!_isCurrent(owner, _FactoryRead.items, generation)) return;
-      _items[name] = List.unmodifiable(items);
+      final previous = _items[name] ?? const <FactoryItem>[];
+      final heldRows = <String, FactoryItem>{
+        for (final item in previous) item.id: item,
+      };
+      // The list is the authoritative membership, but it is a snapshot: a
+      // detail or a command that landed after it asked has already put a newer
+      // row on screen. Keep that row until a snapshot taken after it arrives;
+      // never move an item back to an older version.
+      final next = <FactoryItem>[];
+      for (final item in items) {
+        final held = heldRows[item.id];
+        if (held != null && held.version > item.version) {
+          next.add(held);
+          continue;
+        }
+        next.add(item);
+        _rememberVersion(owner, item.id, item.version);
       // A newer version has moved past whatever a command answered, so the
       // line it left describes an answer that no longer applies
       // (factory-legibility D5).
-      for (final item in items) {
         final key = _key(name, item.id);
-        _rememberVersion(owner, item.id, item.version);
-        final held = _outcomes[key];
-        if (held != null && item.version > held.version) {
+        final outcome = _outcomes[key];
+        if (outcome != null && item.version > outcome.version) {
           _outcomes.remove(key);
         }
       }
+      _items[name] = List.unmodifiable(next);
       _loaded.add(name);
       _lastRead[name] = _now();
       _failure.remove(name);
     } catch (error) {
       if (!_isCurrent(owner, _FactoryRead.items, generation)) return;
+      // A failed snapshot leaves the rows it had: a host being away is not a
+      // claim its work items went away. Work waiting for details is dropped
+      // too; recovery is the next poll, not an immediate retry loop.
+      _dropWanted(owner);
       _failure[name] = describeFailure(error);
     }
     // The list is what the screens draw. Publish what answered before the
@@ -1108,9 +1164,14 @@ class FactoryStore extends ChangeNotifier {
         !_isCurrentWrite(owner, generation)) {
       return false;
     }
+    final holdingOwner = owner ?? _ownerOf(host);
     final held = _items[host] ?? const <FactoryItem>[];
     final at = held.indexWhere((each) => each.id == item.id);
     if (at >= 0 && held[at].version > item.version) return false;
+    if (holdingOwner != null &&
+        item.version < _knownVersion(holdingOwner, item.id)) {
+      return false;
+    }
     final next = at < 0
         ? [...held, item]
         : [for (var i = 0; i < held.length; i++) i == at ? item : held[i]];
@@ -1186,7 +1247,7 @@ class FactoryStore extends ChangeNotifier {
         _applyStreamEvent(owner, event);
       }),
       gaps: stream.gaps.listen((_) {
-        _scheduleReconcile(owner);
+        _requestReconcile(owner);
       }),
       state: stream.state,
     );
@@ -1209,15 +1270,15 @@ class FactoryStore extends ChangeNotifier {
       wiring.liveSeen = true;
       return;
     }
-    _scheduleReconcile(owner);
+    _requestReconcile(owner);
   }
 
   /// Applies one frame from a host's shared stream.
   ///
-  /// Only a `factory_item` frame is ours. An ordinary change must name an
-  /// item and carry a positive version newer than this host has already seen;
-  /// an explicit resync names no item and asks for the whole list. Both route
-  /// to one coalesced host refresh at this step.
+  /// Only a `factory_item` frame is ours. An ordinary change to a known item
+  /// names the one item to read; an unknown id, a resync, a gap or a replay
+  /// hole is a membership question and asks for one host snapshot. A replayed
+  /// or older version is already held and asks for nothing.
   void _applyStreamEvent(Host owner, StreamEvent event) {
     if (_disposed || !_isLiveHost(owner)) return;
     final Object? decoded;
@@ -1235,31 +1296,188 @@ class FactoryStore extends ChangeNotifier {
       return;
     }
     if (delta.resync == true) {
-      _scheduleReconcile(owner);
+      _requestReconcile(owner);
       return;
     }
     final id = delta.itemID;
     final version = delta.version;
     if (id == null || id.isEmpty || version == null || version < 1) return;
     if (version <= _knownVersion(owner, id)) return;
+    // An item this host does not hold is a membership change: the snapshot
+    // tells us whether it is new or was discarded, and adds it with the
+    // bridge's own version. Details are only for rows we already hold.
+    if (byId(owner.name, id) == null) {
+      _requestReconcile(owner);
+      return;
+    }
     _rememberVersion(owner, id, version);
+    _wantDetail(owner, id, version);
+  }
+
+  /// Queues one item read. The newest version wins when several frames land
+  /// before a read can start; duplicate and older frames never add work.
+  void _wantDetail(Host owner, String id, int version) {
+    if (_disposed || !_isLiveHost(owner)) return;
+    final key = (owner, id);
+    final held = _wanted[key] ?? 0;
+    if (version > held) _wanted[key] = version;
+    // Count the reads already running too: a burst of distinct ids arrives
+    // one frame at a time and drains as it arrives, so waiting ids alone
+    // would never reveal how large the burst was.
+    final queued = {
+      for (final key in _wanted.keys)
+        if (identical(key.$1, owner)) key.$2,
+      for (final key in _fetching)
+        if (identical(key.$1, owner)) key.$2,
+    }.length;
+    if (queued > _itemBurstLimit) {
+      // A burst this large is membership churn, not a handful of transitions.
+      // One snapshot is authoritative for every id in it; the generation bump
+      // discards any detail that started before the snapshot.
+      _dropWanted(owner);
+      _bumpMembership(owner);
+      _requestReconcile(owner);
+      return;
+    }
+    _drainItemReads(owner);
+  }
+
+  /// Starts queued detail reads while this host has a free place. At most
+  /// [_itemFlightBatch] reads run at once; the rest stay in [_wanted] and are
+  /// started as earlier ones finish.
+  void _drainItemReads(Host owner) {
+    if (_disposed || !_isLiveHost(owner)) return;
+    var active = _fetching.where((key) => identical(key.$1, owner)).length;
+    for (final entry in _wanted.entries.toList()) {
+      if (active >= _itemFlightBatch) return;
+      if (!identical(entry.key.$1, owner)) continue;
+      if (!_fetching.add(entry.key)) continue;
+      active++;
+      _wanted.remove(entry.key);
+      unawaited(
+        _readDetail(
+          owner,
+          entry.key.$2,
+          entry.value,
+          _membershipGeneration(owner),
+        ),
+      );
+    }
+  }
+
+  /// Reads one changed item. A result is kept only while this host lifetime
+  /// and its membership generation are still current, and only at or above
+  /// the version the frame asked for and the newest version already held.
+  Future<void> _readDetail(
+    Host owner,
+    String id,
+    int requested,
+    int generation,
+  ) async {
+    final key = (owner, id);
+    final name = owner.name;
+    FactoryItem? item;
+    try {
+      item = await owner.client.factoryItem(id);
+    } catch (_) {
+      item = null;
+    }
+    _fetching.remove(key);
+    if (_disposed) return;
+    if (!_isCurrentOwner(owner) ||
+        generation != _membershipGeneration(owner)) {
+      // A snapshot started after this read may already have applied the
+      // version it asked for. That is the coalesced reconciliation; asking
+      // again for the same version would make one burst into two list reads.
+      final current = byId(name, id);
+      if (current == null || current.version < requested) {
+        _requestReconcile(owner);
+      }
+      return;
+    }
+    final queued = _wanted[key];
+    if (item == null) {
+      // A missing detail is a membership question, not a reason to retry the
+      // same item in a tight loop. Clear the pending reads and let one host
+      // snapshot, or the recovery poll, say what the bridge still holds.
+      _requestReconcile(owner);
+      return;
+    }
+    final row = byId(name, id);
+    if (row == null ||
+        item.version < requested ||
+        item.version < _knownVersion(owner, id)) {
+      if (row != null && queued != null && queued > requested) {
+        // A newer frame landed while this detail was in flight; its read is
+        // still queued and wins over the result that just arrived.
+        _drainItemReads(owner);
+        return;
+      }
+      _wanted.remove(key);
+      _requestReconcile(owner);
+      return;
+    }
+    // A newer frame landed while this read was running. Its request is still
+    // queued under this key; the result just returned is not the newest truth.
+    if (queued != null && queued > item.version) {
+      _drainItemReads(owner);
+      return;
+    }
+    _wanted.remove(key);
+    final next = <FactoryItem>[
+      for (final each in _items[name] ?? const <FactoryItem>[])
+        each.id == id ? item : each,
+    ];
+    _items[name] = List.unmodifiable(next);
+    _rememberVersion(owner, id, item.version);
+    final outcome = _outcomes[_key(name, id)];
+    if (outcome != null && item.version > outcome.version) {
+      _outcomes.remove(_key(name, id));
+    }
+    _loaded.add(name);
+    _lastRead[name] = _now();
+    _failure.remove(name);
+    // A list read that started before this detail may answer with the older
+    // row. [_readItems] keeps a newer held row, so the detail is not lost, and
+    // no second list read is asked for here.
+    if (_started && isActiveItem(item)) _schedule(activePoll);
+    unawaited(_readRoute(_FactoryRead.statuses, [owner]));
+    _drainItemReads(owner);
+    notifyListeners();
+  }
+
+  /// Forgets queued detail work for [owner] after a snapshot or an error.
+  void _dropWanted(Host owner) {
+    _wanted.removeWhere((key, _) => identical(key.$1, owner));
+  }
+
+  /// Asks for one host snapshot for every membership question: an unknown
+  /// item, a discarded record, a lagging response, an overflow or a gap. One
+  /// coalesced reconciliation covers all frames that land in the same burst.
+  void _requestReconcile(Host owner) {
+    _dropWanted(owner);
     _scheduleReconcile(owner);
   }
 
   /// Coalesces every trigger from one host into a single host refresh. A
   /// timer rather than a microtask lets a burst of frames and a replay gap
   /// land before the read is asked for, and it can be cancelled when the host
-  /// goes away.
+  /// goes away. While one reconciliation is pending or running, later
+  /// triggers are already covered by its snapshot.
   void _scheduleReconcile(Host owner) {
     if (_disposed || !_isLiveHost(owner)) return;
     final wiring = _streams[owner];
-    if (wiring == null) return;
-    wiring.reconcile?.cancel();
+    if (wiring == null || wiring.reconcile != null || wiring.reconciling) {
+      return;
+    }
+    wiring.reconciling = true;
     wiring.reconcile = Timer(Duration.zero, () {
       wiring.reconcile = null;
       if (_disposed || !_isLiveHost(owner)) return;
       if (!identical(_streams[owner], wiring)) return;
-      unawaited(refresh(owner.name));
+      unawaited(refresh(owner.name).whenComplete(() {
+        if (identical(_streams[owner], wiring)) wiring.reconciling = false;
+      }));
     });
   }
 
@@ -1278,6 +1496,8 @@ class FactoryStore extends ChangeNotifier {
     }
     _streams.remove(owner)?.dispose();
     _versions.removeWhere((key, _) => identical(key.$1, owner));
+    _wanted.removeWhere((key, _) => identical(key.$1, owner));
+    _fetching.removeWhere((key) => identical(key.$1, owner));
     _generations.remove(owner);
     _commandGenerations.remove(owner);
     _progressPending.remove(owner);
@@ -1304,6 +1524,10 @@ class FactoryStore extends ChangeNotifier {
       for (final owner in _streams.keys)
         if (!live.contains(owner)) owner,
       for (final key in _versions.keys)
+        if (!live.contains(key.$1)) key.$1,
+      for (final key in _wanted.keys)
+        if (!live.contains(key.$1)) key.$1,
+      for (final key in _fetching)
         if (!live.contains(key.$1)) key.$1,
     };
     for (final owner in stale) {
@@ -1368,6 +1592,8 @@ class FactoryStore extends ChangeNotifier {
     _flights.clear();
     _generations.clear();
     _commandGenerations.clear();
+    _wanted.clear();
+    _fetching.clear();
     _progressPending.clear();
     for (final wiring in _streams.values) {
       wiring.dispose();
@@ -1402,8 +1628,10 @@ class _FactoryStreamWiring {
   /// covered by the discovery read; only a later return is a reconciliation.
   bool liveSeen;
 
-  /// One pending coalesced host refresh.
+  /// One pending coalesced host refresh, and whether that refresh is running.
+  /// Later triggers while either is true are already covered by its snapshot.
   Timer? reconcile;
+  bool reconciling = false;
 
   void dispose() {
     reconcile?.cancel();

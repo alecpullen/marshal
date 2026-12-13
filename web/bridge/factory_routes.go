@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -162,4 +163,26 @@ func factoryRouteChangeFor(c *FactoryController, item FactoryItem, sel factoryRo
 // command gate already gives, naming the step and what the person may do.
 func factoryUnsettledEffectText(e *FactoryEffect, verb string) string {
 	return fmt.Sprintf("the %s step %s is %s, so its outcome is not settled; check the item again before you %s it", e.Kind, e.ID, e.Status, verb)
+}
+
+// changeFactoryRoutes validates one HTTP or MCP request and applies it.
+//
+// Validation runs before any write, which is what makes "an invalid route
+// changes nothing" a structural fact rather than a hope: a request naming a
+// model the host cannot run is refused before the first item is read.
+func (a *factoryAPI) changeFactoryRoutes(ctx context.Context, req contract.FactoryRouteChangeRequest) (contract.FactoryRouteChangeResult, error) {
+	sel, err := factoryRouteSetSelectionOf(req.Routes)
+	if err != nil {
+		return contract.FactoryRouteChangeResult{}, err
+	}
+	if !sel.named() {
+		return contract.FactoryRouteChangeResult{}, fmt.Errorf("%w: routes names no role to change", errFactoryInput)
+	}
+	if err := a.factoryValidateRouteSelection(ctx, sel); err != nil {
+		return contract.FactoryRouteChangeResult{}, err
+	}
+	if a.controller == nil {
+		return contract.FactoryRouteChangeResult{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
+	}
+	return a.controller.ChangeRoutes(sel, factoryRouteFilter{ProjectRoot: req.ProjectRoot, ItemIDs: req.ItemIDs}, req.RequestID, req.Reason), nil
 }

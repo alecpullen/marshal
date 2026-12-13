@@ -2712,8 +2712,25 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	case action == "":
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "action is required"})
 		return
-	case len(a.Items) == 0:
+	case len(a.Items) == 0 && !factoryIsHostAction(action):
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "items is required"})
+		return
+	}
+	if factoryIsHostAction(action) {
+		// A host-scoped action names no item: it runs against the host's
+		// factory, so the item list and every item check below do not apply to
+		// it. It is answered through the same bridge entry point HTTP uses, so
+		// the two surfaces cannot drift.
+		result, err := s.factoryToolHostAction(r.Context(), c, action, a)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		writeFactoryToolResult(w, id, result)
+		return
+	}
+	if failure, refused := factoryActHostArgsRefusal(action, a); refused {
+		writeFactoryToolFailure(w, id, failure)
 		return
 	}
 	if !factoryIsRunControl(action) {
@@ -2844,6 +2861,120 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		result.Items = append(result.Items, factoryToolCommandedItemOf(s.factoryToolLink(item.ID), item))
 	}
 	writeFactoryToolResult(w, id, result)
+}
+
+// factoryToolHostAction runs one host-scoped action: a control that names no
+// item and reaches the bridge's own entry point, the same one the HTTP route
+// uses, so the two surfaces answer the same object and cannot drift.
+//
+// A host-scoped action still belongs to one project for an MCP client: the
+// grant that admits it names a project, so the change is scoped to that
+// project's root and a request naming another project's root is refused rather
+// than quietly narrowed.
+func (s *Server) factoryToolHostAction(ctx context.Context, c MCPClient, action string, a factoryToolActArgs) (any, error) {
+	root, err := s.factoryToolHostRoot(c, a.ProjectID, factoryCapabilityOperate)
+	if err != nil {
+		return nil, err
+	}
+	concrete, ok := s.factory.(*factoryAPI)
+	if !ok || concrete.store == nil {
+		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
+	}
+	// The arguments each kind does not take are refused rather than ignored, so
+	// a call that swaps two host-scoped actions learns that it did.
+	switch action {
+	case "set_routes":
+		if named := strings.TrimSpace(a.ProjectRoot); named != "" && named != root {
+			return nil, errFactoryDenied
+		}
+		if strings.TrimSpace(a.By) != "" {
+			return nil, fmt.Errorf("%w: by belongs to pause, and set_routes re-points models", errFactoryInput)
+		}
+		return concrete.changeFactoryRoutes(ctx, contract.FactoryRouteChangeRequest{
+			RequestID:   a.RequestID,
+			Routes:      a.Routes,
+			ProjectRoot: root,
+			ItemIDs:     a.ItemIDs,
+			Reason:      a.Reason,
+		})
+	case "pause":
+		if named := strings.TrimSpace(a.ProjectRoot); named != "" && named != root {
+			return nil, errFactoryDenied
+		}
+		return concrete.controller.SetFactoryPause(true, a.By, a.Reason)
+	case "resume":
+		if named := strings.TrimSpace(a.ProjectRoot); named != "" && named != root {
+			return nil, errFactoryDenied
+		}
+		if strings.TrimSpace(a.By) != "" {
+			return nil, fmt.Errorf("%w: by belongs to pause, and resume clears the record", errFactoryInput)
+		}
+		return concrete.controller.SetFactoryPause(false, "", a.Reason)
+	}
+	return nil, fmt.Errorf("%w: %q is not a host action", errFactoryInput, action)
+}
+
+// factoryToolHostRoot resolves the project a host-scoped action runs for and
+// proves the caller holds capability on it.
+//
+// It is authorizeToolRoot's shape with the capability the caller names: a
+// host-scoped action has no item and therefore no repository, so the project's
+// own authority is what decides, exactly as the project-scoped reads do.
+func (s *Server) factoryToolHostRoot(c MCPClient, projectID, capability string) (string, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return "", errFactoryToolInput
+	}
+	if s.factoryAuth == nil || s.fleet == nil || s.fleet.ws == nil {
+		return "", ErrFactoryUnavailable
+	}
+	if binding, ok := s.marshalBindingFor(c.ID); ok {
+		if projectID != binding.ProjectID {
+			return "", errFactoryDenied
+		}
+		if err := s.factoryAuth.AuthorizeMarshalCapability(binding, "", capability); err != nil {
+			return "", err
+		}
+	} else {
+		state, err := s.factoryAuth.grantState(c.ID, projectID)
+		if err != nil || !s.factoryAuth.grantAllows(state.Grant, capability) {
+			return "", errFactoryDenied
+		}
+	}
+	root, ok := s.fleet.ws.ProjectRootByID(projectID)
+	if !ok {
+		return "", errFactoryDenied
+	}
+	return root, nil
+}
+
+// factoryActHostArgsRefusal refuses the host-scoped arguments on a call that
+// names items.
+//
+// The rule is the item arguments' rule (factoryActArgsRefusal): a field the
+// action does not take is refused rather than ignored, so a call that reaches
+// for the wrong one learns that it did instead of having it silently dropped.
+func factoryActHostArgsRefusal(action string, a factoryToolActArgs) (factoryToolFailure, bool) {
+	if factoryIsHostAction(action) {
+		return factoryToolFailure{}, false
+	}
+	for _, named := range []struct {
+		field string
+		used  bool
+	}{
+		{"routes", len(a.Routes.Implementer) > 0 || len(a.Routes.Reviewer) > 0 || len(a.Routes.FollowUpReviewer) > 0},
+		{"projectRoot", strings.TrimSpace(a.ProjectRoot) != ""},
+		{"itemIds", len(a.ItemIDs) > 0},
+		{"by", strings.TrimSpace(a.By) != ""},
+	} {
+		if named.used {
+			return factoryToolFailure{
+				Code:    factoryCodeInvalidInput,
+				Field:   named.field,
+				Message: fmt.Sprintf("%s belongs to a host-scoped action, and %s names items", named.field, action),
+			}, true
+		}
+	}
+	return factoryToolFailure{}, false
 }
 
 // factoryToolActApply runs one checked call, under the policy lock the admission
@@ -4273,6 +4404,17 @@ type factoryToolActArgs struct {
 	Action    string                  `json:"action"`
 	Reason    string                  `json:"reason"`
 	Items     []factoryToolActItemArg `json:"items"`
+	// The host-scoped actions' arguments. Routes names the model routes a
+	// set_routes re-points. ItemIDs is separate from Items on purpose: an Items
+	// entry carries the expectedVersion of an item-scoped action, and a
+	// host-scoped action must not demand a version for an item it may not
+	// change. ProjectRoot narrows a host-scoped action to one project.
+	Routes      contract.FactoryRouteSet `json:"routes"`
+	ProjectRoot string                   `json:"projectRoot"`
+	ItemIDs     []string                 `json:"itemIds"`
+	// By is who set a pause. A resume carries none: it clears the record rather
+	// than making one.
+	By string `json:"by"`
 }
 
 // factoryToolActItemArg is one item of a factory_act call, at the version the
@@ -5030,7 +5172,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolAct,
-			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, delivery_choice, recover or discard. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
+			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, delivery_choice, recover or discard. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Two kinds are host-scoped instead and name no item: set_routes re-points the named model routes on every item in flight and answers one result per item, and pause and resume halt and release the host's factory. Requires the operate capability. Approve, answer and accept have tools of their own.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -5038,12 +5180,29 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"action": map[string]any{
 						"type":        "string",
 						"enum":        factoryRunControls,
-						"description": "The control to run, named by the item's actions",
+						"description": "The control to run, named by the item's actions; set_routes, pause and resume are host-scoped and take no item",
 					},
 					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and journalled"},
+					"routes": map[string]any{
+						"type":                 "object",
+						"description":          "For set_routes: the model routes to re-point. Only the roles named change, and an absent role keeps its route",
+						"additionalProperties": false,
+						"properties": map[string]any{
+							"implementer":      routing,
+							"reviewer":         routing,
+							"followUpReviewer": routing,
+						},
+					},
+					"projectRoot": map[string]any{"type": "string", "description": "For set_routes: narrow the change to one project's items; the project this call names by default"},
+					"by":          map[string]any{"type": "string", "description": "For pause: who set it, recorded with the reason the factory is held; an empty name reads as the operator"},
+					"itemIds": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "For set_routes: narrow the change to these items; an id naming nothing is skipped, not an error",
+					},
 					"items": map[string]any{
 						"type":        "array",
-						"description": "The items to act on, each at the version it was read at; all of them are checked before any is written",
+						"description": "The items to act on, each at the version it was read at; all of them are checked before any is written. Required for every item-scoped action, and refused on a host-scoped one",
 						"items": map[string]any{
 							"type":                 "object",
 							"additionalProperties": false,
@@ -5060,7 +5219,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 						},
 					},
 				},
-				"required":             []string{"projectId", "requestId", "action", "items"},
+				"required":             []string{"projectId", "requestId", "action"},
 				"additionalProperties": false,
 			},
 		},

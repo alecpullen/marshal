@@ -42,9 +42,8 @@ FactoryItemStatus derivedStatus(String id, String cause) => FactoryItemStatus(
   waitingSince: '2026-11-17T09:45:00Z',
 );
 
-FactoryStatuses statusesBody(String id, String cause) => FactoryStatuses(
-  statuses: {id: derivedStatus(id, cause)},
-);
+FactoryStatuses statusesBody(String id, String cause) =>
+    FactoryStatuses(statuses: {id: derivedStatus(id, cause)});
 
 FactoryHealth fixtureHealth() => FactoryHealth(
   scheduler: 'running',
@@ -1759,9 +1758,7 @@ void main() {
         name: 'B',
         projects: [project('/home/u/beta')],
         factoryItems: [factoryItem(id: 'item-b')],
-        factoryStatuses: {
-          'item-b': derivedStatus('item-b', 'checks_blocked'),
-        },
+        factoryStatuses: {'item-b': derivedStatus('item-b', 'checks_blocked')},
         factoryHealth: fixtureHealth(),
       ),
     ]);
@@ -1947,11 +1944,7 @@ void main() {
 
     final reading = factory.refresh('local');
     await eventually(() => itemReads(fixture, 'local') == 2);
-    final answered = await factory.command(
-      'local',
-      'item-1',
-      answerCommand(),
-    );
+    final answered = await factory.command('local', 'item-1', answerCommand());
     expect(answered.version, 2);
     await reading;
     await settle();

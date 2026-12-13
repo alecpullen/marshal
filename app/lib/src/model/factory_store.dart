@@ -344,9 +344,7 @@ class FactoryStore extends ChangeNotifier {
           ? start + _flightBatch
           : owners.length;
       final batch = owners.sublist(start, end);
-      await Future.wait([
-        for (final owner in batch) _readFlight(owner, route),
-      ]);
+      await Future.wait([for (final owner in batch) _readFlight(owner, route)]);
       if (_disposed) return;
     }
     if (route != _FactoryRead.items) return;
@@ -1092,12 +1090,7 @@ class FactoryStore extends ChangeNotifier {
   /// it when the list has not seen it. A write that carries its owner and
   /// generation is kept only while that host and command are still current;
   /// an older item version never replaces a newer one either.
-  bool _apply(
-    String host,
-    FactoryItem item, {
-    Host? owner,
-    int? generation,
-  }) {
+  bool _apply(String host, FactoryItem item, {Host? owner, int? generation}) {
     if (owner != null &&
         generation != null &&
         !_isCurrentWrite(owner, generation)) {

@@ -75,6 +75,129 @@ type MCPFactoryProjectGrant struct {
 	// both existed marshalling exactly as it always did.
 	Operate          bool   `json:"operate,omitempty"`
 	OperateAuthority string `json:"operateAuthority,omitempty"` // none, user_directed, standing
+	// Merge admits merging an item's reviewed pull requests and declaring the
+	// business outcome: merge_pr, merge_and_complete, complete and reopen
+	// (factory-manager design D6, plan 6). It is a grant of its own, and nothing
+	// implies it — not standing approval, not standing operate, not Autonomous.
+	// MergeAuthority is its own authority choice, and standing merge authority
+	// is only ever honoured while MergeStanding records who enabled it and when.
+	Merge          bool                `json:"merge,omitempty"`
+	MergeAuthority string              `json:"mergeAuthority,omitempty"` // none, user_directed, standing
+	MergeStanding  *MergeStandingGrant `json:"mergeStanding,omitempty"`
+}
+
+// MergeStandingGrant is the record a standing merge authority is made of
+// (factory-manager design D6, decision 2).
+//
+// Standing merge authority is not a flag: it is this record, and a stored
+// `standing` value without one is treated as user_directed. That is what makes
+// "Marshal may merge without asking" something a person had to choose on a
+// surface, even if the file is edited by hand afterwards. GrantedBy names the
+// surface — "studio" or "tui" — and GrantedAt is the bridge's clock.
+type MergeStandingGrant struct {
+	GrantedAt time.Time `json:"grantedAt"`
+	GrantedBy string    `json:"grantedBy"` // studio | tui
+}
+
+// factoryMergeGrantedBy is the set of surfaces that may make a standing merge
+// grant. A record naming anything else is not a grant this bridge made, so a
+// hand-edited value cannot widen anyone's authority.
+var factoryMergeGrantedBy = map[string]bool{"studio": true, "tui": true}
+
+// factoryMergeAuthority is the authority a stored merge value really carries:
+// standing only when a record says a surface made it, user_directed when the
+// value asks for standing without one, and none for nothing configured.
+//
+// This is the one rule the grant, the built-in access and every admission read,
+// so "standing" cannot mean different things in different places.
+func factoryMergeAuthority(authority string, standing *MergeStandingGrant) string {
+	switch authority {
+	case factoryAuthorityUserDirected:
+		return factoryAuthorityUserDirected
+	case factoryAuthorityStanding:
+		if standing == nil || standing.GrantedAt.IsZero() || !factoryMergeGrantedBy[standing.GrantedBy] {
+			return factoryAuthorityUserDirected
+		}
+		return factoryAuthorityStanding
+	}
+	return factoryAuthorityNone
+}
+
+// factoryMergeSurface validates the surface a standing merge grant names: the
+// TUI's access frame or the Studio's MCP tab, and nothing else. It is the value
+// a grant records, never a claim a caller may widen.
+func factoryMergeSurface(surface string) (string, error) {
+	if factoryMergeGrantedBy[surface] {
+		return surface, nil
+	}
+	return "", fmt.Errorf("%w: surface must be tui or studio", errFactoryGrantInvalid)
+}
+
+// factoryMergeSurfaceOrStudio is factoryMergeSurface for a request that may
+// leave the field out. A write that names no surface is the Studio's, which is
+// where every access layer was edited before the field existed, so an older
+// client keeps working; a value it does name must be a known one.
+func factoryMergeSurfaceOrStudio(surface string) (string, error) {
+	if surface == "" {
+		return "studio", nil
+	}
+	return factoryMergeSurface(surface)
+}
+
+// factoryMergeSurfaceOrDefault reads the optional surface a management write
+// carries. A write that names none is the Studio's, which is where a client's
+// grants have always been edited; the access routes always name theirs.
+func factoryMergeSurfaceOrDefault(surfaces []string) string {
+	if len(surfaces) > 0 && surfaces[0] != "" {
+		return surfaces[0]
+	}
+	return "studio"
+}
+
+// stampMergeStanding settles the record a client grant's standing merge
+// authority is made of. The caller holds the policy lock, and current is the
+// grant the store holds, so the transition it detects is the one this write
+// makes.
+//
+// A write that asks for standing when the store already did is not the choice
+// that made the grant: the record stays exactly as stored, so an unrelated edit
+// does not move its date and a hand-written `standing` with no record stays
+// user_directed rather than being stamped into authority here.
+func stampMergeStanding(grant, current MCPFactoryProjectGrant, surface string, now time.Time) MCPFactoryProjectGrant {
+	if grant.MergeAuthority != factoryAuthorityStanding {
+		// Leaving standing clears the record: a value that no longer asks for
+		// standing must not keep the evidence that once did (decision 2).
+		grant.MergeStanding = nil
+		return grant
+	}
+	if current.MergeAuthority == factoryAuthorityStanding {
+		grant.MergeStanding = copyMergeStanding(current.MergeStanding)
+		return grant
+	}
+	grant.MergeStanding = &MergeStandingGrant{GrantedAt: now.UTC(), GrantedBy: surface}
+	return grant
+}
+
+// stampMarshalMergeStanding is stampMergeStanding for one built-in access layer.
+// An explicit clear is stored as the zero record rather than as nil, so the
+// layer says "no record" instead of inheriting the one beneath it.
+func stampMarshalMergeStanding(incoming, current MarshalFactoryAccess, surface string, now time.Time) MarshalFactoryAccess {
+	if incoming.MergeAuthority == nil {
+		// The layer leaves the choice to the one beneath it, so it leaves the
+		// record there too.
+		return incoming
+	}
+	out := incoming
+	if *incoming.MergeAuthority != factoryAuthorityStanding {
+		out.MergeStanding = &MergeStandingGrant{}
+		return out
+	}
+	if current.MergeAuthority != nil && *current.MergeAuthority == factoryAuthorityStanding {
+		out.MergeStanding = copyMergeStanding(current.MergeStanding)
+		return out
+	}
+	out.MergeStanding = &MergeStandingGrant{GrantedAt: now.UTC(), GrantedBy: surface}
+	return out
 }
 
 // FactoryGrantState is one client/project pair's stored grant and the
@@ -113,6 +236,15 @@ type MarshalFactoryAccess struct {
 	// access written before them resolves and round trips exactly as it did.
 	Operate          *bool   `json:"operate,omitempty"`
 	OperateAuthority *string `json:"operateAuthority,omitempty"` // none, user_directed, standing
+	// Merge is the business-outcome capability — merging reviewed pull requests,
+	// completing an item and reopening one — with its own authority
+	// (factory-manager design D6). MergeStanding is the record a standing
+	// authority is made of: a non-nil pointer to the zero grant is an explicit
+	// "no record", which lets a layer clear the one beneath it, while nil
+	// inherits it.
+	Merge          *bool               `json:"merge,omitempty"`
+	MergeAuthority *string             `json:"mergeAuthority,omitempty"` // none, user_directed, standing
+	MergeStanding  *MergeStandingGrant `json:"mergeStanding,omitempty"`
 }
 
 // authorityFor is the authority this access carries for one capability, read
@@ -122,8 +254,11 @@ type MarshalFactoryAccess struct {
 // journalled under the authority that admitted it rather than under another
 // capability's.
 func (a MarshalFactoryAccess) authorityFor(capability string) *string {
-	if capability == factoryCapabilityOperate {
+	switch capability {
+	case factoryCapabilityOperate:
 		return a.OperateAuthority
+	case factoryCapabilityMerge:
+		return a.MergeAuthority
 	}
 	return a.ApprovalAuthority
 }
@@ -139,6 +274,7 @@ func (a MarshalFactoryAccess) clone() MarshalFactoryAccess {
 	out.AnswerQuestion = copyBool(a.AnswerQuestion)
 	out.ApproveAndQueue = copyBool(a.ApproveAndQueue)
 	out.Operate = copyBool(a.Operate)
+	out.Merge = copyBool(a.Merge)
 	if a.ApprovalAuthority != nil {
 		authority := *a.ApprovalAuthority
 		out.ApprovalAuthority = &authority
@@ -147,7 +283,23 @@ func (a MarshalFactoryAccess) clone() MarshalFactoryAccess {
 		authority := *a.OperateAuthority
 		out.OperateAuthority = &authority
 	}
+	if a.MergeAuthority != nil {
+		authority := *a.MergeAuthority
+		out.MergeAuthority = &authority
+	}
+	out.MergeStanding = copyMergeStanding(a.MergeStanding)
 	return out
+}
+
+// copyMergeStanding is a fresh record, or nil. A nil pointer stays nil (unset,
+// inheriting the layer beneath), and a pointer to the zero grant stays an
+// explicit "no record".
+func copyMergeStanding(g *MergeStandingGrant) *MergeStandingGrant {
+	if g == nil {
+		return nil
+	}
+	record := *g
+	return &record
 }
 
 // copyBool is a fresh pointer to the same bool, or nil.

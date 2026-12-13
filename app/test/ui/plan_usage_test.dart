@@ -1,9 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/plan_usage_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/overview/overview.dart';
-import 'package:marshal_app/src/ui/settings/connections_section.dart';
-import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/ui/shared/plan_usage.dart';
 
 /// Subscription usage in the Studio (design U5, plan 3): the meters and balance

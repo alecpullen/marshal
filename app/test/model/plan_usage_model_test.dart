@@ -44,13 +44,13 @@ Map<String, dynamic> providerBody({
   String? error,
 }) => {
   'provider': provider,
-  if (plan != null) 'plan': plan,
-  if (windows != null) 'windows': windows,
-  if (balances != null) 'balances': balances,
+  'plan': ?plan,
+  'windows': ?windows,
+  'balances': ?balances,
   'observedAt': '2026-12-13T08:00:00Z',
   'source': 'poll',
   'ageSeconds': ageSeconds,
-  if (error != null) 'error': error,
+  'error': ?error,
 };
 
 void main() {

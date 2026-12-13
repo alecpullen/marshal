@@ -55,6 +55,10 @@ type Server struct {
 	// interfere with recovery until it closes. A nil barrier means immediate
 	// startup, as every caller before Factory recovery had.
 	startupBarrier StartupBarrier
+	// streamShutdown, when set, ends event streams when it is canceled. It is
+	// configured once before serving; nil leaves streams on their request
+	// context alone.
+	streamShutdown context.Context
 	// previewPort is the port of the separate preview listener, 0 until
 	// the host has started one (see SetPreviewPort).
 	previewPort atomic.Int32
@@ -272,6 +276,13 @@ func NewServer(target any, args ...any) *Server {
 		}
 	}
 	return s
+}
+
+// SetStreamShutdown installs the context whose cancellation ends local and
+// forwarded event streams. Call it once before serving; a nil context leaves
+// streams governed by their requests alone.
+func (s *Server) SetStreamShutdown(ctx context.Context) {
+	s.streamShutdown = ctx
 }
 
 // publicURL builds an absolute URL from the configured public URL or
@@ -817,9 +828,17 @@ func (s *Server) routes() {
 	s.discoveryRoutes()
 	s.previewRoutes()
 	if s.fleet != nil {
-		s.mux.HandleFunc("GET /api/events", s.serveEvents)
+		s.mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+			r, cleanup := s.streamRequest(r)
+			defer cleanup()
+			s.serveEvents(w, r)
+		})
 	} else {
-		s.mux.HandleFunc("GET /api/events", s.log.ServeSSE)
+		s.mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+			r, cleanup := s.streamRequest(r)
+			defer cleanup()
+			s.log.ServeSSE(w, r)
+		})
 	}
 
 	// Deliberately NOT under /api/: this endpoint authenticates per

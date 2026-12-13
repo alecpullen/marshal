@@ -104,6 +104,11 @@ class FactoryStore extends ChangeNotifier {
   /// the host that later takes the same name.
   final _flights = <Host, Map<_FactoryRead, _FactoryFlight>>{};
 
+  /// One generation per host object for writes that fold an item into the
+  /// list. A command taken out before a newer one arrives must not put the
+  /// older answer back when it finally answers.
+  final _commandGenerations = <Host, int>{};
+
   /// How many hosts a route may read at once. The other hosts wait for a
   /// free place, not for the slow one that is already reading.
   static const _flightBatch = 4;
@@ -329,8 +334,6 @@ class FactoryStore extends ChangeNotifier {
     await Future.wait([
       for (final route in _FactoryRead.values) _readRoute(route, owners),
     ]);
-    if (_disposed) return;
-    notifyListeners();
   }
 
   Future<void> _readRoute(_FactoryRead route, List<Host> owners) async {
@@ -425,13 +428,31 @@ class FactoryStore extends ChangeNotifier {
     return generation;
   }
 
+  int _generationOf(Host owner, _FactoryRead route) =>
+      _generations[owner]?[route] ?? 0;
+
+  int _nextCommandGeneration(Host owner) {
+    final generation = (_commandGenerations[owner] ?? 0) + 1;
+    _commandGenerations[owner] = generation;
+    return generation;
+  }
+
+  /// A write's answer belongs to the host and command that issued it. A later
+  /// command moves the generation on, so the earlier answer cannot put its
+  /// older item back when it eventually arrives.
+  bool _isCurrentWrite(Host owner, int generation) =>
+      !_disposed &&
+      _isLiveHost(owner) &&
+      identical(_ownerOf(owner.name), owner) &&
+      _commandGenerations[owner] == generation;
+
   /// A response is only applied while its host is still the one in the
   /// registry and no newer read (or command) has moved this route on.
   bool _isCurrent(Host owner, _FactoryRead route, int generation) =>
       !_disposed &&
       _isLiveHost(owner) &&
       identical(_ownerOf(owner.name), owner) &&
-      _generations[owner]?[route] == generation;
+      _generationOf(owner, route) == generation;
 
   bool _isLiveHost(Host owner) {
     for (final host in _hosts.hosts) {
@@ -448,6 +469,12 @@ class FactoryStore extends ChangeNotifier {
     for (final route in _FactoryRead.values) {
       routes[route] = (routes[route] ?? 0) + 1;
     }
+    // A command folds one item into the list. If a list is already being
+    // read, that snapshot was taken before the command and must be discarded;
+    // one fresh pass then brings unrelated changes in too. The caller of that
+    // pass stays attached to it, so one pending rerun is enough.
+    final list = _flights[owner]?[_FactoryRead.items];
+    if (list != null && list.active) list.again = true;
   }
 
   Future<void> _readItems(Host owner, int generation) async {
@@ -605,6 +632,7 @@ class FactoryStore extends ChangeNotifier {
     final owner = _ownerOf(host);
     if (owner == null) throw StateError('no host named $host');
     final current = byId(host, id);
+    final generation = _nextCommandGeneration(owner);
     final request = FactoryCommand.fromJson({
       ...command.toJson(),
       'requestId': _requestID(),
@@ -613,16 +641,22 @@ class FactoryStore extends ChangeNotifier {
     _conflicts.remove(_key(host, id));
     try {
       final item = await owner.client.factoryCommand(id, request);
+      // A newer command or a new host with this name owns the list now. This
+      // answer belongs to the command that issued it and must not overwrite
+      // what that command's successor put there.
+      if (!_isCurrentWrite(owner, generation)) return item;
       // What the command answered is compared with what was on screen: a
       // command the bridge took but that left the decision as it was says so
       // on its card (factory-legibility D5).
       final outcome = current == null ? null : commandOutcomeOf(current, item);
+      if (!_apply(host, item, owner: owner, generation: generation)) {
+        return item;
+      }
       if (outcome == null) {
         _outcomes.remove(_key(host, id));
       } else {
         _outcomes[_key(host, id)] = (version: item.version, text: outcome);
       }
-      _apply(host, item);
       // A merge answers with the item still ready and its batch under way: the
       // item closes a moment later, and a minute is too long to show it ready.
       if (_started && isActiveItem(item)) _schedule(activePoll);
@@ -636,9 +670,16 @@ class FactoryStore extends ChangeNotifier {
       FactoryItem? item;
       try {
         item = await owner.client.factoryItem(id);
-        _apply(host, item);
+        if (_isCurrentWrite(owner, generation)) _apply(host, item);
       } catch (_) {
         item = null;
+      }
+      if (!_isCurrentWrite(owner, generation)) {
+        if (failure.status != 409) rethrow;
+        if (rethrowConflict) throw BridgeFailure(failure.status, conflictWords);
+        return item ??
+            current ??
+            (throw BridgeFailure(failure.status, describeFailure(failure)));
       }
       if (failure.status != 409) {
         if (item != null) notifyListeners();
@@ -731,9 +772,11 @@ class FactoryStore extends ChangeNotifier {
   Future<FactoryItem> create(String host, FactoryCreate draft) async {
     final owner = _ownerOf(host);
     if (owner == null) throw StateError('no host named $host');
+    final generation = _nextCommandGeneration(owner);
     final item = await owner.client.createFactoryItem(draft);
-    _apply(host, item);
-    notifyListeners();
+    if (_apply(host, item, owner: owner, generation: generation)) {
+      notifyListeners();
+    }
     return item;
   }
 
@@ -756,9 +799,11 @@ class FactoryStore extends ChangeNotifier {
   ) async {
     final owner = _ownerOf(host);
     if (owner == null) throw StateError('no host named $host');
+    final generation = _nextCommandGeneration(owner);
     final item = await owner.client.handOffPlan(agentID, snapshotID, draft);
-    _apply(host, item);
-    notifyListeners();
+    if (_apply(host, item, owner: owner, generation: generation)) {
+      notifyListeners();
+    }
     return item;
   }
 
@@ -1035,17 +1080,32 @@ class FactoryStore extends ChangeNotifier {
   Future<FactoryItem> read(String host, String id) async {
     final owner = _ownerOf(host);
     if (owner == null) throw StateError('no host named $host');
+    final generation = _nextCommandGeneration(owner);
     final item = await owner.client.factoryItem(id);
-    _apply(host, item);
-    notifyListeners();
+    if (_apply(host, item, owner: owner, generation: generation)) {
+      notifyListeners();
+    }
     return item;
   }
 
   /// Puts [item] in [host]'s list, replacing the copy it supersedes or adding
-  /// it when the list has not seen it.
-  void _apply(String host, FactoryItem item) {
+  /// it when the list has not seen it. A write that carries its owner and
+  /// generation is kept only while that host and command are still current;
+  /// an older item version never replaces a newer one either.
+  bool _apply(
+    String host,
+    FactoryItem item, {
+    Host? owner,
+    int? generation,
+  }) {
+    if (owner != null &&
+        generation != null &&
+        !_isCurrentWrite(owner, generation)) {
+      return false;
+    }
     final held = _items[host] ?? const <FactoryItem>[];
     final at = held.indexWhere((each) => each.id == item.id);
+    if (at >= 0 && held[at].version > item.version) return false;
     final next = at < 0
         ? [...held, item]
         : [for (var i = 0; i < held.length; i++) i == at ? item : held[i]];
@@ -1055,7 +1115,8 @@ class FactoryStore extends ChangeNotifier {
     _failure.remove(host);
     // The item just applied is newer than any read already in flight for this
     // host, so those snapshots must not write over it when they answer.
-    _invalidateFlights(_ownerOf(host));
+    _invalidateFlights(owner ?? _ownerOf(host));
+    return true;
   }
 
   /// Arms the next recovery poll unless an earlier deadline is already pending.
@@ -1106,6 +1167,7 @@ class FactoryStore extends ChangeNotifier {
       }
     }
     _generations.remove(owner);
+    _commandGenerations.remove(owner);
     _progressPending.remove(owner);
   }
 
@@ -1122,6 +1184,8 @@ class FactoryStore extends ChangeNotifier {
       for (final owner in _flights.keys)
         if (!live.contains(owner)) owner,
       for (final owner in _generations.keys)
+        if (!live.contains(owner)) owner,
+      for (final owner in _commandGenerations.keys)
         if (!live.contains(owner)) owner,
       for (final owner in _progressPending)
         if (!live.contains(owner)) owner,
@@ -1184,6 +1248,7 @@ class FactoryStore extends ChangeNotifier {
     }
     _flights.clear();
     _generations.clear();
+    _commandGenerations.clear();
     _progressPending.clear();
     _hosts.removeListener(_hostsChanged);
     super.dispose();

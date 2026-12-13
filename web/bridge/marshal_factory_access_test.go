@@ -127,10 +127,19 @@ func TestMarshalFactoryAccessDefaultSubmits(t *testing.T) {
 			t.Fatalf("%s with nothing stored: err = %v, want denial", capability, err)
 		}
 	}
-	// The denial is the one opaque value: it names no identity and no field.
+	// A session lacking a capability is told which one, in the bridge's own
+	// words, and where a person changes it; the error is still a denial.
 	denied := a.AuthorizeMarshalCapability(binding, "app", factoryCapabilityEditDraft)
-	if denied.Error() != errFactoryDenied.Error() {
-		t.Fatalf("the denial body = %q", denied.Error())
+	if !errors.Is(denied, errFactoryDenied) || !errors.Is(denied, errMarshalCapabilityDenied) {
+		t.Fatalf("the denial = %v, want a capability denial that is still a denial", denied)
+	}
+	if got := marshalDeniedCapability(denied); got != factoryCapabilityEditDraft {
+		t.Fatalf("the denied capability = %q, want %q", got, factoryCapabilityEditDraft)
+	}
+	failure := factoryFailureOf(denied)
+	if failure.Code != factoryCodeDenied || failure.Message !=
+		"this session's Studio access does not allow editing a draft in its project; a person can change it in the Studio's Library under Sessions" {
+		t.Fatalf("the tool failure = %+v", failure)
 	}
 
 	// The reported access has every pointer resolved to the built-in default.

@@ -76,6 +76,47 @@ var (
 	errFactoryUnknownPair = errors.New("unknown client or project")
 )
 
+// errMarshalCapabilityDenied marks the one denial that names its reason: a
+// verified built-in session whose effective access lacks the capability it
+// asked for. It wraps errFactoryDenied, so every existing check for a denial
+// still holds.
+var errMarshalCapabilityDenied = errors.New("marshal capability denied")
+
+// marshalCapabilityDeniedError carries the capability the session lacks.
+type marshalCapabilityDeniedError struct{ capability string }
+
+func (e marshalCapabilityDeniedError) Error() string {
+	return errMarshalCapabilityDenied.Error() + ": " + e.capability
+}
+
+func (e marshalCapabilityDeniedError) Is(target error) bool {
+	return target == errMarshalCapabilityDenied
+}
+
+func (e marshalCapabilityDeniedError) Unwrap() error { return errFactoryDenied }
+
+// marshalCapabilityWords renders one capability as the phrase a person reads in
+// a refusal: what the session may not do, in the bridge's own words, so the
+// message names no internal identifier.
+func marshalCapabilityWords(capability string) string {
+	switch capability {
+	case factoryCapabilityRead:
+		return "reading its project"
+	case factoryCapabilityCreateDraft:
+		return "creating a draft in its project"
+	case factoryCapabilityEditDraft:
+		return "editing a draft in its project"
+	case factoryCapabilityAnswerQuestion:
+		return "answering a question in its project"
+	case factoryCapabilityApproveAndQueue:
+		return "approving and queueing in its project"
+	case factoryCapabilityOperate:
+		return "operating runs in its project"
+	default:
+		return "the " + capability + " capability"
+	}
+}
+
 // factoryMCPAuthorizer serializes factory policy: grant reads and writes,
 // client deletion, project removal, delegation settings, and the authority
 // check that guards a durable factory mutation.
@@ -604,7 +645,7 @@ func (a *factoryMCPAuthorizer) admitMarshalLocked(binding MarshalSessionBinding,
 		return factoryPrincipal{}, err
 	}
 	if !marshalAccessAllows(status.Access, capability) {
-		return factoryPrincipal{}, errFactoryDenied
+		return factoryPrincipal{}, marshalCapabilityDeniedError{capability: capability}
 	}
 	return binding.principal(capability, status.Access), nil
 }

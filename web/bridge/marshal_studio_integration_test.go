@@ -290,8 +290,8 @@ func TestMarshalStudioRealSessionTwoSessionsDistinctAccess(t *testing.T) {
 
 	// The difference, at the endpoint, on the same tool.
 	code, denial := readOnly.mustFail(t, factoryToolCreateDraft, b.handoffProposal("read-only-create"))
-	if code != factoryCodeNotFound {
-		t.Fatalf("a read-only session's %s = %q, want %q", factoryToolCreateDraft, code, factoryCodeNotFound)
+	if code != factoryCodeDenied {
+		t.Fatalf("a read-only session's %s = %q, want %q", factoryToolCreateDraft, code, factoryCodeDenied)
 	}
 	if containsAny(denial, b.root, b.projectID, "session-1") {
 		t.Fatalf("the denial names an identity or a path: %q", denial)
@@ -368,7 +368,15 @@ func TestMarshalStudioRealSessionCrossProjectDenied(t *testing.T) {
 			args["itemId"], args["expectedVersion"] = itemID, 1
 			return args
 		}(),
-		factoryToolApproveAndQueue: b.approve(itemID, "cross-project-approve", 1, factoryAuthorityStanding),
+		factoryToolApproveAndQueue: func() map[string]any {
+			// The fixture's approve helper names the session's own project, so
+			// the call is moved to the other one here: the refusal under test is
+			// about the project the call names, not about a capability the
+			// session never held.
+			args := b.approve(itemID, "cross-project-approve", 1, factoryAuthorityStanding)
+			args["projectId"] = projectB
+			return args
+		}(),
 	}
 	for tool, args := range calls {
 		code, text := client.mustFail(t, tool, args)
@@ -418,8 +426,10 @@ func TestMarshalStudioRealSessionRevokedBetweenCalls(t *testing.T) {
 		factoryToolCreateDraft: b.handoffProposal("after-revocation"),
 	} {
 		code, text := client.mustFail(t, tool, args)
-		if code != factoryCodeNotFound {
-			t.Fatalf("%s after the revocation = %q, want %q", tool, code, factoryCodeNotFound)
+		// A revocation is a value, and the value now lacks the capability: the
+		// session is told which one, and the message still names no identity.
+		if code != factoryCodeDenied {
+			t.Fatalf("%s after the revocation = %q, want %q", tool, code, factoryCodeDenied)
 		}
 		if containsAny(text, b.root, b.projectID, itemID) {
 			t.Fatalf("%s after the revocation discloses an identity or a path: %q", tool, text)
@@ -626,14 +636,14 @@ func TestMarshalStudioRealSessionExternalClientAndWorkerUnchanged(t *testing.T) 
 		t.Fatalf("a worker with no approval switch reports an authority: %v", view)
 	}
 	if code, _ := worker.mustFail(t, factoryToolApproveAndQueue,
-		b.approve(externalItem, "worker-approve", 1, factoryAuthorityStanding)); code != factoryCodeNotFound {
-		t.Fatalf("a reviewer-role worker's approval = %q, want %q", code, factoryCodeNotFound)
+		b.approve(externalItem, "worker-approve", 1, factoryAuthorityStanding)); code != factoryCodeDenied {
+		t.Fatalf("a reviewer-role worker's approval = %q, want %q", code, factoryCodeDenied)
 	}
 	// The default lets the worker draft; editing a draft is still denied.
 	edit := b.handoffProposal("worker-edit")
 	edit["itemId"], edit["expectedVersion"] = externalItem, 1
-	if code, _ := worker.mustFail(t, factoryToolUpdateDraft, edit); code != factoryCodeNotFound {
-		t.Fatalf("a reviewer-role worker's edit = %q, want %q", code, factoryCodeNotFound)
+	if code, _ := worker.mustFail(t, factoryToolUpdateDraft, edit); code != factoryCodeDenied {
+		t.Fatalf("a reviewer-role worker's edit = %q, want %q", code, factoryCodeDenied)
 	}
 
 	// Its own override grants drafting and nothing else: the journal records the

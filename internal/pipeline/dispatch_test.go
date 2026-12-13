@@ -391,6 +391,54 @@ func TestDispatcherTokenFallbackSumsPromptAndCompletion(t *testing.T) {
 	}
 }
 
+// TestDispatcherAppliesRegistryViewToRunnerRegistry pins the view hook's
+// wiring end to end. Assigning the registry factory's output to the child
+// runner wholesale would drop the restrictions that come from the role's
+// route — a custom agent's tool_denylist, the image.view denial for a model
+// that cannot see images — because they are applied to the runner's registry
+// before the dispatch. RegistryView is what re-applies them, so the runner
+// must end up with the viewed registry: not the factory's, and not the
+// factory-built runner's parent registry.
+func TestDispatcherAppliesRegistryViewToRunnerRegistry(t *testing.T) {
+	parent := newPipelineTestSession(t, 0)
+	child := newPipelineTestSession(t, 1)
+	parentReg := registry.New()
+	scopeReg := registry.New()
+	viewed := registry.New()
+	var gotScope *registry.Registry
+	var runner *agent.Runner
+	d := Dispatcher{
+		State:   parent,
+		ExecCtx: ExecutionContext{WorkspaceRoot: t.TempDir()},
+		RegistryFactory: func(ExecutionContext, RegistryScope, *session.State) (*registry.Registry, error) {
+			return scopeReg, nil
+		},
+		RegistryView: func(role agent.AgentRole, scope swarm.RegistryScope, reg *registry.Registry) *registry.Registry {
+			gotScope = reg
+			return viewed
+		},
+		Factory: func(role agent.AgentRole, scope swarm.RegistryScope) (*agent.Runner, error) {
+			runner = &agent.Runner{
+				State:    child,
+				Registry: parentReg,
+				RunTaskFunc: func(ctx context.Context, goal string) (*agent.Task, error) {
+					return &agent.Task{Summary: "STATUS: DONE\nTESTS: none\n"}, nil
+				},
+			}
+			return runner, nil
+		},
+	}
+	if _, err := d.Implement(context.Background(), routing.RoleSDDImplementer, "", "p"); err != nil {
+		t.Fatalf("Implement: %v", err)
+	}
+	if gotScope != scopeReg {
+		t.Fatalf("RegistryView received %p, want the registry the factory built (%p)", gotScope, scopeReg)
+	}
+	if runner == nil || runner.Registry != viewed {
+		t.Fatalf("child runner registry was not the viewed registry: the route restrictions would be dropped")
+	}
+}
+
 // TestDispatcherFinishSubagentOnPanic pins the card's fate when a child runner
 // panics. The panic unwinds past every FinishSubagent call in runExec, so
 // without the deferred settle the parent keeps a SubagentRunning card forever:

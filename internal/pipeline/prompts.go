@@ -97,7 +97,15 @@ Read {{if .BriefBasename}}@run/{{.BriefBasename}}{{else}}{{.BriefPath}}{{end}} â
 ## What was reported before
 
 Read {{if .ReportBasename}}@run/{{.ReportBasename}}{{else}}{{.ReportPath}}{{end}} for what the previous pass claims it built.
+{{if .Answer}}
+## Answer to your earlier question
 
+A previous pass stopped and asked, and the human has answered. The answer
+is binding: it settles the question your findings raised, so fix the items
+below within it.
+
+{{.Answer}}
+{{end}}
 ## What must change
 
 {{range .Findings}}- [{{.Severity}}] {{.Text}}
@@ -240,6 +248,8 @@ type ImplementerPrompt struct {
 
 // FixPrompt is the input to RenderFix. Findings carries every item to fix
 // in one dispatch; the controller never dispatches one fixer per finding.
+// Answer is set only when re-dispatching after a human resolved the fixer's
+// question.
 type FixPrompt struct {
 	TaskN          int
 	BriefPath      string
@@ -250,6 +260,7 @@ type FixPrompt struct {
 	Reason         string
 	Findings       []Finding
 	CoveringTests  string
+	Answer         string
 }
 
 // ReviewPrompt is the input to RenderReview.

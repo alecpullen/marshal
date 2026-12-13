@@ -2243,9 +2243,12 @@ func buildPipelineController(cfg config.Config, state *session.State, reg *regis
 				if rerr != nil {
 					// The runner was built from this same resolver a moment
 					// ago, so a failure here is a config that changed
-					// underneath the dispatch. Keep the scope view: dropping
-					// the route restrictions is the weaker error.
-					return childReg
+					// underneath the dispatch. The custom agent's denylist is
+					// unknowable now, but fail closed on the one restriction
+					// that does not depend on the route: a model that can see
+					// images only loses image.view for this dispatch, while
+					// letting one that cannot keep it is the worse error.
+					return agent.DenylistView(childReg, []string{"image.view"})
 				}
 				if ca := route.CustomAgent; ca != nil && len(ca.ToolDenylist) > 0 {
 					childReg = agent.DenylistView(childReg, ca.ToolDenylist)

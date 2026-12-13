@@ -658,12 +658,13 @@ func (p *cancelProvider) Chat(ctx context.Context, req schema.ChatRequest) (<-ch
 func TestSwarmScoutPanicRecoveredAndReportsTokens(t *testing.T) {
 	state := newLockTestState(t)
 
-	// The planner reports 20 tokens and the surviving scout 150, both as real
-	// provider usage, so the roster total observed at the implementer's first
-	// turn is exactly 170 — a scout that never published its spend leaves it
-	// at the planner's 20.
-	const wantTokensAtImplementer = 170
-	const wantScoutRowTokens = 150
+	// The planner reports 20 tokens and the two surviving scouts 150 and 60,
+	// all as real provider usage, so the roster total observed at the
+	// implementer's first turn is exactly 230 — a scout that never published
+	// its spend leaves it at the planner's 20 — and the scouts row shows the
+	// phase's sum (210), not whichever scout reported last.
+	const wantTokensAtImplementer = 230
+	const wantScoutRowTokens = 210
 	var tokensAtImplementer int
 	var scoutRowAtImplementer int
 	scoutCount := 0
@@ -678,12 +679,20 @@ func TestSwarmScoutPanicRecoveredAndReportsTokens(t *testing.T) {
 			}
 		case agent.RoleRepoScout:
 			scoutCount++
-			if scoutCount == 1 {
+			switch scoutCount {
+			case 1:
 				p = &panickingProvider{msg: "scout boom"}
-			} else {
+			case 2:
 				p = &usageScriptedProvider{
 					response: finalActionJSON("found the files"),
 					usage:    schema.TokenUsage{PromptTokens: 100, CompletionTokens: 50},
+				}
+			default:
+				// A second reporting scout: UpdateSwarmRoleTokens assigns, so
+				// a row written per scout would end up showing only this one.
+				p = &usageScriptedProvider{
+					response: finalActionJSON("found the tests"),
+					usage:    schema.TokenUsage{PromptTokens: 40, CompletionTokens: 20},
 				}
 			}
 		case agent.RoleImplementer:
@@ -713,9 +722,9 @@ func TestSwarmScoutPanicRecoveredAndReportsTokens(t *testing.T) {
 	}
 	o := New(state, factory)
 	o.MaxFixRounds = 1
-	// Two scouts: the first panics, the second reports 150 tokens. The default
-	// list has three focuses, which would double the surviving scout's spend.
-	o.ScoutFocuses = DefaultScoutFocuses[:2]
+	// Three scouts: the first panics, the second and third report 150 and 60
+	// tokens. Two reporting scouts are what makes the row's sum observable.
+	o.ScoutFocuses = DefaultScoutFocuses[:3]
 
 	done := make(chan error, 1)
 	go func() { done <- o.Run(context.Background(), "harden the scouts") }()
@@ -743,7 +752,7 @@ func TestSwarmScoutPanicRecoveredAndReportsTokens(t *testing.T) {
 	}
 	if scoutRowAtImplementer != wantScoutRowTokens {
 		t.Fatalf("scouts role row tokens at the implementer = %d, want %d: "+
-			"the role update must target the roster's \"scouts\" row, not the runner's \"repo_scout\" role name",
+			"the row must target the roster's \"scouts\" name and accumulate every scout's spend",
 			scoutRowAtImplementer, wantScoutRowTokens)
 	}
 }
@@ -801,9 +810,10 @@ func TestSwarmTesterCancelAbortsBeforeReviewer(t *testing.T) {
 	}
 }
 
-// TestSwarmEnforcesMaxTokensBeforeReviewer pins the reviewer budget gate: a run
-// that has spent its ceiling stops with a clear error instead of starting one
-// more role with no budget left.
+// TestSwarmEnforcesMaxTokensBeforeReviewer pins the reviewer budget gate when
+// the ceiling is gone before any implementation round: there is no completed
+// work to report, so the run says so instead of finishing "Swarm complete"
+// over an empty run.
 func TestSwarmEnforcesMaxTokensBeforeReviewer(t *testing.T) {
 	state := newLockTestState(t)
 	var mu sync.Mutex
@@ -819,7 +829,7 @@ func TestSwarmEnforcesMaxTokensBeforeReviewer(t *testing.T) {
 	o.MaxTotalTokens = 10
 
 	err := o.Run(context.Background(), "expensive")
-	if err == nil || !strings.Contains(err.Error(), "token budget exhausted before the reviewer") {
+	if err == nil || !strings.Contains(err.Error(), "token budget exhausted") {
 		t.Fatalf("Run = %v, want a budget error naming the reviewer gate", err)
 	}
 	if !strings.Contains(err.Error(), "10") {
@@ -832,8 +842,96 @@ func TestSwarmEnforcesMaxTokensBeforeReviewer(t *testing.T) {
 			t.Fatalf("the reviewer started with no budget left: %+v", calls)
 		}
 	}
-	// The reviewer row is marked failed rather than left pending: the run
-	// stopped, and the roster must not imply the review is still coming.
+	assertRoleSkippedForBudget(t, state, "reviewer")
+}
+
+// TestSwarmBudgetStopAfterWorkFinishesWithSummary pins the other half of the
+// reviewer budget gate: when the ceiling runs out after the implementer has
+// done its work, the reviewer is skipped and the run still finishes with its
+// summary. Reporting an error there would turn a finished, tested run into a
+// failure for a review it could not afford.
+func TestSwarmBudgetStopAfterWorkFinishesWithSummary(t *testing.T) {
+	state := newLockTestState(t)
+	var mu sync.Mutex
+	var calls []factoryCall
+	factory := func(role agent.AgentRole, scope RegistryScope) (*agent.Runner, error) {
+		mu.Lock()
+		calls = append(calls, factoryCall{role: role, scope: scope})
+		mu.Unlock()
+		var p provider.Provider
+		switch role {
+		case agent.RolePlanner:
+			p = &usageScriptedProvider{
+				response: finalActionJSON("1. fix it"),
+				usage:    schema.TokenUsage{PromptTokens: 10, CompletionTokens: 10},
+			}
+		case agent.RoleRepoScout:
+			p = &usageScriptedProvider{
+				response: finalActionJSON("found it"),
+				usage:    schema.TokenUsage{PromptTokens: 5, CompletionTokens: 5},
+			}
+		case agent.RoleImplementer:
+			p = &usageScriptedProvider{
+				response: finalActionJSON("changed it"),
+				usage:    schema.TokenUsage{PromptTokens: 20, CompletionTokens: 20},
+			}
+		default:
+			p = &usageScriptedProvider{
+				response: finalActionJSON("APPROVE"),
+				usage:    schema.TokenUsage{PromptTokens: 1, CompletionTokens: 1},
+			}
+		}
+		r := agent.NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+		r.Role = role
+		r.SetForceClass("question")
+		r.MaxToolIterations = 2
+		r.MaxRetries = 0
+		return r, nil
+	}
+	o := New(state, factory)
+	o.MaxFixRounds = 1
+	o.ScoutFocuses = DefaultScoutFocuses[:1]
+	// Planner 20 + scout 10 fit; the implementer's 40 crosses the ceiling.
+	o.MaxTotalTokens = 60
+
+	if err := o.Run(context.Background(), "fix it"); err != nil {
+		t.Fatalf("Run = %v, want nil: the implementation is complete, so the run finishes with its summary", err)
+	}
+	mu.Lock()
+	implCalls := 0
+	for _, c := range calls {
+		if c.role == agent.RoleReviewer {
+			mu.Unlock()
+			t.Fatalf("the reviewer started with no budget left: %+v", calls)
+		}
+		if c.role == agent.RoleImplementer {
+			implCalls++
+		}
+	}
+	mu.Unlock()
+	if implCalls == 0 {
+		t.Fatal("the implementer never ran; the fixture must produce completed work before the budget runs out")
+	}
+	assertRoleSkippedForBudget(t, state, "reviewer")
+	summary := swarmSummaryMessage(t, state).Content
+	if !strings.Contains(summary, "Reviewer skipped") {
+		t.Fatalf("the summary must report the skipped reviewer:\n%s", summary)
+	}
+}
+
+// assertRoleSkippedForBudget checks a roster row was closed out as skipped for
+// the token budget rather than left pending as if the role were still coming.
+// The roster itself is cleared when Run returns, so the durable form of the
+// row update is the announcement setRole emits on the terminal transition.
+func assertRoleSkippedForBudget(t *testing.T, state *session.State, name string) {
+	t.Helper()
+	want := name + " done · skipped (budget)"
+	for _, m := range state.Messages() {
+		if strings.HasPrefix(m.Content, want) {
+			return
+		}
+	}
+	t.Fatalf("no announcement marked the %s row skipped for the budget (want a message starting %q)", name, want)
 }
 
 // TestParseTestFailuresAcceptsStringSlice pins the parser against both shapes a

@@ -36,6 +36,12 @@ const (
 	PhaseAgentFallback = "agent fallback"
 )
 
+// branchLevelGateTitle names the gate opened for the final branch review.
+// A branch-level gate is reported as task 0 (the branch review resumes there,
+// not at any task), so without a title of its own the surfaces that name the
+// asking task would render "Task 0".
+const branchLevelGateTitle = "branch review"
+
 // ErrHumanGateRequired is returned by Run when the controller needs the
 // human to answer a subagent's question. The caller renders the question,
 // collects the answer, calls Answer, and calls Run again; the controller
@@ -796,6 +802,12 @@ func (c *Controller) openGate(taskN int, question string) error {
 // report. openGate remains for callers with no report in hand.
 func (c *Controller) openGateWithContext(taskN int, question string, report ImplementerReport) error {
 	c.gateTaskTitle = ""
+	// Task 0 is the branch-level gate: a plan's tasks are numbered from 1,
+	// so no task can match and the title would stay empty, leaving the UI to
+	// name the asking task as "Task 0". Give it a subject of its own.
+	if taskN == 0 {
+		c.gateTaskTitle = branchLevelGateTitle
+	}
 	for _, t := range c.Plan.Tasks {
 		if t.N == taskN {
 			c.gateTaskTitle = t.Title
@@ -1434,6 +1446,12 @@ func (c *Controller) branchReview(ctx context.Context) error {
 		WorkDir:        dir,
 		Reason:         "the final branch review requested changes before merge",
 		Findings:       findings,
+		// The answer resumes here, not at a task: Answer() cannot append it
+		// to a brief (there is no task 0 brief), and without it in the prompt
+		// the re-dispatched fixer would see the identical findings and ask
+		// the same question again, spending a review and a fixer per answer
+		// until the token budget ran out.
+		Answer: c.takeAnswer(),
 	})
 	if err != nil {
 		return err

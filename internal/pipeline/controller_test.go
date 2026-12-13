@@ -804,12 +804,19 @@ func TestOpenGateRecordsTaskTitleAndReport(t *testing.T) {
 	}
 }
 
-func TestOpenGateContextIsEmptyForBranchLevelGates(t *testing.T) {
+// TestOpenGateContextNamesBranchLevelGates pins the subject a branch-level
+// gate carries. Task 0 is not a plan task, so a lookup by task number finds
+// nothing; leaving the title empty made the surfaces that name the asking task
+// render "Task 0 needs an answer" and "blocked at : <question>".
+func TestOpenGateContextNamesBranchLevelGates(t *testing.T) {
 	c := &Controller{Plan: &Plan{Tasks: []TaskSpec{{N: 1, Title: "Only task"}}}}
 	c.openGateWithContext(0, "branch-level question", ImplementerReport{Raw: "raw"})
 	title, _ := c.QuestionContext()
-	if title != "" {
-		t.Errorf("task 0 is not a plan task; title = %q, want empty", title)
+	if title != branchLevelGateTitle {
+		t.Errorf("branch-level gate title = %q, want %q", title, branchLevelGateTitle)
+	}
+	if title == "" {
+		t.Error("an empty title makes the UI name the asking task as \"Task 0\"")
 	}
 }
 
@@ -2058,11 +2065,12 @@ func TestControllerReplayRestoresUsageTokens(t *testing.T) {
 		t.Fatalf("CreateManifest: %v", err)
 	}
 
-	// The crashed attempt had already spent the run's whole budget.
+	// The crashed attempt had already spent the run's whole budget. The phase
+	// is deliberately not a blocked gate: what is under test is the replayed
+	// spend, and the fixture should not depend on the (separately broken) gate
+	// restoration to reach the budget check.
 	c.UsageTokens = 400
-	c.checkpoint(PhaseBlocked, 1, func(cp *Checkpoint) {
-		cp.GateQuestion = "how should task 1 proceed?"
-	})
+	c.checkpoint(PhaseImplementing, 1, nil)
 
 	// The resume arrives as a fresh value: nothing in memory remembers 400.
 	c.UsageTokens = 0
@@ -2085,13 +2093,16 @@ func TestControllerReplayRestoresUsageTokens(t *testing.T) {
 // answer.
 func TestBranchReviewFixerNeedsHumanPausesAtGate(t *testing.T) {
 	const question = "which retry policy should the helper use?"
-	d, _ := scriptedDispatch(t,
+	d, prompts := scriptedDispatch(t,
 		"STATUS: DONE\nTESTS: none\n",                                                             // task 1 implementer
 		"SPEC: PASS\nQUALITY: APPROVED\nFINDINGS:\n- none\n",                                      // task 1 review
 		"STATUS: DONE\nTESTS: none\n",                                                             // task 2 implementer
 		"SPEC: PASS\nQUALITY: APPROVED\nFINDINGS:\n- none\n",                                      // task 2 review
 		"SPEC: FAIL\nQUALITY: CHANGES_REQUESTED\nFINDINGS:\n- [Important] missing retry helper\n", // branch review
 		"STATUS: NEEDS_CONTEXT\nQUESTION: "+question+"\n",                                         // branch review fixer
+		"SPEC: FAIL\nQUALITY: CHANGES_REQUESTED\nFINDINGS:\n- [Important] missing retry helper\n", // branch review, resumed
+		"STATUS: DONE\nTESTS: none\n",                                                             // fixed with the answer
+		"SPEC: PASS\nQUALITY: APPROVED\nFINDINGS:\n- none\n",                                      // re-review
 	)
 	c := testController(t, d, NewFakeCommandRunner())
 	c.Verifier = Verifier{Runner: NewFakeCommandRunner()} // no commands -> gates skipped
@@ -2102,5 +2113,31 @@ func TestBranchReviewFixerNeedsHumanPausesAtGate(t *testing.T) {
 	}
 	if got := c.Question(); got != question {
 		t.Fatalf("Question() = %q, want the fixer's question %q", got, question)
+	}
+
+	// Answering must reach the re-dispatched fixer. The answer resumes at the
+	// branch review, not at a task, so Answer() has no brief to append it to;
+	// without it in the prompt the fixer sees the identical findings, asks the
+	// same question, and every answer costs a review plus a fixer dispatch
+	// until the token budget runs out.
+	const answer = "retry with exponential backoff, at most three attempts"
+	c.Answer(answer)
+	if err := c.Run(context.Background()); err != nil {
+		t.Fatalf("resumed Run = %v, want nil after the answered fix", err)
+	}
+	var fixers []string
+	for _, p := range *prompts {
+		if strings.Contains(p, "You are fixing") {
+			fixers = append(fixers, p)
+		}
+	}
+	if len(fixers) != 2 {
+		t.Fatalf("dispatched %d branch-review fixers, want 2 (the one that asked and the answered retry)", len(fixers))
+	}
+	if strings.Contains(fixers[0], answer) {
+		t.Fatalf("the first fixer prompt already carried the answer before it was given:\n%s", fixers[0])
+	}
+	if !strings.Contains(fixers[1], answer) {
+		t.Fatalf("the re-dispatched fixer never received the human's answer:\n%s", fixers[1])
 	}
 }

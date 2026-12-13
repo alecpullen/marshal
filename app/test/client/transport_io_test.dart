@@ -200,10 +200,9 @@ Future<Object?> _endOf(StreamIterator<String> lines) =>
 /// A raw HTTP peer on a disposable unix socket that can hold a response open
 /// and report when the client closes the connection.
 class _PendingServer {
-  _PendingServer._(this.socketPath, this._server, this.sendHeaders);
+  _PendingServer._(this.socketPath, this.sendHeaders);
 
   final String socketPath;
-  final ServerSocket _server;
   final bool sendHeaders;
   final Completer<void> connected = Completer<void>();
   final Completer<void> closed = Completer<void>();
@@ -219,7 +218,7 @@ class _PendingServer {
       InternetAddress(path, type: InternetAddressType.unix),
       0,
     );
-    final fixture = _PendingServer._(path, server, sendHeaders);
+    final fixture = _PendingServer._(path, sendHeaders);
     server.listen((socket) {
       fixture._peer = socket;
       var request = '';

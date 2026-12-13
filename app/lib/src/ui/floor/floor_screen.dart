@@ -12,6 +12,21 @@ import '../kit/kit.dart';
 import 'floor_inspector.dart';
 import 'floor_queue.dart';
 
+typedef _CardId = (String host, String itemId);
+typedef _CardView = ({
+  String code,
+  String project,
+  String title,
+  Status status,
+  int doneSteps,
+  int totalSteps,
+  String progressLabel,
+  String summaryLabel,
+  Status? summaryStatus,
+  bool selected,
+  bool openSheet,
+});
+
 /// The responsive Factory Floor control plane screen (factory-floor.md §3–§4).
 class FloorScreen extends StatefulWidget {
   const FloorScreen({
@@ -117,7 +132,83 @@ class _FloorScreenState extends State<FloorScreen> {
   /// rebuilds a live floor makes, and for as long as the Floor is shown.
   late final _openChildren = <String>{...widget.openChildren};
 
+  /// The card built for each visible order, keyed by host and item id rather
+  /// than by station: an update that leaves a card's view alone keeps the
+  /// instance, while a move between stations carries it to the new bay.
+  final Map<_CardId, ({_CardView view, OrderCard widget})> _cards = {};
+
   static String _openKey(String host, String agentId) => '$host/$agentId';
+
+  _CardId _cardIdOf(FloorOrderSummary order) =>
+      (order.host, order.item.id);
+
+  List<_CardId> _visibleCardIds(FloorModel model) => [
+    for (final orders in model.byStage.values)
+      for (final order in orders)
+        _cardIdOf(order),
+  ];
+
+  void _retainCards(Iterable<_CardId> ids) {
+    final visible = ids.toSet();
+    _cards.removeWhere((id, _) => !visible.contains(id));
+  }
+
+  _CardView _cardViewOf(
+    FloorModel model,
+    FloorOrderSummary order, {
+    required bool openSheet,
+  }) {
+    final selected = model.selectedOrder != null &&
+        model.selectedOrder!.host == order.host &&
+        model.selectedOrder!.item.id == order.item.id;
+    return (
+      code: order.code,
+      // The owner is part of the card's identity, not decoration
+      // (remote-studio F06): two daemons can hold work whose project
+      // roots read the same, and a decision card must say which one it
+      // is asking about.
+      project: '${order.projectName} · ${order.host}',
+      title: order.item.title.trim().isEmpty
+          ? order.item.id
+          : order.item.title.trim(),
+      status: _status(order.status),
+      doneSteps: order.doneSteps,
+      totalSteps: order.totalSteps,
+      progressLabel: order.progressLabel,
+      summaryLabel: order.summaryLabel,
+      summaryStatus: _status(order.summaryStatus),
+      selected: selected,
+      openSheet: openSheet,
+    );
+  }
+
+  OrderCard _buildOrderCard(_CardId id, _CardView view) => OrderCard(
+    key: ValueKey<_CardId>(id),
+    code: view.code,
+    project: view.project,
+    title: view.title,
+    status: view.status,
+    doneSteps: view.doneSteps,
+    totalSteps: view.totalSteps,
+    progressLabel: view.progressLabel,
+    summaryLabel: view.summaryLabel,
+    summaryStatus: view.summaryStatus,
+    selected: view.selected,
+    onTap: () => _selectCardById(id, openSheet: view.openSheet),
+  );
+
+  /// A card's tap names the order it showed, but the order itself is read from
+  /// the floor as it is now: an update that left the card looking the same
+  /// must not tap an obsolete summary or open another host's order by mistake.
+  void _selectCardById(_CardId id, {required bool openSheet}) {
+    for (final orders in widget.model.byStage.values) {
+      for (final order in orders) {
+        if (_cardIdOf(order) != id) continue;
+        _selectOrder(order, openSheet: openSheet);
+        return;
+      }
+    }
+  }
 
   /// What the floor draws now, for the sheet an order opens: a sheet lives in
   /// the navigator's overlay, outside this screen's subtree, so it cannot
@@ -132,6 +223,13 @@ class _FloorScreenState extends State<FloorScreen> {
   @override
   void didUpdateWidget(FloorScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      _retainCards([
+        for (final orders in widget.model.byStage.values)
+          for (final order in orders)
+            _cardIdOf(order),
+      ]);
+    }
     if (!identical(oldWidget.model, widget.model) ||
         oldWidget.now != widget.now) {
       _publishView();
@@ -154,6 +252,7 @@ class _FloorScreenState extends State<FloorScreen> {
 
   @override
   void dispose() {
+    _cards.clear();
     _view.dispose();
     super.dispose();
   }
@@ -162,6 +261,13 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget build(BuildContext context) {
     final model = widget.model;
     final state = widget.state;
+    if (state == StateKind.loading ||
+        state == StateKind.error ||
+        state == StateKind.unavailable ||
+        state == StateKind.unauthorized ||
+        state == StateKind.planned) {
+      _cards.clear();
+    }
 
     return Surface.flush(
       level: SurfaceLevel.bg,
@@ -930,6 +1036,11 @@ class _FloorScreenState extends State<FloorScreen> {
       (Stage.review, '04', 'Review'),
       (Stage.ready, '05', 'Ready'),
     ];
+    if (emptyOnly) {
+      _cards.clear();
+    } else {
+      _retainCards(_visibleCardIds(model));
+    }
     return [
       for (final (stage, ordinal, label) in stations)
         _bayFor(
@@ -954,34 +1065,24 @@ class _FloorScreenState extends State<FloorScreen> {
     final orders = emptyOnly
         ? const <FloorOrderSummary>[]
         : (model.byStage[stage] ?? const <FloorOrderSummary>[]);
+    final children = <Widget>[];
+    for (final order in orders) {
+      final id = _cardIdOf(order);
+      final view = _cardViewOf(model, order, openSheet: openSheet);
+      final cached = _cards[id];
+      final card = cached != null && cached.view == view
+          ? cached.widget
+          : _buildOrderCard(id, view);
+      if (cached == null || cached.view != view) {
+        _cards[id] = (view: view, widget: card);
+      }
+      children.add(card);
+    }
     return PipelineBay(
       ordinal: ordinal,
       label: label,
       count: orders.length,
-      children: [
-        for (final order in orders)
-          OrderCard(
-            code: order.code,
-            // The owner is part of the card's identity, not decoration
-            // (remote-studio F06): two daemons can hold work whose project
-            // roots read the same, and a decision card must say which one it
-            // is asking about.
-            project: '${order.projectName} · ${order.host}',
-            title: order.item.title.trim().isEmpty
-                ? order.item.id
-                : order.item.title.trim(),
-            status: _status(order.status),
-            doneSteps: order.doneSteps,
-            totalSteps: order.totalSteps,
-            progressLabel: order.progressLabel,
-            summaryLabel: order.summaryLabel,
-            summaryStatus: _status(order.summaryStatus),
-            selected:
-                model.selectedOrder?.item.id == order.item.id &&
-                model.selectedOrder?.host == order.host,
-            onTap: () => _selectOrder(order, openSheet: openSheet),
-          ),
-      ],
+      children: children,
     );
   }
 

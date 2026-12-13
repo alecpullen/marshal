@@ -12,6 +12,103 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import '../../model/support.dart';
 import '../../support/kit.dart';
 
+typedef _CardKey = (String host, String itemId);
+
+_CardKey _cardKey(OrderCard card) =>
+    (card.key! as ValueKey).value as _CardKey;
+
+Future<Map<_CardKey, OrderCard>> pumpCards(
+  WidgetTester tester,
+  FloorModel model, {
+  void Function(String host, String itemId)? onSelectOrder,
+}) async {
+  await pumpKit(
+    tester,
+    FloorScreen(
+      model: model,
+      now: DateTime.utc(2026, 11, 17, 12),
+      onSelectOrder: onSelectOrder,
+      onAttachTui: (_) {},
+    ),
+    width: 1440,
+    height: 900,
+  );
+  return {
+    for (final card in tester.widgetList<OrderCard>(find.byType(OrderCard)))
+      _cardKey(card): card,
+  };
+}
+
+FloorModel twoOrderFloor(String firstAsk) => buildFloorModel(
+  items: [
+    (
+      host: 'host-a',
+      item: factoryItem(
+        id: 'wo-a',
+        title: 'Alpha',
+        state: 'needs_input',
+        project: '/home/u/a',
+        decision: FactoryDecision.fromJson({
+          'id': 'dec-a',
+          'kind': 'recovery',
+          'question': firstAsk,
+          'reason': '',
+          'effectId': 'effect-a',
+          'createdAt': '2026-11-17T11:30:00Z',
+        }),
+      ),
+    ),
+    (
+      host: 'host-b',
+      item: factoryItem(
+        id: 'wo-b',
+        title: 'Neighbour',
+        state: 'ready',
+        project: '/home/u/b',
+      ),
+    ),
+  ],
+  independentAgents: const [],
+  hosts: const [],
+  needsYouCount: 0,
+  readyPullCount: 2,
+  selectedItemId: 'wo-b',
+);
+
+FloorModel duplicateIdFloor({required String newerHost}) => buildFloorModel(
+  items: [
+    (
+      host: 'host-a',
+      item: factoryItem(
+        id: 'wo-shared',
+        title: 'Shared item',
+        state: 'ready',
+        project: '/home/u/shared',
+        updatedAt: newerHost == 'host-a'
+            ? DateTime.utc(2026, 11, 17, 12)
+            : DateTime.utc(2026, 11, 17, 11),
+      ),
+    ),
+    (
+      host: 'host-b',
+      item: factoryItem(
+        id: 'wo-shared',
+        title: 'Shared item',
+        state: 'ready',
+        project: '/home/u/shared',
+        updatedAt: newerHost == 'host-b'
+            ? DateTime.utc(2026, 11, 17, 12)
+            : DateTime.utc(2026, 11, 17, 11),
+      ),
+    ),
+  ],
+  independentAgents: const [],
+  hosts: const [],
+  needsYouCount: 0,
+  readyPullCount: 2,
+  selectedItemId: 'wo-shared',
+);
+
 /// The smallest live-store wiring the Floor needs: rebuild its immutable
 /// model from the store whenever the store answers a read. The two counts are
 /// the inbox and pull counts a caller owns; membership changes never reset
@@ -166,6 +263,64 @@ void main() {
       health: health,
     );
   }
+
+  testWidgets('one update keeps neighbouring cards', (tester) async {
+    final floor = twoOrderFloor('First ask');
+    final first = await pumpCards(tester, floor);
+    final repeated = await pumpCards(tester, floor);
+
+    expect(repeated.length, 2);
+    for (final entry in first.entries) {
+      expect(repeated[entry.key], same(entry.value));
+    }
+
+    final changed = await pumpCards(tester, twoOrderFloor('Second ask'));
+    final changedKey = ('host-a', 'wo-a');
+    final neighbourKey = ('host-b', 'wo-b');
+    expect(changed[changedKey], isNot(same(first[changedKey])));
+    expect(changed[neighbourKey], same(first[neighbourKey]));
+  });
+
+  testWidgets('same ID on two hosts', (tester) async {
+    (String, String)? tapped;
+    final cards = await pumpCards(
+      tester,
+      duplicateIdFloor(newerHost: 'host-a'),
+      onSelectOrder: (host, id) => tapped = (host, id),
+    );
+    final hostAKey = ('host-a', 'wo-shared');
+    final hostBKey = ('host-b', 'wo-shared');
+
+    expect(cards.length, 2);
+    expect(cards[hostAKey]!.selected, isTrue);
+    expect(cards[hostBKey]!.selected, isFalse);
+
+    final hostBCard = find.byWidgetPredicate(
+      (widget) => widget is OrderCard && _cardKey(widget) == hostBKey,
+    );
+    await tester.ensureVisible(hostBCard);
+    await tester.tap(hostBCard);
+    await tester.pump();
+    expect(tapped, ('host-b', 'wo-shared'));
+  });
+
+  testWidgets('selection invalidates both cards', (tester) async {
+    final first = await pumpCards(
+      tester,
+      duplicateIdFloor(newerHost: 'host-a'),
+    );
+    final second = await pumpCards(
+      tester,
+      duplicateIdFloor(newerHost: 'host-b'),
+    );
+    final hostAKey = ('host-a', 'wo-shared');
+    final hostBKey = ('host-b', 'wo-shared');
+
+    expect(second[hostAKey], isNot(same(first[hostAKey])));
+    expect(second[hostBKey], isNot(same(first[hostBKey])));
+    expect(second[hostAKey]!.selected, isFalse);
+    expect(second[hostBKey]!.selected, isTrue);
+  });
 
   testWidgets('renders all 5 pipeline bays, worker rack and inspector', (
     tester,

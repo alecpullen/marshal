@@ -374,6 +374,30 @@ void main() {
       expect(holder.status, ThreadStatus.running);
     });
 
+    // The disk floor holds a spawn back the way the lane gate does, so an
+    // order it stops is waiting, not running: no worker was started for it.
+    test('an order the disk floor holds back is waiting and not running', () {
+      final waiting = queued(
+        'item-2',
+        title: 'Reclaim checkouts',
+        state: 'reviewing',
+      );
+      final model = project([
+        row(queued('item-1', state: 'implementing'), rank: 'a0', lane: true),
+        row(waiting, rank: 'a1', waiting: 'disk'),
+      ]);
+
+      final order = model.allOrders.firstWhere((o) => o.item.id == 'item-2');
+      expect(order.status, ThreadStatus.idle);
+      expect(order.summaryLabel, 'Waiting for disk');
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+        reason: 'no step of an order the floor holds back is running',
+      );
+      expect(model.queue.single.reason, 'Waiting for disk');
+    });
+
     test('the queue draws needs between orders, layered by what they need', () {
       final base = queued('item-1', title: 'Base order', state: 'ready');
       final stacked = queued('item-2', needs: ['item-1']);

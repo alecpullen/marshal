@@ -108,7 +108,9 @@ it costs today.
 
 ### R2. A turn and its asks survive a reconnect
 
-**Status: planned.**
+**Status: partially implemented.** The agent side — held asks, durable turns
+and the `session/turn` read — has shipped. The bridge-side pickup and the
+factory's turn recording and `Collect` have not.
 
 Today a closed connection fails every outbound request
 (`Server.shutdown`, `internal/acp/server.go`), so an approval or a question
@@ -116,27 +118,43 @@ pending at the restart is answered as a failure. And a turn's result is the
 response to one long `session/prompt` request, which belongs to the connection
 that sent it.
 
-- **Outbound asks wait for the next connection.** On a listening agent, a
-  permission request or question pending when the connection closes stays
-  pending. The next connection receives it again, under a new request ID,
-  with the same tool call ID, and its answer settles the original wait.
-  The rule that permission waits are unbounded still holds.
-- **The turn can be asked about.** A new `session/turn` read reports, for a
-  session: whether a turn is running, its turn ID, and for the last finished
-  turn its ID, stop reason and final message. It is a read, served to any
-  connection, like `session/stack`.
-- **The bridge picks up a running turn.** On reattach, `Registry` asks each
-  session it follows for its turn. A running turn is shown as running in the
-  fleet and the Studio, and the bridge waits for the turn's end notification
-  to the new connection.
-- **The factory collects a handed-over turn.** At dispatch the journal
-  records the turn the step started (its ID, from the first `session/turn`
-  after the prompt is admitted) and the pre-turn facts `Execute` reads from
-  the stack before the prompt. After a restart, a step whose turn is still
-  running stays in flight. A step whose turn finished while no daemon was
-  connected is completed from that turn's final message, exactly as `Execute`
-  would have completed it. Only a turn that cannot be found is uncertain, as
-  every in-flight step is today.
+- **Outbound asks wait for the next connection.** *Implemented.* On a
+  listening agent, a permission request or question pending when the connection
+  closes stays pending in the host (`askHub`, `internal/acp/asks.go`). The next
+  connection receives it again, under a new request ID, with the same tool call
+  ID, and its answer settles the original wait. The rule that permission waits
+  are unbounded still holds, and a session cancel drains a held ask exactly as
+  it drains an ordinary one. A stdio agent keeps today's behaviour: its
+  connection is its life.
+- **The turn outlives the connection.** *Implemented, and this was missing from
+  the design as drafted.* A handler's context is cancelled when its connection
+  closes, so a turn could not previously survive a hangup at all. A listening
+  agent's `session/prompt` now runs on the process lifetime
+  (`WithDurableHandlers`), and the connection's teardown neither cancels nor
+  waits for it.
+- **The turn can be asked about.** *Implemented.* `session/turn` reports, for a
+  session: whether a turn is running, its ID, when it started and whether it is
+  held, and for the last finished turn its ID, stop reason, final message and
+  stack position. It is a read, served to any connection, like `session/stack`.
+  Turn IDs are the session's own stop-group identity, so they are stable across
+  a reconnect.
+- **A turn's end reaches the next connection.** *Implemented.* A turn that ends
+  after the connection that sent its prompt closed announces its end as a
+  `session/update` of kind `turn_end`, carrying the turn ID and stop reason, to
+  whichever connection the host serves now. A turn that ends on its own
+  connection announces nothing: its `session/prompt` response already said so.
+- **The bridge picks up a running turn.** *Not implemented.* On reattach,
+  `Registry` should ask each session it follows for its turn. A running turn
+  should show as running in the fleet and the Studio, and the bridge should
+  wait for the turn's end notification to the new connection.
+- **The factory collects a handed-over turn.** *Not implemented.* At dispatch
+  the journal should record the turn the step started (its ID, from the first
+  `session/turn` after the prompt is admitted) and the pre-turn facts `Execute`
+  reads from the stack before the prompt. After a restart, a step whose turn is
+  still running should stay in flight. A step whose turn finished while no
+  daemon was connected should be completed from that turn's final message,
+  exactly as `Execute` would have completed it. Only a turn that cannot be
+  found stays uncertain, as every in-flight step is today.
 
 ### R3. A compatible pair hands over instead of draining
 

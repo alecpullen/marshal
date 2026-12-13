@@ -108,9 +108,7 @@ it costs today.
 
 ### R2. A turn and its asks survive a reconnect
 
-**Status: partially implemented.** The agent side — held asks, durable turns
-and the `session/turn` read — has shipped. The bridge-side pickup and the
-factory's turn recording and `Collect` have not.
+**Status: implemented.**
 
 Today a closed connection fails every outbound request
 (`Server.shutdown`, `internal/acp/server.go`), so an approval or a question
@@ -143,18 +141,23 @@ that sent it.
   `session/update` of kind `turn_end`, carrying the turn ID and stop reason, to
   whichever connection the host serves now. A turn that ends on its own
   connection announces nothing: its `session/prompt` response already said so.
-- **The bridge picks up a running turn.** *Not implemented.* On reattach,
-  `Registry` should ask each session it follows for its turn. A running turn
-  should show as running in the fleet and the Studio, and the bridge should
-  wait for the turn's end notification to the new connection.
-- **The factory collects a handed-over turn.** *Not implemented.* At dispatch
-  the journal should record the turn the step started (its ID, from the first
-  `session/turn` after the prompt is admitted) and the pre-turn facts `Execute`
-  reads from the stack before the prompt. After a restart, a step whose turn is
-  still running should stay in flight. A step whose turn finished while no
-  daemon was connected should be completed from that turn's final message,
-  exactly as `Execute` would have completed it. Only a turn that cannot be
-  found stays uncertain, as every in-flight step is today.
+- **The bridge picks up a running turn.** *Implemented.* On a (re)attach,
+  `Registry.resumeTurns` asks each session it follows for its turn
+  (`session/turn`). A running turn is adopted — busy, counted by the fleet and
+  the drain, and shown as running in the Studio — without being claimed as the
+  bridge's own prompt, so the agent's `turn_end` update ends it. A held ask is
+  parked again rather than denied while the registry is reattaching, so the
+  approval the agent kept is shown again and answerable.
+- **The factory collects a handed-over turn.** *Implemented.* At dispatch
+  `Execute` and `Continue` journal the turn the step started (`TurnID`, from
+  `session/turn` right after the prompt is admitted) and the pre-turn facts they
+  read (`PreTurn`: the last final's identity, the stack's length, and the
+  children it already showed). After a restart `reconcile` hands such an effect
+  to `factoryWorkers.Collect`, which waits for a turn still running, completes a
+  turn that finished, and leaves the step uncertain only when the turn cannot be
+  found or a different one is running. `Collect` and `Execute` share one
+  completion tail, so a collected step reaches the same outcome its own
+  dispatcher would have.
 
 ### R3. A compatible pair hands over instead of draining
 

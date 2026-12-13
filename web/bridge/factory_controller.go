@@ -514,8 +514,16 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time, continued b
 		}
 		// The choice the person made is the closure having been dealt with too
 		// (factoryApplyDeliveryChoice): the question is raised only while neither
-		// an answer nor any other decision holds the item.
-		if i.Decision == nil && i.Delivery == nil {
+		// an answer nor any other decision holds the item. The answer covers the
+		// merge it was asked about, not every merge after it: a new_pr record
+		// names the branch the continued work stands on, and the pull request on
+		// that branch is a new one's, so the person is asked again. The merge the
+		// record answered is on the branch the work left, already journalled when
+		// the question was raised, and is not asked about again. The branch tells
+		// them apart once the merge is journalled, so the question is still asked
+		// on a later pass when an effect in flight made this one record the merge
+		// and wait.
+		if i.Decision == nil && (i.Delivery == nil || i.Delivery.Branch != "" && p.HeadRef == i.Delivery.Branch) {
 			factoryDecision(i, "delivery_decision", fmt.Sprintf("the completion merged delivery pull request #%d; decide what the continued run does next", p.Number), now)
 		}
 		return
@@ -594,6 +602,18 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 	// own making: recording it here keeps the link current with what the
 	// observation confirmed, and changes nothing about its ownership.
 	factoryAssociateDelivery(&i, observed, now)
+	// The effects observe the item's newest recorded pull request by number
+	// (factory_effects.go Observe), so a merged pull request a new_pr delivery
+	// choice left behind on the old branch is reported for the new branch too.
+	// It is not the item's own (factoryPROnBranch) and its closure is already
+	// in the journal (factoryClosureRecorded), so there is nothing to close and
+	// nothing to ask: the derivation reads the observation as holding no pull
+	// request of the item's own, and the new branch is seeded and given a pull
+	// request of its own exactly as a first run's is. An item whose pull request
+	// is on its branch never matches this, so nothing below changes for it.
+	if observed.PR != nil && len(i.PRs) > 0 && !factoryPROnBranch(i) && factoryClosureRecorded(i, *observed.PR) {
+		observed.PR = nil
+	}
 	if len(i.PRs) > 0 && observed.PR != nil && (observed.PR.State == "closed" || observed.PR.State == "merged") && i.State != "closed" && i.State != "stopping" {
 		factoryBeginClosure(&i, *observed.PR, now, factoryDeliveryMergeContinued(i, *observed.PR))
 		return i, nil, nil

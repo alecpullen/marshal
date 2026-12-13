@@ -209,13 +209,11 @@ class _FloorScreenState extends State<FloorScreen> {
 
   static String _openKey(String host, String agentId) => '$host/$agentId';
 
-  _CardId _cardIdOf(FloorOrderSummary order) =>
-      (order.host, order.item.id);
+  _CardId _cardIdOf(FloorOrderSummary order) => (order.host, order.item.id);
 
   List<_CardId> _visibleCardIds(FloorModel model) => [
     for (final orders in model.byStage.values)
-      for (final order in orders)
-        _cardIdOf(order),
+      for (final order in orders) _cardIdOf(order),
   ];
 
   void _retainCards(Iterable<_CardId> ids) {
@@ -228,7 +226,8 @@ class _FloorScreenState extends State<FloorScreen> {
     FloorOrderSummary order, {
     required bool openSheet,
   }) {
-    final selected = model.selectedOrder != null &&
+    final selected =
+        model.selectedOrder != null &&
         model.selectedOrder!.host == order.host &&
         model.selectedOrder!.item.id == order.item.id;
     return (
@@ -296,8 +295,7 @@ class _FloorScreenState extends State<FloorScreen> {
     if (!identical(oldWidget.model, widget.model)) {
       _retainCards([
         for (final orders in widget.model.byStage.values)
-          for (final order in orders)
-            _cardIdOf(order),
+          for (final order in orders) _cardIdOf(order),
       ]);
     }
     if (!identical(oldWidget.model, widget.model) ||
@@ -944,7 +942,9 @@ class _FloorScreenState extends State<FloorScreen> {
     await Sheet.show<void>(
       context,
       Sheet(
-        title: paused ? _FactoryPauseSheet.resumeTitle : _FactoryPauseSheet.pauseTitle,
+        title: paused
+            ? _FactoryPauseSheet.resumeTitle
+            : _FactoryPauseSheet.pauseTitle,
         child: _FactoryPauseSheet(paused: paused, send: send),
       ),
     );
@@ -960,7 +960,12 @@ class _FloorScreenState extends State<FloorScreen> {
     final e = Ember.of(context);
     final resume = widget.onResume;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, Space.s8),
+      padding: const EdgeInsets.fromLTRB(
+        Space.s16,
+        Space.s8,
+        Space.s16,
+        Space.s8,
+      ),
       child: Box(
         tone: BoxTone.attention,
         child: Row(
@@ -1747,7 +1752,10 @@ class _FactoryPauseSheetState extends State<_FactoryPauseSheet> {
           spacing: Space.s8,
           runSpacing: Space.s8,
           children: [
-            Btn.primary(_sending ? 'Sending…' : label, onTap: _sending ? null : _send),
+            Btn.primary(
+              _sending ? 'Sending…' : label,
+              onTap: _sending ? null : _send,
+            ),
             Btn('Cancel', onTap: () => Navigator.of(context).maybePop()),
           ],
         ),

@@ -168,8 +168,16 @@ class FactoryStore extends ChangeNotifier {
   /// What the bridge last said about each implementer's committed plan tasks,
   /// by host and item, with the worker that answered, the item version and the
   /// time it was read at.
-  final _progress = <String,
-      ({String agentId, int version, DateTime at, FactoryWorkerProgress? read})>{};
+  final _progress =
+      <
+        String,
+        ({
+          String agentId,
+          int version,
+          DateTime at,
+          FactoryWorkerProgress? read,
+        })
+      >{};
 
   /// The one progress scheduler drains hinted keys first, then the background
   /// scan. A request arriving during a drain leaves a rescan flag rather than
@@ -448,9 +456,7 @@ class FactoryStore extends ChangeNotifier {
           ? start + _flightBatch
           : owners.length;
       final batch = owners.sublist(start, end);
-      await Future.wait([
-        for (final owner in batch) _readFlight(owner, route),
-      ]);
+      await Future.wait([for (final owner in batch) _readFlight(owner, route)]);
       if (_disposed) return;
     }
     if (route != _FactoryRead.items) return;
@@ -985,7 +991,8 @@ class FactoryStore extends ChangeNotifier {
     }
     final cacheKey = _key(owner.name, itemId);
     final held = _progress[cacheKey];
-    final changed = held?.agentId != key.$3 ||
+    final changed =
+        held?.agentId != key.$3 ||
         held?.read?.known != read?.known ||
         !listEquals(held?.read?.tasksDone, read?.tasksDone);
     // A quiet worker still moves the reading time: freshness is about when
@@ -1559,12 +1566,7 @@ class FactoryStore extends ChangeNotifier {
   /// it when the list has not seen it. A write that carries its owner and
   /// generation is kept only while that host and command are still current;
   /// an older item version never replaces a newer one either.
-  bool _apply(
-    String host,
-    FactoryItem item, {
-    Host? owner,
-    int? generation,
-  }) {
+  bool _apply(String host, FactoryItem item, {Host? owner, int? generation}) {
     if (owner != null &&
         generation != null &&
         !_isCurrentWrite(owner, generation)) {
@@ -1608,12 +1610,14 @@ class FactoryStore extends ChangeNotifier {
     if (pending != null && !next.isBefore(pending)) return;
     _nextPollAt = next;
     final epoch = _pollEpoch;
-    unawaited(_wait(delay).then((_) {
-      if (_disposed || epoch != _pollEpoch) return;
-      if (_nextPollAt != next) return;
-      _nextPollAt = null;
-      unawaited(refresh());
-    }));
+    unawaited(
+      _wait(delay).then((_) {
+        if (_disposed || epoch != _pollEpoch) return;
+        if (_nextPollAt != next) return;
+        _nextPollAt = null;
+        unawaited(refresh());
+      }),
+    );
   }
 
   String _requestID() =>
@@ -1833,8 +1837,7 @@ class FactoryStore extends ChangeNotifier {
     }
     _fetching.remove(key);
     if (_disposed) return;
-    if (!_isCurrentOwner(owner) ||
-        generation != _membershipGeneration(owner)) {
+    if (!_isCurrentOwner(owner) || generation != _membershipGeneration(owner)) {
       // A snapshot started after this read may already have applied the
       // version it asked for. That is the coalesced reconciliation; asking
       // again for the same version would make one burst into two list reads.
@@ -1925,9 +1928,11 @@ class FactoryStore extends ChangeNotifier {
       wiring.reconcile = null;
       if (_disposed || !_isLiveHost(owner)) return;
       if (!identical(_streams[owner], wiring)) return;
-      unawaited(refresh(owner.name).whenComplete(() {
-        if (identical(_streams[owner], wiring)) wiring.reconciling = false;
-      }));
+      unawaited(
+        refresh(owner.name).whenComplete(() {
+          if (identical(_streams[owner], wiring)) wiring.reconciling = false;
+        }),
+      );
     });
   }
 
@@ -2121,9 +2126,12 @@ class FactoryStore extends ChangeNotifier {
 
 /// The one factory reader on a host's shared fleet stream.
 class _FactoryStreamWiring {
-  _FactoryStreamWiring({required this.events, required this.gaps, required this.state})
-    : streamState = state.value,
-      liveSeen = state.value == StreamState.live;
+  _FactoryStreamWiring({
+    required this.events,
+    required this.gaps,
+    required this.state,
+  }) : streamState = state.value,
+       liveSeen = state.value == StreamState.live;
 
   final StreamSubscription<StreamEvent> events;
   final StreamSubscription<void> gaps;

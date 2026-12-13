@@ -14,8 +14,7 @@ import '../../support/kit.dart';
 
 typedef _CardKey = (String host, String itemId);
 
-_CardKey _cardKey(OrderCard card) =>
-    (card.key! as ValueKey).value as _CardKey;
+_CardKey _cardKey(OrderCard card) => (card.key! as ValueKey).value as _CardKey;
 
 Map<String, PipelineBay> _baysByLabel(WidgetTester tester) => {
   for (final bay in tester.widgetList<PipelineBay>(find.byType(PipelineBay)))
@@ -29,7 +28,9 @@ List<_CardKey> _orderIds(PipelineBay bay) => [
 int _replacedBayCount(
   Map<String, PipelineBay> before,
   Map<String, PipelineBay> after,
-) => after.entries.where((entry) => !identical(before[entry.key], entry.value)).length;
+) => after.entries
+    .where((entry) => !identical(before[entry.key], entry.value))
+    .length;
 
 Future<Map<String, PipelineBay>> _pumpBays(
   WidgetTester tester,
@@ -56,40 +57,53 @@ FloorModel fiveStageFloor({
   const host = 'studio-box';
   const project = '/home/u/marshal';
   final now = DateTime.utc(2026, 11, 17, 12);
-  FactoryItem item(
-    String id,
-    String title,
-    String state,
-    DateTime updatedAt,
-  ) => factoryItem(
-    id: id,
-    title: title,
-    state: state,
-    project: project,
-    updatedAt: updatedAt,
-  );
+  FactoryItem item(String id, String title, String state, DateTime updatedAt) =>
+      factoryItem(
+        id: id,
+        title: title,
+        state: state,
+        project: project,
+        updatedAt: updatedAt,
+      );
   return buildFloorModel(
     items: [
       (
         host: host,
-        item: item('wo-plan', 'Plan item', 'draft', now.subtract(const Duration(minutes: 40))),
+        item: item(
+          'wo-plan',
+          'Plan item',
+          'draft',
+          now.subtract(const Duration(minutes: 40)),
+        ),
       ),
       (
         host: host,
-        item: item('wo-impl', 'Implement item', implementState, now.subtract(const Duration(minutes: 30))),
+        item: item(
+          'wo-impl',
+          'Implement item',
+          implementState,
+          now.subtract(const Duration(minutes: 30)),
+        ),
       ),
       (
         host: host,
-        item: item('wo-check', 'Checks item', 'checking', now.subtract(const Duration(minutes: 20))),
+        item: item(
+          'wo-check',
+          'Checks item',
+          'checking',
+          now.subtract(const Duration(minutes: 20)),
+        ),
       ),
       (
         host: host,
-        item: item('wo-rev', 'Review item', 'reviewing', now.subtract(const Duration(minutes: 10))),
+        item: item(
+          'wo-rev',
+          'Review item',
+          'reviewing',
+          now.subtract(const Duration(minutes: 10)),
+        ),
       ),
-      (
-        host: host,
-        item: item('wo-ready', 'Ready item', 'ready', now),
-      ),
+      (host: host, item: item('wo-ready', 'Ready item', 'ready', now)),
     ],
     independentAgents: const [],
     hosts: [
@@ -110,7 +124,7 @@ FloorModel fiveStageFloor({
   );
 }
 
-Future<Map<_CardKey, OrderCard>> pumpCards(
+Future<Map<_CardKey, OrderCard>> _pumpCards(
   WidgetTester tester,
   FloorModel model, {
   void Function(String host, String itemId)? onSelectOrder,
@@ -359,15 +373,15 @@ void main() {
 
   testWidgets('one update keeps neighbouring cards', (tester) async {
     final floor = twoOrderFloor('First ask');
-    final first = await pumpCards(tester, floor);
-    final repeated = await pumpCards(tester, floor);
+    final first = await _pumpCards(tester, floor);
+    final repeated = await _pumpCards(tester, floor);
 
     expect(repeated.length, 2);
     for (final entry in first.entries) {
       expect(repeated[entry.key], same(entry.value));
     }
 
-    final changed = await pumpCards(tester, twoOrderFloor('Second ask'));
+    final changed = await _pumpCards(tester, twoOrderFloor('Second ask'));
     final changedKey = ('host-a', 'wo-a');
     final neighbourKey = ('host-b', 'wo-b');
     expect(changed[changedKey], isNot(same(first[changedKey])));
@@ -436,7 +450,7 @@ void main() {
 
   testWidgets('same ID on two hosts', (tester) async {
     (String, String)? tapped;
-    final cards = await pumpCards(
+    final cards = await _pumpCards(
       tester,
       duplicateIdFloor(newerHost: 'host-a'),
       onSelectOrder: (host, id) => tapped = (host, id),
@@ -458,11 +472,11 @@ void main() {
   });
 
   testWidgets('selection invalidates both cards', (tester) async {
-    final first = await pumpCards(
+    final first = await _pumpCards(
       tester,
       duplicateIdFloor(newerHost: 'host-a'),
     );
-    final second = await pumpCards(
+    final second = await _pumpCards(
       tester,
       duplicateIdFloor(newerHost: 'host-b'),
     );
@@ -1263,8 +1277,7 @@ void main() {
     // host chip pulses, so nothing here settles.
     await tester.tap(
       find.byWidgetPredicate(
-        (widget) =>
-            widget is IconBtn && widget.tooltip == 'More floor actions',
+        (widget) => widget is IconBtn && widget.tooltip == 'More floor actions',
       ),
     );
     await tester.pump();
@@ -1569,10 +1582,7 @@ void main() {
               unpushedKnown: false,
               observedAt: '2026-11-17T09:45:00Z',
               waitingSince: '2026-11-17T09:45:00Z',
-              held: const FactoryHold(
-                reason: 'daemon_update',
-                step: 'review',
-              ),
+              held: const FactoryHold(reason: 'daemon_update', step: 'review'),
             ),
           },
         ),
@@ -1599,11 +1609,7 @@ void main() {
     });
     await pumpKit(
       tester,
-      _LiveFactoryFloor(
-        store: factory,
-        now: now,
-        selectedItemId: 'wo-impl',
-      ),
+      _LiveFactoryFloor(store: factory, now: now, selectedItemId: 'wo-impl'),
       width: 1440,
       height: 900,
     );

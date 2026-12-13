@@ -87,24 +87,20 @@ class _QueueMemoryTransport implements Transport {
     required this.now,
     List<FactoryItem> items = const [],
     FactoryQueueStatus? queue,
-    List<FactoryQueueStatus>? queueReplies,
-    Duration Function(int read)? queueDelayFor,
-    FakeReply? Function(int read)? queueReplyFor,
-    FakeReply Function(Request request)? commandReplyFor,
+    this.queueReplies,
+    this.queueDelayFor,
+    this.queueReplyFor,
+    this.commandReplyFor,
   }) : _items = List.of(items),
-       _queue = queue ?? _emptyQueueStatus(),
-       _queueReplies = queueReplies,
-       _queueDelayFor = queueDelayFor,
-       _queueReplyFor = queueReplyFor,
-       _commandReplyFor = commandReplyFor;
+       _queue = queue ?? _emptyQueueStatus();
 
   final DateTime Function() now;
   List<FactoryItem> _items;
   final FactoryQueueStatus _queue;
-  final List<FactoryQueueStatus>? _queueReplies;
-  final Duration Function(int read)? _queueDelayFor;
-  final FakeReply? Function(int read)? _queueReplyFor;
-  final FakeReply Function(Request request)? _commandReplyFor;
+  final List<FactoryQueueStatus>? queueReplies;
+  final Duration Function(int read)? queueDelayFor;
+  final FakeReply? Function(int read)? queueReplyFor;
+  final FakeReply Function(Request request)? commandReplyFor;
   final List<DateTime> queueReads = [];
   final List<Request> commandRequests = [];
   int _activeQueueReads = 0;
@@ -132,7 +128,7 @@ class _QueueMemoryTransport implements Transport {
       case '/api/factory/queue':
         return _queueReply();
       default:
-        final reply = _commandReplyFor?.call(request);
+        final reply = commandReplyFor?.call(request);
         if (reply != null) {
           commandRequests.add(request);
           final delay = reply.delay ?? Duration.zero;
@@ -155,9 +151,9 @@ class _QueueMemoryTransport implements Transport {
       maxConcurrentQueueReads = _activeQueueReads;
     }
     try {
-      final scripted = _queueReplyFor?.call(read);
+      final scripted = queueReplyFor?.call(read);
       final delay =
-          scripted?.delay ?? _queueDelayFor?.call(read) ?? Duration.zero;
+          scripted?.delay ?? queueDelayFor?.call(read) ?? Duration.zero;
       if (delay > Duration.zero) await Future<void>.delayed(delay);
       if (scripted != null) {
         return Response(
@@ -166,7 +162,7 @@ class _QueueMemoryTransport implements Transport {
           body: scripted.body,
         );
       }
-      final replies = _queueReplies;
+      final replies = queueReplies;
       final status = replies == null || replies.isEmpty
           ? _queue
           : replies[read < replies.length ? read : replies.length - 1];
@@ -186,12 +182,8 @@ class _QueueMemoryTransport implements Transport {
   );
 }
 
-FactoryQueueStatus _emptyQueueStatus() => FactoryQueueStatus(
-  lanes: 2,
-  held: 0,
-  items: const [],
-  paused: false,
-);
+FactoryQueueStatus _emptyQueueStatus() =>
+    FactoryQueueStatus(lanes: 2, held: 0, items: const [], paused: false);
 
 FactoryQueueStatus _queueState(
   List<Map<String, Object?>> items, {
@@ -275,14 +267,13 @@ _QueueTimeFixture _startQueueFixture(
       for (final entry in clients.entries)
         HostSpec(name: entry.key, kind: HostKind.local, client: entry.value),
     ],
-    fleetFor:
-        (client) => EventStream(
-          transportsByClient[client]!,
-          '/api/events',
-          now: clock.now,
-          // A parked wait keeps the fleet stream from opening a timer.
-          wait: (_) => Completer<void>().future,
-        ),
+    fleetFor: (client) => EventStream(
+      transportsByClient[client]!,
+      '/api/events',
+      now: clock.now,
+      // A parked wait keeps the fleet stream from opening a timer.
+      wait: (_) => Completer<void>().future,
+    ),
   );
   unawaited(registry.discover());
   async.flushMicrotasks();
@@ -777,9 +768,12 @@ void main() {
 
     test('continuous changes cannot starve the queue', () {
       fakeAsync((async) {
-        final fixture = _startQueueFixture(async, items: {
-          'local': [item(id: 'item-1')],
-        });
+        final fixture = _startQueueFixture(
+          async,
+          items: {
+            'local': [item(id: 'item-1')],
+          },
+        );
         try {
           expect(fixture.readOffsets, [0]);
 
@@ -911,8 +905,9 @@ void main() {
           fixture.clock.advance(async, 40);
           unawaited(fixture.queue.move('item-1'));
           async.flushMicrotasks();
-          final move = fixture.localTransport.commandRequests.single.body
-              as Map<String, dynamic>;
+          final move =
+              fixture.localTransport.commandRequests.single.body
+                  as Map<String, dynamic>;
           expect(move['expectedVersion'], 1);
 
           fixture.clock.advance(async, 120);
@@ -927,8 +922,9 @@ void main() {
           // store's older copy: the failed read did not clear the receipt.
           unawaited(fixture.queue.setEdges('item-1'));
           async.flushMicrotasks();
-          final edges = fixture.localTransport.commandRequests.last.body
-              as Map<String, dynamic>;
+          final edges =
+              fixture.localTransport.commandRequests.last.body
+                  as Map<String, dynamic>;
           expect(edges['expectedVersion'], 2);
           expect(fixture.queue.failure, contains('queue is down'));
         } finally {
@@ -939,15 +935,16 @@ void main() {
 
     test('dispose cancels waiting window', () {
       fakeAsync((async) {
-        final fixture = _startQueueFixture(async, items: {
-          'local': [item(id: 'item-1')],
-        });
+        final fixture = _startQueueFixture(
+          async,
+          items: {
+            'local': [item(id: 'item-1')],
+          },
+        );
         try {
           expect(fixture.readOffsets, [0]);
           fixture.clock.advance(async, 20);
-          fixture.localTransport.setItems([
-            item(id: 'item-1', version: 2),
-          ]);
+          fixture.localTransport.setItems([item(id: 'item-1', version: 2)]);
           unawaited(fixture.factory.refresh('local'));
           async.flushMicrotasks();
 
@@ -966,14 +963,10 @@ void main() {
             'local': [item(id: 'item-1')],
           },
           queueReplies: [
-            _queueState([
-              entry('item-1', rank: 'a0', lane: true),
-            ], held: 1),
+            _queueState([entry('item-1', rank: 'a0', lane: true)], held: 1),
           ],
           queueReplyFor: (read) => read == 1
-              ? _queueFailure(
-                  delay: const Duration(milliseconds: 100),
-                )
+              ? _queueFailure(delay: const Duration(milliseconds: 100))
               : null,
         );
         var notices = 0;
@@ -1002,10 +995,13 @@ void main() {
 
     test('unchanged and other-host notifications stay quiet', () {
       fakeAsync((async) {
-        final fixture = _startQueueFixture(async, items: {
-          'local': [item(id: 'item-1')],
-          'other': [item(id: 'other-1')],
-        });
+        final fixture = _startQueueFixture(
+          async,
+          items: {
+            'local': [item(id: 'item-1')],
+            'other': [item(id: 'other-1')],
+          },
+        );
         try {
           expect(fixture.readOffsets, [0]);
 

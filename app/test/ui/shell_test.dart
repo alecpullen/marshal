@@ -145,15 +145,7 @@ _ShellCardId _shellCardId(OrderCard card) =>
 List<OrderCard> _shellCards(WidgetTester tester) =>
     tester.widgetList<OrderCard>(find.byType(OrderCard)).toList();
 
-Map<String, PipelineBay> _shellBays(WidgetTester tester) => {
-  for (final bay in tester.widgetList<PipelineBay>(find.byType(PipelineBay)))
-    bay.label: bay,
-};
-
-Future<void> _sendQuietDelta(
-  WidgetTester tester,
-  ModelFixture fixture,
-) async {
+Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
   fixture.delta('local', {
     'kind': 'activity',
     'sessionId': 'not-a-worker',
@@ -195,15 +187,9 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
   await tester.runAsync(() => factory.refresh('local'));
   final asks = inbox.InboxModel(fixture.store, client: fixture.clientFor);
   addTearDown(asks.dispose);
-  final studio = Studio(
-    store: fixture.store,
-    inbox: asks,
-    factory: factory,
-  );
+  final studio = Studio(store: fixture.store, inbox: asks, factory: factory);
 
-  await tester.pumpWidget(
-    EmberApp(brightness: Brightness.light, home: studio),
-  );
+  await tester.pumpWidget(EmberApp(brightness: Brightness.light, home: studio));
   await settle(tester);
   await tester.runAsync(() async {
     await eventually(
@@ -2373,9 +2359,7 @@ void main() {
     final studio = wired.studio;
 
     Future<void> repump(Brightness brightness) async {
-      await tester.pumpWidget(
-        EmberApp(brightness: brightness, home: studio),
-      );
+      await tester.pumpWidget(EmberApp(brightness: brightness, home: studio));
       await tester.pump();
     }
 
@@ -2409,8 +2393,9 @@ void main() {
       final floor = tester.widget<FloorScreen>(find.byType(FloorScreen));
       final selected = floor.model.selectedOrder?.item.id;
       expect(selected, isNotNull);
-      final selectedCards =
-          _shellCards(tester).where((card) => card.selected).toList();
+      final selectedCards = _shellCards(tester)
+          .where((card) => card.selected)
+          .toList();
       expect(selectedCards, hasLength(1));
       expect(_shellCardId(selectedCards.single).$2, selected);
       if (docked) {

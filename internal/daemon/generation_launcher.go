@@ -130,9 +130,20 @@ func ActivationEntry(entry LaunchEntry, studioDir string) LaunchEntry {
 	return entry
 }
 
-// activationArgs is the candidate's argv with --studio-dir pinned to studioDir.
-// An argument list that already names one keeps it: that is the unit's own
-// setting, and the daemon that is retiring has no better claim to it.
+// PinStudioDir is args with --studio-dir pinned to studioDir when they name
+// none. An argument list that already names one keeps it: that is the unit's
+// own setting, and the daemon that is retiring has no better claim to it.
+//
+// A managed unit runs webbridge from a staged pair's private directory, which
+// holds no Studio beside it, so both restarts pin the origin the retiring
+// daemon resolved: the activation through the stable launcher, and the
+// re-execution of a running build.
+func PinStudioDir(args []string, studioDir string) []string {
+	return activationArgs(args, studioDir)
+}
+
+// activationArgs is PinStudioDir: the candidate's argv with --studio-dir
+// pinned to studioDir.
 func activationArgs(args []string, studioDir string) []string {
 	out := append([]string(nil), args...)
 	if strings.TrimSpace(studioDir) == "" {

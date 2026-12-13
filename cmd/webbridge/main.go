@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -528,8 +529,14 @@ func envOr(name, def string) string {
 	return def
 }
 
-// errReexec is run's answer when the daemon is to re-execute itself (decision 2).
-type errReexec struct{ path string }
+// errReexec is run's answer when the daemon is to re-execute itself (decision
+// 2). argv is the arguments the new process is started with — the installed
+// unit's, when they can be used (R9) — and nil keeps the arguments this
+// process was started with.
+type errReexec struct {
+	path string
+	argv []string
+}
 
 func (e *errReexec) Error() string { return e.path + ": re-execute requested" }
 
@@ -850,13 +857,86 @@ func activationEntry(cfg config, args []string, studioDir string) (daemon.Launch
 	if err != nil {
 		return daemon.LaunchEntry{}, false, fmt.Errorf("webbridge: the activation cannot name the program it retires: %w", err)
 	}
+	// The unit's arguments win when they can be used (R9): a flag an operator
+	// changed there then applies at this activation, with no service-manager
+	// restart that would end every agent. Everything the restart itself owns —
+	// the Studio this daemon pinned, and the pair's host marshal — is set below
+	// and by the launcher, as it always was.
+	serviceArgs := append([]string{own}, args...)
+	if installed, ierr := installedServiceArgs(dir); ierr != nil {
+		slog.Default().Warn("webbridge: the activation keeps the arguments this daemon was started with", "reason", ierr)
+	} else {
+		serviceArgs = installed
+	}
 	entry := daemon.LaunchEntry{
 		Dir:      dir,
 		StateDir: cfg.stateDir,
 		Log:      filepath.Join(dir, "webbridge.log"),
-		Args:     append([]string{own}, args...),
+		Args:     serviceArgs,
 	}
 	return daemon.ActivationEntry(entry, studioDir), true, nil
+}
+
+// installedServiceArgs answers the service arguments the instance's installed
+// unit passes webbridge, when a restart can use them (R9 decisions 1-3).
+//
+// The unit is read from the daemon's own directory, so this process does not
+// have to know which instance it was installed as, and the arguments are
+// checked against this build's own flag set before a restart commits to them: a
+// typo in the unit cannot take the daemon down at the next deploy. An error
+// means the restart keeps the arguments it already has, and says why.
+func installedServiceArgs(dir string) ([]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("no home directory to read the installed unit from: %w", err)
+	}
+	args, err := daemon.InstalledServiceArgs(runtime.GOOS, home, dir)
+	if err != nil {
+		return nil, err
+	}
+	// The first argument is the program; the flags start after it.
+	if _, perr := parseConfig(args[1:], io.Discard); perr != nil {
+		return nil, fmt.Errorf("the unit's arguments are not ones this build accepts: %w", perr)
+	}
+	return args, nil
+}
+
+// reexecArgs is the argv a re-exec runs: the installed unit's service arguments
+// with the build being executed in place of the unit's webbridge and the
+// running pair's host marshal kept (R9 decision 1). A re-exec does not go
+// through the launcher, which is what rewrites --marshal-bin for an activation,
+// so the pair this daemon is running is the one it keeps supervising.
+//
+// nil means the unit cannot be used, and the restart keeps this process's own
+// arguments (decision 2).
+func reexecArgs(cfg config, path, studioDir string) []string {
+	installed, err := installedServiceArgs(filepath.Dir(cfg.socket))
+	if err != nil {
+		slog.Default().Warn("webbridge: the restart keeps the arguments this daemon was started with", "reason", err)
+		return nil
+	}
+	argv := daemon.PinStudioDir(append([]string{path}, installed[1:]...), studioDir)
+	return withMarshalBin(argv, cfg.marshalBin)
+}
+
+// withMarshalBin is argv with --marshal-bin set to bin, replacing the value the
+// installed unit carries or adding the flag when it has none.
+func withMarshalBin(argv []string, bin string) []string {
+	out := append([]string(nil), argv...)
+	found := false
+	for i := 1; i < len(out); i++ {
+		switch {
+		case out[i] == "--marshal-bin" && i+1 < len(out):
+			out[i+1], found = bin, true
+			i++
+		case strings.HasPrefix(out[i], "--marshal-bin="):
+			out[i], found = "--marshal-bin="+bin, true
+		}
+	}
+	if !found {
+		out = append(out, "--marshal-bin", bin)
+	}
+	return out
 }
 
 // verifyRestartDecision refuses a restart the fleet decided on when it is not the
@@ -917,11 +997,17 @@ func main() {
 		return
 	}
 	// A daemon that decided to restart replaces this process image with the
-	// new build — same arguments, same environment — so its listeners, its
-	// workspace and its state carry over unchanged (decision 2). Exec only
-	// returns on failure, and then there is no daemon left to keep serving.
+	// new build — same environment — so its listeners, its workspace and its
+	// state carry over unchanged (decision 2). It runs the arguments the
+	// installed unit holds when they could be read (R9), and this process's own
+	// otherwise. Exec only returns on failure, and then there is no daemon left
+	// to keep serving.
 	if reexec, ok := err.(*errReexec); ok {
-		if xerr := execSelf(reexec.path, os.Args, os.Environ()); xerr != nil {
+		argv := reexec.argv
+		if argv == nil {
+			argv = os.Args
+		}
+		if xerr := execSelf(reexec.path, argv, os.Environ()); xerr != nil {
 			fmt.Fprintf(os.Stderr, "webbridge: re-execute %s: %v\n", reexec.path, xerr)
 			os.Exit(1)
 		}
@@ -1300,6 +1386,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Socket:    cfg.socket,
 		WebListen: webListen,
 		WebError:  webErr,
+		// The arguments this process was started with, so `marshal daemon
+		// status` can say which of them the installed unit now asks for
+		// differently (fast-restart R9, decision 4).
+		ServiceArgs: append([]string(nil), args...),
 	})
 	// The Studio's durable-restart actions answer only where this destination's
 	// own config opted in ([daemon] studio_drain_control). The setting is read
@@ -1545,7 +1635,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				"drain", sr.DrainID, "pair", sr.Target)
 			return &errActivate{entry: entry}
 		}
-		return &errReexec{path: sr.Path}
+		// A plain restart runs the arguments the instance's installed unit
+		// holds when they can be used, so a flag changed there applies now
+		// (R9). Nil keeps the arguments this process was started with.
+		return &errReexec{path: sr.Path, argv: reexecArgs(cfg, sr.Path, studioDir)}
 	case <-sigCtx.Done():
 	}
 	stop() // restore default signal handling so a second Ctrl-C kills

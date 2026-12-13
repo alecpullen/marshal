@@ -69,6 +69,29 @@ func factoryDeliveryRoundAwaited(i FactoryItem) bool {
 	return i.Rounds[len(i.Rounds)-1].ImplementEffectID == ""
 }
 
+// factoryDeliveryBaseReader reads the head of an item's target branch from the
+// remote: the base a `new_pr` delivery choice's new round stands on. The
+// production effects answer it the way a queued item's base is read; a
+// controller whose effects cannot answer it would start a round on a base it
+// did not read, so the choice is refused rather than guessed at.
+type factoryDeliveryBaseReader interface {
+	targetBranchHead(ctx context.Context, item FactoryItem) (string, error)
+}
+
+// The production effects must answer it, or every new_pr choice would be
+// refused for want of a base.
+var _ factoryDeliveryBaseReader = (*factoryEffects)(nil)
+
+// targetBranchHead reads the item's target branch head from the remote,
+// exactly as a queued item's base is read.
+func (f *factoryEffects) targetBranchHead(ctx context.Context, item FactoryItem) (string, error) {
+	repo, cred, err := f.repoCred(ctx, item)
+	if err != nil {
+		return "", err
+	}
+	return f.targetHead(ctx, item, repo, cred)
+}
+
 // deliveryChoiceEvidence reads the target branch's head a new_pr choice starts
 // its new round on, before the journal's mutation and outside its lock, the way
 // adopt_head reads a pull request's head: nothing on the network belongs inside
@@ -78,11 +101,11 @@ func (c *FactoryController) deliveryChoiceEvidence(ctx context.Context, item Fac
 	if cmd.Delivery == nil || cmd.Delivery.Choice != "new_pr" {
 		return nil, nil
 	}
-	reader, has := c.effects.(factoryMergeTargetReader)
+	reader, has := c.effects.(factoryDeliveryBaseReader)
 	if !has {
 		return nil, fmt.Errorf("%w: the target branch's head cannot be read, so the new round has no base to stand on", ErrFactoryConflict)
 	}
-	head, err := reader.mergeTargetHead(ctx, item)
+	head, err := reader.targetBranchHead(ctx, item)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the target branch's head could not be read: %w", ErrFactoryConflict, err)
 	}

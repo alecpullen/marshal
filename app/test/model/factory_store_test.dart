@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
-import 'package:marshal_app/src/client/transport.dart' show BridgeFailure;
+import 'package:marshal_app/src/client/transport.dart'
+    show BridgeFailure, Request, Response, Transport, unixTransport;
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
@@ -28,6 +31,31 @@ FactoryCommand answerCommand() => FactoryCommand.fromJson({
   'reviewerRouting': null,
   'confirmPreviousWorkerStopped': false,
 });
+
+/// Holds item-list replies behind [gate], so a test can stop a store while a
+/// read is still in flight. The count is taken before the gate, which makes a
+/// request visible before its answer is released.
+class HeldItemsTransport implements Transport {
+  HeldItemsTransport(this._inner, this._gate);
+
+  final Transport _inner;
+  final Future<void> _gate;
+
+  /// How many item-list requests have reached this transport.
+  int itemRequests = 0;
+
+  @override
+  Future<Response> send(Request request) async {
+    if (request.method == 'GET' && request.path == '/api/factory/items') {
+      itemRequests++;
+      await _gate;
+    }
+    return _inner.send(request);
+  }
+
+  @override
+  Stream<String> lines(Request request) => _inner.lines(request);
+}
 
 void main() {
   test('reads a host\u2019s items and keeps them', () async {
@@ -875,6 +903,132 @@ void main() {
       .requests(host)
       .where((request) => request.uri == '/api/factory/items')
       .length;
+
+  /// A store over one host whose item-list replies wait on [gate]. Both the
+  /// read that is in flight and the next one count, so a restart can be held
+  /// back until the test has stopped or restarted the store.
+  Future<(
+    ModelFixture,
+    HeldItemsTransport,
+    Completer<void>,
+    FactoryStore,
+  )> heldFixture() async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final gate = Completer<void>();
+    final held = HeldItemsTransport(
+      unixTransport(fixture.bridges['local']!.socketPath!),
+      gate.future,
+    );
+    final registry = HostRegistry(
+      discovery: () async => [
+        HostSpec(name: 'local', kind: HostKind.local, client: BridgeClient(held)),
+      ],
+      fleetFor: (_) => fixture.registry.hosts.single.fleet,
+    );
+    addTearDown(registry.dispose);
+    await registry.discover();
+    final factory = FactoryStore(
+      registry,
+      now: fixture.clock.now,
+      wait: fixture.clock.wait,
+    );
+    addTearDown(factory.dispose);
+    return (fixture, held, gate, factory);
+  }
+
+  test('stop during refresh stays stopped', () async {
+    final (fixture, held, gate, factory) = await heldFixture();
+
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await eventually(() => held.itemRequests == 1);
+
+    factory.stop();
+    gate.complete();
+    await settle();
+
+    expect(factory.loaded('local'), isTrue, reason: 'the read in flight is kept');
+    fixture.clock.advance(factory.activePoll + factory.idlePoll);
+    await settle();
+    expect(held.itemRequests, 1, reason: 'a stopped store arms no next read');
+  });
+
+  test('restart during blocked refresh owns one timer', () async {
+    final (fixture, held, gate, factory) = await heldFixture();
+
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await eventually(() => held.itemRequests == 1);
+
+    factory.stop();
+    factory.start();
+    gate.complete();
+    await eventually(() => held.itemRequests == 2);
+    await settle();
+
+    // The restart's fresh pass is the only read between the old answer and
+    // the next tick: a second poller would make this three.
+    fixture.clock.advance(factory.activePoll);
+    await eventually(() => held.itemRequests == 3);
+    await settle();
+
+    // One timer keeps the cadence past an active and an idle deadline; an old
+    // wake-up from the stopped run would add a read here.
+    fixture.clock.advance(factory.idlePoll);
+    await eventually(() => held.itemRequests == 4);
+    await settle();
+    expect(held.itemRequests, 4, reason: 'one continuing cadence');
+  });
+
+  test('stopped host addition does not poll', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final client = fixture.registry.hosts.single.client;
+    var discovered = false;
+    final registry = HostRegistry(
+      discovery: () async => [
+        if (discovered)
+          HostSpec(name: 'local', kind: HostKind.local, client: client),
+      ],
+      fleetFor: (_) => fixture.registry.hosts.single.fleet,
+    );
+    addTearDown(registry.dispose);
+    final factory = FactoryStore(
+      registry,
+      now: fixture.clock.now,
+      wait: fixture.clock.wait,
+    );
+    addTearDown(factory.dispose);
+
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await settle();
+    factory.stop();
+
+    discovered = true;
+    await registry.discover();
+    await settle();
+    expect(itemReads(fixture, 'local'), 0, reason: 'stop is not a host change');
+    expect(factory.loaded('local'), isFalse);
+
+    // An explicit read while stopped still updates the data, but it must not
+    // arm the poller the stop turned off.
+    await factory.refresh();
+    expect(itemReads(fixture, 'local'), 1);
+    expect(factory.loaded('local'), isTrue);
+    fixture.clock.advance(factory.activePoll + factory.idlePoll);
+    await settle();
+    expect(itemReads(fixture, 'local'), 1, reason: 'no timer was armed');
+  });
 
   test('late active discovery gets the next active tick', () async {
     // Discovery re-reads the host at once, but the tick that was armed for the

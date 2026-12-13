@@ -1850,7 +1850,7 @@ void main() {
       await tester.pump();
       expect(floor().state, StateKind.loading);
       expect(
-        find.text('No active work orders on the factory floor.'),
+        find.text('No active work items on the factory floor.'),
         findsNothing,
       );
       expect(readRecent, isTrue);
@@ -1952,7 +1952,7 @@ void main() {
     expect(overview().overview.usageByRole, isNull);
   });
 
-  testWidgets('New work order on Factory floor opens Work Order modal', (
+  testWidgets('New work item on Factory floor opens New work item modal', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1200, 900);
@@ -2005,7 +2005,7 @@ void main() {
     }
     await tester.pump();
 
-    await tester.tap(find.text('New work order'));
+    await tester.tap(find.text('New work item'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -2013,11 +2013,11 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(Sheet),
-        matching: find.text('New work order'),
+        matching: find.text('New work item'),
       ),
       findsOneWidget,
     );
-    expect(find.text('Work order brief'), findsOneWidget);
+    expect(find.text('Work item brief'), findsOneWidget);
     expect(find.text('Review handoff'), findsOneWidget);
     expect(find.text('Start a new agent'), findsNothing);
     expect(find.text('Send'), findsNothing);

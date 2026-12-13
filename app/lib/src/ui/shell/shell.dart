@@ -3278,7 +3278,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       await Sheet.show<void>(
         context,
         Sheet(
-          title: 'New work order',
+          title: 'New work item',
           child: ProjectComposer(
             model: composerModel,
             project: project,

@@ -102,8 +102,7 @@ class _MemoryTabState extends State<MemoryTab> {
         value: entry.confidence,
         onTap: onTap,
       ),
-      detail: (context, entry) =>
-          _MemoryDetail(model: _model, entry: entry),
+      detail: (context, entry) => _MemoryDetail(model: _model, entry: entry),
     );
   }
 

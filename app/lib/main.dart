@@ -1066,7 +1066,9 @@ class _Sections {
               model: memory,
               tabs: tabs,
               state: state,
-              projects: [for (final listed in store.projects(host: host)) listed.root],
+              projects: [
+                for (final listed in store.projects(host: host)) listed.root,
+              ],
               project: project,
               modelFor: models.memory.of,
             ),

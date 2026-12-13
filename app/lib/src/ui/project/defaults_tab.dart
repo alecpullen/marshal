@@ -413,9 +413,7 @@ class DefaultsTab extends StatelessWidget {
             ? 'Inherited'
             : _authorityWords(access.authority),
         value: access.effectiveWords(marshalAuthorityField),
-        onTap: access.editable
-            ? () => _accessAuthority(context, access)
-            : null,
+        onTap: access.editable ? () => _accessAuthority(context, access) : null,
       ),
     ];
 
@@ -451,7 +449,7 @@ class DefaultsTab extends StatelessWidget {
               'This project\'s access cannot be changed from here: the '
               'bridge reports it as ${access.view?.state ?? 'unavailable'}.',
           onTapOwned: false,
-          child: Rows([for (final row in rows) row]),
+          child: Rows(rows),
         ),
     ];
   }
@@ -471,9 +469,8 @@ class DefaultsTab extends StatelessWidget {
       ('Allow', 'allow'),
       ('Deny', 'deny'),
     ],
-    onChosen: (value) => unawaited(
-      access.set(field, AccessChoice.values.byName(value)),
-    ),
+    onChosen: (value) =>
+        unawaited(access.set(field, AccessChoice.values.byName(value))),
     onReset: () => unawaited(access.set(field, AccessChoice.inherit)),
     note:
         'Anything left to inherit is read only. Deny is a decision that stays '
@@ -496,9 +493,8 @@ class DefaultsTab extends StatelessWidget {
       ('When you direct it', 'user_directed'),
       ('Standing', 'standing'),
     ],
-    onChosen: (value) => unawaited(
-      access.setAuthority(value == 'inherit' ? null : value),
-    ),
+    onChosen: (value) =>
+        unawaited(access.setAuthority(value == 'inherit' ? null : value)),
     onReset: () => unawaited(access.setAuthority(null)),
     note:
         'Standing approves without asking each time; a directed approval '

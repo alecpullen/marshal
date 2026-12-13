@@ -441,7 +441,9 @@ void main() {
   });
 
   test('a merged activity feed keeps the host behind each line', () async {
-    final fixture = await ModelFixture.start([const FixtureHost(name: 'local')], now: now);
+    final fixture = await ModelFixture.start([
+      const FixtureHost(name: 'local'),
+    ], now: now);
     await fixture.refresh();
     final inbox = InboxModel(fixture.store, client: fixture.clientFor);
     addTearDown(inbox.dispose);
@@ -524,9 +526,10 @@ void main() {
         ],
       );
 
-      expect([for (final failure in mixed.failures) failure.host], [
-        'build-box',
-      ]);
+      expect(
+        [for (final failure in mixed.failures) failure.host],
+        ['build-box'],
+      );
       expect(mixed.failures.single.failure, 'connection refused');
       expect(
         mixed.totals?.costUSD,
@@ -540,9 +543,10 @@ void main() {
         inbox,
         usageByProject: mixed,
       );
-      expect([for (final failure in overview.spendFailures) failure.host], [
-        'build-box',
-      ]);
+      expect(
+        [for (final failure in overview.spendFailures) failure.host],
+        ['build-box'],
+      );
     },
   );
 

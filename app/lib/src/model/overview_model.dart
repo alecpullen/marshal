@@ -784,9 +784,7 @@ OverviewModel buildOverview(
     activity: List.unmodifiable([
       for (final sourced in audit.events.take(overviewActivity)) sourced.event,
     ]),
-    sourcedActivity: List.unmodifiable(
-      audit.events.take(overviewActivity),
-    ),
+    sourcedActivity: List.unmodifiable(audit.events.take(overviewActivity)),
     // The day series reads oldest first, as a spark draws it; the roles are
     // ranked here, largest first, because the split names the biggest.
     spendDays: List.unmodifiable(usageByDay?.series ?? const <UsagePoint>[]),

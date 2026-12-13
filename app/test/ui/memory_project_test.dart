@@ -30,10 +30,7 @@ void main() {
       );
 
   test('memory opens on the project last opened on that host', () {
-    final projects = [
-      project('/home/u/alpha'),
-      project('/home/u/beta'),
-    ];
+    final projects = [project('/home/u/alpha'), project('/home/u/beta')];
 
     // Last time the person was in beta, on this host: that is where a section
     // scoped to one opens, rather than on whichever the host lists first.
@@ -71,10 +68,7 @@ void main() {
 
   testWidgets('the tab names its project', (tester) async {
     await tester.pumpWidget(
-      show(
-        model('/home/u/alpha'),
-        projects: ['/home/u/alpha', '/home/u/beta'],
-      ),
+      show(model('/home/u/alpha'), projects: ['/home/u/alpha', '/home/u/beta']),
     );
     await tester.pumpAndSettle();
 
@@ -84,10 +78,7 @@ void main() {
 
   testWidgets('choosing a project reads its memory', (tester) async {
     await tester.pumpWidget(
-      show(
-        model('/home/u/alpha'),
-        projects: ['/home/u/alpha', '/home/u/beta'],
-      ),
+      show(model('/home/u/alpha'), projects: ['/home/u/alpha', '/home/u/beta']),
     );
     await tester.pumpAndSettle();
 

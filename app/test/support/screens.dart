@@ -2447,8 +2447,45 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · defaults',
+    name: 'project · defaults · marshal access',
     ready: () => _projectScreen(tab: 3),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access stale',
+    ready: () =>
+        _projectScreen(tab: 3, access: MarshalAccessModel.fixture(stale: true)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access read-only',
+    ready: () => _projectScreen(
+      tab: 3,
+      access: MarshalAccessModel.fixture(
+        view: marshalAccessFixture(editable: false),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · marshal access without id',
+    ready: () => _projectScreen(
+      tab: 3,
+      access: MarshalAccessModel(
+        projectId: '',
+        read: () async => marshalAccessFixture(),
+        write: (_) async => marshalAccessFixture(),
+      ),
+    ),
     states: {
       for (final kind in requiredStates)
         kind: () => _projectScreen(tab: 3, state: kind),

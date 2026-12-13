@@ -33,9 +33,7 @@ void main() {
     projects: const [],
     capacity: const [],
     spend: null,
-    activity: [
-      for (final sourced in audit.events) sourced.event,
-    ],
+    activity: [for (final sourced in audit.events) sourced.event],
     sourcedActivity: audit.events,
     audit: audit,
     usageByProject: usageByProject,

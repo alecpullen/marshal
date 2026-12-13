@@ -41,7 +41,9 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: SingleChildScrollView(child: DefaultsTab(model: project, access: access)),
+        home: SingleChildScrollView(
+          child: DefaultsTab(model: project, access: access),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -118,10 +120,7 @@ void main() {
       ),
     );
 
-    expect(
-      find.textContaining('has no id on its host yet'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('has no id on its host yet'), findsOneWidget);
     expect(find.text('Read the factory'), findsNothing);
   });
 }

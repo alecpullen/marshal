@@ -14,9 +14,7 @@ void main() {
     state: MarshalTaskState.open,
     updatedAt: DateTime.utc(2026, 11, 17, 4),
     host: 'local',
-    scope: const [
-      MarshalTarget(host: 'local', projectId: 'p-alpha'),
-    ],
+    scope: const [MarshalTarget(host: 'local', projectId: 'p-alpha')],
   );
 
   MarshalAccessView view({
@@ -27,11 +25,7 @@ void main() {
     projectID: 'p-alpha',
     default_: MarshalAccessLayer(
       access:
-          stored ??
-          const MarshalFactoryAccess(
-            read: true,
-            createDraft: true,
-          ),
+          stored ?? const MarshalFactoryAccess(read: true, createDraft: true),
       version: 'v1',
     ),
     override: override,

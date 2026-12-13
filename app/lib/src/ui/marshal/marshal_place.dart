@@ -754,8 +754,6 @@ class _Bar extends StatelessWidget {
   }
 }
 
-/// The read-only attention result: every entry with its kind, text, age and
-/// where it opens, and what the read could not cover.
 /// What the open task's own session may do in the factory: a collapsed row
 /// that reads the effective access when it is opened, names each field's value
 /// and whether it comes from the project or from the session, and says a read
@@ -923,6 +921,8 @@ class _FactoryAccessState extends State<_FactoryAccess> {
       };
 }
 
+/// The read-only attention result: every entry with its kind, text, age and
+/// where it opens, and what the read could not cover.
 class _ReadBand extends StatelessWidget {
   const _ReadBand({
     required this.model,

@@ -46,13 +46,22 @@ class MarshalAccessModel extends ChangeNotifier {
 
   /// One loaded view, for a test or the gallery, which reads back what it was
   /// built with and writes nothing.
+  ///
+  /// [stale] starts it as a write the bridge refused as stale leaves it: the
+  /// kept choice drawn above the layer that won, and nothing in flight.
   MarshalAccessModel.fixture({
     this.projectId = 'p-1',
     MarshalAccessView? view,
+    bool stale = false,
   }) : _view = view ?? marshalAccessFixture(),
        _loaded = true,
        read = (() async => view ?? marshalAccessFixture()),
-       write = ((_) async => view ?? marshalAccessFixture());
+       write = ((_) async => view ?? marshalAccessFixture()) {
+    if (stale) {
+      _stale = true;
+      _pending = const MarshalFactoryAccess(createDraft: true);
+    }
+  }
 
   /// The daemon's opaque id for the project whose access this edits. Never a
   /// path: the route is keyed by the id alone.
@@ -126,9 +135,7 @@ class MarshalAccessModel extends ChangeNotifier {
     if (field == marshalAuthorityField) {
       return _authorityWords(effective?.approvalAuthority);
     }
-    return (_valueOf(effective, field) ?? false)
-        ? 'Allowed'
-        : 'Not allowed';
+    return (_valueOf(effective, field) ?? false) ? 'Allowed' : 'Not allowed';
   }
 
   /// Reads the project's default layer and what it resolves to.

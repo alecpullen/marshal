@@ -15287,6 +15287,300 @@ class MemoryConfidence {
   }
 }
 
+/// MarshalFactoryAccess is a built-in principal's factory authority, in the
+/// shape both the store and the connection status report it. Every field is a
+/// pointer because "unset" and an explicit false are different answers: an
+/// unset field inherits the layer beneath it, while an explicit false is a
+/// denial that stays one until it is reset.
+///
+/// The effective default is read-only — read on, every mutation off, no
+/// approval authority — and a project default then a session/worker override
+/// replace each field they carry. Nothing here is widened by a role: a worker's
+/// role and item are recorded, never consulted.
+class MarshalFactoryAccess {
+  const MarshalFactoryAccess({
+    this.read,
+    this.createDraft,
+    this.editDraft,
+    this.answerQuestion,
+    this.approveAndQueue,
+    this.approvalAuthority,
+    this.operate,
+    this.operateAuthority,
+  });
+
+  final bool? read;
+  final bool? createDraft;
+  final bool? editDraft;
+  final bool? answerQuestion;
+  final bool? approveAndQueue;
+  /// none, user_directed, standing
+  final String? approvalAuthority;
+  /// Operate is the run controls' capability — retry, stop, reconcile, drop a
+  /// need, adopt a head, recover, discard — and OperateAuthority is its own
+  /// authority choice, separate from approval's on purpose: a session allowed
+  /// to approve work is not thereby allowed to restart or stop what runs
+  /// (factory-manager design D4, decision 4). Both are optional, so a stored
+  /// access written before them resolves and round trips exactly as it did.
+  final bool? operate;
+  /// none, user_directed, standing
+  final String? operateAuthority;
+
+  factory MarshalFactoryAccess.fromJson(Map<String, dynamic> json) {
+    return MarshalFactoryAccess(
+      read: json['read'] as bool?,
+      createDraft: json['createDraft'] as bool?,
+      editDraft: json['editDraft'] as bool?,
+      answerQuestion: json['answerQuestion'] as bool?,
+      approveAndQueue: json['approveAndQueue'] as bool?,
+      approvalAuthority: json['approvalAuthority'] as String?,
+      operate: json['operate'] as bool?,
+      operateAuthority: json['operateAuthority'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (read != null) {
+      json['read'] = read;
+    }
+    if (createDraft != null) {
+      json['createDraft'] = createDraft;
+    }
+    if (editDraft != null) {
+      json['editDraft'] = editDraft;
+    }
+    if (answerQuestion != null) {
+      json['answerQuestion'] = answerQuestion;
+    }
+    if (approveAndQueue != null) {
+      json['approveAndQueue'] = approveAndQueue;
+    }
+    if (approvalAuthority != null) {
+      json['approvalAuthority'] = approvalAuthority;
+    }
+    if (operate != null) {
+      json['operate'] = operate;
+    }
+    if (operateAuthority != null) {
+      json['operateAuthority'] = operateAuthority;
+    }
+    return json;
+  }
+}
+
+/// MarshalAccessLayer is one level's stored built-in access and the opaque
+/// version a write to it must name. A level is the project's defaults when it
+/// carries no session, and one session's (or worker's) override when it does.
+/// Unset fields inherit the level beneath; an explicit false is a denial that
+/// stays one until it is reset.
+class MarshalAccessLayer {
+  const MarshalAccessLayer({
+    required this.access,
+    required this.version,
+  });
+
+  final MarshalFactoryAccess access;
+  final String version;
+
+  factory MarshalAccessLayer.fromJson(Map<String, dynamic> json) {
+    return MarshalAccessLayer(
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['access'] = access.toJson();
+    json['version'] = version;
+    return json;
+  }
+}
+
+/// MarshalAccessView is one session's Studio connection and effective built-in
+/// access, as the user-side surface reads it and as every write answers.
+///
+/// State is the connection the surface reports: connected, ambiguous,
+/// unavailable, unsupported or unauthorized. The layers, the effective access
+/// and its Source are the policy, which is stored whether or not a connection
+/// is up: an offline state never implies an unreadable or unwritable policy.
+class MarshalAccessView {
+  const MarshalAccessView({
+    required this.state,
+    this.instanceID,
+    this.generation,
+    this.projectID,
+    this.sessionID,
+    this.workerID,
+    this.candidates,
+    this.selectedProjectID,
+    this.selectionVersion,
+    required this.default_,
+    this.override,
+    this.overrideVersion,
+    required this.effective,
+    this.source,
+    required this.editable,
+    this.credentialIssuedAt,
+    this.credentialPresentedAt,
+  });
+
+  final String state;
+  final String? instanceID;
+  final String? generation;
+  final String? projectID;
+  final String? sessionID;
+  final String? workerID;
+  final List<String>? candidates;
+  /// SelectedProjectID is the project a person chose for a session whose
+  /// enrollment named more than one. SelectionVersion is the opaque version
+  /// a selection write must name.
+  final String? selectedProjectID;
+  final String? selectionVersion;
+  final MarshalAccessLayer default_;
+  final MarshalAccessLayer? override;
+  /// OverrideVersion is the version a session-layer write must name. It is
+  /// present even when no override is stored: that level reports the stable
+  /// version of the absent value, so the first write from an editor that has
+  /// read it is conditional on exactly what it was shown.
+  final String? overrideVersion;
+  final MarshalFactoryAccess effective;
+  final Map<String, String>? source;
+  /// Editable says the surface may write both layers. It follows the policy
+  /// the server will actually store, not the connection state.
+  final bool editable;
+  /// CredentialIssuedAt and CredentialPresentedAt are the enrollment's
+  /// timestamps, RFC 3339. Present is the distinction the state cannot draw:
+  /// a connected session with no CredentialPresentedAt has enrolled, and its
+  /// runtime has not presented the credential — no built-in tools.
+  final String? credentialIssuedAt;
+  final String? credentialPresentedAt;
+
+  factory MarshalAccessView.fromJson(Map<String, dynamic> json) {
+    return MarshalAccessView(
+      state: json['state'] as String,
+      instanceID: json['instanceId'] as String?,
+      generation: json['generation'] as String?,
+      projectID: json['projectId'] as String?,
+      sessionID: json['sessionId'] as String?,
+      workerID: json['workerId'] as String?,
+      candidates: _listOrNull(
+        json['candidates'],
+        (value) => value as String,
+      ),
+      selectedProjectID: json['selectedProjectId'] as String?,
+      selectionVersion: json['selectionVersion'] as String?,
+      default_: _object(
+        json['default'],
+        MarshalAccessLayer.fromJson,
+      ),
+      override: _objectOrNull(
+        json['override'],
+        MarshalAccessLayer.fromJson,
+      ),
+      overrideVersion: json['overrideVersion'] as String?,
+      effective: _object(
+        json['effective'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      source: _mapOrNull(
+        json['source'],
+        (value) => value as String,
+      ),
+      editable: json['editable'] as bool,
+      credentialIssuedAt: json['credentialIssuedAt'] as String?,
+      credentialPresentedAt: json['credentialPresentedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['state'] = state;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    if (workerID != null) {
+      json['workerId'] = workerID;
+    }
+    if (candidates != null) {
+      json['candidates'] = candidates!;
+    }
+    if (selectedProjectID != null) {
+      json['selectedProjectId'] = selectedProjectID;
+    }
+    if (selectionVersion != null) {
+      json['selectionVersion'] = selectionVersion;
+    }
+    json['default'] = default_.toJson();
+    if (override != null) {
+      json['override'] = override!.toJson();
+    }
+    if (overrideVersion != null) {
+      json['overrideVersion'] = overrideVersion;
+    }
+    json['effective'] = effective.toJson();
+    if (source != null) {
+      json['source'] = source!;
+    }
+    json['editable'] = editable;
+    if (credentialIssuedAt != null) {
+      json['credentialIssuedAt'] = credentialIssuedAt;
+    }
+    if (credentialPresentedAt != null) {
+      json['credentialPresentedAt'] = credentialPresentedAt;
+    }
+    return json;
+  }
+}
+
+/// MarshalAccessDefaultWrite is PUT /api/marshal/access/default's body: the
+/// whole project-default layer, and the version the editor read before
+/// changing it. A version that no longer matches is refused as a conflict, so a
+/// write never silently replaces someone else's edit.
+class MarshalAccessDefaultWrite {
+  const MarshalAccessDefaultWrite({
+    required this.projectID,
+    required this.access,
+    required this.version,
+  });
+
+  final String projectID;
+  final MarshalFactoryAccess access;
+  final String version;
+
+  factory MarshalAccessDefaultWrite.fromJson(Map<String, dynamic> json) {
+    return MarshalAccessDefaultWrite(
+      projectID: json['projectId'] as String,
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['projectId'] = projectID;
+    json['access'] = access.toJson();
+    json['version'] = version;
+    return json;
+  }
+}
+
 /// ProviderView is one provider as clients see it. A provider's key is never
 /// part of it: HasKey and KeySource are all a client learns, and
 /// PUT /api/models/providers/{name}/key is the only way a key goes in.

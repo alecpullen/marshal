@@ -107,6 +107,38 @@ class BridgeClient {
   Future<List<ProjectStatus>> projects() =>
       _listOf('/api/projects', ProjectStatus.fromJson);
 
+  /// GET /api/marshal/access?projectId=&sessionId=: what Marshal's built-in
+  /// session may do in one project's factory, its default layer, and — when
+  /// [sessionId] names one — that session's override and connection state.
+  ///
+  /// The route is keyed by the daemon's opaque project id, never a path.
+  Future<MarshalAccessView> marshalAccess({
+    required String projectId,
+    String? sessionId,
+  }) => _objectOf(
+    '/api/marshal/access',
+    MarshalAccessView.fromJson,
+    query: {
+      'projectId': projectId,
+      if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
+    },
+  );
+
+  /// PUT /api/marshal/access/default: replaces a project's default layer,
+  /// conditional on the version the editor read.
+  ///
+  /// A version the bridge no longer holds is answered `409` with the value
+  /// that won, so the caller can show the conflict rather than silently
+  /// overwrite it.
+  Future<MarshalAccessView> putMarshalAccessDefault(
+    MarshalAccessDefaultWrite write,
+  ) => _objectOf(
+    '/api/marshal/access/default',
+    MarshalAccessView.fromJson,
+    method: 'PUT',
+    body: write,
+  );
+
   /// GET /api/projects/new: where this host puts a new project, and the
   /// creations it remembers (docs/studio-flutter/new-project.md).
   Future<NewProjectOptions> newProjectOptions() =>

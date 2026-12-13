@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // MCPClient is one registered MCP consumer.
@@ -88,50 +90,32 @@ type FactoryGrantState struct {
 	Version   string                 `json:"version"`
 }
 
-// MarshalFactoryAccess is a built-in principal's factory authority, in the
-// shape both the store and the connection status report it. Every field is a
-// pointer because "unset" and an explicit false are different answers: an
-// unset field inherits the layer beneath it, while an explicit false is a
-// denial that stays one until it is reset.
-//
-// The effective default is read-only — read on, every mutation off, no
-// approval authority — and a project default then a session/worker override
-// replace each field they carry. Nothing here is widened by a role: a worker's
-// role and item are recorded, never consulted.
-type MarshalFactoryAccess struct {
-	Read              *bool   `json:"read,omitempty"`
-	CreateDraft       *bool   `json:"createDraft,omitempty"`
-	EditDraft         *bool   `json:"editDraft,omitempty"`
-	AnswerQuestion    *bool   `json:"answerQuestion,omitempty"`
-	ApproveAndQueue   *bool   `json:"approveAndQueue,omitempty"`
-	ApprovalAuthority *string `json:"approvalAuthority,omitempty"` // none, user_directed, standing
-	// Operate is the run controls' capability — retry, stop, reconcile, drop a
-	// need, adopt a head, recover, discard — and OperateAuthority is its own
-	// authority choice, separate from approval's on purpose: a session allowed
-	// to approve work is not thereby allowed to restart or stop what runs
-	// (factory-manager design D4, decision 4). Both are optional, so a stored
-	// access written before them resolves and round trips exactly as it did.
-	Operate          *bool   `json:"operate,omitempty"`
-	OperateAuthority *string `json:"operateAuthority,omitempty"` // none, user_directed, standing
-}
+// MarshalFactoryAccess is contract.MarshalFactoryAccess; see that declaration.
+// The wire shape moved into the contract package so the Dart client is
+// generated from the same source the bridge reads, and every bridge call site
+// kept its own name.
+type MarshalFactoryAccess = contract.MarshalFactoryAccess
 
-// authorityFor is the authority this access carries for one capability, read
-// from the field that capability's admission checks: the run controls have
-// their own, and every other capability reads approval's. It is the same
-// choice marshalAccessAllows and grantAllows make, kept here so an operation is
-// journalled under the authority that admitted it rather than under another
-// capability's.
-func (a MarshalFactoryAccess) authorityFor(capability string) *string {
+// marshalAccessAuthorityFor is the authority an access carries for one
+// capability, read from the field that capability's admission checks: the run
+// controls have their own, and every other capability reads approval's. It is
+// the same choice marshalAccessAllows and grantAllows make, kept here so an
+// operation is journalled under the authority that admitted it rather than
+// under another capability's.
+//
+// It is a function rather than a method because the type is now the contract's,
+// and Go does not let another package declare its methods.
+func marshalAccessAuthorityFor(a MarshalFactoryAccess, capability string) *string {
 	if capability == factoryCapabilityOperate {
 		return a.OperateAuthority
 	}
 	return a.ApprovalAuthority
 }
 
-// clone returns a copy that shares no storage with a. Every field is a
-// pointer, so without it a caller could reach into a stored value through the
-// one it was handed.
-func (a MarshalFactoryAccess) clone() MarshalFactoryAccess {
+// marshalAccessClone returns a copy that shares no storage with a. Every field
+// is a pointer, so without it a caller could reach into a stored value through
+// the one it was handed.
+func marshalAccessClone(a MarshalFactoryAccess) MarshalFactoryAccess {
 	out := a
 	out.Read = copyBool(a.Read)
 	out.CreateDraft = copyBool(a.CreateDraft)

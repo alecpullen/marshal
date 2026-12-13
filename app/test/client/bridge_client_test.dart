@@ -287,6 +287,66 @@ void main() {
     expect(fake.requests.single.uri, '/api/projects');
   });
 
+  test('access reads by project id', () async {
+    fake.reply(
+      'GET',
+      '/api/marshal/access',
+      const FakeReply(
+        200,
+        body:
+            '{"state":"connected","projectId":"p-alpha",'
+            '"default":{"access":{"read":true},"version":"v1"},'
+            '"effective":{"read":true},'
+            '"source":{"project":"default"},"editable":true}',
+      ),
+    );
+
+    final view = await client.marshalAccess(projectId: 'p-alpha');
+
+    expect(view.state, 'connected');
+    expect(view.default_.access.read, isTrue);
+    expect(view.default_.version, 'v1');
+    expect(view.editable, isTrue);
+    // The route is keyed by the daemon's opaque id, never a root or a path.
+    expect(fake.requests.single.uri, '/api/marshal/access?projectId=p-alpha');
+  });
+
+  test('a default write names its version', () async {
+    fake.reply(
+      'PUT',
+      '/api/marshal/access/default',
+      const FakeReply(
+        200,
+        body:
+            '{"state":"connected","projectId":"p-alpha",'
+            '"default":{"access":{"createDraft":true},"version":"v2"},'
+            '"effective":{"createDraft":true},"editable":true}',
+      ),
+    );
+
+    final view = await client.putMarshalAccessDefault(
+      MarshalAccessDefaultWrite(
+        projectID: 'p-alpha',
+        access: MarshalFactoryAccess(createDraft: true),
+        version: 'v1',
+      ),
+    );
+
+    final put = fake.requests.single;
+    expect(put.method, 'PUT');
+    expect(put.uri, '/api/marshal/access/default');
+    final body = jsonDecode(put.body) as Map<String, dynamic>;
+    expect(body['projectId'], 'p-alpha');
+    expect(body['version'], 'v1', reason: 'a write is conditional');
+    expect((body['access'] as Map)['createDraft'], isTrue);
+    expect(
+      body['access'],
+      isNot(contains('read')),
+      reason: 'an unset field inherits rather than being written false',
+    );
+    expect(view.default_.version, 'v2');
+  });
+
   test('inbox decodes the queue and its groups', () async {
     fake.reply(
       'GET',

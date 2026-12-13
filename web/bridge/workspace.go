@@ -554,7 +554,7 @@ func (w *Workspace) Load() (string, error) {
 		if r.ProjectID == "" {
 			continue
 		}
-		w.marshalDefaults[r.ProjectID] = r.Access.clone()
+		w.marshalDefaults[r.ProjectID] = marshalAccessClone(r.Access)
 	}
 	w.marshalOverrides = make(map[string]marshalFactoryAccessRecord, len(f.MarshalFactoryOverrides))
 	for _, r := range f.MarshalFactoryOverrides {
@@ -562,7 +562,7 @@ func (w *Workspace) Load() (string, error) {
 			continue
 		}
 		w.marshalOverrides[marshalOverrideKey(r.ProjectID, r.SessionID, r.WorkerID)] = marshalFactoryAccessRecord{
-			ProjectID: r.ProjectID, SessionID: r.SessionID, WorkerID: r.WorkerID, Access: r.Access.clone(),
+			ProjectID: r.ProjectID, SessionID: r.SessionID, WorkerID: r.WorkerID, Access: marshalAccessClone(r.Access),
 		}
 	}
 	w.marshalSelections = make(map[string]marshalFactorySelectionRecord, len(f.MarshalFactorySelections))
@@ -815,14 +815,14 @@ func (w *Workspace) save() error {
 	// unchanged collection writes the same bytes on every save.
 	for projectID, access := range w.marshalDefaults {
 		f.MarshalFactoryDefaults = append(f.MarshalFactoryDefaults,
-			marshalFactoryAccessRecord{ProjectID: projectID, Access: access.clone()})
+			marshalFactoryAccessRecord{ProjectID: projectID, Access: marshalAccessClone(access)})
 	}
 	sort.Slice(f.MarshalFactoryDefaults, func(i, j int) bool {
 		return f.MarshalFactoryDefaults[i].ProjectID < f.MarshalFactoryDefaults[j].ProjectID
 	})
 	for _, r := range w.marshalOverrides {
 		f.MarshalFactoryOverrides = append(f.MarshalFactoryOverrides, marshalFactoryAccessRecord{
-			ProjectID: r.ProjectID, SessionID: r.SessionID, WorkerID: r.WorkerID, Access: r.Access.clone(),
+			ProjectID: r.ProjectID, SessionID: r.SessionID, WorkerID: r.WorkerID, Access: marshalAccessClone(r.Access),
 		})
 	}
 	sort.Slice(f.MarshalFactoryOverrides, func(i, j int) bool {
@@ -1503,7 +1503,7 @@ func marshalAccessVersion(a MarshalFactoryAccess) string {
 func marshalAccessState(projectID, sessionID, workerID string, a MarshalFactoryAccess) marshalFactoryAccessState {
 	return marshalFactoryAccessState{
 		ProjectID: projectID, SessionID: sessionID, WorkerID: workerID,
-		Access: a.clone(), Version: marshalAccessVersion(a),
+		Access: marshalAccessClone(a), Version: marshalAccessVersion(a),
 	}
 }
 
@@ -1747,7 +1747,7 @@ func (w *Workspace) putMarshalAccessDefaultIfMatch(projectID string, access Mars
 	if current.Version != expected {
 		return false, current, nil
 	}
-	w.marshalDefaults[projectID] = access.clone()
+	w.marshalDefaults[projectID] = marshalAccessClone(access)
 	if err := w.save(); err != nil {
 		if had {
 			w.marshalDefaults[projectID] = prev
@@ -1770,7 +1770,7 @@ func (w *Workspace) putMarshalAccessOverrideIfMatch(projectID, sessionID, worker
 		return false, marshalFactoryAccessState{}, errors.New("bridge: an access override needs a project and a session id")
 	}
 	key := marshalOverrideKey(projectID, sessionID, workerID)
-	next := marshalFactoryAccessRecord{ProjectID: projectID, SessionID: sessionID, WorkerID: workerID, Access: access.clone()}
+	next := marshalFactoryAccessRecord{ProjectID: projectID, SessionID: sessionID, WorkerID: workerID, Access: marshalAccessClone(access)}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.marshalOverrides == nil {

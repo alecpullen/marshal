@@ -2333,60 +2333,28 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 // which IDs exist.
 const marshalStateUnauthorized = "unauthorized"
 
-// MarshalAccessLayer is one level's stored built-in access and the opaque
-// version a write to it must name. A level is the project's defaults when it
-// carries no session, and one session's (or worker's) override when it does.
-// Unset fields inherit the level beneath; an explicit false is a denial that
-// stays one until it is reset.
-type MarshalAccessLayer struct {
-	Access  MarshalFactoryAccess `json:"access"`
-	Version string               `json:"version"`
-}
+// MarshalAccessLayer and MarshalAccessView are the contract's; see
+// contract/marshal_access.go. They moved there so the Studio is generated from
+// the same declaration the bridge serves, and every bridge call site kept its
+// own name.
+type (
+	// MarshalAccessLayer is one level's stored built-in access and its
+	// version.
+	MarshalAccessLayer = contract.MarshalAccessLayer
+	// MarshalAccessView is one session's connection and effective access.
+	MarshalAccessView = contract.MarshalAccessView
+	// marshalAccessDefaultWrite is PUT /api/marshal/access/default's body.
+	marshalAccessDefaultWrite = contract.MarshalAccessDefaultWrite
+)
 
-// MarshalAccessView is one session's Studio connection and effective built-in
-// access, as the user-side surface reads it and as every write answers.
+// priceMarshalAccessView recomputes the effective access from the layers the
+// view carries, in the order the authorizer resolves them. A write that
+// replaces one layer calls it so the answer describes exactly the value that
+// write left behind.
 //
-// State is the connection the surface reports: connected, ambiguous,
-// unavailable, unsupported or unauthorized. The layers, the effective access
-// and its Source are the policy, which is stored whether or not a connection
-// is up: an offline state never implies an unreadable or unwritable policy.
-type MarshalAccessView struct {
-	State      string   `json:"state"`
-	InstanceID string   `json:"instanceId,omitempty"`
-	Generation string   `json:"generation,omitempty"`
-	ProjectID  string   `json:"projectId,omitempty"`
-	SessionID  string   `json:"sessionId,omitempty"`
-	WorkerID   string   `json:"workerId,omitempty"`
-	Candidates []string `json:"candidates,omitempty"`
-	// SelectedProjectID is the project a person chose for a session whose
-	// enrollment named more than one. SelectionVersion is the opaque version
-	// a selection write must name.
-	SelectedProjectID string              `json:"selectedProjectId,omitempty"`
-	SelectionVersion  string              `json:"selectionVersion,omitempty"`
-	Default           MarshalAccessLayer  `json:"default"`
-	Override          *MarshalAccessLayer `json:"override,omitempty"`
-	// OverrideVersion is the version a session-layer write must name. It is
-	// present even when no override is stored: that level reports the stable
-	// version of the absent value, so the first write from an editor that has
-	// read it is conditional on exactly what it was shown.
-	OverrideVersion string               `json:"overrideVersion,omitempty"`
-	Effective       MarshalFactoryAccess `json:"effective"`
-	Source          map[string]string    `json:"source,omitempty"`
-	// Editable says the surface may write both layers. It follows the policy
-	// the server will actually store, not the connection state.
-	Editable bool `json:"editable"`
-	// CredentialIssuedAt and CredentialPresentedAt are the enrollment's
-	// timestamps, RFC 3339. Present is the distinction the state cannot draw:
-	// a connected session with no CredentialPresentedAt has enrolled, and its
-	// runtime has not presented the credential — no built-in tools.
-	CredentialIssuedAt    string `json:"credentialIssuedAt,omitempty"`
-	CredentialPresentedAt string `json:"credentialPresentedAt,omitempty"`
-}
-
-// price recomputes the effective access from the layers the view carries, in
-// the order the authorizer resolves them. A write that replaces one layer calls
-// it so the answer describes exactly the value that write left behind.
-func (v *MarshalAccessView) price() {
+// It is a function rather than a method because the type is the contract's, and
+// Go does not let another package declare its methods.
+func priceMarshalAccessView(v *MarshalAccessView) {
 	layers := []MarshalFactoryAccess{v.Default.Access}
 	if v.Override != nil {
 		layers = append(layers, v.Override.Access)
@@ -2422,11 +2390,7 @@ func (s *Server) getMarshalAccess(w http.ResponseWriter, r *http.Request) {
 // putMarshalAccessDefaultRoute answers PUT /api/marshal/access/default: the
 // whole project-default layer plus the version it was edited from.
 func (s *Server) putMarshalAccessDefaultRoute(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProjectID string               `json:"projectId"`
-		Access    MarshalFactoryAccess `json:"access"`
-		Version   string               `json:"version"`
-	}
+	var body marshalAccessDefaultWrite
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -2451,7 +2415,7 @@ func (s *Server) putMarshalAccessDefaultRoute(w http.ResponseWriter, r *http.Req
 	// The layer this write left behind is the one the store reported, not a
 	// second read: a racing writer must not make the answer describe its value.
 	view.Default = MarshalAccessLayer{Access: state.Access, Version: state.Version}
-	view.price()
+	priceMarshalAccessView(&view)
 	status := http.StatusOK
 	if !wrote {
 		// The layer moved since the caller read it. The answer carries the
@@ -2500,7 +2464,7 @@ func (s *Server) putMarshalAccessOverrideRoute(w http.ResponseWriter, r *http.Re
 		return
 	}
 	view.Override = &MarshalAccessLayer{Access: state.Access, Version: state.Version}
-	view.price()
+	priceMarshalAccessView(&view)
 	status := http.StatusOK
 	if !wrote {
 		status = http.StatusConflict
@@ -2775,7 +2739,7 @@ func (s *Server) fillMarshalAccessLayers(view *MarshalAccessView, projectID stri
 		}
 	}
 	view.Source = source
-	view.price()
+	priceMarshalAccessView(view)
 }
 
 // marshalLayerApplies reports whether a stored override is the one this view's

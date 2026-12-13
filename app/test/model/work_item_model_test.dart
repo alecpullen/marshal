@@ -528,7 +528,7 @@ void main() {
     ], reason: 'nothing names the worker a person would attest to');
   });
 
-  test('a delivery choice is stated, and the Studio cannot answer it', () {
+  test('a delivery choice offers its three answers, finish first', () {
     final ask = asksOf(
       'local',
       factoryItem(
@@ -538,13 +538,14 @@ void main() {
     ).single;
     expect(ask.kind, AskKind.recovery);
     expect(ask.title, deliveryAskTitle);
-    expect(ask.actions, isEmpty, reason: 'no command answers one yet');
-    expect(
-      ask.body,
-      'the plan names two\n\n$cannotAnswerYet',
-      reason: 'the Studio says its own part in its own paragraph',
-    );
-    expect(ask.body, endsWith(cannotAnswerYet));
+    expect(ask.actions, [
+      const AskAction(finishHereLabel, primary: true),
+      const AskAction(newPullRequestLabel),
+      const AskAction(handOverLabel),
+    ], reason: 'finish is the one primary: it changes nothing on the forge');
+    // The bridge's own sentence is the whole body: the Studio adds nothing.
+    expect(ask.body, 'the plan names two');
+    expect(ask.body, isNot(contains('cannot answer')));
   });
 
   test('a failure is offered a retry, and never an answer', () {

@@ -198,6 +198,37 @@ func TestRemoteRouteBoundedWhenQuestionAskRejectedInAutoMode(t *testing.T) {
 	}
 }
 
+// TestRemoteRouteBoundedOnEnvelopeUnsupportedActionType pins the remote-route
+// bound for an action type the runner does not implement. On a remote route the
+// tool ceiling is unlimited, so a refusal that charges nothing leaves the turn
+// unbounded.
+//
+// The model reaches the bound through the parse-failure ladder, not the dispatch
+// switch's default: arm: validatePayload rejects an unknown type before an
+// action exists (it is ErrUnknownActionType, and ParseActionRepairing returns it
+// as an error), so the default: arm is unreachable from a real envelope. The
+// user-visible property is the same either way — an invented action type cannot
+// loop forever — and this drives the path that actually runs.
+func TestRemoteRouteBoundedOnEnvelopeUnsupportedActionType(t *testing.T) {
+	p := &agenttest.ScriptedProvider{Responses: []string{
+		`{"rationale":"invent","action":{"type":"tool_run","tool":"file.read","args":{"path":"a.go"}}}`,
+	}}
+	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), newTestState(t), "test-model")
+	r.SetForceClass(string(ClassQuestion))
+	r.MaxRetries = 0
+	// MaxToolIterations is left unset on purpose: this is the remote route.
+
+	task := runBounded(t, r)
+
+	if task.Status != TaskStatusFailed {
+		t.Fatalf("task status = %q, want failed (an unparseable action can never complete a turn)", task.Status)
+	}
+	if p.Calls > maxConsecutiveParseFailures+1 {
+		t.Fatalf("provider calls = %d, want <= %d (the consecutive-parse-failure ladder)",
+			p.Calls, maxConsecutiveParseFailures+1)
+	}
+}
+
 // TestRemoteRouteBoundedOnEnvelopeAskUserRejectedInAutoMode is the envelope-mode
 // twin: the parsed action is charged to the work budget when the envelope
 // parses, and a refusal that did not hand that charge back left a remote-route

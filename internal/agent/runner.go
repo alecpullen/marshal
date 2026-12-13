@@ -667,6 +667,15 @@ type Runner struct {
 	// the steering message itself (steeredFileBlocks). Cleared whenever the wire
 	// is legitimately rebuilt, because those paths reset contextPackMsgIndex.
 	packFrozenForTurn bool
+	// packFrozenAbsent records that the frozen prefix carries NO context-pack
+	// message, because the pack was empty (or rendered empty) when the turn's
+	// first request went out. The freeze must cover that case as well: a pin
+	// arriving mid-turn makes the pack non-empty, and inserting a message for it
+	// at index 1 would shift every byte the provider already cached — the same
+	// rewrite the freeze exists to prevent, and it would also deliver the pinned
+	// content twice (the steering message already carries it). Cleared with the
+	// freeze on every wire rebuild.
+	packFrozenAbsent bool
 	// toolChoiceNoneOff records providers that cannot honour tool_choice
 	// "none": they rejected it, or the model called a tool anyway.
 	// Tools-disabled calls to them omit the tool definitions for the rest
@@ -1651,6 +1660,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	// written to this turn's wire.
 	r.contextPackMsgIndex = -1
 	r.packFrozenForTurn = false
+	r.packFrozenAbsent = false
 	r.emittedSkills = nil
 	// Tick ages at turn start, before the first prompt build. A skill loaded
 	// mid-turn via skill.load is activated after the tick, so it emits at
@@ -1749,7 +1759,10 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	// From here the pack message is part of the turn's stable prefix: it is
 	// sent with the first request and must stay byte-identical for the rest of
 	// the turn. Pins a steering message adds apply to the next turn's prefix.
+	// A pack that rendered no message at all (empty pack) freezes its ABSENCE
+	// instead: inserting one later would shift the same bytes.
 	r.packFrozenForTurn = true
+	r.packFrozenAbsent = r.contextPackMsgIndex < 0
 	messages = r.appendSkillBodies(messages)
 	phases.begin("history")
 	if r.role() == RoleGeneral {
@@ -1874,10 +1887,15 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				return contextpack.RefreshPlanWithBudget(pack, task.Plan, maxTokens, r.Now)
 			})
 			updatedPack := r.State.ContextPack()
-			r.contextPackMsgIndex = -1
+			// The planning refresh rebuilds the whole wire, so the pack message
+			// is re-decided here; freeze it again once it is rendered. Without
+			// the reset, a turn whose pack was empty at turn start would keep
+			// its ABSENT freeze and drop the plan the rebuild just added.
+			r.resetContextPackWire()
 			r.emittedSkills = nil
 			messages = []schema.ChatMessage{r.systemPromptMessage()}
 			messages = r.setContextPackMessage(messages, updatedPack)
+			r.freezeContextPackMessage()
 			messages = r.appendSkillBodies(messages)
 			if r.role() == RoleGeneral {
 				var ledger map[int64][]db.ToolAuditEntry

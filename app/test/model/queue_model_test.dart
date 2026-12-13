@@ -86,13 +86,31 @@ class _QueueMemoryTransport implements Transport {
     required this.now,
     List<FactoryItem> items = const [],
     FactoryQueueStatus? queue,
+    List<FactoryQueueStatus>? queueReplies,
+    Duration Function(int read)? queueDelayFor,
+    FakeReply? Function(int read)? queueReplyFor,
+    FakeReply Function(Request request)? commandReplyFor,
   }) : _items = List.of(items),
-       _queue = queue ?? _emptyQueueStatus();
+       _queue = queue ?? _emptyQueueStatus(),
+       _queueReplies = queueReplies,
+       _queueDelayFor = queueDelayFor,
+       _queueReplyFor = queueReplyFor,
+       _commandReplyFor = commandReplyFor;
 
   final DateTime Function() now;
   List<FactoryItem> _items;
   final FactoryQueueStatus _queue;
+  final List<FactoryQueueStatus>? _queueReplies;
+  final Duration Function(int read)? _queueDelayFor;
+  final FakeReply? Function(int read)? _queueReplyFor;
+  final FakeReply Function(Request request)? _commandReplyFor;
   final List<DateTime> queueReads = [];
+  final List<Request> commandRequests = [];
+  int _activeQueueReads = 0;
+
+  /// The largest number of queue reads overlapping at any point: a read that
+  /// is waiting for its answer is still in flight.
+  int maxConcurrentQueueReads = 0;
 
   void setItems(List<FactoryItem> items) => _items = List.of(items);
 
@@ -111,10 +129,49 @@ class _QueueMemoryTransport implements Transport {
           body: '{"error":"factory health is not available"}',
         );
       case '/api/factory/queue':
-        queueReads.add(now());
-        return _json(_queue.toJson());
+        return _queueReply();
       default:
+        final reply = _commandReplyFor?.call(request);
+        if (reply != null) {
+          commandRequests.add(request);
+          final delay = reply.delay ?? Duration.zero;
+          if (delay > Duration.zero) await Future<void>.delayed(delay);
+          return Response(
+            status: reply.status,
+            headers: reply.headers,
+            body: reply.body,
+          );
+        }
         return const Response(status: 404, body: '{"error":"no such route"}');
+    }
+  }
+
+  Future<Response> _queueReply() async {
+    final read = queueReads.length;
+    queueReads.add(now());
+    _activeQueueReads++;
+    if (_activeQueueReads > maxConcurrentQueueReads) {
+      maxConcurrentQueueReads = _activeQueueReads;
+    }
+    try {
+      final scripted = _queueReplyFor?.call(read);
+      final delay =
+          scripted?.delay ?? _queueDelayFor?.call(read) ?? Duration.zero;
+      if (delay > Duration.zero) await Future<void>.delayed(delay);
+      if (scripted != null) {
+        return Response(
+          status: scripted.status,
+          headers: scripted.headers,
+          body: scripted.body,
+        );
+      }
+      final replies = _queueReplies;
+      final status = replies == null || replies.isEmpty
+          ? _queue
+          : replies[read < replies.length ? read : replies.length - 1];
+      return _json(status.toJson());
+    } finally {
+      _activeQueueReads--;
     }
   }
 
@@ -133,6 +190,22 @@ FactoryQueueStatus _emptyQueueStatus() => FactoryQueueStatus(
   held: 0,
   items: const [],
   paused: false,
+);
+
+FactoryQueueStatus _queueState(
+  List<Map<String, Object?>> items, {
+  int lanes = 2,
+  int held = 0,
+}) => FactoryQueueStatus.fromJson(<String, dynamic>{
+  ...queueStatus(items, lanes: lanes, held: held),
+  'paused': false,
+});
+
+FakeReply _queueFailure({Duration delay = Duration.zero}) => FakeReply(
+  500,
+  headers: const {'content-type': 'application/json'},
+  body: '{"error":"queue is down"}',
+  delay: delay,
 );
 
 /// The in-memory fixture the fake-time queue tests drive.
@@ -170,6 +243,10 @@ class _QueueTimeFixture {
 _QueueTimeFixture _startQueueFixture(
   FakeAsync async, {
   required Map<String, List<FactoryItem>> items,
+  List<FactoryQueueStatus>? queueReplies,
+  Duration Function(int read)? queueDelayFor,
+  FakeReply? Function(int read)? queueReplyFor,
+  FakeReply Function(Request request)? commandReplyFor,
 }) {
   final clock = _FakeClock(DateTime.utc(2026, 11, 17, 4));
   final queue = _emptyQueueStatus();
@@ -178,7 +255,11 @@ _QueueTimeFixture _startQueueFixture(
       entry.key: _QueueMemoryTransport(
         now: clock.now,
         items: entry.value,
-        queue: entry.key == 'local' ? queue : null,
+        queue: entry.key == 'local' && queueReplies == null ? queue : null,
+        queueReplies: entry.key == 'local' ? queueReplies : null,
+        queueDelayFor: entry.key == 'local' ? queueDelayFor : null,
+        queueReplyFor: entry.key == 'local' ? queueReplyFor : null,
+        commandReplyFor: entry.key == 'local' ? commandReplyFor : null,
       ),
   };
   final clients = <String, BridgeClient>{
@@ -725,6 +806,193 @@ void main() {
           // 190ms, and those after it open the next window at 200ms.
           fixture.clock.advance(async, 200);
           expect(fixture.readOffsets, [0, 100, 200]);
+        } finally {
+          fixture.dispose();
+        }
+      });
+    });
+
+    test('busy queue reads the final stamp', () {
+      fakeAsync((async) {
+        final stale = _queueState([
+          entry('item-1', rank: 'a0', lane: true),
+          entry('item-2', rank: 'a1', waiting: 'lane'),
+        ], held: 1);
+        final fresh = _queueState([
+          entry('item-2', rank: 'a0', lane: true),
+          entry('item-1', rank: 'a1', waiting: 'lane'),
+        ], held: 2);
+        final fixture = _startQueueFixture(
+          async,
+          items: {
+            'local': [item(id: 'item-1'), item(id: 'item-2')],
+          },
+          queueReplies: [stale, fresh],
+          queueDelayFor: (read) =>
+              read == 0 ? const Duration(milliseconds: 250) : Duration.zero,
+        );
+        try {
+          expect(fixture.readOffsets, [0]);
+          expect(fixture.queue.loaded, isFalse);
+
+          void change(int at, int one, int two) {
+            fixture.clock.advance(async, at);
+            fixture.localTransport.setItems([
+              item(id: 'item-1', version: one),
+              item(id: 'item-2', version: two),
+            ]);
+            unawaited(fixture.factory.refresh('local'));
+            async.flushMicrotasks();
+          }
+
+          // Both windows expire while the first answer is still in flight.
+          // They ask for one follow-up, not one per window.
+          change(20, 2, 1);
+          change(40, 2, 2);
+          fixture.clock.advance(async, 120);
+          expect(fixture.readOffsets, [0]);
+
+          change(130, 3, 2);
+          change(150, 4, 2);
+          fixture.clock.advance(async, 230);
+          expect(fixture.readOffsets, [0]);
+
+          // The old answer lands, then the one follow-up reads the queue the
+          // store's final stamp describes.
+          fixture.clock.advance(async, 250);
+          expect(fixture.readOffsets, [0, 250]);
+          expect(fixture.localTransport.queueReads, hasLength(2));
+          expect(fixture.localTransport.maxConcurrentQueueReads, 1);
+          expect(fixture.queue.held, 2);
+          expect(fixture.queue.rows.map((row) => row.itemID), [
+            'item-2',
+            'item-1',
+          ]);
+
+          fixture.clock.advance(async, 400);
+          expect(fixture.readOffsets, [0, 250]);
+        } finally {
+          fixture.dispose();
+        }
+      });
+    });
+
+    test('failed refresh retains last queue', () {
+      fakeAsync((async) {
+        final stale = _queueState([
+          entry('item-1', rank: 'a0', lane: true),
+          entry('item-2', rank: 'a1', waiting: 'lane'),
+        ], held: 1);
+        final fixture = _startQueueFixture(
+          async,
+          items: {
+            'local': [item(id: 'item-1'), item(id: 'item-2')],
+          },
+          queueReplies: [stale],
+          queueReplyFor: (read) => read == 0
+              ? null
+              : _queueFailure(
+                  delay: read == 1
+                      ? const Duration(milliseconds: 100)
+                      : Duration.zero,
+                ),
+          commandReplyFor: (_) => answered(item(id: 'item-1', version: 2)),
+        );
+        try {
+          expect(fixture.queue.held, 1);
+
+          fixture.clock.advance(async, 20);
+          unawaited(fixture.queue.refresh());
+          async.flushMicrotasks();
+
+          // The move lands while that read is still in flight. Its receipt
+          // is newer than the read, which fails only after the move.
+          fixture.clock.advance(async, 40);
+          unawaited(fixture.queue.move('item-1'));
+          async.flushMicrotasks();
+          final move = fixture.localTransport.commandRequests.single.body
+              as Map<String, dynamic>;
+          expect(move['expectedVersion'], 1);
+
+          fixture.clock.advance(async, 120);
+          expect(fixture.queue.failure, contains('queue is down'));
+          expect(fixture.queue.held, 1);
+          expect(fixture.queue.rows.map((row) => row.itemID), [
+            'item-1',
+            'item-2',
+          ]);
+
+          // A later command still decides against the move's answer, not the
+          // store's older copy: the failed read did not clear the receipt.
+          unawaited(fixture.queue.setEdges('item-1'));
+          async.flushMicrotasks();
+          final edges = fixture.localTransport.commandRequests.last.body
+              as Map<String, dynamic>;
+          expect(edges['expectedVersion'], 2);
+          expect(fixture.queue.failure, contains('queue is down'));
+        } finally {
+          fixture.dispose();
+        }
+      });
+    });
+
+    test('dispose cancels waiting window', () {
+      fakeAsync((async) {
+        final fixture = _startQueueFixture(async, items: {
+          'local': [item(id: 'item-1')],
+        });
+        try {
+          expect(fixture.readOffsets, [0]);
+          fixture.clock.advance(async, 20);
+          fixture.localTransport.setItems([
+            item(id: 'item-1', version: 2),
+          ]);
+          unawaited(fixture.factory.refresh('local'));
+          async.flushMicrotasks();
+
+          fixture.queue.dispose();
+          fixture.clock.advance(async, 300);
+          expect(fixture.readOffsets, [0]);
+        } finally {
+          fixture.dispose();
+        }
+      });
+
+      fakeAsync((async) {
+        final fixture = _startQueueFixture(
+          async,
+          items: {
+            'local': [item(id: 'item-1')],
+          },
+          queueReplies: [
+            _queueState([
+              entry('item-1', rank: 'a0', lane: true),
+            ], held: 1),
+          ],
+          queueReplyFor: (read) => read == 1
+              ? _queueFailure(
+                  delay: const Duration(milliseconds: 100),
+                )
+              : null,
+        );
+        var notices = 0;
+        fixture.queue.addListener(() => notices++);
+        try {
+          fixture.clock.advance(async, 20);
+          unawaited(fixture.queue.refresh());
+          async.flushMicrotasks();
+          expect(fixture.readOffsets, [0, 20]);
+
+          fixture.queue.dispose();
+          notices = 0;
+          fixture.clock.advance(async, 300);
+
+          // That read's failure arrives late. It neither fires after disposal
+          // nor clears the rows the first answer left on screen.
+          expect(notices, 0);
+          expect(fixture.queue.failure, isNull);
+          expect(fixture.queue.rows.map((row) => row.itemID), ['item-1']);
+          expect(fixture.localTransport.queueReads, hasLength(2));
         } finally {
           fixture.dispose();
         }

@@ -955,6 +955,85 @@ const adoptHeadLabel = 'Adopt the pull request’s head';
 /// the ask says so rather than offering a control that would be refused.
 const cannotAnswerYet = 'The Studio cannot answer this yet.';
 
+/// The stop card's actions from the bridge's admitted kinds, or null when the
+/// status carries none and the local choice applies.
+///
+/// The bridge decides which run controls an item admits (factory-manager
+/// design D4), so the card offers exactly those, in the order it served them:
+/// a button the card drew and the item no longer takes is a button the
+/// controller refuses. Each kind keeps the label the Studio drew for it when it
+/// chose the list itself, so what a person reads does not change with who
+/// picked it, and an older bridge that serves no list keeps that local choice.
+///
+/// The kinds that are not run controls — approve, answer, accept and discard —
+/// are not a stop card's: each keeps its own card and its own tool, so they are
+/// dropped here rather than drawn as a button nothing would answer.
+List<AskAction>? askActionsFromServed(
+  FactoryDecision decision,
+  List<String> actions,
+  String? note,
+) {
+  if (actions.isEmpty) return null;
+  // The card's one primary is the first kind the bridge offers. An adoption is
+  // never it: the bridge refuses one unless the decision, the pull request and
+  // the head all still agree, which the person reads before deciding
+  // (web/bridge/factory_adopt_head.go).
+  final primary = actions.firstWhere(
+    (kind) => kind != 'adopt_head',
+    orElse: () => '',
+  );
+  final card = <AskAction>[];
+  for (final kind in actions) {
+    final first = kind == primary;
+    switch (kind) {
+      case 'retry':
+        card.add(
+          AskAction(
+            // A check wait is kept waiting rather than retried: the item is
+            // where it should be, only slower than expected (legibility D3).
+            decision.kind == 'ci_wait' ? keepWaitingLabel : retryLabel,
+            primary: first,
+            note: note,
+          ),
+        );
+        // The form is offered beside a retry wherever the Studio offered it —
+        // every stop but the ones whose second action is something else.
+        if (_retryOffersForm(decision.kind)) {
+          card.add(const AskAction(changeRetryLabel));
+        }
+      case 'reconcile':
+        card.add(
+          AskAction(
+            // An unknown outcome is read again; an item a person has to wake
+            // is continued, which is the same command in its own words.
+            decision.kind == 'recovery' ? checkAgainLabel : continueLabel,
+            primary: first,
+          ),
+        );
+      case 'drop_need':
+        card.add(AskAction(dropNeedLabel, primary: first));
+      case 'stop':
+        card.add(AskAction(stopLabel, primary: first));
+      case 'adopt_head':
+        card.add(AskAction(adoptHeadLabel, primary: first));
+      case 'recover':
+        card.add(AskAction(workerStoppedLabel, primary: first));
+    }
+  }
+  // A list of kinds this card cannot draw is no list at all: the local choice
+  // is better than a card with nothing to press.
+  return card.isEmpty ? null : List.unmodifiable(card);
+}
+
+/// Whether a retry's rounds and profile are worth a form: every stop but the
+/// three whose card offers a different second action — a check wait, an
+/// ownership conflict, and an unknown outcome — and a delivery choice, which
+/// no command answers yet.
+bool _retryOffersForm(String kind) => switch (kind) {
+  'recovery' || 'ci_wait' || 'conflict' || 'delivery_decision' => false,
+  _ => true,
+};
+
 /// What the item waits on a person for, as the asks its thread pins at the
 /// top (F6 decision 5): a draft awaiting approval, a decision, a recovery, a
 /// completion assessment. At most one of each, and none for an item that is
@@ -1071,37 +1150,50 @@ List<Ask> asksOf(
                       ? reason
                       : 'The factory said: $reason',
               ].join('\n\n'),
-        actions: switch (decision.kind) {
-          // The outcome is not known, so the person either reads it again or
-          // attests the worker stopped and the next attempt may start.
-          'recovery' => [
-            const AskAction(checkAgainLabel, primary: true),
-            if (stopped.isNotEmpty) const AskAction(workerStoppedLabel),
-          ],
-          // No command the bridge accepts answers a delivery choice yet.
-          'delivery_decision' => const <AskAction>[],
-          // Checks still running are waited on, not retried: the item is
-          // where it should be, only slower than expected (D3).
-          'ci_wait' => [AskAction(keepWaitingLabel, primary: true, note: note)],
-          // An ownership conflict — the pull request's head is not the one the
-          // journal recorded, because it was rebased by hand — is retried, or
-          // answered by adopting the head the forge reports as the item's own
-          // work. The adoption is never the card's one primary: the bridge
-          // refuses it unless the decision, the pull request and the head all
-          // still agree, which the person reads before deciding
-          // (web/bridge/factory_adopt_head.go).
-          'conflict' => [
-            AskAction(retryLabel, primary: true, note: note),
-            if (item.pRs.isNotEmpty) const AskAction(adoptHeadLabel),
-          ],
-          // Every other stop is one click: the retry sends no form, and the
-          // second action opens the rounds and profile for the rare case
-          // (D4).
-          _ => [
-            AskAction(retryLabel, primary: true, note: note),
-            const AskAction(changeRetryLabel),
-          ],
-        },
+        // The bridge says which run controls this item admits now
+        // (factory-manager D4). Its list is used as served, so the card cannot
+        // offer a button the controller would refuse; a bridge that serves
+        // none — an older bridge, or a stop it holds no status for — leaves
+        // the local choice below, which reads the decision's kind.
+        actions:
+            askActionsFromServed(
+              decision,
+              status?.actions ?? const <String>[],
+              note,
+            ) ??
+            switch (decision.kind) {
+              // The outcome is not known, so the person either reads it again
+              // or attests the worker stopped and the next attempt may start.
+              'recovery' => [
+                const AskAction(checkAgainLabel, primary: true),
+                if (stopped.isNotEmpty) const AskAction(workerStoppedLabel),
+              ],
+              // No command the bridge accepts answers a delivery choice yet.
+              'delivery_decision' => const <AskAction>[],
+              // Checks still running are waited on, not retried: the item is
+              // where it should be, only slower than expected (D3).
+              'ci_wait' => [
+                AskAction(keepWaitingLabel, primary: true, note: note),
+              ],
+              // An ownership conflict — the pull request's head is not the
+              // one the journal recorded, because it was rebased by hand — is
+              // retried, or answered by adopting the head the forge reports as
+              // the item's own work. The adoption is never the card's one
+              // primary: the bridge refuses it unless the decision, the pull
+              // request and the head all still agree, which the person reads
+              // before deciding (web/bridge/factory_adopt_head.go).
+              'conflict' => [
+                AskAction(retryLabel, primary: true, note: note),
+                if (item.pRs.isNotEmpty) const AskAction(adoptHeadLabel),
+              ],
+              // Every other stop is one click: the retry sends no form, and
+              // the second action opens the rounds and profile for the rare
+              // case (D4).
+              _ => [
+                AskAction(retryLabel, primary: true, note: note),
+                const AskAction(changeRetryLabel),
+              ],
+            },
         since: DateTime.tryParse(decision.createdAt) ?? since,
         source: AskSource.factory,
         project: item.projectRoot,

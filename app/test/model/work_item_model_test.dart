@@ -597,6 +597,7 @@ void main() {
     bool unpushedKnown = false,
     String mergeable = '',
     FactoryWorkerStatus? worker,
+    List<String>? actions,
   }) => FactoryItemStatus(
     itemID: id,
     cause: cause,
@@ -607,6 +608,7 @@ void main() {
     unpushedKnown: unpushedKnown,
     mergeable: mergeable,
     worker: worker,
+    actions: actions,
     observedAt: '2026-11-17T09:45:00Z',
     waitingSince: '2026-11-17T09:45:00Z',
   );
@@ -894,6 +896,113 @@ void main() {
       everyElement(isNull),
       reason: 'a recovery command continues nothing, so it has no next step',
     );
+  });
+
+  test('served actions choose the stop card\u2019s buttons', () {
+    // The bridge admits only what the controller would accept (factory-manager
+    // D4): the card offers its list as served, in its order.
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'needs_input',
+        decision: decisionSaying('exhausted', 'no clean review'),
+      ),
+      status: statusOf(
+        cause: 'report_rejected',
+        next: 'publish',
+        actions: ['retry', 'stop'],
+      ),
+    ).single;
+    expect(ask.actions.map((action) => action.label), [
+      retryLabel,
+      changeRetryLabel,
+      stopLabel,
+    ]);
+    expect(
+      ask.actions.first.note,
+      isNotNull,
+      reason: 'a served retry keeps the next step the bridge names',
+    );
+    expect(
+      ask.actions.where((action) => action.primary).single.label,
+      retryLabel,
+      reason: 'the bridge\u2019s first kind is the card\u2019s one primary',
+    );
+  });
+
+  test('adopt head is never primary', () {
+    // The bridge lists the adoption first when both are admitted, but the card
+    // never puts it in the primary slot: the person reads the decision, the
+    // pull request and the head before choosing it
+    // (web/bridge/factory_adopt_head.go).
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'needs_input',
+        decision: decisionSaying('conflict', 'the head was rebased'),
+        prs: [factoryPR()],
+      ),
+      status: statusOf(actions: ['adopt_head', 'retry']),
+    ).single;
+    expect(ask.actions.map((action) => action.label), [
+      adoptHeadLabel,
+      retryLabel,
+    ], reason: 'the served order is kept, and a conflict offers no retry form');
+    expect(
+      ask.actions.where((action) => action.primary).single.label,
+      retryLabel,
+      reason: 'the retry is the primary, though the adoption is served first',
+    );
+  });
+
+  test('without served actions the local choice stays', () {
+    // An older bridge carries no list; the card falls back to reading the
+    // decision's kind, so nothing regresses where the field is absent.
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'needs_input',
+        decision: decisionSaying('exhausted', 'no clean review'),
+      ),
+      status: statusOf(cause: 'report_rejected', next: 'publish'),
+    ).single;
+    expect(ask.actions.map((action) => action.label), [
+      retryLabel,
+      changeRetryLabel,
+    ]);
+    expect(ask.actions.first.primary, isTrue);
+  });
+
+  test('a served action list without retry offers no retry', () {
+    // A need that cannot be met is dropped or the item stopped, and the bridge
+    // admits exactly those: a retry it would refuse is not drawn.
+    final item = FactoryItem.fromJson({
+      ...factoryItem(state: 'needs_input').toJson(),
+      'needs': ['item-2'],
+      'decision': {
+        'id': 'decision-1',
+        'kind': 'need_failed',
+        'question': '',
+        'reason': 'need item-2 (The base) was stopped; drop the need or stop',
+        'effectId': '',
+        'needId': 'item-2',
+        'createdAt': '2026-11-17T09:30:00Z',
+      },
+    });
+    final ask = asksOf(
+      'local',
+      item,
+      status: statusOf(actions: ['drop_need', 'stop']),
+    ).single;
+    expect(ask.actions.map((action) => action.label), [
+      dropNeedLabel,
+      stopLabel,
+    ]);
+    expect(
+      ask.actions.map((action) => action.label),
+      isNot(contains(retryLabel)),
+    );
+    expect(ask.actions.first.primary, isTrue);
   });
 
   test('an item with no decision keeps the stall it already asked about', () {

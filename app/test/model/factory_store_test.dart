@@ -424,6 +424,9 @@ void main() {
           'todosTotal': 2,
         });
       }
+      // Let the frames reach the shared stream before its clock jumps: a
+      // stream that goes stale first would drop the pending frames with it.
+      await settle();
       fixture.clock.advance(const Duration(seconds: 16));
       fixture.serve('local', '/api/factory/items/item-1/progress', {
         'itemId': 'item-1',

@@ -15,6 +15,7 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/interaction"
 	"marshal/internal/llm/routing"
+	"marshal/internal/llm/schema"
 	"marshal/internal/tools/registry"
 )
 
@@ -342,5 +343,90 @@ func TestDispatchReadOnlyRoleRemainsNarrowerThanAct(t *testing.T) {
 	}
 	if got := child.InteractionAuthority().Snapshot().WorkspaceRoot; got != worktree {
 		t.Errorf("actor workspace root = %q, want %q", got, worktree)
+	}
+}
+
+// TestDispatcherTokenFallbackSumsPromptAndCompletion pins the token accounting
+// the SDD budget depends on. Providers differ in which usage fields they fill:
+// some report only PromptTokens/CompletionTokens and leave TotalTokens zero.
+// Charging TotalTokens alone would charge those dispatches zero and let the
+// run sail past its cap, so the dispatcher falls back to the sum.
+func TestDispatcherTokenFallbackSumsPromptAndCompletion(t *testing.T) {
+	parent := newPipelineTestSession(t, 0)
+	child := newPipelineTestSession(t, 1)
+	var charged int
+	var runner *agent.Runner
+	d := Dispatcher{
+		State:    parent,
+		OnTokens: func(n int) { charged += n },
+		Factory: func(role agent.AgentRole, scope swarm.RegistryScope) (*agent.Runner, error) {
+			runner = &agent.Runner{
+				State: child,
+				RunTaskFunc: func(ctx context.Context, goal string) (*agent.Task, error) {
+					return &agent.Task{Summary: "STATUS: DONE\nTESTS: go test ./... — pass\n"}, nil
+				},
+			}
+			return runner, nil
+		},
+	}
+	if _, err := d.Implement(context.Background(), routing.RoleSDDImplementer, "", "p"); err != nil {
+		t.Fatalf("Implement: %v", err)
+	}
+	if runner == nil || runner.UsageObserver == nil {
+		t.Fatal("dispatcher did not wire a UsageObserver onto the child runner")
+	}
+
+	// Split-only usage: the fallback must charge the sum, not zero.
+	runner.UsageObserver(schema.TokenUsage{PromptTokens: 700, CompletionTokens: 300})
+	if charged != 1000 {
+		t.Errorf("charged %d for split-only usage, want 1000 (prompt+completion)", charged)
+	}
+
+	// A total is authoritative when the provider reports one, even when the
+	// split disagrees, so the fallback can never double charge.
+	charged = 0
+	runner.UsageObserver(schema.TokenUsage{TotalTokens: 120, PromptTokens: 700, CompletionTokens: 300})
+	if charged != 120 {
+		t.Errorf("charged %d when TotalTokens was set, want 120 (total wins over the split)", charged)
+	}
+}
+
+// TestDispatcherFinishSubagentOnPanic pins the card's fate when a child runner
+// panics. The panic unwinds past every FinishSubagent call in runExec, so
+// without the deferred settle the parent keeps a SubagentRunning card forever:
+// the spinner turns and the session can never report the dispatch finished.
+func TestDispatcherFinishSubagentOnPanic(t *testing.T) {
+	parent := newPipelineTestSession(t, 0)
+	child := newPipelineTestSession(t, 1)
+	d := Dispatcher{
+		State: parent,
+		Factory: func(role agent.AgentRole, scope swarm.RegistryScope) (*agent.Runner, error) {
+			return &agent.Runner{
+				State: child,
+				RunTaskFunc: func(ctx context.Context, goal string) (*agent.Task, error) {
+					panic("child runner exploded")
+				},
+			}, nil
+		},
+	}
+
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("a panicking child runner must not be swallowed silently")
+			}
+		}()
+		_, _ = d.Implement(context.Background(), routing.RoleSDDImplementer, "", "p")
+	}()
+
+	subs := parent.Subagents()
+	if len(subs) != 1 {
+		t.Fatalf("subagents = %d, want the one card the dispatch registered", len(subs))
+	}
+	if subs[0].Status == session.SubagentRunning {
+		t.Fatal("the card is still marked running after the child panicked; the run can never finish")
+	}
+	if subs[0].Status != session.SubagentFailed {
+		t.Errorf("status = %v, want failed", subs[0].Status)
 	}
 }

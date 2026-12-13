@@ -2232,6 +2232,29 @@ func buildPipelineController(cfg config.Config, state *session.State, reg *regis
 				state.UpdateSDDTokens(ctl.UsageTokens, cfg.SDD.MaxTotalTokens)
 			},
 			RegistryFactory: makePipelineRegistryFactory(cfg, state, pol, commandRunner, resolver, database, projectID, skillIndex, reg, commandService, images...),
+			// The registry factory is scope-aware but role-blind, so the
+			// restrictions that come from the role's route are re-applied
+			// here. Without this, assigning the factory's registry to the
+			// runner drops a custom agent's tool_denylist and the image.view
+			// denial for a model that cannot see images — both are applied in
+			// newRunner, which the dispatcher's registry assignment undoes.
+			RegistryView: func(role agent.AgentRole, _ swarm.RegistryScope, childReg *registry.Registry) *registry.Registry {
+				route, _, rerr := perRunResolver.ResolveRole(role)
+				if rerr != nil {
+					// The runner was built from this same resolver a moment
+					// ago, so a failure here is a config that changed
+					// underneath the dispatch. Keep the scope view: dropping
+					// the route restrictions is the weaker error.
+					return childReg
+				}
+				if ca := route.CustomAgent; ca != nil && len(ca.ToolDenylist) > 0 {
+					childReg = agent.DenylistView(childReg, ca.ToolDenylist)
+				}
+				if !route.Vision {
+					childReg = agent.DenylistView(childReg, []string{"image.view"})
+				}
+				return childReg
+			},
 		},
 		Verifier: pipeline.DefaultVerifier(
 			state.WorkingDir,
@@ -2453,15 +2476,15 @@ func makePipelineRegistryFactory(cfg config.Config, state *session.State, pol *p
 		})
 		switch scope {
 		case pipeline.ScopeReadOnly:
-			return registry.ReadOnlyView(childReg), nil
+			return pipelineChildView(registry.ReadOnlyView(childReg)), nil
 		case pipeline.ScopeArtifactWriter:
-			return registry.ArtifactWriterView(childReg, ctx.ArtifactAlias), nil
+			return pipelineChildView(registry.ArtifactWriterView(childReg, ctx.ArtifactAlias)), nil
 		case pipeline.ScopeFallback:
 			allowed := currentFallbackAllowedFiles(state)
 			if len(allowed) == 0 {
 				return nil, fmt.Errorf("pipeline registry factory: fallback scope requires a non-empty allowlist")
 			}
-			return registry.FallbackWriterView(childReg, allowed), nil
+			return pipelineChildView(registry.FallbackWriterView(childReg, allowed)), nil
 		default:
 			// ScopeFull is the implementer/fixer: the only pipeline scope
 			// that keeps write and shell tools. It must still lose network
@@ -2469,9 +2492,36 @@ func makePipelineRegistryFactory(cfg config.Config, state *session.State, pol *p
 			// true, so their policy clone auto-approves a web Confirm with
 			// no user watching, and web.fetch bypasses the shell sandbox's
 			// network isolation.
-			return registry.WithoutNetwork(childReg), nil
+			return pipelineChildView(registry.WithoutNetwork(childReg)), nil
 		}
 	}
+}
+
+// pipelineChildDeniedTools are the parent-session surfaces no unattended
+// pipeline child may reach, whatever its scope view kept.
+//
+//   - question.ask: nobody is watching to answer it, so the dispatch stalls
+//     until the child's own timeout instead of reporting what it needs.
+//   - mode.request: a child must not widen its own authority mid-run.
+//   - workspace.worktree / workspace.finish: the controller owns the
+//     worktree and the branch; a child that opens or merges one escapes the
+//     dispatch's isolation and commits where the run cannot account for it.
+//   - tools.select: re-exposing a deferred tool would undo the scope view
+//     that removed it — a read-only reviewer could hand itself a shell.
+//   - shell.sudo: root in a process with no human present to confirm it.
+var pipelineChildDeniedTools = []string{
+	"question.ask",
+	"mode.request",
+	"workspace.worktree",
+	"workspace.finish",
+	"tools.select",
+	"shell.sudo",
+}
+
+// pipelineChildView applies the unattended-child denylist to a scope view.
+// Every scope returns through it so a future scope cannot forget the list.
+func pipelineChildView(view *registry.Registry) *registry.Registry {
+	return agent.DenylistView(view, pipelineChildDeniedTools)
 }
 
 // currentFallbackAllowedFiles returns the controller's pending fallback

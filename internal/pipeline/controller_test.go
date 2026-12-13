@@ -1987,3 +1987,120 @@ func TestRunResumesPastStaleSameRunLockSkipsCompletedTasks(t *testing.T) {
 		t.Fatalf("implemented tasks = %s, want %s (task 1 is complete)", got, want)
 	}
 }
+
+// TestControllerRunDoesNotDoubleCountTokensAcrossGateResumes pins the token
+// accounting across human gates. Run is re-entered once per gate answer, and
+// each entry wraps Dispatcher.OnTokens. If the wrapper is not restored on the
+// way out, resume k chains k wrappers and charges every dispatch k times — a
+// run with a handful of gates exhausts its budget on a handful of subagents.
+func TestControllerRunDoesNotDoubleCountTokensAcrossGateResumes(t *testing.T) {
+	d, _ := scriptedDispatch(t)
+	c := testController(t, d, NewFakeCommandRunner())
+	c.Git.(*worktree.FakeGitOps).Dirty = true
+
+	// Every dispatch asks the human, so each Run returns at a gate after
+	// exactly one dispatch that reports 10 tokens.
+	c.Dispatch.exec = func(ctx context.Context, role agent.AgentRole, scope swarm.RegistryScope, prompt string) (string, error) {
+		if c.Dispatch.OnTokens != nil {
+			c.Dispatch.OnTokens(10)
+		}
+		const out = "STATUS: NEEDS_CONTEXT\nQUESTION: which approach?\n"
+		if m := reportPathRe.FindStringSubmatch(prompt); m != nil {
+			p := m[1]
+			if c.Paths.Dir != "" {
+				p = strings.Replace(p, "@run/", c.Paths.Dir+"/", 1)
+			}
+			if err := os.WriteFile(p, []byte(out), 0o644); err != nil {
+				return "", err
+			}
+		}
+		return out, nil
+	}
+
+	const rounds = 3
+	for i := 0; i < rounds; i++ {
+		err := c.Run(context.Background())
+		if !errors.Is(err, ErrHumanGateRequired) {
+			t.Fatalf("round %d: Run err = %v, want ErrHumanGateRequired", i+1, err)
+		}
+		if c.Question() == "" {
+			t.Fatalf("round %d: no question recorded for the gate", i+1)
+		}
+		c.Answer("use the simple approach")
+	}
+
+	if want := rounds * 10; c.UsageTokens != want {
+		t.Fatalf("UsageTokens = %d after %d gate resumes, want %d: each dispatch must be charged once", c.UsageTokens, rounds, want)
+	}
+}
+
+// TestControllerReplayRestoresUsageTokens pins resumption spend. A resumed
+// run is a fresh Controller whose UsageTokens starts at zero while the
+// checkpoints remember what the run already spent. Without the replay the
+// budget restarts from scratch on every resume, so a run that already
+// exhausted its cap keeps dispatching.
+//
+// The replay cannot read the spend off the last checkpoint: Run appends a
+// fresh run_started checkpoint above the replay, so the last one always
+// carries zero usage. The highest recorded value is the spend that survives.
+func TestControllerReplayRestoresUsageTokens(t *testing.T) {
+	d, prompts := scriptedDispatch(t, "STATUS: DONE\nTESTS: none\n")
+	c := testController(t, d, NewFakeCommandRunner())
+	c.Git.(*worktree.FakeGitOps).Dirty = true
+	c.RunStore = NewRunStore(c.Paths)
+	if err := c.RunStore.CreateManifest(Manifest{
+		RunID:          "crashed-run",
+		PlanPath:       c.Plan.Path,
+		RepoRoot:       c.RepoRoot,
+		PipelineBranch: "pipeline/test-plan",
+		MaxTotalTokens: 400,
+	}); err != nil {
+		t.Fatalf("CreateManifest: %v", err)
+	}
+
+	// The crashed attempt had already spent the run's whole budget.
+	c.UsageTokens = 400
+	c.checkpoint(PhaseBlocked, 1, func(cp *Checkpoint) {
+		cp.GateQuestion = "how should task 1 proceed?"
+	})
+
+	// The resume arrives as a fresh value: nothing in memory remembers 400.
+	c.UsageTokens = 0
+	err := c.Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "budget") {
+		t.Fatalf("Run err = %v, want a budget-exhausted error from the replayed spend", err)
+	}
+	if c.UsageTokens != 400 {
+		t.Fatalf("UsageTokens = %d after replay, want 400 restored from the checkpoints", c.UsageTokens)
+	}
+	if len(*prompts) != 0 {
+		t.Fatalf("dispatched %d subagents for a run that already spent its budget", len(*prompts))
+	}
+}
+
+// TestBranchReviewFixerNeedsHumanPausesAtGate pins the branch-review fixer's
+// needs-human path. A fixer that stops to ask has produced no fix, so
+// re-gating and re-reviewing an unchanged branch reports the same findings
+// and ends the run with a plain error instead of the gate the human needs to
+// answer.
+func TestBranchReviewFixerNeedsHumanPausesAtGate(t *testing.T) {
+	const question = "which retry policy should the helper use?"
+	d, _ := scriptedDispatch(t,
+		"STATUS: DONE\nTESTS: none\n",                                                             // task 1 implementer
+		"SPEC: PASS\nQUALITY: APPROVED\nFINDINGS:\n- none\n",                                      // task 1 review
+		"STATUS: DONE\nTESTS: none\n",                                                             // task 2 implementer
+		"SPEC: PASS\nQUALITY: APPROVED\nFINDINGS:\n- none\n",                                      // task 2 review
+		"SPEC: FAIL\nQUALITY: CHANGES_REQUESTED\nFINDINGS:\n- [Important] missing retry helper\n", // branch review
+		"STATUS: NEEDS_CONTEXT\nQUESTION: "+question+"\n",                                         // branch review fixer
+	)
+	c := testController(t, d, NewFakeCommandRunner())
+	c.Verifier = Verifier{Runner: NewFakeCommandRunner()} // no commands -> gates skipped
+
+	err := c.Run(context.Background())
+	if !errors.Is(err, ErrHumanGateRequired) {
+		t.Fatalf("Run err = %v, want ErrHumanGateRequired from the branch-review fixer", err)
+	}
+	if got := c.Question(); got != question {
+		t.Fatalf("Question() = %q, want the fixer's question %q", got, question)
+	}
+}

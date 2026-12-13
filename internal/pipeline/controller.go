@@ -1116,6 +1116,11 @@ func (c *Controller) Run(ctx context.Context) error {
 			cancel()
 		}
 	}
+	// Run is re-entered after every human gate, and each entry wraps the
+	// callback again. Without restoring the previous value on the way out,
+	// resume k would chain k wrappers and charge every subagent's usage k
+	// times, exhausting the budget on a run with a handful of gates.
+	defer func() { c.Dispatch.OnTokens = prevOnTokens }()
 	// Initialize run store if not already set (recovery sets it).
 	if c.RunStore == nil {
 		c.RunStore = NewRunStore(c.Paths)
@@ -1240,6 +1245,12 @@ func (c *Controller) Run(ctx context.Context) error {
 	if c.RunStore != nil {
 		cps, _ := c.RunStore.Replay()
 		var last Checkpoint
+		// Usage only grows within a run, so the highest value any checkpoint
+		// recorded is the spend that must survive the resume. It cannot be
+		// read off `last`: Run appends a fresh run_started checkpoint before
+		// this replay, so `last` is always that checkpoint and always carries
+		// zero usage.
+		replayedTokens := 0
 		for _, cp := range cps {
 			if cp.Phase == "task_completed" && cp.TaskN > 0 {
 				// Validate the commit still exists on the branch, not just
@@ -1265,6 +1276,9 @@ func (c *Controller) Run(ctx context.Context) error {
 					}
 				}
 			}
+			if cp.TokensUsed > replayedTokens {
+				replayedTokens = cp.TokensUsed
+			}
 			c.lastSeq = cp.Seq
 			last = cp
 		}
@@ -1275,6 +1289,14 @@ func (c *Controller) Run(ctx context.Context) error {
 		if last.Phase == PhaseBlocked && last.GateQuestion != "" {
 			c.pendingQuestion = last.GateQuestion
 			c.nextTask = last.TaskN
+		}
+		// Replayed usage: this Controller is a fresh value on every resume, so
+		// UsageTokens starts at zero while the checkpoints remember what the
+		// run has already spent. Without this the budget restarts from scratch
+		// on each resume and a run that already exhausted its cap keeps
+		// dispatching.
+		if replayedTokens > c.UsageTokens {
+			c.UsageTokens = replayedTokens
 		}
 	}
 	// A restored human gate must be answered before any task runs.
@@ -1424,6 +1446,14 @@ func (c *Controller) branchReview(ctx context.Context) error {
 	report, err := c.implementWithRetry(ctx, 0, PhaseFixing, routing.RoleSDDImplementer, "branch review fix", fixPrompt)
 	if err != nil {
 		return fmt.Errorf("pipeline: branch review fixer: %w", err)
+	}
+	// A fixer that stops to ask has produced no fix: running the re-gate and
+	// the re-review against an unchanged branch would report the same
+	// findings and end the run with a plain error instead of the gate the
+	// human needs to answer. Match runTaskAgent and reviewTask and open the
+	// gate here, task-level 0 so the answer resumes at the branch review.
+	if report.NeedsHuman() {
+		return c.openGateWithContext(0, report.Question, report)
 	}
 	select {
 	case <-ctx.Done():

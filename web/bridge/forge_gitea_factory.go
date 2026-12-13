@@ -36,12 +36,23 @@ const (
 	// recognises WIP: and [WIP] by default (design F3); both are removed when a
 	// pull request is marked ready, because either one is how a draft reads.
 	giteaWIPPrefix = "WIP:"
-	// giteaLogUnavailable is what a failed commit status carries when the job
-	// behind it could not be read: the description and the link, and the plain
+	// giteaLogUnavailable is what a failed commit status carries when no job
+	// behind it could be found: the description and the link, and the plain
 	// statement that there is no log, so a repair prompt says so rather than
 	// pretending it had evidence (design F2).
 	giteaLogUnavailable = "the job log was unavailable: this instance's Actions API did not report the job behind this status"
+	// giteaLogReadFailed is what a failed commit status carries when the
+	// Actions API was asked and did not answer — a 5xx, a rate limit, a
+	// dropped connection. That is not the same fact as "this instance has no
+	// job for the status", and a repair should not be told the first when the
+	// second is what happened.
+	giteaLogReadFailed = "the job log was unavailable: reading it from this instance's Actions API failed (%s)"
 )
+
+// errGiteaNoStatusJob marks the ordinary absence behind a failed status: no
+// Actions job reports the context. A read that failed for another reason is
+// not this, and says so instead (giteaLogReason).
+var errGiteaNoStatusJob = errors.New("gitea: no Actions job reports the status")
 
 // giteaWorkInProgressPrefixes are the title prefixes that make a pull request a
 // draft, in the order they are removed. Gitea's own default is WIP: and [WIP];
@@ -344,10 +355,10 @@ func (g *giteaForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha string
 					// closing, not a fact about this forge.
 					return ci, logErr
 				}
-				// No job matched, or no Actions API: the check carries what
-				// the status itself says and states plainly that there is no
-				// log (design F2).
-				log = giteaStatusFallbackLog(s)
+				// No job matched, or no Actions API, or the API did not
+				// answer: the check carries what the status itself says and
+				// states plainly that there is no log (design F2).
+				log = giteaStatusFallbackLog(s, logErr)
 			}
 			if check.URL == "" {
 				check.URL = jobURL
@@ -361,8 +372,11 @@ func (g *giteaForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha string
 }
 
 // giteaStatusFallbackLog is a failed status's own evidence: its description,
-// its link, and the statement that the job's log was not available.
-func giteaStatusFallbackLog(s giteaCommitStatus) string {
+// its link, and the statement that the job's log was not available — with the
+// reason, because "this instance did not report a job for this status" and
+// "this instance did not answer" are different facts about the forge (design
+// F2).
+func giteaStatusFallbackLog(s giteaCommitStatus, cause error) string {
 	lines := make([]string, 0, 3)
 	if text := strings.TrimSpace(s.Description); text != "" {
 		lines = append(lines, text)
@@ -370,8 +384,19 @@ func giteaStatusFallbackLog(s giteaCommitStatus) string {
 	if s.TargetURL != "" {
 		lines = append(lines, s.TargetURL)
 	}
-	lines = append(lines, giteaLogUnavailable)
+	lines = append(lines, giteaLogReason(cause))
 	return strings.Join(lines, "\n")
+}
+
+// giteaLogReason says why a failed status has no job log. No job reporting the
+// status, or no Actions API at all, is the ordinary degradation F2 asks for; a
+// read that failed is not that, and a repair should not be told the instance
+// never reported the job when what happened is that it did not answer.
+func giteaLogReason(cause error) string {
+	if cause == nil || errors.Is(cause, errGiteaNoStatusJob) || isForgeNotFound(cause) {
+		return giteaLogUnavailable
+	}
+	return fmt.Sprintf(giteaLogReadFailed, cause.Error())
 }
 
 // giteaFailedStatusLog finds the Actions job behind a failed commit status and
@@ -418,7 +443,7 @@ func (g *giteaForge) giteaFailedStatusLog(ctx context.Context, repo Repo, sha st
 		}
 		return text, job.HTMLURL, nil
 	}
-	return "", "", fmt.Errorf("gitea: no Actions job reports %q", status.Context)
+	return "", "", fmt.Errorf("%w: no Actions job reports %q", errGiteaNoStatusJob, status.Context)
 }
 
 // runsPage and jobsPage are the two Actions listings, which Gitea wraps in a
@@ -434,32 +459,63 @@ type jobsPage struct {
 }
 
 // giteaJobForStatus matches the job a status context reports. Gitea Actions
-// names a status after its workflow, its job and the event, so the job's own
-// name appears in the context; a failed job is preferred, because that is the
-// one a repair is being asked about.
+// names a status after its workflow, its job and the event — the plan's
+// "workflow / job (event)" form — so the job's own name is compared with a
+// whole part of the context, never with any substring of it: a job called "go"
+// is not the job behind a "Go / build (push)" context, "app" is not the job
+// behind "app-darwin", and "release" is not the job behind "release-config".
+//
+// A failed status is matched only to a job that also failed. Presenting a job
+// that succeeded as the evidence of a failure would be worse than saying the
+// log was unavailable, which is the degradation design F2 asks for (decision
+// 2).
 func giteaJobForStatus(status giteaCommitStatus, jobs []giteaActionJob) (giteaActionJob, bool) {
-	context := strings.ToLower(strings.TrimSpace(status.Context))
-	if context == "" {
+	parts := giteaContextParts(status.Context)
+	if len(parts) == 0 {
 		return giteaActionJob{}, false
 	}
-	var fallback *giteaActionJob
-	for i, job := range jobs {
+	for _, job := range jobs {
 		name := strings.ToLower(strings.TrimSpace(job.Name))
-		if name == "" || !strings.Contains(context, name) {
+		if name == "" || !giteaJobFailed(job.Conclusion) {
 			continue
 		}
-		switch job.Conclusion {
-		case "failure", "error", "timed_out":
-			return job, true
+		for _, part := range parts {
+			if name == part {
+				return job, true
+			}
 		}
-		if fallback == nil {
-			fallback = &jobs[i]
-		}
-	}
-	if fallback != nil {
-		return *fallback, true
 	}
 	return giteaActionJob{}, false
+}
+
+// giteaContextParts splits a commit status context into the parts Gitea builds
+// it from: the workflow, the job, and the event in a trailing parenthetical.
+// The form is not confirmed against a live instance yet (design finding 4), so
+// this splits on the shape the plan names and drops the parenthetical rather
+// than requiring it.
+func giteaContextParts(context string) []string {
+	parts := make([]string, 0, 3)
+	for _, part := range strings.Split(context, "/") {
+		part = strings.TrimSpace(part)
+		if i := strings.Index(part, "("); i >= 0 {
+			part = strings.TrimSpace(part[:i])
+		}
+		if part == "" {
+			continue
+		}
+		parts = append(parts, strings.ToLower(part))
+	}
+	return parts
+}
+
+// giteaJobFailed reports whether a job reached a conclusion that can be the
+// failure a commit status reports.
+func giteaJobFailed(conclusion string) bool {
+	switch conclusion {
+	case "failure", "error", "timed_out":
+		return true
+	}
+	return false
 }
 
 // FindFactoryPR finds the pull request the factory made from a head onto a

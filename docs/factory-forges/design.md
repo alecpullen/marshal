@@ -15,7 +15,7 @@ need them:
 | Plan | Milestone | Needs | State |
 | --- | --- | --- | --- |
 | 1. A forge-neutral factory | The factory asks a forge what it can do instead of requiring GitHub, and a shared behaviour suite says what every factory forge must do. | — | Done |
-| 2. The Gitea factory forge | A Gitea repository runs the whole factory lifecycle: draft, CI with logs, ready, retarget, merge. | 1 | Done |
+| 2. The Gitea factory forge | A Gitea repository runs the whole factory lifecycle: draft, CI with logs, ready, retarget, merge. | 1 | Implemented; live check (task 6) outstanding |
 | 3. The Forgejo factory forge | Forgejo is its own forge kind, with a capability probe that adapts to the instance in front of it, customized ones included. | 2 | |
 | 4. Live forge conformance | The behaviour suite runs against real Gitea and Forgejo servers in CI, and against a named instance on demand. | 2, 3 | |
 | 5. Gitea and Forgejo in the Studio | A person connects a Gitea or Forgejo repository to the factory from the Studio, and nothing there says GitHub when it means "the forge". | 1 | |
@@ -85,7 +85,7 @@ Plan 1 implemented this decision.
   de-duplicates on it, and a journal written before it existed reads its
   `nodeId` as the forge id.
 
-### F2. Commit statuses are the evidence on Gitea and Forgejo — done for Gitea
+### F2. Commit statuses are the evidence on Gitea and Forgejo — implemented for Gitea; live check pending
 
 Plan 2 implemented this decision for Gitea
 (`web/bridge/forge_gitea_factory.go`, `ObserveFactoryCI`).
@@ -105,10 +105,22 @@ Gitea has no check runs at all, so a forge's server now says which check kinds
 it can hold (`factoryforgetest.CheckKinds`); the one behaviour suite therefore
 exercises Gitea with commit statuses and GitHub with both. The commit status
 context's exact form is still unconfirmed against a live run (finding 4, plan 2
-task 6), so the forge matches a status to its job by finding the job's name in
-the context rather than by assuming a format.
+task 6), so nothing here assumes one: the forge splits a context on `/`, drops
+a trailing `(event)`, and matches a job whose own name equals a whole part of
+it — never a job whose name is merely contained in the context, and never a job
+that succeeded when the status reports a failure.
 
-### F3. Drafts are a title prefix — done for Gitea
+The live check (plan 2 task 6) has **not** been run: it needs a URL, a token
+and a scratch repository on a Gitea 1.26 instance, and none was available. It
+also settles two things the fixtures record from the published API description
+rather than from an answer: that `POST …/merge` accepts `do` and
+`head_commit_id`, and that the router matches `GET /pulls/{base}/{head}` with an
+escaped slash. It should confirm the context form, then delete a factory branch
+— a name with a slash — which nothing else exercises against the real router.
+Until it runs, F2–F5 are implemented and tested against the recorded fake, and
+the plan is not marked done.
+
+### F3. Drafts are a title prefix — implemented for Gitea; live check pending
 
 Plan 2 implemented this decision for Gitea (`SetFactoryDraft`).
 
@@ -124,7 +136,7 @@ the server's own `draft` flag, so an instance that configured other prefixes
 cannot read as a silent success; the title heuristic is only the fallback for
 an instance too old to report the flag.
 
-### F4. Conflicts are confirmed with git — done for Gitea
+### F4. Conflicts are confirmed with git — implemented for Gitea; live check pending
 
 Plan 2 implemented this decision for Gitea (`giteaMergeability`,
 `factoryGit.ConfirmsConflict`).
@@ -142,7 +154,7 @@ wrong conflict costs a repair of a branch that was fine. The forge is given the
 confirmation through `SetFactoryConflictConfirmation` when the factory builds
 it, so a forge nobody asks keeps answering "unknown" rather than guessing.
 
-### F5. Merges are guarded by head — done for Gitea
+### F5. Merges are guarded by head — implemented for Gitea; live check pending
 
 Plan 2 implemented this decision for Gitea (`MergeFactoryPR`).
 

@@ -18,7 +18,6 @@ host is `code.example.com`.
 | `action_workflow_runs.json` | `GET /repos/{owner}/{repo}/actions/runs?head_sha=` | `total_count`, `workflow_runs[].id`/`head_sha`/`status`/`conclusion`/`html_url` |
 | `action_workflow_jobs.json` | `GET /repos/{owner}/{repo}/actions/runs/{run}/jobs` | `total_count`, `jobs[].id`/`name`/`head_sha`/`status`/`conclusion`/`html_url` |
 | `merge_response.json` | `POST /repos/{owner}/{repo}/pulls/{index}/merge` | `merged`, `message` |
-| `edit_pull_request_option.json` | `PATCH /repos/{owner}/{repo}/pulls/{index}` | the request body: `title`, `body`, `base` were the writable fields 1.26 documents |
 
 Two Gitea details the shapes do not show, because they are behaviour rather
 than fields:
@@ -35,7 +34,15 @@ than fields:
 
 The commit status **context** form (which names the workflow, the job and the
 event) is the one thing here that is provisional: design finding 4 says to
-confirm it on a live run before writing it into a fixture. `commit_statuses.json`
-holds a plausible `Workflow / job (event)` context, and the forge does not
-depend on its exact shape — it matches a status to its job by finding the job's
-name inside the context (`giteaJobForStatus`).
+confirm it on a live run before writing it into a fixture, and that run (plan 2
+task 6) has not happened, so nothing in this directory should be read as
+captured from a live instance. `commit_statuses.json` holds a plausible
+`Workflow / job (event)` context rather than a recorded one.
+
+The forge therefore assumes no format: it splits a context on `/`, drops a
+trailing parenthetical, and matches a job whose own name equals a whole part of
+the context (`giteaJobForStatus`). It does not match a job whose name is merely
+a substring of the context, and it does not fall back to a job that succeeded
+when the status reports a failure — either would present another job's log as
+this failure's evidence. When no failed job matches, the check says in as many
+words that the log was unavailable.

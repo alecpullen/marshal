@@ -84,6 +84,14 @@ type giteaFakeMerge struct {
 	ambiguous bool
 }
 
+// giteaFakeJobShape overrides the job the fake publishes for one status
+// context: the name it carries, and the conclusion it reached, which a rerun can
+// leave different from the status's own.
+type giteaFakeJobShape struct {
+	name       string
+	conclusion string
+}
+
 // giteaFakeServer is a recorded Gitea 1.26 API behind the real giteaForge, and
 // the behaviour suite's driver.
 type giteaFakeServer struct {
@@ -106,6 +114,12 @@ type giteaFakeServer struct {
 	// own default is WIP: and [WIP], and an instance that configured another set
 	// is what makes the read-back refusal reachable.
 	wipPrefixes []string
+	// jobShapes overrides what the fake reports for the Actions job behind a
+	// status context. A real instance can report a job whose conclusion differs
+	// from the status's own (a rerun), and a workflow's jobs can be named such
+	// that one name is part of another — "app" beside "app-darwin" — which is
+	// what the matcher must not confuse.
+	jobShapes map[string]giteaFakeJobShape
 	// lastMerge is the body of the last merge the fake answered, so a test can
 	// read the guard the forge sent.
 	lastMerge map[string]any
@@ -129,6 +143,7 @@ func newGiteaFake(t *testing.T) *giteaFakeServer {
 		logs:        map[int64]string{},
 		truncated:   map[string]bool{},
 		merge:       map[int]giteaFakeMerge{},
+		jobShapes:   map[string]giteaFakeJobShape{},
 		nextNo:      100,
 		nextID:      1,
 		actions:     true,
@@ -225,6 +240,7 @@ func (f *giteaFakeServer) Reset() {
 	f.logs = map[int64]string{}
 	f.truncated = map[string]bool{}
 	f.merge = map[int]giteaFakeMerge{}
+	f.jobShapes = map[string]giteaFakeJobShape{}
 	f.cycle = false
 	f.nextNo = 100
 	f.actions = true
@@ -315,14 +331,57 @@ func (f *giteaFakeServer) Checks(head string, checks ...factoryforgetest.Check) 
 		if c.Log == "" {
 			continue
 		}
+		// Gitea names the status context after the workflow, the job and the
+		// event, so the job behind it carries the job's own name rather than
+		// the whole context. A test that needs another name, or a job whose
+		// conclusion differs from the status's, says so with fakeJob.
+		name, conclusion := fakeJobName(c.Name), c.Conclusion
+		if shape, ok := f.jobShapes[c.Name]; ok {
+			if shape.name != "" {
+				name = shape.name
+			}
+			if shape.conclusion != "" {
+				conclusion = shape.conclusion
+			}
+		}
 		runID, jobID := f.nextID*10, f.nextID*10+1
 		f.runs[head] = append(f.runs[head], giteaFakeRun{id: runID, headSHA: head, status: "completed", conclusion: c.Conclusion})
 		f.jobs[runID] = append(f.jobs[runID], giteaFakeJob{
-			id: jobID, runID: runID, name: c.Name, headSHA: head,
-			status: "completed", conclusion: c.Conclusion, url: c.URL,
+			id: jobID, runID: runID, name: name, headSHA: head,
+			status: "completed", conclusion: conclusion, url: c.URL,
 		})
 		f.logs[jobID] = c.Log
 	}
+}
+
+// fakeJobName is the name Gitea gives the job a status context reports: the
+// job is one part of the context, so "Build / test (push)" names a job called
+// "test". A context with no parts is its own job name.
+func fakeJobName(context string) string {
+	parts := strings.Split(context, "/")
+	name := strings.TrimSpace(parts[len(parts)-1])
+	if i := strings.Index(name, "("); i >= 0 {
+		name = strings.TrimSpace(name[:i])
+	}
+	if name == "" {
+		return strings.TrimSpace(context)
+	}
+	return name
+}
+
+// fakeJob arranges the job the fake publishes for one context: its name, or the
+// conclusion it reached. It must be called before the check is published.
+func (f *giteaFakeServer) fakeJob(context, name, conclusion string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	shape := f.jobShapes[context]
+	if name != "" {
+		shape.name = name
+	}
+	if conclusion != "" {
+		shape.conclusion = conclusion
+	}
+	f.jobShapes[context] = shape
 }
 
 // Truncate makes the fake claim more evidence for a head than it serves, which is
@@ -831,6 +890,66 @@ func TestGiteaFailedStatusWithoutActionsSaysTheLogIsUnavailable(t *testing.T) {
 	}
 	if got.URL != "https://code.example.com/owner/repo/actions/runs/3/jobs/2" {
 		t.Fatalf("a status with no log did not carry its link: %q", got.URL)
+	}
+}
+
+// TestGiteaFailedStatusMatchesItsOwnJob: a failed status is matched to the job
+// its context names — a whole part of the context, not any substring of it —
+// and never to a job that succeeded, which would present another job's log as
+// this failure's evidence (design F2, decision 2).
+func TestGiteaFailedStatusMatchesItsOwnJob(t *testing.T) {
+	fake := newGiteaFake(t)
+	fake.Open("marshal/factory/item", "main", "head-1")
+	// The docs job of an earlier run succeeded, and the status reports a
+	// failure anyway: a rerun can leave the two disagreeing, and the successful
+	// job's log is not this failure's evidence.
+	fake.fakeJob("Checks / docs (push)", "", "success")
+	fake.Checks("head-1",
+		factoryforgetest.Check{
+			Kind: "commit_status", Name: "Checks / app (push)",
+			Status: "completed", Conclusion: "failure", Log: "linux: undefined: foo",
+		},
+		factoryforgetest.Check{
+			Kind: "commit_status", Name: "Checks / app-darwin (push)",
+			Status: "completed", Conclusion: "failure", Log: "darwin: undefined: bar",
+		},
+		factoryforgetest.Check{
+			Kind: "commit_status", Name: "Checks / docs (push)",
+			Status: "completed", Conclusion: "failure", Log: "docs built fine",
+		},
+	)
+
+	ci, err := observeCI(t, fake, "head-1")
+	if err != nil {
+		t.Fatalf("observe CI: %v", err)
+	}
+	if len(ci.Checks) != 3 {
+		t.Fatalf("%d checks, want one per context", len(ci.Checks))
+	}
+	byName := map[string]bridge.FactoryCheck{}
+	for _, c := range ci.Checks {
+		byName[c.Key.Name] = c
+	}
+	app := byName["Checks / app (push)"].LogTail
+	if !strings.Contains(app, "linux: undefined: foo") {
+		t.Fatalf("the app context did not carry its own job's log: %q", app)
+	}
+	if strings.Contains(app, "darwin") {
+		t.Fatalf("the app context carried another job's log: %q", app)
+	}
+	darwin := byName["Checks / app-darwin (push)"].LogTail
+	if !strings.Contains(darwin, "darwin: undefined: bar") {
+		t.Fatalf("the app-darwin context was answered by a job whose name is only part of it: %q", darwin)
+	}
+	if strings.Contains(darwin, "linux") {
+		t.Fatalf("the app-darwin context carried the app job's log: %q", darwin)
+	}
+	docs := byName["Checks / docs (push)"].LogTail
+	if strings.Contains(docs, "docs built fine") {
+		t.Fatalf("a failed status carried the log of a job that succeeded: %q", docs)
+	}
+	if !strings.Contains(docs, "log was unavailable") {
+		t.Fatalf("a failed status with no failed job behind it does not say so: %q", docs)
 	}
 }
 

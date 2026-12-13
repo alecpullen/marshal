@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -309,5 +310,111 @@ func TestPlanUsageReadingReportsStaleness(t *testing.T) {
 	now = now.Add(planUsageFresh)
 	if _, fresh := f.PlanUsageReading("codex"); fresh {
 		t.Fatalf("a reading %v old was reported as fresh", planUsageFresh)
+	}
+}
+
+// usageErrors asks the route and returns the error each provider's entry
+// carries, by provider name.
+func usageErrors(t *testing.T, s *Server) map[string]string {
+	t.Helper()
+	rec := doReq(t, s, http.MethodGet, "/api/models/usage", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Providers []struct {
+			Provider string `json:"provider"`
+			Error    string `json:"error"`
+		} `json:"providers"`
+	}
+	decodeBody(t, rec, &got)
+	out := make(map[string]string, len(got.Providers))
+	for _, entry := range got.Providers {
+		out[entry.Provider] = entry.Error
+	}
+	return out
+}
+
+// TestModelsUsageClearsTheErrorOnASuccessfulReAnswer pins decision 4's "the
+// last error if the newest attempt failed": when the agent that supplied a
+// reading answers cleanly with the same reading — the ordinary case for a
+// response reader on an idle child, whose reading does not advance between
+// responses — the failure is no longer the newest attempt, and its sentence
+// goes. Without this a single transient ask marks a healthy reading for good.
+func TestModelsUsageClearsTheErrorOnASuccessfulReAnswer(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 5, 0, 0, time.UTC)
+	s, _, agent := planUsageFleet(t, &now)
+	agent.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{usageReading("codex", "2026-12-13T10:04:00Z", 0.5)},
+	}
+	if err := usageErrors(t, s)["codex"]; err != "" {
+		t.Fatalf("the first answer reported %q, want no error", err)
+	}
+
+	agent.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method == "config/provider_usage" {
+			return nil, &rpcError{Code: -32603, Message: "the endpoint answered 503"}, true
+		}
+		return nil, nil, false
+	}
+	now = now.Add(planUsageInterval)
+	if err := usageErrors(t, s)["codex"]; err == "" {
+		t.Fatal("the failed ask reported no error beside the reading it kept")
+	}
+
+	// The agent answers again, cleanly, with the reading it already had.
+	agent.handler = nil
+	now = now.Add(planUsageInterval)
+	if err := usageErrors(t, s)["codex"]; err != "" {
+		t.Fatalf("a successful re-answer still reported %q", err)
+	}
+}
+
+// TestModelsUsageChildsMethodNotFoundIsNotAFailure pins the plan's tolerance
+// for an agent without the method on both paths: a project child that does not
+// answer config/provider_usage has nothing to report, exactly as the control
+// agent does not, rather than a failure recorded against the reading it
+// supplied earlier.
+func TestModelsUsageChildsMethodNotFoundIsNotAFailure(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 5, 0, 0, time.UTC)
+	s, _, ctl, child := usageChildFleet(t, &now)
+	ctl.results["config/provider_usage"] = map[string]any{"providers": []map[string]any{}}
+	child.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{usageReading("codex", "2026-12-13T10:04:00Z", 0.5)},
+	}
+	if err := usageErrors(t, s)["codex"]; err != "" {
+		t.Fatalf("the first answer reported %q, want no error", err)
+	}
+
+	child.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method == "config/provider_usage" {
+			return nil, &rpcError{Code: -32601, Message: "method not found"}, true
+		}
+		return nil, nil, false
+	}
+	now = now.Add(planUsageInterval)
+	if err := usageErrors(t, s)["codex"]; err != "" {
+		t.Fatalf("a child's method-not-found reply recorded %q", err)
+	}
+}
+
+// TestAskPlanUsageTreatsCancellationAsNoNews pins the route's politeness: the
+// refresh runs on the HTTP request's context, so a Studio tab that closes
+// mid-ask cancels it. That is not a failure of the provider whose reading is
+// held, and recording it would leave "context canceled" beside a good reading.
+func TestAskPlanUsageTreatsCancellationAsNoNews(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 5, 0, 0, time.UTC)
+	_, f, agent := planUsageFleet(t, &now)
+	agent.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{usageReading("codex", "2026-12-13T10:04:00Z", 0.5)},
+	}
+	f.RefreshPlanUsage(context.Background())
+
+	f.askPlanUsage(context.Background(), planUsageControl, func(context.Context) (json.RawMessage, error) {
+		return nil, fmt.Errorf("bridge: request: %w", context.Canceled)
+	})
+	reading, _ := f.PlanUsageReading("codex")
+	if reading.Error != "" {
+		t.Fatalf("a canceled ask recorded %q against the reading", reading.Error)
 	}
 }

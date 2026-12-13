@@ -1297,6 +1297,9 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	api := bridge.NewServer(fleet, cfg.publicURL,
 		bridge.NewFactoryAPI(factoryStore, factoryController, fleet),
 		bridge.StartupBarrier(startupReady))
+	streamCtx, stopStreams := context.WithCancel(context.Background())
+	api.SetStreamShutdown(streamCtx)
+	defer stopStreams()
 
 	// The daemon's read surfaces share one startup barrier. The socket and
 	// web listeners are bound before reconciliation; the preview listener has
@@ -1319,6 +1322,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		}
 	}
 	failStart := func(err error) error {
+		stopStreams()
 		closeListeners()
 		shutdownFactory()
 		fleet.Close()
@@ -1659,21 +1663,35 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	// the factory and the children. It is idempotent so a signal, a failed
 	// listener and a restart can each ask for it without checking.
 	shutdown := sync.OnceFunc(func() {
+		stopStreams()
 		slog.Default().Info("webbridge: shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		var timedOut []*http.Server
 		if previewSrv != nil {
-			_ = previewSrv.Shutdown(shutdownCtx)
+			if err := previewSrv.Shutdown(shutdownCtx); err != nil {
+				timedOut = append(timedOut, previewSrv)
+				slog.Default().Warn("webbridge: HTTP shutdown", "err", err)
+			}
 		}
 		if socketSrv != nil {
-			// Closing the socket server closes the unix listener, which is
-			// what removes the socket file.
-			_ = socketSrv.Shutdown(shutdownCtx)
+			// Shutting the socket server down closes the unix listener,
+			// which is what removes the socket file.
+			if err := socketSrv.Shutdown(shutdownCtx); err != nil {
+				timedOut = append(timedOut, socketSrv)
+				slog.Default().Warn("webbridge: HTTP shutdown", "err", err)
+			}
 		}
 		if webSrv != nil {
 			if err := webSrv.Shutdown(shutdownCtx); err != nil {
+				timedOut = append(timedOut, webSrv)
 				slog.Default().Warn("webbridge: HTTP shutdown", "err", err)
 			}
+		}
+		// A client write that outlives the grace period must not keep an
+		// HTTP connection alive while the store and fleet are released.
+		for _, srv := range timedOut {
+			_ = srv.Close()
 		}
 		shutdownFactory()
 		fleet.Close()

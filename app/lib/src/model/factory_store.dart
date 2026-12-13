@@ -168,8 +168,16 @@ class FactoryStore extends ChangeNotifier {
   /// What the bridge last said about each implementer's committed plan tasks,
   /// by host and item, with the worker that answered, the item version and the
   /// time it was read at.
-  final _progress = <String,
-      ({String agentId, int version, DateTime at, FactoryWorkerProgress? read})>{};
+  final _progress =
+      <
+        String,
+        ({
+          String agentId,
+          int version,
+          DateTime at,
+          FactoryWorkerProgress? read,
+        })
+      >{};
 
   /// The one progress scheduler drains hinted keys first, then the background
   /// scan. A request arriving during a drain leaves a rescan flag rather than
@@ -807,15 +815,15 @@ class FactoryStore extends ChangeNotifier {
   }
 
   void _expandProgressPending() {
-        final batch = _progressPending.toList();
-        _progressPending.clear();
-        for (final owner in batch) {
-          if (_disposed) return;
-          if (!_isLiveHost(owner)) continue;
+    final batch = _progressPending.toList();
+    _progressPending.clear();
+    for (final owner in batch) {
+      if (_disposed) return;
+      if (!_isLiveHost(owner)) continue;
       for (final item in List.of(_items[owner.name] ?? const <FactoryItem>[])) {
-            if (_disposed) return;
+        if (_disposed) return;
         _queueProgress(owner, item);
-            }
+      }
     }
   }
 
@@ -830,16 +838,16 @@ class FactoryStore extends ChangeNotifier {
       return;
     }
     _progressing = true;
-            try {
+    try {
       do {
         _progressAgain = false;
         _expandProgressPending();
         final active = <Host, int>{};
         for (final key in _progressBusy) {
           active[key.$1] = (active[key.$1] ?? 0) + 1;
-            }
+        }
         for (final key in _progressDirty.toList()) {
-            if (_disposed) return;
+          if (_disposed) return;
           final result = _tryStartProgress(key, active);
           if (result == _ProgressStart.drop) _forgetProgressKey(key);
         }
@@ -848,7 +856,7 @@ class FactoryStore extends ChangeNotifier {
           if (!_progressQueued.contains(key)) continue;
           final result = _tryStartProgress(key, active);
           if (result == _ProgressStart.drop) _forgetProgressKey(key);
-      }
+        }
       } while (_progressAgain && !_disposed);
     } finally {
       _progressing = false;
@@ -983,7 +991,8 @@ class FactoryStore extends ChangeNotifier {
     }
     final cacheKey = _key(owner.name, itemId);
     final held = _progress[cacheKey];
-    final changed = held?.agentId != key.$3 ||
+    final changed =
+        held?.agentId != key.$3 ||
         held?.read?.known != read?.known ||
         !listEquals(held?.read?.tasksDone, read?.tasksDone);
     // A quiet worker still moves the reading time: freshness is about when
@@ -1891,7 +1900,7 @@ class FactoryStore extends ChangeNotifier {
       if (identical(entry.key.$1, owner)) {
         entry.value.cancel();
         _progressRetryTimers.remove(entry.key);
-    }
+      }
     }
     final keys = <_ProgressKey>{
       for (final key in _progressRetryArmed)

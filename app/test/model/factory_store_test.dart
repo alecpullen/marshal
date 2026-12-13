@@ -331,12 +331,11 @@ void main() {
       // Hold a-1's next answer behind the worker replacement. The reply is
       // chosen when the request arrives, so the later [3] route belongs to
       // a-2's read only.
-      fixture.serve(
-        'local',
-        '/api/factory/items/item-1/progress',
-        {'itemId': 'item-1', 'known': true, 'tasksDone': [2]},
-        delay: const Duration(milliseconds: 250),
-      );
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [2],
+      }, delay: const Duration(milliseconds: 250));
       fixture.delta('local', {
         'kind': 'telemetry',
         'sessionId': 'a-1',
@@ -373,7 +372,8 @@ void main() {
       });
 
       await eventually(
-        () => factory.byId('local', 'item-1')?.version == 2 &&
+        () =>
+            factory.byId('local', 'item-1')?.version == 2 &&
             factory.progressOf('local', 'item-1')?.tasksDone?.single == 3,
       );
       fixture.clock.advance(const Duration(seconds: 16));
@@ -398,12 +398,11 @@ void main() {
       );
       expect(progressReads(fixture), 1);
 
-      fixture.serve(
-        'local',
-        '/api/factory/items/item-1/progress',
-        {'itemId': 'item-1', 'known': true, 'tasksDone': [2]},
-        delay: const Duration(milliseconds: 400),
-      );
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [2],
+      }, delay: const Duration(milliseconds: 400));
       fixture.delta('local', {
         'kind': 'telemetry',
         'sessionId': 'a-1',
@@ -458,12 +457,11 @@ void main() {
 
     test('host removal cancels progress', () async {
       final (fixture, factory) = await start(state: 'implementing');
-      fixture.serve(
-        'local',
-        '/api/factory/items/item-1/progress',
-        {'itemId': 'item-1', 'known': true, 'tasksDone': [2]},
-        delay: const Duration(milliseconds: 250),
-      );
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [2],
+      }, delay: const Duration(milliseconds: 250));
 
       await factory.refresh('local');
       await eventually(() => progressReads(fixture) == 1);
@@ -490,17 +488,17 @@ void main() {
       );
       expect(progressReads(fixture), 1);
 
-      fixture.serve(
-        'local',
-        '/api/factory/items/item-1/progress',
-        {'itemId': 'item-1', 'known': true, 'tasksDone': [2]},
-        delay: const Duration(milliseconds: 50),
-      );
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [2],
+      }, delay: const Duration(milliseconds: 50));
       fixture.clock.advance(const Duration(seconds: 16));
       await factory.refresh('local');
 
       await eventually(
-        () => progressReads(fixture) == 2 &&
+        () =>
+            progressReads(fixture) == 2 &&
             factory.progressOf('local', 'item-1')?.tasksDone?.single == 2,
       );
       await settle();
@@ -1280,10 +1278,7 @@ void main() {
     // land before the baselines are taken.
     await settle();
 
-    for (final entry in {
-      'local': 'item-1',
-      'studio': 'item-2',
-    }.entries) {
+    for (final entry in {'local': 'item-1', 'studio': 'item-2'}.entries) {
       fixture.serve(entry.key, '/api/factory/items/${entry.value}/progress', {
         'itemId': entry.value,
         'known': true,
@@ -1295,8 +1290,7 @@ void main() {
     final studioItems = itemReads(fixture, 'studio');
     final localProgress = progressReadsFor(fixture, 'local', 'item-1');
     final studioProgress = progressReadsFor(fixture, 'studio', 'item-2');
-    final unrelatedProgress =
-        progressReadsFor(fixture, 'local', 'unrelated');
+    final unrelatedProgress = progressReadsFor(fixture, 'local', 'unrelated');
 
     // One worker, equal agent ids on two hosts, and frames from a reviewer
     // and an unrelated item: a burst is a hint, never a list read.
@@ -1327,12 +1321,16 @@ void main() {
       'todosDone': 2,
       'todosTotal': 2,
     });
-    fixture.delta('local', {'kind': 'a_kind_this_build_ignores', 'sessionId': 'a-1'});
+    fixture.delta('local', {
+      'kind': 'a_kind_this_build_ignores',
+      'sessionId': 'a-1',
+    });
     fixture.delta('local', {'kind': 'telemetry'});
     fixture.frames['local']!.write('data: not json\n\n');
 
     await eventually(
-      () => progressReadsFor(fixture, 'local', 'item-1') > localProgress &&
+      () =>
+          progressReadsFor(fixture, 'local', 'item-1') > localProgress &&
           progressReadsFor(fixture, 'studio', 'item-2') > studioProgress,
     );
     await settle();

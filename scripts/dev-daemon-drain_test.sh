@@ -911,7 +911,7 @@ case_studio_only() {
 	expect_empty "$work/log/go.log"
 	expect_no_log "$work/log/marshal.log" 'stage from='
 	expect_no_log "$work/log/marshal.log" 'drain target='
-	expect_log "$work/log/studio.log" 'build web'
+	expect_log "$work/log/studio.log" 'build web --wasm'
 	expect_no_service_mutation
 	expect_binaries_untouched
 	if ! grep -q 'new studio' "$work/repo/share/marshal/studio/index.html"; then

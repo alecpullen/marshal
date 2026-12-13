@@ -5,6 +5,7 @@ import 'age.dart';
 import 'dag_model.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
+import 'model_choices.dart' show RouteRole, RouteSpec;
 import 'plan_progress.dart' show PlanTaskProgress;
 import 'queue_model.dart' show QueueRow;
 import 'rack_model.dart';
@@ -334,6 +335,39 @@ class FloorModel {
   /// open on one when it ended reads how it ended here instead of showing the
   /// work it had.
   final Map<(String, String), FactoryItem> departed;
+
+  /// The route each role is on for the order the floor has selected, or for the
+  /// first one in flight when nothing is selected: what a bulk model change
+  /// starts from (factory-model-routes).
+  ///
+  /// It is one order's routes, not the floor's, because routes are the item's
+  /// own: a floor whose items were approved at different times holds several,
+  /// and a sheet that invented a single answer would pre-fill a route no item
+  /// runs on. A role no approval names is empty, which the sheet reads as
+  /// "inherits one".
+  Map<RouteRole, RouteSpec> get routesInForce =>
+      routesOf((selectedOrder ?? allOrders.firstOrNull)?.item);
+
+  /// How many work items a bulk model change reaches: every order on the floor
+  /// that has not ended, which is what [allOrders] holds.
+  int get changeableItems => allOrders.length;
+}
+
+/// The route each role runs on for [item]: the newest approval's configuration,
+/// or the draft's before anything is approved.
+///
+/// It is the same order the sheet states as "now", so what a person is shown
+/// as the route in force is what they are moving away from.
+Map<RouteRole, RouteSpec> routesOf(FactoryItem? item) {
+  if (item == null) return const {};
+  final config = item.approvals.isEmpty
+      ? item.draft.config
+      : item.approvals.last.config;
+  return {
+    RouteRole.implementer: RouteSpec.of(config.implementerRouting),
+    RouteRole.reviewer: RouteSpec.of(config.reviewerRouting),
+    RouteRole.followUpReviewer: RouteSpec.of(config.followUpReviewerRouting),
+  };
 }
 
 /// Says how the order [code] left the floor, in the words the work item's strip

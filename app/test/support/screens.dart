@@ -72,6 +72,8 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
         RecoveryState,
         TurnState;
 import 'package:marshal_app/src/model/factory_settings_model.dart';
+import 'package:marshal_app/src/model/factory_store.dart'
+    show RouteChangeRefusal, RouteChangeReport;
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_model.dart';
@@ -159,6 +161,7 @@ import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
+import 'package:marshal_app/src/ui/factory/route_change_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
@@ -2159,6 +2162,25 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _approveTogetherSheet(state: kind),
+    },
+  ),
+  // Changing the models on work already in flight (factory-model-routes): the
+  // sheet a person opens, with its confirm disabled until a role moves, and
+  // the same sheet once the bridge answered with one item refused.
+  ScreenCase(
+    name: 'change models',
+    ready: () => _changeModelsSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _changeModelsSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'change models · a refusal',
+    ready: () => _changeModelsResult(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _changeModelsResult(state: kind),
     },
   ),
   ScreenCase(
@@ -5339,4 +5361,70 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
     staleAge: state == StateKind.stale ? '3m' : null,
     onRetry: () {},
   ),
+);
+
+/// The change-models sheet as a person opens it (factory-model-routes): the
+/// routes the floor's orders run on now, three of them in flight, and the
+/// primary action disabled because no role has moved yet.
+Widget _changeModelsSheet({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: RouteChangeSheet(
+    current: const {
+      RouteRole.implementer: RouteSpec(model: 'local/qwen3-coder'),
+      RouteRole.reviewer: RouteSpec(model: 'local/qwen3-small', thinking: 'high'),
+      RouteRole.followUpReviewer: RouteSpec(),
+    },
+    itemCount: 3,
+    models: const [
+      ModelChoice(
+        ref: 'local/qwen3-coder',
+        provider: 'local',
+        model: 'qwen3-coder',
+        contextWindow: 131072,
+      ),
+      ModelChoice(
+        ref: 'local/qwen3-small',
+        provider: 'local',
+        model: 'qwen3-small',
+        contextWindow: 32768,
+      ),
+    ],
+    onSubmit: (roles) async => _routeChangeReport(),
+    state: state,
+  ),
+);
+
+/// The same sheet once the change answered: three work items moved and one
+/// refused, in the bridge's own words.
+Widget _changeModelsResult({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: RouteChangeSheet(
+    current: const {
+      RouteRole.implementer: RouteSpec(model: 'local/qwen3-coder'),
+      RouteRole.reviewer: RouteSpec(model: 'local/qwen3-small'),
+      RouteRole.followUpReviewer: RouteSpec(),
+    },
+    itemCount: 4,
+    models: const [],
+    onSubmit: (roles) async => _routeChangeReport(),
+    report: _routeChangeReport(),
+    state: state,
+  ),
+);
+
+/// What a bulk model change answered: three items moved, one refused on its
+/// own with the sentence the bridge gives an unsettled step.
+RouteChangeReport _routeChangeReport() => const RouteChangeReport(
+  changed: 3,
+  unchanged: 0,
+  skipped: 0,
+  refused: 1,
+  refusals: [
+    RouteChangeRefusal(
+      itemID: 'wo-17',
+      reason:
+          'the implement step effect-9 is uncertain, so its outcome is not '
+          'settled; check the item again before you retry it',
+    ),
+  ],
 );

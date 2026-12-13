@@ -1743,6 +1743,21 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  /// POST /api/factory/routes: re-point the named model routes on every
+  /// in-flight item the request's filters reach. The answer is one entry per
+  /// in-scope item, so a refused item is retried on its own.
+  ///
+  /// Only the roles the request names change: an absent role keeps the route
+  /// the item's approval holds, which is why nothing here fills one in.
+  Future<FactoryRouteChangeResult> factoryRoutes(
+    FactoryRouteChangeRequest request,
+  ) => _objectOf(
+    '/api/factory/routes',
+    FactoryRouteChangeResult.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
   /// GET /api/factory/host-settings: the host's factory settings — how many
   /// work items it runs at once — with the host's agent-slot limit, the lanes
   /// actually in use and the ETag naming the stored bytes.

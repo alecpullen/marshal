@@ -2916,6 +2916,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (submissionID) =>
                   unawaited(_openApproveTogether(queue.host, submissionID)),
+        // Changing the models on the work in flight (factory-model-routes) is a
+        // host's own operation, so it is offered only when the floor reads one
+        // host's queue and has a factory to send it with.
+        onChangeModels: queue == null || widget.factory == null
+            ? null
+            : (roles) =>
+                  widget.factory!.repointRoutes(queue.host, roles: roles),
+        readModels: queue == null
+            ? null
+            : () => retryModelChoices(widget.inbox.client(queue.host)),
         onNewWorkOrder: (widget.newWorkFor != null || widget.handoffFor != null)
             ? () => unawaited(_openFloorNewWorkOrder(navigation, floorModel))
             : null,

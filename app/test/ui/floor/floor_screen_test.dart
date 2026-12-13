@@ -1246,8 +1246,10 @@ void main() {
       version: 2,
       workers: workers,
     );
-    final fixture = (await tester.runAsync(
-      () => ModelFixture.start([
+    late final ModelFixture fixture;
+    late final FactoryStore factory;
+    await tester.runAsync(() async {
+      fixture = await ModelFixture.start([
         FixtureHost(
           name: 'local',
           factoryItems: [implementing],
@@ -1266,9 +1268,9 @@ void main() {
             ),
           },
         ),
-      ]),
-    ))!;
-    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      ]);
+      factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    });
     addTearDown(factory.dispose);
     await tester.runAsync(() => factory.refresh('local'));
 

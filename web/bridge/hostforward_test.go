@@ -790,6 +790,8 @@ func TestForwardedEventRouteMatcher(t *testing.T) {
 		{"shell events", http.MethodGet, "api/workspaces/w/shell/t/events", true},
 		{"build events", http.MethodGet, "api/workspaces/w/builds/12/events", true},
 		{"escaped ids", http.MethodGet, "api/workspaces/w%2Fx/shell/t%2Fy/events", true},
+		{"agent terminal events", http.MethodGet, "api/agents/a1/terminal/t1/events", true},
+		{"agent terminal escaped ids", http.MethodGet, "api/agents/a%2Fx/terminal/t%2Fy/events", true},
 		{"post is not an event stream", http.MethodPost, "api/events", false},
 		{"events suffix", http.MethodGet, "api/events/extra", false},
 		{"events trailing slash", http.MethodGet, "api/events/", false},

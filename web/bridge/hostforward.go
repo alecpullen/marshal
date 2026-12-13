@@ -197,12 +197,22 @@ func forwardedEventRoute(method string, dest hopPath) bool {
 			return false
 		}
 		second, ok := unescape(1)
-		if !ok || second != "workspaces" {
+		if !ok || (second != "workspaces" && second != "agents") {
 			return false
 		}
 		mid, ok := unescape(3)
-		if !ok || (mid != "shell" && mid != "builds") {
+		if !ok {
 			return false
+		}
+		switch second {
+		case "workspaces":
+			if mid != "shell" && mid != "builds" {
+				return false
+			}
+		case "agents":
+			if mid != "terminal" {
+				return false
+			}
 		}
 		last, ok := unescape(5)
 		if !ok || last != "events" {

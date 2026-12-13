@@ -11,12 +11,14 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -423,7 +425,7 @@ func TestDrainActivationCrashPoints(t *testing.T) {
 		if err := inst.awaitExit(); err == nil {
 			t.Fatal("a start with a corrupt drain record exited successfully")
 		}
-		logs := inst.logs.String()
+		logs := inst.output()
 		for _, want := range []string{"drain record", "marshal daemon recover", inst.instance} {
 			if !strings.Contains(logs, want) {
 				t.Errorf("the refusal does not name %q:\n%s", want, logs)
@@ -484,6 +486,40 @@ func TestDrainActivationCrashPoints(t *testing.T) {
 	})
 }
 
+// TestTheActivationFixtureReportsADeadCandidate pins the diagnosis this fixture
+// owes a reader.
+//
+// A generation that ends before it answers its socket is reported with its own
+// exit status and its own log, as soon as that is known. The alternative — what
+// the fixture did before — is a readiness deadline expiring over a process that
+// is already gone, which says nothing about why it died. That is exactly the
+// evidence a CI run of TestDrainActivationCrashPoints produced: "the local
+// daemon did not answer: ... connect: connection refused", with the candidate's
+// log never printed.
+func TestTheActivationFixtureReportsADeadCandidate(t *testing.T) {
+	inst := newActivationInstance(t, testBinary(t))
+	broken := filepath.Join(t.TempDir(), "broken-webbridge")
+	writeScript(t, broken, "#!/bin/sh\necho 'the candidate refused to start' >&2\nexit 1\n")
+	inst.start(broken, []string{"--socket", inst.socket}, nil)
+
+	start := time.Now()
+	_, err := inst.serveWithin()
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("the fixture reported readiness for a candidate that had exited")
+	}
+	// It is reported as the exit it was, not as a deadline: a dead generation is
+	// known at once, so waiting the deadline out only delays the evidence.
+	if elapsed > 5*time.Second {
+		t.Errorf("the dead candidate was reported after %s, want it reported as soon as it exited", elapsed)
+	}
+	for _, want := range []string{"ended", "the candidate refused to start"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the report does not name %q:\n%v", want, err)
+		}
+	}
+}
+
 // activationInstance is one managed daemon instance laid out the way a managed
 // deployment leaves it: a private daemon directory, the instance's state with a
 // verified pair staged in it, the Studio the service serves, and the drain
@@ -500,8 +536,51 @@ type activationInstance struct {
 	instance  string
 	store     *drainstate.Store
 	pair      drainstate.Target
-	running   *exec.Cmd
-	logs      *bytes.Buffer
+	gen       *generation
+}
+
+// generation is one webbridge subprocess the fixture started: the process, the
+// log it writes, and the single waiter that records how it ended.
+//
+// The waiter is started where the process is started, not where the test
+// happens to look. A generation that dies before it answers is then reported as
+// exactly that — with its own log and its exit status — instead of as a
+// readiness wait that expired with nothing to read.
+type generation struct {
+	cmd  *exec.Cmd
+	logs *syncBuffer
+	done chan struct{}
+	err  error
+}
+
+// exited reports whether the generation has already ended.
+func (g *generation) exited() bool {
+	select {
+	case <-g.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// syncBuffer is a log the subprocess writes while the test reads it: the exit
+// report, a failed request and a timeout all quote it, and the copier exec
+// runs for stdout and stderr is still writing while any of them can fire.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // newActivationInstance stages a pair whose webbridge is candidate and whose
@@ -662,7 +741,8 @@ func (inst *activationInstance) launch(env map[string]string) (daemon.Generation
 }
 
 // start runs one webbridge generation on the instance's socket, with the
-// environment a service manager gives it.
+// environment a service manager gives it. The generation's waiter is started
+// here, so how it ended is already known by the time anything asks.
 func (inst *activationInstance) start(bin string, args []string, env map[string]string) {
 	t := inst.t
 	t.Helper()
@@ -672,19 +752,74 @@ func (inst *activationInstance) start(bin string, args []string, env map[string]
 		childEnv = append(childEnv, k+"="+v)
 	}
 	cmd.Env = childEnv
-	logs := &bytes.Buffer{}
+	logs := &syncBuffer{}
 	cmd.Stdout, cmd.Stderr = logs, logs
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", bin, err)
 	}
-	inst.running, inst.logs = cmd, logs
+	gen := &generation{cmd: cmd, logs: logs, done: make(chan struct{})}
+	inst.gen = gen
+	go func() {
+		gen.err = cmd.Wait()
+		close(gen.done)
+	}()
 }
+
+// servingDeadline bounds how long the fixture waits for a generation to answer
+// its socket.
+//
+// It is longer than the daemon's own socketReadyTimeout (10s, main.go), which
+// is the bound a start gives its own listener: a candidate that is slow to bind
+// is still waited for, and only a candidate that is not coming at all expires.
+// The five seconds every other readiness wait in this package uses is shorter
+// than the product's own allowance, and on a loaded CI runner this start has
+// been seen to pass it while going on to serve.
+const servingDeadline = 20 * time.Second
 
 // awaitServing waits until the instance's socket answers, which is the readiness
 // evidence an activation is committed on.
+//
+// A generation that ends before it answers is reported at once, with its own
+// log and exit status. Waiting out the deadline for a process that is already
+// gone tells a reader nothing about why it died, which is exactly what the
+// fixture produced for the one CI failure it was meant to explain.
 func (inst *activationInstance) awaitServing() bridge.DaemonInfo {
 	inst.t.Helper()
-	return waitForDaemon(inst.t, inst.client())
+	info, err := inst.serveWithin()
+	if err != nil {
+		inst.t.Fatal(err)
+	}
+	return info
+}
+
+// serveWithin is awaitServing's wait, reporting why it stopped waiting instead
+// of failing the test, so the reporting itself can be pinned by a test.
+func (inst *activationInstance) serveWithin() (bridge.DaemonInfo, error) {
+	deadline := time.Now().Add(servingDeadline)
+	var last error
+	for {
+		info, err := tryDaemon(inst.client(), "daemon")
+		if err == nil {
+			return info, nil
+		}
+		last = err
+		if gen := inst.gen; gen != nil && gen.exited() {
+			return bridge.DaemonInfo{}, fmt.Errorf("the generation ended (%v) before it answered: %w\n%s", gen.err, last, inst.output())
+		}
+		if time.Now().After(deadline) {
+			return bridge.DaemonInfo{}, fmt.Errorf("the generation did not answer within %s: %w\n%s", servingDeadline, last, inst.output())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// output is what the running generation has written so far. A generation that
+// has ended keeps its log, so a failure after it exited still reports it.
+func (inst *activationInstance) output() string {
+	if inst.gen == nil {
+		return ""
+	}
+	return inst.gen.logs.String()
 }
 
 // awaitPhase waits until the instance's private record reports want.
@@ -713,20 +848,17 @@ func (inst *activationInstance) awaitPhase(want string) drainstate.Record {
 func (inst *activationInstance) awaitExit() error {
 	t := inst.t
 	t.Helper()
-	cmd := inst.running
-	if cmd == nil {
+	gen := inst.gen
+	if gen == nil {
 		return nil
 	}
-	inst.running = nil
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
 	select {
-	case err := <-done:
-		return err
+	case <-gen.done:
+		return gen.err
 	case <-time.After(30 * time.Second):
-		_ = cmd.Process.Kill()
-		<-done
-		t.Fatalf("the generation did not exit within 30s:\n%s", inst.logs.String())
+		_ = gen.cmd.Process.Kill()
+		<-gen.done
+		t.Fatalf("the generation did not exit within 30s:\n%s", gen.logs.String())
 		return nil
 	}
 }
@@ -737,12 +869,12 @@ func (inst *activationInstance) awaitExit() error {
 // and the fixture clears it so the next start reaches its own decision instead
 // of stopping at that lock.
 func (inst *activationInstance) die() {
-	if inst.running == nil {
+	gen := inst.gen
+	if gen == nil {
 		return
 	}
-	_ = inst.running.Process.Kill()
-	_ = inst.running.Wait()
-	inst.running = nil
+	_ = gen.cmd.Process.Kill()
+	<-gen.done
 	_ = os.Remove(filepath.Join(inst.stateDir, "factory", "v1", "owner.lock"))
 }
 
@@ -751,20 +883,18 @@ func (inst *activationInstance) die() {
 func (inst *activationInstance) stop() {
 	t := inst.t
 	t.Helper()
-	cmd := inst.running
-	if cmd == nil {
+	gen := inst.gen
+	if gen == nil {
 		return
 	}
-	inst.running = nil
-	_ = cmd.Process.Signal(syscall.SIGTERM)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	inst.gen = nil
+	_ = gen.cmd.Process.Signal(syscall.SIGTERM)
 	select {
-	case <-done:
+	case <-gen.done:
 	case <-time.After(30 * time.Second):
-		_ = cmd.Process.Kill()
-		<-done
-		t.Fatalf("the generation did not stop within 30s:\n%s", inst.logs.String())
+		_ = gen.cmd.Process.Kill()
+		<-gen.done
+		t.Fatalf("the generation did not stop within 30s:\n%s", gen.logs.String())
 	}
 }
 
@@ -776,7 +906,7 @@ func (inst *activationInstance) get(path string) string {
 	inst.t.Helper()
 	resp, err := inst.client().Get("http://daemon" + path)
 	if err != nil {
-		inst.t.Fatalf("GET %s: %v\n%s", path, err, inst.logs.String())
+		inst.t.Fatalf("GET %s: %v\n%s", path, err, inst.output())
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)

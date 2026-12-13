@@ -213,7 +213,7 @@ func TestStartupBarrierDefersWork(t *testing.T) {
 	// The web guard runs before the recovery check; neither a cross-site write
 	// nor a request from another host changes into a recovery 503.
 	cross := webRequest(t, s, http.MethodPost, "/api/agents", `{}`, "localhost:7700", map[string]string{
-		"Content-Type":    "application/json",
+		"Content-Type":   "application/json",
 		"Sec-Fetch-Site": "cross-site",
 	})
 	if cross.Code != http.StatusForbidden || !strings.Contains(cross.Body.String(), "cross-site request refused") {

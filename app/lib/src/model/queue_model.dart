@@ -102,7 +102,7 @@ class QueueModel extends ChangeNotifier {
     this._factory, {
     required this.host,
     DateTime Function()? now,
-    this.rereadAfter = const Duration(milliseconds: 400),
+    this.rereadAfter = const Duration(milliseconds: 100),
   }) : _now = now ?? DateTime.now {
     _factory.addListener(_itemsChanged);
     _seen = _stamp();
@@ -564,7 +564,10 @@ class QueueModel extends ChangeNotifier {
     final now = _stamp();
     if (mapEquals(now, _seen)) return;
     _seen = now;
-    _reread?.cancel();
+    // The first change opens a fixed window. Later changes in it are already
+    // covered by that read, so they must not postpone it: a stream of changes
+    // that never lets the wait expire would never read the queue at all.
+    if (_reread != null) return;
     _reread = Timer(rereadAfter, () {
       _reread = null;
       if (_disposed) return;

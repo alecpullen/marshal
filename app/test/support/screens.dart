@@ -1700,6 +1700,11 @@ Widget _settings({int section = 0, StateKind? state}) {
       total: 943718400,
       measuredAt: '2026-11-17T04:00:00Z',
       budgetMB: 4096,
+      factoryLive: 419430400,
+      factoryAwaiting: 104857600,
+      floor: 5368709120,
+      free: 21474836480,
+      freeKnown: true,
     ),
     now: () => shellNow,
   );
@@ -3460,6 +3465,17 @@ contract.FactoryItem _workItem({
     'reason': 'the plan names both',
     'effectId': 'effect-implementer',
     'createdAt': '2026-11-17T04:05:00Z',
+    // A question's choices are drawn as option buttons before the free reply
+    // (factory-question-choices C6), which the narrow-width check covers.
+    if (decisionKind == 'question')
+      'choices': <Object?>[
+        {'label': 'The tree', 'detail': 'shows where the work sits'},
+        {
+          'label': 'The activity',
+          'detail': 'shows what happened',
+          'recommended': true,
+        },
+      ],
   },
   'history': legible
       ? _legibilityHistory(decisionKind)

@@ -403,6 +403,70 @@ void main() {
     ]);
   });
 
+  test('a question with choices offers each, then a reply', () {
+    final decision = FactoryDecision.fromJson({
+      'id': 'decision-1',
+      'kind': 'question',
+      'question': 'Which inspection?',
+      'reason': 'the plan names two',
+      'effectId': 'effect-1',
+      'createdAt': '2026-11-17T09:40:00Z',
+      'choices': [
+        {'label': 'The tree', 'detail': 'shows where the work sits'},
+        {
+          'label': 'The activity',
+          'detail': 'shows what happened',
+          'recommended': true,
+        },
+        // A choice with no detail gets no line of its own.
+        {'label': 'Neither', 'detail': '  '},
+      ],
+    });
+    final ask = asksOf(
+      'local',
+      factoryItem(state: 'implementing', decision: decision),
+    ).single;
+
+    expect(
+      [for (final action in ask.actions) action.label],
+      ['The tree', 'The activity (recommended)', 'Neither', 'Answer'],
+    );
+    expect(
+      [for (final action in ask.actions) action.kind],
+      [
+        AskActionKind.option,
+        AskActionKind.option,
+        AskActionKind.option,
+        AskActionKind.reply,
+      ],
+    );
+    expect(
+      ask.actions.where((action) => action.primary),
+      isEmpty,
+      reason: 'the choices are equals and the reply is not preferred over them',
+    );
+    expect(
+      ask.body,
+      'the plan names two\n'
+      'The tree: shows where the work sits\n'
+      'The activity: shows what happened',
+      reason:
+          'one line per choice that has a detail, under the worker\u2019s '
+          'reason',
+    );
+  });
+
+  test('a question without choices still offers one primary Answer', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(state: 'implementing', decision: decisionOf('question')),
+    ).single;
+    expect(ask.body, 'the plan names two');
+    expect(ask.actions, [
+      const AskAction('Answer', primary: true, kind: AskActionKind.reply),
+    ], reason: 'a question journalled before choices draws exactly as today');
+  });
+
   test('a question journalled with no question text keeps its reason', () {
     // Before the worker's reason had a field of its own, the question was
     // stored in the reason and the question left empty.

@@ -590,6 +590,24 @@ class _ItemAsksState extends State<ItemAsks> {
   /// not worth a round trip.
   static const _emptyAnswerNote = 'Type your answer first';
 
+  /// The label of the choice [action] answers with, read from the item's
+  /// choices by the action's position among the ask's actions
+  /// (factory-question-choices C6).
+  ///
+  /// The ask draws one option action per choice, in the worker's order, before
+  /// the reply, so the position is the match. The action's own label is not
+  /// used: a recommended choice's drawn label carries its suffix and the answer
+  /// the worker reads must not.
+  String? _choiceOf(model.Ask ask, model.AskAction action) {
+    final choices = widget.item.questionChoices;
+    // The action drawn is the model's own, so identity places it; equal labels
+    // fall back to the first match, which is the position the card drew.
+    var index = ask.actions.indexWhere((each) => identical(each, action));
+    if (index < 0) index = ask.actions.indexOf(action);
+    if (index < 0 || index >= choices.length) return null;
+    return choices[index];
+  }
+
   /// What one action does. A retry sends the fields its form holds.
   void _act(BuildContext context, model.Ask ask, model.AskAction action) {
     switch (ask.kind) {
@@ -602,6 +620,19 @@ class _ItemAsksState extends State<ItemAsks> {
           widget.onProposeChange?.call();
         }
       case model.AskKind.decision:
+        // A choice is one tap: its own label is the answer the worker reads,
+        // so nothing is typed (factory-question-choices C4, C6). The label is
+        // read from the item's choices by the action's position, because the
+        // drawn label of a recommended choice carries its suffix and the sent
+        // answer must not.
+        if (action.kind == model.AskActionKind.option) {
+          final choice = _choiceOf(ask, action);
+          if (choice == null) return;
+          _run(ask.id, () async {
+            await widget.onAnswer?.call(choice);
+          });
+          return;
+        }
         final answer = _draft.answer.text.trim();
         if (answer.isEmpty) return;
         _run(ask.id, () async {

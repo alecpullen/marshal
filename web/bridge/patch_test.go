@@ -8,6 +8,34 @@ import (
 	"testing"
 )
 
+// TestSubmitAndPatchRejectFlagLikeRef: a ref reaches git as an argument, so one
+// git would read as a flag — or as a commit range — is refused at both entry
+// points that forward it, not only where it is finally used.
+func TestSubmitAndPatchRejectFlagLikeRef(t *testing.T) {
+	for _, ref := range []string{"--output=/tmp/x", "-f", "main..other", "a b", "main@{1}", "main/", "a\tb", ""} {
+		if err := validateGitRef(ref); err == nil {
+			t.Errorf("validateGitRef(%q) = nil", ref)
+		}
+	}
+	for _, ref := range []string{"main", "refs/heads/feat/x", "v1.2.3", "0123abcd"} {
+		if err := validateGitRef(ref); err != nil {
+			t.Errorf("validateGitRef(%q) = %v", ref, err)
+		}
+	}
+
+	// Submit refuses at the API boundary, before anything is queued or spawned.
+	f := testFleet(t)
+	if _, err := f.Submit(ctlContext(t), SpawnRequest{Title: "t", Prompt: "p", Ref: "--upload-pack=touch /tmp/pwned"}); err == nil {
+		t.Fatal("Submit accepted a flag-like ref")
+	}
+
+	// The patch export refuses too, rather than handing git a flag as its base.
+	g := testGitRunner(t)
+	if _, err := g.FormatPatch(t.TempDir(), "--output=/tmp/pwned"); err == nil {
+		t.Fatal("FormatPatch accepted a flag-like base")
+	}
+}
+
 func TestFormatPatchAppliesOntoTheBase(t *testing.T) {
 	origin := newBareRepoFixture(t)
 	state := t.TempDir()

@@ -51,12 +51,17 @@ func (s *SemanticSource) cacheCopy() []db.VectorRow {
 }
 
 func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// The generation is read under the lock that guards cacheGen/cacheN: two
+	// concurrent Retrieve calls must not stamp an older generation over rows a
+	// newer load already installed, which would make the fast path skip an
+	// incremental reload and serve stale chunks.
 	count, maxID, err := s.db.ChunkGeneration(s.projectID)
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	model := s.embedder.Model()
 

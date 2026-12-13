@@ -92,3 +92,43 @@ func TestFilesRejectsDotGit(t *testing.T) {
 		}
 	}
 }
+
+// TestFilesManagerRejectsSymlinkIntoGitDir: the path a client types has no
+// .git in it, but the link it goes through lands in .git. SafeResolve follows
+// the link, so the guard has to look at where the target ended up.
+func TestFilesManagerRejectsSymlinkIntoGitDir(t *testing.T) {
+	m, root := newFilesTest(t)
+	gitDir := filepath.Join(root, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("url = https://tok@x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(gitDir, filepath.Join(root, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	for _, p := range []string{"link", "link/config"} {
+		if _, err := m.File(context.Background(), filesReq(p)); err == nil {
+			t.Errorf("File(%q) resolved into .git and succeeded", p)
+		}
+		if _, err := m.Files(context.Background(), filesReq(p)); err == nil {
+			t.Errorf("Files(%q) resolved into .git and succeeded", p)
+		}
+	}
+
+	// A link that stays inside the workspace still reads.
+	if err := os.MkdirAll(filepath.Join(root, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes", "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "notes"), filepath.Join(root, "inside")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.File(context.Background(), filesReq("inside/a.txt")); err != nil {
+		t.Errorf("File(\"inside/a.txt\") = %v, want it read", err)
+	}
+}

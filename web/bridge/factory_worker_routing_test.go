@@ -209,3 +209,206 @@ func TestFactorySpawnNamesEachWorkersRoleInItsRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestFactoryFollowUpReviewerRoutingLifecycle(t *testing.T) {
+	bare := newBareRepoFixture(t)
+	base := gitText(t, bare, "rev-parse", "main")
+	r1Route := json.RawMessage(`{"model":"test/frontier-review"}`)
+	r2Route := json.RawMessage(`{"model":"test/flash-review"}`)
+	implRoute := json.RawMessage(`{"model":"test/impl"}`)
+
+	newItem := func(followUp json.RawMessage) FactoryItem {
+		return FactoryItem{
+			ID:      "item-1",
+			RepoID:  "repo-1",
+			BaseSHA: base,
+			Approvals: []FactoryApproval{{
+				Revision: 1,
+				Plan:     "plan",
+				Spec:     "spec",
+				PlanHash: FactoryPlanHash("plan", "spec"),
+				Config: FactoryConfig{
+					RepoID:                   "repo-1",
+					ProjectRoot:              t.TempDir(),
+					TargetBranch:             "main",
+					Native:                   true,
+					ImplementerRouting:       implRoute,
+					ReviewerRouting:          r1Route,
+					FollowUpReviewerRouting:  followUp,
+					NoRequiredCIAcknowledged: true,
+					MaxRounds:                5,
+				},
+			}},
+			Rounds: []FactoryRound{{Number: 1, ApprovalRevision: 1, HeadSHA: base}},
+		}
+	}
+
+	spawnModel := func(t *testing.T, item FactoryItem, effectID string) string {
+		t.Helper()
+		ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+		if _, err := ws.Load(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ws.PutRepo(Repo{ID: "repo-1", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+			t.Fatal(err)
+		}
+		f := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+		tr := &captureTransport{}
+		f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
+		t.Cleanup(f.Close)
+		if _, err := f.SpawnFactoryWorker(context.Background(), item, "reviewer", effectID); err != nil {
+			t.Fatal(err)
+		}
+		routing := sentRouting(t, tr, "session/new")
+		if routing["role"] != "reviewer" {
+			t.Fatalf("session/new routing role = %v, want reviewer", routing["role"])
+		}
+		model, _ := routing["model"].(string)
+		return model
+	}
+
+	t.Run("unset followUpReviewerRouting falls back to reviewerRouting for R1 and R2+", func(t *testing.T) {
+		item := newItem(nil)
+		if got := spawnModel(t, item, "spawn-r1"); got != "test/frontier-review" {
+			t.Fatalf("R1 model = %q, want test/frontier-review", got)
+		}
+		item.Rounds[0].Review = &FactoryReport{Outcome: "complete", BaseSHA: base, HeadSHA: base, InputsAccessible: true}
+		item.Rounds = append(item.Rounds, FactoryRound{Number: 2, ApprovalRevision: 1, HeadSHA: base})
+		if got := spawnModel(t, item, "spawn-r2"); got != "test/frontier-review" {
+			t.Fatalf("R2 model without followUpReviewerRouting = %q, want test/frontier-review", got)
+		}
+	})
+
+	t.Run("set followUpReviewerRouting routes R1 to reviewerRouting, R2+ to followUp, and resets on new approval revision", func(t *testing.T) {
+		item := newItem(r2Route)
+		if got := spawnModel(t, item, "spawn-r1"); got != "test/frontier-review" {
+			t.Fatalf("R1 model = %q, want test/frontier-review", got)
+		}
+
+		// A needs_input review in R1 is not complete, so retrying/re-spawning R1 still uses reviewerRouting.
+		item.Rounds[0].Review = &FactoryReport{Outcome: "needs_input", Question: "which?", Reason: "scope"}
+		if got := spawnModel(t, item, "spawn-r1-retry"); got != "test/frontier-review" {
+			t.Fatalf("R1 after needs_input model = %q, want test/frontier-review", got)
+		}
+
+		// Once R1 completes under revision 1, R2 uses followUpReviewerRouting.
+		item.Rounds[0].Review = &FactoryReport{Outcome: "complete", BaseSHA: base, HeadSHA: base, InputsAccessible: true}
+		item.Rounds = append(item.Rounds, FactoryRound{Number: 2, ApprovalRevision: 1, HeadSHA: base})
+		if got := spawnModel(t, item, "spawn-r2"); got != "test/flash-review" {
+			t.Fatalf("R2 model = %q, want test/flash-review", got)
+		}
+
+		// R3 under the same approval revision also uses followUpReviewerRouting.
+		item.Rounds[1].Review = &FactoryReport{Outcome: "complete", BaseSHA: base, HeadSHA: base, InputsAccessible: true}
+		item.Rounds = append(item.Rounds, FactoryRound{Number: 3, ApprovalRevision: 1, HeadSHA: base})
+		if got := spawnModel(t, item, "spawn-r3"); got != "test/flash-review" {
+			t.Fatalf("R3 model = %q, want test/flash-review", got)
+		}
+
+		// A new approval revision (revision 2) resets to reviewerRouting for its first review,
+		// then uses followUpReviewerRouting again once revision 2 has a completed review.
+		rev2 := item.Approvals[0]
+		rev2.Revision = 2
+		item.Approvals = append(item.Approvals, rev2)
+		item.Rounds[2].ApprovalRevision = 2
+		if got := spawnModel(t, item, "spawn-rev2-r1"); got != "test/frontier-review" {
+			t.Fatalf("rev 2 first review model = %q, want test/frontier-review", got)
+		}
+		item.Rounds[2].Review = &FactoryReport{Outcome: "complete", BaseSHA: base, HeadSHA: base, InputsAccessible: true}
+		item.Rounds = append(item.Rounds, FactoryRound{Number: 4, ApprovalRevision: 2, HeadSHA: base})
+		if got := spawnModel(t, item, "spawn-rev2-r2"); got != "test/flash-review" {
+			t.Fatalf("rev 2 follow-up review model = %q, want test/flash-review", got)
+		}
+	})
+
+	t.Run("restore route and fresh resume use followUpReviewerRouting for R2+", func(t *testing.T) {
+		f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+		f.git = nil
+		if err := f.ParkFactoryWorker(context.Background(), w); err != nil {
+			t.Fatal(err)
+		}
+		s, err := OpenFactoryStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		created, err := s.Create(factoryReq(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, ok := f.ws.Agent(w.AgentID)
+		if !ok {
+			t.Fatal("missing agent")
+		}
+		a.FactoryItemID = created.ID
+		a.FactoryRole = "reviewer"
+		if err := f.ws.PutAgent(a); err != nil {
+			t.Fatal(err)
+		}
+		approvals := loopItem().Approvals
+		approvals[0].Config.ImplementerRouting = implRoute
+		approvals[0].Config.ReviewerRouting = r1Route
+		approvals[0].Config.FollowUpReviewerRouting = r2Route
+		parked := w
+		parked.Role = "reviewer"
+		parked.Parked = true
+		updated, err := s.Update(created.ID, "r2-setup", created.Version, json.RawMessage(`{"kind":"r2"}`), func(dst *FactoryItem) error {
+			dst.State = "reviewing"
+			dst.Approvals = approvals
+			dst.Branch = "marshal/factory/" + dst.ID
+			dst.BaseSHA = "base"
+			dst.Rounds = []FactoryRound{
+				{Number: 1, ApprovalRevision: 1, HeadSHA: "h1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "b", HeadSHA: "h1", InputsAccessible: true}},
+				{Number: 2, ApprovalRevision: 1, HeadSHA: "h2"},
+			}
+			dst.Workers = []FactoryWorker{parked}
+			return nil
+		}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.SetFactoryController(NewFactoryController(s, nil, time.Now))
+		if got := string(f.factoryRestoreRoute(a)); got != `{"model":"test/flash-review","role":"reviewer"}` {
+			t.Fatalf("restore route for R2 = %s, want test/flash-review", got)
+		}
+		tr := &captureTransport{}
+		f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
+		if _, err := f.ResumeFactoryWorkerFresh(context.Background(), updated, parked); err != nil {
+			t.Fatal(err)
+		}
+		routing := sentRouting(t, tr, "session/new")
+		if routing["model"] != "test/flash-review" || routing["role"] != "reviewer" {
+			t.Fatalf("fresh resume routing = %v, want test/flash-review", routing)
+		}
+	})
+
+	t.Run("new approval revision after R2 failure detects route change from followUp back to reviewerRouting", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		item := newItem(r2Route)
+		item.State = "reviewing"
+		item.Rounds = []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, HeadSHA: "h1", Review: &FactoryReport{Outcome: "complete", BaseSHA: base, HeadSHA: "h1", InputsAccessible: true}},
+			{Number: 2, ApprovalRevision: 1, HeadSHA: "h2"},
+		}
+		item.Workers = []FactoryWorker{{AgentID: "rev-2", Role: "reviewer", ApprovalRevision: 1, Parked: true}}
+		item.Effects = []FactoryEffect{{ID: "e-park", Kind: "park", WorkerRole: "reviewer", ApprovalRevision: 1, ResumeTo: "review", Status: "completed"}}
+		// Retry changes only implementerRouting, appending approval revision 2.
+		// Because rev 1's R2 worker ran on followUpReviewerRouting and rev 2's first review runs on reviewerRouting,
+		// factoryReviewerRouteChanged must spawn a fresh reviewer rather than resuming the R2 worker.
+		rev2 := item.Approvals[0]
+		rev2.Revision = 2
+		rev2.Config.ImplementerRouting = json.RawMessage(`{"model":"test/impl-2"}`)
+		item.Approvals = append(item.Approvals, rev2)
+
+		if !factoryReviewerRouteChanged(item, 1) {
+			t.Fatal("factoryReviewerRouteChanged(item, 1) = false, want true when moving from rev 1 follow-up route to rev 2 first-review route")
+		}
+		_, e, err := AdvanceFactory(item, FactoryObservation{}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.ApprovalRevision != 2 {
+			t.Fatalf("effect = %+v, want fresh reviewer spawn on revision 2", e)
+		}
+	})
+}

@@ -53,11 +53,22 @@ type poolManager struct {
 	// reserved is the slot numbers being started, by template name.
 	reserved map[string]map[int]bool
 	starts   map[string][]startSample
-	wg       sync.WaitGroup
+	// gen counts a template's pool generations. It is bumped whenever the
+	// template's idle containers are dropped (deleted, unpublished, or
+	// scaled away), so a fill that started a container under the old
+	// generation discards it instead of shelving it as idle.
+	gen map[string]uint64
+	wg  sync.WaitGroup
 }
 
 func newPoolManager(f *Fleet) *poolManager {
-	return &poolManager{f: f, idle: map[string][]poolEntry{}, reserved: map[string]map[int]bool{}, starts: map[string][]startSample{}}
+	return &poolManager{
+		f:        f,
+		idle:     map[string][]poolEntry{},
+		reserved: map[string]map[int]bool{},
+		starts:   map[string][]startSample{},
+		gen:      map[string]uint64{},
+	}
 }
 
 func poolKey(name string, n int) string { return name + "@" + strconv.Itoa(n) }
@@ -149,17 +160,30 @@ func (p *poolManager) fill(name string, n int) error {
 			p.reserved[name] = map[int]bool{}
 		}
 		p.reserved[name][k] = true
+		// Capture the generation this start belongs to. Everything that
+		// drops this template's pool bumps it, so a start that straddles a
+		// delete or a resize can tell its container is already unwanted.
+		g := p.gen[name]
 		p.mu.Unlock()
 
 		entry, err := p.start(name, n, k, v.ImageTag)
 		p.mu.Lock()
 		delete(p.reserved[name], k)
-		if err == nil {
+		stale := p.gen[name] != g
+		if err == nil && !stale {
 			p.idle[key] = append(p.idle[key], entry)
 		}
 		p.mu.Unlock()
 		if err != nil {
 			return err
+		}
+		if stale {
+			// The template was deleted, unpublished or resized while this
+			// container started. Shelving it would leak a container no
+			// agent can ever take, so discard it and stop topping up: the
+			// next fill belongs to whichever generation replaced this one.
+			p.discard(entry)
+			return nil
 		}
 	}
 }
@@ -243,20 +267,26 @@ func (p *poolManager) take(name string, n int) (poolEntry, bool) {
 	return e, true
 }
 
-// discard kills a pool container and removes its directories.
+// discard removes a pool container and its directories. It uses `rm -f`
+// rather than `kill` so the container is gone before the directories
+// holding its mounts are removed: a killed-but-present container would
+// keep the volume busy and leave an orphan the next adopt would find.
 func (p *poolManager) discard(e poolEntry) {
 	p.f.dropPoolEgress(poolPseudoID(e.container))
 	if _, name, ok := p.f.runtimeInfo(); ok {
-		if out, err := p.f.runRuntime(name, "kill", e.container); err != nil {
-			slog.Default().Warn("webbridge: kill pool container failed", "container", e.container, "err", err, "out", strings.TrimSpace(string(out)))
+		if out, err := p.f.runRuntime(name, "rm", "-f", e.container); err != nil {
+			slog.Default().Warn("webbridge: remove pool container failed", "container", e.container, "err", err, "out", strings.TrimSpace(string(out)))
 		}
 	}
 	_ = os.RemoveAll(filepath.Join(p.f.stateDir, poolSubpath(e.name, e.k)))
 }
 
 // dropExcept discards idle containers of name that are not version keep.
+// It bumps the template's generation first, so a fill that is starting a
+// container right now does not shelve it into the pool being emptied.
 func (p *poolManager) dropExcept(name string, keep int) {
 	p.mu.Lock()
+	p.gen[name]++
 	var gone []poolEntry
 	for key, entries := range p.idle {
 		if strings.HasPrefix(key, name+"@") && key != poolKey(name, keep) {
@@ -354,15 +384,14 @@ func (p *poolManager) adopt() {
 	if err != nil {
 		return
 	}
-	pooled := false
 	byName := map[string]TemplateMeta{}
 	for _, m := range metas {
 		byName[m.Name] = m
-		pooled = pooled || m.Pool > 0
 	}
-	if !pooled {
-		return
-	}
+	// Adoption does not depend on any template still having a pool: a
+	// `marshal-pool-*` container whose template was deleted, unpublished or
+	// scaled to 0 is exactly the orphan this pass exists to kill. Only a
+	// bridge with no runtime at all has nothing to do.
 	_, rtName, ok := f.runtimeInfo()
 	if !ok {
 		return

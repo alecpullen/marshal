@@ -584,6 +584,104 @@ func TestRosterCreateErrorKeepsPickerOpen(t *testing.T) {
 	}
 }
 
+// TestCreateCustomAgentNilMapPersistsToState: StateCfg returns a copy, so a
+// roster that assigned into its nil CustomAgents map either faulted or wrote
+// nowhere. Creation must land on the heap-owned state.
+func TestCreateCustomAgentNilMapPersistsToState(t *testing.T) {
+	cfg := config.Default()
+	cfg.CustomAgents = nil
+	p := NewRosterPanel(cfg, nil, "", nil)
+	if got := settings.StateCfg(p.state).CustomAgents; got != nil {
+		t.Fatalf("fixture starts with agents %v, want nil", got)
+	}
+
+	if err := p.createCustomAgent("fresh"); err != nil {
+		t.Fatalf("createCustomAgent: %v", err)
+	}
+	ca, ok := settings.StateCfg(p.state).CustomAgents["fresh"]
+	if !ok {
+		t.Fatal("the created agent never reached the state")
+	}
+	if ca.Name != "fresh" {
+		t.Fatalf("Name = %q, want fresh", ca.Name)
+	}
+	if len(p.stack) != 1 {
+		t.Fatalf("stack = %d frames, want the new agent's frame", len(p.stack))
+	}
+}
+
+// TestAgentsPanelSaveBlockedSkipsWrite: while the project config is blocked the
+// roster keeps the edit in memory, reports the reason, and writes nothing.
+func TestAgentsPanelSaveBlockedSkipsWrite(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, ".marshal", "config.toml")
+	p := NewRosterPanel(config.Default(), testSession(t, dir), "", nil)
+	p.SetSaveBlocked("runtime work in progress")
+
+	p.pendingPick = func(v string) error {
+		settings.UpdateStateCfg(p.state, func(c *config.Config) { c.Models.Default = v })
+		return nil
+	}
+	cmd := p.Update(picker.PickedMsg{Value: "ollama/blocked"})
+	if cmd == nil {
+		t.Fatal("a picker commit must still emit a command")
+	}
+	changed, ok := cmd().(settings.ChangedMsg)
+	if !ok {
+		t.Fatalf("picker commit emitted %T, want settings.ChangedMsg", cmd())
+	}
+	if changed.BlockedReason == "" {
+		t.Fatal("the block reason did not reach the model")
+	}
+	if changed.SaveErr != nil {
+		t.Fatalf("a blocked save is not a write failure: %v", changed.SaveErr)
+	}
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatal("a blocked roster wrote the project config")
+	}
+	if got := settings.StateCfg(p.state).Models.Default; got != "ollama/blocked" {
+		t.Fatalf("the edit was lost from the working config: %q", got)
+	}
+}
+
+// TestAgentsPanelFilterDropsEmptyHeaders: a filtered roster must not draw a
+// section divider over an empty section.
+func TestAgentsPanelFilterDropsEmptyHeaders(t *testing.T) {
+	p := NewRosterPanel(config.Default(), nil, "", nil)
+
+	// A query nothing matches leaves every section empty, so no divider may
+	// survive — a header-only list would also put the cursor out of bounds.
+	p.filter.SetValue("zzzzqqqq")
+	p.filter.CursorEnd()
+	if fields := p.matchedFields(); len(fields) != 0 {
+		var titles []string
+		for _, f := range fields {
+			titles = append(titles, settings.FieldTitle(f))
+		}
+		t.Fatalf("a query matching nothing kept %d rows: %v", len(fields), titles)
+	}
+
+	// Whatever survives, a header always has a matching row beneath it.
+	p.filter.SetValue("model")
+	p.filter.CursorEnd()
+	fields := p.matchedFields()
+	if len(fields) == 0 {
+		t.Fatal("the query matched nothing, so this proves nothing")
+	}
+	for i, f := range fields {
+		if f.Kind != settings.KindHeader {
+			continue
+		}
+		hasRow := false
+		for j := i + 1; j < len(fields) && fields[j].Kind != settings.KindHeader; j++ {
+			hasRow = true
+		}
+		if !hasRow {
+			t.Fatalf("header %q survived with no rows beneath it", settings.FieldTitle(f))
+		}
+	}
+}
+
 // A drilled-in frame had no header at all: customAgentFrame builds only
 // picker and scalar fields, so its rows sat directly under the breadcrumb.
 func TestDrilledFrameRendersHeader(t *testing.T) {

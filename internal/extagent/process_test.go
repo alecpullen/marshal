@@ -213,6 +213,7 @@ func TestAMissingProgramIsRefused(t *testing.T) {
 }
 
 func TestAProgramIsNotResolvedThroughItsLink(t *testing.T) {
+
 	dir := t.TempDir()
 	real := writeExecutable(t, filepath.Join(dir, "claude-1.2.3"), "#!/bin/sh\nexit 0\n")
 	link := filepath.Join(dir, "claude")
@@ -279,6 +280,57 @@ func startProgram(t *testing.T, dir string, cfg config.ExternalAgentConfig, scri
 	}
 	t.Cleanup(func() { _ = proc.Close() })
 	return proc, stderrText
+}
+
+// TestProcessCloseUnblocksStderrReaderOnOrphanedGrandchild: the program ends by
+// itself, but a descendant it left behind still holds the write end of the
+// stderr pipe. Close has to end the copy and release the read end, rather than
+// leave a goroutine and a descriptor waiting on a process nothing owns.
+func TestProcessCloseUnblocksStderrReaderOnOrphanedGrandchild(t *testing.T) {
+	proc, _ := startProgram(t, t.TempDir(), config.ExternalAgentConfig{}, "orphanstderr")
+
+	frame, err := proc.Recv()
+	if err != nil {
+		t.Fatalf("recv: %v", err)
+	}
+	descendant, err := strconv.Atoi(strings.TrimSpace(string(frame)))
+	if err != nil {
+		t.Fatalf("the program answered %q, wanted its descendant's pid: %v", frame, err)
+	}
+	t.Cleanup(func() {
+		if p, err := os.FindProcess(descendant); err == nil {
+			_ = p.Kill()
+		}
+	})
+
+	select {
+	case <-proc.exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the program did not end by itself")
+	}
+	// The descendant, not the program, is what holds the pipe open now. If it
+	// were gone there would be nothing for Close to unblock.
+	if !alive(descendant) {
+		t.Fatalf("the descendant %d was already gone, so nothing was holding the stderr pipe", descendant)
+	}
+
+	start := time.Now()
+	if err := proc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*grace {
+		t.Errorf("Close took %v, more than the two grace periods it waits", elapsed)
+	}
+
+	select {
+	case <-proc.stderrEnd:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close returned with the stderr copy still waiting on the descendant")
+	}
+	// The read end is the descriptor the leak kept alive.
+	if _, err := proc.stderr.Stat(); err == nil {
+		t.Error("the stderr read end is still open after Close")
+	}
 }
 
 // runProgram starts the test binary as spec says, reads every frame it answers,

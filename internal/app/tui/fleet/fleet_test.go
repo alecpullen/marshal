@@ -51,6 +51,9 @@ type fakeFleet struct {
 	diffs      []diffRead
 	diffAnswer contract.DiffResult
 	diffErr    error
+	// diffFileErr fails the reads of a named file only, so a list that
+	// succeeded can be followed by a file read that does not.
+	diffFileErr error
 
 	commitDrafts      []string
 	commitDraftAnswer contract.CommitDraft
@@ -161,6 +164,9 @@ func (f *fakeFleet) RecentPrompts(_ context.Context, project string, limit int) 
 // Diff records the read and answers the diff the test set.
 func (f *fakeFleet) Diff(_ context.Context, agentID, path string) (contract.DiffResult, error) {
 	f.diffs = append(f.diffs, diffRead{agentID: agentID, path: path})
+	if path != "" && f.diffFileErr != nil {
+		return contract.DiffResult{}, f.diffFileErr
+	}
 	return f.diffAnswer, f.diffErr
 }
 
@@ -802,4 +808,77 @@ func lastEvent(m Model) string {
 		return ""
 	}
 	return m.events[len(m.events)-1]
+}
+
+// TestHelpOverlayInterceptsKeys pins that the help overlay takes every key: a
+// move, a cancel and an action behind it do nothing, and closing it gives the
+// screen its keys back.
+func TestHelpOverlayInterceptsKeys(t *testing.T) {
+	f := newFakeFleet()
+	state := loadedState(1)
+	state.Agents = []contract.AgentStatus{
+		{ID: "a1", Name: "Alpha", Status: contract.AgentRunning},
+		{ID: "b1", Name: "Bravo", Status: contract.AgentRunning},
+	}
+	state.Inbox.Groups.Running = []string{"a1", "b1"}
+	m := sized(t, f.change(t, New(f, fixedClock()), state))
+
+	m, _ = press(t, m, tea.KeyPressMsg{Code: '?', Text: "?"})
+	if !m.help {
+		t.Fatal("? did not open the help overlay")
+	}
+	selected := m.selected
+	for _, key := range []tea.KeyPressMsg{
+		{Code: 'j', Text: "j"},
+		{Code: tea.KeyDown},
+		{Code: 'x', Text: "x"},
+		{Code: 'f', Text: "f"},
+		{Code: 'y', Text: "y"},
+	} {
+		next, cmd := press(t, m, key)
+		if cmd != nil {
+			t.Fatalf("%q ran a command behind the help overlay", key.String())
+		}
+		if next.selected != selected {
+			t.Fatalf("%q moved the cursor behind the help overlay: %q → %q", key.String(), selected, next.selected)
+		}
+		if next.modal != nil {
+			t.Fatalf("%q opened %T behind the help overlay", key.String(), next.modal)
+		}
+		if !next.help {
+			t.Fatalf("%q closed the help overlay", key.String())
+		}
+		m = next
+	}
+	if len(f.cancels) != 0 {
+		t.Fatalf("cancels = %v, want none behind the overlay", f.cancels)
+	}
+
+	// ? closes it, and the screen's keys answer again.
+	m, _ = press(t, m, tea.KeyPressMsg{Code: '?', Text: "?"})
+	if m.help {
+		t.Fatal("? did not close the help overlay")
+	}
+	m, _ = press(t, m, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	if m.selected == selected {
+		t.Fatalf("j did not move after the overlay closed: still on %q", m.selected)
+	}
+}
+
+// TestWaitForChangeWithoutAClient pins that a model with no client has nothing
+// to wait for: it returns no command instead of dereferencing the client.
+func TestWaitForChangeWithoutAClient(t *testing.T) {
+	var m Model
+	cmd := m.waitForChange()
+	if cmd == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("waitForChange without a client panicked: %v", r)
+		}
+	}()
+	if msg := cmd(); msg != nil {
+		t.Fatalf("waitForChange without a client produced %T", msg)
+	}
 }

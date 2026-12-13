@@ -132,11 +132,18 @@ func WithUserDirectionConfirm(header string, confirm func(ctx context.Context, c
 // operation. Receipt and ExpiresAt are the endpoint's; Tool and Arguments are
 // the operation the caller asked for, so the confirmation it produces names one
 // operation rather than the surface as a whole.
+//
+// Summary is the endpoint's own sentence for that operation — the action and
+// the items by title — when it words one. A confirmation shows it instead of
+// the tool name and its arguments, because a person reading "Retry *Floor
+// attention 3* with 2 more rounds" knows what they are agreeing to and one
+// reading "factory_act items=[{itemId: …}]" does not.
 type UserDirectionChallenge struct {
 	Receipt   string
 	ExpiresAt time.Time
 	Tool      string
 	Arguments map[string]any
+	Summary   string
 }
 
 // userDirectionConfirm is WithUserDirectionConfirm's configured hook.
@@ -423,6 +430,7 @@ func userDirectionChallengeOf(params, result any) (UserDirectionChallenge, bool)
 			Code      string `json:"code"`
 			Receipt   string `json:"receipt"`
 			ExpiresAt string `json:"expiresAt"`
+			Summary   string `json:"summary"`
 		}
 		if err := json.Unmarshal([]byte(content.Text), &payload); err != nil {
 			continue
@@ -430,7 +438,7 @@ func userDirectionChallengeOf(params, result any) (UserDirectionChallenge, bool)
 		if payload.Code != userDirectionRequiredCode || payload.Receipt == "" {
 			continue
 		}
-		challenge := UserDirectionChallenge{Receipt: payload.Receipt, Tool: call.Name}
+		challenge := UserDirectionChallenge{Receipt: payload.Receipt, Tool: call.Name, Summary: payload.Summary}
 		if payload.ExpiresAt != "" {
 			if expiresAt, err := time.Parse(time.RFC3339, payload.ExpiresAt); err == nil {
 				challenge.ExpiresAt = expiresAt

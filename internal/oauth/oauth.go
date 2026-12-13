@@ -356,6 +356,37 @@ func (e *Engine) ForceRefresh(ctx context.Context) (string, error) {
 	return e.refreshLocked(ctx, stored, key)
 }
 
+// ForceRefreshAfterRejection refreshes the stored token after the server
+// rejected rejectedAccess. The credential store is shared between processes,
+// and another one — the background refresh worker, a second session, the
+// Studio's bridge — may already have rotated the pair. When the store holds a
+// different, still-valid access token, that one is returned without spending
+// another refresh: refreshing twice with the same refresh token is what makes
+// an authorization server revoke it.
+func (e *Engine) ForceRefreshAfterRejection(ctx context.Context, rejectedAccess string) (string, error) {
+	if e.Store == nil {
+		return "", errors.New("oauth: Engine.Store is nil")
+	}
+	key := e.storageKey()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	stored, err := e.loadLocked()
+	if err != nil {
+		return "", err
+	}
+	if stored == nil {
+		return "", &ErrAuthRequired{ServerName: e.ServerURL, Reason: "no stored tokens"}
+	}
+	registerSecretsWithRedact(stored.AccessToken, stored.RefreshToken)
+	if rejectedAccess != "" && stored.AccessToken != "" &&
+		stored.AccessToken != rejectedAccess && !stored.IsExpired() {
+		return stored.AccessToken, nil
+	}
+	return e.refreshLocked(ctx, stored, key)
+}
+
 // refreshLocked performs the refresh_token grant and persists the result.
 // The caller must hold e.mu.
 func (e *Engine) refreshLocked(ctx context.Context, stored *StoredTokens, key string) (string, error) {
@@ -381,6 +412,20 @@ func (e *Engine) refreshLocked(ctx context.Context, stored *StoredTokens, key st
 	if err != nil {
 		var te *TokenError
 		if errors.As(err, &te) && te.IsInvalidGrant() {
+			// The credential store is shared with every other marshal
+			// process on this machine — the background refresh worker, a
+			// second session, the Studio's bridge. A process that loses
+			// that race sees invalid_grant for a refresh token another
+			// process has already rotated, and deleting the entry then
+			// throws away the live token the winner just stored. Re-read
+			// before believing the failure: only a token that is still the
+			// stored one is genuinely dead.
+			current, loadErr := e.loadLocked()
+			if loadErr == nil && current != nil && current.AccessToken != "" &&
+				current.RefreshToken != "" && current.RefreshToken != stored.RefreshToken {
+				registerSecretsWithRedact(current.AccessToken, current.RefreshToken)
+				return current.AccessToken, nil
+			}
 			if delErr := e.Store.Delete(key); delErr != nil {
 				e.log().Warn("oauth: failed to delete entry after invalid_grant", "server", e.ServerURL, "err", delErr)
 			}
@@ -396,6 +441,15 @@ func (e *Engine) refreshLocked(ctx context.Context, stored *StoredTokens, key st
 	}
 	next.ClientID = stored.ClientID
 	next.ClientSecret = stored.ClientSecret
+	// Keep the token endpoint pinned across the refresh. The refreshed blob
+	// replaces the stored one wholesale, so losing the pin here would leave
+	// the next refresh free to follow whatever endpoint the server's
+	// metadata advertises — the case the check above deliberately refuses.
+	if stored.TokenEndpoint != "" {
+		next.TokenEndpoint = stored.TokenEndpoint
+	} else if next.TokenEndpoint == "" {
+		next.TokenEndpoint = meta.TokenEndpoint
+	}
 
 	registerSecretsWithRedact(next.AccessToken, next.RefreshToken)
 	if err := e.persistLocked(next); err != nil {

@@ -388,7 +388,7 @@ func (m *MemoryManager) AgentsRoster(ctx context.Context, params json.RawMessage
 	if rt.State == nil {
 		return nil, &jsonRPCError{Code: internalError, Message: "session has no state"}
 	}
-	cfg := rt.State.Config
+	cfg := rt.State.ConfigSnapshot()
 	router := routing.NewStaticRouter(cfg.RoutingConfig())
 	cast := router.Cast(routing.AllRoles)
 	roles := make([]RosterRole, len(cast))

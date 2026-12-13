@@ -90,6 +90,11 @@ func retryAfterDuration(err error) (time.Duration, bool) {
 	return 0, false
 }
 
+// maxForgeBodyBytes bounds what one forge API answer may carry. A forge is a
+// remote service, and an answer is decoded into a typed value in memory: an
+// unbounded read hands a remote peer this host's memory.
+const maxForgeBodyBytes = 16 << 20
+
 // doJSON performs one API call and decodes into out.
 //
 // The error path deliberately reports the forge's own message and the
@@ -102,7 +107,13 @@ func doJSON(ctx context.Context, client *http.Client, req *http.Request, out any
 		return fmt.Errorf("forge API call: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxForgeBodyBytes+1))
+	if err != nil {
+		return fmt.Errorf("read forge response: %w", err)
+	}
+	if len(body) > maxForgeBodyBytes {
+		return fmt.Errorf("forge response exceeds %d MiB", maxForgeBodyBytes>>20)
+	}
 	if resp.StatusCode >= 400 {
 		// Try to extract the forge's own error message.
 		var apiErr struct {

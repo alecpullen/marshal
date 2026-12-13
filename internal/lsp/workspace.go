@@ -31,11 +31,36 @@ type Workspace struct {
 
 	mu       sync.Mutex
 	open     map[string]openDoc
+	docLocks map[string]*sync.Mutex
 	lastScan time.Time
 }
 
 func NewWorkspace(src clientSource) *Workspace {
-	return &Workspace{src: src, quiet: 300 * time.Millisecond, grace: 1500 * time.Millisecond, maxWait: 3 * time.Second, open: map[string]openDoc{}, lastScan: time.Now()}
+	return &Workspace{src: src, quiet: 300 * time.Millisecond, grace: 1500 * time.Millisecond, maxWait: 3 * time.Second, open: map[string]openDoc{}, docLocks: map[string]*sync.Mutex{}, lastScan: time.Now()}
+}
+
+// docLock returns the mutex serializing document-sync notifications for abs.
+// didOpen → didChange → didSave → didClose are order-dependent per document,
+// so two concurrent DidWrite calls for one path must not interleave and
+// deliver a didChange ahead of the didOpen it depends on.
+func (w *Workspace) docLock(abs string) *sync.Mutex {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	mu, ok := w.docLocks[abs]
+	if !ok {
+		mu = &sync.Mutex{}
+		w.docLocks[abs] = mu
+	}
+	return mu
+}
+
+// DocumentOpen reports whether the workspace currently holds abs open on its
+// server, so another sync path never closes it behind the workspace's back.
+func (w *Workspace) DocumentOpen(abs string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.open[abs]
+	return ok
 }
 
 // FileError is one error diagnostic, 1-based line, path relative to root.
@@ -69,6 +94,14 @@ func (w *Workspace) DidWrite(path string) error {
 	if !ok {
 		return fmt.Errorf("lsp: no ready server for %s", path)
 	}
+
+	// Hold the per-document lock across the version bump and every
+	// notification for it: two concurrent writes to one path would otherwise
+	// interleave and deliver a didChange ahead of the didOpen it needs.
+	lock := w.docLock(abs)
+	lock.Lock()
+	defer lock.Unlock()
+
 	data, err := os.ReadFile(abs)
 	if err != nil {
 		return err
@@ -85,9 +118,19 @@ func (w *Workspace) DidWrite(path string) error {
 	w.mu.Unlock()
 	uri := toFileURI("", abs)
 	if !isOpen {
-		_ = c.Notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": languageID(abs), "version": doc.version, "text": string(data)}})
+		if err := c.Notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": languageID(abs), "version": doc.version, "text": string(data)}}); err != nil {
+			// The server never took the document: forget it, so the next write
+			// opens it again instead of sending a didChange for a document the
+			// server does not know.
+			w.mu.Lock()
+			delete(w.open, abs)
+			w.mu.Unlock()
+			return err
+		}
 	} else {
-		_ = c.Notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": uri, "version": doc.version}, "contentChanges": []any{map[string]any{"text": string(data)}}})
+		if err := c.Notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": uri, "version": doc.version}, "contentChanges": []any{map[string]any{"text": string(data)}}}); err != nil {
+			return err
+		}
 	}
 	return c.Notify("textDocument/didSave", map[string]any{"textDocument": map[string]any{"uri": uri}})
 }
@@ -149,7 +192,13 @@ func (w *Workspace) settle(ctx context.Context, clients []*Client, since time.Ti
 		case now.Sub(since) >= w.maxWait, ctx.Err() != nil:
 			return false
 		}
-		time.Sleep(25 * time.Millisecond)
+		timer := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
 	}
 }
 

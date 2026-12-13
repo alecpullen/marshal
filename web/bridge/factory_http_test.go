@@ -1768,3 +1768,108 @@ func TestFactoryHTTPAccept(t *testing.T) {
 		})
 	}
 }
+
+func TestFactoryLiveSlowConsumer(t *testing.T) {
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := newLiveDeltaSink()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var blockOnce sync.Once
+	store.attachLiveSink(func(v any) {
+		blockOnce.Do(func() {
+			close(entered)
+			<-release
+		})
+		sink.sink(v)
+	})
+
+	now := time.Now().UTC()
+	first, err := store.Create(factoryReqNamed("live-slow-first", "live slow first"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the live drain did not reach the blocked sink")
+	}
+
+	writes := make(chan error, 1)
+	go func() {
+		for i := 0; i < factoryLivePendingLimit+1; i++ {
+			_, err := store.Create(factoryReqNamed(fmt.Sprintf("live-slow-%d", i), fmt.Sprintf("live slow %d", i)), now)
+			if err != nil {
+				writes <- err
+				return
+			}
+		}
+		writes <- nil
+	}()
+	select {
+	case err := <-writes:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		unblock()
+		t.Fatal("a blocked live consumer stalled journal writes")
+	}
+	unblock()
+
+	liveFactoryWaitResync(t, sink)
+	after, err := store.Create(factoryReqNamed("live-slow-after", "live slow after"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveFactoryWaitItem(t, sink, after.ID, 1)
+	liveFactoryClose(t, store)
+	liveFactoryAssertExactly(t, sink,
+		liveFactoryItemDelta(first.ID, 1),
+		liveFactoryResyncDelta(),
+		liveFactoryItemDelta(after.ID, 1),
+	)
+}
+
+func TestFactoryLiveFleet(t *testing.T) {
+	fleet := NewFleet(NewWorkspace(t.TempDir()), "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(fleet.Close)
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := NewFactoryAPI(store, nil, fleet)
+	if api == nil {
+		t.Fatal("the factory API was not built")
+	}
+	item, err := store.Create(factoryReqNamed("live-fleet", "live fleet"), time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	liveFactoryUntil(t, "a normal factory frame on the fleet stream", func() bool {
+		for _, event := range fleet.fleetLog.Tail(fleetStreamKey) {
+			var frame map[string]any
+			if json.Unmarshal(event.Data, &frame) != nil {
+				continue
+			}
+			version, ok := frame["version"].(float64)
+			if len(frame) == 3 && frame["kind"] == "factory_item" && frame["itemId"] == item.ID && ok && version == 1 {
+				return true
+			}
+		}
+		return false
+	})
+	liveFactoryClose(t, store)
+
+	select {
+	case <-store.liveDone:
+	default:
+		t.Fatal("the factory live drain survived Close")
+	}
+}

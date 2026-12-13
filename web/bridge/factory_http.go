@@ -73,7 +73,11 @@ func factoryFollowUpCandidate(c FactoryCreate) (FactoryCreate, error) {
 }
 
 func NewFactoryAPI(store *FactoryStore, controller *FactoryController, fleet *Fleet) FactoryAPI {
-	return &factoryAPI{store: store, controller: controller, fleet: fleet}
+	api := &factoryAPI{store: store, controller: controller, fleet: fleet}
+	if store != nil && fleet != nil {
+		store.attachLiveSink(fleet.emit)
+	}
+	return api
 }
 func (a *factoryAPI) priorRequest(id string) bool {
 	if a.store == nil {

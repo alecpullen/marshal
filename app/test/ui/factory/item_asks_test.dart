@@ -1350,6 +1350,54 @@ void main() {
     },
   );
 
+  testWidgets('a refusal that lands after the sheet closed is still said', (
+    tester,
+  ) async {
+    const refusal = 'the target branch\u2019s head could not be read';
+    final answer = Completer<void>();
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: deliveryDecision()),
+        ),
+        now: now,
+        onDeliveryChoice: (choice, brief) => answer.future,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(newPullRequestLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(DeliveryChoiceSheet),
+        matching: find.text(newPullRequestLabel),
+      ),
+    );
+    await tester.pump();
+    // The card or the sheet, or both, says the choice is in flight.
+    expect(find.text('Sending\u2026'), findsWidgets);
+
+    // The person closes the sheet while the bridge is still thinking.
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(find.byType(DeliveryChoiceSheet), findsNothing);
+
+    answer.completeError(
+      BridgeFailure(409, jsonEncode({'error': refusal, 'code': 'conflict'})),
+    );
+    await tester.pumpAndSettle();
+
+    // Said on the card, in the bridge's words, with the choice offered
+    // again (§7): a refusal that shows nowhere reads as a choice taken.
+    expect(find.text(refusal), findsOneWidget);
+    expect(find.text(newPullRequestLabel), findsOneWidget);
+    expect(find.text('Sending\u2026'), findsNothing);
+  });
+
   /// The thread of [subject] — the fixture item unless one is named — with
   /// [pulls], its Pull requests tab open.
   Future<void> openPulls(

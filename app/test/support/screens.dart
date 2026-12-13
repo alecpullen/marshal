@@ -2216,11 +2216,12 @@ final screens = <ScreenCase>[
     name: 'work item · a delivery chosen',
     ready: () => _workItemScreen(
       itemState: 'implementing',
+      decisionKind: null,
       delivery: const contract.FactoryDeliveryRecord(
         choice: 'new_pr',
         brief: 'Add the docs the review asked for',
         at: '2026-11-17T04:10:00Z',
-        branch: 'factory/item-8-r2',
+        branch: 'marshal/factory/item-8-r2',
       ),
     ),
     states: {
@@ -2228,11 +2229,12 @@ final screens = <ScreenCase>[
         state: () => _workItemScreen(
           state: state,
           itemState: 'implementing',
+          decisionKind: null,
           delivery: const contract.FactoryDeliveryRecord(
             choice: 'new_pr',
             brief: 'Add the docs the review asked for',
             at: '2026-11-17T04:10:00Z',
-            branch: 'factory/item-8-r2',
+            branch: 'marshal/factory/item-8-r2',
           ),
         ),
     },
@@ -3515,8 +3517,15 @@ contract.FactoryItem _workItem({
       : {
           'id': 'decision-1',
           'kind': decisionKind,
-          'question': 'Which inspection does the inspector show?',
-          'reason': 'the plan names both',
+          // A delivery decision is journalled with no question, only the
+          // sentence naming the pull request that merged (factory_delivery.go).
+          'question': decisionKind == 'delivery_decision'
+              ? ''
+              : 'Which inspection does the inspector show?',
+          'reason': decisionKind == 'delivery_decision'
+              ? 'the completion merged delivery pull request #412; decide '
+                    'what the continued run does next'
+              : 'the plan names both',
           'effectId': 'effect-implementer',
           'createdAt': '2026-11-17T04:05:00Z',
           // A question's choices are drawn as option buttons before the free

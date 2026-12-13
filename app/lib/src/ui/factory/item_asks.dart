@@ -172,11 +172,15 @@ class _ItemAsksState extends State<ItemAsks> {
   /// deciding again costs no retyping.
   String _adoptReason = '';
 
-  /// The bridge's refusal of a delivery choice sent at once, in its own
-  /// words. A choice the sheet sends is refused in the sheet, where the
-  /// person took it; finish is sent from the card, so the card says what the
-  /// bridge said (§7).
+  /// The bridge's refusal of a delivery choice, in its own words: a finish
+  /// sent from the card, or a choice the sheet sent whose refusal landed
+  /// after the sheet closed. A sheet still open says its own refusal where
+  /// the person is (§7).
   String? _deliveryError;
+
+  /// Sends again the delivery choice the bridge last refused, with the brief
+  /// it carried, so deciding again costs no retyping.
+  VoidCallback? _deliveryAgain;
 
   /// The brief the person typed for a delivery choice, kept after the sheet
   /// closed so deciding again costs no retyping.
@@ -363,11 +367,14 @@ class _ItemAsksState extends State<ItemAsks> {
         ],
         if (_deliveryError != null) ...[
           const SizedBox(height: Space.s8),
-          // The bridge's refusal of a finish sent from the card, in its own
-          // words, with the choice offered again (§7).
+          // The bridge's refusal of a delivery choice, in its own words, with
+          // the same choice offered again (§7).
           StateMessage.error(
             message: _deliveryError!,
-            retry: StateAction('Try again', onTap: () => _finishHere(ask)),
+            retry: StateAction(
+              'Try again',
+              onTap: _deliveryAgain ?? () => _finishHere(ask),
+            ),
           ),
         ],
         if (ask.kind == model.AskKind.decision) ...[
@@ -632,12 +639,27 @@ class _ItemAsksState extends State<ItemAsks> {
   Future<void> _finishHere(model.Ask ask) async {
     final choice = deliveryChoiceOf(finishHereLabel);
     if (choice == null) return;
+    await _sendFromCard(ask, choice, '');
+  }
+
+  /// Sends a delivery choice from the card as its pending command, and says
+  /// a refusal there in the bridge's words with the same choice offered
+  /// again (§7): finish, which the card sends itself, or the choice the
+  /// sheet sent whose refusal landed after the sheet closed.
+  Future<void> _sendFromCard(model.Ask ask, String choice, String brief) async {
     await _run(ask.id, () async {
-      setState(() => _deliveryError = null);
+      setState(() {
+        _deliveryError = null;
+        _deliveryAgain = null;
+      });
       try {
-        await widget.onDeliveryChoice?.call(choice, '');
+        await widget.onDeliveryChoice?.call(choice, brief);
       } catch (error) {
-        if (mounted) setState(() => _deliveryError = describeFailure(error));
+        if (!mounted) return;
+        setState(() {
+          _deliveryError = describeFailure(error);
+          _deliveryAgain = () => _sendFromCard(ask, choice, brief);
+        });
       }
     });
   }
@@ -671,12 +693,30 @@ class _ItemAsksState extends State<ItemAsks> {
 
   /// Sends a delivery choice as the card's pending command, so the card shows
   /// `Sending…` until the bridge answers whether or not the sheet that sent
-  /// it is still open. A refusal is thrown for the sheet to say.
+  /// it is still open. A refusal is thrown for the sheet to say; should the
+  /// sheet have closed by then, the card says it instead, since a refusal
+  /// that shows nowhere reads as a choice taken (§7).
   Future<void> _sendDelivery(model.Ask ask, String choice, String brief) async {
     _deliveryBrief = brief;
     _draft.begin(ask.id);
+    // A new attempt clears what the card said of the last one; a sheet still
+    // open says its own refusal where the person is.
+    if (_deliveryError != null) {
+      setState(() {
+        _deliveryError = null;
+        _deliveryAgain = null;
+      });
+    }
     try {
       await widget.onDeliveryChoice?.call(choice, brief);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _deliveryError = describeFailure(error);
+          _deliveryAgain = () => _sendFromCard(ask, choice, brief);
+        });
+      }
+      rethrow;
     } finally {
       _draft.end(ask.id);
     }

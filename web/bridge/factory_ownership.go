@@ -450,13 +450,20 @@ func (f *Fleet) confirmRetainedFactoryCheckout(ctx context.Context, dir, role, b
 	if _, err := g.git(ctx, dir, "rev-parse", "HEAD^{tree}"); err != nil {
 		return fmt.Errorf("%w: retained checkout tree unreadable: %v", ErrFactoryConflict, err)
 	}
+	// A checkout is a working tree as well: the status read fails in a bare
+	// repository, which resolves HEAD and its tree but has nothing to resume a
+	// worker into. What the tree holds is not judged here; a fresh resume
+	// continues the work the retained checkout already carries.
+	if _, err := g.git(ctx, dir, "status", "--porcelain", "--untracked-files=all"); err != nil {
+		return fmt.Errorf("%w: retained checkout working tree unreadable: %v", ErrFactoryConflict, err)
+	}
 	// symbolic-ref exits non-zero when HEAD is not a symbolic ref, which a
-	// detached HEAD is not; a checkout the two reads above resolved leaves no
+	// detached HEAD is not; a checkout the three reads above resolved leaves no
 	// other reason for it to fail.
 	current, branchErr := g.git(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if role == "reviewer" {
 		if branchErr == nil {
-			return fmt.Errorf("%w: retained reviewer checkout is on branch %s, not detached at the head under review", ErrFactoryConflict, current)
+			return fmt.Errorf("%w: retained reviewer checkout is on branch %s, not detached", ErrFactoryConflict, current)
 		}
 		return nil
 	}

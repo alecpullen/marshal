@@ -8,10 +8,13 @@ import (
 	"testing"
 )
 
-// freshResumeCheckoutFixture is newFactorySubagentWorkerFixture with a real git
-// runner, so ResumeFactoryWorkerFresh confirms the retained checkout exactly
-// as a daemon does (f.git != nil). The fixture's own fleet has no runner, which
-// is why the other fresh-resume tests never reach that check.
+// freshResumeCheckoutFixture is newFactorySubagentWorkerFixture with the git
+// runner set in the open, so ResumeFactoryWorkerFresh confirms the retained
+// checkout exactly as a daemon does. The fixture's own fleet already runs with
+// the real runner: NewFleet installs one whenever git is on PATH, so every
+// fresh-resume test reaches that confirmation. The others never met a
+// reviewer's refusal because recoverableWorker seated a reviewer on the item's
+// branch, a state the factory never creates.
 type freshResumeCheckoutFixture struct {
 	*factorySubagentWorkerFixture
 	// bare is the fixture repository, the origin a worker's checkout is
@@ -172,6 +175,19 @@ func TestResumeFactoryWorkerFreshConfirmsTheRetainedCheckoutByRole(t *testing.T)
 		project := fx.clone(t)
 		mustGit(t, project, "checkout", "--detach", head)
 		previous := fx.recoverableWorkerAt(t, it, "implementer", project, FactoryWorker{})
+		_, err := fx.f.ResumeFactoryWorkerFresh(ctx, it, previous)
+		refused(t, fx, previous, err)
+	})
+
+	t.Run("an implementer's bare repository is refused", func(t *testing.T) {
+		fx := newFreshResumeCheckoutFixture(t)
+		it, _ := item(t, fx)
+		// A bare repository resolves HEAD, its tree and a branch name, but has
+		// no working tree to resume a worker into.
+		dir := filepath.Join(t.TempDir(), "bare.git")
+		mustGit(t, "", "clone", "--bare", fx.bare, dir)
+		mustGit(t, dir, "symbolic-ref", "HEAD", "refs/heads/"+it.Branch)
+		previous := fx.recoverableWorkerAt(t, it, "implementer", dir, FactoryWorker{})
 		_, err := fx.f.ResumeFactoryWorkerFresh(ctx, it, previous)
 		refused(t, fx, previous, err)
 	})

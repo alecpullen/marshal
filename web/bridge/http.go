@@ -229,11 +229,11 @@ func NewServer(target any, args ...any) *Server {
 	}
 	s := &Server{fleet: fleet, reg: reg, log: log, publicURLBase: publicURLBase, mux: http.NewServeMux(),
 		startupBarrier: startup,
-		factoryAuth:   newFactoryMCPAuthorizer(ws),
-		marshalEnroll: newMarshalEnrollments(),
-		creations:     newProjectCreations(),
-		relaysByToken: make(map[string]previewRelay),
-		relaysByAgent: make(map[string]previewRelay),
+		factoryAuth:    newFactoryMCPAuthorizer(ws),
+		marshalEnroll:  newMarshalEnrollments(),
+		creations:      newProjectCreations(),
+		relaysByToken:  make(map[string]previewRelay),
+		relaysByAgent:  make(map[string]previewRelay),
 		// Ordinary sends are recorded beside the fleet's other private state
 		// (receipts.go). A bridge with no state directory keeps them in memory
 		// for its own lifetime and advertises no receipt capability, because it

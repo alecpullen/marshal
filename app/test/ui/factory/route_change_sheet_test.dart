@@ -73,11 +73,7 @@ void main() {
       find.descendant(of: fieldOf(label), matching: find.byType(EditableText));
 
   /// Types [value] into the role's field, as a person picking a model there.
-  Future<void> enter(
-    WidgetTester tester,
-    String label,
-    String value,
-  ) async {
+  Future<void> enter(WidgetTester tester, String label, String value) async {
     final target = inputOf(label);
     await tester.ensureVisible(target);
     await tester.pump();
@@ -97,7 +93,10 @@ void main() {
     expect(find.text('Change 3 work items'), findsOneWidget);
     expect(tester.widget<Btn>(confirm()).onTap, isNull);
     // §9: a disabled control says why, in its tip.
-    expect(hasTip(tester, confirm(), 'Name a model for at least one role first'), isTrue);
+    expect(
+      hasTip(tester, confirm(), 'Name a model for at least one role first'),
+      isTrue,
+    );
     expect(sent, isEmpty);
 
     // A role filled with the model it already runs on is not a change.
@@ -118,10 +117,10 @@ void main() {
     await tester.tap(confirm());
     await tester.pumpAndSettle();
 
-    expect(sent.single.keys, unorderedEquals([
-      RouteRole.implementer,
-      RouteRole.reviewer,
-    ]));
+    expect(
+      sent.single.keys,
+      unorderedEquals([RouteRole.implementer, RouteRole.reviewer]),
+    );
     expect(sent.single[RouteRole.reviewer]!.model, 'local/qwen3-large');
     expect(sent.single[RouteRole.implementer]!.model, 'local/qwen3-large');
     // The role nobody touched is absent, which is what leaves its route alone.
@@ -139,10 +138,7 @@ void main() {
         skipped: 0,
         refused: 1,
         refusals: [
-          RouteChangeRefusal(
-            itemID: 'wo-17',
-            reason: 'the item has ended',
-          ),
+          RouteChangeRefusal(itemID: 'wo-17', reason: 'the item has ended'),
         ],
       ),
     );
@@ -152,15 +148,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('3 work items changed'), findsOneWidget);
-    expect(find.textContaining('1 work item already on that model'), findsOneWidget);
+    expect(
+      find.textContaining('1 work item already on that model'),
+      findsOneWidget,
+    );
     expect(find.textContaining('1 work item refused'), findsOneWidget);
     // The refusal is the bridge's own sentence, beside the item it is about.
     expect(find.textContaining('wo-17: the item has ended'), findsOneWidget);
     // The action is offered again, and the sheet offers its way out.
-    expect(
-      find.widgetWithText(Btn, 'Change the models again'),
-      findsOneWidget,
-    );
+    expect(find.widgetWithText(Btn, 'Change the models again'), findsOneWidget);
     expect(find.widgetWithText(Btn, 'Close'), findsOneWidget);
   });
 
@@ -182,8 +178,10 @@ void main() {
       'action is offered again', (tester) async {
     await pumpSheet(
       tester,
-      onSubmit: (roles) async =>
-          throw BridgeFailure(422, '{"error":"unsupported: ollama/ names no model"}'),
+      onSubmit: (roles) async => throw BridgeFailure(
+        422,
+        '{"error":"unsupported: ollama/ names no model"}',
+      ),
     );
 
     await enter(tester, 'Reviewer model', 'local/qwen3-large');
@@ -224,7 +222,10 @@ void main() {
 
     // §7: an action taken is acknowledged at once, and cannot be sent twice.
     expect(find.text('Changing…'), findsOneWidget);
-    expect(tester.widget<Btn>(find.widgetWithText(Btn, 'Changing…')).onTap, isNull);
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Changing…')).onTap,
+      isNull,
+    );
 
     gate.complete(_report());
     await tester.pumpAndSettle();

@@ -5417,7 +5417,10 @@ Widget _changeModelsSheet({StateKind? state}) => SingleChildScrollView(
   child: RouteChangeSheet(
     current: const {
       RouteRole.implementer: RouteSpec(model: 'local/qwen3-coder'),
-      RouteRole.reviewer: RouteSpec(model: 'local/qwen3-small', thinking: 'high'),
+      RouteRole.reviewer: RouteSpec(
+        model: 'local/qwen3-small',
+        thinking: 'high',
+      ),
       RouteRole.followUpReviewer: RouteSpec(),
     },
     itemCount: 3,

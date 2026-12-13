@@ -163,7 +163,9 @@ void main() {
     expect(tester.widget<Btn>(review).onTap, isNull);
     expect(
       tester
-          .widgetList<Tip>(find.ancestor(of: review, matching: find.byType(Tip)))
+          .widgetList<Tip>(
+            find.ancestor(of: review, matching: find.byType(Tip)),
+          )
           .any((tip) => tip.message == pauseActionNote),
       isTrue,
     );

@@ -108,10 +108,21 @@ func (h *planUsageHolder) record(agent string, answer contract.ProviderUsageList
 		}
 		entry.AgeSeconds = 0
 		if held, ok := h.readings[entry.Provider]; ok && !observed.After(held.observed) {
-			// An older reading never replaces a newer one, but the attempt's
-			// failure is still news about the newest reading held.
-			if entry.Error != "" {
+			switch {
+			case entry.Error != "":
+				// An older reading never replaces a newer one, but the
+				// attempt's failure is still news about the newest reading
+				// held (decision 4).
 				held.usage.Error = entry.Error
+				h.readings[entry.Provider] = held
+			case held.agent == agent && observed.Equal(held.observed):
+				// The agent that supplied this reading has answered cleanly
+				// with the same reading. A response reader on an idle child
+				// does not advance until the next response arrives, so this is
+				// the ordinary way a transient failure stops being news: the
+				// newest attempt succeeded, and decision 4 asks for the error
+				// only when it did not.
+				held.usage.Error = ""
 				h.readings[entry.Provider] = held
 			}
 			continue
@@ -213,10 +224,18 @@ func (f *Fleet) RefreshPlanUsage(ctx context.Context) {
 			// A project child answers from the readings its own sessions'
 			// responses carried and never polls, so a provider's limit is
 			// spent once per host rather than once per running child.
-			return target.child.Request(ctx, "config/provider_usage", map[string]any{
+			raw, err := target.child.Request(ctx, "config/provider_usage", map[string]any{
 				"sessionId": target.sessionID,
 				"noPoll":    true,
 			})
+			if isMethodNotFound(err) {
+				// A child that does not answer the method has nothing to
+				// report, exactly as the control agent does not (see
+				// controlRequest), rather than a failure to report against
+				// whatever it supplied earlier.
+				return nil, ErrUnsupported{Feature: featureOf("config/provider_usage")}
+			}
+			return raw, err
 		})
 	}
 }
@@ -230,6 +249,13 @@ func (f *Fleet) askPlanUsage(ctx context.Context, agent string, ask func(context
 		if errors.As(err, &unsupported) {
 			// An agent that does not answer the method has no reading to
 			// report, which is not a failure to report either.
+			return
+		}
+		if errors.Is(err, context.Canceled) {
+			// The caller hung up — a Studio tab closed, a factory item moved
+			// on — so the ask never got its answer. That is not news about
+			// the provider, and recording it would leave "context canceled"
+			// beside readings that are still good.
 			return
 		}
 		f.planUsage.fail(agent, err)

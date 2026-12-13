@@ -460,11 +460,14 @@ daemon)
 	restart)
 		drain=0
 		target=""
+		supersede=""
 		while [ $# -gt 0 ]; do
 			case $1 in
 			--drain) drain=1 ;;
 			--target) shift; target=${1:-} ;;
 			--target=*) target=${1#--target=} ;;
+			--supersede) shift; supersede=${1:-} ;;
+			--supersede=*) supersede=${1#--supersede=} ;;
 			--cancel-drain)
 				shift
 				printf 'cancel %s\n' "${1:-}" >>"$log/marshal.log"
@@ -476,19 +479,56 @@ daemon)
 			printf 'restart plain\n' >>"$log/marshal.log"
 			exit 0
 		fi
-		printf 'drain target=%s\n' "$target" >>"$log/marshal.log"
 		now=$(cat "$state/staged_now" 2>/dev/null || cat "$state/stage_id" 2>/dev/null || echo "$target")
+		daemon_dir=${XDG_DATA_HOME:?}/marshal/daemon
+		mkdir -p "$daemon_dir/state"
+		if [ -n "$supersede" ]; then
+			# A retarget of the operation the daemon already holds. It is one
+			# commit, so the fixture records the retarget and the one activation
+			# that follows the drain settling — never a second request.
+			printf 'drain supersede=%s target=%s\n' "$supersede" "$target" >>"$log/marshal.log"
+			if [ "$now" != "$target" ]; then
+				printf 'marshal daemon restart --drain: the staged pair is %s, not %s: stage the build you mean, or drop --target\n' "$now" "$target" >&2
+				exit 1
+			fi
+			waiting=$(cat "$state/drain_waiting" 2>/dev/null || true)
+			if [ "$waiting" != "$supersede" ]; then
+				printf 'marshal daemon restart --supersede: the daemon records drain %s, not %s: --supersede retargets the operation it names\n' "${waiting:-none}" "$supersede" >&2
+				exit 1
+			fi
+			printf '%s\n' "$target" >"$state/drain_request"
+			printf '%s\n' "$target" >>"$state/activations"
+			printf '%s\n' "$target" >"$daemon_dir/state/active"
+			printf 'drain: draining %s (target %s)\n' "$supersede" "$target"
+			printf '  running %s, staged %s\n' "$(cat "$state/generation")" "$target"
+			exit 0
+		fi
+		printf 'drain target=%s\n' "$target" >>"$log/marshal.log"
 		if [ "$now" != "$target" ]; then
 			printf 'marshal daemon restart --drain: the staged pair is %s, not %s: stage the build you mean, or drop --target\n' "$now" "$target" >&2
 			exit 1
 		fi
 		printf '%s\n' "$target" >"$state/drain_request"
+		if [ -f "$state/busy_drain" ]; then
+			# A daemon with admitted work: the request waits, keeps an identity,
+			# and is what a later staged pair supersedes. Nothing is activated.
+			seq=$(cat "$state/drain_seq" 2>/dev/null || echo 0)
+			seq=$((seq + 1))
+			printf '%s\n' "$seq" >"$state/drain_seq"
+			id="drain-$seq"
+			printf '%s\n' "$id" >"$state/drain_waiting"
+			cat >"$state/status.json" <<JSON
+{"schemaVersion":1,"answering":true,"service":{"installed":true,"running":true,"pid":4242},"daemon":{"version":"dev+@STAMP@","capabilities":["durableRestartDrain"]},"drain":{"instanceId":"fixture","revision":$seq,"operationId":"$id","phase":"draining","running":{"id":"pair-running","version":"dev+@STAMP@"},"staged":{"id":"$target","version":"dev+@STAMP@"}}}
+JSON
+			printf 'drain: draining %s (target %s)\n' "$id" "$target"
+			printf '  running %s, staged %s\n' "$(cat "$state/generation")" "$target"
+			exit 0
+		fi
 		# The fixture daemon has no admitted work, so the drain it accepted
 		# activates at once: the stable entry point serves the target from then
 		# on. This is the pairing the plan asks the scenario to show — the
 		# drain's target and the pair the launcher serves are the same one.
-		daemon_dir=${XDG_DATA_HOME:?}/marshal/daemon
-		mkdir -p "$daemon_dir/state"
+		printf '%s\n' "$target" >>"$state/activations"
 		printf '%s\n' "$target" >"$daemon_dir/state/active"
 		printf 'drain: draining drain-1 (target %s)\n' "$target"
 		printf '  running %s, staged %s\n' "$(cat "$state/generation")" "$target"
@@ -1101,11 +1141,53 @@ case_legacy_adoption() {
 
 # ------------------------------------------------------------- selection ----
 
+# case_supersede is two staged runs during one drain: the second pair supersedes
+# the operation that is already waiting instead of asking for a second one, so
+# the two deploys cost one restart (fast-restart R7). The fixture daemon has
+# admitted work, so its first drain waits, keeps its identity, and is what the
+# second run retargets.
+case_supersede() {
+	begin supersede
+	install_unit
+	write_status true true true '["durableRestartDrain"]'
+	: >"$work/state/busy_drain"
+	: >"$work/state/activations"
+	live_before
+	run_helper
+	expect_rc_zero
+	expect_log "$work/log/marshal.log" 'drain target=pair-staged'
+	expect_no_log "$work/log/marshal.log" 'drain supersede='
+	if [ -s "$work/state/activations" ]; then
+		fail "a waiting drain activated before its work finished: $(tr '\n' ';' <"$work/state/activations")"
+	fi
+	if [ "$(cat "$work/state/drain_waiting")" != "drain-1" ]; then
+		fail "the waiting drain is $(cat "$work/state/drain_waiting"), want drain-1"
+	fi
+
+	# The second staged run finds the drain waiting and retargets it, rather than
+	# asking for another operation that would have to wait behind the first.
+	printf 'pair-second\n' >"$work/state/stage_id"
+	: >"$work/log/marshal.log"
+	run_helper
+	expect_rc_zero
+	expect_log "$work/log/marshal.log" 'drain supersede=drain-1 target=pair-second'
+	expect_no_log "$work/log/marshal.log" 'drain target='
+	expect_out 'retargeting drain drain-1'
+	if [ "$(wc -l <"$work/state/activations" | tr -d ' ')" -ne 1 ]; then
+		fail "the two staged runs activated $(wc -l <"$work/state/activations" | tr -d ' ') times, want one: $(tr '\n' ';' <"$work/state/activations")"
+	fi
+	if [ "$(cat "$daemon_dir/state/active")" != "pair-second" ]; then
+		fail "the active pair is $(cat "$daemon_dir/state/active"), want pair-second"
+	fi
+	expect_no_service_mutation
+	finish_case
+}
+
 # all_cases lists every case in the order a bare run uses. A case named on the
 # command line runs alone, plus any supporting case it names in needs_<case>.
 all_cases='offline-installed offline-install-options unsupported failed-build
 replaced-target scratch-removed no-build no-restart install-live dev-image studio-only
-studio-only-offline busy bootstrap named-instance legacy-adoption'
+studio-only-offline busy supersede bootstrap named-instance legacy-adoption'
 
 # needs_of prints the cases a scenario builds on: `legacy-adoption` needs
 # nothing, and the variable exists so a scenario that does can say so.

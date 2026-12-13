@@ -14,6 +14,12 @@ import (
 func factoryOwnsState(state string) bool {
 	return state != "draft" && state != "closed" && state != "stopped" && state != "discarded"
 }
+
+// factoryBranchOwned reports whether the item's branch is one the factory made
+// for it, which is what every ownership check reads before a checkout is driven.
+func factoryBranchOwned(i FactoryItem) bool {
+	return i.Branch == "marshal/factory/"+i.ID
+}
 func factoryItemOwnsAgent(i FactoryItem, agentID string) bool {
 	for _, w := range i.Workers {
 		if w.AgentID == agentID {

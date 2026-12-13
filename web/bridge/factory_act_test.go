@@ -373,6 +373,39 @@ func TestFactoryActIsAdvertised(t *testing.T) {
 	}
 }
 
+// TestFactoryActCarriesTheDeliveryChoice proves the choice and the brief a
+// caller sent reach the command, bound to the decision the item is stopped on.
+func TestFactoryActCarriesTheDeliveryChoice(t *testing.T) {
+	item := FactoryItem{ID: "i1", Decision: &FactoryDecision{ID: "d1", Kind: "delivery_decision"}}
+	cmd := factoryActCommand("delivery_choice", factoryToolActItemArg{ItemID: "i1", ExpectedVersion: 3, Choice: "new_pr", Brief: "keep going"},
+		item, "", "r1")
+	if cmd.Delivery == nil || cmd.Delivery.Choice != "new_pr" || cmd.Delivery.Brief != "keep going" {
+		t.Fatalf("command delivery = %+v, want the choice and the brief the call named", cmd.Delivery)
+	}
+	if cmd.DecisionID != "d1" {
+		t.Fatalf("command decision = %q, want the decision the item is stopped on", cmd.DecisionID)
+	}
+}
+
+// TestFactoryActRefusesAMisplacedDeliveryChoice proves the choice and the brief
+// belong to the delivery choice alone, and that the choice names one of the
+// three the factory knows.
+func TestFactoryActRefusesAMisplacedDeliveryChoice(t *testing.T) {
+	item := FactoryItem{ID: "i1", Decision: &FactoryDecision{ID: "d1", Kind: "delivery_decision"}}
+	if _, refused := factoryActArgsRefusal("stop", factoryToolActItemArg{ItemID: "i1", Choice: "finish"}, item, 0); !refused {
+		t.Fatalf("a stop carried a delivery choice")
+	}
+	if _, refused := factoryActArgsRefusal("retry", factoryToolActItemArg{ItemID: "i1", Brief: "keep going"}, item, 0); !refused {
+		t.Fatalf("a retry carried a delivery brief")
+	}
+	if _, refused := factoryActArgsRefusal("delivery_choice", factoryToolActItemArg{ItemID: "i1", Choice: "ship_it"}, item, 0); !refused {
+		t.Fatalf("a delivery choice named a choice the factory does not know")
+	}
+	if _, refused := factoryActArgsRefusal("delivery_choice", factoryToolActItemArg{ItemID: "i1"}, item, 0); !refused {
+		t.Fatalf("a delivery choice with no choice was admitted")
+	}
+}
+
 // TestFactoryActCarriesTheHeadItNames proves the head a caller confirmed reaches
 // the command, so the adoption binds it rather than adopting whatever the forge
 // reports at apply time (factory-manager design D5).

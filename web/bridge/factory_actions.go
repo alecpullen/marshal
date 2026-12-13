@@ -228,6 +228,9 @@ type factorySummaryArgs struct {
 	Rounds int
 	// Head is the head an adoption names, when the caller named one.
 	Head string
+	// Choice is the delivery choice a delivery_choice makes, when the caller
+	// named one.
+	Choice string
 }
 
 // factoryActSummary words one operation for the person who confirms it

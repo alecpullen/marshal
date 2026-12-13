@@ -19,6 +19,10 @@ type runEffects struct {
 	factory   FactoryForge
 	cancels   []string
 	cancelErr error
+	// target is the target branch's head a delivery choice reads through
+	// mergeTargetHead; nil reads "base", the commit every fixture's round
+	// stands on.
+	target *string
 }
 
 func (e *runEffects) forge(context.Context, FactoryItem) (Repo, Forge, FactoryForge, Credential, error) {
@@ -26,8 +30,11 @@ func (e *runEffects) forge(context.Context, FactoryItem) (Repo, Forge, FactoryFo
 }
 
 // mergeTargetHead answers the base every delivery pull request here records,
-// so the merge check reads the evidence as current.
+// so the merge check reads the evidence as current, or the head a test pinned.
 func (e *runEffects) mergeTargetHead(context.Context, FactoryItem) (string, error) {
+	if e.target != nil {
+		return *e.target, nil
+	}
 	return "base", nil
 }
 

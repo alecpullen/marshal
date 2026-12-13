@@ -4251,6 +4251,8 @@ type factoryToolActItemArg struct {
 	Rounds          int    `json:"rounds"`
 	NeedID          string `json:"needId"`
 	Head            string `json:"head"`
+	Choice          string `json:"choice"`
+	Brief           string `json:"brief"`
 }
 
 type factoryToolApproveArgs struct {

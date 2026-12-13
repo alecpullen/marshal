@@ -1,0 +1,581 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The delivery choice: what a continued run does once the completion merged its
+// delivery pull request (contract.FactoryDeliveryChoice). The run ends
+// (finish), continues on a new branch in a new pull request (new_pr), or hands
+// its work over to a new draft (hand_over). These tests reach the decision
+// through the completion's own run fixtures (factory_completion_run_test.go)
+// and answer it through the controller's command path, the way the Studio and
+// factory_act do.
+
+// deliveryTarget is the head the forge reports for the target branch in these
+// tests: not the base the merged round stands on, so a round derived on it is
+// told apart from the merged one.
+const deliveryTarget = "target-head"
+
+// mergedObservation is the observation of an item whose delivery pull request
+// merged: the forge's answer the closure pass reads.
+func mergedObservation(now time.Time) FactoryObservation {
+	merged := reviewedPR(12)
+	merged.State = "merged"
+	return FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged}
+}
+
+// deliveryController is a controller over s whose forge answers from forge,
+// whose observation is pinned, and whose target branch head reads as
+// deliveryTarget.
+func deliveryController(s *FactoryStore, forge *batchForge, obs FactoryObservation, now time.Time) (*FactoryController, *runEffects) {
+	target := deliveryTarget
+	c, effects := runController(s, forge, obs, func() time.Time { return now })
+	effects.target = &target
+	return c, effects
+}
+
+// deliveryRun reaches the delivery decision a continued run stops on: the
+// completion merged the delivery pull request, the effect in flight settled,
+// and the controller parked the implementer while it waits for the person. The
+// merged round and the initial grant are journalled the way a run that
+// implemented, published and merged once leaves them.
+func deliveryRun(t *testing.T, now time.Time) (*FactoryStore, *FactoryController, *runEffects, FactoryItem) {
+	t.Helper()
+	s, item := runJournal(t, now, 12)
+	item = seedMergedRound(t, s, item, now)
+	item = seedBatch(t, s, item, FactoryMergeBatch{
+		ID: "batch-run", RequestID: "merge-run", State: "complete", CompleteAfter: true, RunChoice: "continue",
+		Steps: []FactoryMergeStep{seedStep(12, "confirmed", "merged")},
+	})
+	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
+	c, effects := deliveryController(s, forge, mergedObservation(now), now)
+	runTick(t, c)
+	settleRunEffect(t, s, item.ID, now)
+	runTick(t, c)
+	c.active.Wait()
+	decided := currentItem(t, s, item.ID)
+	if decided.State != "needs_input" || decided.Decision == nil || decided.Decision.Kind != "delivery_decision" {
+		t.Fatalf("the continued run did not reach the delivery decision: %s %+v", decided.State, decided.Decision)
+	}
+	if len(decided.Workers) != 1 || !decided.Workers[0].Parked {
+		t.Fatalf("the continued run did not park its implementer while it waits: %+v", decided.Workers)
+	}
+	return s, c, effects, decided
+}
+
+// seedMergedRound journals the round the merged delivery pull request was
+// published from, and the initial grant an approval makes, so the item reads
+// like a run that has implemented, published and merged once.
+func seedMergedRound(t *testing.T, s *FactoryStore, item FactoryItem, now time.Time) FactoryItem {
+	t.Helper()
+	saved, err := s.Update(item.ID, "seed-round", item.Version, json.RawMessage(`{"round":true}`), func(dst *FactoryItem) error {
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: dst.Effects[0].ID, BaseSHA: "base", HeadSHA: "head-12", TreeSHA: "tree-12", StartedAt: now}}
+		dst.Grants = []FactoryGrant{{ID: "initial", Reason: "initial approval", AdditionalRounds: 5, At: now}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatalf("seed round: %v", err)
+	}
+	return saved
+}
+
+// updateItem journals one change a test needs to an item.
+func updateItem(t *testing.T, s *FactoryStore, item FactoryItem, tag string, mutate func(*FactoryItem) error, now time.Time) FactoryItem {
+	t.Helper()
+	saved, err := s.Update(item.ID, tag, item.Version, json.RawMessage(`{"test":true}`), mutate, now)
+	if err != nil {
+		t.Fatalf("%s: %v", tag, err)
+	}
+	return saved
+}
+
+// deliveryCommand is the command a surface sends to answer the delivery
+// decision with one choice.
+func deliveryCommand(requestID string, item FactoryItem, choice, brief string) FactoryCommand {
+	return FactoryCommand{
+		RequestID: requestID, Kind: "delivery_choice", ExpectedVersion: item.Version,
+		DecisionID: item.Decision.ID, Delivery: &FactoryDeliveryChoice{Choice: choice, Brief: brief},
+	}
+}
+
+// historyOf answers the event of one kind the item journalled last, if any.
+func historyOf(i FactoryItem, kind string) (FactoryEvent, bool) {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		if i.History[n].Kind == kind {
+			return i.History[n], true
+		}
+	}
+	return FactoryEvent{}, false
+}
+
+// landStep derives the item's next step the way the scheduler does, journals
+// it as the item's effect completed with the outcome a worker or forge would
+// report, and applies mutate the way the completion of that kind would, so the
+// next derivation sees a settled step. It answers the kind derived.
+func landStep(t *testing.T, s *FactoryStore, item FactoryItem, now time.Time, outcome func(FactoryEffect) FactoryOutcome, mutate func(*FactoryItem)) (FactoryItem, string) {
+	t.Helper()
+	next, e, err := AdvanceFactory(item, FactoryObservation{}, now)
+	if err != nil || e == nil {
+		t.Fatalf("nothing was derived after the %s step: %v %v", item.Effects[len(item.Effects)-1].Kind, e, err)
+	}
+	saved, err := s.Update(item.ID, "land-"+e.ID, item.Version, json.RawMessage(`{"land":true}`), func(dst *FactoryItem) error {
+		*dst = next
+		dst.Version = item.Version
+		last := &dst.Effects[len(dst.Effects)-1]
+		last.Status = "completed"
+		o := outcome(*last)
+		last.Outcome = &o
+		if mutate != nil {
+			mutate(dst)
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatalf("land %s: %v", e.Kind, err)
+	}
+	return saved, e.Kind
+}
+
+// TestDeliveryChoiceFinishClosesTheRun covers the finish choice: the run ends
+// where the merged pull request left it, the worker stays parked and nothing
+// is cancelled, a step prepared but never sent is completed as finished, and
+// the closure pass appends nothing on the ticks that follow.
+func TestDeliveryChoiceFinishClosesTheRun(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, c, effects, item := deliveryRun(t, now)
+	// A step the controller prepared before the person answered is completed
+	// as finished, the way a closure completes one as closed.
+	item = updateItem(t, s, item, "prepared-step", func(dst *FactoryItem) error {
+		dst.Effects = append(dst.Effects, FactoryEffect{ID: dst.ID + "-prepared", Kind: "park", Status: "prepared", WorkerRole: "implementer", CreatedAt: now})
+		return nil
+	}, now)
+	closed, err := c.Command(context.Background(), item.ID, deliveryCommand("delivery-finish", item, "finish", "the work landed"))
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if closed.State != "closed" || closed.Decision != nil {
+		t.Fatalf("finish left the run %s with decision %+v", closed.State, closed.Decision)
+	}
+	if closed.Delivery == nil || closed.Delivery.Choice != "finish" || closed.Delivery.Brief != "the work landed" || !closed.Delivery.At.Equal(now) || closed.Delivery.Branch != "" {
+		t.Fatalf("finish recorded %+v", closed.Delivery)
+	}
+	if _, ok := historyOf(closed, "delivery_finished"); !ok {
+		t.Fatalf("finish journalled no delivery_finished event: %+v", closed.History)
+	}
+	if _, ok := historyOf(closed, "pr_closed"); ok {
+		t.Fatalf("finish journalled an external closure: %+v", closed.History)
+	}
+	for _, e := range closed.Effects {
+		if e.ID != item.ID+"-prepared" {
+			continue
+		}
+		if e.Status != "completed" || e.Outcome == nil || !e.Outcome.Confirmed || e.Outcome.Error != "finished before dispatch" {
+			t.Fatalf("the prepared step was not finished before dispatch: %+v", e)
+		}
+	}
+	if len(effects.cancels) != 0 {
+		t.Fatalf("finish cancelled the worker: %v", effects.cancels)
+	}
+	// The closure pass has nothing left to ask or to record: several ticks
+	// append no journal entry.
+	for n := 0; n < 3; n++ {
+		runTick(t, c)
+		if got := currentItem(t, s, item.ID); got.Version != closed.Version {
+			t.Fatalf("tick %d journalled after a settled finish: version %d, want %d; %+v", n, got.Version, closed.Version, got.History)
+		}
+	}
+}
+
+// TestDeliveryChoiceFinishParksThenCloses covers a finish while the
+// implementer is un-parked, as a worker still finishing a turn would be: the
+// item stops so the stop pass parks the worker, then settles closed because
+// the delivery pull request merged.
+func TestDeliveryChoiceFinishParksThenCloses(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, c, _, item := deliveryRun(t, now)
+	item = updateItem(t, s, item, "unpark", func(dst *FactoryItem) error {
+		dst.Workers[0].Parked = false
+		return nil
+	}, now)
+	stopping, err := c.Command(context.Background(), item.ID, deliveryCommand("delivery-finish-unparked", item, "finish", ""))
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if stopping.State != "stopping" {
+		t.Fatalf("a finish with an un-parked worker left the run %s, want stopping", stopping.State)
+	}
+	runTick(t, c)
+	c.active.Wait()
+	parked := currentItem(t, s, item.ID)
+	if len(parked.Workers) != 1 || !parked.Workers[0].Parked {
+		t.Fatalf("the stop pass did not park the worker: %+v", parked.Workers)
+	}
+	runTick(t, c)
+	settled := currentItem(t, s, item.ID)
+	if settled.State != "closed" {
+		t.Fatalf("the stop pass settled the run %s, want closed because the pull request merged", settled.State)
+	}
+}
+
+// TestDeliveryChoiceNewPRStartsAFreshRound covers the new_pr choice: the work
+// continues on a new branch off the target's head, in a new round, on a fresh
+// worker; the retained implementer is never driven again; the fresh path seeds
+// the new branch and opens a pull request of its own; the brief reaches the
+// implementer's prompt for that round alone; and the closure pass, seeing the
+// merged pull request again, asks nothing more.
+func TestDeliveryChoiceNewPRStartsAFreshRound(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, c, effects, item := deliveryRun(t, now)
+	brief := "Add retries to the client"
+	continued, err := c.Command(context.Background(), item.ID, deliveryCommand("delivery-new-pr", item, "new_pr", brief))
+	if err != nil {
+		t.Fatalf("new_pr: %v", err)
+	}
+	if continued.Decision != nil || continued.Delivery == nil || continued.Delivery.Choice != "new_pr" || continued.Delivery.Brief != brief || !continued.Delivery.At.Equal(now) {
+		t.Fatalf("new_pr recorded %+v with decision %+v", continued.Delivery, continued.Decision)
+	}
+	branch := "marshal/factory/" + item.ID + "-r2"
+	if continued.Branch != branch || continued.Delivery.Branch != branch {
+		t.Fatalf("new_pr moved the work to %q (recorded %q), want %q", continued.Branch, continued.Delivery.Branch, branch)
+	}
+	if continued.BaseSHA != deliveryTarget {
+		t.Fatalf("new_pr left the item's base at %q, want the target head %q", continued.BaseSHA, deliveryTarget)
+	}
+	// The round the choice started: on the target head, not yet implemented.
+	if len(continued.Rounds) != 2 {
+		t.Fatalf("new_pr left %d rounds, want the merged one and the one it started", len(continued.Rounds))
+	}
+	started := continued.Rounds[1]
+	if started.Number != 2 || started.BaseSHA != deliveryTarget || started.ImplementEffectID != "" || started.HeadSHA != "" || !started.StartedAt.Equal(now) || started.ApprovalRevision != 1 {
+		t.Fatalf("the round the choice started = %+v", started)
+	}
+	// The fresh worker is the next step, and it resumes nobody: the retained
+	// implementer is parked on the merged branch and is never driven again.
+	last := continued.Effects[len(continued.Effects)-1]
+	if last.Kind != "spawn" || last.Status != "prepared" || last.Worker != nil || last.WorkerRole != "implementer" || last.ExpectedBase != deliveryTarget || continued.State != "preparing" {
+		t.Fatalf("the step after the choice = %+v, state %s", last, continued.State)
+	}
+	event, ok := historyOf(continued, "delivery_continued_new_pr")
+	if !ok || event.EffectID != last.ID || !strings.Contains(event.Message, brief) || !strings.Contains(event.Message, branch) {
+		t.Fatalf("the choice journalled %+v", event)
+	}
+	if _, e, err := AdvanceFactory(continued, FactoryObservation{}, now); err != nil || e != nil {
+		t.Fatalf("the scheduler derived %v while the fresh worker was not yet made: %v", e, err)
+	}
+	// The scheduler sends the spawn, and nothing on the retained implementer.
+	before := len(effects.kinds())
+	runTick(t, c)
+	c.active.Wait()
+	kinds := effects.kinds()
+	if len(kinds) != before+1 || kinds[before] != "spawn" {
+		t.Fatalf("the scheduler sent %v after the choice, want exactly one spawn", kinds[before:])
+	}
+	landed := currentItem(t, s, item.ID)
+	if len(landed.Workers) != 2 || landed.Workers[0].AgentID != item.ID+"-implementer" || !landed.Workers[0].Parked || landed.Workers[1].AgentID != "worker" || landed.Workers[1].Role != "implementer" {
+		t.Fatalf("the fresh worker did not land beside the parked one: %+v", landed.Workers)
+	}
+	if w := factoryWorker(landed, "implementer"); w == nil || w.AgentID != "worker" {
+		t.Fatalf("the implementer the factory would drive = %+v, want the fresh worker", w)
+	}
+	// The merged pull request observed again is a closure already recorded:
+	// the pass asks nothing and appends nothing.
+	merged := mergedObservation(now)
+	if !factoryClosureRecorded(landed, *merged.PR) {
+		t.Fatalf("a settled choice was not recorded as the closure")
+	}
+	quiet, _, err := AdvanceFactory(landed, merged, now)
+	if err != nil || quiet.Decision != nil || len(quiet.History) != len(landed.History) {
+		t.Fatalf("the closure pass asked again: decision %+v, history %+v, err %v", quiet.Decision, quiet.History, err)
+	}
+	// The fresh path: the new branch is seeded (the merged pull request is not
+	// on it), the seed is published, a pull request of its own is opened, and
+	// the implement runs in the round the choice started.
+	seeded, kind := landStep(t, s, landed, now, func(e FactoryEffect) FactoryOutcome {
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "seed-head", TreeSHA: "seed-tree"}
+	}, nil)
+	if kind != "seed" {
+		t.Fatalf("after the fresh worker the scheduler derived %s, want the seed of the new branch", kind)
+	}
+	published, kind := landStep(t, s, seeded, now, func(e FactoryEffect) FactoryOutcome {
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "seed-head", TreeSHA: "seed-tree"}
+	}, func(dst *FactoryItem) {
+		dst.Rounds[len(dst.Rounds)-1].HeadSHA = "seed-head"
+		dst.Rounds[len(dst.Rounds)-1].TreeSHA = "seed-tree"
+	})
+	if kind != "publish" {
+		t.Fatalf("after the seed the scheduler derived %s, want the publish", kind)
+	}
+	newPR := reviewedPR(13)
+	newPR.HeadRef, newPR.BaseSHA, newPR.Draft = branch, deliveryTarget, true
+	opened, kind := landStep(t, s, published, now, func(e FactoryEffect) FactoryOutcome {
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, PR: &newPR}
+	}, func(dst *FactoryItem) {
+		dst.PRs = append(dst.PRs, newPR)
+	})
+	if kind != "create_pr" {
+		t.Fatalf("after the publish the scheduler derived %s, want a pull request of the new branch's own", kind)
+	}
+	if len(opened.PRs) != 2 || opened.PRs[0].Number != 12 || opened.PRs[0].State != "merged" || opened.PRs[1].Number != 13 {
+		t.Fatalf("the pull requests after create_pr = %+v, want the merged one kept and the new one appended", opened.PRs)
+	}
+	if factoryPRMatches(opened, reviewedPR(12)) || !factoryPRMatches(opened, newPR) {
+		t.Fatalf("ownership did not follow the branch: the merged pull request matches=%v, the new one matches=%v", factoryPRMatches(opened, reviewedPR(12)), factoryPRMatches(opened, newPR))
+	}
+	associated := factoryCopy(opened)
+	factoryAssociateDelivery(&associated, merged, now)
+	if !reflect.DeepEqual(associated, opened) {
+		t.Fatalf("the merged pull request observed again was re-associated: %+v", associated.PRs)
+	}
+	next, implement, err := AdvanceFactory(opened, FactoryObservation{}, now)
+	if err != nil || implement == nil || implement.Kind != "implement" {
+		t.Fatalf("after the new pull request the scheduler derived %v, want the implement: %v", implement, err)
+	}
+	if implement.Round != 2 || implement.Worker == nil || implement.Worker.AgentID != "worker" || implement.ExpectedBase != deliveryTarget {
+		t.Fatalf("the implement of the round the choice started = %+v", implement)
+	}
+	if len(next.Rounds) != 2 || next.Rounds[1].ImplementEffectID != implement.ID {
+		t.Fatalf("the implement %s did not take the round the choice started: %+v", implement.ID, next.Rounds)
+	}
+	if !factoryBranchOwned(next) {
+		t.Fatalf("the branch the choice moved the work to is not one the factory owns")
+	}
+	// The brief reaches the implementer's prompt for that round alone.
+	prompt, err := BuildFactoryPrompt(next, *implement)
+	if err != nil || !strings.Contains(prompt, brief) {
+		t.Fatalf("the implementer's prompt for the round the choice started does not carry the brief: %v", err)
+	}
+	later := factoryCopy(next)
+	later.Rounds = append(later.Rounds, FactoryRound{Number: 3, ApprovalRevision: 1, BaseSHA: "seed-head", StartedAt: now})
+	laterEffect := *implement
+	laterEffect.ID, laterEffect.Round = "later-implement", 3
+	later.Effects = append(later.Effects, laterEffect)
+	if laterPrompt, err := BuildFactoryPrompt(later, laterEffect); err != nil || strings.Contains(laterPrompt, brief) {
+		t.Fatalf("a later round was shown the brief again: %v", err)
+	}
+	plain := factoryCopy(next)
+	plain.Delivery = nil
+	if plainPrompt, err := BuildFactoryPrompt(plain, *implement); err != nil || strings.Contains(plainPrompt, brief) {
+		t.Fatalf("an item that made no choice had its prompt changed: %v", err)
+	}
+}
+
+// TestDeliveryChoiceNewPRRefusesAnUnreadableTarget proves the new round's base
+// is read from the forge before the journal's mutation, and that a target head
+// the forge cannot report refuses the choice before anything is written.
+func TestDeliveryChoiceNewPRRefusesAnUnreadableTarget(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, _, _, item := deliveryRun(t, now)
+	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
+	// A forge that reports no head for the target.
+	blank := ""
+	c, effects := runController(s, forge, mergedObservation(now), func() time.Time { return now })
+	effects.target = &blank
+	if _, err := c.Command(context.Background(), item.ID, deliveryCommand("delivery-new-pr-blank", item, "new_pr", "")); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "target") {
+		t.Fatalf("a target with no head: %v, want a conflict naming the target", err)
+	}
+	// An effects double with no way to read the target at all.
+	bare := NewFactoryController(s, &loopEffects{store: s, observation: mergedObservation(now)}, func() time.Time { return now })
+	bare.admitAfterRecovery()
+	if _, err := bare.Command(context.Background(), item.ID, deliveryCommand("delivery-new-pr-absent", item, "new_pr", "")); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "target") {
+		t.Fatalf("a target that cannot be read: %v, want a conflict naming the target", err)
+	}
+	if got := currentItem(t, s, item.ID); got.Version != item.Version || got.Decision == nil || got.Branch != item.Branch {
+		t.Fatalf("a refused new_pr changed the item: version %d, decision %+v, branch %q", got.Version, got.Decision, got.Branch)
+	}
+}
+
+// TestDeliveryChoiceHandOverCreatesTheDraft covers the hand_over choice: this
+// run ends exactly as a finish ends it, and a new draft starts from its work
+// with the brief as its plan, the last approved spec and configuration, and
+// the repository the work lives in.
+func TestDeliveryChoiceHandOverCreatesTheDraft(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, c, _, item := deliveryRun(t, now)
+	brief := "Add retries to the client\n\nRetry idempotent reads with backoff."
+	closed, err := c.Command(context.Background(), item.ID, deliveryCommand("delivery-hand-over", item, "hand_over", brief))
+	if err != nil {
+		t.Fatalf("hand_over: %v", err)
+	}
+	if closed.State != "closed" || closed.Decision != nil || closed.Delivery == nil || closed.Delivery.Choice != "hand_over" || closed.Delivery.Brief != brief || closed.Delivery.Branch != "" {
+		t.Fatalf("hand_over left the run %s with decision %+v and record %+v", closed.State, closed.Decision, closed.Delivery)
+	}
+	event, ok := historyOf(closed, "delivery_handed_over")
+	if !ok {
+		t.Fatalf("hand_over journalled no delivery_handed_over event: %+v", closed.History)
+	}
+	items := s.List()
+	var draft *FactoryItem
+	for n := range items {
+		if items[n].ID != closed.ID {
+			draft = &items[n]
+		}
+	}
+	if draft == nil || len(items) != 2 {
+		t.Fatalf("hand_over left %d items, want the closed run and one draft", len(items))
+	}
+	if !strings.Contains(event.Message, draft.ID) {
+		t.Fatalf("the event %q does not name the draft %s", event.Message, draft.ID)
+	}
+	approval := item.Approvals[len(item.Approvals)-1]
+	if draft.State != "draft" || draft.Title != "Add retries to the client" || draft.Draft.Plan != brief || draft.Draft.Spec != approval.Spec {
+		t.Fatalf("the draft = %s %q plan %q spec %q", draft.State, draft.Title, draft.Draft.Plan, draft.Draft.Spec)
+	}
+	want := FactoryCreate{RequestID: "want", Title: "want", Plan: "want", Config: approval.Config}
+	if err := factoryNormalize(&want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(draft.Draft.Config, want.Config) {
+		t.Fatalf("the draft's config = %+v, want the last approval's %+v", draft.Draft.Config, want.Config)
+	}
+	if draft.ProjectRoot != item.ProjectRoot || draft.RepoID != item.RepoID || draft.HostID != item.HostID {
+		t.Fatalf("the draft's project %q repo %q host %q, want %q %q %q", draft.ProjectRoot, draft.RepoID, draft.HostID, item.ProjectRoot, item.RepoID, item.HostID)
+	}
+	if draft.Branch != "marshal/factory/"+draft.ID || draft.Version != 1 || draft.Delivery != nil || len(draft.Approvals) != 0 || len(draft.Effects) != 0 || draft.BaseSHA != "" {
+		t.Fatalf("the draft is not shaped as a create shapes one: %+v", draft)
+	}
+}
+
+// TestDeliveryChoiceHandOverWithoutABrief covers a hand_over whose brief is
+// empty: the draft is titled after the run it follows and carries a plan that
+// says the person will fill it in before approving.
+func TestDeliveryChoiceHandOverWithoutABrief(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, c, _, item := deliveryRun(t, now)
+	if _, err := c.Command(context.Background(), item.ID, deliveryCommand("delivery-hand-over-briefless", item, "hand_over", "")); err != nil {
+		t.Fatalf("hand_over: %v", err)
+	}
+	items := s.List()
+	var draft *FactoryItem
+	for n := range items {
+		if items[n].State == "draft" {
+			draft = &items[n]
+		}
+	}
+	if draft == nil {
+		t.Fatalf("no draft was created: %+v", items)
+	}
+	if draft.Title != "Follow-up to "+item.Title {
+		t.Fatalf("the draft's title = %q, want %q", draft.Title, "Follow-up to "+item.Title)
+	}
+	plan := strings.ToLower(draft.Draft.Plan)
+	if !strings.Contains(plan, "fill") || !strings.Contains(plan, "approv") {
+		t.Fatalf("the draft's plan = %q, want one that says the person fills it in before approving", draft.Draft.Plan)
+	}
+}
+
+// TestDeliveryChoiceHandOverFailureBetweenAppends proves the close and the
+// draft are two journal appends, and what a failure between them leaves: the
+// run closed, no draft, and the event naming the draft's id — so a repeat of
+// the same command lands the draft the event already named and never a second
+// one.
+func TestDeliveryChoiceHandOverFailureBetweenAppends(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, c, _, item := deliveryRun(t, now)
+	cmd := deliveryCommand("delivery-hand-over-retry", item, "hand_over", "Add retries")
+	c.beforeHandOverCreate = func() error { return errors.New("disk full") }
+	if _, err := c.Command(context.Background(), item.ID, cmd); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("a failed draft create answered %v, want the failure", err)
+	}
+	closed := currentItem(t, s, item.ID)
+	if closed.State != "closed" || closed.Decision != nil {
+		t.Fatalf("the closed run = %s %+v", closed.State, closed.Decision)
+	}
+	if items := s.List(); len(items) != 1 {
+		t.Fatalf("a failed create left %d items, want the closed run alone", len(items))
+	}
+	event, ok := historyOf(closed, "delivery_handed_over")
+	if !ok {
+		t.Fatalf("the close journalled no hand-over event: %+v", closed.History)
+	}
+	// The repeat replays the close and lands the draft the event named.
+	c.beforeHandOverCreate = nil
+	if _, err := c.Command(context.Background(), item.ID, cmd); err != nil {
+		t.Fatalf("the repeat: %v", err)
+	}
+	items := s.List()
+	if len(items) != 2 {
+		t.Fatalf("the repeat left %d items, want the closed run and the draft", len(items))
+	}
+	var draft *FactoryItem
+	for n := range items {
+		if items[n].State == "draft" {
+			draft = &items[n]
+		}
+	}
+	if draft == nil || !strings.Contains(event.Message, draft.ID) {
+		t.Fatalf("the repeat landed draft %+v, want the one the event %q named", draft, event.Message)
+	}
+	if _, err := c.Command(context.Background(), item.ID, cmd); err != nil || len(s.List()) != 2 {
+		t.Fatalf("a second repeat answered %v with %d items, want the same two", err, len(s.List()))
+	}
+}
+
+// TestDeliveryChoiceRefusals proves every refusal the apply makes, each for its
+// own fact. A well-formed command is admitted first, so a refusal below is not
+// the unknown kind refusing them all.
+func TestDeliveryChoiceRefusals(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	_, _, _, item := deliveryRun(t, now)
+	operate := &factoryPrincipal{ClientID: "act-test", ProjectID: item.ProjectRoot, Action: factoryCapabilityOperate, RequestID: "delivery-refusal"}
+	probe := factoryCopy(item)
+	if err := factoryApplyCommandFrom(&probe, deliveryCommand("delivery-refusal", item, "finish", ""), operate, true, nil, nil, nil, now); err != nil {
+		t.Fatalf("a well-formed finish was refused: %v", err)
+	}
+	for _, tc := range []struct {
+		name      string
+		item      func(*FactoryItem)
+		cmd       func(FactoryCommand) FactoryCommand
+		principal func(*factoryPrincipal) *factoryPrincipal
+		want      string
+	}{
+		{"a question is not a delivery decision", func(i *FactoryItem) { i.Decision.Kind = "question" }, func(c FactoryCommand) FactoryCommand { return c }, nil, "delivery decision"},
+		{"a stale decision id", nil, func(c FactoryCommand) FactoryCommand { c.DecisionID = "decision-other"; return c }, nil, "no longer"},
+		{"no decision at all", func(i *FactoryItem) { i.Decision = nil }, func(c FactoryCommand) FactoryCommand { return c }, nil, "no longer"},
+		{"no choice named", nil, func(c FactoryCommand) FactoryCommand { c.Delivery = nil; return c }, nil, "names no choice"},
+		{"an unknown choice", nil, func(c FactoryCommand) FactoryCommand { c.Delivery.Choice = "ship_it"; return c }, nil, "ship_it"},
+		{"a principal without operate", nil, func(c FactoryCommand) FactoryCommand { return c }, func(p *factoryPrincipal) *factoryPrincipal { p.Action = "approve"; return p }, "not an action"},
+	} {
+		probe := factoryCopy(item)
+		if tc.item != nil {
+			tc.item(&probe)
+		}
+		p := operate
+		if tc.principal != nil {
+			p = tc.principal(&factoryPrincipal{Action: factoryCapabilityOperate})
+		}
+		err := factoryApplyCommandFrom(&probe, tc.cmd(deliveryCommand("delivery-refusal", item, "finish", "")), p, true, nil, nil, nil, now)
+		if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: %v, want a conflict naming %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// TestDeliveryBranchIsOwnedByTheFactory proves the branch a new_pr choice moves
+// the work to keeps the shape every ownership check reads, and that only the
+// branch the journal recorded as the delivery's is the item's own.
+func TestDeliveryBranchIsOwnedByTheFactory(t *testing.T) {
+	seeded := FactoryItem{ID: "item-1", Branch: "marshal/factory/item-1"}
+	if !factoryBranchOwned(seeded) {
+		t.Fatalf("the branch an item was seeded on is not its own")
+	}
+	moved := seeded
+	moved.Branch = "marshal/factory/item-1-r2"
+	if factoryBranchOwned(moved) {
+		t.Fatalf("a branch nothing recorded is the item's own")
+	}
+	moved.Delivery = &FactoryDeliveryRecord{Choice: "new_pr", Branch: "marshal/factory/item-1-r2"}
+	if !factoryBranchOwned(moved) {
+		t.Fatalf("the branch the delivery record names is not the item's own")
+	}
+	moved.Delivery.Branch = "marshal/factory/someone-else"
+	if factoryBranchOwned(moved) {
+		t.Fatalf("a delivery record naming another branch made this one the item's")
+	}
+}

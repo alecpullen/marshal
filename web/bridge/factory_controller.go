@@ -427,11 +427,19 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		} else {
 			i.State = "implementing"
 		}
-		roundBase := base
-		if roundBase == "" {
-			roundBase = factoryRoundBase(*i)
+		if n := len(i.Rounds); n > 0 && i.Rounds[n-1].Number == round && i.Rounds[n-1].ImplementEffectID == "" {
+			// The round a new_pr choice started (factoryDeliveryRoundAwaited) is
+			// this implement's: it keeps the base and the start the choice
+			// recorded, and takes the implement as its own.
+			i.Rounds[n-1].ImplementEffectID = e.ID
+			i.Rounds[n-1].ApprovalRevision = e.ApprovalRevision
+		} else {
+			roundBase := base
+			if roundBase == "" {
+				roundBase = factoryRoundBase(*i)
+			}
+			i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, StartedAt: now})
 		}
-		i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, StartedAt: now})
 	case "review":
 		i.State = "reviewing"
 	case "set_ready":
@@ -504,28 +512,15 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time, continued b
 				return
 			}
 		}
-		if i.Decision == nil {
+		// The choice the person made is the closure having been dealt with too
+		// (factoryApplyDeliveryChoice): the question is raised only while neither
+		// an answer nor any other decision holds the item.
+		if i.Decision == nil && i.Delivery == nil {
 			factoryDecision(i, "delivery_decision", fmt.Sprintf("the completion merged delivery pull request #%d; decide what the continued run does next", p.Number), now)
 		}
 		return
 	}
-	i.State = "closed"
-	i.Decision = nil
-	for n := range i.Effects {
-		e := &i.Effects[n]
-		if e.Status == "prepared" {
-			e.Status = "completed"
-			e.Outcome = &FactoryOutcome{EffectID: e.ID, Confirmed: true, Error: "PR closed before dispatch"}
-		}
-		if e.Status == "dispatched" || e.Status == "uncertain" {
-			i.State = "stopping"
-		}
-	}
-	for _, w := range i.Workers {
-		if !w.Parked {
-			i.State = "stopping"
-		}
-	}
+	factorySettleClosedRun(i, "PR closed before dispatch")
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_closed", Message: "external PR " + p.State + "; cleaning up owned workers"})
 }
 
@@ -837,7 +832,9 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 				// there.
 				kind = "spawn"
 				role = last.WorkerRole
-			} else if last.WorkerRole == "implementer" && len(i.PRs) == 0 {
+			} else if last.WorkerRole == "implementer" && !factoryPROnBranch(i) {
+				// The new branch has no pull request of the item's own yet
+				// (factoryPROnBranch), so it is seeded as a first run's is.
 				kind = "seed"
 				role = "implementer"
 			} else if last.WorkerRole == "reviewer" {
@@ -2138,6 +2135,11 @@ type FactoryController struct {
 	beforeExecute func()
 	// Tests may pause an admitted goroutine before its adapter call.
 	afterAdmission func(context.Context)
+	// beforeHandOverCreate is a seam between the two journal appends a
+	// hand_over makes — the close of this run and the create of the draft — so
+	// a test can prove what a failure between them leaves behind. It is nil
+	// outside tests.
+	beforeHandOverCreate func() error
 	wake           chan struct{}
 	readyWake      chan struct{}
 	after          func(time.Duration) <-chan time.Time

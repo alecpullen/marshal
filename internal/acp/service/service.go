@@ -154,6 +154,13 @@ type Deps struct {
 	// catalog and the provenance sidecar. Empty means no cache: ListModels
 	// finds nothing, and the other cache calls do nothing.
 	ModelCacheDir string
+	// UsageStore holds the readings providers reported on their own responses.
+	// Nil means provider.ResponseUsage, the process's store.
+	UsageStore *provider.UsageStore
+	// UsagePoller polls the providers that publish plan usage (Ollama Cloud).
+	// Nil means the host's own, which holds each provider to one request a
+	// minute.
+	UsagePoller *provider.UsagePoller
 
 	// ReloadConfig is the runtime's config reloader: it rebuilds the runtime
 	// from cfg. Nil means the session has no reload path: ReloadConfig and
@@ -207,6 +214,12 @@ type Host struct {
 	trustSettled bool
 	// trustMu serializes in-place applies, so one answer wins.
 	trustMu sync.Mutex
+	// usageStore and usagePoll answer ProviderUsage: the readings providers
+	// reported on their responses, and the poller for the ones that publish a
+	// reading. Both are the process's memory, not the conversation's, so they
+	// survive a session swap.
+	usageStore *provider.UsageStore
+	usagePoll  *provider.UsagePoller
 }
 
 // Session is one conversation over a session.State.
@@ -375,7 +388,16 @@ var errSessionClosed = &acpwire.Error{
 // New builds the host and the session over d.State.
 func New(d Deps) (*Host, *Session) {
 	sess := withExternalAgent(withRecord(newSession(d), d), d)
-	return &Host{deps: d, current: sess}, sess
+	h := &Host{deps: d, current: sess}
+	h.usageStore = d.UsageStore
+	if h.usageStore == nil {
+		h.usageStore = provider.ResponseUsage
+	}
+	h.usagePoll = d.UsagePoller
+	if h.usagePoll == nil {
+		h.usagePoll = &provider.UsagePoller{}
+	}
+	return h, sess
 }
 
 // withRecord gives sess the child's record dependencies (decision 3): the

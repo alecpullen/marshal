@@ -208,37 +208,83 @@ run_changed() {
 # The suite, in two phases
 # ---------------------------------------------------------------------------
 
-# The import paths of ./... minus `serial_packages`. They are printed one per
-# line so the caller can hold them in an array; `go test` takes import paths as
-# targets exactly as it takes `./...`.
-packages_for_parallel_phase() {
-	local -A serial_dirs=()
-	local dir pkg pkgdir
+# The suite's two target lists, one import path per line: "$1" receives every
+# package in ./... except the serial group, "$2" receives the group.
+#
+# `go list` writes into a file instead of being piped into the caller's array. A
+# process substitution's exit status never reaches `mapfile`, and `go list`
+# without -e drops a package it cannot load from its output while printing the
+# error to stderr — so a pipe would hand `go test` a short list, or an empty one,
+# and report a green run that never tested the package that does not build. That
+# is the one failure a test runner must not have (`run_changed` says so too).
+# Under `set -e` a redirect into a file makes the failure fatal instead.
+list_go_targets() {
+	local parallel_out=$1 serial_out=$2
+	local scratch dir pkg pkgdir want
+	local -a serial_dirs=()
+	scratch=$(mktemp)
+	# The path is baked into the trap: a function-local variable would be gone by
+	# the time the EXIT trap fires.
+	# shellcheck disable=SC2064
+	trap "rm -f '$scratch'" EXIT
+
+	go list -f '{{.ImportPath}}|{{.Dir}}' ./... >"$scratch"
+
 	for dir in ${serial_packages[@]+"${serial_packages[@]}"}; do
-		serial_dirs["$(cd -P "$repo_root/${dir#./}" && pwd -P)"]=1
+		if [ ! -d "$repo_root/${dir#./}" ]; then
+			die "serial package '$dir' is not a directory"
+		fi
+		# -P: physical, so it matches the absolute Dir `go list` reports.
+		serial_dirs+=("$(cd -P "$repo_root/${dir#./}" && pwd -P)")
+		# A serial entry that is not a package would match nothing and quietly
+		# leave the package it meant to hold in the parallel phase.
+		if ! awk -F'|' -v want="$dir" -v root="$repo_root/" '
+			index($2, root) == 1 { if ("./" substr($2, length(root) + 1) == want) found = 1 }
+			END { exit !found }
+		' "$scratch"; then
+			die "serial package '$dir' is not a package in ./..."
+		fi
 	done
-	go list -f '{{.ImportPath}}|{{.Dir}}' ./... | while IFS='|' read -r pkg pkgdir; do
-		[ -n "${serial_dirs[$pkgdir]+x}" ] || printf '%s\n' "$pkg"
-	done
+
+	: >"$parallel_out"
+	: >"$serial_out"
+	while IFS='|' read -r pkg pkgdir; do
+		want=false
+		for dir in ${serial_dirs[@]+"${serial_dirs[@]}"}; do
+			if [ "$pkgdir" = "$dir" ]; then
+				want=true
+				break
+			fi
+		done
+		if $want; then printf '%s\n' "$pkg" >>"$serial_out"; else printf '%s\n' "$pkg" >>"$parallel_out"; fi
+	done <"$scratch"
 }
 
 # The whole suite as the Go job runs it: everything the runner holds at once,
 # then the serial group alone. "$@" goes to both phases, so -count=1, -timeout,
-# -run and the CI latency-test exclusion apply to each.
+# -run and the CI latency-test exclusion apply to each. Two `go test`
+# invocations means -timeout bounds each phase, not the step: the job's own
+# `timeout-minutes` has to cover both.
 run_go_suite() {
 	local -a parallel=() serial=()
-	local pkg
-	mapfile -t parallel < <(packages_for_parallel_phase)
-	for pkg in ${serial_packages[@]+"${serial_packages[@]}"}; do
-		serial+=("$pkg")
-	done
+	local scratch pkg
+	scratch=$(mktemp -d)
+	# shellcheck disable=SC2064
+	trap "rm -rf '$scratch'" EXIT
 
-	if [ "${#parallel[@]}" -gt 0 ]; then
-		printf 'test.sh: %s package(s) at -p=%s\n' "${#parallel[@]}" "$parallel_packages_limit" >&2
-		go test -p="$parallel_packages_limit" "$@" "${parallel[@]}"
+	list_go_targets "$scratch/parallel" "$scratch/serial"
+	while IFS= read -r pkg; do parallel+=("$pkg"); done <"$scratch/parallel"
+	while IFS= read -r pkg; do serial+=("$pkg"); done <"$scratch/serial"
+
+	# `go test` with no target is an error, but the failure it must never be is
+	# an exit 0 that tested nothing.
+	if [ "${#parallel[@]}" -eq 0 ]; then
+		die 'go list named no package to test'
 	fi
-	# Not `if [ ${#serial[@]} ]`: the group is empty for a suite that needs no
-	# serial package at all, and an empty `go test` target list is an error.
+
+	printf 'test.sh: %s package(s) at -p=%s\n' "${#parallel[@]}" "$parallel_packages_limit" >&2
+	go test -p="$parallel_packages_limit" "$@" "${parallel[@]}"
+
 	if [ "${#serial[@]}" -gt 0 ]; then
 		printf 'test.sh: %s serial package(s) at -p=1\n' "${#serial[@]}" >&2
 		go test -p=1 "$@" "${serial[@]}"

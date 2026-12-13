@@ -14,6 +14,21 @@ import 'model_choices.dart';
 import 'plan_progress.dart';
 import 'work_item_model.dart' show commandOutcomeOf;
 
+/// The three reads a refresh asks of one host.
+///
+/// They are separate flights: a slow derivation must not hold the item list,
+/// its recovery tick, or another host's read behind it.
+enum _FactoryRead { items, statuses, health }
+
+/// One host's flight for one route. At most one pass is active; a request that
+/// arrives while it is active leaves one pending rerun, never a queue.
+class _FactoryFlight {
+  Completer<void>? done;
+  bool again = false;
+
+  bool get active => done != null;
+}
+
 /// Every factory work item the app knows, per host (F6 decision 14).
 ///
 /// It is the one reader of the item list and the only poller: a screen
@@ -78,16 +93,32 @@ class FactoryStore extends ChangeNotifier {
   // version clears it: the line is about that answer, not about the item for
   // ever.
   final _outcomes = <String, ({int version, String text})>{};
-  final _generations = <String, int>{};
+
+  /// One generation per host object and route. A response carrying an older
+  /// generation belongs to a read that a newer command or host lifetime has
+  /// replaced, so it must not write over what is now on screen.
+  final _generations = <Host, Map<_FactoryRead, int>>{};
+
+  /// One flight per host object and route. Hosts are keys by identity: a read
+  /// in flight when a host is forgotten may finish, but it cannot write into
+  /// the host that later takes the same name.
+  final _flights = <Host, Map<_FactoryRead, _FactoryFlight>>{};
+
+  /// How many hosts a route may read at once. The other hosts wait for a
+  /// free place, not for the slow one that is already reading.
+  static const _flightBatch = 4;
   Timer? _timer;
-  bool _reading = false;
 
   /// What the bridge last said about each implementer's committed plan tasks,
   /// by host and item, with the item version and the time it was read at.
   final _progress =
       <String, ({int version, DateTime at, FactoryWorkerProgress? read})>{};
   bool _progressing = false;
-  bool _progressAgain = false;
+
+  /// Hosts whose progress was asked for while a pass was still reading. A
+  /// targeted refresh adds only its own host, so a read for one host never
+  /// turns into a sweep of every other host.
+  final _progressPending = <Host>{};
 
   /// How long an implementing item's commit count is trusted before it is read
   /// again: the item's version does not move while one turn commits task after
@@ -97,10 +128,6 @@ class FactoryStore extends ChangeNotifier {
   /// Whether [start] has been called: a host that appears after it is read at
   /// once, rather than at the next poll.
   bool _started = false;
-
-  /// Whether a read was asked for while one was running. It runs again when
-  /// that one ends, so a host that appeared mid-read is not left for a poll.
-  bool _again = false;
   bool _disposed = false;
   int _requests = 0;
 
@@ -252,24 +279,32 @@ class FactoryStore extends ChangeNotifier {
 
   /// Starts polling. It is idempotent, and the first read happens at once so a
   /// screen is not blank for a poll interval. A start while a read is still in
-  /// flight (a restart after a stop) asks that read to make one fresh pass,
-  /// rather than arming a second poller beside it.
+  /// flight (a restart after a stop) asks those flights to make one fresh pass,
+  /// rather than arming a second poller beside them.
   void start() {
     if (_disposed || _started) return;
     _started = true;
-    if (_reading) {
-      _again = true;
+    if (_hasActiveFlight()) {
+      for (final routes in _flights.values) {
+        for (final flight in routes.values) {
+          if (flight.active) flight.again = true;
+        }
+      }
       return;
     }
     _schedule(Duration.zero);
   }
 
-  /// Stops polling. A read in flight finishes and is kept, but the tick it
-  /// was going to arm is discarded: the store cannot restart itself from an
-  /// answer to a world where it was already stopped.
+  /// Stops polling. Reads in flight finish and are kept, but a pending rerun
+  /// and the tick that was going to arm are discarded: the store cannot
+  /// restart itself from an answer to a world where it was already stopped.
   void stop() {
     _started = false;
-    _again = false;
+    for (final routes in _flights.values) {
+      for (final flight in routes.values) {
+        flight.again = false;
+      }
+    }
     _pollEpoch++;
     _nextPollAt = null;
     _timer?.cancel();
@@ -277,30 +312,197 @@ class FactoryStore extends ChangeNotifier {
   }
 
   /// Reads [host]'s items now, or every host's when [host] is null.
+  ///
+  /// The three routes are separate flights. The future covers every read this
+  /// call asked for, including the auxiliary ones, but a slow status never
+  /// holds the item list: the list's own pass arms the recovery tick as soon
+  /// as it completes. A request for one host stays with that host.
   Future<void> refresh([String? host]) async {
     if (_disposed) return;
-    if (_reading) {
-      _again = true;
-      return;
+    final owners = <Host>[];
+    if (host == null) {
+      owners.addAll(_hosts.hosts);
+    } else {
+      final owner = _ownerOf(host);
+      if (owner != null) owners.add(owner);
     }
-    _reading = true;
-    try {
-      var names = host != null ? [host] : hosts;
-      do {
-        _again = false;
-        await _read(names);
-        names = hosts;
-      } while (_again && !_disposed);
-    } finally {
-      _reading = false;
-    }
+    await Future.wait([
+      for (final route in _FactoryRead.values) _readRoute(route, owners),
+    ]);
     if (_disposed) return;
     notifyListeners();
-    unawaited(_readProgress());
-    // The tick is armed from the read that just finished, not from the one
-    // that armed this call: a host discovered while there were no items must
-    // pull the deadline in from idle to active now, not a minute later.
+  }
+
+  Future<void> _readRoute(_FactoryRead route, List<Host> owners) async {
+    // Four hosts at a time per route: a slow derivation on one host does not
+    // put the same route on the hosts behind it into its queue.
+    for (var start = 0; start < owners.length; start += _flightBatch) {
+      final end = start + _flightBatch < owners.length
+          ? start + _flightBatch
+          : owners.length;
+      final batch = owners.sublist(start, end);
+      await Future.wait([
+        for (final owner in batch) _readFlight(owner, route),
+      ]);
+      if (_disposed) return;
+    }
+    if (route != _FactoryRead.items) return;
+    // Progress and the recovery tick follow the list pass, not the whole
+    // refresh: a derived status still being read cannot defer either one.
+    unawaited(_readProgress(owners));
     if (_started) _schedule(hasActiveItems ? activePoll : idlePoll);
+  }
+
+  bool _hasActiveFlight() => _flights.values.any(
+    (routes) => routes.values.any((flight) => flight.active),
+  );
+
+  /// The flight for one host and route. A request that arrives while a pass is
+  /// running leaves one pending rerun and waits for that pass; it never opens
+  /// a second request to the same route.
+  Future<void> _readFlight(Host owner, _FactoryRead route) {
+    if (_disposed || !_isLiveHost(owner)) return Future<void>.value();
+    final routes = _flights.putIfAbsent(owner, () => {});
+    final flight = routes.putIfAbsent(route, () => _FactoryFlight());
+    if (flight.active) {
+      flight.again = true;
+      return flight.done!.future;
+    }
+    final done = Completer<void>();
+    flight.done = done;
+    unawaited(_runFlight(owner, route, flight, done));
+    return done.future;
+  }
+
+  Future<void> _runFlight(
+    Host owner,
+    _FactoryRead route,
+    _FactoryFlight flight,
+    Completer<void> done,
+  ) async {
+    try {
+      do {
+        flight.again = false;
+        try {
+          await _readOnce(owner, route);
+        } catch (_) {
+          // Each route keeps the last good answer on failure; a flight must
+          // still finish so a caller waiting for this pass is released.
+        }
+      } while (!_disposed && flight.again && _isLiveHost(owner));
+    } finally {
+      final routes = _flights[owner];
+      if (routes != null && identical(routes[route], flight)) {
+        routes.remove(route);
+        if (routes.isEmpty) _flights.remove(owner);
+      }
+      flight.done = null;
+      flight.again = false;
+      if (!done.isCompleted) done.complete();
+    }
+  }
+
+  Future<void> _readOnce(Host owner, _FactoryRead route) async {
+    if (_disposed || !_isLiveHost(owner)) return;
+    final generation = _nextGeneration(owner, route);
+    switch (route) {
+      case _FactoryRead.items:
+        await _readItems(owner, generation);
+        break;
+      case _FactoryRead.statuses:
+        await _readStatuses(owner, generation);
+        break;
+      case _FactoryRead.health:
+        await _readHealth(owner, generation);
+        break;
+    }
+  }
+
+  int _nextGeneration(Host owner, _FactoryRead route) {
+    final routes = _generations.putIfAbsent(owner, () => {});
+    final generation = (routes[route] ?? 0) + 1;
+    routes[route] = generation;
+    return generation;
+  }
+
+  /// A response is only applied while its host is still the one in the
+  /// registry and no newer read (or command) has moved this route on.
+  bool _isCurrent(Host owner, _FactoryRead route, int generation) =>
+      !_disposed &&
+      _isLiveHost(owner) &&
+      identical(_ownerOf(owner.name), owner) &&
+      _generations[owner]?[route] == generation;
+
+  bool _isLiveHost(Host owner) {
+    for (final host in _hosts.hosts) {
+      if (identical(host, owner)) return true;
+    }
+    return false;
+  }
+
+  /// A command or a live read answered with a newer item: anything already in
+  /// flight for this host describes a snapshot that no longer applies.
+  void _invalidateFlights(Host? owner) {
+    if (owner == null) return;
+    final routes = _generations.putIfAbsent(owner, () => {});
+    for (final route in _FactoryRead.values) {
+      routes[route] = (routes[route] ?? 0) + 1;
+    }
+  }
+
+  Future<void> _readItems(Host owner, int generation) async {
+    final name = owner.name;
+    try {
+      final items = await owner.client.factoryItems();
+      if (!_isCurrent(owner, _FactoryRead.items, generation)) return;
+      _items[name] = List.unmodifiable(items);
+      // A newer version has moved past whatever a command answered, so the
+      // line it left describes an answer that no longer applies
+      // (factory-legibility D5).
+      for (final item in items) {
+        final key = _key(name, item.id);
+        final held = _outcomes[key];
+        if (held != null && item.version > held.version) {
+          _outcomes.remove(key);
+        }
+      }
+      _loaded.add(name);
+      _lastRead[name] = _now();
+      _failure.remove(name);
+    } catch (error) {
+      if (!_isCurrent(owner, _FactoryRead.items, generation)) return;
+      _failure[name] = describeFailure(error);
+    }
+    // The list is what the screens draw. Publish what answered before the
+    // derived routes are done; a failure says why without claiming the items
+    // went away.
+    if (!_disposed && _isLiveHost(owner)) notifyListeners();
+  }
+
+  Future<void> _readStatuses(Host owner, int generation) async {
+    try {
+      final statuses = await owner.client.factoryStatuses();
+      if (!_isCurrent(owner, _FactoryRead.statuses, generation)) return;
+      _statuses[owner.name] = statuses;
+      notifyListeners();
+    } catch (_) {
+      // Kept as it was: an outage says nothing about what was last derived.
+    }
+  }
+
+  Future<void> _readHealth(Host owner, int generation) async {
+    try {
+      final health = await owner.client.factoryHealth();
+      if (!_isCurrent(owner, _FactoryRead.health, generation)) return;
+      if (health == null) {
+        _health.remove(owner.name);
+      } else {
+        _health[owner.name] = health;
+      }
+      notifyListeners();
+    } catch (_) {
+      // Kept as it was: a health read that failed says nothing new.
+    }
   }
 
   /// What the bridge last said about how many of [id]'s plan tasks its
@@ -321,19 +523,23 @@ class FactoryStore extends ChangeNotifier {
   /// Reads each wanted item's progress once, one request at a time, for the
   /// items whose version moved or whose reading has gone stale. A read that
   /// fails is kept as unknown, never as zero.
-  Future<void> _readProgress() async {
-    if (_progressing) {
-      _progressAgain = true;
-      return;
-    }
+  ///
+  /// Only [owners] are asked: a targeted refresh does not sweep the other
+  /// hosts' workers. A request arriving while a pass is running leaves one
+  /// pending host list for a follow-up pass, never a queue of refreshes.
+  Future<void> _readProgress(Iterable<Host> owners) async {
+    _progressPending.addAll(owners.where(_isLiveHost));
+    if (_progressing) return;
     _progressing = true;
     var changed = false;
     try {
-      do {
-        _progressAgain = false;
-        for (final name in hosts) {
-          final owner = _ownerOf(name);
-          if (owner == null) continue;
+      while (!_disposed && _progressPending.isNotEmpty) {
+        final batch = _progressPending.toList();
+        _progressPending.clear();
+        for (final owner in batch) {
+          if (_disposed) return;
+          if (!_isLiveHost(owner)) continue;
+          final name = owner.name;
           for (final item in List.of(_items[name] ?? const <FactoryItem>[])) {
             if (_disposed) return;
             if (!_wantsProgress(item)) continue;
@@ -346,6 +552,7 @@ class FactoryStore extends ChangeNotifier {
                 !(live && _now().difference(held.at) >= _progressStale)) {
               continue;
             }
+            final generation = _generations[owner]?[_FactoryRead.items];
             FactoryWorkerProgress? read;
             try {
               read = await owner.client.factoryWorkerProgress(item.id);
@@ -353,6 +560,11 @@ class FactoryStore extends ChangeNotifier {
               read = null;
             }
             if (_disposed) return;
+            // A command or a newer list pass moved this host on while the
+            // worker was being asked: its answer describes the old snapshot.
+            if (!_isCurrent(owner, _FactoryRead.items, generation ?? -1)) {
+              continue;
+            }
             if (held?.read?.known != read?.known ||
                 !listEquals(held?.read?.tasksDone, read?.tasksDone)) {
               changed = true;
@@ -360,75 +572,11 @@ class FactoryStore extends ChangeNotifier {
             _progress[key] = (version: item.version, at: _now(), read: read);
           }
         }
-      } while (_progressAgain && !_disposed);
+      }
     } finally {
       _progressing = false;
     }
     if (changed && !_disposed) notifyListeners();
-  }
-
-  /// Reads each of [names] once, keeping what answered and why the rest did
-  /// not.
-  ///
-  /// Each host's items go up as soon as they answer, before its statuses are
-  /// asked for. The items are what the screens draw; a status is derived beside
-  /// them and costs the bridge a git read per item, so a queue must not hold
-  /// the list back behind it.
-  Future<void> _read(List<String> names) async {
-    for (final name in names) {
-      final owner = _ownerOf(name);
-      if (owner == null) continue;
-      final generation = (_generations[name] ?? 0) + 1;
-      _generations[name] = generation;
-      try {
-        final items = await owner.client.factoryItems();
-        if (_disposed || _generations[name] != generation) continue;
-        _items[name] = List.unmodifiable(items);
-        // A newer version has moved past whatever a command answered, so the
-        // line it left describes an answer that no longer applies
-        // (factory-legibility D5).
-        for (final item in items) {
-          final key = _key(name, item.id);
-          final held = _outcomes[key];
-          if (held != null && item.version > held.version) {
-            _outcomes.remove(key);
-          }
-        }
-        _loaded.add(name);
-        _lastRead[name] = _now();
-        _failure.remove(name);
-      } catch (error) {
-        if (_disposed || _generations[name] != generation) continue;
-        _failure[name] = describeFailure(error);
-        continue;
-      }
-      notifyListeners();
-      // The statuses are a second read of the same host, and they are not what
-      // makes the items readable: a bridge that fails only this one leaves the
-      // items and the statuses it already served in place, and never marks the
-      // host failed for it.
-      try {
-        final statuses = await owner.client.factoryStatuses();
-        if (_disposed || _generations[name] != generation) continue;
-        _statuses[name] = statuses;
-      } catch (_) {
-        // Kept as it was: an outage says nothing about what was last derived.
-      }
-      // Health is a third read of the same host and is kept the same way: an
-      // older bridge answers null (nothing to say, not "healthy"), and a failed
-      // read leaves what was last served rather than clearing the rows.
-      try {
-        final health = await owner.client.factoryHealth();
-        if (_disposed || _generations[name] != generation) continue;
-        if (health == null) {
-          _health.remove(name);
-        } else {
-          _health[name] = health;
-        }
-      } catch (_) {
-        // Kept as it was: a health read that failed says nothing new.
-      }
-    }
   }
 
   /// Sends one command for [host]'s item and keeps what it answered.
@@ -978,6 +1126,9 @@ class FactoryStore extends ChangeNotifier {
     _loaded.add(host);
     _lastRead[host] = _now();
     _failure.remove(host);
+    // The item just applied is newer than any read already in flight for this
+    // host, so those snapshots must not write over it when they answer.
+    _invalidateFlights(_ownerOf(host));
   }
 
   /// Arms the next recovery poll unless an earlier deadline is already pending.
@@ -1012,11 +1163,43 @@ class FactoryStore extends ChangeNotifier {
     return null;
   }
 
+  /// Releases a forgotten host's flights. The reads themselves cannot be
+  /// cancelled, but their generations are gone, so their answers cannot reach
+  /// a host later discovered under the same name.
+  void _dropHostState(Host owner) {
+    final routes = _flights.remove(owner);
+    if (routes != null) {
+      for (final flight in routes.values) {
+        flight.again = false;
+        final done = flight.done;
+        flight.done = null;
+        if (done != null && !done.isCompleted) done.complete();
+      }
+    }
+    _generations.remove(owner);
+    _progressPending.remove(owner);
+  }
+
   /// The registry changed: every host it lists has an item list, and a host it
   /// has forgotten takes its list with it (spec D9).
   void _hostsChanged() {
     if (_disposed) return;
     final listed = {for (final owner in _hosts.hosts) owner.name};
+    // A flight is scoped to the Host object that opened it. When a host is
+    // forgotten, its in-flight reads may still finish, but they must not write
+    // into a host discovered later under the same name.
+    final live = _hosts.hosts.toSet();
+    final stale = <Host>{
+      for (final owner in _flights.keys)
+        if (!live.contains(owner)) owner,
+      for (final owner in _generations.keys)
+        if (!live.contains(owner)) owner,
+      for (final owner in _progressPending)
+        if (!live.contains(owner)) owner,
+    };
+    for (final owner in stale) {
+      _dropHostState(owner);
+    }
     var dropped = false;
     for (final name in _items.keys.toList(growable: false)) {
       if (listed.contains(name)) continue;
@@ -1027,7 +1210,6 @@ class FactoryStore extends ChangeNotifier {
       _loaded.remove(name);
       _lastRead.remove(name);
       _failure.remove(name);
-      _generations.remove(name);
       _conflicts.removeWhere((key, _) => key.startsWith('$name|'));
       // A line a command left describes one host's item, so a host that is
       // added again must not open on it.
@@ -1060,6 +1242,20 @@ class FactoryStore extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     stop();
+    // A refresh waiting on a route that never answers must not hold its caller
+    // after the store is gone. The reads themselves finish on their own; their
+    // answers are already discarded by [_isCurrent].
+    for (final routes in _flights.values) {
+      for (final flight in routes.values) {
+        flight.again = false;
+        final done = flight.done;
+        flight.done = null;
+        if (done != null && !done.isCompleted) done.complete();
+      }
+    }
+    _flights.clear();
+    _generations.clear();
+    _progressPending.clear();
     _hosts.removeListener(_hostsChanged);
     super.dispose();
   }

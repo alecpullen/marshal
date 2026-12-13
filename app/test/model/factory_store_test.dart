@@ -32,6 +32,40 @@ FactoryCommand answerCommand() => FactoryCommand.fromJson({
   'confirmPreviousWorkerStopped': false,
 });
 
+FactoryItemStatus derivedStatus(String id, String cause) => FactoryItemStatus(
+  itemID: id,
+  cause: cause,
+  retryNeedsRounds: false,
+  unpushed: 0,
+  unpushedKnown: false,
+  observedAt: '2026-11-17T09:45:00Z',
+  waitingSince: '2026-11-17T09:45:00Z',
+);
+
+FactoryStatuses statusesBody(String id, String cause) => FactoryStatuses(
+  statuses: {id: derivedStatus(id, cause)},
+);
+
+FactoryHealth fixtureHealth() => FactoryHealth(
+  scheduler: 'running',
+  lastPassAt: '2026-11-17T09:55:00Z',
+  failures: 0,
+  lastError: '',
+  lastErrorAt: '',
+  forgePausedTil: '',
+  failingItems: 0,
+);
+
+int statusReads(ModelFixture fixture, String host) => fixture
+    .requests(host)
+    .where((request) => request.uri == '/api/factory/statuses')
+    .length;
+
+int healthReads(ModelFixture fixture, String host) => fixture
+    .requests(host)
+    .where((request) => request.uri == '/api/factory/health')
+    .length;
+
 /// Holds item-list replies behind [gate], so a test can stop a store while a
 /// read is still in flight. The count is taken before the gate, which makes a
 /// request visible before its answer is released.
@@ -1642,5 +1676,195 @@ void main() {
     await factory.refresh('local');
 
     expect(factory.outcomeOf('local', 'item-1'), isNull);
+  });
+
+  test('slow statuses do not block items or health', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+        factoryHealth: fixtureHealth(),
+      ),
+    ]);
+    fixture.serve(
+      'local',
+      '/api/factory/statuses',
+      statusesBody('item-1', 'report_rejected').toJson(),
+      delay: const Duration(milliseconds: 800),
+    );
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    final reading = factory.refresh('local');
+
+    // A derivation costs the bridge a git read per item. The list and the
+    // factory health must not wait for it, and a failed or late status says
+    // nothing about whether the host answered.
+    await eventually(
+      () =>
+          factory.byId('local', 'item-1') != null &&
+          factory.healthOf('local') != null &&
+          factory.statusOf('local', 'item-1') == null,
+      reason: 'the list and health answered before the delayed status',
+    );
+    expect(factory.failure('local'), isNull);
+    expect(factory.loaded('local'), isTrue);
+
+    await reading;
+    expect(factory.statusOf('local', 'item-1')?.cause, 'report_rejected');
+  });
+
+  test('host B completes while A waits', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'A',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-a')],
+        factoryHealth: fixtureHealth(),
+      ),
+      FixtureHost(
+        name: 'B',
+        projects: [project('/home/u/beta')],
+        factoryItems: [factoryItem(id: 'item-b')],
+        factoryStatuses: {
+          'item-b': derivedStatus('item-b', 'checks_blocked'),
+        },
+        factoryHealth: fixtureHealth(),
+      ),
+    ]);
+    fixture.serve(
+      'A',
+      '/api/factory/statuses',
+      statusesBody('item-a', 'report_rejected').toJson(),
+      delay: const Duration(milliseconds: 800),
+    );
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    final reading = factory.refresh();
+
+    // A's status is held back, but B is not queued behind it on any route.
+    await eventually(
+      () =>
+          factory.byId('B', 'item-b') != null &&
+          factory.statusOf('B', 'item-b') != null &&
+          factory.healthOf('B') != null &&
+          factory.byId('A', 'item-a') != null &&
+          factory.healthOf('A') != null &&
+          factory.statusOf('A', 'item-a') == null,
+      reason: 'host B completed every route while A waited for statuses',
+    );
+
+    await reading;
+    expect(factory.statusOf('A', 'item-a')?.cause, 'report_rejected');
+  });
+
+  test('a targeted refresh stays targeted', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'A',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-a')],
+      ),
+      FixtureHost(
+        name: 'B',
+        projects: [project('/home/u/beta')],
+        factoryItems: [factoryItem(id: 'item-b')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh('A');
+
+    expect(itemReads(fixture, 'A'), 1);
+    expect(statusReads(fixture, 'A'), 1);
+    expect(healthReads(fixture, 'A'), 1);
+    expect(factory.loaded('A'), isTrue);
+    expect(
+      fixture
+          .requests('B')
+          .where((request) => request.uri.startsWith('/api/factory/')),
+      isEmpty,
+      reason: 'a request for A must not read B',
+    );
+    expect(factory.loaded('B'), isFalse);
+  });
+
+  test('repeat refresh is bounded', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+        factoryHealth: fixtureHealth(),
+      ),
+    ]);
+    fixture.serve(
+      'local',
+      '/api/factory/statuses',
+      statusesBody('item-1', 'report_rejected').toJson(),
+      delay: const Duration(milliseconds: 800),
+    );
+    final factory = FactoryStore(
+      fixture.registry,
+      now: fixture.clock.now,
+      wait: fixture.clock.wait,
+    );
+    addTearDown(factory.dispose);
+
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await eventually(
+      () =>
+          itemReads(fixture, 'local') == 1 &&
+          statusReads(fixture, 'local') == 1 &&
+          factory.byId('local', 'item-1') != null,
+    );
+    await settle();
+
+    // Two item ticks while the first status is still held. Each tick asks for
+    // a fresh pass, but the dirty flag leaves only one status follow-up.
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 2).toJson()],
+    });
+    fixture.clock.advance(factory.activePoll);
+    await eventually(() => factory.byId('local', 'item-1')?.version == 2);
+    await settle();
+    expect(statusReads(fixture, 'local'), 1);
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 3).toJson()],
+    });
+    fixture.clock.advance(factory.activePoll);
+    await eventually(() => factory.byId('local', 'item-1')?.version == 3);
+    await settle();
+    expect(
+      statusReads(fixture, 'local'),
+      1,
+      reason: 'the held status stayed single-flight through both item ticks',
+    );
+    expect(factory.statusOf('local', 'item-1'), isNull);
+
+    // The original reply was chosen when the first request arrived. Changing
+    // the route now releases the one follow-up without delaying the test.
+    fixture.serve(
+      'local',
+      '/api/factory/statuses',
+      statusesBody('item-1', 'report_rejected').toJson(),
+    );
+    await eventually(
+      () =>
+          statusReads(fixture, 'local') == 2 &&
+          factory.statusOf('local', 'item-1') != null,
+    );
+    await settle();
+    expect(
+      statusReads(fixture, 'local'),
+      2,
+      reason: 'two refreshes leave one follow-up, not a queue',
+    );
+    factory.stop();
   });
 }

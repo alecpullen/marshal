@@ -332,18 +332,8 @@ func (f *Fleet) factoryHold(item FactoryItem) *contract.FactoryHold {
 	if d == nil || !d.busy() || !factoryOwnsState(item.State) || item.State == "stopping" || item.Decision != nil {
 		return nil
 	}
-	if len(item.Effects) == 0 {
-		return nil
-	}
-	last := item.Effects[len(item.Effects)-1]
-	step := ""
-	switch {
-	case last.Status == "prepared":
-		step = last.Kind
-	case last.Delegated != nil && last.Delegated.State == factoryDelegatedPrepared &&
-		(last.Status == "dispatched" || last.Status == "uncertain"):
-		step = "continuation"
-	default:
+	step, ok := factoryHoldStep(item)
+	if !ok {
 		return nil
 	}
 	return &contract.FactoryHold{

@@ -363,8 +363,13 @@ func TestFactoryActIsAdvertised(t *testing.T) {
 	schema, _ := found["inputSchema"].(map[string]any)
 	properties, _ := schema["properties"].(map[string]any)
 	action, _ := properties["action"].(map[string]any)
-	if enum, _ := action["enum"].([]string); !reflect.DeepEqual(enum, factoryRunControls) {
-		t.Fatalf("the action enum = %v, want the run controls %v", action["enum"], factoryRunControls)
+	if enum, _ := action["enum"].([]string); !reflect.DeepEqual(enum, factoryActActions()) {
+		t.Fatalf("the action enum = %v, want the run controls and host actions %v", action["enum"], factoryActActions())
+	}
+	// The host-scoped kinds are advertised, because a client that validates the
+	// enum against what the tool accepts would otherwise never offer them.
+	if enum, _ := action["enum"].([]string); !reflect.DeepEqual(enum[len(enum)-len(factoryHostActions):], factoryHostActions) {
+		t.Fatalf("the action enum does not end with the host actions: %v", action["enum"])
 	}
 	for _, name := range []string{"projectId", "requestId", "action", "items"} {
 		if _, ok := properties[name]; !ok {

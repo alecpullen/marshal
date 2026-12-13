@@ -5179,7 +5179,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"projectId": projectID, "requestId": requestID,
 					"action": map[string]any{
 						"type":        "string",
-						"enum":        factoryRunControls,
+						"enum":        factoryActActions(),
 						"description": "The control to run, named by the item's actions; set_routes, pause and resume are host-scoped and take no item",
 					},
 					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and journalled"},

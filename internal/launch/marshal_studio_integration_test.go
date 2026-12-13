@@ -530,8 +530,9 @@ func TestMarshalStudioRealSessionWritesFollowTheAccessSurface(t *testing.T) {
 		WithProgramRunner(func(ctx context.Context, _ tea.Model, _ io.Writer) ProgramResult {
 			sess := served.session(t)
 
-			// The default is read-only, so the approval is refused and nothing
-			// is journalled — not even a refusal entry.
+			// The built-in default allows reading and drafting and nothing
+			// more, so the approval is refused and nothing is journalled — not
+			// even a refusal entry.
 			if _, err := sess.Prompt(ctx, acpwire.PromptParams{Text: "ask to approve"}); err != nil {
 				t.Errorf("the refused turn: %v", err)
 			}
@@ -544,7 +545,7 @@ func TestMarshalStudioRealSessionWritesFollowTheAccessSurface(t *testing.T) {
 				t.Errorf("the refused approval left the draft %q with %d entries, want it untouched",
 					refused.State, len(refused.History))
 			}
-			if !scripted.sawToolResult("not_found") {
+			if !scripted.sawToolResult("denied") {
 				t.Errorf("the model was shown no refusal; the tool results were:\n%s",
 					strings.Join(scripted.toolResults(), "\n"))
 			}

@@ -778,6 +778,11 @@ const deliveryAskTitle = 'A change waits for a delivery choice';
 const keepWaitingLabel = 'Keep waiting';
 const changeRetryLabel = 'Change rounds or profile';
 
+/// What a question's recommended choice says after its label, so the
+/// recommendation is in words and never colour alone (factory-question-choices
+/// C6). The label the worker reads is the one without it.
+const recommendedSuffix = ' (recommended)';
+
 /// What a retry the Studio sends with no form says it is: the bridge records
 /// it as the reason the work goes on (factory-legibility D4).
 const retryNote = 'Retry from the Studio';
@@ -993,25 +998,7 @@ List<Ask> asksOf(
   // delivery choice this build cannot answer (factory decision 7).
   final decision = waitsForChecksItself(item) ? null : item.decision;
   if (decision != null && decision.kind == 'question') {
-    asks.add(
-      Ask(
-        host: host,
-        id: '${item.id}:decision',
-        kind: AskKind.decision,
-        thread: thread,
-        title: decision.question.trim().isEmpty
-            ? 'The worker needs a decision'
-            : decision.question.trim(),
-        body: decision.reason.trim(),
-        actions: const [
-          AskAction('Answer', primary: true, kind: AskActionKind.reply),
-        ],
-        since: DateTime.tryParse(decision.createdAt) ?? since,
-        source: AskSource.factory,
-        project: item.projectRoot,
-        scope: AskScope.projectWide,
-      ),
-    );
+    asks.add(_questionAsk(host, item, thread, decision, since));
   } else if (decision != null && isNeedDecision(decision.kind)) {
     // A need that failed, a base the needs no longer share, or a pull request
     // the forge cannot move: each is answered by dropping the need the item
@@ -1178,6 +1165,71 @@ List<Ask> asksOf(
     );
   }
   return List.unmodifiable(asks);
+}
+
+/// The ask a worker's question builds, with the choices it offered drawn as
+/// the fleet's questions are drawn (factory-question-choices C6).
+///
+/// The worker's choices become one option action each, in its own order, and
+/// the free reply follows them. The options are equals — none is drawn primary
+/// — and a recommended one says so in words, never in colour alone, so the
+/// choice and the reply are read the same way whichever is preferred. A
+/// question journalled with no choices keeps exactly the one primary `Answer`
+/// it had before choices existed, and every choice that carries a detail has
+/// its own line under the reason, where the person compares them.
+Ask _questionAsk(
+  String host,
+  FactoryItem item,
+  ThreadRef thread,
+  FactoryDecision decision,
+  DateTime since,
+) {
+  final choices = decision.choices ?? const <FactoryChoice>[];
+  final reason = decision.reason.trim();
+  return Ask(
+    host: host,
+    id: '${item.id}:decision',
+    kind: AskKind.decision,
+    thread: thread,
+    title: decision.question.trim().isEmpty
+        ? 'The worker needs a decision'
+        : decision.question.trim(),
+    body: [
+      if (reason.isNotEmpty) reason,
+      for (final choice in choices)
+        if ((choice.detail ?? '').trim().isNotEmpty)
+          '${choice.label}: ${choice.detail!.trim()}',
+    ].join('\n'),
+    actions: [
+      for (final choice in choices)
+        AskAction(
+          choice.recommended == true
+              ? '${choice.label}$recommendedSuffix'
+              : choice.label,
+        ),
+      // A choice is answered by its own button, so the reply is the card's
+      // primary only when there is nothing else to press.
+      AskAction('Answer', primary: choices.isEmpty, kind: AskActionKind.reply),
+    ],
+    since: DateTime.tryParse(decision.createdAt) ?? since,
+    source: AskSource.factory,
+    project: item.projectRoot,
+    scope: AskScope.projectWide,
+  );
+}
+
+/// The labels of a question's choices, in the worker's order, and empty for a
+/// decision that is not a question (factory-question-choices C6).
+///
+/// The ask's option actions are drawn from the same list in the same order, so
+/// the screen matches an option back to its choice by position rather than by
+/// reading the " (recommended)" suffix off the label it drew.
+List<String> questionChoicesOf(FactoryItem item) {
+  if (item.decision?.kind != 'question') return const [];
+  return List.unmodifiable([
+    for (final choice in item.decision?.choices ?? const <FactoryChoice>[])
+      choice.label,
+  ]);
 }
 
 /// The plan in one line: how many tasks it holds, and its first line of prose.
@@ -1801,6 +1853,7 @@ class WorkItemView {
     required this.version,
     required this.decisionID,
     required this.decisionKind,
+    this.questionChoices = const [],
     required this.workerID,
     required this.revision,
     required this.baseHash,
@@ -1869,6 +1922,7 @@ class WorkItemView {
       version: item.version,
       decisionID: item.decision?.id ?? '',
       decisionKind: item.decision?.kind ?? '',
+      questionChoices: questionChoicesOf(item),
       workerID: workerIDOf(item),
       revision: approval?.revision ?? 0,
       baseHash: approval?.planHash ?? '',
@@ -1990,6 +2044,15 @@ class WorkItemView {
   /// The decision's kind, or "" when there is no decision: which of the two
   /// commands the item waits for (factory decision 7).
   final String decisionKind;
+
+  /// The labels of the choices a question offered, in the worker's order, and
+  /// empty for a question that offered none or for a decision of another kind
+  /// (factory-question-choices C6).
+  ///
+  /// The ask's option actions are drawn from these in the same order, so an
+  /// option is matched back to its choice by position rather than by reading
+  /// the " (recommended)" suffix off its label.
+  final List<String> questionChoices;
 
   /// The last worker's agent id, or "": what an attestation names.
   final String workerID;

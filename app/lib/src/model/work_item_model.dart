@@ -125,9 +125,12 @@ bool checksWaitIsLong(FactoryItem item) {
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
 /// it is idle, never running, however its state reads. So is one the queue says
-/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside` or `disk`,
-/// [waitsOnScheduler]): its next step is derived and has not started, so no
-/// worker is running for it, even while its state still reads reviewing.
+/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside`, `disk` or
+/// `provider`, [waitsOnScheduler]): its next step is derived and has not
+/// started, so no worker is running for it, even while its state still reads
+/// reviewing. An item the queue says waits on `person` is needs you even with
+/// no decision: its worker agent is parked on a request only a person answers
+/// ([waitsOnPerson]).
 ThreadStatus statusOfItem(
   FactoryItem item, {
   bool held = false,
@@ -139,6 +142,7 @@ ThreadStatus statusOfItem(
     return paused ? ThreadStatus.idle : ThreadStatus.running;
   }
   if (item.decision != null ||
+      waitsOnPerson(waiting) ||
       item.state == 'draft' ||
       item.state == 'needs_input') {
     return ThreadStatus.needsYou;
@@ -158,12 +162,20 @@ ThreadStatus statusOfItem(
 /// Whether a queue reason ([QueueRow.waiting], the bridge's
 /// `FactoryQueueEntry.waiting`) means the item's next step waits on the
 /// scheduler rather than on a worker: a lane, a need, a not-alongside partner
-/// holding a lane, or the host's disk floor. `ci` and `person` are not: checks
-/// run, and a decision is drawn as one.
+/// holding a lane, the host's disk floor, or a model provider the factory has
+/// paused after a usage limit (`provider`: it is not a person's move, it lifts
+/// by itself, and no worker runs for the item meanwhile). `ci` and `person` are
+/// not: checks run, and a decision is drawn as one.
 bool waitsOnScheduler(String? waiting) => switch ((waiting ?? '').trim()) {
-  'lane' || 'need' || 'not_alongside' || 'disk' => true,
+  'lane' || 'need' || 'not_alongside' || 'disk' || 'provider' => true,
   _ => false,
 };
+
+/// Whether a queue reason says the item waits on a person. An item holding a
+/// decision always does; one with none does when its worker agent is parked on
+/// a request — the consent a subagent asks for, an approval, a question — that
+/// the person answers in the inbox.
+bool waitsOnPerson(String? waiting) => (waiting ?? '').trim() == 'person';
 
 /// Whether [item] belongs in [filter]. An unknown filter falls back to the
 /// current list rather than emptying it.

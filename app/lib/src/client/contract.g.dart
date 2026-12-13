@@ -11351,9 +11351,19 @@ class FactoryQueueStatus {
 /// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 /// by, whether it holds a lane, and why it is waiting when it is not running.
 ///
-/// Waiting is one of lane, disk, need, not_alongside, ci or person, and empty
-/// when the item is not waiting. On names the items a need or a not_alongside
-/// wait refers to; every other reason names none.
+/// Waiting is one of lane, disk, need, not_alongside, provider, ci or person,
+/// and empty when the item is not waiting. On names the items a need or a
+/// not_alongside wait refers to; every other reason names none.
+///
+/// A provider wait is an item the scheduler holds back because the model
+/// provider its next turn runs on is paused after a limit (HTTP 429, usage or
+/// quota). It lifts by itself: Provider names the provider and Until is when
+/// its pause lifts, and neither is set for any other reason.
+///
+/// A person wait is a decision the item holds, or a question or approval the
+/// item's worker agent is parked on in the fleet. Only the latter sets Ask: it
+/// is what the person is being asked and which agent holds the request, so a
+/// client can say it and answer it where the agent's own request is answered.
 class FactoryQueueEntry {
   const FactoryQueueEntry({
     required this.itemID,
@@ -11361,15 +11371,24 @@ class FactoryQueueEntry {
     required this.lane,
     this.waiting,
     this.on,
+    this.provider,
+    this.until,
+    this.ask,
   });
 
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | disk | need | not_alongside | ci | person
+  /// lane | disk | need | not_alongside | provider | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
+  /// the paused provider a provider wait names
+  final String? provider;
+  /// when that provider's pause lifts
+  final String? until;
+  /// the worker's pending request a person wait carries
+  final FactoryWorkerAsk? ask;
 
   factory FactoryQueueEntry.fromJson(Map<String, dynamic> json) {
     return FactoryQueueEntry(
@@ -11380,6 +11399,12 @@ class FactoryQueueEntry {
       on: _listOrNull(
         json['on'],
         (value) => value as String,
+      ),
+      provider: json['provider'] as String?,
+      until: json['until'] as String?,
+      ask: _objectOrNull(
+        json['ask'],
+        FactoryWorkerAsk.fromJson,
       ),
     );
   }
@@ -11397,6 +11422,83 @@ class FactoryQueueEntry {
     if (on != null) {
       json['on'] = on!;
     }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (until != null) {
+      json['until'] = until;
+    }
+    if (ask != null) {
+      json['ask'] = ask!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryWorkerAsk is a request a factory worker's agent is parked on and a
+/// person must answer: the model-cost consent a subagent asks for, a tool
+/// approval, or a question. It is read from the fleet when asked and never
+/// journalled, and it is answered where an agent's request is answered
+/// (the approvals and answers routes), by the agent and request named here.
+class FactoryWorkerAsk {
+  const FactoryWorkerAsk({
+    required this.agentID,
+    this.role,
+    required this.kind,
+    required this.requestID,
+    this.text,
+    required this.since,
+    this.rawEnums = const {},
+  });
+
+  /// AgentID is the worker agent holding the request.
+  final String agentID;
+  /// Role is the worker's role on the item (implementer, reviewer, ...).
+  final String? role;
+  /// Kind is "approval" or "question".
+  final PendingKind kind;
+  /// RequestID is the toolCallId or questionId the answer is posted to.
+  final String requestID;
+  /// Text is what is being asked, in the agent's own words, clipped to a line.
+  final String? text;
+  /// Since is when the bridge first saw the request parked, or zero when it
+  /// did not see it arrive.
+  final String since;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory FactoryWorkerAsk.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = PendingKind.fromWire(kindWire);
+    if (kind == PendingKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return FactoryWorkerAsk(
+      agentID: json['agentId'] as String,
+      role: json['role'] as String?,
+      kind: kind,
+      requestID: json['requestId'] as String,
+      text: json['text'] as String?,
+      since: json['since'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agentId'] = agentID;
+    if (role != null) {
+      json['role'] = role;
+    }
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    json['requestId'] = requestID;
+    if (text != null) {
+      json['text'] = text;
+    }
+    json['since'] = since;
     return json;
   }
 }
@@ -12303,7 +12405,7 @@ class FactoryItemStatus {
   /// with no drain in flight.
   final FactoryHold? held;
   /// WaitingOn is who has the item's next move, from a closed vocabulary:
-  /// person, worker, checks, forge, need, lane, disk, none.
+  /// person, worker, checks, forge, need, lane, disk, provider, none.
   final String? waitingOn;
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.

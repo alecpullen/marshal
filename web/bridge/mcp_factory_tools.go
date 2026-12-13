@@ -3158,6 +3158,7 @@ func (s *Server) factoryToolQueueItem(entry FactoryQueueEntry, item FactoryItem)
 		ItemID: item.ID, Title: item.Title, State: item.State, Stage: item.Stage,
 		Version: item.Version, Rank: entry.Rank, Lane: entry.Lane,
 		Waiting: entry.Waiting, On: entry.On,
+		Provider: entry.Provider, Until: entry.Until, Ask: entry.Ask,
 		Needs:      s.factoryToolNeeds(item),
 		Submission: item.Submission,
 		Link:       s.factoryToolLink(item.ID),
@@ -3746,6 +3747,9 @@ type factoryToolQueueItem struct {
 	Lane       bool                           `json:"lane"`
 	Waiting    string                         `json:"waiting,omitempty"`
 	On         []string                       `json:"on,omitempty"`
+	Provider   string                         `json:"provider,omitempty"`
+	Until      *time.Time                     `json:"until,omitempty"`
+	Ask        *contract.FactoryWorkerAsk     `json:"ask,omitempty"`
 	Needs      []factoryToolNeedView          `json:"needs,omitempty"`
 	Submission *contract.FactorySubmissionRef `json:"submission,omitempty"`
 	Link       string                         `json:"link"`

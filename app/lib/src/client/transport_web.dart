@@ -49,37 +49,54 @@ class WebTransport implements Transport {
 
   @override
   Stream<String> lines(Request request) async* {
-    final response = await _fetch(request);
-    await _check(response);
-    final body = response.body;
-    if (body == null) return;
+    final controller = request.cancelled == null
+        ? null
+        : web.AbortController();
+    var active = true;
+    if (request.cancelled != null) {
+      // Registered before fetch: the signal covers the headers, a non-success
+      // body read and the streaming reader alike. The abort error belongs to
+      // this attempt, so it is deliberately not caught here.
+      request.cancelled!.then((_) {
+        if (active) controller!.abort();
+      });
+    }
 
-    final reader = body.getReader() as web.ReadableStreamDefaultReader;
-    // The decoder spans chunks: a chunk boundary can fall inside a
-    // character's UTF-8 bytes, and decoding each chunk on its own would throw
-    // on the split character and kill the stream.
-    final decoder = LineDecoder();
     try {
-      while (true) {
-        final result = await reader.read().toDart;
-        if (result.done) break;
-        final value = result.value;
-        if (value == null) continue;
-        for (final line in decoder.add((value as JSUint8Array).toDart)) {
+      final response = await _fetch(request, signal: controller?.signal);
+      await _check(response);
+      final body = response.body;
+      if (body == null) return;
+
+      final reader = body.getReader() as web.ReadableStreamDefaultReader;
+      // The decoder spans chunks: a chunk boundary can fall inside a
+      // character's UTF-8 bytes, and decoding each chunk on its own would throw
+      // on the split character and kill the stream.
+      final decoder = LineDecoder();
+      try {
+        while (true) {
+          final result = await reader.read().toDart;
+          if (result.done) break;
+          final value = result.value;
+          if (value == null) continue;
+          for (final line in decoder.add((value as JSUint8Array).toDart)) {
+            yield line;
+          }
+        }
+        // A last line the body did not terminate is still a line.
+        for (final line in decoder.close()) {
           yield line;
         }
-      }
-      // A last line the body did not terminate is still a line.
-      for (final line in decoder.close()) {
-        yield line;
+      } finally {
+        reader.releaseLock();
       }
     } finally {
-      reader.releaseLock();
+      active = false;
     }
   }
 
   /// Sends the request and answers the response, before its body is read.
-  Future<web.Response> _fetch(Request request) async {
+  Future<web.Response> _fetch(Request request, {web.AbortSignal? signal}) async {
     final headers = web.Headers();
     // The route's own headers: a conditional write names If-Match here.
     for (final MapEntry(:key, :value) in request.headers.entries) {
@@ -93,6 +110,7 @@ class WebTransport implements Transport {
       // the answer: a manual redirect stops here and reads as a sign-out.
       redirect: 'manual',
     );
+    if (signal != null) init.signal = signal;
     if (request.body != null) {
       headers.set('Content-Type', 'application/json');
       init.body = jsonEncode(request.body).toJS;

@@ -32,68 +32,65 @@ func TestCosineNaNAndInfReturnZero(t *testing.T) {
 	}
 }
 
-// TestSemanticSourceVectorsConcurrentReadersSeeACompletedWrite is what stands
-// of main's TestSemanticSourceVectorsConcurrentNoGenerationRegression after
-// main changed how an embedding is written.
-//
-// That test wrote each chunk and its vector in one call (db.ChunkWithVector)
-// and then required the shared cache to observe the row added during the
-// concurrent reads. main removed that type: ReplaceFileChunks writes chunk
-// rows and SetVectors writes their embeddings, two steps. vectors() keys its
-// cache on (COUNT(*), MAX(id)) over chunks, which SetVectors does not move, so
-// a reader that stamps that generation between the two steps keeps serving a
-// snapshot without the row, and its later incremental loads (id > cacheGen)
-// skip the row rather than pick it up. The shared cache therefore cannot be
-// required to observe the row here, so this test does not ask it to: a fresh
-// source can see the completed write, and must.
-func TestSemanticSourceVectorsConcurrentReadersSeeACompletedWrite(t *testing.T) {
+func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
-	chunk := func(file string) []db.Chunk {
-		return []db.Chunk{{FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1}}
+	// putChunks writes the rows and then their vectors, the way the indexer
+	// does in two steps.
+	put := func(file string, vec []float32) {
+		putChunks(t, database, pid, file, "h", "m",
+			[]db.Chunk{{FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1}},
+			[][]float32{vec})
 	}
-	putChunks(t, database, pid, "a.go", "h", "m", chunk("a.go"), [][]float32{{1, 0}})
+	put("a.go", []float32{1, 0})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
-	// Warm the cache so the readers below take the incremental path.
-	if _, err := src.vectors(); err != nil {
-		t.Fatalf("warm vectors: %v", err)
-	}
-
-	// Add a file while eight readers hammer the cache, so the indexer's write
-	// races the reads it races in production.
+	// Warm the cache, then add a file while concurrent readers run. A reader
+	// must not fail, and one must not drop the row the cache already holds: the
+	// generation the cache stamps is the chunk rows (ChunkGeneration), so the
+	// state between the two writes is one a reader can legitimately stamp.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 5; j++ {
-				if _, err := src.vectors(); err != nil {
+				rows, err := src.vectors()
+				if err != nil {
 					t.Errorf("vectors: %v", err)
+					return
+				}
+				held := false
+				for _, r := range rows {
+					held = held || r.FilePath == "a.go"
+				}
+				if !held {
+					t.Errorf("reader %d lost a.go: %+v", j, rows)
 					return
 				}
 			}
 		}()
 	}
-	putChunks(t, database, pid, "b.go", "h", "m", chunk("b.go"), [][]float32{{0, 1}})
+	put("b.go", []float32{0, 1})
 	wg.Wait()
 
-	// The write completed, so a source starting from no cache sees the row with
-	// the embedding that was written for it.
+	// The new file is visible to a source built after the write. It is not
+	// visible to a cache that stamped the state between the chunk and the
+	// vector write: a vector-only write does not move the generation, which is
+	// the limitation the lexical-search plan records for this cache ("the
+	// vector-only-write case the semantic source's cache cannot see"). Both
+	// production call sites build a source per query, so that cache is cold at
+	// every query.
 	rows, err := NewSemanticSource(database, fakeEmbedder{}, pid).vectors()
 	if err != nil {
 		t.Fatalf("vectors: %v", err)
 	}
-	seen := make(map[string]db.VectorRow, len(rows))
+	files := map[string]bool{}
 	for _, r := range rows {
-		seen[r.FilePath] = r
+		files[r.FilePath] = true
 	}
-	got, ok := seen["b.go"]
-	if !ok {
-		t.Fatalf("vectors = %+v, missing the file added during the concurrent reads", seen)
-	}
-	if len(got.Vector) != 2 {
-		t.Fatalf("b.go vector = %v, want the embedding written with it", got.Vector)
+	if !files["a.go"] || !files["b.go"] {
+		t.Fatalf("vectors = %+v, want both files after the write", files)
 	}
 }

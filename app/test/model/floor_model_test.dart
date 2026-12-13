@@ -326,11 +326,76 @@ void main() {
         [
           'Waiting for a lane',
           'Waiting for Prioritize intake queue labels',
-          'Not alongside Prioritize intake queue labels',
+          'Waiting for Prioritize intake queue labels to finish (not run alongside)',
           'Waiting for CI',
           'Waiting for you',
         ],
       );
+    });
+
+    // The strix incident of 13 December: an order whose review had finished
+    // waited for a not-alongside partner's lane, and its card read
+    // "Reviewing" with a running dot.
+    test('a started order waiting on a partner says so and is not running', () {
+      final partner = queued(
+        'item-1',
+        title: 'Journal size 3',
+        state: 'implementing',
+      );
+      final waiting = queued(
+        'item-2',
+        title: 'Fast restart 1',
+        state: 'reviewing',
+        notAlongside: ['item-1'],
+      );
+      final model = project([
+        row(partner, rank: 'a0', lane: true),
+        row(waiting, rank: 'a1', waiting: 'not_alongside', on: [partner.id]),
+      ]);
+
+      final order = model.allOrders.firstWhere((o) => o.item.id == 'item-2');
+      expect(order.status, ThreadStatus.idle);
+      expect(
+        order.summaryLabel,
+        'Waiting for Journal size 3 to finish (not run alongside)',
+      );
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+        reason: 'no step of an order the scheduler holds back is running',
+      );
+      // The order still sits at its stage, and the queue lists it with the
+      // same words.
+      expect(model.byStage[order.stage]!.map((o) => o.item.id), ['item-2']);
+      expect(model.queue.single.reason, order.summaryLabel);
+
+      // The partner holding the lane is running as before.
+      final holder = model.allOrders.firstWhere((o) => o.item.id == 'item-1');
+      expect(holder.status, ThreadStatus.running);
+    });
+
+    // The disk floor holds a spawn back the way the lane gate does, so an
+    // order it stops is waiting, not running: no worker was started for it.
+    test('an order the disk floor holds back is waiting and not running', () {
+      final waiting = queued(
+        'item-2',
+        title: 'Reclaim checkouts',
+        state: 'reviewing',
+      );
+      final model = project([
+        row(queued('item-1', state: 'implementing'), rank: 'a0', lane: true),
+        row(waiting, rank: 'a1', waiting: 'disk'),
+      ]);
+
+      final order = model.allOrders.firstWhere((o) => o.item.id == 'item-2');
+      expect(order.status, ThreadStatus.idle);
+      expect(order.summaryLabel, 'Waiting for disk');
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+        reason: 'no step of an order the floor holds back is running',
+      );
+      expect(model.queue.single.reason, 'Waiting for disk');
     });
 
     test('the queue draws needs between orders, layered by what they need', () {

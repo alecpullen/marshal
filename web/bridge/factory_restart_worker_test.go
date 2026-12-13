@@ -386,12 +386,14 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			}
 			// The implement runs off the tick, so the count is what the test
 			// waits on: a worker still recorded live is parked first, and one the
-			// journal already parked resumes straight away.
-			ran := 2
+			// journal already parked resumes straight away. Wait for every
+			// effect, so the adapter has recorded the implement the test asks
+			// about.
+			want := 2
 			if !parked {
-				ran = 3
+				want = 3
 			}
-			if kinds := f.awaitKinds(t, ran); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
+			if kinds := f.awaitKinds(t, want); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
 			}
 		})

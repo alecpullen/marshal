@@ -404,12 +404,33 @@ FloorModel buildFloorModel({
               entry,
         ];
 
+  // The queue's reason an order waits on the scheduler — a lane, a need, or a
+  // not-alongside partner holding a lane — by id. The rows are queueHost's.
+  final waitOf = <String, QueueRow>{
+    for (final row in queueRows)
+      if (waitsOnScheduler(row.waiting)) row.itemID: row,
+  };
+  final titles = <String, String>{
+    for (final entry in items) entry.item.id: entry.item.title.trim(),
+    for (final row in queueRows)
+      if (row.title.trim().isNotEmpty) row.itemID: row.title.trim(),
+  };
+  String orderTitle(String id) {
+    final name = titles[id] ?? '';
+    if (name.isNotEmpty) return name;
+    return id.trim().isEmpty ? 'an order' : _orderCode(id);
+  }
+
   final allOrders = [
     for (final entry in filteredItems)
       _summarize(
         entry.host,
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
+        wait: queueHost == null || entry.host == queueHost
+            ? waitOf[entry.item.id]
+            : null,
+        title: orderTitle,
       ),
   ]..sort(_compareOrders);
 
@@ -610,7 +631,8 @@ int _queueOrderOf(List<QueueRow> rows, String itemID) {
 }
 
 /// Why a waiting order waits, in words: "Waiting for a lane", "Waiting for
-/// *title*", "Not alongside *title*", "Waiting for CI", "Waiting for you".
+/// *title*", "Waiting for *title* to finish (not run alongside)", "Waiting for
+/// disk", "Waiting for CI", "Waiting for you".
 ///
 /// A reason a newer bridge sent is shown as it names it rather than hidden.
 String _queueReason(QueueRow row, String Function(String) title) {
@@ -621,8 +643,9 @@ String _queueReason(QueueRow row, String Function(String) title) {
       names.isEmpty ? 'Waiting for a need' : 'Waiting for ${names.join(', ')}',
     'not_alongside' =>
       names.isEmpty
-          ? 'Not alongside another order'
-          : 'Not alongside ${names.join(', ')}',
+          ? 'Waiting for another order to finish (not run alongside)'
+          : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
+    'disk' => 'Waiting for disk',
     'ci' => 'Waiting for CI',
     'person' => 'Waiting for you',
     final other when other.isNotEmpty =>
@@ -662,14 +685,21 @@ Map<String, int> _queueLayers(List<QueueRow> rows, Set<String> inGraph) {
   return memo;
 }
 
+/// One order's card. [wait] is the queue's row for it when the queue says it
+/// waits on the scheduler: nothing runs for it then, so it is idle however its
+/// state reads, and its summary says what it waits for in words. [title] names
+/// another order for those words.
 FloorOrderSummary _summarize(
   String host,
   FactoryItem item, {
   required bool held,
+  QueueRow? wait,
+  required String Function(String) title,
 }) {
   final stage = stageOf(item);
-  final status = statusOfItem(item, held: held);
-  final dag = buildItemDag(item, held: held);
+  final waiting = wait?.waiting;
+  final status = statusOfItem(item, held: held, waiting: waiting);
+  final dag = buildItemDag(item, held: held, waiting: waiting);
   final doneSteps = dag.nodes
       .where((node) => node.status == ThreadStatus.ready)
       .length;
@@ -689,7 +719,13 @@ FloorOrderSummary _summarize(
     doneSteps: doneSteps,
     totalSteps: totalSteps,
     progressLabel: progressLabel,
-    summaryLabel: _summaryLabel(item, stage, status, held),
+    summaryLabel: _summaryLabel(
+      item,
+      stage,
+      status,
+      held,
+      wait == null ? null : _queueReason(wait, title),
+    ),
     summaryStatus:
         stage == Stage.checks &&
             item.decision == null &&
@@ -712,6 +748,7 @@ String _summaryLabel(
   Stage stage,
   ThreadStatus status,
   bool held,
+  String? waitWords,
 ) {
   final decision = item.decision;
   if (decision != null) {
@@ -740,6 +777,10 @@ String _summaryLabel(
   if (held && endStateWord(item, held: true) == heldForUpdateWords) {
     return heldForUpdateWords;
   }
+  // An order the scheduler holds back says why, not the stage it is at:
+  // "Reviewing" on an order whose reviewer has finished and whose implementer
+  // waits for a partner's lane reads as work in progress.
+  if (waitWords != null && status == ThreadStatus.idle) return waitWords;
   if (item.state == 'repairing' || status == ThreadStatus.failed) {
     final config = item.approvals.isEmpty
         ? item.draft.config

@@ -121,6 +121,11 @@ type FactoryConfig struct {
 	// keeps its bytes.
 	ImplementerSubagents *FactorySubagentOverrides `json:"implementerSubagents,omitempty"`
 	ReviewerSubagents    *FactorySubagentOverrides `json:"reviewerSubagents,omitempty"`
+	// FollowUpReviewerRouting is the optional route for second and later
+	// complete reviews under the same approval revision. When empty or unset,
+	// follow-up reviews fall back to ReviewerRouting. It is omitted when empty,
+	// so journals written before it existed keep their bytes.
+	FollowUpReviewerRouting json.RawMessage `json:"followUpReviewerRouting,omitempty"`
 }
 
 type FactoryCreate struct {
@@ -712,6 +717,10 @@ type FactoryCommand struct {
 	// leaves it empty, so a command those kinds do not carry marshals as it
 	// always did.
 	Head string `json:"head,omitempty"`
+	// FollowUpReviewerRouting optionally updates the follow-up reviewer route on
+	// retry. Every other kind leaves it nil, so commands that do not carry it
+	// marshal as they always did.
+	FollowUpReviewerRouting json.RawMessage `json:"followUpReviewerRouting,omitempty"`
 	// ImplementerFreeze and ReviewerFreeze carry the resolved subagent pair an
 	// approval freezes, computed outside the journal's lock and never
 	// serialised: they ride the same append as the approval they belong to,
@@ -902,8 +911,9 @@ type FactoryEffectiveRoute struct {
 // It is computed on read and never journalled, so the stored configuration
 // keeps its bytes and an approval or a replay is untouched.
 type FactoryEffectiveRouting struct {
-	Implementer *FactoryEffectiveRoute `json:"implementer,omitempty"`
-	Reviewer    *FactoryEffectiveRoute `json:"reviewer,omitempty"`
+	Implementer      *FactoryEffectiveRoute `json:"implementer,omitempty"`
+	Reviewer         *FactoryEffectiveRoute `json:"reviewer,omitempty"`
+	FollowUpReviewer *FactoryEffectiveRoute `json:"followUpReviewer,omitempty"`
 }
 
 // FactorySettingsVersion is GET /api/factory/settings-version's answer: the
@@ -923,8 +933,24 @@ type FactorySettingsVersion struct {
 // slot limit is honoured as the slot limit and reported as such: the stored
 // value is preserved, so lowering the slot limit and raising it again restores
 // what the person asked for.
+//
+// CheckoutGrace and DiskFloor are the host's housekeeping settings: how long a
+// finished item may keep its checkouts, and how little free disk it takes to
+// stop starting new workers.
 type FactoryHostSettings struct {
 	Lanes int `json:"lanes"`
+	// CheckoutGrace is how long a closed or discarded item keeps its workers'
+	// checkouts before they are reclaimed, in seconds. It is a pointer because
+	// the two answers a host can give are different ones: absent is the
+	// default — one day, so a person can still look at what a finished item
+	// left behind — and 0 retires at once.
+	CheckoutGrace *int `json:"checkoutGrace,omitempty"`
+	// DiskFloor is the free space below which no new factory worker starts: a
+	// byte count, or a percentage of the state directory's filesystem such as
+	// "10%". Empty is the default, the larger of a tenth of that filesystem and
+	// 5 GiB. It is a string because the setting has two forms and a client
+	// shows whichever the host holds.
+	DiskFloor string `json:"diskFloor,omitempty"`
 }
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
@@ -948,14 +974,14 @@ type FactoryQueueStatus struct {
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 // by, whether it holds a lane, and why it is waiting when it is not running.
 //
-// Waiting is one of lane, need, not_alongside, ci or person, and empty when
-// the item is not waiting. On names the items a need or a not_alongside wait
-// refers to; every other reason names none.
+// Waiting is one of lane, disk, need, not_alongside, ci or person, and empty
+// when the item is not waiting. On names the items a need or a not_alongside
+// wait refers to; every other reason names none.
 type FactoryQueueEntry struct {
 	ItemID  string   `json:"itemId"`
 	Rank    string   `json:"rank,omitempty"`
 	Lane    bool     `json:"lane"`
-	Waiting string   `json:"waiting,omitempty"` // lane | need | not_alongside | ci | person
+	Waiting string   `json:"waiting,omitempty"` // lane | disk | need | not_alongside | ci | person
 	On      []string `json:"on,omitempty"`      // the items a need or not_alongside wait names
 }
 

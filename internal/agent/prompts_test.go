@@ -1925,3 +1925,62 @@ func TestBaseRulesFavourDecisiveAction(t *testing.T) {
 		t.Errorf("Act directive lacks the ask criterion: %q", d)
 	}
 }
+
+func TestAskDirectiveMatchesAdmittedCapabilities(t *testing.T) {
+	d := interactionDirective(promptAccessAsk)
+	if strings.Contains(d, "read-only network access") {
+		t.Fatalf("Ask directive falsely advertises read-only network access:\n%s", d)
+	}
+	for _, want := range []string{
+		"Network requests",
+		`agent.run with "workspace": "shared"`,
+	} {
+		if !strings.Contains(d, want) {
+			t.Fatalf("Ask directive missing %q:\n%s", want, d)
+		}
+	}
+}
+
+func TestBuildSystemPromptAskModeFiltersActOnlyTools(t *testing.T) {
+	tools := []registry.Tool{
+		{Name: "file.read", Risk: registry.RiskReadOnly, Description: "Read a file."},
+		{Name: "mode.request", Risk: registry.RiskReadOnly, Description: "Request Act."},
+		{Name: "question.ask", Risk: registry.RiskReadOnly, Description: "Ask user."},
+		{Name: "skill.load", Risk: registry.RiskReadOnly, Description: "Load skill."},
+		{Name: "todo.write", Risk: registry.RiskWorkspaceWrite, Description: "Update todos."},
+		{Name: "shell.run", Risk: registry.RiskCommand, Description: "Run shell."},
+		{Name: "agent.run", Risk: registry.RiskWorkspaceWrite, Description: "Delegate."},
+		{Name: "file.write", Risk: registry.RiskWorkspaceWrite, Description: "Write a file."},
+		{Name: "file.edit", Risk: registry.RiskWorkspaceWrite, Description: "Edit a file."},
+		{Name: "web.fetch", Risk: registry.RiskNetwork, Description: "Fetch URL."},
+		{Name: "agent.integrate", Risk: registry.RiskWorkspaceWrite, Description: "Integrate."},
+		{Name: "agent.discard", Risk: registry.RiskDestructive, Description: "Discard."},
+	}
+	deferred := []registry.Tool{
+		{Name: "config.read", Risk: registry.RiskReadOnly, Description: "Read config.", Deferred: true},
+		{Name: "shell.sudo", Risk: registry.RiskDestructive, Description: "Sudo.", Deferred: true},
+		{Name: "mcp.github.create_issue", Risk: registry.RiskWorkspaceWrite, Description: "Create issue.", Deferred: true},
+	}
+
+	jsonMsg := BuildSystemPromptWithAddendum(RoleGeneral, tools, deferred, nil, nil, false, promptAccessAsk, "", "", "")
+	for _, want := range []string{"file.read", "mode.request", "question.ask", "skill.load", "todo.write", "shell.run", "agent.run", "config.read"} {
+		if !strings.Contains(jsonMsg.Content, want) {
+			t.Errorf("JSON Ask prompt missing %q:\n%s", want, jsonMsg.Content)
+		}
+	}
+	for _, notWant := range []string{"- file.write ", "- file.edit ", "- web.fetch ", "- agent.integrate ", "- agent.discard ", "- shell.sudo:", "- mcp.github.create_issue:"} {
+		if strings.Contains(jsonMsg.Content, notWant) {
+			t.Errorf("JSON Ask prompt exposed Act-only tool %q:\n%s", notWant, jsonMsg.Content)
+		}
+	}
+
+	nativeMsg := BuildSystemPromptWithAddendum(RoleGeneral, tools, deferred, nil, nil, true, promptAccessAsk, "", "", "")
+	if !strings.Contains(nativeMsg.Content, "config.read") {
+		t.Errorf("native Ask prompt omitted read-only deferred tool config.read:\n%s", nativeMsg.Content)
+	}
+	for _, notWant := range []string{"shell.sudo", "mcp.github.create_issue"} {
+		if strings.Contains(nativeMsg.Content, notWant) {
+			t.Errorf("native Ask prompt announced Act-only deferred tool %q:\n%s", notWant, nativeMsg.Content)
+		}
+	}
+}

@@ -677,8 +677,9 @@ type factoryEarlierFinding struct {
 // before it: the head the most recent of them saw, and every finding every one
 // of them reported, oldest round first.
 type factoryRepairEvidence struct {
-	PreviousHead string
-	Findings     []factoryEarlierFinding
+	PreviousHead    string
+	Findings        []factoryEarlierFinding
+	LastReviewClean bool
 }
 
 // factoryRepairEvidenceOf collects the earlier reviews of the approval the
@@ -704,6 +705,7 @@ func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRep
 			continue
 		}
 		found = true
+		out.LastReviewClean = !factoryReviewBlocks(*r.Review)
 		// The last earlier round is the review the repair answers, and the head
 		// it saw is where the repair's own range starts. A report always names
 		// the head it reviewed; the round's own head is the fallback for an
@@ -738,7 +740,11 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 	}
 	var b strings.Builder
 	b.WriteString("Repair review:\n")
-	fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s first; the full range from the review base to %s remains available for context.\n", previous, head, previous, head, head)
+	if evidence.LastReviewClean {
+		fmt.Fprintf(&b, "This is not the first review of this approval. The prior review of %s passed with no blocking or should-fix findings; this review was triggered by a CI or merge-conflict repair. Focus strictly on the delta %s..%s for regressions or defects introduced by that repair rather than re-auditing unchanged code (the full range from the review base to %s remains available for context only if needed to understand the delta).\n", previous, previous, head, head)
+	} else {
+		fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s first; the full range from the review base to %s remains available for context.\n", previous, head, previous, head, head)
+	}
 	b.WriteString("Earlier rounds of this approval reported:\n")
 	findings := evidence.Findings
 	if len(findings) > factoryRepairFindingsMax {
@@ -1011,6 +1017,11 @@ const factoryChoicesPrompt = "When you stop for the person and know the ways for
 func factoryConflictRepairTarget(item FactoryItem, effect FactoryEffect) (string, bool) {
 	for n := 1; n < len(item.Effects); n++ {
 		if item.Effects[n].ID == effect.ID {
+			// An update whose merge git could not make hands the same repair
+			// to the implementer, on the target it tried to merge.
+			if target, ok := factoryUpdateConflict(&item.Effects[n-1]); ok {
+				return target, true
+			}
 			return factoryConflictResume(item, item.Effects[n-1])
 		}
 	}

@@ -479,7 +479,7 @@ func TestFactoryDefaultsNeverSupplyNonInheritableFields(t *testing.T) {
 			t.Fatalf("FactoryDefaults carries non-inheritable field %q", name)
 		}
 	}
-	want := []string{"TargetBranch", "Workspace", "HostID", "ImplementerRouting", "ReviewerRouting", "ReviewerInstructions", "ExpectedChecks", "MaxRounds", "CIPollSeconds", "CIWaitSeconds", "ImplementerSubagents", "ReviewerSubagents"}
+	want := []string{"TargetBranch", "Workspace", "HostID", "ImplementerRouting", "ReviewerRouting", "ReviewerInstructions", "ExpectedChecks", "MaxRounds", "CIPollSeconds", "CIWaitSeconds", "ImplementerSubagents", "ReviewerSubagents", "FollowUpReviewerRouting"}
 	if len(names) != len(want) {
 		t.Fatalf("FactoryDefaults fields = %v, want exactly %v", names, want)
 	}
@@ -490,16 +490,17 @@ func TestFactoryDefaultsNeverSupplyNonInheritableFields(t *testing.T) {
 	}
 
 	full := &FactoryDefaults{
-		TargetBranch:         "main",
-		Workspace:            "ws://published/example",
-		HostID:               "local",
-		ImplementerRouting:   json.RawMessage(`{"model":"test/frontier"}`),
-		ReviewerRouting:      json.RawMessage(`{"model":"test/frontier"}`),
-		ReviewerInstructions: "be terse",
-		ExpectedChecks:       []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
-		MaxRounds:            9,
-		CIPollSeconds:        7,
-		CIWaitSeconds:        900,
+		TargetBranch:            "main",
+		Workspace:               "ws://published/example",
+		HostID:                  "local",
+		ImplementerRouting:      json.RawMessage(`{"model":"test/frontier"}`),
+		ReviewerRouting:         json.RawMessage(`{"model":"test/frontier"}`),
+		FollowUpReviewerRouting: json.RawMessage(`{"model":"test/flash"}`),
+		ReviewerInstructions:    "be terse",
+		ExpectedChecks:          []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
+		MaxRounds:               9,
+		CIPollSeconds:           7,
+		CIWaitSeconds:           900,
 	}
 
 	set := FactoryConfig{
@@ -956,5 +957,60 @@ func TestResolveWithoutSourcesIsUnchanged(t *testing.T) {
 	// not rewrite the configuration the journal hashes.
 	if req.Config.TargetBranch != "" || req.Config.MaxRounds != 0 {
 		t.Fatalf("resolution rewrote the request it was given: %+v", req.Config)
+	}
+}
+
+func TestFactoryFollowUpReviewerRoutingDefaultsInheritance(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+
+	withDefaults := t.TempDir()
+	if err := f.fleet.ws.AddProject(withDefaults); err != nil {
+		t.Fatal(err)
+	}
+	f.putSettings(t, withDefaults, ProjectSettings{
+		Routing: json.RawMessage(`{"model":"test/agent-default"}`),
+		FactoryDefaults: &FactoryDefaults{
+			ImplementerRouting:      json.RawMessage(`{"model":"test/impl"}`),
+			ReviewerRouting:         json.RawMessage(`{"model":"test/frontier"}`),
+			FollowUpReviewerRouting: json.RawMessage(`{"model":"test/flash"}`),
+		},
+	})
+
+	agentOnly := t.TempDir()
+	if err := f.fleet.ws.AddProject(agentOnly); err != nil {
+		t.Fatal(err)
+	}
+	f.putSettings(t, agentOnly, ProjectSettings{
+		Routing: json.RawMessage(`{"model":"test/agent-default"}`),
+	})
+
+	// Inherited from project factory defaults when omitted.
+	req := f.handoff("inherit-followup", withDefaults)
+	resolved, sources := f.resolveWithSources(t, req)
+	if string(resolved.FollowUpReviewerRouting) != `{"model":"test/flash"}` {
+		t.Fatalf("inherited followUpReviewerRouting = %s, want {\"model\":\"test/flash\"}", resolved.FollowUpReviewerRouting)
+	}
+	if sources["followUpReviewerRouting"] != factorySourceProjectFactoryDefaults {
+		t.Fatalf("source = %q, want %q", sources["followUpReviewerRouting"], factorySourceProjectFactoryDefaults)
+	}
+
+	// Request override wins over project factory defaults.
+	req.Config.FollowUpReviewerRouting = json.RawMessage(`{"model":"test/override"}`)
+	resolved, sources = f.resolveWithSources(t, req)
+	if string(resolved.FollowUpReviewerRouting) != `{"model":"test/override"}` {
+		t.Fatalf("overridden followUpReviewerRouting = %s, want {\"model\":\"test/override\"}", resolved.FollowUpReviewerRouting)
+	}
+	if sources["followUpReviewerRouting"] != factorySourceRequest {
+		t.Fatalf("source = %q, want %q", sources["followUpReviewerRouting"], factorySourceRequest)
+	}
+
+	// Agent-level Routing does NOT populate followUpReviewerRouting: it stays unset so follow-ups fall back to reviewerRouting.
+	reqAgent := f.handoff("agent-only-followup", agentOnly)
+	resolved, sources = f.resolveWithSources(t, reqAgent)
+	if len(resolved.FollowUpReviewerRouting) != 0 {
+		t.Fatalf("followUpReviewerRouting = %s, want unset when only project agent routing is configured", resolved.FollowUpReviewerRouting)
+	}
+	if sources["followUpReviewerRouting"] != factorySourceUnset {
+		t.Fatalf("source = %q, want %q", sources["followUpReviewerRouting"], factorySourceUnset)
 	}
 }

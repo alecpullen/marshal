@@ -17,10 +17,12 @@ import (
 // per-role override the previous routing object carried is dropped with it:
 // the operator re-stated the route.
 type factoryRouteSelection struct {
-	implementer    json.RawMessage
-	reviewer       json.RawMessage
-	hasImplementer bool
-	hasReviewer    bool
+	implementer         json.RawMessage
+	reviewer            json.RawMessage
+	followUpReviewer    json.RawMessage
+	hasImplementer      bool
+	hasReviewer         bool
+	hasFollowUpReviewer bool
 }
 
 // directRouteSpec is the canonical routing JSON object: the model one pass
@@ -181,6 +183,26 @@ func factoryApprovedRoute(conf FactoryConfig, role string) json.RawMessage {
 	return conf.ImplementerRouting
 }
 
+// factoryReviewerRouteFor returns the reviewer routing for a review under
+// approvalRev (before round beforeRound, or across all completed rounds of
+// approvalRev when beforeRound <= 0). The first complete review of an approval
+// revision uses conf.ReviewerRouting; once a completed review already exists
+// under that approval revision, any subsequent review under the same approval
+// revision uses conf.FollowUpReviewerRouting when non-empty, falling back to
+// conf.ReviewerRouting otherwise.
+func factoryReviewerRouteFor(item FactoryItem, approvalRev uint64, beforeRound int, conf FactoryConfig) json.RawMessage {
+	followUp := factoryUnsetRoute(conf.FollowUpReviewerRouting)
+	if len(followUp) > 0 {
+		if _, hasPrior := factoryRepairEvidenceOf(item, FactoryEffect{
+			ApprovalRevision: approvalRev,
+			Round:            beforeRound,
+		}); hasPrior {
+			return followUp
+		}
+	}
+	return conf.ReviewerRouting
+}
+
 // factoryModelConfig is the slice of config/get the route rules read: the
 // configured providers and their credentials, the flat direct-model slots, and
 // the model list each provider was discovered to offer with its thinking
@@ -241,14 +263,22 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 	if json.Unmarshal(raw, &modelConfig) != nil {
 		return fmt.Errorf("%w: invalid model configuration", ErrFactoryUnavailable)
 	}
-	for n, route := range []json.RawMessage{c.ImplementerRouting, c.ReviewerRouting} {
-		role := "implementer"
-		if n == 1 {
-			role = "reviewer"
+	for _, spec := range []struct {
+		role     string
+		field    string
+		route    json.RawMessage
+		optional bool
+	}{
+		{"implementer", "config.implementerRouting", c.ImplementerRouting, false},
+		{"reviewer", "config.reviewerRouting", c.ReviewerRouting, false},
+		{"follow-up reviewer", "config.followUpReviewerRouting", factoryUnsetRoute(c.FollowUpReviewerRouting), true},
+	} {
+		role := spec.role
+		field := spec.field
+		route := spec.route
+		if spec.optional && len(route) == 0 {
+			continue
 		}
-		// The field is the request's own path, so a client can put the reason
-		// under the control it rendered.
-		field := "config." + role + "Routing"
 		var read factoryRouteRead
 		if len(route) == 0 || json.Unmarshal(route, &read) != nil {
 			return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
@@ -318,6 +348,12 @@ func factoryRouteSelectionOf(c FactoryCommand) (factoryRouteSelection, error) {
 		}
 		sel.reviewer, sel.hasReviewer = c.ReviewerRouting, true
 	}
+	if c.FollowUpReviewerRouting != nil {
+		if bytes.Equal(bytes.TrimSpace(c.FollowUpReviewerRouting), []byte("null")) {
+			return sel, fmt.Errorf("%w: followUpReviewerRouting must be a routing object, not null", errFactoryInput)
+		}
+		sel.followUpReviewer, sel.hasFollowUpReviewer = c.FollowUpReviewerRouting, true
+	}
 	return sel, nil
 }
 
@@ -329,6 +365,9 @@ func factoryRouteApplied(conf FactoryConfig, sel factoryRouteSelection) FactoryC
 	}
 	if sel.hasReviewer {
 		conf.ReviewerRouting = sel.reviewer
+	}
+	if sel.hasFollowUpReviewer {
+		conf.FollowUpReviewerRouting = sel.followUpReviewer
 	}
 	return conf
 }
@@ -345,7 +384,7 @@ func factoryRouteCandidate(item FactoryItem, cmd FactoryCommand) (FactoryConfig,
 	if err != nil {
 		return FactoryConfig{}, false, err
 	}
-	if !sel.hasImplementer && !sel.hasReviewer {
+	if !sel.hasImplementer && !sel.hasReviewer && !sel.hasFollowUpReviewer {
 		return FactoryConfig{}, false, nil
 	}
 	base := FactoryConfig{}
@@ -373,7 +412,7 @@ func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (F
 	if err != nil {
 		return FactoryApproval{}, false, err
 	}
-	if !sel.hasImplementer && !sel.hasReviewer {
+	if !sel.hasImplementer && !sel.hasReviewer && !sel.hasFollowUpReviewer {
 		return FactoryApproval{}, false, nil
 	}
 	if len(i.Approvals) == 0 {
@@ -381,7 +420,9 @@ func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (F
 	}
 	last := i.Approvals[len(i.Approvals)-1]
 	candidate := factoryRouteApplied(last.Config, sel)
-	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) && bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) {
+	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) &&
+		bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) &&
+		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) {
 		return FactoryApproval{}, false, nil
 	}
 	return FactoryApproval{
@@ -404,6 +445,7 @@ func factoryRouteChangeMessage(before, after FactoryConfig) string {
 	}{
 		{"implementer", before.ImplementerRouting, after.ImplementerRouting},
 		{"reviewer", before.ReviewerRouting, after.ReviewerRouting},
+		{"follow-up reviewer", before.FollowUpReviewerRouting, after.FollowUpReviewerRouting},
 	} {
 		if bytes.Equal(r.old, r.next) {
 			continue

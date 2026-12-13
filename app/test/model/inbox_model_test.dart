@@ -144,6 +144,44 @@ void main() {
     expect(inbox.asks.first.since, now.subtract(const Duration(minutes: 40)));
   });
 
+  test('an equivalent fleet refresh keeps asks and an updated answer value notifies', () async {
+    AgentStatus waitingAgent(String value) => agent(
+      id: 'a-1',
+      status: AgentState.agentAwaitingQuestion,
+      lastActive: now,
+      pending: PendingRequest(
+        kind: PendingKind.pendingQuestion,
+        id: 'q-1',
+        params: {
+          'questions': [
+            {
+              'question': 'Which branch?',
+              'options': [
+                {'label': 'Stable', 'value': value},
+              ],
+            },
+          ],
+        },
+      ),
+    );
+    final fixture = await ModelFixture.start([
+      FixtureHost(name: 'local', agents: [waitingAgent('main')]),
+    ], now: now);
+    final inbox = await inboxFor(fixture);
+    final initial = inbox.asks;
+    var changes = 0;
+    inbox.addListener(() => changes++);
+
+    await fixture.refresh();
+    expect(inbox.asks, same(initial));
+    expect(changes, 0);
+
+    fixture.serve('local', '/api/agents', [waitingAgent('release').toJson()]);
+    await fixture.refresh();
+    expect(inbox.asks.single.questions.single.options.single.value, 'release');
+    expect(changes, 1);
+  });
+
   test('a parked request waits from when it was parked', () async {
     // A thread's own update moves on every delta and every access report, so
     // an ask measured from it can keep reading "waiting now"; the bridge's

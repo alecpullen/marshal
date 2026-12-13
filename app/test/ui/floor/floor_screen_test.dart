@@ -133,6 +133,25 @@ void main() {
     expect(find.byType(WorkerRack), findsOneWidget);
   });
 
+  testWidgets('the header shows the attention line', (tester) async {
+    final floor = sampleFloor();
+    await pumpKit(
+      tester,
+      FloorScreen(model: floor, now: now, onSelectProject: (_) {}),
+      width: 1440,
+      height: 900,
+    );
+
+    // The wide bar's subtitle counts what needs attention (legibility D10),
+    // not how many orders exist: one draft needs the person, and the two
+    // items in implement and review are running.
+    expect(find.text('1 need you · 2 running'), findsOneWidget);
+    expect(
+      tester.widget<TelemetryBar>(find.byType(TelemetryBar)).subtitle,
+      attentionLine(floor.allOrders),
+    );
+  });
+
   testWidgets(
     'an order waiting on CI sits in the Checks station with its progress',
     (tester) async {
@@ -447,7 +466,7 @@ void main() {
         expect(messages, [StateKind.empty]);
         expect(find.byType(PipelineBay), findsNWidgets(5));
         expect(find.byType(OrderCard), findsNothing);
-        expect(find.text('New work order'), findsOneWidget);
+        expect(find.text('New work item'), findsOneWidget);
       }
     });
   }
@@ -511,9 +530,9 @@ void main() {
 
       final emptyState = tester.widget<StateMessage>(find.byType(StateMessage));
       expect(emptyState.kind, StateKind.empty);
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
 
-      await tester.tap(find.text('New work order'));
+      await tester.tap(find.text('New work item'));
       await tester.pump();
       expect(newWorkOrderTaps, 1);
 
@@ -547,7 +566,7 @@ void main() {
   });
 
   testWidgets(
-    'a populated narrow floor at 390px exposes the host, the filter and New work order',
+    'a populated narrow floor at 390px exposes the host, the filter and New work item',
     (tester) async {
       final floor = sampleFloor();
       String? chosenHost;
@@ -567,17 +586,17 @@ void main() {
       );
 
       // The wide telemetry bar is not drawn below 760; the compact strip says
-      // the same things at 390 (remote-studio F06, F13): how many orders are
-      // running, which host's orders these are, the project filter, and the
-      // one primary action.
+      // the same things at 390 (remote-studio F06, F13): what needs attention
+      // on the floor, which host's orders these are, the project filter, and
+      // the one primary action.
       expect(find.byType(TelemetryBar), findsNothing);
       expect(find.text('Factory floor'), findsNothing);
-      expect(find.text('4 active orders'), findsOneWidget);
+      expect(find.text('1 need you · 2 running'), findsOneWidget);
       expect(find.text('All projects'), findsOneWidget);
       expect(find.text('All hosts'), findsOneWidget);
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
 
-      await tester.tap(find.text('New work order'));
+      await tester.tap(find.text('New work item'));
       await tester.pump();
       expect(newWorkOrders, 1);
 
@@ -650,65 +669,55 @@ void main() {
 
       expect(find.byType(TelemetryBar), findsNothing);
       expect(find.text('Factory floor'), findsNothing);
-      expect(find.text('0 active orders'), findsOneWidget);
-      expect(find.text('1 running'), findsOneWidget);
+      expect(find.text('Nothing on the floor'), findsOneWidget);
       expect(find.byType(PipelineBay), findsNothing);
       expect(find.byType(StateMessage), findsOneWidget);
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
       expect(find.byType(WorkerRack), findsOneWidget);
     },
   );
 
-  testWidgets(
-    'tapping rack slot prefers onOpenTranscript over onAttachTui and shows running pill',
-    (tester) async {
-      final floor = sampleFloor();
-      (String, String)? openedTranscript;
-      String? attachedCommand;
+  testWidgets('tapping rack slot prefers onOpenTranscript over onAttachTui', (
+    tester,
+  ) async {
+    final floor = sampleFloor();
+    (String, String)? openedTranscript;
+    String? attachedCommand;
 
-      await pumpKit(
-        tester,
-        FloorScreen(
-          model: floor,
-          now: now,
-          onOpenTranscript: (host, id) => openedTranscript = (host, id),
-          onAttachTui: (cmd) => attachedCommand = cmd,
-        ),
-        width: 1440,
-        height: 900,
-      );
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: floor,
+        now: now,
+        onOpenTranscript: (host, id) => openedTranscript = (host, id),
+        onAttachTui: (cmd) => attachedCommand = cmd,
+      ),
+      width: 1440,
+      height: 900,
+    );
 
-      final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
-      expect(
-        rack.hint,
-        'Click a worker to inspect transcript or copy TUI command',
-      );
-      final implSlot = rack.slots.firstWhere((s) => s.role == 'Implementer');
-      expect(
-        implSlot.tooltip,
-        'Implementer on studio-box · Stacked PR DAG & conduits',
-      );
+    final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
+    expect(
+      rack.hint,
+      'Click a worker to inspect transcript or copy TUI command',
+    );
+    final implSlot = rack.slots.firstWhere((s) => s.role == 'Implementer');
+    expect(
+      implSlot.tooltip,
+      'Implementer on studio-box · Stacked PR DAG & conduits',
+    );
+    expect(find.text('1 need you · 2 running'), findsOneWidget);
 
-      final expectedRunning = floor.rack
-          .where((s) => s.status == ThreadStatus.running)
-          .length;
-      expect(find.text('$expectedRunning running'), findsOneWidget);
-      expect(
-        tester.widget<TelemetryBar>(find.byType(TelemetryBar)).runningCount,
-        expectedRunning,
-      );
-
-      await tester.tap(
-        find.descendant(
-          of: find.byType(WorkerRack),
-          matching: find.text('Implementer'),
-        ),
-      );
-      await tester.pump();
-      expect(openedTranscript, ('studio-box', 'ag-impl'));
-      expect(attachedCommand, isNull);
-    },
-  );
+    await tester.tap(
+      find.descendant(
+        of: find.byType(WorkerRack),
+        matching: find.text('Implementer'),
+      ),
+    );
+    await tester.pump();
+    expect(openedTranscript, ('studio-box', 'ag-impl'));
+    expect(attachedCommand, isNull);
+  });
 
   testWidgets(
     'a parked worker of an order in flight is on the rack, tappable and tipped',
@@ -789,27 +798,24 @@ void main() {
     },
   );
 
-  testWidgets(
-    'narrow strip displays running count beside order count when work is running',
-    (tester) async {
-      final floor = sampleFloor();
-      final expectedRunning = floor.rack
-          .where((s) => s.status == ThreadStatus.running)
-          .length;
+  testWidgets('narrow strip displays the attention line when work is running', (
+    tester,
+  ) async {
+    final floor = sampleFloor();
 
-      await pumpKit(
-        tester,
-        FloorScreen(model: floor, now: now, onSelectProject: (_) {}),
-        width: 390,
-        height: 900,
-      );
+    await pumpKit(
+      tester,
+      FloorScreen(model: floor, now: now, onSelectProject: (_) {}),
+      width: 390,
+      height: 900,
+    );
 
-      expect(find.text('4 active orders'), findsOneWidget);
-      expect(find.text('$expectedRunning running'), findsOneWidget);
-      expect(find.text('All projects'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
+    // The attention line carries the running count: the strip no longer
+    // repeats it in a pill of its own.
+    expect(find.text('1 need you · 2 running'), findsOneWidget);
+    expect(find.text('All projects'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   /// One draft of a submission, as the bridge reports a call that carried a
   /// feature's plans: the submission's id and title, and the draft's place.
@@ -864,7 +870,7 @@ void main() {
     submittedDraft('wo-b', 'Second plan', 2),
   ]);
 
-  testWidgets('two drafts offer approve together beside the work order', (
+  testWidgets('two drafts offer approve together beside the work item', (
     tester,
   ) async {
     final asked = <String?>[];
@@ -886,7 +892,7 @@ void main() {
     await tester.tap(
       find.byWidgetPredicate(
         (widget) =>
-            widget is IconBtn && widget.tooltip == 'More work order actions',
+            widget is IconBtn && widget.tooltip == 'More work item actions',
       ),
     );
     await tester.pump();
@@ -942,12 +948,12 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
 
       await tester.tap(
         find.byWidgetPredicate(
           (widget) =>
-              widget is IconBtn && widget.tooltip == 'More work order actions',
+              widget is IconBtn && widget.tooltip == 'More work item actions',
         ),
       );
       await tester.pump();

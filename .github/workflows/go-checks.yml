@@ -153,7 +153,9 @@ jobs:
       # engine from this server instead of gstatic, so a private network that
       # cannot reach the CDN still starts it.
       - name: Build the Studio for /
-        run: flutter build web --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+        run: |
+          flutter build web --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+          sh ../scripts/compress-studio.sh ../share/marshal/studio
       # What this asks, and why it is not a hostname grep. A correct
       # `--no-web-resources-cdn` build still spells gstatic out in three
       # places: the bootstrap keeps the CDN URL in the dead branch beside the

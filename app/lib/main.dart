@@ -153,7 +153,7 @@ Future<void> main() async {
   // — after discovery — that asks, never the inbox's own construction.
   Future<void> readFleet() async {
     await hosts.discover();
-    await inbox.adoptSharedDismissals();
+    unawaited(inbox.adoptSharedDismissals());
   }
 
   // The pull requests read the same hosts, follow the same fleet streams, and

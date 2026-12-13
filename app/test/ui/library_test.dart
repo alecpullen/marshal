@@ -280,6 +280,10 @@ void main() {
 
     await tester.tap(find.text('Read'));
     await tester.pumpAndSettle();
+    // The editor scrolls: the merge and complete section sits below these
+    // capabilities now, so save is reached the way a person reaches it.
+    await tester.ensureVisible(find.text('Save the grant'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save the grant'));
     await tester.pumpAndSettle();
 

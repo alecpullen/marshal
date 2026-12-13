@@ -102,6 +102,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('On'), findsNWidgets(2));
 
+    // The editor scrolls: the merge and complete section sits below these
+    // capabilities now, so save is reached the way a person reaches it.
+    await tester.ensureVisible(find.text('Save the grant'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save the grant'));
     await tester.pumpAndSettle();
 
@@ -166,6 +170,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('On'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Save the grant'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save the grant'));
     await tester.pumpAndSettle();
 

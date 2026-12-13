@@ -57,6 +57,11 @@ readonly parallel_packages_limit=${CI_GO_PARALLELISM:-4}
 # slower suite. Measured on a 4-vCPU emulation of the hosted runner; see
 # docs/testing-ci-audit.md.
 serial_packages=(
+	# A real daemon child per test, whose viewer turns are timed against a
+	# fixture provider. Beside the whole suite on four CPUs it lost a file
+	# watcher event once and read a cancelled request's body as a provider
+	# failure once, two of ten runs, both here — so it runs alone. About 18s.
+	./test/daemon
 )
 
 # The header comment is the help text: print it up to the first line that is not

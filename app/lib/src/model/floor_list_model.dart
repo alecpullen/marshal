@@ -1,0 +1,715 @@
+// The Floor's attention list (floor-attention spec D1, D3, D4, D9): every work
+// item the Floor lists, grouped by who has the next move rather than by stage,
+// with the time each has waited and one line about what the factory is doing.
+//
+// Nothing here reads history prose or guesses a time from a gap between
+// timestamps: who an item waits on, and since when, is what the bridge derived
+// (legibility principle 2). An item whose party the bridge did not serve falls
+// back to the thread's own status and carries no age at all.
+
+import 'package:flutter/foundation.dart';
+
+import '../client/contract.g.dart';
+import 'floor_model.dart' show FloorOrderSummary;
+import 'thread_ref.dart';
+import 'work_item_model.dart'
+    show Stage, completionReceiptOf, isNeedDecision, lastActiveOfItem;
+
+/// How the Floor's attention list is grouped (D4).
+enum FloorGrouping { waitingOn, programme, stage }
+
+/// Who has an item's next move, as a group of the attention list (D3).
+enum FloorWaitGroup { you, working, checks, queued, merged }
+
+/// One row of the attention list: a work item, the group it belongs to, and
+/// the three lines the row draws.
+@immutable
+class FloorListRow {
+  const FloorListRow({
+    required this.order,
+    required this.group,
+    required this.forLabel,
+    required this.nowLine,
+    required this.programmeLine,
+    this.action,
+    this.since,
+  });
+
+  final FloorOrderSummary order;
+  final FloorWaitGroup group;
+
+  /// How long the item has waited on [group], e.g. "8h 23m", or a merge time.
+  /// Empty when the bridge served no time: an age is never guessed.
+  final String forLabel;
+
+  /// What the item is doing now, in one line.
+  final String nowLine;
+
+  /// `"<programme> · <n of m> · #<pr>"`, parts left out when unknown.
+  final String programmeLine;
+
+  /// The row's primary action, only for items waiting on you: "Answer",
+  /// "Review plans", "Retry"…
+  final String? action;
+
+  /// When the item began waiting on [group], when the bridge said.
+  final DateTime? since;
+}
+
+/// One group of the attention list: its heading, its rows, and — for a
+/// programme — what the submission as a whole is doing.
+@immutable
+class FloorListGroup {
+  const FloorListGroup({
+    required this.key,
+    required this.title,
+    required this.rows,
+    this.blockerLine,
+    this.progress = const [],
+    this.mergedLine,
+  });
+
+  /// A stable key for folding: "you", "queued", `programme:<id>`,
+  /// `stage:plan` and so on.
+  final String key;
+  final String title;
+  final List<FloorListRow> rows;
+
+  /// For a programme: "Blocked on you: …", when it is.
+  final String? blockerLine;
+
+  /// For a programme: one entry per member, in order, for the progress bar.
+  final List<ThreadStatus> progress;
+
+  /// For a programme: "{merged} of {size} merged".
+  final String? mergedLine;
+
+  /// How many items the group holds.
+  int get count => rows.length;
+}
+
+/// The Floor's one health line (D9): whether the factory is running, how much
+/// of it is busy, and how much item time has been lost.
+@immutable
+class FloorHealthLine {
+  const FloorHealthLine({
+    required this.scheduler,
+    required this.lostNow,
+    required this.lanesBusy,
+    required this.lanes,
+    required this.lostRecent,
+  });
+
+  /// The scheduler's word: "running", "waiting" or "stopped", or "unknown"
+  /// when the bridge served no health at all. An absent answer is never drawn
+  /// as health, exactly as the Factory health block does not.
+  final String scheduler;
+
+  final int lanesBusy;
+  final int lanes;
+
+  /// Items whose current span is lost.
+  final int lostNow;
+
+  /// Time lost over the last twelve hours, as far as it has been read. It is
+  /// zero until a caller has read the item timelines, and the line leaves the
+  /// phrase out rather than printing a number nobody measured.
+  final Duration lostRecent;
+
+  /// Whether the bridge said anything about its scheduler.
+  bool get schedulerKnown => scheduler != 'unknown';
+
+  /// Whether lost time over the window is known, so the line may name it.
+  bool get hasLostRecent => lostRecent > Duration.zero;
+}
+
+/// Where this device keeps the list's grouping and its folded groups.
+const floorGroupingPreference = 'floor.grouping';
+const floorFoldedPreference = 'floor.folded';
+
+/// The grouping [name] names, or the default (Waiting on) when it names none:
+/// a value written by another version opens on the default rather than
+/// failing.
+FloorGrouping floorGroupingOf(String? name) {
+  for (final value in FloorGrouping.values) {
+    if (value.name == name) return value;
+  }
+  return FloorGrouping.waitingOn;
+}
+
+/// The folded groups as one preference value.
+String floorFoldedValue(Iterable<String> keys) => keys.toSet().join(',');
+
+/// The folded groups a stored [value] holds.
+Set<String> floorFoldedOf(String? value) {
+  if (value == null) return <String>{};
+  return {
+    for (final key in value.split(','))
+      if (key.trim().isNotEmpty) key.trim(),
+  };
+}
+
+/// The groups a list starts folded (D10): the queued and the merged ones at
+/// every width, and on a narrow list the programmes that block nobody.
+///
+/// A folded group is still counted in its heading, so the first screen is about
+/// what needs the person rather than about how much there is.
+Set<String> defaultFloorFolded(
+  List<FloorListGroup> groups, {
+  required bool narrow,
+}) {
+  return {
+    for (final group in groups)
+      if (_foldsByDefault(group, narrow: narrow)) group.key,
+  };
+}
+
+bool _foldsByDefault(FloorListGroup group, {required bool narrow}) {
+  if (group.key == floorQueuedGroupKey ||
+      group.key == floorMergedGroupKey ||
+      group.key == floorStageQueuedGroupKey ||
+      group.key == floorStageMergedGroupKey) {
+    return true;
+  }
+  if (narrow && group.key.startsWith(programmeKeyPrefix)) {
+    final blocked = (group.blockerLine ?? '').trim().isNotEmpty;
+    return !blocked;
+  }
+  return false;
+}
+
+/// The keys the Waiting on grouping gives its groups, and the prefix a
+/// programme's key carries.
+const floorYouGroupKey = 'you';
+const floorWorkingGroupKey = 'working';
+const floorChecksGroupKey = 'checks';
+const floorQueuedGroupKey = 'queued';
+const floorMergedGroupKey = 'merged';
+const programmeKeyPrefix = 'programme:';
+const otherWorkGroupKey = 'other';
+const stageKeyPrefix = 'stage:';
+const floorStageQueuedGroupKey = 'stage:queued';
+const floorStageMergedGroupKey = 'stage:merged';
+
+/// The Floor's orders and statuses as the attention list's groups.
+///
+/// [statuses] is what each host's bridge derived, keyed by host and item id; an
+/// item it does not name falls back to the thread's own status and carries no
+/// age. [now] is what an age is measured against.
+List<FloorListGroup> floorListGroups(
+  List<FloorOrderSummary> orders,
+  Map<(String, String), FactoryItemStatus> statuses,
+  FloorGrouping grouping,
+  DateTime now,
+) {
+  final rows = _rows(orders, statuses, now);
+  return switch (grouping) {
+    FloorGrouping.waitingOn => _byWaitingOn(rows),
+    FloorGrouping.programme => _byProgramme(rows),
+    FloorGrouping.stage => _byStage(rows),
+  };
+}
+
+/// The Floor's one health line (D9).
+///
+/// [scheduler] is the word the bridge serves for the host the Floor reads, or
+/// null when it served no health at all — an older bridge — which reads as
+/// "unknown" rather than as a healthy factory. [lanes] and [held] are the
+/// queue's lane count and how many an item holds now, and [lostRecent] is the
+/// lost time a caller has already summed from the item timelines; it stays
+/// zero until something has read them.
+FloorHealthLine floorHealthLine({
+  String? scheduler,
+  List<FloorOrderSummary> orders = const [],
+  Map<(String, String), FactoryItemStatus> statuses = const {},
+  int lanes = 0,
+  int held = 0,
+  Duration lostRecent = Duration.zero,
+}) {
+  final word = (scheduler ?? '').trim();
+  return FloorHealthLine(
+    scheduler: const {'running', 'waiting', 'stopped'}.contains(word)
+        ? word
+        : 'unknown',
+    lostNow: orders.where(_isLostNow).length,
+    lanesBusy: held,
+    lanes: lanes,
+    lostRecent: lostRecent,
+  );
+}
+
+/// Whether the item's current span is one the factory could not account for:
+/// its last effect has an uncertain outcome, or it waits on a recovery
+/// decision.
+bool _isLostNow(FloorOrderSummary order) {
+  final item = order.item;
+  if (item.decision?.kind == 'recovery') return true;
+  if (item.effects.isEmpty) return false;
+  return item.effects.last.status == 'uncertain';
+}
+
+/// Every row the list can draw, in the order the Floor gave them.
+List<FloorListRow> _rows(
+  List<FloorOrderSummary> orders,
+  Map<(String, String), FactoryItemStatus> statuses,
+  DateTime now,
+) {
+  final titles = <String, String>{
+    for (final order in orders) order.item.id: _titleOf(order),
+  };
+  final rows = <FloorListRow>[];
+  for (final order in orders) {
+    final status = statuses[(order.host, order.item.id)];
+    final merged = _isMerged(order.item);
+    final mergedAt = merged ? _mergedAt(order.item) : null;
+    final today = merged && mergedAt != null && _isToday(mergedAt, now);
+    final group = _waitGroupOf(
+      order,
+      status,
+      merged: merged,
+      mergedToday: today,
+    );
+    // An item the bridge has nothing to say about, that is not merged today,
+    // is left out: the list says who has the next move, and it does not know.
+    if (group == null) continue;
+    final since = group == FloorWaitGroup.merged ? mergedAt : _sinceOf(status);
+    rows.add(
+      FloorListRow(
+        order: order,
+        group: group,
+        forLabel: _forLabel(group, since, now),
+        nowLine: _nowLine(order, status, group, titles),
+        programmeLine: _programmeLine(order),
+        action: group == FloorWaitGroup.you ? _actionOf(order.item) : null,
+        since: since,
+      ),
+    );
+  }
+  return rows;
+}
+
+String _titleOf(FloorOrderSummary order) {
+  final title = order.item.title.trim();
+  return title.isEmpty ? order.item.id : title;
+}
+
+/// Who has [order]'s next move, as a group, or null when the list leaves it
+/// out.
+FloorWaitGroup? _waitGroupOf(
+  FloorOrderSummary order,
+  FactoryItemStatus? status, {
+  required bool merged,
+  required bool mergedToday,
+}) {
+  final waiting = (status?.waitingOn ?? '').trim();
+  if (waiting.isEmpty) {
+    // No status: the thread's own status says who has the move, and the row
+    // carries no time — the bridge never said when it started.
+    if (merged) return mergedToday ? FloorWaitGroup.merged : null;
+    return switch (order.status) {
+      ThreadStatus.needsYou => FloorWaitGroup.you,
+      ThreadStatus.running => FloorWaitGroup.working,
+      _ => FloorWaitGroup.queued,
+    };
+  }
+  if (waiting == 'none') {
+    // Merged, closed or draft: the list shows today's merges and nothing else.
+    return merged && mergedToday ? FloorWaitGroup.merged : null;
+  }
+  return switch (waiting) {
+    'person' => FloorWaitGroup.you,
+    'worker' => FloorWaitGroup.working,
+    // D3 puts a forge the factory cannot read in Waiting on checks: the item
+    // is waiting on the forge's answer like it waits on CI's.
+    'checks' || 'forge' => FloorWaitGroup.checks,
+    'need' || 'lane' => FloorWaitGroup.queued,
+    // A party a newer bridge named is shown as waiting on the scheduler rather
+    // than dropped: an item that vanished would be work nobody can see.
+    _ => merged && mergedToday ? FloorWaitGroup.merged : FloorWaitGroup.queued,
+  };
+}
+
+/// When [status] says the item began waiting on its party, or null when it
+/// said nothing: the bridge's zero time and an unreadable one are both "not
+/// known", never "just now".
+DateTime? _sinceOf(FactoryItemStatus? status) {
+  final raw = (status?.waitingSince ?? '').trim();
+  if (raw.isEmpty) return null;
+  final at = DateTime.tryParse(raw);
+  if (at == null) return null;
+  if (at.year <= 1) return null;
+  return at;
+}
+
+/// Whether [item] is merged: its merge batch completed, its pull request
+/// merged, or its receipt says so.
+bool _isMerged(FactoryItem item) {
+  final receipt = completionReceiptOf(item);
+  if (receipt != null) return receipt.merged;
+  return item.pRs.any((pr) => pr.state == 'merged');
+}
+
+/// When [item] merged, as far as its record says: the completion's own time,
+/// else when the item last changed.
+DateTime _mergedAt(FactoryItem item) {
+  DateTime? latest;
+  for (final record in item.completion?.records ?? const []) {
+    final at = DateTime.tryParse(record.at);
+    if (at == null) continue;
+    if (latest == null || at.isAfter(latest)) latest = at;
+  }
+  return latest ?? lastActiveOfItem(item);
+}
+
+/// Whether [at] is on [now]'s own day: "today" is midnight in the clock the
+/// screen is drawn against, so a test that pins the clock pins the window.
+bool _isToday(DateTime at, DateTime now) {
+  final zone = now.isUtc ? at.toUtc() : at.toLocal();
+  final midnight = now.isUtc
+      ? DateTime.utc(now.year, now.month, now.day)
+      : DateTime(now.year, now.month, now.day);
+  return !zone.isBefore(midnight);
+}
+
+/// How long the item has waited, in the design system's words: "45m",
+/// "8h 23m", and "2d" once it is past two days.
+String _forLabel(FloorWaitGroup group, DateTime? since, DateTime now) {
+  if (group == FloorWaitGroup.merged) {
+    return since == null ? '' : _clockLabel(since);
+  }
+  if (since == null) return '';
+  final waited = now.difference(since);
+  if (waited.inMinutes < 1) return 'now';
+  if (waited.inHours < 1) return '${waited.inMinutes}m';
+  if (waited.inHours < 48) {
+    final minutes = waited.inMinutes.remainder(60);
+    return minutes == 0
+        ? '${waited.inHours}h'
+        : '${waited.inHours}h ${minutes}m';
+  }
+  return '${waited.inDays}d';
+}
+
+/// The wall clock of [at], "HH:mm", as the item's own record states it.
+String _clockLabel(DateTime at) {
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${two(at.hour)}:${two(at.minute)}';
+}
+
+/// One line about what the item is doing now (D3).
+String _nowLine(
+  FloorOrderSummary order,
+  FactoryItemStatus? status,
+  FloorWaitGroup group,
+  Map<String, String> titles,
+) {
+  final item = order.item;
+  switch (group) {
+    case FloorWaitGroup.you:
+      final decision = item.decision;
+      final question = _firstLine(decision?.question ?? '');
+      if (question.isNotEmpty) return question;
+      final reason = _firstLine(decision?.reason ?? '');
+      if (reason.isNotEmpty) return reason;
+      return 'Waits for you';
+    case FloorWaitGroup.working:
+      // The worker's last activity, as the card already words it.
+      final summary = _firstLine(order.summaryLabel);
+      return summary.isEmpty ? 'A worker is running' : summary;
+    case FloorWaitGroup.queued:
+      if ((order.item.state) == 'draft') return 'Waits for its plan approval';
+      final needs = item.needs ?? const <String>[];
+      if (needs.isEmpty) return 'Waits for a free lane';
+      final title = titles[needs.first];
+      return title == null
+          ? 'Waits for a free lane'
+          : 'Waits for ${_lower(title)}';
+    case FloorWaitGroup.checks:
+      // A forge the factory cannot read says so, and says it in D3's words:
+      // "GitHub unreachable" is the item's Now, not an empty checks line.
+      if (_forgeCannotRead(order, status)) {
+        return "GitHub can't be read; the factory retries";
+      }
+      final words = _firstLine(order.summaryLabel);
+      return words.isEmpty ? 'Waits for checks' : words;
+    case FloorWaitGroup.merged:
+      final receipt = completionReceiptOf(item);
+      if (receipt != null) return receipt.title;
+      final pr = item.pRs.where((pr) => pr.state == 'merged').lastOrNull;
+      return pr == null ? 'Merged' : 'Merged #${pr.number}';
+  }
+}
+
+/// Whether the factory cannot read the forge for [item], so its row says so
+/// rather than claiming the checks are pending.
+///
+/// The bridge's own status is what says it (D2's `forge`), so the row never
+/// infers an outage from prose; a status-less order falls back to the summary
+/// the card already carries.
+bool _forgeCannotRead(FloorOrderSummary order, FactoryItemStatus? status) {
+  if ((status?.waitingOn ?? '').trim() == 'forge') return true;
+  return order.summaryLabel.toLowerCase().contains('github');
+}
+
+String _firstLine(String text) {
+  for (final line in text.split('\n')) {
+    final trimmed = line.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+  }
+  return '';
+}
+
+/// A title that reads inside a sentence: "Waits for the queue view".
+String _lower(String title) =>
+    title.isEmpty ? title : title[0].toLowerCase() + title.substring(1);
+
+/// `"<programme> · <n of m> · #<pr>"`, parts left out when unknown.
+String _programmeLine(FloorOrderSummary order) {
+  final parts = <String>[];
+  final submission = order.item.submission;
+  if (submission != null) {
+    final title = submission.title.trim();
+    if (title.isNotEmpty) parts.add(title);
+    if (submission.size > 0) {
+      parts.add('${submission.position} of ${submission.size}');
+    }
+  }
+  final prs = order.item.pRs;
+  if (prs.isNotEmpty) parts.add('#${prs.last.number}');
+  return parts.join(' · ');
+}
+
+/// The row's one primary action, for an item waiting on you (D3).
+String _actionOf(FactoryItem item) {
+  if (item.state == 'draft') return 'Review plans';
+  final decision = item.decision;
+  if (decision == null) return 'Open';
+  if (decision.kind == 'question') return 'Answer';
+  if (_retryable(decision.kind)) return 'Retry';
+  return 'Open';
+}
+
+/// Whether a stop of [kind] is answered by a retry: a question is answered, a
+/// delivery choice cannot be answered by this build, a wait is waited on, a
+/// recovery is read again, and a need is dropped.
+bool _retryable(String kind) => switch (kind) {
+  'question' || 'ci_wait' || 'delivery_decision' || 'recovery' => false,
+  final other => !isNeedDecision(other),
+};
+
+/// The Waiting on grouping (D3): you, agents working, checks, queued, merged.
+List<FloorListGroup> _byWaitingOn(List<FloorListRow> rows) {
+  const headings = [
+    (FloorWaitGroup.you, floorYouGroupKey, 'Waiting on you'),
+    (FloorWaitGroup.working, floorWorkingGroupKey, 'Agents working'),
+    (FloorWaitGroup.checks, floorChecksGroupKey, 'Waiting on checks'),
+    (FloorWaitGroup.queued, floorQueuedGroupKey, 'Queued'),
+    (FloorWaitGroup.merged, floorMergedGroupKey, 'Merged today'),
+  ];
+  return [
+    for (final (group, key, title) in headings)
+      ..._groupOf(rows, group, key, title),
+  ];
+}
+
+/// One Waiting on group, or nothing when no row belongs to it.
+List<FloorListGroup> _groupOf(
+  List<FloorListRow> rows,
+  FloorWaitGroup group,
+  String key,
+  String title,
+) {
+  final ordered = _ordered(rows.where((row) => row.group == group));
+  if (ordered.isEmpty) return const [];
+  return [FloorListGroup(key: key, title: title, rows: ordered)];
+}
+
+/// The rows of one group, in the order its kind is read in: the oldest wait
+/// first, the queue's own rank for a queued item, and the newest merge first.
+List<FloorListRow> _ordered(Iterable<FloorListRow> rows) {
+  final list = rows.toList();
+  if (list.isEmpty) return list;
+  switch (list.first.group) {
+    case FloorWaitGroup.queued:
+      list.sort((a, b) {
+        final byRank = compareQueueRank(a.order, b.order);
+        if (byRank != 0) return byRank;
+        return a.order.item.id.compareTo(b.order.item.id);
+      });
+    case FloorWaitGroup.merged:
+      list.sort((a, b) {
+        final at = a.since;
+        final bt = b.since;
+        if (at != null && bt != null && at != bt) return bt.compareTo(at);
+        if (at == null && bt != null) return 1;
+        if (at != null && bt == null) return -1;
+        return a.order.item.id.compareTo(b.order.item.id);
+      });
+    case FloorWaitGroup.you || FloorWaitGroup.working || FloorWaitGroup.checks:
+      list.sort((a, b) {
+        final at = a.since;
+        final bt = b.since;
+        // An item with no time cannot be said to be the longest wait: it goes
+        // after the ones that can.
+        if (at != null && bt != null && at != bt) return at.compareTo(bt);
+        if (at == null && bt != null) return 1;
+        if (at != null && bt == null) return -1;
+        return a.order.item.id.compareTo(b.order.item.id);
+      });
+  }
+  return list;
+}
+
+/// The queue's own order between two items: the rank the scheduler holds, and
+/// — for an item without one — approved time and id, exactly as the contract
+/// documents.
+int compareQueueRank(FloorOrderSummary a, FloorOrderSummary b) {
+  final ar = a.item.rank;
+  final br = b.item.rank;
+  if (ar != null && br != null) {
+    final byRank = ar.compareTo(br);
+    if (byRank != 0) return byRank;
+  } else if (ar != null) {
+    return -1;
+  } else if (br != null) {
+    return 1;
+  }
+  final byApproved = a.item.approvedAt.compareTo(b.item.approvedAt);
+  if (byApproved != 0) return byApproved;
+  return a.item.id.compareTo(b.item.id);
+}
+
+/// The Programme grouping (D4): one group per submission, named by its title,
+/// in the order the queue ranks each one's first open item; items with no
+/// submission last, in *Other work items*.
+List<FloorListGroup> _byProgramme(List<FloorListRow> rows) {
+  final bySubmission = <String, List<FloorListRow>>{};
+  final other = <FloorListRow>[];
+  for (final row in rows) {
+    final submission = row.order.item.submission;
+    if (submission == null) {
+      other.add(row);
+      continue;
+    }
+    bySubmission.putIfAbsent(submission.id, () => []).add(row);
+  }
+
+  final groups = <({FloorListRow first, FloorListGroup group})>[];
+  for (final MapEntry(key: id, value: members) in bySubmission.entries) {
+    final ordered = [...members]
+      ..sort((a, b) {
+        final ap = a.order.item.submission?.position ?? 0;
+        final bp = b.order.item.submission?.position ?? 0;
+        if (ap != bp) return ap.compareTo(bp);
+        return a.order.item.id.compareTo(b.order.item.id);
+      });
+    final first = ordered.first;
+    final submission = first.order.item.submission!;
+    final merged = ordered.where(_isMergedRow).length;
+    groups.add((
+      first: first,
+      group: FloorListGroup(
+        key: '$programmeKeyPrefix$id',
+        title: submission.title.trim().isEmpty
+            ? 'A programme'
+            : submission.title.trim(),
+        rows: List.unmodifiable(ordered),
+        blockerLine: _blockerLineOf(ordered),
+        progress: List.unmodifiable([
+          for (final row in ordered) row.order.status,
+        ]),
+        mergedLine: '$merged of ${ordered.length} merged',
+      ),
+    ));
+  }
+  groups.sort((a, b) {
+    final byRank = compareQueueRank(a.first.order, b.first.order);
+    if (byRank != 0) return byRank;
+    return a.group.title.compareTo(b.group.title);
+  });
+
+  return [for (final group in groups) group.group, ..._otherWork(other)];
+}
+
+/// The items with no submission, as the last group of the Programme grouping.
+List<FloorListGroup> _otherWork(List<FloorListRow> rows) {
+  final ordered = _orderedByRank(rows);
+  if (ordered.isEmpty) return const [];
+  return [
+    FloorListGroup(
+      key: otherWorkGroupKey,
+      title: 'Other work items',
+      rows: ordered,
+    ),
+  ];
+}
+
+List<FloorListRow> _orderedByRank(List<FloorListRow> rows) {
+  final ordered = [...rows]
+    ..sort((a, b) {
+      final byRank = compareQueueRank(a.order, b.order);
+      if (byRank != 0) return byRank;
+      return a.order.item.id.compareTo(b.order.item.id);
+    });
+  return ordered;
+}
+
+bool _isMergedRow(FloorListRow row) => _isMerged(row.order.item);
+
+/// `"Blocked on you: <title> holds <n> more"`, when a member of the programme
+/// waits on a person and other members need it (D4).
+String? _blockerLineOf(List<FloorListRow> members) {
+  for (final row in members) {
+    if (row.group != FloorWaitGroup.you) continue;
+    final id = row.order.item.id;
+    final held = members
+        .where((other) => (other.order.item.needs ?? const []).contains(id))
+        .length;
+    if (held == 0) continue;
+    final title = _titleOf(row.order);
+    return held == 1
+        ? 'Blocked on you: $title holds 1 more'
+        : 'Blocked on you: $title holds $held more';
+  }
+  return null;
+}
+
+/// The Stage grouping (D4): the old assembly line as groups, then the queue
+/// and today's merges.
+List<FloorListGroup> _byStage(List<FloorListRow> rows) {
+  const labels = {
+    Stage.plan: 'Plan',
+    Stage.implement: 'Implement',
+    Stage.checks: 'Checks',
+    Stage.review: 'Review',
+    Stage.ready: 'Ready',
+  };
+  final groups = <FloorListGroup>[];
+  for (final stage in Stage.values) {
+    final members = _ordered(
+      rows.where(
+        (row) =>
+            row.group != FloorWaitGroup.queued &&
+            row.group != FloorWaitGroup.merged &&
+            row.order.stage == stage,
+      ),
+    );
+    if (members.isEmpty) continue;
+    groups.add(
+      FloorListGroup(
+        key: '$stageKeyPrefix${stage.name}',
+        title: labels[stage]!,
+        rows: members,
+      ),
+    );
+  }
+  for (final (key, title, group) in [
+    (floorStageQueuedGroupKey, 'Queued', FloorWaitGroup.queued),
+    (floorStageMergedGroupKey, 'Merged today', FloorWaitGroup.merged),
+  ]) {
+    final members = _ordered(rows.where((row) => row.group == group));
+    if (members.isEmpty) continue;
+    groups.add(FloorListGroup(key: key, title: title, rows: members));
+  }
+  return groups;
+}

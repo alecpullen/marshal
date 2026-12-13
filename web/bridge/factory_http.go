@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // FactoryAPI keeps HTTP transport separate from the durable controller.
@@ -1114,6 +1116,28 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		w.Header().Set("ETag", `"`+etag+`"`)
 		writeJSON(w, 200, controller.factoryHostSettingsState(settings, etag))
+	})
+	// A bulk route change re-points the named model routes on every item in
+	// flight, one durable write per item and one result per item (spec D3). It
+	// is not a transaction: an item that cannot be written is refused on its
+	// own and the rest still change. An invalid route changes nothing, because
+	// validation runs before the first write.
+	s.mux.HandleFunc("POST /api/factory/routes", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body contract.FactoryRouteChangeRequest
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		result, err := concrete.changeFactoryRoutes(r.Context(), body)
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		writeJSON(w, 200, result)
 	})
 }
 func factoryDecode(w http.ResponseWriter, r *http.Request, dst any) bool {

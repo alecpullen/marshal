@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // factoryMCPFixture is one factory service with an MCP client holding a grant
@@ -1766,5 +1768,170 @@ func TestFactoryHTTPAccept(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// routesRoute posts one body to POST /api/factory/routes and answers the
+// recorder, so a case reads the status and the body exactly as a client does.
+// The body is sent as raw JSON: a request that is not a well-formed object is
+// one of the things these tests are about.
+func routesRoute(t *testing.T, f *factoryDefaultsFixture, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := testJSONRequest(http.MethodPost, "/api/factory/routes", body)
+	for k, v := range f.headers() {
+		req.Header.Set(k, v)
+	}
+	f.srv.ServeHTTP(rec, req)
+	return rec
+}
+
+// routesRefusal reads a refused route change's code, failing when the answer was
+// not a refusal carrying one.
+func routesRefusal(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body struct {
+		Code string `json:"code"`
+	}
+	decodeBody(t, rec, &body)
+	if body.Code == "" {
+		t.Fatalf("a refusal carries no code: %s", rec.Body.String())
+	}
+	return body.Code
+}
+
+// TestFactoryRoutesHTTPRejectsEmptyRoutes: a request naming no role changes
+// nothing and is refused as invalid input, because "routes: {}" states no
+// change at all rather than an empty one to apply.
+func TestFactoryRoutesHTTPRejectsEmptyRoutes(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	item := routeChangeItem(t, f, f.root, "create-1", nil)
+
+	rec := routesRoute(t, f, `{"requestId":"routes-1","routes":{}}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty routes: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if code := routesRefusal(t, rec); code != "invalid_input" {
+		t.Fatalf("code = %q, want invalid_input", code)
+	}
+	// The refusal wrote nothing: the item keeps its one approval and its
+	// version.
+	saved, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Version != item.Version || len(saved.Approvals) != 1 {
+		t.Fatalf("an empty request wrote the item: version %d, %d approvals", saved.Version, len(saved.Approvals))
+	}
+}
+
+// TestFactoryRoutesHTTPRejectsUnknownField: the body is decoded strictly, so a
+// client that misspells a field learns that it did instead of having the field
+// silently dropped and the request applied without it.
+func TestFactoryRoutesHTTPRejectsUnknownField(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	routeChangeItem(t, f, f.root, "create-1", nil)
+
+	rec := routesRoute(t, f, `{"requestId":"routes-1","routes":{"reviewer":{"model":"test/alternate"}},"reviewerRoutes":{}}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if code := routesRefusal(t, rec); code != "invalid_input" {
+		t.Fatalf("code = %q, want invalid_input", code)
+	}
+}
+
+// TestFactoryRoutesHTTPRejectsTrailingJSON: one request is one JSON document,
+// so a second document after the first is a malformed body rather than a
+// second application.
+func TestFactoryRoutesHTTPRejectsTrailingJSON(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	routeChangeItem(t, f, f.root, "create-1", nil)
+
+	rec := routesRoute(t, f, `{"requestId":"routes-1","routes":{"reviewer":{"model":"test/alternate"}}}{}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("trailing JSON: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if code := routesRefusal(t, rec); code != "invalid_input" {
+		t.Fatalf("code = %q, want invalid_input", code)
+	}
+}
+
+// TestFactoryRoutesHTTPAnswersCounts: a valid request answers the four counts
+// and one entry per in-scope item, journalling the new revision on each it
+// changed.
+func TestFactoryRoutesHTTPAnswersCounts(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	first := routeChangeItem(t, f, f.root, "create-1", nil)
+	second := routeChangeItem(t, f, f.root, "create-2", nil)
+
+	rec := routesRoute(t, f, `{"requestId":"routes-1","reason":"the reviewer model stalls","routes":{"reviewer":{"model":"test/alternate"}}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("routes: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var res contract.FactoryRouteChangeResult
+	decodeBody(t, rec, &res)
+	if res.Changed != 2 || res.Unchanged != 0 || res.Skipped != 0 || res.Refused != 0 {
+		t.Fatalf("counts = %+v, want two changed", res)
+	}
+	if len(res.Results) != 2 {
+		t.Fatalf("results = %+v, want one entry per item", res.Results)
+	}
+	for _, want := range []FactoryItem{first, second} {
+		entry := routeChangeOf(t, res, want.ID)
+		if entry.Outcome != contract.FactoryRouteChanged || entry.Revision != 2 {
+			t.Fatalf("entry for %s = %+v, want changed at revision 2", want.ID, entry)
+		}
+		if len(entry.Roles) != 1 || entry.Roles[0] != (contract.FactoryRouteRoleChange{Role: "reviewer", From: "test/model", To: "test/alternate"}) {
+			t.Fatalf("roles for %s = %+v, want the reviewer's move", want.ID, entry.Roles)
+		}
+		// The route the HTTP request named is the one the item now reads.
+		saved, err := f.store.Get(want.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := saved.Approvals[len(saved.Approvals)-1]
+		if string(last.Config.ReviewerRouting) != `{"model":"test/alternate"}` {
+			t.Fatalf("reviewer route after the change = %s", last.Config.ReviewerRouting)
+		}
+	}
+}
+
+// TestFactoryRoutesHTTPRejectsAnInvalidRoute pins the two refusals the route
+// value itself can carry, and that neither writes: an uncanonical model is the
+// configuration refusal (422 unsupported, via errFactoryConfig), while a role
+// sent as JSON null is invalid input (400 invalid_input), because null is not a
+// route and reading it as "leave it alone" would make the intent ambiguous.
+func TestFactoryRoutesHTTPRejectsAnInvalidRoute(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	item := routeChangeItem(t, f, f.root, "create-1", nil)
+
+	unrunnable := routesRoute(t, f, `{"requestId":"routes-1","routes":{"reviewer":{"model":"ollama/none"}}}`)
+	if unrunnable.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid route: status %d, body %s", unrunnable.Code, unrunnable.Body.String())
+	}
+	if code := routesRefusal(t, unrunnable); code != "unsupported" {
+		t.Fatalf("code = %q, want unsupported", code)
+	}
+
+	nullRole := routesRoute(t, f, `{"requestId":"routes-2","routes":{"reviewer":null}}`)
+	if nullRole.Code != http.StatusBadRequest {
+		t.Fatalf("null role: status %d, body %s", nullRole.Code, nullRole.Body.String())
+	}
+	if code := routesRefusal(t, nullRole); code != "invalid_input" {
+		t.Fatalf("code = %q, want invalid_input", code)
+	}
+
+	// Neither refusal wrote anything: an invalid route changes nothing, which is
+	// what validating before the first write buys.
+	saved, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Version != item.Version || len(saved.Approvals) != 1 {
+		t.Fatalf("a refused route wrote the item: version %d, %d approvals", saved.Version, len(saved.Approvals))
+	}
+	if string(saved.Approvals[0].Config.ReviewerRouting) != `{"model":"test/model"}` {
+		t.Fatalf("a refused route moved the reviewer: %s", saved.Approvals[0].Config.ReviewerRouting)
 	}
 }

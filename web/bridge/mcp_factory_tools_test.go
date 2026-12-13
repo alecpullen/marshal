@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -2959,6 +2961,82 @@ func TestMCPFactoryAccept(t *testing.T) {
 	for _, r := range refused.Rounds {
 		if r.Acceptance != nil {
 			t.Fatalf("a refused acceptance was journalled: %+v", r.Acceptance)
+		}
+	}
+}
+
+// TestFactoryActSetRoutesMatchesHTTP proves the host-scoped action and the HTTP
+// route are one implementation: the same request sent through each surface
+// answers the same result object, down to the counts and the roles that moved.
+func TestFactoryActSetRoutesMatchesHTTP(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, operateGrant(factoryAuthorityStanding))
+	overHTTP := routeChangeItem(t, f.factoryDefaultsFixture, f.root, "create-http", nil)
+	overMCP := routeChangeItem(t, f.factoryDefaultsFixture, f.root, "create-mcp", nil)
+
+	// One request, sent through each surface: only the item it names differs, so
+	// the two answers may differ only in the id they report.
+	request := func(requestID, itemID string) map[string]any {
+		return map[string]any{
+			"requestId": requestID,
+			"reason":    "the reviewer model stalls",
+			"routes":    map[string]any{"reviewer": map[string]any{"model": "test/alternate"}},
+			"itemIds":   []string{itemID},
+		}
+	}
+	rec := doReq(t, f.srv, http.MethodPost, "/api/factory/routes", request("routes-http", overHTTP.ID), f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the route answered %d %s", rec.Code, rec.Body.String())
+	}
+	var overHTTPResult map[string]any
+	decodeBody(t, rec, &overHTTPResult)
+
+	args := request("routes-mcp", overMCP.ID)
+	args["projectId"] = f.projectID
+	args["action"] = "set_routes"
+	overMCPResult := factoryToolOK(t, f.srv, f.token, factoryToolAct, args)
+
+	// The item each surface reported is its own, so it is cleared before the two
+	// answers are compared: everything else is the operation's answer. The
+	// entries are ordered by their item's id, which the two fixtures draw at
+	// random, so the comparison sorts them by what they report.
+	shape := func(value map[string]any) string {
+		t.Helper()
+		results, _ := value["results"].([]any)
+		for _, entry := range results {
+			if result, ok := entry.(map[string]any); ok {
+				delete(result, "itemId")
+			}
+		}
+		sort.Slice(results, func(a, b int) bool {
+			left, right := results[a].(map[string]any), results[b].(map[string]any)
+			if outcome, _ := left["outcome"].(string); outcome != right["outcome"] {
+				other, _ := right["outcome"].(string)
+				return outcome < other
+			}
+			return false
+		})
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("marshal the result: %v", err)
+		}
+		return string(raw)
+	}
+	if got, want := shape(overMCPResult), shape(overHTTPResult); got != want {
+		t.Fatalf("the surfaces answered differently:\n MCP: %s\nHTTP: %s", got, want)
+	}
+	if changed, _ := overMCPResult["changed"].(float64); changed != 1 {
+		t.Fatalf("the action changed %v items, want one: %v", overMCPResult["changed"], overMCPResult)
+	}
+	// Both items really moved, so the parity above is two writes and not two
+	// reports of nothing.
+	for _, item := range []FactoryItem{overHTTP, overMCP} {
+		saved, err := f.store.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := saved.Approvals[len(saved.Approvals)-1]
+		if string(last.Config.ReviewerRouting) != `{"model":"test/alternate"}` {
+			t.Fatalf("item %s kept reviewer route %s", item.ID, last.Config.ReviewerRouting)
 		}
 	}
 }

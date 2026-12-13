@@ -54,6 +54,18 @@ func factoryIsRunControl(kind string) bool {
 	return false
 }
 
+// factoryIsHostAction reports whether a factory_act action is host-scoped
+// rather than item-scoped: it names no item, and it is not in
+// factoryActionKinds because that list is what one item admits, offered per
+// item by its status. A host-scoped kind therefore never appears there.
+func factoryIsHostAction(kind string) bool {
+	switch kind {
+	case "set_routes":
+		return true
+	}
+	return false
+}
+
 // factoryActionToolOf names the tool that runs a kind which is not a run
 // control, so a refusal can point at it instead of only saying no.
 func factoryActionToolOf(kind string) string {

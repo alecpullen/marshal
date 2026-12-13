@@ -426,3 +426,20 @@ func TestStartupBarrierHoldsCoordinatorWorker(t *testing.T) {
 		}
 	})
 }
+
+// TestStartupBarrierOpensChecksFleetClosure proves that a worker released
+// while its fleet is closing cannot take a pass. When both channels are ready,
+// a bare select is a coin flip; the helper must re-check done after the
+// barrier opens and refuse the pass.
+func TestStartupBarrierOpensChecksFleetClosure(t *testing.T) {
+	const attempts = 64
+	for i := 0; i < attempts; i++ {
+		barrier := make(chan struct{})
+		done := make(chan struct{})
+		close(barrier)
+		close(done)
+		if startupBarrierOpens(barrier, done) {
+			t.Fatalf("attempt %d: released barrier allowed a pass after the fleet closed", i)
+		}
+	}
+}

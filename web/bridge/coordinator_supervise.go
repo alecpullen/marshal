@@ -109,6 +109,28 @@ func (w *coordinatorWorker) wakeUp() {
 	}
 }
 
+// startupBarrierOpens reports whether the barrier opened before the worker's
+// fleet closed. Both channels can become ready together when recovery and
+// shutdown race, so the barrier case must re-check done before a pass starts.
+func startupBarrierOpens(barrier, done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return false
+	default:
+	}
+	select {
+	case <-barrier:
+		select {
+		case <-done:
+			return false
+		default:
+			return true
+		}
+	case <-done:
+		return false
+	}
+}
+
 // run is the loop: one pass at start-up, one on every wake, and one on each
 // tick, which is the backstop for anything no signal reported.
 func (w *coordinatorWorker) run(done <-chan struct{}) {
@@ -116,17 +138,8 @@ func (w *coordinatorWorker) run(done <-chan struct{}) {
 	// before that recovery has admitted work. The wake channel is buffered, so
 	// a host report that arrives while held is queued for the first pass after
 	// the barrier opens.
-	if barrier := w.srv.startupBarrier; barrier != nil {
-		select {
-		case <-done:
-			return
-		default:
-		}
-		select {
-		case <-barrier:
-		case <-done:
-			return
-		}
+	if barrier := w.srv.startupBarrier; barrier != nil && !startupBarrierOpens(barrier, done) {
+		return
 	}
 	observe := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*coordinatorWorkerInterval)

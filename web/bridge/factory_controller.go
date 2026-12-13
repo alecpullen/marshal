@@ -2797,12 +2797,20 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 // It reads the same next step factoryQueueLaneBlocked reads, and for the same
 // reason: a queued item's next step is the spawn AdvanceFactory derives for it,
 // so it can say what it is waiting for before its first tick has run.
+//
+// A started item whose last effect completed has no prepared step to read, but
+// the scheduler remembers when its derivation reached a spawn or a resume that
+// a partner's lane refused (notePartnerWait): it names every partner holding a
+// lane, for as long as that memory stands and one still does.
 func (c *FactoryController) factoryQueueNotAlongsideBlocked(i FactoryItem) []string {
 	next := i.State == "queued"
 	if e := factoryLastEffect(i); e != nil {
 		next = e.Status == "prepared" && factoryLaneEffects[e.Kind]
 	}
 	if !next {
+		if c.factoryPartnerWaited(i) {
+			return c.factoryNotAlongsideLaneHolders(i.ID)
+		}
 		return nil
 	}
 	if id := c.factoryNotAlongsideLaneHeld(i.ID); id != "" {
@@ -2880,6 +2888,26 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 		}
 	}
 	return ""
+}
+
+// factoryNotAlongsideLaneHolders is every item joined to itemID by a
+// not-alongside edge that holds a lane now, in the journal's order, or nil
+// when none does.
+func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []string {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	self, err := c.store.Get(itemID)
+	if err != nil {
+		return nil
+	}
+	var held []string
+	for _, other := range c.store.List() {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsLane(other) {
+			held = append(held, other.ID)
+		}
+	}
+	return held
 }
 
 // dispatchIfLaneFree dispatches a prepared effect, unless it is a spawn or a
@@ -3480,6 +3508,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			// pause lifts. It holds no lane and asks for none, so the lanes go
 			// to work on other providers (factory_lanes.go).
 			c.clearLaneWant(i.ID)
+			c.clearPartnerWait(i.ID)
 			return nil
 		}
 	}
@@ -3633,13 +3662,14 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	// A spawn or a resume needs a lane, and the lanes are rationed by priority
 	// (factory_lanes.go). The gate is asked only when the derivation reaches
 	// such a step, and it remembers why it refused.
-	var gated, countBlocked bool
+	var gated, countBlocked, partnerBlocked bool
 	laneGate := func() bool {
 		free := c.factoryLaneFree(i.ID)
-		if free && c.factoryNotAlongsideLaneHeld(i.ID) == "" {
+		partner := c.factoryNotAlongsideLaneHeld(i.ID) != ""
+		if free && !partner {
 			return true
 		}
-		gated, countBlocked = true, !free
+		gated, countBlocked, partnerBlocked = true, !free, partner
 		return false
 	}
 	next, e, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), laneGate)
@@ -3662,6 +3692,14 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		} else {
 			c.clearLaneWant(i.ID)
 		}
+		// A partner holding a lane is a reason of its own, and the queue
+		// names it: a started item whose last effect completed has nothing
+		// prepared to read it from (factoryQueueNotAlongsideBlocked).
+		if partnerBlocked {
+			c.notePartnerWait(i, next)
+		} else {
+			c.clearPartnerWait(i.ID)
+		}
 		if !factoryLaneStarted(i) || factorySameInSubstance(next, i) {
 			return nil
 		}
@@ -3669,11 +3707,13 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		return err
 	}
 	c.clearLaneWant(i.ID)
+	c.clearPartnerWait(i.ID)
 	if e == nil && reflect.DeepEqual(next, i) {
 		return nil
 	}
 	if e != nil && factoryLaneEffects[e.Kind] && c.factoryNotAlongsideLaneHeld(i.ID) != "" {
 		// A partner took a lane between the gate and here: the same rule.
+		c.notePartnerWait(i, next)
 		return nil
 	}
 	next, err = c.internalUpdate(i, "advance", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })

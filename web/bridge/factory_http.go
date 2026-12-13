@@ -1139,6 +1139,82 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, 200, result)
 	})
+	// A pause is a person's decision about the whole host, held beside the
+	// journal: no new step is prepared into dispatch while it is set, and work
+	// already in flight settles normally. It is not a settings edit, so it takes
+	// no If-Match — two people reaching for the same switch both mean it, and
+	// the last write is the one in force.
+	s.mux.HandleFunc("POST /api/factory/pause", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body factoryPauseBody
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		wasPaused := concrete.controller.factoryPause() != nil
+		state, err := concrete.controller.SetFactoryPause(true, body.By, body.Reason)
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		// A pause is a host fact, so it is audited here and never in an item's
+		// journal. A repeat of the same request records nothing: the switch is
+		// idempotent, and an audit line per retry would bury the one that
+		// mattered.
+		if !wasPaused {
+			concrete.auditHostAction("factory_pause", body.Reason, body.By)
+		}
+		w.Header().Set("ETag", `"`+state.ETag+`"`)
+		writeJSON(w, 200, state)
+	})
+	s.mux.HandleFunc("POST /api/factory/resume", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body factoryPauseBody
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		wasPaused := concrete.controller.factoryPause() != nil
+		state, err := concrete.controller.SetFactoryPause(false, "", body.Reason)
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		if wasPaused {
+			concrete.auditHostAction("factory_resume", body.Reason, "")
+		}
+		w.Header().Set("ETag", `"`+state.ETag+`"`)
+		writeJSON(w, 200, state)
+	})
+}
+
+// factoryPauseBody is what the pause and resume routes take. A pause records
+// who set it; a resume needs no name, because it clears the record rather than
+// making one.
+type factoryPauseBody struct {
+	By     string `json:"by,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// auditHostAction records one host-scoped factory decision in the fleet's audit
+// log. A failure is logged rather than returned: the decision is already
+// durable, and a client is not told its pause failed because a log line did.
+func (a *factoryAPI) auditHostAction(event, reason, by string) {
+	if a.fleet == nil {
+		return
+	}
+	a.fleet.auditf(AuditEvent{
+		Event:  event,
+		Origin: "operator",
+		Reason: strings.TrimSpace(reason),
+		Detail: strings.TrimSpace(by),
+	})
 }
 func factoryDecode(w http.ResponseWriter, r *http.Request, dst any) bool {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, factoryRequestLimit+1))

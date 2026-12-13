@@ -2880,10 +2880,15 @@ func (s *Server) factoryToolHostAction(ctx context.Context, c MCPClient, action 
 	if !ok || concrete.store == nil {
 		return nil, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}
+	// The arguments each kind does not take are refused rather than ignored, so
+	// a call that swaps two host-scoped actions learns that it did.
 	switch action {
 	case "set_routes":
 		if named := strings.TrimSpace(a.ProjectRoot); named != "" && named != root {
 			return nil, errFactoryDenied
+		}
+		if strings.TrimSpace(a.By) != "" {
+			return nil, fmt.Errorf("%w: by belongs to pause, and set_routes re-points models", errFactoryInput)
 		}
 		return concrete.changeFactoryRoutes(ctx, contract.FactoryRouteChangeRequest{
 			RequestID:   a.RequestID,
@@ -2892,6 +2897,19 @@ func (s *Server) factoryToolHostAction(ctx context.Context, c MCPClient, action 
 			ItemIDs:     a.ItemIDs,
 			Reason:      a.Reason,
 		})
+	case "pause":
+		if named := strings.TrimSpace(a.ProjectRoot); named != "" && named != root {
+			return nil, errFactoryDenied
+		}
+		return concrete.controller.SetFactoryPause(true, a.By, a.Reason)
+	case "resume":
+		if named := strings.TrimSpace(a.ProjectRoot); named != "" && named != root {
+			return nil, errFactoryDenied
+		}
+		if strings.TrimSpace(a.By) != "" {
+			return nil, fmt.Errorf("%w: by belongs to pause, and resume clears the record", errFactoryInput)
+		}
+		return concrete.controller.SetFactoryPause(false, "", a.Reason)
 	}
 	return nil, fmt.Errorf("%w: %q is not a host action", errFactoryInput, action)
 }
@@ -2946,6 +2964,7 @@ func factoryActHostArgsRefusal(action string, a factoryToolActArgs) (factoryTool
 		{"routes", len(a.Routes.Implementer) > 0 || len(a.Routes.Reviewer) > 0 || len(a.Routes.FollowUpReviewer) > 0},
 		{"projectRoot", strings.TrimSpace(a.ProjectRoot) != ""},
 		{"itemIds", len(a.ItemIDs) > 0},
+		{"by", strings.TrimSpace(a.By) != ""},
 	} {
 		if named.used {
 			return factoryToolFailure{
@@ -4393,6 +4412,9 @@ type factoryToolActArgs struct {
 	Routes      contract.FactoryRouteSet `json:"routes"`
 	ProjectRoot string                   `json:"projectRoot"`
 	ItemIDs     []string                 `json:"itemIds"`
+	// By is who set a pause. A resume carries none: it clears the record rather
+	// than making one.
+	By string `json:"by"`
 }
 
 // factoryToolActItemArg is one item of a factory_act call, at the version the
@@ -5172,6 +5194,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 						},
 					},
 					"projectRoot": map[string]any{"type": "string", "description": "For set_routes: narrow the change to one project's items; the project this call names by default"},
+					"by":          map[string]any{"type": "string", "description": "For pause: who set it, recorded with the reason the factory is held; an empty name reads as the operator"},
 					"itemIds": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},

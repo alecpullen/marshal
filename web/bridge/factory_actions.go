@@ -60,7 +60,7 @@ func factoryIsRunControl(kind string) bool {
 // item by its status. A host-scoped kind therefore never appears there.
 func factoryIsHostAction(kind string) bool {
 	switch kind {
-	case "set_routes":
+	case "set_routes", "pause", "resume":
 		return true
 	}
 	return false

@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -215,6 +216,13 @@ func (h *promptHandle) AwaitTurnID(ctx context.Context, deadline time.Duration) 
 		state, err := h.registry.Turn(ctx, h.sessionID())
 		if err == nil && state.Running != nil && state.Running.TurnID != "" {
 			return state.Running.TurnID
+		}
+		var unsupported ErrUnsupported
+		if errors.As(err, &unsupported) {
+			// An agent built before session/turn cannot name the turn it is
+			// running. Recording nothing is safe: the step stays uncertain after
+			// a restart, as every in-flight step did before this existed.
+			return ""
 		}
 		select {
 		case <-ctx.Done():

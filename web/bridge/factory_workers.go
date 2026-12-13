@@ -199,6 +199,211 @@ func (f *Fleet) factoryFetchBase(ctx context.Context, item FactoryItem, ref stri
 	return nil
 }
 
+// factoryTurnAdmitTimeout bounds the wait for a freshly admitted turn to appear
+// in session/turn. The agent records the turn before it runs any step, so this
+// is one round trip in practice; the bound only stops a wedged agent from
+// holding the dispatcher.
+const factoryTurnAdmitTimeout = 2 * time.Second
+
+// factoryPreTurn is what the dispatcher read from the stack before its prompt:
+// the last assistant message it held, how many nodes the stack had, and the
+// subagent children it already showed. Collecting a finished turn resolves its
+// report against these, exactly as the turn's own dispatcher did (fast restart,
+// R2 decision 5 and 6).
+func factoryPreTurn(before json.RawMessage) *FactoryPreTurn {
+	oldFinal, _, _ := factoryFinal(before)
+	children := factoryStackChildren(before)
+	ids := make([]int64, 0, len(children))
+	for id := range children {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return &FactoryPreTurn{OldFinalID: oldFinal, StackIndex: factoryStackNodes(before), Children: ids}
+}
+
+// factoryStackNodes is how many nodes a stack holds, which session/turn reports
+// as its position and a collected turn compares against.
+func factoryStackNodes(raw json.RawMessage) int {
+	var tree struct {
+		Nodes []json.RawMessage `json:"nodes"`
+	}
+	if json.Unmarshal(raw, &tree) != nil {
+		return 0
+	}
+	return len(tree.Nodes)
+}
+
+// recordTurn journals the turn this effect started and the pre-turn facts its
+// dispatcher read. It is one write after admission and before the result is
+// awaited: a failure leaves the turn unnamed, which is what every effect had
+// before this existed, so it is logged and never fatal to the step.
+func (w *factoryWorkers) recordTurn(item FactoryItem, effect FactoryEffect, turnID string, pre *FactoryPreTurn) {
+	if turnID == "" || w == nil || w.fleet == nil || w.fleet.factory == nil {
+		return
+	}
+	if err := w.fleet.factory.recordWorkerTurn(item.ID, effect.ID, turnID, pre); err != nil {
+		slog.Default().Warn("webbridge: record the worker turn", "item", item.ID, "effect", effect.ID, "err", err)
+	}
+}
+
+// completeWorkerTurn finishes a worker turn from the stack it left behind: the
+// delegated children it launched, the report it wrote, the checkout evidence
+// and the integration proof. Execute and Collect both end here, so a step
+// collected after a restart reaches exactly the outcome its own dispatcher would
+// have reached (fast restart, R2 decision 6).
+func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryOutcome, item FactoryItem, effect FactoryEffect, worker FactoryWorker, rt *agentRuntime, prior map[int64]bool, after json.RawMessage, oldFinal string) (FactoryOutcome, error) {
+	// A turn that launched children is not finished when its own report arrives:
+	// the children are the work, so until they are proven settled the report is
+	// early. The effect keeps its dispatch and its candidate identity, and the
+	// delegated turn beside it is what a continuation resolves.
+	if delegated, waiting := w.delegatedTurnFrom(ctx, rt, worker, effect, prior, after); waiting {
+		result.Delegated = delegated
+		return result, nil
+	}
+	// The turn's report is synthesized from what the turn actually wrote, and
+	// only an older control agent — or a bridge with none — falls back to the
+	// JSON block workers used to serialize themselves.
+	report, err := w.resolveReport(ctx, item, effect, worker, after, oldFinal)
+	if err != nil {
+		return result, err
+	}
+	result.Report = &report
+	result.Worker = &worker
+	if report.Outcome == "needs_input" {
+		result.Confirmed = true
+		return result, nil
+	}
+	obs, err := w.Observe(ctx, item)
+	if err != nil {
+		return result, err
+	}
+	if obs.Dirty && worker.Role == "reviewer" {
+		return result, fmt.Errorf("factory: reviewer checkout changed")
+	}
+	result.HeadSHA, result.TreeSHA, result.BaseSHA = obs.HeadSHA, obs.TreeSHA, item.BaseSHA
+	if obs.HeadSHA == "" || obs.TreeSHA == "" {
+		return result, fmt.Errorf("factory: checkout Git state unavailable")
+	}
+	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
+		return result, fmt.Errorf("factory: reviewer checkout head changed")
+	}
+	// A completed implementation is published as this head, so every child of
+	// the worker session that owned an isolated workspace must have reached it.
+	// The check reads the session's own evidence, never the worker's word
+	// (design D2). A reviewer is not checked: its checkout staying clean already
+	// covers its children.
+	if worker.Role == "implementer" {
+		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
+			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		}
+	}
+	result.Confirmed = true
+	if worker.Role == "reviewer" {
+		result.ChangedPaths = w.reviewChangedPaths(ctx, item, worker, effect, obs.HeadSHA)
+	}
+	return result, nil
+}
+
+// Collect completes a worker effect whose turn outlived the daemon that started
+// it. It reads session/turn for the turn the journal names:
+//
+//   - still running: it waits for that turn to end, then completes the step
+//     exactly as Execute would, from the stack after and the recorded PreTurn;
+//   - finished: it completes the step at once, the same way;
+//   - not found, or a different turn running: the step stays uncertain, as every
+//     in-flight step does today.
+//
+// A turn that launched children settles the same way Execute's does: the effect
+// keeps its dispatch and the delegated turn it returns is what a continuation
+// resolves (fast restart, R2 decision 6).
+func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
+	result := FactoryOutcome{EffectID: effect.ID}
+	if effect.Worker == nil {
+		return result, fmt.Errorf("factory: effect has no worker")
+	}
+	worker := *effect.Worker
+	if effect.Kind != "implement" && effect.Kind != "review" {
+		return result, fmt.Errorf("factory: unsupported worker effect %s", effect.Kind)
+	}
+	if worker.Role != factoryEffectRole(effect.Kind) {
+		return result, fmt.Errorf("factory: worker role mismatch")
+	}
+	if effect.TurnID == "" || effect.PreTurn == nil {
+		// Nothing names a turn to collect: no proof, so the step stays uncertain.
+		return result, fmt.Errorf("factory: the dispatched effect names no turn")
+	}
+	if effect.Delegated != nil {
+		// A turn that handed back delegated work is reconciled against its
+		// continuation, never collected from the transcript alone.
+		return result, fmt.Errorf("factory: the effect is waiting on delegated work")
+	}
+	rt, err := w.workerRuntime(item, worker)
+	if err != nil {
+		return result, err
+	}
+	state, err := rt.reg.Turn(ctx, worker.SessionID)
+	if err != nil {
+		return result, fmt.Errorf("factory: read the turn: %w", err)
+	}
+	if state.Running != nil {
+		if state.Running.TurnID != effect.TurnID {
+			return result, fmt.Errorf("factory: a different turn is running")
+		}
+		if err := w.waitForTurnEnd(ctx, rt, worker.SessionID, effect.TurnID); err != nil {
+			return result, err
+		}
+	}
+	state, err = rt.reg.Turn(ctx, worker.SessionID)
+	if err != nil {
+		return result, fmt.Errorf("factory: read the turn: %w", err)
+	}
+	if state.Running != nil || state.Last == nil || state.Last.TurnID != effect.TurnID {
+		// The turn the journal names is neither running nor the one that just
+		// finished: nothing proves what this step did.
+		return result, fmt.Errorf("factory: the recorded turn is no longer the session's")
+	}
+	result.StopReason = state.Last.StopReason
+	if result.StopReason != "" && result.StopReason != "end_turn" {
+		return result, fmt.Errorf("%w: worker turn ended with %q", ErrFactoryWorkerFailed, result.StopReason)
+	}
+	after, err := rt.reg.Stack(ctx, worker.SessionID, 0)
+	if err != nil {
+		return result, fmt.Errorf("factory: read post-turn stack: %w", err)
+	}
+	prior := make(map[int64]bool, len(effect.PreTurn.Children))
+	for _, id := range effect.PreTurn.Children {
+		prior[id] = true
+	}
+	return w.completeWorkerTurn(ctx, result, item, effect, worker, rt, prior, after, effect.PreTurn.OldFinalID)
+}
+
+// waitForTurnEnd blocks until the turn named turnID is no longer running. The
+// agent announces a turn's end, so polling session/turn is a bounded read of a
+// fact that has already happened once the notification lands.
+func (w *factoryWorkers) waitForTurnEnd(ctx context.Context, rt *agentRuntime, sessionID, turnID string) error {
+	tick := time.NewTicker(factoryTurnCollectPoll)
+	defer tick.Stop()
+	for {
+		state, err := rt.reg.Turn(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("factory: read the turn: %w", err)
+		}
+		if state.Running == nil || state.Running.TurnID != turnID {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// factoryTurnCollectPoll is how often a collected turn asks whether it is still
+// running. The turn outlives a daemon restart, so this watches for minutes, not
+// milliseconds; it is a var so a test can shorten it.
+var factoryTurnCollectPoll = 100 * time.Millisecond
+
 func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect FactoryEffect) (result FactoryOutcome, err error) {
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
@@ -271,7 +476,17 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	}
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
-	turn, err := rt.reg.PromptResult(ctx, worker.SessionID, prompt)
+	h, err := rt.reg.StartPrompt(ctx, worker.SessionID, prompt)
+	if err != nil {
+		return result, err
+	}
+	// Name the turn and what the dispatcher read before it, in one journal
+	// write after admission and before the result is awaited. A daemon that
+	// restarts while this turn runs finds the effect dispatched with a turn, and
+	// collects it instead of raising the recovery decision (fast restart, R2
+	// decision 5).
+	w.recordTurn(item, effect, h.AwaitTurnID(ctx, factoryTurnAdmitTimeout), factoryPreTurn(before))
+	turn, err := h.Wait(ctx)
 	result.StopReason = turn.StopReason
 	if err != nil {
 		if ownerDrainRefusal(err) {
@@ -288,56 +503,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	if err != nil {
 		return result, fmt.Errorf("factory: read post-turn stack: %w", err)
 	}
-	// A turn that launched children is not finished when its own report arrives:
-	// the children are the work, so until they are proven settled the report is
-	// early. The effect keeps its dispatch and its candidate identity, and the
-	// delegated turn beside it is what a continuation resolves.
-	if delegated, waiting := w.delegatedTurn(ctx, rt, worker, effect, before, after); waiting {
-		result.Delegated = delegated
-		return result, nil
-	}
-	// The turn's report is synthesized from what the turn actually wrote, and
-	// only an older control agent — or a bridge with none — falls back to the
-	// JSON block workers used to serialize themselves.
-	report, err := w.resolveReport(ctx, item, effect, worker, after, oldFinal)
-	if err != nil {
-		return result, err
-	}
-	result.Report = &report
-	result.Worker = &worker
-	if report.Outcome == "needs_input" {
-		result.Confirmed = true
-		return result, nil
-	}
-	obs, err := w.Observe(ctx, item)
-	if err != nil {
-		return result, err
-	}
-	if obs.Dirty && worker.Role == "reviewer" {
-		return result, fmt.Errorf("factory: reviewer checkout changed")
-	}
-	result.HeadSHA, result.TreeSHA, result.BaseSHA = obs.HeadSHA, obs.TreeSHA, item.BaseSHA
-	if obs.HeadSHA == "" || obs.TreeSHA == "" {
-		return result, fmt.Errorf("factory: checkout Git state unavailable")
-	}
-	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
-		return result, fmt.Errorf("factory: reviewer checkout head changed")
-	}
-	// A completed implementation is published as this head, so every child of
-	// the worker session that owned an isolated workspace must have reached it.
-	// The check reads the session's own evidence, never the worker's word
-	// (design D2). A reviewer is not checked: its checkout staying clean already
-	// covers its children.
-	if worker.Role == "implementer" {
-		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
-			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
-		}
-	}
-	result.Confirmed = true
-	if worker.Role == "reviewer" {
-		result.ChangedPaths = w.reviewChangedPaths(ctx, item, worker, effect, obs.HeadSHA)
-	}
-	return result, nil
+	return w.completeWorkerTurn(ctx, result, item, effect, worker, rt, factoryStackChildren(before), after, oldFinal)
 }
 
 // factoryPreviousReviewHead is the head the item's most recent complete review
@@ -614,7 +780,13 @@ func factoryParentTurn(after json.RawMessage, effectID string) string {
 // The effect and its candidate identity are untouched: the caller persists the
 // returned turn beside them instead of completing the effect.
 func (w *factoryWorkers) delegatedTurn(ctx context.Context, rt *agentRuntime, worker FactoryWorker, effect FactoryEffect, before, after json.RawMessage) (*FactoryDelegatedTurn, bool) {
-	prior := factoryStackChildren(before)
+	return w.delegatedTurnFrom(ctx, rt, worker, effect, factoryStackChildren(before), after)
+}
+
+// delegatedTurnFrom is delegatedTurn for a caller that already knows which
+// children the pre-turn stack showed — a collected turn reads them from the
+// journal's PreTurn instead of from a stack it no longer holds.
+func (w *factoryWorkers) delegatedTurnFrom(ctx context.Context, rt *agentRuntime, worker FactoryWorker, effect FactoryEffect, prior map[int64]bool, after json.RawMessage) (*FactoryDelegatedTurn, bool) {
 	children := w.sessionChildren(ctx, rt, worker.SessionID)
 	launched := make(map[int64]bool)
 	for id := range factoryStackChildren(after) {
@@ -868,7 +1040,15 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
-	turn, err := rt.reg.PromptResult(ctx, worker.SessionID, prompt)
+	h, err := rt.reg.StartPrompt(ctx, worker.SessionID, prompt)
+	if err != nil {
+		return result, err
+	}
+	// A continuation names its turn exactly as Execute does, so a restart that
+	// lands mid-continuation collects it rather than leaving the iteration
+	// uncertain (fast restart, R2 decision 5).
+	w.recordTurn(item, effect, h.AwaitTurnID(ctx, factoryTurnAdmitTimeout), factoryPreTurn(before))
+	turn, err := h.Wait(ctx)
 	result.StopReason = turn.StopReason
 	if err != nil {
 		if ownerDrainRefusal(err) {

@@ -2364,6 +2364,47 @@ func (c *FactoryController) internalUpdate(i FactoryItem, tag string, mutate fun
 	return saved, err
 }
 
+// recordWorkerTurn journals the turn a dispatched worker effect started, and the
+// pre-turn facts its dispatcher read. It is one write after admission and before
+// the turn's result is awaited, so a daemon that restarts while the turn runs
+// finds an effect it can collect instead of one it must call uncertain (fast
+// restart, R2 decision 5).
+//
+// A write that loses its race with a concurrent update changes nothing: the step
+// then stays uncertain after a restart, exactly as it did before this existed.
+// It is therefore logged by the caller, never fatal to the step.
+func (c *FactoryController) recordWorkerTurn(itemID, effectID, turnID string, pre *FactoryPreTurn) error {
+	if c == nil || c.store == nil || itemID == "" || effectID == "" || turnID == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing {
+		return nil
+	}
+	item, err := c.store.Get(itemID)
+	if err != nil {
+		return err
+	}
+	if len(item.Effects) == 0 {
+		return nil
+	}
+	last := item.Effects[len(item.Effects)-1]
+	if last.ID != effectID || last.Status != "dispatched" {
+		return nil
+	}
+	_, err = c.internalUpdate(item, "worker_turn", func(dst *FactoryItem) error {
+		e := &dst.Effects[len(dst.Effects)-1]
+		if e.ID != effectID || e.Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		e.TurnID = turnID
+		e.PreTurn = pre
+		return nil
+	})
+	return err
+}
+
 // factoryEffectInFlight reports whether the item has an effect that was
 // dispatched or whose outcome is uncertain. Something is reconciling that
 // effect, so a tick leaves the item alone — and is not held up by it (spec

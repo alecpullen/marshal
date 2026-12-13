@@ -913,7 +913,8 @@ func factoryReportFieldsPrompt(kind string) string {
 	if kind == "review" {
 		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n"
 	}
-	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n"
+	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n" +
+		"If the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\n"
 }
 
 // factoryConflictRepairTarget reports whether the implement effect is a

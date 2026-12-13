@@ -190,6 +190,12 @@ func TestPartialWithoutNewCommitsStops(t *testing.T) {
 	if !strings.Contains(second.Decision.Reason, "task 3: the documentation") {
 		t.Fatalf("reason = %q, want it to carry what is left", second.Decision.Reason)
 	}
+	// Both lists are in the reason: what the round before it handed back and
+	// what this one still leaves. The person reads one sentence to see the
+	// continuation made no progress on the work it was given.
+	if !strings.Contains(second.Decision.Reason, "task 2: the controller") {
+		t.Fatalf("reason = %q, want it to carry the previous round's list too", second.Decision.Reason)
+	}
 	// No third round was derived past the stop.
 	if _, effect, err := AdvanceFactory(second, FactoryObservation{}, second.Rounds[1].StartedAt.Add(time.Hour)); err != nil || effect != nil {
 		t.Fatalf("a stopped item was resumed: %+v %v", effect, err)
@@ -337,5 +343,119 @@ func TestSpentAllowanceStopsWithTheRemainingList(t *testing.T) {
 		if !strings.Contains(stopped.Decision.Reason, want) {
 			t.Fatalf("decision reason %q does not carry %q", stopped.Decision.Reason, want)
 		}
+	}
+}
+
+// The status line's "continuing: N items left" belongs to the continuation, not
+// to the newest round: the round a continuation runs is appended empty the
+// moment its effect is derived, so it must read what is left for the whole of
+// the turn, and it must say nothing once the item is stopped for a person or
+// the plan is finished.
+func TestContinuingFollowsTheContinuation(t *testing.T) {
+	remaining := []string{"task 2: the controller", "task 3: the documentation"}
+
+	t.Run("the running continuation reports what is left", func(t *testing.T) {
+		i := completeHandBack(t, partialItem(t, 5), "e1", "head1", remaining)
+		next, _, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The continuation's own round is on record and unfinished, which is
+		// exactly the state the running turn reports.
+		if len(next.Rounds) != 2 || next.Rounds[1].Implementation != nil {
+			t.Fatalf("rounds = %+v, want the continuation's empty round on record", next.Rounds)
+		}
+		if got, ok := factoryContinuing(next); !ok || got != 2 {
+			t.Fatalf("continuing = %d/%v, want 2 items while the continuation runs", got, ok)
+		}
+	})
+
+	t.Run("a stopped item reports nothing", func(t *testing.T) {
+		i := partialItem(t, 1)
+		i = completeHandBack(t, i, "e1", "head1", remaining)
+		stopped, _, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stopped.Decision == nil {
+			t.Fatal("the spent allowance left no decision")
+		}
+		if got, ok := factoryContinuing(stopped); ok {
+			t.Fatalf("continuing = %d, want nothing: the item is stopped for a person", got)
+		}
+	})
+
+	t.Run("a reviewed continuation reports nothing", func(t *testing.T) {
+		i := completeHandBack(t, partialItem(t, 5), "e1", "head1", remaining)
+		next, effect, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+		if err != nil || effect == nil {
+			t.Fatalf("deriving the continuation: %+v %v", effect, err)
+		}
+		done := completeTurn(t, next, effect.ID, "head2")
+		done.Rounds[1].Review = &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{}}
+		if got, ok := factoryContinuing(done); ok {
+			t.Fatalf("continuing = %d, want nothing: the continuation was reviewed", got)
+		}
+	})
+}
+
+// A continuation is not a repair: nothing was rejected, so the item says it is
+// implementing rather than repairing, which is what the Studio reads.
+func TestContinuationIsImplementingNotRepairing(t *testing.T) {
+	i := completeHandBack(t, partialItem(t, 5), "e1", "head1", []string{"task 2: the controller"})
+	next, effect, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+	if err != nil || effect == nil || effect.Round != 2 {
+		t.Fatalf("deriving the continuation: %+v %v", effect, err)
+	}
+	if next.State != "implementing" {
+		t.Fatalf("state = %q, want implementing: nothing was rejected", next.State)
+	}
+
+	// A round that retries a failed turn is a repair, and still reads as one.
+	repair := loopItem()
+	repair.State = "repairing"
+	repair.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "e1", BaseSHA: "base", HeadSHA: "head1", StartedAt: repair.ApprovedAt}}
+	repair.Workers = []FactoryWorker{{AgentID: "i1", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn1"}}
+	repair.Effects = []FactoryEffect{{ID: "e1", Kind: "implement", Status: "completed", Round: 1, Worker: &repair.Workers[0], ExpectedBase: "base",
+		Outcome: &FactoryOutcome{EffectID: "e1", Confirmed: true, Error: "the turn failed"}}}
+	repaired, effect, err := AdvanceFactory(repair, FactoryObservation{}, repair.Rounds[0].StartedAt.Add(2*time.Hour))
+	if err != nil || effect == nil || effect.Kind != "implement" || effect.Round != 2 {
+		t.Fatalf("deriving the repair: %+v %v", effect, err)
+	}
+	if repaired.State != "repairing" {
+		t.Fatalf("state = %q, want repairing", repaired.State)
+	}
+}
+
+// A parked implementer puts a resume between the hand-back and the round that
+// continues it. The continuation is the same continuation, so the history says
+// so: the event is read from the round before the new one, not from the effect
+// that ran last.
+func TestContinuationEventSurvivesAResume(t *testing.T) {
+	i := completeHandBack(t, partialItem(t, 5), "e1", "head1", []string{"task 2: the controller"})
+	// The implementer is parked while its continuation is derived: the resume
+	// comes first, exactly as it does for any step that runs in that session.
+	i.Workers[0].Parked = true
+	resumed, resume, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+	if err != nil || resume == nil || resume.Kind != "resume" {
+		t.Fatalf("deriving the resume: %+v %v", resume, err)
+	}
+	if got := factoryEventCount(resumed, "continued"); got != 0 {
+		t.Fatalf("continued events = %d, want none before the round is derived", got)
+	}
+	// The resume settles, and the tick after it derives the continuation.
+	settled, err := CompleteFactoryEffect(resumed, resume.ID, FactoryOutcome{
+		EffectID: resume.ID, Confirmed: true,
+		Worker: &FactoryWorker{AgentID: "i1", SessionID: "s1", Role: "implementer"},
+	}, resumed.Rounds[0].StartedAt.Add(3*time.Hour))
+	if err != nil {
+		t.Fatalf("completing the resume: %v", err)
+	}
+	next, effect, err := AdvanceFactory(settled, FactoryObservation{}, settled.Rounds[0].StartedAt.Add(4*time.Hour))
+	if err != nil || effect == nil || effect.Kind != "implement" || effect.Round != 2 {
+		t.Fatalf("deriving the continuation after the resume: %+v %v", effect, err)
+	}
+	if msg, ok := factoryEventMessage(next, "continued"); !ok || msg != "round 2" {
+		t.Fatalf("continued event = %q/%v, want it to name round 2 across the resume", msg, ok)
 	}
 }

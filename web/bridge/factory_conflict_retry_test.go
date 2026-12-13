@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -43,6 +44,42 @@ func factoryConflictRetryJournal(t *testing.T, kind string) (*FactoryStore, Fact
 	return s, item, e
 }
 
+// conflictSeam is a FactoryEffects whose Execute loses a write as many times as
+// the test asks and answers like loopEffects afterwards. settle runs before the
+// conflict is returned: it stands in for the writer that moved the record while
+// the effect was running.
+type conflictSeam struct {
+	*loopEffects
+	mu        sync.Mutex
+	conflicts int
+	cause     error
+	outcome   FactoryOutcome
+	settle    func() error
+}
+
+func (f *conflictSeam) Execute(ctx context.Context, i FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	f.mu.Lock()
+	lose := f.conflicts > 0
+	if lose {
+		f.conflicts--
+	}
+	f.mu.Unlock()
+	if !lose {
+		if _, err := f.loopEffects.Execute(ctx, i, e); err != nil {
+			return FactoryOutcome{}, err
+		}
+		out := f.outcome
+		out.EffectID = e.ID
+		return out, nil
+	}
+	if f.settle != nil {
+		if err := f.settle(); err != nil {
+			return FactoryOutcome{}, err
+		}
+	}
+	return FactoryOutcome{EffectID: e.ID}, f.cause
+}
+
 // TestFactoryConflictDoesNotStopTheItem is the live bug: a transient conflict —
 // the item moved on, or a concurrent writer won the write the effect was making
 // — reached finishEffect, matched neither the confirmed nor the refused
@@ -51,9 +88,12 @@ func factoryConflictRetryJournal(t *testing.T, kind string) (*FactoryStore, Fact
 // so nine items told a person the factory had lost a worker it never lost.
 //
 // A conflict is not an unknown outcome: nothing about the work is in doubt, and
-// no person has anything to decide. It goes back to the caller, which retries
-// it on a later pass exactly as every other conflict in the controller is
-// retried, and the effect keeps the dispatch it was given.
+// no person has anything to decide. The effect goes back to the state the
+// scheduler dispatches from — prepared, the same state a refused-before-it-
+// started effect is left in — and the retry is journalled as its own event, so
+// the item keeps running instead of sitting dispatched with nothing running
+// (which no pass re-advances) until a restart turns it back into the recovery
+// decision this test forbids.
 func TestFactoryConflictDoesNotStopTheItem(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -82,8 +122,11 @@ func TestFactoryConflictDoesNotStopTheItem(t *testing.T) {
 			if last.Status == "uncertain" {
 				t.Fatalf("a transient conflict was recorded as an uncertain outcome: %+v", last)
 			}
-			if last.Status != "dispatched" {
-				t.Fatalf("the effect left the state it was dispatched in: %q", last.Status)
+			if last.Status != "prepared" {
+				t.Fatalf("the effect is in %q, and only prepared is dispatched, so nothing would send it again", last.Status)
+			}
+			if factoryEffectInFlight(saved) {
+				t.Fatalf("the item stands with an effect in flight and nothing running it: %+v", saved.Effects)
 			}
 			if saved.Decision != nil {
 				t.Fatalf("a transient conflict asked a person to decide: %+v", saved.Decision)
@@ -91,10 +134,138 @@ func TestFactoryConflictDoesNotStopTheItem(t *testing.T) {
 			if factoryHistoryCount(saved, "recovery") != 0 {
 				t.Fatalf("a transient conflict was journalled as a recovery: %+v", saved.History)
 			}
+			if factoryHistoryCount(saved, "dispatch_conflict_retry") != 1 {
+				// The retry is journalled in the item's own history, where a
+				// person reads what happened, and it is not a decision.
+				t.Fatalf("the retry was not journalled: %+v", saved.History)
+			}
 			if saved.State == "needs_input" {
 				t.Fatalf("a transient conflict stopped the item for a person")
 			}
 		})
+	}
+}
+
+// TestFactoryConflictIsRetriedEndToEnd is the half a comment cannot give: the
+// conflict is journalled as a retry, and the scheduler's next pass for the same
+// item sends the step again and settles it, so the item never stands with a
+// dispatched effect and nothing running.
+func TestFactoryConflictIsRetriedEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	s, item, e := factoryConflictRetryJournal(t, "publish")
+	now := time.Date(2026, 12, 15, 10, 30, 0, 0, time.UTC)
+	seam := &conflictSeam{
+		loopEffects: &loopEffects{store: s},
+		conflicts:   1,
+		cause:       fmt.Errorf("%w: the item moved on to version 9", ErrFactoryConflict),
+		outcome:     FactoryOutcome{Confirmed: true, HeadSHA: "head-2", TreeSHA: "tree-2"},
+	}
+	c := NewFactoryController(s, seam, func() time.Time { return now })
+	if err := c.finishEffect(ctx, item, e, seam.Execute); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a conflict returned %v, want the conflict handed back for a retry", err)
+	}
+	handedBack := currentItem(t, s, item.ID)
+	if factoryEffectInFlight(handedBack) {
+		t.Fatalf("the effect was left in flight with nothing running it: %+v", handedBack.Effects)
+	}
+	// The pass a dispatched effect is never visited by: the conflict has to put
+	// the item back where the scheduler dispatches from for this to send it.
+	if err := c.scheduleItem(ctx, handedBack); err != nil {
+		t.Fatalf("the pass after the conflict: %v", err)
+	}
+	if got := seam.kinds(); len(got) != 1 || got[0] != "publish" {
+		t.Fatalf("the pass after the conflict sent %v, want the same step sent again", got)
+	}
+	saved := currentItem(t, s, item.ID)
+	last := saved.Effects[len(saved.Effects)-1]
+	if last.Status != "completed" {
+		t.Fatalf("the retried step ended as %q, want it settled: %+v", last.Status, last)
+	}
+	if saved.Decision != nil || factoryHistoryCount(saved, "recovery") != 0 {
+		t.Fatalf("the retry asked a person to decide: %+v %+v", saved.Decision, saved.History)
+	}
+	if factoryHistoryCount(saved, "dispatch_conflict_retry") != 1 {
+		t.Fatalf("the retry was not journalled exactly once: %+v", saved.History)
+	}
+}
+
+// TestFactoryConflictWhoseEffectAnotherWriterSettledAdvances is the common case:
+// the record moved under the run, so the conflict branch finds the effect
+// already settled by whoever moved it. There is nothing to retry and nothing to
+// decide — it returns cleanly, journals nothing of its own, and the item goes on
+// from the record the winner left.
+func TestFactoryConflictWhoseEffectAnotherWriterSettledAdvances(t *testing.T) {
+	ctx := context.Background()
+	s, item, e := factoryConflictRetryJournal(t, "publish")
+	now := time.Date(2026, 12, 15, 11, 0, 0, 0, time.UTC)
+	p := item.PRs[0]
+	// The winner's write moves the pull request to the head it published, and
+	// the observation is the world after that write.
+	p.HeadSHA = "head-2"
+	p.Draft = false
+	seam := &conflictSeam{
+		loopEffects: &loopEffects{store: s, observation: FactoryObservation{PR: &p, BaseSHA: "base", HeadSHA: "head-2"}},
+		conflicts:   1,
+		cause:       fmt.Errorf("%w: the item moved on to version 9", ErrFactoryConflict),
+		outcome:     FactoryOutcome{Confirmed: true, HeadSHA: "head-2", TreeSHA: "tree-2"},
+	}
+	settled := false
+	seam.settle = func() error {
+		// Another writer — a completion, a person's command — settles the same
+		// effect while this run is in flight.
+		current, err := s.Get(item.ID)
+		if err != nil {
+			return err
+		}
+		next, err := CompleteFactoryEffect(current, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "head-2", TreeSHA: "tree-2"}, now)
+		if err != nil {
+			return err
+		}
+		_, err = s.Update(current.ID, "other-writer", current.Version, json.RawMessage(`{"other":"writer"}`), func(dst *FactoryItem) error {
+			*dst = next
+			dst.Version = current.Version
+			return nil
+		}, now)
+		settled = err == nil
+		return err
+	}
+	c := NewFactoryController(s, seam, func() time.Time { return now })
+	if err := c.finishEffect(ctx, item, e, seam.Execute); err != nil {
+		t.Fatalf("a conflict whose effect another writer settled returned %v, want a clean return", err)
+	}
+	saved := currentItem(t, s, item.ID)
+	if !settled {
+		t.Fatalf("the other writer's write did not land: %+v", saved)
+	}
+	if factoryEffectInFlight(saved) {
+		t.Fatalf("the item stands with an effect in flight and nothing running it: %+v", saved.Effects)
+	}
+	last := saved.Effects[len(saved.Effects)-1]
+	if last.Status != "completed" {
+		t.Fatalf("the winner's record was overwritten: %+v", last)
+	}
+	if saved.Decision != nil {
+		t.Fatalf("a conflict that was already settled asked a person to decide: %+v", saved.Decision)
+	}
+	if factoryHistoryCount(saved, "recovery") != 0 {
+		t.Fatalf("a conflict that was already settled was journalled as a recovery: %+v", saved.History)
+	}
+	if factoryHistoryCount(saved, "dispatch_conflict_retry") != 0 {
+		t.Fatalf("the factory journalled a retry for an effect that had already settled: %+v", saved.History)
+	}
+	// Nothing is in flight, so the scheduler visits the item on its next pass
+	// and takes it on from the completed effect.
+	before := saved.Version
+	if err := c.scheduleItem(ctx, saved); err != nil {
+		t.Fatalf("the pass after the settled conflict: %v", err)
+	}
+	after := currentItem(t, s, item.ID)
+	if after.Version == before && factorySameInSubstance(after, saved) {
+		t.Logf("items after the pass: %+v", after)
+		t.Fatalf("the item made no progress on the pass after the settled conflict: %+v", after)
+	}
+	if after.State == "needs_input" || after.Decision != nil {
+		t.Fatalf("the item stopped for a person after a settled conflict: %+v", after)
 	}
 }
 

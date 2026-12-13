@@ -169,15 +169,16 @@ class FleetStore extends ChangeNotifier {
       notifyListeners();
     } catch (error) {
       if (_disposed || generation != state.generation) return;
+      Object cause = error;
       if (error case ParallelWaitError<
         Object?,
         (AsyncError?, AsyncError?, AsyncError?, AsyncError?, AsyncError?)
       >(
         :final errors,
       )) {
-        error = (errors.$1 ?? errors.$2 ?? errors.$3)?.error ?? error;
+        cause = (errors.$1 ?? errors.$2 ?? errors.$3)?.error ?? error;
       }
-      state.failure = describeFailure(error);
+      state.failure = describeFailure(cause);
       notifyListeners();
     }
   }

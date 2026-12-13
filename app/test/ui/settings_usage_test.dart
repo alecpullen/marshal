@@ -190,7 +190,9 @@ void main() {
     // The floor the host will not start a worker below, beside the room it has.
     expect(find.text('Free'), findsOneWidget);
     expect(
-      find.text('${UsageModel.bytes(21474836480)} above a ${UsageModel.bytes(5368709120)} floor'),
+      find.text(
+        '${UsageModel.bytes(21474836480)} above a ${UsageModel.bytes(5368709120)} floor',
+      ),
       findsOneWidget,
     );
   });

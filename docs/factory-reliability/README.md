@@ -13,7 +13,7 @@ On strix the factory stopped twice in one morning, and each stop needed a person
 7. The item page never shows a worker's own approval request, so a person told "this item waits on you" has nothing to answer there.
 8. The Floor failed on a phone over mobile data with `TypeError: Failed to fetch`. `GET /api/factory/items` answers every item's whole record, which on strix was 115 items and 31.5 MB. 62 of them were closed, and rounds and effects made up most of it.
 9. Three workers ended their turns offering options with one recommended, then stopped for a person, who each time took the recommendation. One of those questions held a deploy drain for most of an hour.
-10. A ready item stacked on another item's branch offered Merge and complete with Complete as the primary action. Pressing merge drew the bridge's refusal in red, naming the need only by its 32-character ID inside a branch name. Nothing linked to the need, and the need's own finish did not say which items were waiting on it.
+10. A ready item stacked on another item's branch offered Merge and complete with Complete as the primary action. Pressing merge drew the bridge's refusal in red, naming the need only by its 32-character ID inside a branch name. Nothing linked to the need, and the need's own finish did not say which items were waiting on it. Separately, a failed merge showed the forge's refusal as it came ("405: 6 of 6 required status checks are expected"), which did not say that the branch was behind main.
 
 ## Decisions
 

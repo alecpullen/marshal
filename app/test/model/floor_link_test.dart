@@ -10,9 +10,8 @@ import 'package:marshal_app/src/model/place.dart';
 /// change to either side that the other cannot read fails one of the two.
 void main() {
   test('a floor link from the bridge parses', () {
-    final raw = File(
-      '../web/bridge/testdata/floor_links.json',
-    ).readAsStringSync();
+    final raw = File('../web/bridge/testdata/floor_links.json')
+        .readAsStringSync();
     final doc = jsonDecode(raw) as Map<String, dynamic>;
     final links = doc['links'] as List<dynamic>;
     expect(links, isNotEmpty, reason: 'the shared link fixture is empty');

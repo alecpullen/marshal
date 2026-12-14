@@ -961,6 +961,25 @@ class MarshalModel extends ChangeNotifier {
   /// reused: a reused one would replay whatever task it first created.
   String newDraft() => 'marshal-${_now().millisecondsSinceEpoch}-${++_drafts}';
 
+  /// The composer text the Floor's *Ask Marshal* opens with (factory-manager
+  /// design D10): the item's title in emphasis and, in brackets, the link that
+  /// opens it on the Floor, followed by the colon that asks for the rest.
+  ///
+  /// It is text and nothing else: the call that opens Marshal sends no turn, so
+  /// a person's question is the one that arrives.
+  static String askAboutText({required String title, required String link}) =>
+      'About *$title* ($link): ';
+
+  /// Puts [text] in the composer of [taskId], or of [draft] when no task is
+  /// named, with the cursor after it. It sends nothing.
+  void prefillComposer({required String text, String? taskId, String? draft}) {
+    final key = taskId != null
+        ? viewKeyForTask(taskId)
+        : (draft == null ? null : viewKeyForDraft(draft));
+    if (key == null) return;
+    viewFor(key).draft = text;
+  }
+
   /// Reads this host's tasks and opens what the link named: a task, a draft,
   /// or the task the host's person read last.
   ///

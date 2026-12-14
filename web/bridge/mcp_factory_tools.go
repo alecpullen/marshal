@@ -5244,8 +5244,8 @@ func (s *Server) factoryToolMerge(w http.ResponseWriter, r *http.Request, c MCPC
 		if pr.Number <= 0 || strings.TrimSpace(pr.NodeID) == "" ||
 			strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
 			writeFactoryToolFailure(w, id, factoryToolFailure{
-				Code:  factoryCodeInvalidInput,
-				Field: fmt.Sprintf("pullRequests[%d]", at),
+				Code:    factoryCodeInvalidInput,
+				Field:   fmt.Sprintf("pullRequests[%d]", at),
 				Message: "every reviewed pull request names its number, node, head and base",
 			})
 			return

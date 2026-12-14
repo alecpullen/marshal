@@ -931,6 +931,7 @@ class Studio extends StatefulWidget {
     this.composerFor,
     this.newWorkFor,
     this.marshalFor,
+    this.canAskMarshal,
     this.memory,
     this.shareFor,
     this.inspectorFor,
@@ -1034,6 +1035,15 @@ class Studio extends StatefulWidget {
   /// It is keyed by the host because a task is host-local: the same task id on
   /// another daemon names a different task.
   final MarshalModel Function(String host)? marshalFor;
+
+  /// Whether the session reading the Floor may read one project's factory work,
+  /// which is what offers *Ask Marshal* on an item (factory-manager design D10).
+  ///
+  /// It is the project's Marshal access `read`, which `GET /api/marshal/access`
+  /// answers. Null — an app that wires no access read — leaves the action out:
+  /// a conversation that could not read the work could not answer, and a
+  /// control that opens one would be a promise it cannot keep.
+  final Future<bool> Function(String host, String projectRoot)? canAskMarshal;
 
   /// Where this window remembers the project it selected last and the thread
   /// it read there (agent-first Studio, task 2). Null keeps a memory this
@@ -1216,6 +1226,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// there and becomes a panel again when the window widens.
   late bool _floorPinned =
       widget.readPreference?.call(floorPinnedPreference) == 'true';
+
+  /// The text *Ask Marshal* put in a draft's composer, by draft or task id
+  /// (factory-manager design D10). It is kept here rather than in the place
+  /// because the address carries an id, not prose; the Marshal region applies
+  /// it to its own model and sends nothing.
+  final _marshalAbout = <String, String>{};
+
+  /// How many drafts *Ask Marshal* has opened, so each has its own id: a reused
+  /// draft id would replay whatever task it first created.
+  int _askMarshalDrafts = 0;
 
   /// The host scope the shell's switcher names, or null for every host: what
   /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
@@ -1864,6 +1884,36 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final next = _place.withQuery(Map<String, String>.unmodifiable(query));
     setState(() => _place = next);
     _writeAddress(next, replace: true);
+  }
+
+  /// Opens Marshal on the item's host with the item in the composer, and sends
+  /// nothing (factory-manager design D10).
+  ///
+  /// A conversation already open on that host is used as it is, because the
+  /// person is asking inside it; otherwise a new draft is started, so asking
+  /// about a second item never overwrites a task's composer. The text is kept
+  /// here and handed to the Marshal region, which applies it to the composer
+  /// the place names.
+  void _askMarshalAbout(FloorOrderSummary order) {
+    final host = order.host;
+    final title = order.item.title.trim().isEmpty
+        ? order.code
+        : order.item.title.trim();
+    final text = MarshalModel.askAboutText(
+      title: title,
+      link: formatPlace(Place.floorWithItem(host, order.item.id)),
+    );
+    final open = _place.kind == PlaceKind.marshal && _place.host == host
+        ? _place.id
+        : null;
+    if (open != null) {
+      _marshalAbout[open] = text;
+      _go(Place.marshal(host: host, id: open));
+      return;
+    }
+    final draft = 'marshal-about-${++_askMarshalDrafts}';
+    _marshalAbout[draft] = text;
+    _go(Place.marshalDraft(draft));
   }
 
   /// What the Floor says about an item a link named that its host does not hold,
@@ -2626,6 +2676,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       host: host,
       taskId: place.id,
       draft: place.draft,
+      about: _marshalAbout[place.draft ?? place.id],
       build: build,
       threadStore: widget.threadStore,
       composerFor: widget.composerFor,
@@ -3221,6 +3272,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               onOpenFullPage: () => navigation.go(
                 Place(PlaceKind.thread, host: order.host, id: order.item.id),
               ),
+              // Ask Marshal (factory-manager design D10): the conversation,
+              // opened on this item, sending nothing. It is offered only when
+              // the host serves Marshal's destination and the session may read
+              // the item's project.
+              onAskMarshal: widget.marshalFor == null
+                  ? null
+                  : () => _askMarshalAbout(order),
+              canAskMarshal: widget.canAskMarshal == null
+                  ? null
+                  : () => widget.canAskMarshal!(
+                      order.host,
+                      order.item.projectRoot,
+                    ),
             ),
         pinned: _floorPinned,
         onPinned: (pinned) {
@@ -4320,6 +4384,7 @@ class _MarshalRegion extends StatefulWidget {
     required this.navigation,
     this.threadStore,
     this.composerFor,
+    this.about,
     this.now,
   });
 
@@ -4330,6 +4395,11 @@ class _MarshalRegion extends StatefulWidget {
 
   /// The draft New opened and the link named, or null.
   final String? draft;
+
+  /// The text the composer starts with, when the place was opened with one:
+  /// the Floor's *Ask Marshal* asks about an item, and puts the item in the
+  /// box (factory-manager design D10). Null is an ordinary open.
+  final String? about;
 
   final MarshalModel Function(String host) build;
 
@@ -4368,12 +4438,31 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   void initState() {
     super.initState();
     _follow();
+    _applyAbout();
   }
 
   @override
   void didUpdateWidget(_MarshalRegion old) {
     super.didUpdateWidget(old);
     if (old.taskId != widget.taskId || old.draft != widget.draft) _follow();
+    if (old.about != widget.about ||
+        old.taskId != widget.taskId ||
+        old.draft != widget.draft) {
+      _applyAbout();
+    }
+  }
+
+  /// Puts the text the place was opened with in the composer it names, with the
+  /// cursor after it, and sends nothing (factory-manager design D10): a
+  /// person's question is the first turn Marshal sees, not this.
+  void _applyAbout() {
+    final about = widget.about;
+    if (about == null || about.isEmpty) return;
+    _model.prefillComposer(
+      text: about,
+      taskId: widget.taskId,
+      draft: widget.draft,
+    );
   }
 
   @override
@@ -5367,6 +5456,8 @@ class _FloorItemHost extends StatefulWidget {
     required this.onAttachTui,
     required this.onOpenTranscript,
     required this.onOpenFullPage,
+    this.onAskMarshal,
+    this.canAskMarshal,
   });
 
   final FloorOrderSummary order;
@@ -5403,6 +5494,16 @@ class _FloorItemHost extends StatefulWidget {
   /// settings and diff tabs the item's own screen draws (D5).
   final VoidCallback onOpenFullPage;
 
+  /// Opens Marshal's conversation on this host about the item (factory-manager
+  /// design D10). Null when the host serves no Marshal destination.
+  final VoidCallback? onAskMarshal;
+
+  /// Whether the session reading the Floor may read the item's project, which
+  /// is what *Ask Marshal* is offered on: a conversation that could not read
+  /// the work could not answer. Null — an app that wires no access read — hides
+  /// the action.
+  final Future<bool> Function()? canAskMarshal;
+
   @override
   State<_FloorItemHost> createState() => _FloorItemHostState();
 }
@@ -5410,6 +5511,12 @@ class _FloorItemHost extends StatefulWidget {
 class _FloorItemHostState extends State<_FloorItemHost> {
   String? _error;
   List<ModelChoice> _models = const [];
+
+  /// Whether this session may read the item's project, so *Ask Marshal* is
+  /// offered (factory-manager design D10). It starts false and the read is
+  /// asked once: an action that appears a moment late is better than one that
+  /// opens a conversation which cannot answer.
+  bool _canAskMarshal = false;
 
   @override
   void initState() {
@@ -5421,6 +5528,14 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       unawaited(
         widget.readModels().then((models) {
           if (mounted) setState(() => _models = models);
+        }),
+      );
+    }
+    final canAsk = widget.canAskMarshal;
+    if (canAsk != null) {
+      unawaited(
+        canAsk().then((allowed) {
+          if (mounted && allowed) setState(() => _canAskMarshal = true);
         }),
       );
     }
@@ -5586,6 +5701,10 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       onAttachTui: widget.onAttachTui,
       onOpenTranscript: widget.onOpenTranscript,
       onOpenFullPage: widget.onOpenFullPage,
+      // Ask Marshal is offered only once the session's read on the item's
+      // project is known, so a conversation that could not answer is never an
+      // action (factory-manager design D10).
+      onAskMarshal: _canAskMarshal ? widget.onAskMarshal : null,
       onApprove: store == null
           ? null
           : () => _command(() => store.approve(host, item.id)),

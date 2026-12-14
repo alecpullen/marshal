@@ -133,14 +133,14 @@ type factoryRequestEntry struct {
 // journal under the name the store opens. A request whose record compaction
 // removed answers the item at its current version.
 type FactoryStore struct {
-	mu          sync.Mutex
-	dir         string
-	file        *os.File
-	lock        *os.File
-	lockPath    string
-	items       map[string]FactoryItem
-	requests    map[string]factoryRequestEntry
-	seq         uint64
+	mu       sync.Mutex
+	dir      string
+	file     *os.File
+	lock     *os.File
+	lockPath string
+	items    map[string]FactoryItem
+	requests map[string]factoryRequestEntry
+	seq      uint64
 	// itemSeq is the last sequence that touched each item, so a cursor read
 	// answers which items changed since without re-reading the journal
 	// (factory-manager design D9). It is derived on replay and on every append,
@@ -853,6 +853,10 @@ func (s *FactoryStore) verifyCompacted(path string) error {
 		dir: s.dir, file: f,
 		items:    make(map[string]FactoryItem, len(s.items)),
 		requests: make(map[string]factoryRequestEntry, len(s.requests)),
+		// Replay derives the per-item sequence as it reads, so the scratch store
+		// needs the map the real one keeps: the new journal must report the same
+		// sequence for every item, not only the same items.
+		itemSeq: make(map[string]uint64, len(s.items)),
 	}
 	if _, e := t.replay(); e != nil {
 		return fmt.Errorf("replaying the compacted journal: %w", e)
@@ -2365,6 +2369,7 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		return nil
 	}, now)
 }
+
 // RefreshDraftSources writes the text a draft's recorded sources now hold
 // (factory-authoring 4 D2). refreshed is the draft the reads produced: the same
 // item with the plan and the spec replaced where their files moved, and the

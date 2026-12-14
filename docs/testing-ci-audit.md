@@ -92,9 +92,13 @@ contract.
 
 What this does **not** yet record is the effect measured on real pull requests.
 The design's expectations — a Go-only pull request down from about 22
-runner-minutes to a few, each job's own time — are unverified on CI. Until
-three pull requests (docs-only, Go-only, app) are observed, treat those
-numbers as the target, not the result.
+runner-minutes to a few, each job's own time — are unverified on CI. Task 5 of
+plan 1 would have observed three proof pull requests (docs-only, Go-only, app);
+the operator waived it, so none is opened and the numbers stay the target, not
+the result. **The first real pull requests after this merges are the
+measurement**: each runs this workflow from its own head, so the `changes` job
+and the gating are live for it. Their per-job times and the four required
+checks belong here when they land.
 
 ## Suite size and local feedback
 

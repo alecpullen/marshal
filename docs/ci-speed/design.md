@@ -1,8 +1,16 @@
 # Faster checks for factory pull requests
 
 Design, 12 December 2026. C1's **behaviour is implemented** (`ci-speed-1`,
-13 December 2026) and its effect on real pull requests is **not yet measured**
-(task 5 of the plan needs a push); C2–C4 are not started.
+13 December 2026) and its effect on real pull requests is **not yet measured**;
+C2–C4 are not started.
+
+Task 5 of plan 1 — the three proof pull requests — is waived by the operator's
+decision of 13 December 2026: nothing is pushed to open them. The timings are
+therefore measured from the **first real pull requests after this merges** (a
+pull request opened from this head runs this workflow from the head, so the
+`changes` job and the gating are live for it), and are written into
+[`docs/testing-ci-audit.md`](../testing-ci-audit.md) and into the *Expected
+effect* section below when they land.
 
 ## Order
 
@@ -108,10 +116,13 @@ The factory adds its own serial waits on top:
   `all`, the selected packages otherwise, and `go vet ./...` either way; the
   app job and the remote operator job run their steps only for `app`, and each
   otherwise runs one step that says why and passes.
-- `docs/testing-ci-audit.md` records the selection rules. The effect measured
-  on three real pull requests — a docs-only change, a Go-only change and an app
-  change, with each job's time and all four required checks reported — is
-  **pending**: task 5 of the plan is outstanding.
+- `docs/testing-ci-audit.md` records the selection rules. The effect is
+  **not yet measured**: task 5 of the plan would have observed three pull
+  requests (a docs-only change, a Go-only change and an app change, with each
+  job's time and all four required checks reported), and the operator waived
+  it — nothing is pushed to open them. The first real pull requests after this
+  merges are the measurement, and their numbers belong in the audit document
+  and in *Expected effect* below.
 
 ### C2. Go packages in parallel — not started
 

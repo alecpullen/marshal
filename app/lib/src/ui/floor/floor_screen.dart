@@ -5,6 +5,7 @@ import 'dart:async';
 import '../../model/age.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
+import '../../model/floor_timeline_model.dart';
 import '../../model/overview_model.dart' show HostCapacity;
 import '../../model/rack_model.dart'
     show RackChildTint, RackSlot, parkedGroupKey, rackFolded, workerRackKey;
@@ -14,6 +15,11 @@ import '../kit/kit.dart';
 import 'floor_item_view.dart';
 import 'floor_list.dart';
 import 'floor_queue.dart';
+import 'floor_timeline.dart';
+
+/// The Floor's three views (floor-attention D1): the attention list, the
+/// Timeline and the queue.
+enum FloorView { list, timeline, queue }
 
 /// The responsive Factory Floor control plane screen (factory-floor.md §3–§4).
 class FloorScreen extends StatefulWidget {
@@ -41,6 +47,7 @@ class FloorScreen extends StatefulWidget {
     this.missingItem,
     this.linkedItem,
     this.showQueue = false,
+    this.showTimeline = false,
     this.groups = const <FloorListGroup>[],
     this.grouping = FloorGrouping.waitingOn,
     this.foldOverrides,
@@ -60,6 +67,14 @@ class FloorScreen extends StatefulWidget {
     this.queueMoveFailure,
     this.onRetryQueue,
     this.onApproveTogether,
+    this.timelineGroups = const [],
+    this.timelineRange = FloorRange.twelveHours,
+    this.onTimelineRange,
+    this.timelineState,
+    this.timelineDetail,
+    this.timelineStaleAge,
+    this.onRetryTimeline,
+    this.onViewChanged,
   });
 
   final FloorModel model;
@@ -119,6 +134,10 @@ class FloorScreen extends StatefulWidget {
   /// Whether the screen opens on the queue rather than the list.
   final bool showQueue;
 
+  /// Whether the screen opens on the Timeline rather than the list, as a
+  /// fixture that draws that view does.
+  final bool showTimeline;
+
   /// The attention list's groups, worked out by `floorListGroups` from the
   /// orders and the bridge's statuses (floor-attention D3, D4).
   final List<FloorListGroup> groups;
@@ -167,6 +186,36 @@ class FloorScreen extends StatefulWidget {
   /// drawing a control that would do nothing.
   final void Function(String? submissionID)? onApproveTogether;
 
+  /// The Timeline view's rows (floor-attention D8): one group per programme,
+  /// worked out by `floorTimelineRows` from the orders and the timelines the
+  /// store holds. Empty draws the view's empty state.
+  final List<(String programme, List<FloorTimelineRow> rows)> timelineGroups;
+
+  /// The window the Timeline view is drawn over, kept by the caller so a
+  /// reload does not reset it.
+  final FloorRange timelineRange;
+
+  /// Chooses the Timeline's window. Null leaves the control inert, as a caller
+  /// that keeps no preference does.
+  final void Function(FloorRange range)? onTimelineRange;
+
+  /// The Timeline read's own state: loading, empty, stale, error, unavailable
+  /// or unauthorized. Null draws the view.
+  final StateKind? timelineState;
+
+  /// What the Timeline's state says, in words.
+  final String? timelineDetail;
+
+  /// How old the Timeline read is, when it is stale.
+  final String? timelineStaleAge;
+
+  /// Reads the timelines again.
+  final VoidCallback? onRetryTimeline;
+
+  /// Says which view the person is on, so a host can read the timelines only
+  /// while they are shown (D8) and stop when they leave.
+  final void Function(FloorView view)? onViewChanged;
+
   /// The workers whose children start open, by `host/agentId`. Empty draws
   /// every card closed, which is the screen's own default: a caller that knows
   /// which worker a person came for can open it from the start.
@@ -177,8 +226,10 @@ class FloorScreen extends StatefulWidget {
 }
 
 class _FloorScreenState extends State<FloorScreen> {
-  /// Whether the queue view is the one the bays' header is showing.
-  late bool _queue = widget.showQueue;
+  /// Which of the three views (D1) the person is on.
+  late FloorView _shownView = widget.showQueue
+      ? FloorView.queue
+      : (widget.showTimeline ? FloorView.timeline : FloorView.list);
 
   /// Which workers' children are open, by host and agent id. It is the
   /// screen's state, not the card's, so a disclosure stays open across the
@@ -464,114 +515,70 @@ class _FloorScreenState extends State<FloorScreen> {
             ],
             _viewTabs(model),
           ];
-          final queueSection = _queueSection(model);
+          // The view's own content. The list draws its empty state in place —
+          // with the rack inside it below `Layout.narrow`, where the rack is
+          // the list's last group — while the Timeline and the queue draw
+          // their own states (D8, §7).
+          Widget bodyFor({required bool narrowLayout}) => switch (_shownView) {
+            FloorView.list =>
+              isEmpty
+                  ? _emptyBody(emptyMessage, isNarrow: narrowLayout, rack: rack)
+                  : list,
+            FloorView.timeline => _timelineSection(model),
+            FloorView.queue => _queueSection(model),
+          };
+          // The list sits closer to its header than a view with its own
+          // controls does, which is how it was before there were three views.
+          final gap = _shownView == FloorView.list ? Space.s12 : Space.s16;
+          // Below `Layout.narrow` the rack is the list's own Workers group; the
+          // Timeline and the queue keep it below their content at every width.
+          final narrowTail = _shownView == FloorView.list
+              ? (!isNarrow && rack != null ? rack : null)
+              : rack;
 
-          final floorBody = _queue
-              ? (isWide
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(
-                            child: SingleChildScrollView(
-                              child: Padding(
-                                padding: const EdgeInsets.all(Space.s16),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    ...header,
-                                    const SizedBox(height: Space.s16),
-                                    queueSection,
-                                  ],
-                                ),
-                              ),
-                            ),
+          final floorBody = isWide
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Padding(
+                          padding: const EdgeInsets.all(Space.s16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ...header,
+                              SizedBox(height: gap),
+                              bodyFor(narrowLayout: false),
+                            ],
                           ),
-                          if (rack != null) _rackStrip(rack, constraints),
-                        ],
-                      )
-                    : SingleChildScrollView(
+                        ),
+                      ),
+                    ),
+                    if (rack != null) _rackStrip(rack, constraints),
+                  ],
+                )
+              : SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(Space.s16),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Padding(
-                              padding: const EdgeInsets.all(Space.s16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  ...header,
-                                  const SizedBox(height: Space.s16),
-                                  queueSection,
-                                ],
-                              ),
-                            ),
-                            ?rack,
+                            ...header,
+                            SizedBox(height: gap),
+                            bodyFor(narrowLayout: true),
                           ],
                         ),
-                      ))
-              : (isWide
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          // The attention list takes the whole height above
-                          // the rack (factory-floor.md §7, A1).
-                          Expanded(
-                            child: SingleChildScrollView(
-                              child: Padding(
-                                padding: const EdgeInsets.all(Space.s16),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    ...header,
-                                    const SizedBox(height: Space.s12),
-                                    isEmpty
-                                        ? _emptyBody(
-                                            emptyMessage,
-                                            isNarrow: false,
-                                            rack: rack,
-                                          )
-                                        : list,
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (rack != null) _rackStrip(rack, constraints),
-                        ],
-                      )
-                    : SingleChildScrollView(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.all(Space.s16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  ...header,
-                                  const SizedBox(height: Space.s12),
-                                  isEmpty
-                                      ? _emptyBody(
-                                          emptyMessage,
-                                          isNarrow: isNarrow,
-                                          rack: rack,
-                                        )
-                                      : list,
-                                ],
-                              ),
-                            ),
-                            // Below `Layout.narrow` the rack is the list's own
-                            // Workers group; from there up to `Layout.medium`
-                            // it keeps its strip under the list (D10).
-                            if (!isNarrow && rack != null) rack,
-                          ],
-                        ),
-                      ));
+                      ),
+                      ?narrowTail,
+                    ],
+                  ),
+                );
 
           final selectedOrder = model.selectedOrder;
           // The item is pinned to the side (D6) only where there is a side to
@@ -579,7 +586,7 @@ class _FloorScreenState extends State<FloorScreen> {
           // that was given something to build the item with.
           final showPinnedPanel =
               isWide &&
-              !_queue &&
+              _shownView == FloorView.list &&
               widget.pinned &&
               selectedOrder != null &&
               widget.itemBuilder != null &&
@@ -697,7 +704,7 @@ class _FloorScreenState extends State<FloorScreen> {
   /// The list does not draw it, so it is never missing because no rows exist.
   Widget _healthLine() => Padding(
     padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
-    child: FloorHealthBar(health: widget.health),
+    child: FloorHealthBar(health: widget.health, onOpenTimeline: _openTimeline),
   );
 
   /// The factory's own troubles, drawn under the telemetry bar (legibility spec
@@ -1049,8 +1056,8 @@ class _FloorScreenState extends State<FloorScreen> {
   /// The Floor's three views (floor-attention D1): the attention list, the
   /// Timeline and the queue, with how much is in the list and the queue.
   ///
-  /// Timeline is drawn and not offered: plan 5 builds it, and a tab that opens
-  /// nothing is worse than a tab that says why.
+  /// Leaving the Timeline tells the host, so it stops reading timelines that
+  /// nothing shows; opening it tells it too, so the rows can be read (D8).
   Widget _viewTabs(FloorModel model) {
     return Row(
       children: [
@@ -1058,20 +1065,51 @@ class _FloorScreenState extends State<FloorScreen> {
           child: Tabs(
             tabs: [
               TabItem('List', count: model.allOrders.length),
-              const TabItem(
-                'Timeline',
-                enabled: false,
-                tip: 'Coming in the next update',
-              ),
+              const TabItem('Timeline'),
               TabItem('Queue', count: model.queue.length),
             ],
-            index: _queue ? 2 : 0,
-            onChanged: (index) => setState(() => _queue = index == 2),
+            index: switch (_shownView) {
+              FloorView.list => 0,
+              FloorView.timeline => 1,
+              FloorView.queue => 2,
+            },
+            onChanged: _showView,
           ),
         ),
       ],
     );
   }
+
+  /// Moves to one of the three views, telling the host so it can start or stop
+  /// the reads that only this view needs (D8).
+  void _showView(int index) {
+    final view = switch (index) {
+      1 => FloorView.timeline,
+      2 => FloorView.queue,
+      _ => FloorView.list,
+    };
+    if (view == _shownView) return;
+    setState(() => _shownView = view);
+    widget.onViewChanged?.call(view);
+  }
+
+  /// Opens the Timeline view from the health line's link (D9).
+  void _openTimeline() => _showView(1);
+
+  /// The Timeline view (D8): every item's time over the chosen window, grouped
+  /// by programme.
+  Widget _timelineSection(FloorModel model) => FloorTimeline(
+    groups: widget.timelineGroups,
+    range: widget.timelineRange,
+    now: widget.now,
+    state: widget.timelineState,
+    stateDetail: widget.timelineDetail,
+    staleAge: widget.timelineStaleAge,
+    onRange: widget.onTimelineRange,
+    onRetry: widget.onRetryTimeline,
+    onNewWorkOrder: widget.onNewWorkOrder,
+    host: model.queueHost,
+  );
 
   /// The attention list, with the worker rack folded into it below
   /// `Layout.narrow` (D10) and left under it at every other width.
@@ -1132,7 +1170,7 @@ class _FloorScreenState extends State<FloorScreen> {
     onMove: widget.onMoveQueueRow,
     moveFailure: widget.queueMoveFailure,
     onOpenOrder: widget.onSelectOrder,
-    onShowBays: () => setState(() => _queue = false),
+    onShowBays: () => _showView(0),
   );
 
   /// The worker rack, kept to a share of the floor: a worker's open children

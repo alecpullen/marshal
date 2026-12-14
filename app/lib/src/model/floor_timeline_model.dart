@@ -119,6 +119,84 @@ String spanLabel(FactoryTimelineSpan span, DateTime now) {
 /// window the person was reading.
 const floorRangePreference = 'floor.range';
 
+/// The range a stored preference names, or the default — twelve hours — when
+/// it names none. A value written by another version opens on the default
+/// rather than failing, as a stored grouping does.
+FloorRange floorRangeOf(String? name) {
+  for (final value in FloorRange.values) {
+    if (value.name == name) return value;
+  }
+  return FloorRange.twelveHours;
+}
+
+/// The range in the range control's own words: "2 h", "12 h", "3 d".
+String floorRangeWords(FloorRange range) => switch (range) {
+  FloorRange.twoHours => '2 h',
+  FloorRange.twelveHours => '12 h',
+  FloorRange.threeDays => '3 d',
+};
+
+/// How much of the window a stored timeline must cover to count as the health
+/// line's twelve hours. A read is asked for exactly twelve hours and the bridge
+/// echoes the window it clipped to, so only clock drift and the round trip sit
+/// between the two stamps; an hour is far more than either and far less than
+/// the next range up.
+const _lostWindowSlack = Duration(hours: 1);
+
+/// The time the factory could not account for over the last twelve hours, or
+/// null when it has not been measured over that window.
+///
+/// D9's number is a measurement, not a floor: it is answered only once every
+/// [orders] item holds a twelve-hour timeline, which is what opening the
+/// Timeline view at its default range reads. A partial sum would understate the
+/// night, so the health line leaves the phrase out until then, exactly as it did
+/// before timelines were read.
+Duration? floorLostInTwelveHours(
+  List<FloorOrderSummary> orders,
+  FactoryTimeline? Function(String host, String id) timelineOf,
+) {
+  if (orders.isEmpty) return null;
+  var seconds = 0;
+  for (final order in orders) {
+    final timeline = timelineOf(order.host, order.item.id);
+    if (timeline == null) return null;
+    final since = DateTime.tryParse(timeline.since);
+    final until = DateTime.tryParse(timeline.until);
+    // An older daemon's empty answer has no window, so it says nothing about
+    // the last twelve hours.
+    if (since == null || until == null) return null;
+    final window = until.difference(since);
+    if (window < _twelveHours || window > _twelveHours + _lostWindowSlack) {
+      return null;
+    }
+    seconds += timeline.totals['lost'] ?? 0;
+  }
+  return Duration(seconds: seconds);
+}
+
+const _twelveHours = Duration(hours: 12);
+
+/// One item's spans as the kit draws them, with the merge marker D7 asks for.
+/// The same mapping the timeline rows use, so the item view and the Timeline
+/// view can never disagree about a span's kind.
+List<TimeSpanData> floorTimelineSpans(FactoryTimeline? timeline, DateTime now) {
+  final spans = <TimeSpanData>[];
+  for (final span in timeline?.spans ?? const <FactoryTimelineSpan>[]) {
+    final data = _spanData(span, now);
+    // An unreadable timestamp is not evidence for a span at the epoch.
+    if (data != null) spans.add(data);
+  }
+  return spans;
+}
+
+/// The item's totals per kind over the range, in the kit's vocabulary, so a
+/// chip names the same thing a span's colour does.
+Map<TimeSpanKind, Duration> floorTimelineTotals(FactoryTimeline? timeline) => {
+  for (final MapEntry(key: kind, value: seconds)
+      in (timeline?.totals ?? const <String, int>{}).entries)
+    _timeSpanKind(kind): Duration(seconds: seconds),
+};
+
 List<FloorListRow> _inWaitingOrder(
   List<FloorListRow> rows,
   Map<(String, String), int> waitingOrder,

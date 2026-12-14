@@ -11,6 +11,7 @@ import '../../model/drafts_model.dart';
 import '../../model/factory_store.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
+import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/marshal_model.dart';
 import '../../model/model_choices.dart';
@@ -1217,6 +1218,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   late bool _floorPinned =
       widget.readPreference?.call(floorPinnedPreference) == 'true';
 
+  /// The window the Floor's Timeline view draws (floor-attention D8), read
+  /// from and kept in the preference store so a reload opens on the same one.
+  late FloorRange _floorRange = floorRangeOf(
+    widget.readPreference?.call(floorRangePreference),
+  );
+
+  /// The view the Floor is showing, as the screen last reported it. Only the
+  /// Timeline reads every shown item's timeline (D8), so the reads follow this
+  /// rather than running on every poll for every row.
+  FloorView _floorView = FloorView.list;
+
   /// The host scope the shell's switcher names, or null for every host: what
   /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
   /// because the readers live here, and a scope narrowed to one daemon must
@@ -1864,6 +1876,80 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final next = _place.withQuery(Map<String, String>.unmodifiable(query));
     setState(() => _place = next);
     _writeAddress(next, replace: true);
+  }
+
+  /// Reads every shown item's timeline for the Floor's Timeline view (D8),
+  /// grouped by host so each host's store reads its own.
+  ///
+  /// It runs only while that view is the one on screen: the list and the queue
+  /// never ask for every item's timeline, and a store poll then refreshes only
+  /// what is still shown.
+  Future<void> _readFloorTimelines(FloorModel model, DateTime now) async {
+    final factory = widget.factory;
+    if (factory == null || _floorView != FloorView.timeline) return;
+    final since = floorRangeSince(_floorRange, now);
+    final byHost = <String, List<String>>{};
+    for (final order in model.allOrders) {
+      byHost.putIfAbsent(order.host, () => []).add(order.item.id);
+    }
+    for (final entry in byHost.entries) {
+      await factory.readTimelines(entry.key, entry.value, since);
+    }
+  }
+
+  /// Stops the Timeline view's reads when the person leaves it. Each host's
+  /// cached timelines stay, so returning to the view draws at once.
+  void _hideFloorTimelines(FloorModel model) {
+    final factory = widget.factory;
+    if (factory == null) return;
+    for (final host in {for (final order in model.allOrders) order.host}) {
+      factory.hideTimelines(host);
+    }
+  }
+
+  /// What the Timeline view says about its own read (D8, §7): loading before
+  /// the first answer, empty when there is nothing to trace, stale when a
+  /// refresh failed over an older answer, unavailable when the host serves no
+  /// timeline route at all, and error when the first read failed.
+  StateKind? _floorTimelineState(FloorModel model) {
+    final factory = widget.factory;
+    if (factory == null || model.allOrders.isEmpty) return null;
+    var read = 0;
+    var failed = 0;
+    var stale = 0;
+    var unavailable = 0;
+    for (final order in model.allOrders) {
+      final id = order.item.id;
+      final timeline = factory.timelineOf(order.host, id);
+      if (timeline != null) {
+        read++;
+        // A bridge without the route answers no window at all.
+        if (timeline.until.trim().isEmpty) unavailable++;
+      }
+      if (factory.timelineFailure(order.host, id) != null) {
+        failed++;
+        if (timeline != null) stale++;
+      }
+    }
+    if (read == 0) {
+      if (failed > 0) return StateKind.error;
+      return _floorView == FloorView.timeline ? StateKind.loading : null;
+    }
+    if (unavailable == model.allOrders.length) return StateKind.unavailable;
+    if (stale > 0) return StateKind.stale;
+    return null;
+  }
+
+  /// The Timeline view's words: the first read that failed, in the bridge's
+  /// own words, or null when nothing failed.
+  String? _floorTimelineDetail(FloorModel model) {
+    final factory = widget.factory;
+    if (factory == null) return null;
+    for (final order in model.allOrders) {
+      final why = factory.timelineFailure(order.host, order.item.id);
+      if (why != null) return 'The item timeline could not be read: $why';
+    }
+    return null;
   }
 
   /// What the Floor says about an item a link named that its host does not hold,
@@ -3080,6 +3166,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             entry.item.id,
           ),
       };
+      // The Timeline view's rows (D8) and the health line's lost time (D9),
+      // both read from the timelines the store already holds. Nothing is
+      // fetched here: the view's own opening is what asks for them.
+      final timelineGroups = floorTimelineRows(
+        floorModel.allOrders,
+        (host, id) => widget.factory?.timelineOf(host, id),
+        _floorRange,
+        store.now,
+        _showFloorItem,
+      );
+      final lostRecent = floorLostInTwelveHours(
+        floorModel.allOrders,
+        (host, id) => widget.factory?.timelineOf(host, id),
+      );
       return FloorScreen(
         model: floorModel,
         now: store.now,
@@ -3104,6 +3204,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           statuses: statuses,
           lanes: queue?.lanes ?? 0,
           held: queue?.held ?? 0,
+          lostRecent: lostRecent ?? Duration.zero,
+          lostRecentKnown: lostRecent != null,
         ),
         onGrouping: (grouping) {
           setState(() => _floorGrouping = grouping);
@@ -3115,6 +3217,28 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             floorFoldedPreference,
             floorFoldedValue(overrides),
           );
+        },
+        // The Timeline view (D8): its rows, its window and its read, which
+        // starts when the view opens and stops when the person leaves it.
+        timelineGroups: timelineGroups,
+        timelineRange: _floorRange,
+        onTimelineRange: (range) {
+          setState(() => _floorRange = range);
+          widget.writePreference?.call(floorRangePreference, range.name);
+          unawaited(_readFloorTimelines(floorModel, store.now));
+        },
+        timelineState: _floorTimelineState(floorModel),
+        timelineDetail: _floorTimelineDetail(floorModel),
+        timelineStaleAge: _floorStaleAge(store),
+        onRetryTimeline: () =>
+            unawaited(_readFloorTimelines(floorModel, store.now)),
+        onViewChanged: (view) {
+          _floorView = view;
+          if (view == FloorView.timeline) {
+            unawaited(_readFloorTimelines(floorModel, store.now));
+          } else {
+            _hideFloorTimelines(floorModel);
+          }
         },
         onRetry: () {
           unawaited(_reread());
@@ -5565,6 +5689,10 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       scrollToAsk: widget.scrollToAsk,
       showTitle: widget.showTitle,
       itemView: view,
+      // The item's own twelve hours (D7), from the read the store made when
+      // this item opened. Null until it answers, which leaves the section out
+      // rather than drawing an empty track.
+      timeline: _itemTimeline(store, host, item.id),
       models: _models,
       workerAsk: workerAsk,
       workerAskRole: order.workerAsk?.role ?? '',
@@ -5658,6 +5786,27 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       onProposeChange: store == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+    );
+  }
+
+  /// The item's own timeline as the item view draws it (D7): the twelve hours
+  /// the store read when this item opened, or null until that read answers or
+  /// when the bridge serves no timeline route (its window is empty).
+  FloorItemTimeline? _itemTimeline(
+    FactoryStore? store,
+    String host,
+    String id,
+  ) {
+    final timeline = store?.timelineOf(host, id);
+    if (timeline == null) return null;
+    final since = DateTime.tryParse(timeline.since);
+    final until = DateTime.tryParse(timeline.until);
+    if (since == null || until == null) return null;
+    return FloorItemTimeline(
+      since: since,
+      until: until,
+      spans: floorTimelineSpans(timeline, widget.now),
+      totals: floorTimelineTotals(timeline),
     );
   }
 }

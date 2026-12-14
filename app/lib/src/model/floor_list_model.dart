@@ -110,6 +110,7 @@ class FloorHealthLine {
     required this.lanesBusy,
     required this.lanes,
     required this.lostRecent,
+    this.lostRecentKnown = false,
   });
 
   /// The scheduler's word: "running", "waiting" or "stopped", or "unknown"
@@ -128,11 +129,18 @@ class FloorHealthLine {
   /// phrase out rather than printing a number nobody measured.
   final Duration lostRecent;
 
+  /// Whether every item's twelve-hour timeline was read, so [lostRecent] is a
+  /// measurement rather than a floor. A partial sum is not shown: "Lost in 12h
+  /// 40m" that left three items out would understate the night.
+  final bool lostRecentKnown;
+
   /// Whether the bridge said anything about its scheduler.
   bool get schedulerKnown => scheduler != 'unknown';
 
   /// Whether lost time over the window is known, so the line may name it.
-  bool get hasLostRecent => lostRecent > Duration.zero;
+  /// Known and zero is still named: "Lost in 12h 0m" is the answer the person
+  /// came for when nothing was lost.
+  bool get hasLostRecent => lostRecentKnown;
 }
 
 /// Where this device keeps the list's grouping and its folded groups.
@@ -269,8 +277,9 @@ List<FloorListGroup> floorListGroups(
 /// null when it served no health at all — an older bridge — which reads as
 /// "unknown" rather than as a healthy factory. [lanes] and [held] are the
 /// queue's lane count and how many an item holds now, and [lostRecent] is the
-/// lost time a caller has already summed from the item timelines; it stays
-/// zero until something has read them.
+/// lost time a caller has already summed from the item timelines;
+/// [lostRecentKnown] says whether that sum covered every item, because a sum
+/// that left some out is not the answer.
 FloorHealthLine floorHealthLine({
   String? scheduler,
   List<FloorOrderSummary> orders = const [],
@@ -278,6 +287,7 @@ FloorHealthLine floorHealthLine({
   int lanes = 0,
   int held = 0,
   Duration lostRecent = Duration.zero,
+  bool lostRecentKnown = false,
 }) {
   final word = (scheduler ?? '').trim();
   return FloorHealthLine(
@@ -288,6 +298,7 @@ FloorHealthLine floorHealthLine({
     lanesBusy: held,
     lanes: lanes,
     lostRecent: lostRecent,
+    lostRecentKnown: lostRecentKnown,
   );
 }
 

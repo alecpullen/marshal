@@ -5,6 +5,8 @@ import (
 	"crypto/subtle"
 	"net/http"
 	"strings"
+
+	"marshal/web/bridge/contract"
 )
 
 // The operator's proxy authenticates the browser (one-daemon D13). When the
@@ -18,41 +20,31 @@ import (
 // and the Studio's Access section says why.
 
 // ActorKind is what sort of caller a state-changing request came from (D3).
-type ActorKind string
+//
+// Actor is the contract's type: an actor rides the wire on a journal entry's
+// provenance, so the daemon and its clients must agree on one shape.
+type ActorKind = string
+
+// Actor is contract.Actor; see that declaration. The kinds below are its
+// values, named here because this package decides them.
+type Actor = contract.Actor
 
 const (
 	// ActorOwner is the daemon's own socket: the kernel says the caller is
 	// the owner.
-	ActorOwner ActorKind = "owner"
+	ActorOwner ActorKind = contract.ActorOwner
 	// ActorPerson is a browser the proxy named, on a listener that can trust
 	// the name.
-	ActorPerson ActorKind = "person"
+	ActorPerson ActorKind = contract.ActorPerson
 	// ActorUnidentified is the web listener where it does not trust a name,
 	// or a request whose identity header is missing. Nothing is refused: that
 	// is the proxy's job (D2).
-	ActorUnidentified ActorKind = "unidentified"
+	ActorUnidentified ActorKind = contract.ActorUnidentified
 	// ActorClient is an MCP client, whose ID the token identifies.
-	ActorClient ActorKind = "client"
+	ActorClient ActorKind = contract.ActorClient
 	// ActorAgent is a built-in session acting through its own tools.
-	ActorAgent ActorKind = "agent"
+	ActorAgent ActorKind = contract.ActorAgent
 )
-
-// Actor is who a request is attributed to (D3). Name is the person's name as
-// the proxy wrote it, the MCP client's ID, or the session's; it is empty for
-// the owner and for an unidentified caller.
-type Actor struct {
-	Kind ActorKind `json:"kind"`
-	Name string    `json:"name,omitempty"`
-}
-
-// DisplayName is a second value the proxy may carry, for showing to a person
-// rather than for recording as their identity.
-func (a Actor) String() string {
-	if a.Name == "" {
-		return string(a.Kind)
-	}
-	return string(a.Kind) + ":" + a.Name
-}
 
 // proxySecretHeader is the header the proxy adds [daemon] web_proxy_secret in.
 // It is the daemon's own name, not a setting: an operator configures their
@@ -200,4 +192,30 @@ func (s *Server) identityState() *IdentityState {
 		Trusted:    trusted,
 		Reason:     reason,
 	}
+}
+
+// requestActor is the actor a request was attributed to, in the shape a record
+// carries it, or nil when the request carries none (who-did-what D3). A nil
+// actor writes exactly the record an older bridge wrote.
+func requestActor(ctx context.Context) *Actor {
+	actor, ok := ActorFrom(ctx)
+	if !ok || strings.TrimSpace(actor.Kind) == "" {
+		return nil
+	}
+	return &actor
+}
+
+// studioPrincipal is the principal a Studio request's mutation is journalled
+// under: the actor the request was attributed to, and nothing else (D3).
+//
+// It carries no client, session or action, so factoryPrincipal.authorized is
+// false and every rule a Studio command has always been held to is unchanged:
+// the journal's replay identity is the command alone, and the paths only an
+// authenticated caller may take still refuse it.
+func studioPrincipal(ctx context.Context) *factoryPrincipal {
+	actor, ok := ActorFrom(ctx)
+	if !ok || strings.TrimSpace(actor.Kind) == "" {
+		return nil
+	}
+	return &factoryPrincipal{Actor: actor}
 }

@@ -1295,7 +1295,7 @@ func waitForReceiptState(t *testing.T, s *Server, session string, op contract.Se
 func seedSend(t *testing.T, dir string, want contract.SendReceipt) {
 	t.Helper()
 	store := newSendReceipts(dir)
-	if _, created, err := store.admit(want.SessionID, want.Operation, want.RequestID, want.Fingerprint); err != nil || !created {
+	if _, created, err := store.admit(want.SessionID, want.Operation, want.RequestID, want.Fingerprint, want.Actor); err != nil || !created {
 		t.Fatalf("seed send: created=%v err=%v", created, err)
 	}
 	if want.State == contract.SendAccepted {

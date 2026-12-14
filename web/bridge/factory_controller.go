@@ -5301,7 +5301,9 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 // command also binds the authority it was admitted under, so the same client
 // approving one draft under two different authorities is two operations.
 func factoryCommandJournal(cmd FactoryCommand, p *factoryPrincipal) (json.RawMessage, error) {
-	if p == nil {
+	// A Studio command has no client and no session — its principal carries
+	// only who acted — so its replay identity is the command it always was.
+	if !p.authorized() {
 		return json.Marshal(cmd)
 	}
 	return json.Marshal(struct {
@@ -5655,7 +5657,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 // while the admission itself is checked by the authorizer under the policy lock
 // (factory-manager design D6).
 func factoryApplyCompletion(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil && p.Action != factoryCapabilityMerge {
+	if p.authorized() && p.Action != factoryCapabilityMerge {
 		return fmt.Errorf("%w: %s is not an action an MCP client may take", ErrFactoryConflict, c.Kind)
 	}
 	completion := factoryCompletionOf(*i)

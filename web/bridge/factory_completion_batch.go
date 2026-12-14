@@ -33,7 +33,7 @@ var factoryMergeStrategies = map[string]bool{"merge": true, "squash": true, "reb
 // Nothing external happens in this mutation. The batch it stores is the
 // authorization every later step is driven under.
 func factoryApplyMergeCommand(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil && p.Action != factoryCapabilityMerge {
+	if p.authorized() && p.Action != factoryCapabilityMerge {
 		return fmt.Errorf("%w: %s is not an action an MCP client may take", ErrFactoryConflict, c.Kind)
 	}
 	cmd := c.Completion

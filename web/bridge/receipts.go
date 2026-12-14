@@ -224,7 +224,7 @@ func (r *sendReceipts) lookup(sessionID string, op contract.SendOperation, reque
 //
 // One ID with different text is errSendRequestConflict, whatever state the
 // first send reached, because the ID would otherwise mean two things.
-func (r *sendReceipts) admit(sessionID string, op contract.SendOperation, requestID, fingerprint string) (sendRecord, bool, error) {
+func (r *sendReceipts) admit(sessionID string, op contract.SendOperation, requestID, fingerprint string, actor *Actor) (sendRecord, bool, error) {
 	if sessionID == "" || requestID == "" {
 		return sendRecord{}, false, errors.New("bridge: a send receipt needs a session and a request id")
 	}
@@ -251,6 +251,7 @@ func (r *sendReceipts) admit(sessionID string, op contract.SendOperation, reques
 			State:       contract.SendAccepted,
 			AcceptedAt:  at.UnixMilli(),
 			UpdatedAt:   at.UnixMilli(),
+			Actor:       actor,
 		},
 		Epoch: r.epoch,
 	}
@@ -544,7 +545,7 @@ func ownerDrainRefusal(err error) bool {
 // turn ownership one step: the caller that reserves the turn is the caller
 // that records the send, and the caller that finds the turn taken is refused
 // before anything is written.
-func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.PromptRequest) (sendAdmission, error) {
+func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.PromptRequest, actor *Actor) (sendAdmission, error) {
 	release := s.receipts.lockSession(sessionID)
 	defer release()
 
@@ -563,7 +564,7 @@ func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.Prom
 	}
 
 	fingerprint := sendFingerprint(contract.SendOperationPrompt, body)
-	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationPrompt, body.RequestID, fingerprint)
+	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationPrompt, body.RequestID, fingerprint, actor)
 	if err != nil {
 		if errors.Is(err, errSendRequestConflict) {
 			return sendAdmission{receipt: rec.SendReceipt}, err
@@ -595,12 +596,12 @@ func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.Prom
 // claims no turn — it aims at the one already running — so it never refuses a
 // prompt and is never refused by one; the runtime's own answer decides its
 // outcome.
-func (s *Server) admitSteer(reg *Registry, sessionID string, body contract.SteerRequest) (sendAdmission, error) {
+func (s *Server) admitSteer(reg *Registry, sessionID string, body contract.SteerRequest, actor *Actor) (sendAdmission, error) {
 	release := s.receipts.lockSession(sessionID)
 	defer release()
 
 	fingerprint := sendFingerprint(contract.SendOperationSteer, contract.PromptRequest{Text: body.Text})
-	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationSteer, body.RequestID, fingerprint)
+	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationSteer, body.RequestID, fingerprint, actor)
 	if err != nil {
 		if errors.Is(err, errSendRequestConflict) {
 			return sendAdmission{receipt: rec.SendReceipt}, err

@@ -1870,7 +1870,7 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	admission, err := s.admitPrompt(reg, sessionID, body)
+	admission, err := s.admitPrompt(reg, sessionID, body, requestActor(r.Context()))
 	if err != nil {
 		writeSendRefusal(w, err, admission.receipt)
 		return
@@ -1976,7 +1976,7 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
 		return
 	}
-	admission, err := s.admitSteer(reg, sessionID, body)
+	admission, err := s.admitSteer(reg, sessionID, body, requestActor(r.Context()))
 	if err != nil {
 		writeSendRefusal(w, err, admission.receipt)
 		return

@@ -1,3 +1,4 @@
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/work_item_model.dart';
 import '../kit/kit.dart';
 
@@ -9,12 +10,13 @@ import '../kit/kit.dart';
 /// were given. "Propose a change" is
 /// offered only when the host can take one; a host that passes none gets a
 /// tab that reads and nothing that pretends to write.
-class PlanTab extends StatelessWidget {
+class PlanTab extends StatefulWidget {
   const PlanTab({
     super.key,
     required this.item,
     this.onProposeChange,
     this.onOpenItem,
+    this.onRefreshSources,
   });
 
   final WorkItemView item;
@@ -25,26 +27,88 @@ class PlanTab extends StatelessWidget {
   /// Opens another work item's thread: what a need's row does.
   final void Function(String itemID)? onOpenItem;
 
+  /// Re-reads the files this draft records, and answers the fields that moved
+  /// (factory-authoring 4 D2). Null leaves no *Refresh* action — a host that
+  /// wired none, and every item that is not a draft, gets a tab that reads.
+  final Future<List<WorkItemSourceRefresh>> Function()? onRefreshSources;
+
+  @override
+  State<PlanTab> createState() => _PlanTabState();
+}
+
+class _PlanTabState extends State<PlanTab> {
+  /// What the last refresh said, and whether one is running: the answer is a
+  /// sentence under the source line rather than a silent redraw, so a person
+  /// who pressed the button learns whether anything changed.
+  String? _notice;
+  bool _refreshing = false;
+
+  Future<void> _refresh() async {
+    final refresh = widget.onRefreshSources;
+    if (refresh == null || _refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      final moved = await refresh();
+      if (!mounted) return;
+      setState(() => _notice = refreshNoticeWords(moved));
+    } catch (error) {
+      if (!mounted) return;
+      // A refusal is the bridge's own sentence: the draft is untouched, so the
+      // action stays available and the person can fix what it names.
+      setState(() => _notice = describeFailure(error));
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final item = widget.item;
     final e = Ember.of(context);
     final plan = item.plan.trim();
     final spec = item.spec.trim();
+    // A refresh re-reads the files the draft records, so it is offered exactly
+    // when there is one to re-read and the item is still a draft: an approved
+    // item's text is the approved bytes, and re-reading it would rewrite what
+    // the worker was given.
+    final from = item.planFrom ?? item.specFrom;
+    final canRefresh =
+        widget.onRefreshSources != null &&
+        from != null &&
+        item.state == 'draft';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
             const Expanded(child: Label('Plan')),
-            if (onProposeChange != null)
+            if (canRefresh)
+              Btn(
+                'Refresh from ${from.ref}',
+                icon: Glyphs.arrow_clockwise,
+                onTap: _refreshing ? null : _refresh,
+              ),
+            if (canRefresh) const SizedBox(width: Space.s8),
+            if (widget.onProposeChange != null)
               Btn(
                 'Propose a change',
                 icon: Glyphs.pencil,
-                onTap: onProposeChange,
+                onTap: widget.onProposeChange,
               ),
           ],
         ),
         const SizedBox(height: Space.s6),
+        // What the last refresh said it did (factory-authoring 4 D2).
+        if (_notice case final notice?) ...[
+          Notice(text: notice),
+          const SizedBox(height: Space.s6),
+        ],
+        // Where the plan was read from, when it was read from the repository
+        // rather than sent as text (factory-authoring 4 D2).
+        if (item.planFrom case final from?) ...[
+          Text(from.line, style: e.small.tint(e.muted)),
+          const SizedBox(height: Space.s6),
+        ],
         if (plan.isEmpty)
           Text('No plan text.', style: e.body.tint(e.muted))
         else
@@ -58,6 +122,10 @@ class PlanTab extends StatelessWidget {
         if (spec.isNotEmpty) ...[
           const SizedBox(height: Space.s12),
           const Label('Specification'),
+          if (item.specFrom case final from?) ...[
+            const SizedBox(height: Space.s6),
+            Text(from.line, style: e.small.tint(e.muted)),
+          ],
           const SizedBox(height: Space.s6),
           Text(spec, style: e.small),
         ],
@@ -96,9 +164,9 @@ class PlanTab extends StatelessWidget {
   /// waits for.
   Widget _buildsOn(BuildContext context) {
     final e = Ember.of(context);
-    final needs = item.needs;
-    final neededBy = item.neededBy;
-    final stack = item.stack;
+    final needs = widget.item.needs;
+    final neededBy = widget.item.neededBy;
+    final stack = widget.item.stack;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -115,7 +183,9 @@ class PlanTab extends StatelessWidget {
                     ? 'This waits for it'
                     : 'Its work is in the base',
                 value: need.stateWords,
-                onTap: onOpenItem == null ? null : () => onOpenItem!(need.id),
+                onTap: widget.onOpenItem == null
+                    ? null
+                    : () => widget.onOpenItem!(need.id),
               ),
           ]),
         const SizedBox(height: Space.s6),

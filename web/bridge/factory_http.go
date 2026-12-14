@@ -927,6 +927,68 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		concrete.noteDiscarded(items)
 		writeJSON(w, http.StatusOK, FactoryDiscardResult{Items: items})
 	})
+	// A draft holds the text its sources gave it when it was written, and a
+	// person refreshes it on purpose (factory-authoring 4 D2). This is that
+	// refresh for the Studio: the files the draft records are read again at the
+	// refs they recorded, and the text is replaced where one moved. It is the
+	// same re-read factory_update_draft does for refreshSources, with no other
+	// part of the draft to restate.
+	//
+	// A refresh that finds every file unchanged writes nothing: there is no
+	// new text, so there is no record to keep, and the answer says so with an
+	// empty refreshed list.
+	s.mux.HandleFunc("POST /api/factory/items/{id}/sources/refresh", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		var body FactorySourcesRefreshRequest
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		if strings.TrimSpace(body.RequestID) == "" || body.ExpectedVersion == 0 {
+			factoryWriteError(w, fmt.Errorf("%w: requestId and expectedVersion required", errFactoryInput), id, 0)
+			return
+		}
+		item, err := api.Get(id)
+		if err != nil {
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		// The state is checked before the repository is touched: refreshing a
+		// run or a finished item is refused in the store's own words, and a
+		// refusal about state must not cost a fetch.
+		if item.State != "draft" {
+			factoryWriteError(w, fmt.Errorf("%w: the item is %s, and only a draft can be refreshed", ErrFactoryConflict, item.State), id, item.Version)
+			return
+		}
+		if item.Draft.PlanFrom == nil && item.Draft.SpecFrom == nil {
+			factoryWriteError(w, fmt.Errorf("%w: the draft records no source, so there is nothing to refresh", errFactoryInput), id, item.Version)
+			return
+		}
+		refresher, ok := api.(factorySourceRefresher)
+		if !ok {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		fresh, refreshed, err := refresher.RefreshSources(r.Context(), item.Draft)
+		if err != nil {
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		if len(refreshed) == 0 {
+			writeJSON(w, http.StatusOK, FactorySourcesRefreshResult{Item: item, Refreshed: []FactorySourceRefresh{}})
+			return
+		}
+		saved, err := concrete.store.RefreshDraftSources(id, body.RequestID, body.ExpectedVersion, fresh, nil, time.Now().UTC())
+		if err != nil {
+			factoryWriteError(w, err, id, item.Version)
+			return
+		}
+		writeJSON(w, http.StatusOK, FactorySourcesRefreshResult{Item: saved, Refreshed: refreshed})
+	})
 	s.mux.HandleFunc("POST /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
 		var body FactoryCreate
 		if !factoryDecode(w, r, &body) {

@@ -113,6 +113,8 @@ FactoryItem factoryItem({
   String repo = 'repo-1',
   int version = 1,
   String plan = '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
+  Map<String, Object?>? planFrom,
+  Map<String, Object?>? specFrom,
   List<FactoryWorker> workers = const [],
   List<FactoryRound> rounds = const [],
   List<FactoryPR> prs = const [],
@@ -157,6 +159,10 @@ FactoryItem factoryItem({
       'ciPollSeconds': 30,
       'ciWaitSeconds': 900,
     },
+    // Where the text was read from, when the request named a file instead of
+    // sending it (factory-authoring 4 D2).
+    'planFrom': ?planFrom,
+    'specFrom': ?specFrom,
   },
   'approvals': [for (final approval in approvals) approval.toJson()],
   'grants': [],

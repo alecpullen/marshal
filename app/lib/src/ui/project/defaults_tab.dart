@@ -308,9 +308,8 @@ class DefaultsTab extends StatelessWidget {
                 'Whether a worker\'s recommended choice is taken instead of '
                 'waiting for you, unless it says only you can decide',
             value: draft.answerRecommendation ? 'On' : 'Off',
-            onTap: () => model.setAnswerRecommendation(
-              !draft.answerRecommendation,
-            ),
+            onTap: () =>
+                model.setAnswerRecommendation(!draft.answerRecommendation),
           ),
         ]),
         const SizedBox(height: Space.s20),

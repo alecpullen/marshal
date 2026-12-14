@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -156,7 +157,6 @@ func TestFactoryAnswerReachesTheStepItUnblocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	answered := f.current()
-	asker := answered.Effects[len(answered.Effects)-1]
 	next := FactoryEffect{ID: "next", Kind: "implement"}
 	answered.Effects = append(answered.Effects, next)
 	section := factoryAnsweredQuestionSection(answered, next)
@@ -171,7 +171,6 @@ func TestFactoryAnswerReachesTheStepItUnblocks(t *testing.T) {
 	if strings.Contains(section, "The person chose:") {
 		t.Fatalf("a policy answer was reported as a person's: %q", section)
 	}
-	_ = asker
 }
 
 // TestFactoryLeavesAnUnanswerableQuestionWaiting pins the three questions the
@@ -264,5 +263,66 @@ func TestFactoryAnsweredQuestionIsNotANeedsYouWait(t *testing.T) {
 		if entry.Waiting == "person" {
 			t.Fatalf("the queue still reports a person wait: %+v", entry)
 		}
+	}
+}
+
+// TestProjectSettingsLookupFeedsTheRecommendationPolicy pins the wiring rather
+// than the decision: the factory's per-project policy is the one the Studio's
+// project settings write, so a controller handed the workspace's lookup must
+// read the document the settings route stores. A seam nobody installs is the
+// default — on — whatever the project said, which is the bug this covers.
+func TestProjectSettingsLookupFeedsTheRecommendationPolicy(t *testing.T) {
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "workspace.json"))
+	if _, err := ws.Load(); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	f := newRecommendationFixture(t, false, []FactoryChoice{
+		{Label: "Leave the batch path alone", Recommended: true},
+		{Label: "Cover the batch path too"},
+	})
+	root := f.current().ProjectRoot
+	if err := ws.PutProjectSettings(root, ProjectSettings{FactoryDefaults: &FactoryDefaults{AutoAnswerRecommendation: &off}}); err != nil {
+		t.Fatal(err)
+	}
+	f.ctl.SetProjectSettings(ProjectSettingsLookup(ws))
+
+	if f.ctl.answersRecommendation(root) {
+		t.Fatal("the controller answers with the policy the project turned off")
+	}
+	if err := f.ctl.answerRecommendedQuestions(context.Background()); err != nil {
+		t.Fatalf("the pass failed: %v", err)
+	}
+	after := f.current()
+	if after.Decision == nil {
+		t.Fatal("a project that turned the policy off had its question answered")
+	}
+	if entries := recommendationHistory(after, factoryAnswerPolicyKind); len(entries) != 0 {
+		t.Fatalf("a question the project left to the person was answered: %+v", entries)
+	}
+}
+
+// TestProjectSettingsLookupHoldsTheDefaultForAnUnsetProject pins the other half:
+// the same lookup, over a project the workspace holds nothing for, is the
+// documented default — on — so wiring the workspace changes nothing for the
+// projects that never set the policy.
+func TestProjectSettingsLookupHoldsTheDefaultForAnUnsetProject(t *testing.T) {
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "workspace.json"))
+	if _, err := ws.Load(); err != nil {
+		t.Fatal(err)
+	}
+	f := newRecommendationFixture(t, false, []FactoryChoice{
+		{Label: "Leave the batch path alone", Recommended: true},
+		{Label: "Cover the batch path too"},
+	})
+	f.ctl.SetProjectSettings(ProjectSettingsLookup(ws))
+	if !f.ctl.answersRecommendation(f.current().ProjectRoot) {
+		t.Fatal("a project with no settings does not answer its worker's recommendation")
+	}
+	if err := f.ctl.answerRecommendedQuestions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if after := f.current(); after.Decision != nil {
+		t.Fatalf("the question was left waiting: %+v", after.Decision)
 	}
 }

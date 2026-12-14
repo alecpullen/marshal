@@ -2698,6 +2698,24 @@ func (c *FactoryController) SetItemObserver(fn func(item FactoryItem)) {
 	c.observeItem = fn
 }
 
+// SetProjectSettings installs the lookup for a project's stored settings: the
+// preferences that are project policy rather than handoff configuration —
+// whether a proposed plan is assessed automatically, whether plan revisions are
+// delegated to a planner client, and whether the factory answers a worker's own
+// in-scope recommendation. A nil lookup leaves every one of them at its
+// documented default.
+//
+// It is installed when the bridge is wired and before the controller runs, so
+// the readers (autoAssess, revisionDelegated, answersRecommendation) take it
+// without the controller's lock. A project the lookup knows nothing about may
+// answer false, which is the same as the zero settings: every preference keeps
+// its default.
+func (c *FactoryController) SetProjectSettings(fn func(projectRoot string) (ProjectSettings, bool)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.projectSettings = fn
+}
+
 // noteItem tells the observer about an item an update just stored. Like the
 // pull recorder, the observer is installed when the bridge is wired and before
 // the controller runs, so it is read without the controller's lock: several
@@ -2901,20 +2919,24 @@ func (c *FactoryController) answerRecommendedQuestion(i FactoryItem) (bool, erro
 // again. Any other error is that item's and is logged the way the scheduler
 // logs its own, so a question that cannot be answered does not stop the items
 // behind it.
+//
+// The pass stops when its context is done, before reading the next item: the
+// work it does takes no context, so a guard that only ran on an error path
+// would walk the whole list after the caller had gone.
 func (c *FactoryController) answerRecommendedQuestions(ctx context.Context) error {
 	if c == nil || c.store == nil {
 		return nil
 	}
 	for _, item := range c.store.List() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if item.Decision == nil || !factoryOwnsState(item.State) {
 			continue
 		}
 		if _, err := c.answerRecommendedQuestion(item); err != nil {
 			if errors.Is(err, ErrFactoryConflict) {
 				continue
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
 			}
 			c.logItemError(item.ID, err)
 		}

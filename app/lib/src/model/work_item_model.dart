@@ -320,11 +320,42 @@ List<ActivityEntry> activityOf(FactoryItem item) {
           text: sentence ?? (message.isEmpty ? event.kind : message),
           // The bridge's own words stay beside a sentence as its evidence;
           // with no sentence they are the entry, so the kind is the detail.
-          detail: sentence != null && message.isNotEmpty ? message : event.kind,
+          // A policy answer is the exception: its evidence is the options it
+          // passed over, which the card that offered them took with it.
+          detail:
+              _policyAnswerAlternatives(item, event) ??
+              (sentence != null && message.isNotEmpty ? message : event.kind),
           at: DateTime.tryParse(event.at),
         );
       }(),
   ]);
+}
+
+/// The choices a policy answer passed over, in the worker's own order, or null
+/// when there are none to name (factory reliability finding 9).
+///
+/// The question card is drawn from the held decision and answering clears it,
+/// so the options a person might still steer the item toward would leave the
+/// page with the card. They are still journalled on the report that asked, and
+/// the answer names that report's effect, so the entry recording the factory's
+/// choice names the rest beside it. A decision that offered nothing but the
+/// one the factory took has nothing to say here and keeps the usual detail.
+String? _policyAnswerAlternatives(FactoryItem item, FactoryEvent event) {
+  if (event.kind != 'answer_by_policy') return null;
+  final chosen = event.message.trim();
+  for (final effect in item.effects) {
+    if (effect.id != event.effectID) continue;
+    final choices = effect.outcome?.report?.choices;
+    if (choices == null || choices.isEmpty) return null;
+    final passed = [
+      for (final choice in choices)
+        if (choice.label.trim().isNotEmpty && choice.label.trim() != chosen)
+          choice.label.trim(),
+    ];
+    if (passed.isEmpty) return null;
+    return 'Also offered: ${passed.join(' · ')}';
+  }
+  return null;
 }
 
 /// One history entry in a sentence (factory-legibility D7), or null when this

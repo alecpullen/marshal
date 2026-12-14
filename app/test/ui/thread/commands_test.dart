@@ -213,4 +213,51 @@ void main() {
     view.dispose();
     composer.dispose();
   });
+
+  testWidgets('the field forwards arrows and escape to the open menu', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _model(view);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+
+    await tester.enterText(find.byType(EditableText), '/');
+    await tester.pumpAndSettle();
+    expect(composer.suggestions!.selected, 0);
+
+    // The menu is drawn where it cannot take focus, so an arrow that moves its
+    // selection arrived through the field's own forwarding (design-system.md
+    // §10). That is the behaviour the doc describes, and nothing else pins it:
+    // the kit's own arrow test drives the menu's focus path, which a composer
+    // never takes.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(composer.suggestions!.selected, 1);
+    expect(
+      tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
+      isTrue,
+      reason: 'the field keeps the keyboard while the menu is open',
+    );
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(composer.suggestions!.selected, 0);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // Escape closes the list and keeps the line the person typed.
+    expect(composer.suggestions, isNull);
+    expect(view.draft, '/');
+
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
 }

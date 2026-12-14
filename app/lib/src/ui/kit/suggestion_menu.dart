@@ -19,15 +19,18 @@ class Suggestion {
 
 /// A list of suggestions at the caret (design-system.md §5, §10).
 ///
-/// The keyboard drives it: the selected row is `selected`, arrows report a
-/// move through [onMove], Enter chooses through [onChoose], and Escape closes
-/// through [onCancel]. A pointer chooses the same row. The list holds no state
-/// of its own beyond the scroll that keeps the selected row visible, so the
-/// field that owns the text owns the selection too.
+/// The keyboard drives it through the three callbacks: [onMove] reports a move,
+/// [onChoose] a choice, and [onCancel] a dismissal. A pointer chooses the same
+/// row. The list holds no state of its own beyond the scroll that keeps the
+/// selected row visible, so the field that owns the text owns the selection
+/// too.
 ///
-/// The panel takes focus when it opens: it appears where the person is already
-/// typing, and a menu they have to click into would lose the keystroke that
-/// opened it.
+/// Its only caller is the thread's `Composer`, which keeps the keyboard in the
+/// field and forwards arrow down, arrow up, Enter and Escape here
+/// (design-system.md §5, §10): a list that took focus would stop the person
+/// typing the word it is completing. The panel therefore listens for those
+/// same three keys itself only for a caller with no field to forward from —
+/// which is how the kit's own tests drive it.
 class SuggestionMenu extends StatefulWidget {
   const SuggestionMenu({
     super.key,

@@ -640,7 +640,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return out, fmt.Errorf("%w: PR precheck: %v", ErrFactoryUncertain, err)
 		}
 		stored := item.PRs[len(item.PRs)-1]
-		if before.Number != stored.Number || before.NodeID != stored.NodeID || before.State != "open" {
+		if before.Number != stored.Number || factoryForgeID(before) != factoryForgeID(stored) || before.State != "open" {
 			return out, fmt.Errorf("%w: PR identity or state changed", ErrFactoryRefused)
 		}
 		if e.Kind == "set_ready" && (!factoryPRMatches(item, before) || before.HeadSHA != e.ExpectedHead || !before.Draft || !factoryReadyBaseSeen(item, before.BaseSHA, e.ExpectedBase)) {
@@ -717,7 +717,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return out, fmt.Errorf("%w: PR postcheck: %v", ErrFactoryUncertain, err)
 		}
 		out.PR = &after
-		if after.Number != stored.Number || after.NodeID != stored.NodeID {
+		if after.Number != stored.Number || factoryForgeID(after) != factoryForgeID(stored) {
 			return out, fmt.Errorf("%w: PR identity changed after mutation", ErrFactoryUncertain)
 		}
 		if draft && !after.Draft {

@@ -13,6 +13,188 @@ type FactoryForge interface {
 	SetFactoryDraft(context.Context, Repo, FactoryPR, bool, Credential) error
 }
 
+// FactoryForgeOperation names one operation the factory asks a forge to
+// perform. These names are the words a refusal uses, so they say what the
+// person reading it would have to find another way to do.
+type FactoryForgeOperation string
+
+const (
+	// FactoryOperationObserveCI reads the CI evidence for a head.
+	FactoryOperationObserveCI FactoryForgeOperation = "observe CI"
+	// FactoryOperationCILogs reads a failed check's log.
+	FactoryOperationCILogs FactoryForgeOperation = "CI logs"
+	// FactoryOperationFind finds the pull request from a head onto a base.
+	FactoryOperationFind FactoryForgeOperation = "find"
+	// FactoryOperationRead reads one pull request.
+	FactoryOperationRead FactoryForgeOperation = "read"
+	// FactoryOperationDraft marks a pull request as a draft, and ready again.
+	FactoryOperationDraft FactoryForgeOperation = "draft"
+	// FactoryOperationDescription writes a pull request's description.
+	FactoryOperationDescription FactoryForgeOperation = "description"
+	// FactoryOperationRetarget moves a pull request onto another base branch.
+	FactoryOperationRetarget FactoryForgeOperation = "retarget"
+	// FactoryOperationDeleteBranch deletes a branch.
+	FactoryOperationDeleteBranch FactoryForgeOperation = "delete branch"
+	// FactoryOperationMerge merges a reviewed pull request.
+	FactoryOperationMerge FactoryForgeOperation = "merge"
+	// FactoryOperationMergeHeadGuard merges only while the pull request is
+	// still at the reviewed head, so one somebody else pushed to is refused
+	// rather than merged.
+	FactoryOperationMergeHeadGuard FactoryForgeOperation = "merge with head guard"
+)
+
+// FactoryForgeOperations is every operation a capability report may name, in
+// the order a report lists them.
+var FactoryForgeOperations = []FactoryForgeOperation{
+	FactoryOperationObserveCI,
+	FactoryOperationCILogs,
+	FactoryOperationFind,
+	FactoryOperationRead,
+	FactoryOperationDraft,
+	FactoryOperationDescription,
+	FactoryOperationRetarget,
+	FactoryOperationDeleteBranch,
+	FactoryOperationMerge,
+	FactoryOperationMergeHeadGuard,
+}
+
+// FactoryRequiredOperations is what a repository's forge must support for the
+// factory lifecycle to run at all. The rest are optional: a forge without one
+// is used for what it has, and the operation that needs the missing one is
+// refused when it is reached.
+var FactoryRequiredOperations = []FactoryForgeOperation{
+	FactoryOperationObserveCI,
+	FactoryOperationFind,
+	FactoryOperationRead,
+	FactoryOperationDraft,
+	FactoryOperationMergeHeadGuard,
+}
+
+// FactoryForgeCapability is one operation's answer from a forge: whether it
+// performs the operation for this repository and credential, and why not when
+// it does not.
+type FactoryForgeCapability struct {
+	Operation FactoryForgeOperation
+	Supported bool
+	// Reason says why an unsupported operation is absent, in the terms the
+	// forge's own instance uses, so a refusal can explain itself. It is
+	// ignored for a supported operation.
+	Reason string
+}
+
+// FactoryForgeCapabilities is optional: a forge that can say what it does is
+// judged by the report, and one that cannot is judged by the optional
+// interfaces it implements (FactoryCapabilitiesFrom).
+type FactoryForgeCapabilities interface {
+	FactoryCapabilities(context.Context, Repo, Credential) ([]FactoryForgeCapability, error)
+}
+
+// FactoryCapabilitySet is a capability report indexed by operation: the reason
+// an operation is unsupported, which is empty when it is supported.
+//
+// An operation the report does not name is unsupported, because a forge that
+// says nothing about an operation has not claimed it. That is what keeps an
+// older forge's short report safe rather than optimistic.
+type FactoryCapabilitySet map[FactoryForgeOperation]string
+
+// Supports reports whether the forge performs op.
+func (s FactoryCapabilitySet) Supports(op FactoryForgeOperation) bool {
+	_, ok := s[op]
+	return ok && s[op] == ""
+}
+
+// Reason answers why the forge does not perform op, and whether it performs it.
+func (s FactoryCapabilitySet) Reason(op FactoryForgeOperation) (string, bool) {
+	reason, ok := s[op]
+	if !ok {
+		return "", false
+	}
+	return reason, true
+}
+
+// FirstMissing names the first of required that the forge does not perform, in
+// the order required lists them.
+func (s FactoryCapabilitySet) FirstMissing(required []FactoryForgeOperation) (FactoryForgeOperation, bool) {
+	for _, op := range required {
+		if !s.Supports(op) {
+			return op, true
+		}
+	}
+	return "", false
+}
+
+// FactoryCapabilities answers what one forge does for a repository: the
+// forge's own report when it gives one, and the optional interfaces it
+// implements when it does not.
+//
+// A report cannot make callable what this bridge has no interface for, so the
+// two are intersected: an operation is supported only when the report claims it
+// and an interface performing it is there. A forge whose report is longer than
+// its methods is therefore refused at preflight rather than failing when the
+// factory reaches the operation.
+func FactoryCapabilities(ctx context.Context, f Forge, repo Repo, cred Credential) (FactoryCapabilitySet, error) {
+	callable := FactoryCapabilitiesFrom(f)
+	reporter, ok := f.(FactoryForgeCapabilities)
+	if !ok {
+		return callable, nil
+	}
+	report, err := reporter.FactoryCapabilities(ctx, repo, cred)
+	if err != nil {
+		return nil, err
+	}
+	set := make(FactoryCapabilitySet, len(report))
+	for _, c := range report {
+		reason := ""
+		switch {
+		case !c.Supported:
+			reason = c.Reason
+			if reason == "" {
+				reason = "unsupported"
+			}
+		case !callable.Supports(c.Operation):
+			reason = "not implemented by this bridge"
+		}
+		set[c.Operation] = reason
+	}
+	return set, nil
+}
+
+// FactoryCapabilitiesFrom judges a forge by the optional interfaces it
+// implements, which is what the factory asks before there is a report.
+//
+// A capability is present only when an interface that performs it is there, so
+// this can only under-claim: a forge that implements an interface is taken at
+// its word that it guards a merge by the head the request names, and the
+// behaviour suite (factoryforgetest) is what holds it to that.
+func FactoryCapabilitiesFrom(f Forge) FactoryCapabilitySet {
+	set := FactoryCapabilitySet{}
+	if _, ok := f.(FactoryForge); ok {
+		// The evidence ObserveFactoryCI returns carries each failed check's
+		// log, so observing the CI of this interface is observing its logs too.
+		set[FactoryOperationObserveCI] = ""
+		set[FactoryOperationCILogs] = ""
+		set[FactoryOperationFind] = ""
+		set[FactoryOperationRead] = ""
+		set[FactoryOperationDraft] = ""
+	}
+	if _, ok := f.(FactoryPRDescription); ok {
+		set[FactoryOperationDescription] = ""
+	}
+	if _, ok := f.(FactoryPRBaseSetter); ok {
+		set[FactoryOperationRetarget] = ""
+	}
+	if _, ok := f.(FactoryBranchDeleter); ok {
+		set[FactoryOperationDeleteBranch] = ""
+	}
+	if _, ok := f.(FactoryPRMerger); ok {
+		// MergeFactoryPR is asked for one reviewed pull request at one head, so
+		// a forge that can merge at all is asked to refuse a moved head.
+		set[FactoryOperationMerge] = ""
+		set[FactoryOperationMergeHeadGuard] = ""
+	}
+	return set
+}
+
 var ErrFactoryForgeUnsupported = errors.New("forge does not support factory CI and draft lifecycle")
 
 func FactoryForgeFor(f Forge) (FactoryForge, error) {
@@ -59,12 +241,28 @@ func FactoryPRBaseFor(f Forge) (FactoryPRBaseSetter, error) {
 	return v, nil
 }
 
-// factoryBranchDeleter is the optional capability that removes a branch from
-// the repository. The integration branch a stack was made on is deleted once its
-// last need merges (spec §4.5); a forge without the capability leaves it behind,
-// which costs a stale branch and nothing else.
-type factoryBranchDeleter interface {
+// FactoryBranchDeleter is the optional capability that removes a branch from
+// the repository. The integration branch a stack was made on is deleted once
+// its last need merges (spec §4.5); a forge without the capability leaves it
+// behind, which costs a stale branch and nothing else.
+type FactoryBranchDeleter interface {
 	DeleteFactoryBranch(ctx context.Context, repo Repo, branch string, cred Credential) error
+}
+
+// ErrFactoryBranchDeleteUnsupported reports a forge that cannot delete a
+// branch. It is never simulated as success: a forge without the capability
+// says so, and the integration branch stays behind.
+var ErrFactoryBranchDeleteUnsupported = errors.New("forge does not support deleting a factory branch")
+
+// FactoryBranchDeleterFor answers the forge's branch-delete capability, or the
+// typed unsupported error, so a caller never has to assert the interface and a
+// forge is asked rather than assumed.
+func FactoryBranchDeleterFor(f Forge) (FactoryBranchDeleter, error) {
+	v, ok := f.(FactoryBranchDeleter)
+	if !ok {
+		return nil, ErrFactoryBranchDeleteUnsupported
+	}
+	return v, nil
 }
 
 // ErrFactoryMergeUnsupported reports a forge with no pull request merge

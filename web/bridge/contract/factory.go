@@ -326,9 +326,17 @@ type FactoryWorker struct {
 }
 
 type FactoryPR struct {
-	Number  int    `json:"number"`
-	URL     string `json:"url"`
-	NodeID  string `json:"nodeId"`
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+	NodeID string `json:"nodeId"`
+	// ForgeID is the forge's own stable identity for the pull request: GitHub's
+	// node id, or the numeric id a Gitea-like forge gives it. It is what the
+	// factory keys a pull request by, so identity never depends on a field only
+	// one forge has. NodeID stays beside it because GitHub's own GraphQL calls
+	// are asked for one. It is omitted when empty, so a journal written before
+	// it existed keeps its bytes; a reader fills it from NodeID
+	// (factoryForgeID).
+	ForgeID string `json:"forgeId,omitempty"`
 	HeadRef string `json:"headRef"`
 	BaseRef string `json:"baseRef"`
 	HeadSHA string `json:"headSha"`
@@ -1399,10 +1407,16 @@ type FactoryCompletionCommand struct {
 }
 
 // FactoryCompletionPR is one pull request a user reviewed for a merge batch.
+//
+// ForgeID is the forge's own identity for the pull request, which is what the
+// batch keys a reviewed merge by. NodeID is kept for a client built before it
+// existed: a command that names only that is read as the forge id it also is
+// (factoryCompletionPRID).
 type FactoryCompletionPR struct {
 	RepoID  string `json:"repoId"`
 	Number  int    `json:"number"`
 	NodeID  string `json:"nodeId"`
+	ForgeID string `json:"forgeId,omitempty"`
 	HeadSHA string `json:"headSha"`
 	BaseRef string `json:"baseRef"`
 }
@@ -1441,9 +1455,15 @@ type FactoryCompletionRecord struct {
 }
 
 type FactoryMergeStep struct {
-	RepoID   string `json:"repoId"`
-	Number   int    `json:"number"`
+	RepoID string `json:"repoId"`
+	Number int    `json:"number"`
+	// NodeID and ForgeID are the reviewed pull request's identities: the
+	// factory keys a step by the forge's own id (ForgeID), and NodeID is kept
+	// because a journal written before ForgeID existed carries only it, which
+	// a reader reads as the forge id it also is (factoryMergeStepID). GitHub
+	// fills both.
 	NodeID   string `json:"nodeId"`
+	ForgeID  string `json:"forgeId,omitempty"`
 	HeadSHA  string `json:"headSha"`
 	BaseRef  string `json:"baseRef"`
 	Strategy string `json:"strategy"`

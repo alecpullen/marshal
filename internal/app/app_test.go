@@ -4412,7 +4412,7 @@ func TestSubagentChildRegistryKeepsSymbolsTool(t *testing.T) {
 	cfg := config.Default()
 	parentState := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	reg := registry.New()
-	factory, _ := buildSubagentFactoryWithLock(cfg, parentState, nil, reg, nil, "m", nil, nil, nil, 0, pricing.ModelPricing{}, &swarm.WriteLock{}, native.Options{
+	factory, _ := buildSubagentFactoryWithLock(cfg, parentState, nil, reg, nil, "m", nil, nil, nil, 0, pricing.ModelPricing{}, false, &swarm.WriteLock{}, native.Options{
 		WorkspaceRoot: t.TempDir(),
 		Symbols:       lsp.NewSymbolQuery(nil, nil, 0),
 	}, nil, nil)
@@ -4451,7 +4451,7 @@ func TestSubagentWritesUnderRequestedActor(t *testing.T) {
 	}
 	ft := filetrack.New(database.SQLDB(), "test-session")
 
-	factory, _ := buildSubagentFactoryWithLock(cfg, parentState, nil, parentReg, nil, "m", nil, nil, database, 0, pricing.ModelPricing{}, &swarm.WriteLock{}, native.Options{
+	factory, _ := buildSubagentFactoryWithLock(cfg, parentState, nil, parentReg, nil, "m", nil, nil, database, 0, pricing.ModelPricing{}, false, &swarm.WriteLock{}, native.Options{
 		WorkspaceRoot: root,
 		Config:        cfg,
 		FileTracker:   ft,
@@ -5987,7 +5987,7 @@ func TestAgentRunFallsBackToBuiltinRoleWhenPassedAsAgentName(t *testing.T) {
 	})
 
 	factory, resolver := buildSubagentFactoryWithLock(cfg, parentState, nil, registry.New(), nil,
-		"ollama/default-model", router, nil, nil, 0, pricing.ModelPricing{}, &swarm.WriteLock{},
+		"ollama/default-model", router, nil, nil, 0, pricing.ModelPricing{}, false, &swarm.WriteLock{},
 		native.Options{WorkspaceRoot: root}, nil, nil)
 
 	req := subagentRequestForSharing(parentState)

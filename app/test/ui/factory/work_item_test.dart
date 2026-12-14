@@ -16,6 +16,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
 import '../../support/kit.dart';
+import '../../support/screens.dart' show reviewingBesideChecksItem;
 
 /// A work item's thread (F6 decisions 4–6): its strip, its activity, and its
 /// five tabs, each read without a bridge.
@@ -653,5 +654,25 @@ void main() {
       findsNothing,
       reason: 'an adoption answers an ownership conflict, not a failure',
     );
+  });
+
+  // The reviewer starts when the factory pushes, so the checks of the head it
+  // reads can still be running: the item says both (design C3, decision 5).
+  testWidgets('a reviewing item says its checks are running too', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of('local', reviewingBesideChecksItem()),
+        now: now,
+        pulls: const [],
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    expect(find.text('Reviewing · checks running'), findsOneWidget);
+    expect(find.text('Reviewing'), findsNothing);
   });
 }

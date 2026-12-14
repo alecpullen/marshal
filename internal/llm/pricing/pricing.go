@@ -8,7 +8,11 @@ import (
 
 // Lookup returns the pricing for one provider/model pair. Precedence: the
 // explicit override (a [models.overrides] entry's pricing) -> built-in table
-// by model name -> zero (local/unpriced).
+// by model name -> zero (unpriced).
+//
+// A zero rate from the last case is not a statement that the model is free:
+// it means nobody priced it. Use Known to tell the two apart before reading a
+// zero as cost.
 //
 // It takes the pair plus the override rather than the routing model type so
 // this package does not import routing: routing imports pricing for the typed
@@ -30,6 +34,33 @@ func Lookup(provider, model string, override *ModelPricing, logger *slog.Logger)
 			"provider", provider)
 	}
 	return ModelPricing{}
+}
+
+// Known reports whether the pair has an actual rate: an explicit config
+// override, or an entry in the built-in table. It answers "did anyone state a
+// price for this model?", not "is the model expensive?".
+//
+// An unknown model is unpriced, NOT free. Lookup returns the zero rate for
+// both a genuinely free local model and a model nobody priced, so a zero on
+// its own says nothing about cost. That distinction matters for the
+// subscription providers this project runs against (ollama-cloud and any
+// flat-fee endpoint): they have no marginal per-token bill, so there is no
+// rate to look up, and a consumer that reads the resulting zero as "free"
+// invents a cost claim the operator never made. Callers that compare models
+// by price must ask Known first, and must stay silent when it is false.
+//
+// An override that states zero (an operator writing an all-zero [.pricing]
+// block) is known zero, not unknown: the operator stated it.
+//
+// provider is unused — rates are keyed by model name — but it is part of the
+// signature so a Known call sits beside the Lookup call it explains, with the
+// same arguments.
+func Known(provider, model string, override *ModelPricing) bool {
+	if override != nil {
+		return true
+	}
+	_, ok := builtInTable[model]
+	return ok
 }
 
 // EstimateCostMicroUSD computes the same estimate as EstimateCostCents in

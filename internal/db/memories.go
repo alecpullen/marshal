@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -80,45 +81,49 @@ func (db *DB) SaveMemory(projectID int64, kind, content, sourceSessionID string,
 // SaveMemoryWith is SaveMemory plus provenance: the agent label and step that
 // learned the memory. A refresh of an existing row keeps its original
 // provenance unless none was recorded. New rows are project-scoped.
+//
+// The refresh-or-insert runs inside one BEGIN IMMEDIATE transaction: the
+// UPDATE-then-INSERT pair is only correct as a unit, and with two processes
+// writing the same content the loser used to hit the partial unique index
+// (UNIQUE constraint failed: memories.project_id, memories.content_hash)
+// instead of refreshing the row.
 func (db *DB) SaveMemoryWith(projectID int64, in MemoryInput) error {
 	kind, content, sourceSessionID := in.Kind, in.Content, in.SourceSessionID
 	nowStr := in.Now.UTC().Format(time.RFC3339)
 	hash := MemoryContentHash(content)
-	res, err := db.sqlDB.Exec(
-		`UPDATE memories
-		 SET kind = ?,
-		     source_session_id = COALESCE(NULLIF(?, ''), source_session_id),
-		     learned_agent = CASE WHEN learned_agent = '' THEN ? ELSE learned_agent END,
-		     learned_step = CASE WHEN learned_agent = '' THEN ? ELSE learned_step END,
-		     updated_at = CASE WHEN julianday(updated_at) < julianday(?) THEN ? ELSE updated_at END
-		 WHERE project_id = ? AND content_hash = ?`,
-		kind, sourceSessionID, in.LearnedAgent, in.LearnedStep, nowStr, nowStr, projectID, hash,
-	)
-	if err != nil {
-		return fmt.Errorf("refresh memory: %w", err)
-	}
-	if n, err := res.RowsAffected(); err == nil && n > 0 {
-		return nil
-	}
-	_, err = db.sqlDB.Exec(
-		`INSERT INTO memories (project_id, kind, content, content_hash, confidence, source_session_id, created_at, updated_at, learned_agent, learned_step)
-		 VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`,
-		projectID, kind, content, hash, MemoryConfidenceTentative, sourceSessionID, nowStr, nowStr, in.LearnedAgent, in.LearnedStep,
-	)
-	if err != nil {
-		return fmt.Errorf("save memory: %w", err)
-	}
-	if err := db.pruneMemories(projectID); err != nil {
-		return err
-	}
-	return nil
+	return db.withImmediateTx(context.Background(), "save memory", func(tx execer) error {
+		res, err := tx.Exec(
+			`UPDATE memories
+			 SET kind = ?,
+			     source_session_id = COALESCE(NULLIF(?, ''), source_session_id),
+			     learned_agent = CASE WHEN learned_agent = '' THEN ? ELSE learned_agent END,
+			     learned_step = CASE WHEN learned_agent = '' THEN ? ELSE learned_step END,
+			     updated_at = CASE WHEN julianday(updated_at) < julianday(?) THEN ? ELSE updated_at END
+			 WHERE project_id = ? AND content_hash = ?`,
+			kind, sourceSessionID, in.LearnedAgent, in.LearnedStep, nowStr, nowStr, projectID, hash,
+		)
+		if err != nil {
+			return fmt.Errorf("refresh memory: %w", err)
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			return nil
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO memories (project_id, kind, content, content_hash, confidence, source_session_id, created_at, updated_at, learned_agent, learned_step)
+			 VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`,
+			projectID, kind, content, hash, MemoryConfidenceTentative, sourceSessionID, nowStr, nowStr, in.LearnedAgent, in.LearnedStep,
+		); err != nil {
+			return fmt.Errorf("save memory: %w", err)
+		}
+		return pruneMemories(tx, projectID)
+	})
 }
 
 // pruneMemories caps a project's own project-scoped rows. Promoted rows
 // (workspace, global) are exempt: they are shared and must not be evicted
 // because their origin project grew past the cap.
-func (db *DB) pruneMemories(projectID int64) error {
-	_, err := db.sqlDB.Exec(
+func pruneMemories(tx execer, projectID int64) error {
+	_, err := tx.Exec(
 		`DELETE FROM memories WHERE id IN (
 			SELECT id FROM memories WHERE project_id = ? AND scope = 'project' ORDER BY id DESC LIMIT -1 OFFSET ?
 		)`,

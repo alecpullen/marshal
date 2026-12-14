@@ -90,6 +90,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Label', _labels()),
         ..._section('Tabs', _tabs()),
         ..._section('Segments', _segments()),
+        ..._section('ChoiceRow', _choiceRow()),
         ..._section('Activity', _activity()),
         ..._section('Lanes', _lanes()),
         ..._section('TaskGraph', _graphs()),
@@ -414,6 +415,27 @@ class _GalleryState extends State<Gallery> {
       current: 4,
       status: Status.idle,
       endWord: 'Closed',
+    ),
+  ];
+
+  List<Widget> _choiceRow() => const [
+    ChoiceRow(
+      name: 'Create a draft',
+      description: 'Draft a change for a person to review',
+      value: 'On, from the built-in default',
+      choice: Choice.inherit,
+    ),
+    ChoiceRow(
+      name: 'Edit a draft',
+      description: 'Change a draft before it is reviewed',
+      value: 'Off, set here',
+      choice: Choice.off,
+    ),
+    ChoiceRow(
+      name: 'Answer a question',
+      description: 'Answer an agent’s question',
+      value: 'On, set here',
+      choice: Choice.on,
     ),
   ];
 

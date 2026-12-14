@@ -191,6 +191,16 @@ Merging remains a human decision by default. Automatic merging may be explicitly
 
 Create a draft PR at the start of implementation. Specifications or plans can be the initial commit, allowing the draft to exist before implementation code.
 
+### Partial hand-back
+
+An implementer that commits part of the plan and says exactly what remains has done the right thing, so the factory continues it instead of treating it as an invalid result and stopping for a person.
+
+- **A fourth synthesis outcome.** A report is `complete`, `needs_input`, `partial` or `incomplete`. `partial` is an implementer's deliberate hand-back: it gives a summary of what it finished and a list of what is left, one entry per piece of plan work in the turn's own words, and it left its work committed. `incomplete` keeps its meaning — a turn that was cut off, stopped without saying why, or cannot be read — and still stops for a person. A review is never `partial`.
+- **The same session continues.** The hand-back is recorded on its round with its remaining list and the commits from the round's base to the head the turn left (read by the bridge, never supplied by the model), and the round is left unfinished. The controller derives a continuation of the same implementer session in a new round, prompted with what is left and where the work stands. The round counts against the allowance, as a repair round does.
+- **It stops for a person only when it should:** when the allowance runs out (an `exhausted` decision whose reason carries the remaining list); when a continuation makes no new commit; or when a continuation hands back the same remaining list as the one before it, compared after normalising whitespace and case. The last two are `no_progress` and carry both lists.
+- **Nothing is published until the plan is finished.** Continuations run against the unpublished checkout, and the first `complete` turn publishes as it always did, so CI and the review see the finished plan rather than half of it.
+- **It is visible.** The item's history records `handed_back`, with the remaining list, and `continued`, with the round; the item's status reports how many items are left.
+
 ### Proposed details to refine
 
 - Define an iteration as an implementation/repair attempt followed by CI and configured reviews. The exact counting rule is still open.

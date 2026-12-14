@@ -157,7 +157,7 @@ func factoryApplyRevisionAuthorize(i *FactoryItem, c FactoryCommand, p *factoryP
 		return fmt.Errorf("%w: the item has no approved revision", ErrFactoryConflict)
 	}
 	active := i.Approvals[len(i.Approvals)-1]
-	if proposal.BaseRevision != active.Revision || proposal.BaseHash != active.PlanHash {
+	if !factoryRevisionsAlike(*i, proposal.BaseRevision, active.Revision) || proposal.BaseHash != active.PlanHash {
 		// An intervening approval makes the proposal's base stale; it needs a
 		// fresh proposal rather than a silent rebase.
 		return fmt.Errorf("%w: proposal %s was written against revision %d, which is no longer active", ErrFactoryConflict, proposal.ID, proposal.BaseRevision)
@@ -335,7 +335,7 @@ func (c *FactoryController) activateAuthorizedRevision(ctx context.Context, item
 	}
 	proposal := item.Proposals[n]
 	active := item.Approvals[len(item.Approvals)-1]
-	if proposal.BaseRevision != active.Revision || proposal.BaseHash != active.PlanHash {
+	if !factoryRevisionsAlike(item, proposal.BaseRevision, active.Revision) || proposal.BaseHash != active.PlanHash {
 		// An intervening approval makes the base stale: authorize a fresh
 		// proposal rather than quietly rebasing this one.
 		return c.retireStaleRevision(item, n)
@@ -384,7 +384,7 @@ func (c *FactoryController) activateAuthorizedRevision(ctx context.Context, item
 func (c *FactoryController) retireStaleRevision(item FactoryItem, n int) error {
 	proposal := item.Proposals[n]
 	active := item.Approvals[len(item.Approvals)-1]
-	if proposal.BaseRevision == active.Revision && proposal.BaseHash == active.PlanHash {
+	if factoryRevisionsAlike(item, proposal.BaseRevision, active.Revision) && proposal.BaseHash == active.PlanHash {
 		return nil
 	}
 	_, err := c.internalUpdate(item, "revision_authorization_stale", func(dst *FactoryItem) error {
@@ -423,7 +423,7 @@ func (c *FactoryController) journalRevisionTransition(item FactoryItem, n int) e
 			return ErrFactoryConflict
 		}
 		active := dst.Approvals[len(dst.Approvals)-1]
-		if p.BaseRevision != active.Revision || p.BaseHash != active.PlanHash {
+		if !factoryRevisionsAlike(*dst, p.BaseRevision, active.Revision) || p.BaseHash != active.PlanHash {
 			return ErrFactoryConflict
 		}
 		if len(dst.Effects) > 0 && dst.Effects[len(dst.Effects)-1].Status != "completed" {
@@ -460,7 +460,7 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 			return ErrFactoryConflict
 		}
 		active := dst.Approvals[len(dst.Approvals)-1]
-		if p.BaseRevision != active.Revision || p.BaseHash != active.PlanHash {
+		if !factoryRevisionsAlike(*dst, p.BaseRevision, active.Revision) || p.BaseHash != active.PlanHash {
 			return ErrFactoryConflict
 		}
 		if len(dst.Effects) > 0 && dst.Effects[len(dst.Effects)-1].Status != "completed" {

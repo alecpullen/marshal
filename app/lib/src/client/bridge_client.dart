@@ -141,12 +141,39 @@ class BridgeClient {
       _listOf('/api/pending', PendingSubmission.fromJson);
 
   /// POST /api/permissions/{toolCallId}: answer one parked approval.
-  Future<void> answerPermission(String toolCallId, Decision decision) =>
-      _post('/api/permissions/${Uri.encodeComponent(toolCallId)}', decision);
+  ///
+  /// A request's id is unique only within its session (two agents can both
+  /// park `skillgate-review`), so [sessionId], the session the request came
+  /// from (`PendingRequest.sessionID`), names which one is meant. Without it
+  /// the bridge answers only when exactly one parked request has the id.
+  Future<void> answerPermission(
+    String toolCallId,
+    Decision decision, {
+    String? sessionId,
+  }) => _post(
+    '/api/permissions/${Uri.encodeComponent(toolCallId)}',
+    decision,
+    query: _session(sessionId),
+  );
 
-  /// POST /api/questions/{questionId}: answer one parked question.
-  Future<void> answerQuestion(String questionId, Answers answers) =>
-      _post('/api/questions/${Uri.encodeComponent(questionId)}', answers);
+  /// POST /api/questions/{questionId}: answer one parked question, on the
+  /// session that asked it as [answerPermission] names one.
+  Future<void> answerQuestion(
+    String questionId,
+    Answers answers, {
+    String? sessionId,
+  }) => _post(
+    '/api/questions/${Uri.encodeComponent(questionId)}',
+    answers,
+    query: _session(sessionId),
+  );
+
+  /// The `sessionId` query an answer names its session with; none when the
+  /// request carried none (an older daemon's).
+  static Map<String, String> _session(String? sessionId) =>
+      sessionId == null || sessionId.isEmpty
+      ? const {}
+      : {'sessionId': sessionId};
 
   /// POST /api/pending/{id}/approve: start the submission's agent.
   Future<ApproveResult> approveIntake(String id) async {
@@ -884,6 +911,75 @@ class BridgeClient {
     return FactoryGrantState.fromJson(_object(response));
   }
 
+  /// GET /api/marshal/access: a project's default layer, or with [sessionId]
+  /// (and [workerId]) one session's override and connection state.
+  Future<MarshalAccessView> marshalAccess({
+    String? projectId,
+    String? sessionId,
+    String? workerId,
+  }) => _objectOf(
+    '/api/marshal/access',
+    MarshalAccessView.fromJson,
+    query: {
+      'projectId': ?projectId,
+      'sessionId': ?sessionId,
+      'workerId': ?workerId,
+    },
+  );
+
+  /// PUT /api/marshal/access/default: the whole project-default layer plus
+  /// the version it was edited from. A 409 carries the layer that won.
+  Future<MarshalAccessView> putMarshalAccessDefault(
+    PutMarshalAccessDefaultRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/default',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// PUT /api/marshal/access/override: one session's (or worker's) override
+  /// plus the version it was edited from. A 409 carries the layer that won.
+  Future<MarshalAccessView> putMarshalAccessOverride(
+    PutMarshalAccessOverrideRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/override',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// PUT /api/marshal/access/selection: the project a person chose for an
+  /// ambiguous session. An empty projectId clears the choice.
+  Future<MarshalAccessView> putMarshalSelection(
+    PutMarshalSelectionRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/selection',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// GET /api/sessions with `cwd` set to the project root: one project's
+  /// sessions.
+  Future<List<SessionSummary>> sessions(String cwd) async => (await _objectOf(
+    '/api/sessions',
+    SessionList.fromJson,
+    query: {'cwd': cwd},
+  )).sessions;
+
   /// GET /api/repos: every registered repository, with the forge and the
   /// credential it is reached with.
   Future<List<Repo>> repos() => _listOf('/api/repos', Repo.fromJson);
@@ -944,6 +1040,12 @@ class BridgeClient {
   /// `<provider>/<model>`. A null or zero-value entry removes the override.
   Future<void> setModelOverrides(ModelOverridesUpdate update) =>
       _put('/api/models/overrides', update);
+
+  /// GET /api/models/templates: the agent's provider catalog, the local
+  /// servers first. An agent too old to hold the method answers an empty
+  /// list, which a client reads as "offer the blank form".
+  Future<List<ProviderTemplate>> providerTemplates() =>
+      _listOf('/api/models/templates', ProviderTemplate.fromJson);
 
   /// POST /api/models/probe: lists the models a provider answers with. A probe
   /// that fails is its answer, not a refusal.

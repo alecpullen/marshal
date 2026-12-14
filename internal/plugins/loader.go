@@ -12,8 +12,7 @@ import (
 // scanSkills reads skills/<name>/SKILL.md bundles under dir. A missing
 // skills/ directory yields nil, nil; malformed skills are skipped.
 func scanSkills(dir string) ([]skills.Skill, error) {
-	skillsDir := filepath.Join(dir, "skills")
-	entries, err := os.ReadDir(skillsDir)
+	entries, err := readPluginDir(dir, "skills")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -26,7 +25,7 @@ func scanSkills(dir string) ([]skills.Skill, error) {
 		if !entry.IsDir() {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(skillsDir, entry.Name(), skills.BundleFileName))
+		raw, err := readPluginFile(dir, filepath.Join("skills", entry.Name(), skills.BundleFileName))
 		if err != nil {
 			continue
 		}
@@ -69,6 +68,13 @@ func LoadStore(storeDir, lockPath string, logger *slog.Logger) ([]LoadedPlugin, 
 
 	var loaded []LoadedPlugin
 	for _, entry := range lf.Plugins {
+		// The name is joined onto the store directory, so it must be a single
+		// safe path element: a lockfile entry named "../x" (or "a/b") would
+		// otherwise hash and load a directory outside the plugin store.
+		if !ValidName(entry.Name) {
+			logger.Warn("skipping plugin: lockfile entry has an invalid name", "plugin", entry.Name)
+			continue
+		}
 		dir := filepath.Join(storeDir, entry.Name)
 		hash, err := HashDir(dir)
 		if err != nil {

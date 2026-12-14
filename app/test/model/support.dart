@@ -72,6 +72,7 @@ class FixtureHost {
     this.projects = const [],
     this.queue = const [],
     this.budget,
+    this.models,
     this.factoryItems = const [],
     this.factoryStatuses = const {},
     this.factoryHealth,
@@ -83,6 +84,11 @@ class FixtureHost {
   final List<ProjectStatus> projects;
   final List<InboxItem> queue;
   final BudgetReport? budget;
+
+  /// GET /api/models as the host answers it: the providers and model slots a
+  /// start's readiness is read from. Null is a bridge that does not serve the
+  /// route, which answers 404.
+  final ModelsConfig? models;
 
   /// The work items its bridge reports (F6).
   final List<FactoryItem> factoryItems;
@@ -377,6 +383,7 @@ class ModelFixture {
   static Future<ModelFixture> start(
     List<FixtureHost> hosts, {
     DateTime? now,
+    SetupMemory? setupMemory,
   }) async {
     // flutter_test's binding answers every HttpClient with 400; the fake
     // bridge is on this machine, so the real client is wanted back.
@@ -443,6 +450,13 @@ class ModelFixture {
         )
         ..reply(
           'GET',
+          '/api/models',
+          host.models == null
+              ? const FakeReply(404, body: '{"error":"no models configured"}')
+              : _json(host.models!.toJson()),
+        )
+        ..reply(
+          'GET',
           '/api/budgets',
           host.budget == null
               ? const FakeReply(404, body: '{"error":"no budgets"}')
@@ -480,7 +494,11 @@ class ModelFixture {
       },
     );
     await registry.discover();
-    final store = FleetStore(registry, now: clock.now);
+    final store = FleetStore(
+      registry,
+      now: clock.now,
+      setupMemory: setupMemory,
+    );
     final fixture = ModelFixture._(
       bridges: bridges,
       frames: frames,
@@ -526,6 +544,10 @@ class ModelFixture {
           delay: delay,
         ),
       );
+
+  /// Makes [host]'s bridge refuse `GET path` with [status] from now on.
+  void fail(String host, String path, {int status = 500}) => bridges[host]!
+      .reply('GET', path, FakeReply(status, body: '{"error":"not available"}'));
 
   /// Sends one fleet delta, as the bridge's own frame, to [host]'s stream.
   void delta(String host, Map<String, Object?> json) {

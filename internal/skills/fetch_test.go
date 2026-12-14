@@ -107,6 +107,32 @@ func TestFetchRawSkillURLWritesTempFile(t *testing.T) {
 	}
 }
 
+// TestFetchAcceptsUppercaseHTTPSScheme: RFC 3986 makes a URL scheme
+// case-insensitive, so "HTTPS://…" is a valid fetch target and must not be
+// rejected as though it were a non-http(s) scheme.
+func TestFetchAcceptsUppercaseHTTPSScheme(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("skill body"))
+	}))
+	defer srv.Close()
+
+	f := permissiveSkillFetcher(srv)
+	upper := "HTTPS://" + strings.TrimPrefix(srv.URL, "https://") + "/SKILL.md"
+
+	got, err := f.fetch(context.Background(), upper)
+	if err != nil {
+		t.Fatalf("fetch(%q): %v", upper, err)
+	}
+	if string(got) != "skill body" {
+		t.Fatalf("body = %q", got)
+	}
+
+	// A genuinely non-http scheme is still refused.
+	if _, err := f.fetch(context.Background(), "file:///etc/passwd"); err == nil {
+		t.Fatal("fetch should reject a file:// URL")
+	}
+}
+
 func TestFetchRawSkillURLRejectsSSRFHost(t *testing.T) {
 	ctx := context.Background()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

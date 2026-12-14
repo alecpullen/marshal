@@ -33,6 +33,7 @@ var fixtureFiles = []string{
 	"intake.json",
 	"issues.json",
 	"library.json",
+	"marshalaccess.json",
 	"models.json",
 	"network.json",
 	"notifications.json",
@@ -263,6 +264,14 @@ var fixtureTypes = map[string]reflect.Type{
 	"CreateClientRequest": reflect.TypeOf(CreateClientRequest{}),
 	"CreateClientResult":  reflect.TypeOf(CreateClientResult{}),
 	"MCPClient":           reflect.TypeOf(MCPClient{}),
+	// marshalaccess.go — a built-in session's Studio access, its layers, and
+	// the bodies that write them (docs/studio-session-access/design.md).
+	"MarshalFactoryAccess":            reflect.TypeOf(MarshalFactoryAccess{}),
+	"MarshalAccessLayer":              reflect.TypeOf(MarshalAccessLayer{}),
+	"MarshalAccessView":               reflect.TypeOf(MarshalAccessView{}),
+	"PutMarshalAccessDefaultRequest":  reflect.TypeOf(PutMarshalAccessDefaultRequest{}),
+	"PutMarshalAccessOverrideRequest": reflect.TypeOf(PutMarshalAccessOverrideRequest{}),
+	"PutMarshalSelectionRequest":      reflect.TypeOf(PutMarshalSelectionRequest{}),
 	// connections.go — forges, their credentials and what they permit.
 	"Credential":      reflect.TypeOf(Credential{}),
 	"CredentialInput": reflect.TypeOf(CredentialInput{}),
@@ -278,6 +287,7 @@ var fixtureTypes = map[string]reflect.Type{
 	"ProbeRequest":         reflect.TypeOf(ProbeRequest{}),
 	"ProbeResult":          reflect.TypeOf(ProbeResult{}),
 	"ProviderKey":          reflect.TypeOf(ProviderKey{}),
+	"ProviderTemplate":     reflect.TypeOf(ProviderTemplate{}),
 	"ProviderView":         reflect.TypeOf(ProviderView{}),
 	"ProviderWrite":        reflect.TypeOf(ProviderWrite{}),
 	"ProvidersUpdate":      reflect.TypeOf(ProvidersUpdate{}),
@@ -355,6 +365,7 @@ var fixtureTypes = map[string]reflect.Type{
 	"FactoryPR":             reflect.TypeOf(FactoryPR{}),
 	"FactoryCheckKey":       reflect.TypeOf(FactoryCheckKey{}),
 	"FactoryCheck":          reflect.TypeOf(FactoryCheck{}),
+	"FactoryChoice":         reflect.TypeOf(FactoryChoice{}),
 	"FactoryCI":             reflect.TypeOf(FactoryCI{}),
 	"FactoryRound":          reflect.TypeOf(FactoryRound{}),
 	"FactoryReport":         reflect.TypeOf(FactoryReport{}),

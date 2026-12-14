@@ -16,8 +16,8 @@ type SemanticSource struct {
 
 	mu          sync.Mutex
 	cache       []db.VectorRow
-	cacheGen    int64  // maxID last loaded
-	cacheN      int    // count last loaded
+	cacheGen    int64  // max chunk id with a vector, as last loaded
+	cacheN      int    // vector rows, as last loaded
 	cacheModel  string // embedder model when cache was built
 	cacheLoaded bool   // true once cache has been populated (even if empty)
 	embedder    embedding.Embedder
@@ -61,11 +61,15 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 	// newer load already installed, which would make the fast path skip an
 	// incremental reload and serve stale chunks.
 	//
-	// It is the generation of this model's vectors, not of the chunk rows: the
-	// indexer writes a file's chunks and then its vectors, and only the vector
-	// write makes the file searchable, so only the vector write may count as a
-	// change. Stamping on the chunk rows alone would leave a file indexed
-	// during the window unsearchable until another write happened to move them.
+	// It is the generation of the rows this cache actually holds — chunk rows
+	// with a vector for the embedder's model (VectorGeneration) — not of all
+	// chunk rows. The indexer writes a file's chunks (ReplaceFileChunks) and
+	// then their vectors (SetVectors) in two steps, so between them a chunk row
+	// exists with nothing to load. Stamping that state advances cacheGen past
+	// the row, and when the vector lands the count and maximum id are unchanged,
+	// so the fast path below would serve the chunk's absence until some later
+	// write moved them. Only the vector write makes a file searchable, so only
+	// it may count as a change.
 	count, maxID, err := s.db.VectorGeneration(s.projectID, model)
 	if err != nil {
 		return nil, err

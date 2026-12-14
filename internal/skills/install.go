@@ -251,6 +251,13 @@ func installBundleDir(source, targetDir, name string) (string, error) {
 	if name == "" {
 		name = filepath.Base(source)
 	}
+	// The name becomes a directory under targetDir, and filepath.Base of ".."
+	// or "." is itself: unchecked, `source = ".."` would install into the
+	// skills store's parent. Validate after defaulting, so both an explicit
+	// name and a derived one are covered.
+	if !ValidName(name) {
+		return "", fmt.Errorf("invalid skill name %q", name)
+	}
 	dest := filepath.Join(targetDir, name)
 	if err := os.MkdirAll(dest, 0755); err != nil {
 		return "", err

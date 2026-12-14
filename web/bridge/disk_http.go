@@ -10,12 +10,23 @@ import (
 // them, not against the internal diskUsage type, which carries no JSON
 // tags. measuredAt is an RFC 3339 timestamp; budgetMB is the configured
 // spawn-time disk budget in megabytes, 0 meaning unlimited.
+//
+// The factory fields are the host's own account of the work it holds (design
+// H8): what its live checkouts take, what the ones awaiting retirement take,
+// the free-space floor it will not start a worker below, and what the
+// filesystem has free now. freeKnown is false on a host that cannot measure
+// its own room, and then the floor holds nothing back.
 type diskStatusResponse struct {
-	Repos      int64     `json:"repos"`
-	Work       int64     `json:"work"`
-	Total      int64     `json:"total"`
-	MeasuredAt time.Time `json:"measuredAt"`
-	BudgetMB   int64     `json:"budgetMB"`
+	Repos           int64     `json:"repos"`
+	Work            int64     `json:"work"`
+	Total           int64     `json:"total"`
+	MeasuredAt      time.Time `json:"measuredAt"`
+	BudgetMB        int64     `json:"budgetMB"`
+	FactoryLive     int64     `json:"factoryLive"`
+	FactoryAwaiting int64     `json:"factoryAwaiting"`
+	Floor           int64     `json:"floor"`
+	Free            int64     `json:"free"`
+	FreeKnown       bool      `json:"freeKnown"`
 }
 
 // pruneResponse is the wire shape of POST /api/prune. Warning is empty
@@ -54,12 +65,26 @@ func (s *Server) diskStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := s.fleet.diskUsage()
+	live, awaiting := s.fleet.factoryCheckouts(u)
+	room := factoryDiskRoom{}
+	if s.fleet.factory != nil {
+		room = s.fleet.factory.factoryDiskRoom()
+	}
+	var floor int64
+	if room.Known && s.fleet.factory != nil {
+		floor = s.fleet.factory.factoryDiskFloor().floor(room.Total)
+	}
 	writeJSON(w, http.StatusOK, diskStatusResponse{
-		Repos:      u.Repos,
-		Work:       u.Work,
-		Total:      u.Total,
-		MeasuredAt: u.MeasuredAt,
-		BudgetMB:   s.fleet.limits.MaxDiskMB,
+		Repos:           u.Repos,
+		Work:            u.Work,
+		Total:           u.Total,
+		MeasuredAt:      u.MeasuredAt,
+		BudgetMB:        s.fleet.limits.MaxDiskMB,
+		FactoryLive:     live,
+		FactoryAwaiting: awaiting,
+		Floor:           floor,
+		Free:            room.Free,
+		FreeKnown:       room.Known,
 	})
 }
 

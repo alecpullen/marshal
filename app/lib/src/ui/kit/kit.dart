@@ -37,6 +37,7 @@ export 'box.dart';
 export 'btn.dart';
 export 'chart.dart';
 export 'check_strip.dart';
+export 'choice_row.dart';
 export 'composer.dart';
 export 'dag_canvas.dart';
 export 'diff_view.dart';

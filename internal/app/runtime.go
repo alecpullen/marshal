@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2718,10 +2719,22 @@ func confirmMarshalUserDirection(ctx context.Context, state *session.State, chal
 	return receipt.ID, nil
 }
 
+// userDirectionIDPrefix starts every user-direction request's tool-call ID.
+// Nothing matches on it: the request's Name is mcp.<marshal studio server>.<action>.
+const userDirectionIDPrefix = "marshal-user-direction-"
+
+// newUserDirectionID returns a tool-call ID no other request shares. The ID
+// travels over ACP as the permission's toolCallId, and a bridge routes an
+// answer by that string alone, so a constant ID made every agent's request look
+// like one.
+func newUserDirectionID() string {
+	return userDirectionIDPrefix + rand.Text()
+}
+
 // requestMarshalUserDirectionApproval shows one built-in operation on the
 // session's existing approval surface and waits for the person's answer. It
-// mirrors the subagent consent path: the same PendingToolCall mechanism, the
-// same panel, and the same cancellation behaviour.
+// is a keyed canonical prompt (State.AskApproval), so an answer given on another
+// screen settles it everywhere, and each request has its own tool-call ID.
 //
 // summary is the endpoint's own sentence for the operation — the action and the
 // items by title — and it is what the person reads as the reason, because a
@@ -2737,27 +2750,14 @@ func requestMarshalUserDirectionApproval(ctx context.Context, state *session.Sta
 	if words := strings.TrimSpace(summary); words != "" {
 		reason = words
 	}
-	ch := make(chan session.UserApprovalDecision, 1)
-	state.SetPendingApproval(&session.PendingToolCall{
-		ID:           "marshal-user-direction",
-		Name:         "mcp." + mcp.MarshalStudioServerName + "." + action,
-		Args:         target,
-		Risk:         string(registry.RiskWorkspaceWrite),
-		Reason:       reason,
-		ResponseChan: ch,
+	decision, answered := state.AskApproval(ctx, &session.PendingToolCall{
+		ID:     newUserDirectionID(),
+		Name:   "mcp." + mcp.MarshalStudioServerName + "." + action,
+		Args:   target,
+		Risk:   string(registry.RiskWorkspaceWrite),
+		Reason: reason,
 	})
-	defer state.SetPendingApproval(nil)
-	for {
-		changed := state.InteractionChanged()
-		select {
-		case decision := <-ch:
-			return decision.Approved
-		case <-ctx.Done():
-			return false
-		case <-changed:
-			continue
-		}
-	}
+	return answered && decision.Approved
 }
 
 // autoloadSkills injects the configured always-on skills into the session

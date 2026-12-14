@@ -40,6 +40,8 @@ const (
 // SessionsDelta.
 const DeltaSessions DeltaKind = "sessions"
 
+const DeltaFactoryItem DeltaKind = "factory_item"
+
 // FleetDelta is one entry on the fleet stream.
 type FleetDelta struct {
 	Kind         DeltaKind    `json:"kind"`
@@ -115,4 +117,11 @@ type ProjectAddedDelta struct {
 type SessionsDelta struct {
 	Kind    DeltaKind `json:"kind"`
 	Project string    `json:"project"`
+}
+
+type FactoryItemDelta struct {
+	Kind    DeltaKind `json:"kind"`
+	ItemID  string    `json:"itemId,omitempty"`
+	Version uint64    `json:"version,omitempty"`
+	Resync  bool      `json:"resync,omitempty"`
 }

@@ -39,9 +39,11 @@ void main() {
     int ageSeconds = 120,
   }) => CoordinatorAttentionEntry(
     source: CoordinatorThreadRef(projectID: project, kind: sourceKind, id: id),
-    kind: kind == 'review'
-        ? CoordinatorAttentionKind.coordinatorAttentionReview
-        : CoordinatorAttentionKind.coordinatorAttentionAsk,
+    kind: switch (kind) {
+      'review' => CoordinatorAttentionKind.coordinatorAttentionReview,
+      'decision' => CoordinatorAttentionKind.coordinatorAttentionDecision,
+      _ => CoordinatorAttentionKind.coordinatorAttentionAsk,
+    },
     text: text,
     ageSeconds: ageSeconds,
     destination: destination,
@@ -331,6 +333,51 @@ void main() {
 
     await tester.tap(find.text('Review the CLI'));
     expect(opened, const Place(PlaceKind.pulls));
+  });
+
+  testWidgets('a decision entry draws as a factory ask', (tester) async {
+    final model = modelFor(
+      answers: {
+        'a': attention(
+          taskID: 'a',
+          entries: [
+            entry(
+              text: 'Work item thread stopped on a question',
+              project: 'p-a',
+              id: 'item-8',
+              kind: 'decision',
+              sourceKind: 'item',
+              destination: '/thread/local/item-8',
+            ),
+          ],
+          sources: [fresh('p-a')],
+        ),
+      },
+    );
+    await model.load();
+    await model.selectTask('a');
+
+    Place? opened;
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(
+          model: model,
+          host: 'local',
+          now: now,
+          onOpen: (place) => opened = place,
+          onRetry: () {},
+        ),
+      ),
+    );
+
+    // The same row an ask draws, named for the factory, and the same link: the
+    // item it opens is the one the Floor would too (factory-manager design D1).
+    expect(find.text('Factory decision · opens the thread'), findsOneWidget);
+    expect(find.text('Ask · opens the thread'), findsNothing);
+
+    await tester.tap(find.text('Work item thread stopped on a question'));
+    expect(opened, const Place(PlaceKind.thread, host: 'local', id: 'item-8'));
   });
 
   testWidgets('the recipient is named above the composer', (tester) async {

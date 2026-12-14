@@ -102,6 +102,10 @@ const (
 	occurrenceKindQuestion = "question"
 	occurrenceKindIntake   = "intake"
 	occurrenceKindPull     = "pull"
+	// occurrenceKindFactory is a factory work item stopped on a decision: the
+	// item's own ID is the request, and the decision's ID is what a person
+	// answers. A factory stop reaches a phone the way an approval does.
+	occurrenceKindFactory = "factory"
 )
 
 // occurrenceTarget is one destination's state for one occurrence, as it is kept
@@ -906,6 +910,13 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 		read.Current = false
 		return read
 	}
+	// A daemon with no factory cannot read a factory ask, so it must not claim
+	// to cover one: an item's decision the source never saw would otherwise
+	// read as answered. The key is added here, past the fleet check, so a
+	// daemon that cannot read at all covers nothing at all.
+	if l.s.factory != nil {
+		read.Kinds[occurrenceKindFactory] = true
+	}
 	instance := read.Source.InstanceID
 	for _, st := range l.s.fleet.Snapshot() {
 		if st.Pending == nil || st.Pending.ID == "" {
@@ -956,6 +967,44 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 			Ask:         coordinatorPullAskText(rec, ask),
 			Destination: "/pulls",
 		})
+	}
+	// A factory work item stopped on a decision is one of the things that need
+	// the person, so it is one occurrence, keyed by the decision's own ID: a
+	// new decision on the same item is a new ask.
+	if l.s.factory != nil {
+		for _, item := range l.s.factory.List() {
+			if item.Decision == nil || item.Decision.ID == "" {
+				continue
+			}
+			// An item that finished is not waiting for anything: its last
+			// decision is history, and delivering it would ask for an answer
+			// nobody can give — and one that could never resolve, because the
+			// item stays in List() for good.
+			//
+			// These are the item's own terminal states, checked against the
+			// states the writers journal: "closed" (factory_controller.go, the
+			// ordinary close and the stop pass promoting a stopped item) and
+			// "discarded" (factory_discard.go). "complete" is not one of them,
+			// although it reads like one: it is a completion-batch state and a
+			// completion record's status, and factoryApplyCompletion changes
+			// neither State nor any effect.
+			switch item.State {
+			case "closed", "discarded", "stopped":
+				continue
+			}
+			projectID := ""
+			if id, ok := l.s.fleet.ws.ProjectID(item.ProjectRoot); ok {
+				projectID = id
+			}
+			read.Asks = append(read.Asks, occurrenceAsk{
+				Ref:         contract.NotifyOccurrenceRef{InstanceID: instance, Kind: occurrenceKindFactory, ID: item.Decision.ID},
+				Host:        occurrenceLocalHost,
+				ProjectID:   projectID,
+				Ask:         occurrenceFactoryWords(item),
+				Thread:      item.ID,
+				Destination: "/thread/" + url.PathEscape(occurrenceLocalHost) + "/" + url.PathEscape(item.ID),
+			})
+		}
 	}
 	return read
 }
@@ -1093,6 +1142,43 @@ func occurrenceIntakeWords(title string) string {
 		return "A submission is waiting for confirmation"
 	}
 	return fmt.Sprintf("Confirm the submission %q", title)
+}
+
+// occurrenceFactoryWords is a factory decision as one line a notification
+// carries: the item's title and what stopped it.
+//
+// The ledger clips every ask with occurrenceClip, so this is not clipped here:
+// one place bounds the words, and it is the place that stores them.
+func occurrenceFactoryWords(i FactoryItem) string {
+	kind := ""
+	if i.Decision != nil {
+		kind = i.Decision.Kind
+	}
+	words := "Needs you"
+	switch kind {
+	case "worker_failed":
+		words = "The work stopped"
+	case "ci_unavailable":
+		words = "GitHub can't be reached"
+	case "ci_wait":
+		words = "The checks are taking a long time"
+	case "conflict":
+		words = "The pull request changed outside the factory"
+	case "exhausted":
+		words = "The repair rounds are used up"
+	case "no_progress":
+		words = "The last repair changed nothing"
+	case "recovery":
+		words = "The factory lost track of the worker"
+	case "question":
+		words = "The worker has a question"
+	case "delivery_decision":
+		words = "Choose what happens to the delivery"
+	}
+	if title := strings.TrimSpace(i.Title); title != "" {
+		return title + ": " + words
+	}
+	return words
 }
 
 // occurrenceClip bounds one line of an ask's words: one line, no control

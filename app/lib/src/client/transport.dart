@@ -66,6 +66,25 @@ class BridgeFailure implements Exception {
   String toString() => 'HTTP $status: $message';
 }
 
+/// No bridge answered: the request never got a response, because the network
+/// dropped it, the connection was refused or reset, or a relay on the way lost
+/// it. It is not [BridgeFailure], which is a bridge that did answer with a
+/// failure status.
+///
+/// A browser reports all of these the same way — a bare `TypeError: Failed to
+/// fetch` — so the browser transport raises this for any request its `fetch`
+/// rejected that the caller did not abort itself, and a model can word it
+/// ("could not reach the daemon") rather than print the engine's message.
+class BridgeUnreachable implements Exception {
+  const BridgeUnreachable([this.cause]);
+
+  /// What the platform said, kept for a log or a test and never for a reader.
+  final Object? cause;
+
+  @override
+  String toString() => 'BridgeUnreachable: ${cause ?? 'no answer'}';
+}
+
 /// The bridge refused the request's credentials. It is terminal: the same
 /// token cannot start working, so a stream stops rather than reconnecting
 /// (F1 decision 6).

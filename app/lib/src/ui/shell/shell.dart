@@ -822,6 +822,66 @@ StateKind? fleetStateKind({
   return null;
 }
 
+/// The Floor's state and the words that go with it, from what the fleet says
+/// ([fleet], [fleetFailure]) and what the factory's own list read said.
+///
+/// Orders that were read stay on screen: a failed refresh over them is `stale`,
+/// so the data is kept and marked, never wiped. A first read that failed has no
+/// orders to keep, and says so as one `error` with its sentence. It is never
+/// `empty` and never `stale`, because the floor was not found empty: it was not
+/// read, and a stale mark with nothing under it claims data that was never
+/// there.
+///
+/// A [factory] of null is a Floor with no factory list to read, or a fleet not
+/// read yet: the fleet's own answer stands.
+(StateKind?, String?) floorStateKind({
+  required StateKind? fleet,
+  required String? fleetFailure,
+  required FactoryStore? factory,
+  required List<HostView> hosts,
+  required bool hasOrders,
+}) {
+  if (factory == null || hosts.isEmpty) return (fleet, fleetFailure);
+  final refused = hosts.where((host) => host.refused).firstOrNull;
+  if (!hasOrders && fleet == StateKind.unauthorized) {
+    return (fleet, refused?.name);
+  }
+  final failure = hosts
+      .map((host) => factory.failure(host.name))
+      .nonNulls
+      .firstOrNull;
+  if (hasOrders) {
+    // A host can answer the order list before its fleet stream connects.
+    if (failure != null ||
+        hosts.any((host) => !host.live && host.reach.name != 'connecting')) {
+      return (StateKind.stale, failure);
+    }
+    return (null, null);
+  }
+  if (hosts.any(
+    (host) =>
+        !host.refused &&
+        !factory.loaded(host.name) &&
+        factory.failure(host.name) == null,
+  )) {
+    return (StateKind.loading, null);
+  }
+  if (failure != null) {
+    if (hosts.any((host) => factory.loaded(host.name))) {
+      // Read before and empty, and the refresh failed: what was read stands.
+      return (StateKind.stale, failure);
+    }
+    // Nothing was ever read. A host the fleet knows is away says so as such;
+    // anything else is the read's own failure, as an error.
+    final away = fleet == StateKind.unavailable;
+    return (away ? fleet : StateKind.error, failure);
+  }
+  if (hosts.every((host) => host.live || host.reach.name == 'connecting')) {
+    return (null, null);
+  }
+  return (fleet, null);
+}
+
 /// What a queue read that failed before anything was read says, in the design
 /// system's states (§7): a host the fleet cannot reach, or a bridge that
 /// cannot serve the queue at all, is `unavailable`; a token the host refuses is
@@ -2781,44 +2841,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       anyAgents: store.agents(host: hostFilter).isNotEmpty,
       hosts: hosts,
     );
-    final factory = widget.factory;
-    if (factory == null || !_read || hosts.isEmpty) return (fleet, _failure);
-    final refused = hosts.where((host) => host.refused).firstOrNull;
-    if (!hasOrders && fleet == StateKind.unauthorized) {
-      return (fleet, refused?.name);
-    }
-    final failure = hosts
-        .map((host) => factory.failure(host.name))
-        .nonNulls
-        .firstOrNull;
-    if (hasOrders) {
-      // A host can answer the order list before its fleet stream connects.
-      if (failure != null ||
-          hosts.any((host) => !host.live && host.reach.name != 'connecting')) {
-        return (StateKind.stale, failure);
-      }
-      return (null, null);
-    }
-    if (hosts.any(
-      (host) =>
-          !host.refused &&
-          !factory.loaded(host.name) &&
-          factory.failure(host.name) == null,
-    )) {
-      return (StateKind.loading, null);
-    }
-    if (failure != null) {
-      return (
-        hosts.any((host) => factory.loaded(host.name))
-            ? StateKind.stale
-            : fleet ?? StateKind.error,
-        failure,
-      );
-    }
-    if (hosts.every((host) => host.live || host.reach.name == 'connecting')) {
-      return (null, null);
-    }
-    return (fleet, null);
+    return floorStateKind(
+      fleet: fleet,
+      fleetFailure: _failure,
+      factory: _read ? widget.factory : null,
+      hosts: hosts,
+      hasOrders: hasOrders,
+    );
   }
 
   Widget _buildFloor(PlaceNavigation navigation) {

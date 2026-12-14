@@ -315,7 +315,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStartupRecovery(w)
 		return
 	}
-	s.route(s.mux, w, r)
+	// The web listener gzips the API's JSON for a client that asks (apigzip.go);
+	// the socket's route below does not.
+	s.route(gzipAPI(s.mux), w, r)
 }
 
 // startupRecoveryBody is the one answer a gated operation gets. The bridge

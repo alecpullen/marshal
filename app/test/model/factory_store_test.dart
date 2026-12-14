@@ -260,6 +260,252 @@ void main() {
 
       expect(factory.progressOf('local', 'item-1'), isNull);
     });
+
+    test('worker hint refreshes unchanged item version', () async {
+      final (fixture, factory) = await start(state: 'implementing');
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [1],
+      });
+
+      await factory.refresh('local');
+      await eventually(() => factory.progressOf('local', 'item-1') != null);
+      expect(factory.progressOf('local', 'item-1')!.tasksDone, [1]);
+      expect(progressReads(fixture), 1);
+
+      // The item's version does not move while the turn commits. Only the
+      // implementer's telemetry rechecks it; the frame itself says nothing
+      // about tasks.
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [1, 2],
+      });
+      fixture.delta('local', {
+        'kind': 'telemetry',
+        'sessionId': 'a-1',
+        'todosDone': 1,
+        'todosTotal': 2,
+        'todoCurrent': 'Task 2',
+      });
+      await eventually(
+        () => factory.progressOf('local', 'item-1')?.tasksDone?.length == 2,
+      );
+      expect(progressReads(fixture), 2);
+
+      // A todo update alone is not a completion. Even when it opens another
+      // check, the count is whatever the bridge answers, never the frame's
+      // own todo number.
+      fixture.clock.advance(const Duration(seconds: 2));
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [1, 2],
+      });
+      fixture.delta('local', {
+        'kind': 'todos',
+        'sessionId': 'a-1',
+        'todosDone': 3,
+        'todosTotal': 3,
+        'todoCurrent': '',
+      });
+      await eventually(() => progressReads(fixture) == 3);
+      expect(factory.progressOf('local', 'item-1')!.tasksDone, [1, 2]);
+    });
+
+    test('replacement worker rejects old response', () async {
+      final (fixture, factory) = await start(state: 'implementing');
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [1],
+      });
+
+      await factory.refresh('local');
+      await eventually(
+        () => factory.progressOf('local', 'item-1')?.tasksDone?.single == 1,
+      );
+      expect(progressReads(fixture), 1);
+
+      // Hold a-1's next answer behind the worker replacement. The reply is
+      // chosen when the request arrives, so the later [3] route belongs to
+      // a-2's read only.
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [2],
+      }, delay: const Duration(milliseconds: 250));
+      fixture.delta('local', {
+        'kind': 'telemetry',
+        'sessionId': 'a-1',
+        'todosDone': 1,
+        'todosTotal': 2,
+      });
+      await eventually(() => progressReads(fixture) == 2);
+
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [3],
+      });
+      final replacement = factoryItem(
+        id: 'item-1',
+        state: 'implementing',
+        plan: plan,
+        version: 2,
+        workers: [factoryWorker(agentId: 'a-2', role: 'implementer')],
+      );
+      fixture.bridges['local']!.reply(
+        'GET',
+        '/api/factory/items/item-1',
+        FakeReply(
+          200,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({'item': replacement.toJson()}),
+        ),
+      );
+      fixture.delta('local', {
+        'kind': 'factory_item',
+        'itemId': 'item-1',
+        'version': 2,
+      });
+
+      await eventually(
+        () =>
+            factory.byId('local', 'item-1')?.version == 2 &&
+            factory.progressOf('local', 'item-1')?.tasksDone?.single == 3,
+      );
+      fixture.clock.advance(const Duration(seconds: 16));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await settle();
+
+      expect(factory.progressOf('local', 'item-1')!.tasksDone, [3]);
+      expect(progressReads(fixture), 3);
+    });
+
+    test('busy hints cause one trailing read', () async {
+      final (fixture, factory) = await start(state: 'implementing');
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [1],
+      });
+
+      await factory.refresh('local');
+      await eventually(
+        () => factory.progressOf('local', 'item-1')?.tasksDone?.single == 1,
+      );
+      expect(progressReads(fixture), 1);
+
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [2],
+      }, delay: const Duration(milliseconds: 400));
+      fixture.delta('local', {
+        'kind': 'telemetry',
+        'sessionId': 'a-1',
+        'todosDone': 1,
+        'todosTotal': 2,
+      });
+      await eventually(() => progressReads(fixture) == 2);
+
+      // Hints arriving while the key is busy leave it dirty once. Advancing
+      // the fixture clock past the rate window lets completion drain exactly
+      // one trailing read.
+      for (final kind in ['activity', 'telemetry', 'todos']) {
+        fixture.delta('local', {
+          'kind': kind,
+          'sessionId': 'a-1',
+          'activity': 'working',
+          'todosDone': 2,
+          'todosTotal': 2,
+        });
+      }
+      // Let the frames reach the shared stream before its clock jumps: a
+      // stream that goes stale first would drop the pending frames with it.
+      await settle();
+      fixture.clock.advance(const Duration(seconds: 16));
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [3],
+      });
+
+      var lastReads = 0;
+      Object? lastTasks;
+      for (var i = 0; i < 200; i++) {
+        lastReads = progressReads(fixture);
+        lastTasks = factory.progressOf('local', 'item-1')?.tasksDone;
+        if (lastReads == 3 &&
+            factory.progressOf('local', 'item-1')?.tasksDone?.single == 3) {
+          break;
+        }
+        await pumpEventQueue();
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      if (lastReads != 3 ||
+          factory.progressOf('local', 'item-1')?.tasksDone?.single != 3) {
+        fail('busy hints: reads=$lastReads tasks=$lastTasks');
+      }
+      await settle();
+
+      expect(progressReads(fixture), 3);
+      expect(factory.progressOf('local', 'item-1')!.tasksDone, [3]);
+    });
+
+    test('host removal cancels progress', () async {
+      final (fixture, factory) = await start(state: 'implementing');
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [2],
+      }, delay: const Duration(milliseconds: 250));
+
+      await factory.refresh('local');
+      await eventually(() => progressReads(fixture) == 1);
+      fixture.registry.forget('local');
+      fixture.clock.advance(const Duration(seconds: 16));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await settle();
+
+      expect(factory.progressOf('local', 'item-1'), isNull);
+      expect(progressReads(fixture), 1);
+    });
+
+    test('silent worker falls back', () async {
+      final (fixture, factory) = await start(state: 'implementing');
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [1],
+      });
+
+      await factory.refresh('local');
+      await eventually(
+        () => factory.progressOf('local', 'item-1')?.tasksDone?.single == 1,
+      );
+      expect(progressReads(fixture), 1);
+
+      fixture.serve('local', '/api/factory/items/item-1/progress', {
+        'itemId': 'item-1',
+        'known': true,
+        'tasksDone': [2],
+      }, delay: const Duration(milliseconds: 50));
+      fixture.clock.advance(const Duration(seconds: 16));
+      await factory.refresh('local');
+
+      await eventually(
+        () =>
+            progressReads(fixture) == 2 &&
+            factory.progressOf('local', 'item-1')?.tasksDone?.single == 2,
+      );
+      await settle();
+
+      expect(progressReads(fixture), 2);
+      expect(factory.progressOf('local', 'item-1')!.tasksDone, [2]);
+    });
   });
 
   test('a worker is not an independent agent', () async {
@@ -983,6 +1229,120 @@ void main() {
       delay: delay,
     ),
   );
+
+  /// How many times one item's progress route has been read for [host].
+  int progressReadsFor(ModelFixture fixture, String host, String id) => fixture
+      .requests(host)
+      .where((request) => request.uri == '/api/factory/items/$id/progress')
+      .length;
+
+  test('burst is bounded', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [
+          factoryItem(
+            id: 'item-1',
+            state: 'implementing',
+            workers: [
+              factoryWorker(agentId: 'a-1', role: 'implementer'),
+              factoryWorker(agentId: 'reviewer-1', role: 'reviewer'),
+            ],
+          ),
+          factoryItem(
+            id: 'unrelated',
+            state: 'implementing',
+            workers: [factoryWorker(agentId: 'other', role: 'implementer')],
+          ),
+        ],
+      ),
+      FixtureHost(
+        name: 'studio',
+        kind: HostKind.server,
+        projects: [project('/home/u/beta')],
+        factoryItems: [
+          factoryItem(
+            id: 'item-2',
+            state: 'repairing',
+            project: '/home/u/beta',
+            workers: [factoryWorker(agentId: 'a-1', role: 'implementer')],
+          ),
+        ],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh();
+    // Refresh starts its progress pass without awaiting it; let those reads
+    // land before the baselines are taken.
+    await settle();
+
+    for (final entry in {'local': 'item-1', 'studio': 'item-2'}.entries) {
+      fixture.serve(entry.key, '/api/factory/items/${entry.value}/progress', {
+        'itemId': entry.value,
+        'known': true,
+        'tasksDone': [1],
+      });
+    }
+
+    final localItems = itemReads(fixture, 'local');
+    final studioItems = itemReads(fixture, 'studio');
+    final localProgress = progressReadsFor(fixture, 'local', 'item-1');
+    final studioProgress = progressReadsFor(fixture, 'studio', 'item-2');
+    final unrelatedProgress = progressReadsFor(fixture, 'local', 'unrelated');
+
+    // One worker, equal agent ids on two hosts, and frames from a reviewer
+    // and an unrelated item: a burst is a hint, never a list read.
+    for (var i = 0; i < 100; i++) {
+      final kind = switch (i % 3) {
+        0 => 'activity',
+        1 => 'telemetry',
+        _ => 'todos',
+      };
+      for (final host in ['local', 'studio']) {
+        fixture.delta(host, {
+          'kind': kind,
+          'sessionId': 'a-1',
+          'activity': 'working',
+          'todosDone': 1,
+          'todosTotal': 2,
+        });
+      }
+    }
+    fixture.delta('local', {
+      'kind': 'activity',
+      'sessionId': 'reviewer-1',
+      'activity': 'reviewing',
+    });
+    fixture.delta('local', {
+      'kind': 'telemetry',
+      'sessionId': 'not-a-worker',
+      'todosDone': 2,
+      'todosTotal': 2,
+    });
+    fixture.delta('local', {
+      'kind': 'a_kind_this_build_ignores',
+      'sessionId': 'a-1',
+    });
+    fixture.delta('local', {'kind': 'telemetry'});
+    fixture.frames['local']!.write('data: not json\n\n');
+
+    await eventually(
+      () =>
+          progressReadsFor(fixture, 'local', 'item-1') > localProgress &&
+          progressReadsFor(fixture, 'studio', 'item-2') > studioProgress,
+    );
+    await settle();
+
+    expect(itemReads(fixture, 'local'), localItems);
+    expect(itemReads(fixture, 'studio'), studioItems);
+    // One coalesced check per host, not one per hint. The fake clock does not
+    // move, so the one-per-second key limit holds the rest for the stale tick.
+    expect(progressReadsFor(fixture, 'local', 'item-1'), localProgress + 1);
+    expect(progressReadsFor(fixture, 'studio', 'item-2'), studioProgress + 1);
+    expect(progressReadsFor(fixture, 'local', 'unrelated'), unrelatedProgress);
+  });
 
   /// A store over one host whose item-list replies wait on [gate]. Both the
   /// read that is in flight and the next one count, so a restart can be held

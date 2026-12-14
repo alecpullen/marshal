@@ -333,6 +333,13 @@ class FloorModel {
   final FloorDagNode? selectedNode;
   final List<RackSlot> rack;
 
+  /// The facts the worker rack's one line says when it is closed.
+  RackSummary get rackSummary => summarizeRack(
+    lanes: lanes.length,
+    lanesBusy: lanes.where((lane) => lane.filled).length,
+    slots: rack,
+  );
+
   /// One slot per lane the host runs, filled or empty, in lane order.
   final List<FloorLaneSlot> lanes;
 

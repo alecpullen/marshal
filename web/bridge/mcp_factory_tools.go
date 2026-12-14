@@ -1360,10 +1360,20 @@ func (s *Server) factoryToolSubmissionPlan(work *factoryToolSubmissionWork, a fa
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
+	// A plan that states neither a spec nor a source for one inherits the
+	// submission's own (spec 4 D4). The inheritance happens here, before
+	// resolution, so the reader a source goes through runs once for every plan
+	// that inherits it — and every draft still stores the text it ended up
+	// with, so a draft read alone is complete. The repeated reads are cheap:
+	// the mirror holds the commit after the first.
+	planSpec, planSpecSource := plan.Spec, plan.SpecSource
+	if strings.TrimSpace(planSpec) == "" && planSpecSource == nil {
+		planSpec, planSpecSource = a.Spec, a.SpecSource
+	}
 	// The plan's request identity is the call's and its key, so a repeat of the
 	// call names the drafts the first attempt wrote (plan 6, finding 2).
 	req, err := s.factoryToolProposal(a.ProjectID, factorySubmissionPlanRequest(a.RequestID, key),
-		plan.Title, plan.Plan, plan.Spec, plan.PlanSource, plan.SpecSource, config, plan.Needs, plan.NotAlongside)
+		plan.Title, plan.Plan, planSpec, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside)
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
@@ -4626,6 +4636,13 @@ type factoryToolSubmitArgs struct {
 	Defaults  json.RawMessage             `json:"defaults"`
 	Plans     []factoryToolSubmitPlanArgs `json:"plans"`
 	Approve   *factoryToolSubmitApprove   `json:"approve,omitempty"`
+	// Spec and SpecSource are the submission's own specification: a plan that
+	// states neither a spec nor a source for one inherits it, so a feature's
+	// design document is sent once instead of once per plan (spec 4 D4). They
+	// are optional, and a submission with neither leaves a plan that states
+	// none exactly as a single create leaves it.
+	Spec       string            `json:"spec,omitempty"`
+	SpecSource *FactorySourceRef `json:"specSource,omitempty"`
 	// ExpectedPlans is how many plans the caller believes it is sending. It is
 	// a pointer because "not stated" and "stated as zero" are different
 	// requests: a call that states a count is refused when the count is wrong,
@@ -5101,7 +5118,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolSubmitPlans,
-			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Call factory_defaults first to see which fields this project fills and which you must send. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included, without writing anything.",
+			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Call factory_defaults first to see which fields this project fills and which you must send. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Give the feature's spec once at the top level and every plan inherits it; a plan that states its own uses that one. A plan with no spec at all is allowed but gives its worker only the plan, with nothing to check the work against. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included, without writing anything.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -5109,6 +5126,20 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"title":    map[string]any{"type": "string", "description": "The feature the plans belong to"},
 					"defaults": defaultsConfig,
 					"plans":    map[string]any{"type": "array", "items": submitPlanConfig, "description": "The plans, in the order they run"},
+					"spec": map[string]any{
+						"type":        "string",
+						"description": "The design document every plan of this submission inherits; a plan that gives neither spec nor specSource takes this one. Send it once here rather than once per plan",
+					},
+					"specSource": map[string]any{
+						"type":                 "object",
+						"description":          "A file in this item's repository to read the submission's spec from, instead of sending it; a plan that gives neither spec nor specSource takes this one",
+						"additionalProperties": false,
+						"properties": map[string]any{
+							"ref":  map[string]any{"type": "string", "description": "A branch on the forge, or a full commit id"},
+							"path": map[string]any{"type": "string", "description": "A path relative to the repository root"},
+						},
+						"required": []string{"ref", "path"},
+					},
 					"expectedPlans": map[string]any{
 						"type":        "integer",
 						"minimum":     0,

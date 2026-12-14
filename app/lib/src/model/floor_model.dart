@@ -29,6 +29,7 @@ class FloorOrderSummary {
     required this.summaryStatus,
     required this.dag,
     this.held = false,
+    this.workerAsk,
   });
 
   final String host;
@@ -50,6 +51,12 @@ class FloorOrderSummary {
   /// Whether a daemon update holds the order's next step: it is waiting for
   /// the update, and nothing is running for it.
   final bool held;
+
+  /// The request the order's worker agent is parked on when the queue says the
+  /// order waits on a person and the order holds no decision: a tool approval
+  /// or a question, as the bridge's queue reported it. Null otherwise — the
+  /// Floor never guesses a worker's ask from anything but that answer.
+  final FactoryWorkerAsk? workerAsk;
 }
 
 /// One lane of the host's queue as the rack draws it (queue spec §8): the
@@ -163,7 +170,7 @@ class FloorQueueEdge {
 class HealthRow {
   const HealthRow(this.name, this.description, {this.value});
 
-  /// Which part of the factory the row is about: "Scheduler", "GitHub" or
+  /// Which part of the factory the row is about: "Scheduler", "Forge" or
   /// "Daemon".
   final String name;
 
@@ -174,6 +181,15 @@ class HealthRow {
   /// says it all.
   final String? value;
 }
+
+/// How long one scheduling pass may run before the Floor calls the scheduler
+/// stuck. It matches the bridge's own `factoryPassStuckAfter`
+/// (`web/bridge/factory_health.go`): a pass is the assessment and the tick over
+/// a host's items, a handful of forge reads each, and the bridge's poll delay is
+/// fifteen seconds by default, so five minutes is twenty of those — far past a
+/// pass that is making progress, and well inside the twenty minutes the pass of
+/// 14 December sat blocked (reliability finding 2).
+const factoryPassStuckAfter = Duration(minutes: 5);
 
 /// The factory's own troubles as rows, in the order the Floor draws them
 /// (legibility spec D8): nothing at all on a healthy factory, and nothing at
@@ -205,6 +221,24 @@ List<HealthRow> factoryHealthRows(
     );
   }
 
+  // A pass that has not returned, far past the time a pass takes (reliability
+  // finding 2): the scheduler is inside one pass, so it is not starting the
+  // next one, and the person is told that rather than left with a last good
+  // pass that simply stops moving. The bridge reports the start; the threshold
+  // is the same one the bridge warns at, so the log and the screen agree.
+  final passStartedAt = DateTime.tryParse(health.passStartedAt ?? '');
+  if (passStartedAt != null &&
+      now.difference(passStartedAt) >= factoryPassStuckAfter) {
+    rows.add(
+      HealthRow(
+        'Scheduler',
+        'The scheduler has been in one pass since '
+            '${exactTimeLabel(passStartedAt)}, so no work is being started.',
+        value: relativeAge(passStartedAt, now),
+      ),
+    );
+  }
+
   if (health.failures > 0) {
     final at = DateTime.tryParse(health.lastErrorAt);
     // The bridge's own sentence about the failed pass, not an exception this
@@ -224,8 +258,8 @@ List<HealthRow> factoryHealthRows(
   if (pausedAt != null && pausedAt.isAfter(now)) {
     rows.add(
       HealthRow(
-        'GitHub',
-        'GitHub asked the factory to slow down. '
+        'Forge',
+        'The forge asked the factory to slow down. '
             'Pull requests are read again at ${exactTimeLabel(pausedAt)}',
         value: 'paused',
       ),
@@ -236,8 +270,8 @@ List<HealthRow> factoryHealthRows(
     final n = health.failingItems;
     rows.add(
       HealthRow(
-        'GitHub',
-        '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from GitHub. '
+        'Forge',
+        '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from the forge. '
             'The factory keeps trying',
       ),
     );
@@ -332,6 +366,13 @@ class FloorModel {
   final FloorOrderSummary? selectedOrder;
   final FloorDagNode? selectedNode;
   final List<RackSlot> rack;
+
+  /// The facts the worker rack's one line says when it is closed.
+  RackSummary get rackSummary => summarizeRack(
+    lanes: lanes.length,
+    lanesBusy: lanes.where((lane) => lane.filled).length,
+    slots: rack,
+  );
 
   /// One slot per lane the host runs, filled or empty, in lane order.
   final List<FloorLaneSlot> lanes;
@@ -451,6 +492,7 @@ FloorModel buildFloorModel({
   SpendSummary? spend,
   String? projectFilter,
   String? selectedItemId,
+  String? selectedItemHost,
   String? selectedNodeId,
   List<ThreadRef> workerAgents = const [],
   Map<(String, String), PlanTaskProgress> planProgress = const {},
@@ -550,7 +592,11 @@ FloorModel buildFloorModel({
       stage: List<FloorOrderSummary>.unmodifiable(grouped[stage]!),
   });
 
-  final selectedOrder = _resolveSelectedOrder(allOrders, selectedItemId);
+  final selectedOrder = _resolveSelectedOrder(
+    allOrders,
+    selectedItemId,
+    selectedItemHost,
+  );
   final selectedNode = _resolveSelectedNode(selectedOrder, selectedNodeId);
   final queueProjection = _projectQueue(
     queueRows,
@@ -733,7 +779,7 @@ int _queueOrderOf(List<QueueRow> rows, String itemID) {
 
 /// Why a waiting order waits, in words: "Waiting for a lane", "Waiting for
 /// *title*", "Waiting for *title* to finish (not run alongside)", "Waiting for
-/// disk", "Waiting for CI", "Waiting for you".
+/// disk", "Waiting for an agent slot", "Waiting for CI", "Waiting for you".
 ///
 /// A reason a newer bridge sent is shown as it names it rather than hidden.
 String _queueReason(QueueRow row, String Function(String) title) {
@@ -747,9 +793,10 @@ String _queueReason(QueueRow row, String Function(String) title) {
           ? 'Waiting for another work item to finish (not run alongside)'
           : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
     'disk' => 'Waiting for disk',
+    'slot' => 'Waiting for an agent slot',
     'provider' => _providerReason(row.entry),
     'ci' => 'Waiting for CI',
-    'person' => _personReason(row.ask),
+    'person' => workerAskReason(row.ask),
     final other when other.isNotEmpty =>
       'Waiting for ${other.replaceAll('_', ' ')}',
     _ => 'Waiting',
@@ -779,7 +826,7 @@ String _providerReason(FactoryQueueEntry entry) {
 
 /// A person wait in words: what the item's worker agent is asking, when it is
 /// the worker that asks, else the plain "Waiting for you".
-String _personReason(FactoryWorkerAsk? ask) {
+String workerAskReason(FactoryWorkerAsk? ask) {
   final text = (ask?.text ?? '').trim();
   return text.isEmpty ? 'Waiting for you' : 'Waiting for you: $text';
 }
@@ -864,6 +911,7 @@ FloorOrderSummary _summarize(
         : status,
     dag: dag,
     held: held,
+    workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
   );
 }
 
@@ -955,13 +1003,27 @@ int _statusRank(ThreadStatus status) => switch (status) {
 
 FloorOrderSummary? _resolveSelectedOrder(
   List<FloorOrderSummary> orders,
-  String? selectedItemId,
-) {
+  String? selectedItemId, [
+  String? selectedItemHost,
+]) {
   if (orders.isEmpty) return null;
   if (selectedItemId != null) {
+    // A selection that names its host is matched by the pair: two hosts can
+    // hold the same reading id, and a link to one of them must not dock the
+    // other (floor-attention D6, D10).
     for (final order in orders) {
-      if (order.item.id == selectedItemId) return order;
+      if (order.item.id != selectedItemId) continue;
+      if (selectedItemHost == null || order.host == selectedItemHost) {
+        return order;
+      }
     }
+    // A selection that named its host and found nothing is the selection of an
+    // item this view does not hold: filtered out, or on a host the floor is not
+    // showing. Nothing is selected rather than another host's same-reading
+    // item — docking a twin while the address names the other host is worse
+    // than opening none — and the shell works out from the unfiltered store
+    // whether the item still exists at all.
+    if (selectedItemHost != null) return null;
   }
   for (final order in orders) {
     if (order.status == ThreadStatus.needsYou) return order;

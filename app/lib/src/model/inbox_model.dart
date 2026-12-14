@@ -928,6 +928,60 @@ class InboxModel extends ChangeNotifier {
 
   String _key(Ask ask) => ask.key;
 
+  /// The ask a factory worker's request is, to answer where an agent's own
+  /// request is answered: the inbox's ask for it when the fleet already
+  /// reports the request, else the ask built from what the queue reported.
+  ///
+  /// A request's id is unique only within its session (most agents' first
+  /// call is `ollama-0`), so an answer must name the worker's session or the
+  /// bridge may answer another agent's request with the same id. The queue
+  /// names the agent but not the session; [sessionId] is the worker's own,
+  /// from the item's worker record. With no session there is no ask: the
+  /// request is not answerable here, and null says so.
+  ///
+  /// The inbox's ask matches only when it is the same agent's, on the same
+  /// session when the fleet reported one. Only the queue's own words are used:
+  /// nothing is derived here that the bridge did not say.
+  Ask? workerAskFor(
+    String host,
+    FactoryWorkerAsk worker, {
+    required String sessionId,
+  }) {
+    if (sessionId.isEmpty) return null;
+    for (final ask in _asks) {
+      if (ask.host != host || ask.id != worker.requestID) continue;
+      if (ask.kind != AskKind.approval && ask.kind != AskKind.question) {
+        continue;
+      }
+      final thread = ask.thread;
+      if (thread == null || thread.id != worker.agentID) continue;
+      if (ask.sessionId.isNotEmpty && ask.sessionId != sessionId) continue;
+      return ask;
+    }
+    final approval = worker.kind != PendingKind.pendingQuestion;
+    final text = (worker.text ?? '').trim();
+    final parked = DateTime.tryParse(worker.since);
+    final questions = approval
+        ? const <AskQuestion>[]
+        : [AskQuestion(text: text)];
+    return _withOverlay(
+      Ask(
+        host: host,
+        id: worker.requestID,
+        sessionId: sessionId,
+        kind: approval ? AskKind.approval : AskKind.question,
+        thread: null,
+        title: text,
+        body: '',
+        actions: approval ? _approvalActions : _questionActions(questions),
+        questions: questions,
+        since: parked == null || parked.year <= 1 ? _store.now : parked,
+        source: AskSource.fleet,
+        scope: AskScope.everyone,
+      ),
+    );
+  }
+
   /// Records one occurrence's dismissal on the daemon that reported the ask.
   ///
   /// An injected recorder wins, which is what a test drives; otherwise the

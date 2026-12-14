@@ -1199,6 +1199,26 @@ func (w *Workspace) ProjectSettingsFor(root string) ProjectSettings {
 	return w.projectSettings[root]
 }
 
+// ProjectSettingsLookup adapts a workspace to the factory controller's
+// project-settings seam. The project preferences the factory reads — automatic
+// assessment of a proposed plan, plan-revision delegation, and whether it
+// answers a worker's own in-scope recommendation — are exactly the ones the
+// Studio's project settings write, so the controller must read them from the
+// same store the settings routes serve rather than hold none at all.
+//
+// A project the workspace holds nothing for answers the zero settings, whose
+// every preference is the documented default: a lookup that answers every root
+// and a project with no entry are the same thing. A nil workspace answers nil,
+// which leaves the controller at its defaults.
+func ProjectSettingsLookup(ws *Workspace) func(projectRoot string) (ProjectSettings, bool) {
+	if ws == nil {
+		return nil
+	}
+	return func(root string) (ProjectSettings, bool) {
+		return ws.ProjectSettingsFor(root), true
+	}
+}
+
 func (w *Workspace) PutAgent(a Agent) error {
 	if a.ID == "" {
 		return errors.New("agent id is required")

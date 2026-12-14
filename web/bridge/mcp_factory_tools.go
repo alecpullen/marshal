@@ -981,6 +981,10 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// A create that names a submission joins it as its last member. On a create
+	// the id is part of the request, so it is part of the replay identity: the
+	// draft a create makes is the one that call described (decision 4).
+	req.SubmissionID = strings.TrimSpace(a.SubmissionID)
 	if err := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID}, req.Needs, req.NotAlongside); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -1121,8 +1125,13 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 	// The work answers, per plan, whether that plan's request already committed:
 	// a repeat of the call is replayed by what each plan sent, so its sources are
 	// not read again (spec 4 D3). A plan's journal identity is the scoped call id
-	// and the plan's key, exactly as the store derives it.
+	// and the plan's key, exactly as the store derives it — and a call that grows
+	// an existing submission keys its plans under that submission too, so the
+	// question is asked of the identity the store will use (decision 2).
 	scopedCall := s.factoryToolJournalRequest(c, a.ProjectID, a.RequestID)
+	if submissionID := strings.TrimSpace(a.SubmissionID); submissionID != "" {
+		scopedCall = factorySubmissionAppendRequest(submissionID, scopedCall)
+	}
 	work := &factoryToolSubmissionWork{root: root, spent: func(key string) bool {
 		return s.factoryToolSpentJournal(factorySubmissionPlanRequest(scopedCall, key))
 	}}
@@ -1139,6 +1148,17 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		starts[at] = prepared.Start
 	}
 	sub := factorySubmission{RequestID: a.RequestID, Title: a.Title, Plans: plans}
+	// A call that names a submission grows it instead of starting one: its plans
+	// follow that submission's last member, and it keeps the submission's own id
+	// and title (spec 4 D5).
+	planCall := a.RequestID
+	if submissionID := strings.TrimSpace(a.SubmissionID); submissionID != "" {
+		sub.ID, sub.Append = submissionID, true
+		// The identities derived from this call's own request id are namespaced by
+		// the submission too, so one request id used against two submissions is
+		// two calls here as it is in the journal.
+		planCall = factorySubmissionAppendRequest(submissionID, planCall)
+	}
 	// The shape is checked before any store is touched, so a call that names a
 	// key twice, needs a plan that has not run yet, or names no plan at all is
 	// refused whole and writes nothing.
@@ -1180,7 +1200,7 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		}
 		// A start rides the submission the plan was written in, so a repeat of
 		// the call replays it by the same derived request identity.
-		request := backlogItemStartRequestID(factorySubmissionPlanRequest(a.RequestID, plans[at].Key))
+		request := backlogItemStartRequestID(factorySubmissionPlanRequest(planCall, plans[at].Key))
 		if _, err := work.store.Start(entry.ID, request, entry.Version, BacklogStart{ItemID: items[at].ID}); err != nil {
 			writeFactoryToolFailure(w, id, factoryFailureOf(err))
 			return
@@ -1215,7 +1235,7 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 			FactoryContentDigest: factoryDigestOf(item.Draft.Plan, item.Draft.Spec),
 		}
 		if authority != "" && !stopped && item.State == "draft" {
-			request := factorySubmissionPlanRequest(a.RequestID, plans[at].Key) + ":approve"
+			request := factorySubmissionPlanRequest(planCall, plans[at].Key) + ":approve"
 			saved, err := s.factoryToolSubmissionApprove(r, c, a.ProjectID, item, request, authority)
 			if err != nil {
 				// The refusal is reported on the plan it stopped at, and nothing
@@ -1360,10 +1380,20 @@ func (s *Server) factoryToolSubmissionPlan(work *factoryToolSubmissionWork, a fa
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
+	// A plan that states neither a spec nor a source for one inherits the
+	// submission's own (spec 4 D4). The inheritance happens here, before
+	// resolution, so the reader a source goes through runs once for every plan
+	// that inherits it — and every draft still stores the text it ended up
+	// with, so a draft read alone is complete. The repeated reads are cheap:
+	// the mirror holds the commit after the first.
+	planSpec, planSpecSource := plan.Spec, plan.SpecSource
+	if strings.TrimSpace(planSpec) == "" && planSpecSource == nil {
+		planSpec, planSpecSource = a.Spec, a.SpecSource
+	}
 	// The plan's request identity is the call's and its key, so a repeat of the
 	// call names the drafts the first attempt wrote (plan 6, finding 2).
 	req, err := s.factoryToolProposal(a.ProjectID, factorySubmissionPlanRequest(a.RequestID, key),
-		plan.Title, plan.Plan, plan.Spec, plan.PlanSource, plan.SpecSource, config, plan.Needs, plan.NotAlongside)
+		plan.Title, plan.Plan, planSpec, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside)
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
@@ -1824,7 +1854,7 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 				return FactoryItem{}, err
 			}
 			p.RequestID = a.RequestID
-			saved, err := s.factory.ReplaceDraftAuthorized(a.ItemID, sent, resolved, a.ExpectedVersion, p)
+			saved, err := s.factory.ReplaceDraftAuthorized(a.ItemID, sent, resolved, a.ExpectedVersion, a.SubmissionID, p)
 			if err != nil {
 				return FactoryItem{}, err
 			}
@@ -4448,6 +4478,10 @@ type factoryToolCreateArgs struct {
 	// request option, never part of the draft, so it does not reach the replay
 	// identity (factory-authoring 2 D5).
 	DryRun bool `json:"dryRun"`
+	// SubmissionID names an existing submission this draft joins as its last
+	// member (spec 4 D5). It is optional and, unlike an update's, part of the
+	// request: the draft a create makes is the one that call described.
+	SubmissionID string `json:"submissionId,omitempty"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -4479,6 +4513,12 @@ type factoryToolUpdateArgs struct {
 	// a request option, never part of the candidate, so it does not reach the
 	// replay identity (factory-authoring 2 D5).
 	DryRun bool `json:"dryRun"`
+	// SubmissionID moves the draft between submissions: an existing submission's
+	// id joins it as that submission's last member, "" takes the draft out of its
+	// submission, and an absent field leaves the ref where it is (spec 4 D5). It
+	// is a pointer because those three are different requests, and it is a request
+	// option outside the replacement's hashed content (decision 4).
+	SubmissionID *string `json:"submissionId,omitempty"`
 }
 
 type factoryToolRankArgs struct {
@@ -4626,6 +4666,18 @@ type factoryToolSubmitArgs struct {
 	Defaults  json.RawMessage             `json:"defaults"`
 	Plans     []factoryToolSubmitPlanArgs `json:"plans"`
 	Approve   *factoryToolSubmitApprove   `json:"approve,omitempty"`
+	// Spec and SpecSource are the submission's own specification: a plan that
+	// states neither a spec nor a source for one inherits it, so a feature's
+	// design document is sent once instead of once per plan (spec 4 D4). They
+	// are optional, and a submission with neither leaves a plan that states
+	// none exactly as a single create leaves it.
+	Spec       string            `json:"spec,omitempty"`
+	SpecSource *FactorySourceRef `json:"specSource,omitempty"`
+	// SubmissionID names an existing submission to grow: the call's plans join it
+	// after its last member instead of starting one of their own, and the call's
+	// title is ignored in favour of the submission's (spec 4 D5). It is optional,
+	// so a call that starts a submission is exactly the request it always was.
+	SubmissionID string `json:"submissionId,omitempty"`
 	// ExpectedPlans is how many plans the caller believes it is sending. It is
 	// a pointer because "not stated" and "stated as zero" are different
 	// requests: a call that states a count is refused when the count is wrong,
@@ -5093,6 +5145,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"needs": draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
+					"submissionId":   map[string]any{"type": "string", "description": "An existing submission's id: this draft joins it as its last member"},
 					"dryRun":         dryRunArg,
 				},
 				"required":             []string{"projectId", "requestId", "title", "config"},
@@ -5101,7 +5154,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolSubmitPlans,
-			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Call factory_defaults first to see which fields this project fills and which you must send. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included, without writing anything.",
+			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Call factory_defaults first to see which fields this project fills and which you must send. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Give the feature's spec once at the top level and every plan inherits it; a plan that states its own uses that one. A plan with no spec at all is allowed but gives its worker only the plan, with nothing to check the work against. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included, without writing anything.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -5109,10 +5162,28 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"title":    map[string]any{"type": "string", "description": "The feature the plans belong to"},
 					"defaults": defaultsConfig,
 					"plans":    map[string]any{"type": "array", "items": submitPlanConfig, "description": "The plans, in the order they run"},
+					"spec": map[string]any{
+						"type":        "string",
+						"description": "The design document every plan of this submission inherits; a plan that gives neither spec nor specSource takes this one. Send it once here rather than once per plan",
+					},
+					"specSource": map[string]any{
+						"type":                 "object",
+						"description":          "A file in this item's repository to read the submission's spec from, instead of sending it; a plan that gives neither spec nor specSource takes this one",
+						"additionalProperties": false,
+						"properties": map[string]any{
+							"ref":  map[string]any{"type": "string", "description": "A branch on the forge, or a full commit id"},
+							"path": map[string]any{"type": "string", "description": "A path relative to the repository root"},
+						},
+						"required": []string{"ref", "path"},
+					},
 					"expectedPlans": map[string]any{
 						"type":        "integer",
 						"minimum":     0,
 						"description": "How many plans this call means to send; a different number is refused before anything is written",
+					},
+					"submissionId": map[string]any{
+						"type":        "string",
+						"description": "An existing submission's id from a previous call: these plans join it after its last member, in this order. The call's title is ignored and the submission keeps its own, and its edges may name the call's own earlier plans as key:<key> or a member by item id",
 					},
 					"dryRun": dryRunArg,
 					"approve": map[string]any{
@@ -5143,6 +5214,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"needs":          draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
+					"submissionId":   map[string]any{"type": "string", "description": "An existing submission's id: this draft joins it as its last member, or an empty string takes it out of its submission; omit to leave the draft where it is"},
 					"dryRun":         dryRunArg,
 				},
 				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion", "title", "config"},

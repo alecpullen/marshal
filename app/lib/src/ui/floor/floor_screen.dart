@@ -39,6 +39,7 @@ class FloorScreen extends StatefulWidget {
     this.onPinned,
     this.onCloseOrder,
     this.missingItem,
+    this.linkedItem,
     this.showQueue = false,
     this.groups = const <FloorListGroup>[],
     this.grouping = FloorGrouping.waitingOn,
@@ -108,6 +109,12 @@ class FloorScreen extends StatefulWidget {
   /// (floor-attention D10): "That work item is no longer on this host". Null
   /// when the link named one that is here, or named none.
   final String? missingItem;
+
+  /// The item the address names, when it names one (`/floor?item=<id>`): the
+  /// Floor opens it without a tap. Null when the person reached the Floor
+  /// another way, which opens nothing — a Floor holds a selection whether or
+  /// not anyone asked for one.
+  final ({String host, String id})? linkedItem;
 
   /// Whether the screen opens on the queue rather than the list.
   final bool showQueue;
@@ -183,6 +190,14 @@ class _FloorScreenState extends State<FloorScreen> {
   /// width and grouping give it (D10), so a tap never freezes the rest.
   late Map<String, bool> _foldOverrides = {...?widget.foldOverrides};
 
+  @override
+  void initState() {
+    super.initState();
+    // A Floor a link opened on an item opens that item once it is laid out
+    // (floor-attention D10). A Floor reached another way opens nothing.
+    if (widget.linkedItem != null) _openLinkedItem();
+  }
+
   /// Folds or unfolds one group, keeping the choice for the caller's own store.
   void _toggleGroup(String key, Set<String> current) {
     final next = {..._foldOverrides, key: !current.contains(key)};
@@ -231,21 +246,26 @@ class _FloorScreenState extends State<FloorScreen> {
       // notice above the list says so (D10).
       widget.missingItem == null;
 
-  /// Opens the item a link selected, once it has been laid out: a place that
-  /// names `/floor?item=<id>` sets the selection without a tap, and the item
-  /// must open the same as one a row opened (D10).
-  void _scheduleSheetSync() {
+  /// Opens the item a link named, once it has been laid out: a place that says
+  /// `/floor?item=<id>` selects an item without a tap, and it must open the
+  /// same as one a row opened (D10).
+  ///
+  /// Only a link opens an item this way. A Floor that merely holds a selection
+  /// — every Floor with orders has one, because a list opens on something —
+  /// draws its list and waits for the person, exactly as it did before item
+  /// links existed.
+  void _openLinkedItem() {
     if (_sheetSyncQueued || _sheetOpen) return;
     // A link that named an item this host does not have opens nothing: the
     // notice above the list says so (D10).
-    if (widget.missingItem != null) return;
-    final order = widget.model.selectedOrder;
-    if (order == null || _panelShows || widget.itemBuilder == null) return;
+    final link = widget.linkedItem;
+    if (link == null || widget.missingItem != null) return;
+    if (_panelShows || widget.itemBuilder == null) return;
     _sheetSyncQueued = true;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       _sheetSyncQueued = false;
       if (!mounted || _sheetOpen) return;
-      final target = widget.model.selectedOrder;
+      final target = _orderIn(widget.model, link.host, link.id);
       if (target == null || _panelShows) return;
       unawaited(_openItemSheet(target));
     });
@@ -259,6 +279,7 @@ class _FloorScreenState extends State<FloorScreen> {
         oldWidget.now != widget.now) {
       _publishView();
     }
+    if (oldWidget.linkedItem != widget.linkedItem) _openLinkedItem();
   }
 
   /// Hands the sheet the floor as it is now. Never inside the build that
@@ -294,9 +315,6 @@ class _FloorScreenState extends State<FloorScreen> {
         builder: (context, constraints) {
           final width = constraints.maxWidth;
           _width = width;
-          // A selection that arrived from a link, rather than a tap, opens the
-          // item here (D10).
-          _scheduleSheetSync();
           final isNarrow = width < Layout.narrow;
           final isWide = width >= Layout.medium;
           final isEmpty =

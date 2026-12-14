@@ -3207,6 +3207,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // The item a link named is not on this floor: say so once, rather than
         // opening nothing (floor-attention D10).
         missingItem: _missingFloorItem(floorModel),
+        // And the item it named is opened, as a row's tap opens one. A Floor
+        // reached another way names none, so it opens nothing.
+        linkedItem: _missingFloorItem(floorModel) == null
+            ? _place.floorItem
+            : null,
       );
     }
 

@@ -23,7 +23,7 @@ void main() {
           now: now,
           // Every group open: the waiting order is queued, and Queued folds by
           // default (D10).
-          folded: const <String>{},
+          foldOverrides: const {'queued': false, 'merged': false},
           onNewWorkOrder: () {},
           onSelectOrder: (_, _) {},
           onSelectProject: (_) {},

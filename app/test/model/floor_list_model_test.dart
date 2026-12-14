@@ -640,6 +640,111 @@ void main() {
       });
       expect(defaultFloorFolded(const [blocked, free], narrow: false), isEmpty);
     });
+
+    test('a stored choice is kept for its group and no other', () {
+      const groups = [
+        FloorListGroup(key: 'you', title: 'Waiting on you', rows: []),
+        FloorListGroup(key: 'queued', title: 'Queued', rows: []),
+        FloorListGroup(key: 'merged', title: 'Merged today', rows: []),
+        FloorListGroup(key: 'stage:queued', title: 'Queued', rows: []),
+      ];
+
+      // A person opened Queued and said nothing about the rest.
+      final stored = floorFoldedValue({'queued': false});
+      expect(stored, 'queued:0');
+
+      final folded = resolvedFloorFolded(
+        groups,
+        narrow: false,
+        overrides: floorFoldedOf(stored),
+      );
+      // Their choice holds, every group they did not touch keeps its default —
+      // including Stage's own Queued, which is a different key.
+      expect(folded, isNot(contains('queued')));
+      expect(folded, containsAll(['merged', 'stage:queued']));
+    });
+
+    test('a key of its own may carry a colon', () {
+      // "stage:queued" and "programme:<id>" both do, so the flag is read from
+      // the last colon rather than the first.
+      expect(floorFoldedOf('stage:queued:1'), {'stage:queued': true});
+      expect(floorFoldedOf('programme:sub-1:0'), {'programme:sub-1': false});
+      expect(floorFoldedOf(''), isEmpty);
+      expect(floorFoldedOf(null), isEmpty);
+    });
+  });
+
+  group('a queued row says what it waits for', () {
+    /// The Now line of the one queued row [statuses] produces.
+    String queuedLine(
+      ({String host, FactoryItem item}) item,
+      Map<(String, String), FactoryItemStatus> statuses,
+    ) {
+      final groups = floorListGroups(
+        ordersOf([item]),
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+      final queued = groups.singleWhere((group) => group.key == 'queued');
+      return queued.rows.single.nowLine;
+    }
+
+    test('a lane is named as a lane', () {
+      final item = itemWaiting('item-1', state: 'queued');
+      expect(
+        queuedLine(item, {('strix', 'item-1'): statusOf(waitingOn: 'lane')}),
+        'Waits for a free lane',
+      );
+    });
+
+    test('a need the Floor can name is named', () {
+      final items = [
+        itemWaiting('item-1', waitingOn: 'person', title: 'The queue spec'),
+        itemWaiting('item-2', state: 'queued', needs: const ['item-1']),
+      ];
+      final statuses = {
+        ('strix', 'item-1'): statusOf(id: 'item-1', waitingOn: 'person'),
+        ('strix', 'item-2'): statusOf(id: 'item-2', waitingOn: 'need'),
+      };
+      final groups = floorListGroups(
+        ordersOf(items),
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+      final queued = groups.singleWhere((group) => group.key == 'queued');
+      expect(queued.rows.single.nowLine, 'Waits for the queue spec');
+    });
+
+    test('a need the Floor does not hold is not called a lane', () {
+      // The bridge says it waits on a need, but the item it needs is not on
+      // this Floor — another project's work, filtered out of the orders.
+      final item = itemWaiting(
+        'item-2',
+        state: 'queued',
+        needs: const ['elsewhere'],
+      );
+      expect(
+        queuedLine(item, {('strix', 'item-2'): statusOf(waitingOn: 'need')}),
+        'Waits for a need',
+      );
+    });
+
+    test('a need with no item listed is not called a lane either', () {
+      final item = itemWaiting('item-2', state: 'queued');
+      expect(
+        queuedLine(item, {('strix', 'item-2'): statusOf(waitingOn: 'need')}),
+        'Waits for a need',
+      );
+    });
+
+    test('an item the bridge says nothing about claims no lane', () {
+      // No status: the thread's status puts the row in Queued, and nothing
+      // said why it waits, so it does not invent a free lane.
+      final item = itemWaiting('item-3', state: 'ready');
+      expect(queuedLine(item, const {}), 'Waits for its turn');
+    });
   });
 }
 

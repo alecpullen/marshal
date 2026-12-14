@@ -116,7 +116,7 @@ void main() {
         now: now,
         // Every group open: this test is about what a row draws, and Queued
         // folds by default (D10).
-        folded: const <String>{},
+        foldOverrides: const {'queued': false, 'merged': false},
         onNewWorkOrder: () {},
         onSelectProject: (_) {},
         onAttachTui: (_) {},
@@ -358,7 +358,7 @@ void main() {
           model: floor,
           now: now,
           // Queued folds by default, and the item tapped here is queued.
-          folded: const <String>{},
+          foldOverrides: const {'queued': false, 'merged': false},
           onSelectOrder: (_, _) {},
           onAttachTui: (_) {},
         ),
@@ -649,7 +649,7 @@ void main() {
           model: floor,
           now: now,
           // Every group open, so every host has a row to be named in (D10).
-          folded: const <String>{},
+          foldOverrides: const {'queued': false, 'merged': false},
           onNewWorkOrder: () {},
           onSelectProject: (_) {},
           onSelectHost: (_) {},

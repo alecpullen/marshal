@@ -24,7 +24,6 @@ class FloorList extends StatelessWidget {
     required this.groups,
     required this.grouping,
     required this.folded,
-    required this.health,
     required this.onOpen,
     required this.onAct,
     required this.onGrouping,
@@ -41,9 +40,6 @@ class FloorList extends StatelessWidget {
   /// The keys of the groups that are folded: their rows are counted in the
   /// heading and not drawn.
   final Set<String> folded;
-
-  /// The Floor's one health line (D9).
-  final FloorHealthLine health;
 
   /// Whether a row names the host its item lives on. Two daemons can hold work
   /// whose project roots read the same, so a floor showing more than one host
@@ -78,8 +74,6 @@ class FloorList extends StatelessWidget {
           children: [
             _groupingControl(context, narrow: narrow),
             const SizedBox(height: Space.s12),
-            _healthLine(context),
-            const SizedBox(height: Space.s12),
             for (final group in groups)
               _group(context, group, narrow: narrow, wide: wide),
             if (narrow && workers != null) _workers(context),
@@ -91,13 +85,15 @@ class FloorList extends StatelessWidget {
 
   /// Group by, as three choices (D4). The kit has no choice chip — `Pill` is a
   /// fact and `Segments` is a progress bar — so the choices are `Btn`s, the
-  /// current one filled, each at least 44 tall on the narrow layout (D10).
+  /// current one [Btn.selected] rather than primary: the screen's one primary
+  /// action is elsewhere, and a choice must not compete with it.
   Widget _groupingControl(BuildContext context, {required bool narrow}) {
     Widget chip(FloorGrouping value, String label) {
-      final selected = value == grouping;
-      final button = selected
-          ? Btn.primary(label, onTap: () => onGrouping(value))
-          : Btn(label, onTap: () => onGrouping(value));
+      final button = Btn(
+        label,
+        onTap: () => onGrouping(value),
+        selected: value == grouping,
+      );
       if (!narrow) return button;
       // A touch target is 44: the button stretches to it rather than the row
       // offering a sliver of itself.
@@ -119,63 +115,6 @@ class FloorList extends StatelessWidget {
       ],
     );
   }
-
-  /// The health line (D9), always present: the scheduler's state, the lanes in
-  /// use, how many items' current span is lost, and — once a timeline has been
-  /// read — how much time was lost recently. It wraps rather than scrolling
-  /// sideways at 390 (D10).
-  Widget _healthLine(BuildContext context) {
-    final e = Ember.of(context);
-    final (status, word) = _scheduler(health);
-    final parts = <Widget>[
-      Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Dot(status, tooltip: 'Scheduler ${word.toLowerCase()}'),
-          const SizedBox(width: Space.s6),
-          Text(word, style: e.small.tint(status.color(e))),
-        ],
-      ),
-      if (health.lanes > 0)
-        Text(
-          'Lanes ${health.lanesBusy} of ${health.lanes}',
-          style: e.small.tint(e.muted),
-        ),
-      Text(
-        'Lost now ${health.lostNow}',
-        style: e.small.tint(health.lostNow > 0 ? e.warn : e.muted),
-      ),
-      if (health.hasLostRecent)
-        Text(
-          'Lost in 12h ${_durationLabel(health.lostRecent)}',
-          style: e.small.tint(e.warn),
-        ),
-      // The way to the Timeline view, which plan 5 builds: the tab and this
-      // link are disabled together rather than promising a view that is not
-      // there.
-      Tip(
-        message: 'Coming in the next update',
-        onTapOwned: false,
-        child: Btn('Timeline →', onTap: null),
-      ),
-    ];
-    return Wrap(
-      spacing: Space.s12,
-      runSpacing: Space.s8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: parts,
-    );
-  }
-
-  /// The scheduler's dot and its word. A bridge that said nothing about its
-  /// scheduler is drawn as unknown, never as a running factory.
-  static (Status, String) _scheduler(FloorHealthLine health) =>
-      switch (health.scheduler) {
-        'running' => (Status.running, 'Running'),
-        'waiting' => (Status.ready, 'Waiting'),
-        'stopped' => (Status.failed, 'Stopped'),
-        _ => (Status.idle, 'Unknown'),
-      };
 
   /// A group: its heading, then its rows unless it is folded.
   Widget _group(
@@ -284,7 +223,9 @@ class FloorList extends StatelessWidget {
                 group.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: e.bodyStrong.tint(colour),
+                style: colour == null
+                    ? e.bodyStrong
+                    : e.bodyStrong.tint(colour),
               ),
             ),
             const SizedBox(width: Space.s6),
@@ -295,17 +236,24 @@ class FloorList extends StatelessWidget {
     );
   }
 
-  /// A group's colour: what it needs you for. Checks is `accent` rather than a
-  /// terminal blue, which the design system keeps to the terminal widget.
-  Color _groupColour(BuildContext context, FloorListGroup group) {
+  /// A group's colour, or null for the default: only the Waiting on grouping's
+  /// headings are coloured by the party that has the next move.
+  ///
+  /// A Programme or Stage heading holds rows waiting on several parties, so
+  /// colouring it by whichever row happens to sort first would call a
+  /// mostly-running stage amber on the strength of its oldest item. Checks
+  /// keeps the default rather than a terminal blue, which the design system
+  /// keeps to the terminal widget.
+  Color? _groupColour(BuildContext context, FloorListGroup group) {
+    if (grouping != FloorGrouping.waitingOn) return null;
+    if (group.rows.isEmpty) return null;
     final e = Ember.of(context);
-    if (group.rows.isEmpty) return e.muted;
     return switch (group.rows.first.group) {
       FloorWaitGroup.you => e.warn,
       FloorWaitGroup.working => e.active,
-      FloorWaitGroup.checks => e.accent,
-      FloorWaitGroup.queued => e.muted,
-      FloorWaitGroup.merged => e.ok,
+      FloorWaitGroup.checks ||
+      FloorWaitGroup.queued ||
+      FloorWaitGroup.merged => null,
     };
   }
 
@@ -328,11 +276,8 @@ class FloorList extends StatelessWidget {
               spacing: Space.s4,
               runSpacing: Space.s4,
               children: [
-                for (final status in group.progress)
-                  Dot(
-                    _statusOf(status),
-                    tooltip: '${_statusOf(status).word}, in order',
-                  ),
+                for (final party in group.progress)
+                  Dot(_waitStatus(party), tooltip: _waitWord(party)),
               ],
             ),
           if (group.mergedLine != null) ...[
@@ -516,13 +461,12 @@ class FloorList extends StatelessWidget {
             _strip(context, order, compact: true),
             if (you) ...[
               const SizedBox(height: Space.s12),
-              SizedBox(
-                height: Sizes.touch,
-                width: double.infinity,
-                child: Btn.primary(
-                  row.action ?? 'Open',
-                  onTap: () => onAct(row),
-                ),
+              // Drawn full width at the 44 touch height, not merely given a 44
+              // tap area around a 28-tall control (D10).
+              Btn.primary(
+                row.action ?? 'Open',
+                onTap: () => onAct(row),
+                expand: true,
               ),
             ],
           ],
@@ -586,6 +530,73 @@ class FloorList extends StatelessWidget {
   }
 }
 
+/// The Floor's one health line (D9): whether the factory is running, the lanes
+/// in use, how many items' current span is lost and — once a timeline has been
+/// read — how much recent time was lost.
+///
+/// The screen draws it, not the list, so it is present in every state the Floor
+/// can be in: an empty floor and a floor whose read failed both still say what
+/// the factory is doing. It wraps rather than scrolling sideways at 390 (D10).
+class FloorHealthBar extends StatelessWidget {
+  const FloorHealthBar({super.key, required this.health});
+
+  final FloorHealthLine health;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final (status, word) = _scheduler(health);
+    final parts = <Widget>[
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Dot(status, tooltip: 'Scheduler ${word.toLowerCase()}'),
+          const SizedBox(width: Space.s6),
+          Text(word, style: e.small.tint(status.color(e))),
+        ],
+      ),
+      if (health.lanes > 0)
+        Text(
+          'Lanes ${health.lanesBusy} of ${health.lanes}',
+          style: e.monoSmall.tint(e.muted),
+        ),
+      Text(
+        'Lost now ${health.lostNow}',
+        style: e.monoSmall.tint(health.lostNow > 0 ? e.warn : e.muted),
+      ),
+      if (health.hasLostRecent)
+        Text(
+          'Lost in 12h ${_durationLabel(health.lostRecent)}',
+          style: e.monoSmall.tint(e.warn),
+        ),
+      // The way to the Timeline view, which plan 5 builds: the tab and this
+      // link are disabled together rather than promising a view that is not
+      // there.
+      Tip(
+        message: 'Coming in the next update',
+        onTapOwned: false,
+        child: Btn('Timeline →', onTap: null),
+      ),
+    ];
+    return Wrap(
+      spacing: Space.s12,
+      runSpacing: Space.s8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: parts,
+    );
+  }
+
+  /// The scheduler's dot and its word. A bridge that said nothing about its
+  /// scheduler is drawn as unknown, never as a running factory.
+  static (Status, String) _scheduler(FloorHealthLine health) =>
+      switch (health.scheduler) {
+        'running' => (Status.running, 'Running'),
+        'waiting' => (Status.ready, 'Waiting'),
+        'stopped' => (Status.failed, 'Stopped'),
+        _ => (Status.idle, 'Unknown'),
+      };
+}
+
 /// The thread's status in the kit's vocabulary.
 Status _statusOf(ThreadStatus status) => switch (status) {
   ThreadStatus.needsYou => Status.needsYou,
@@ -593,6 +604,29 @@ Status _statusOf(ThreadStatus status) => switch (status) {
   ThreadStatus.ready => Status.ready,
   ThreadStatus.failed => Status.failed,
   ThreadStatus.idle => Status.idle,
+};
+
+/// A member's waiting party in the kit's status vocabulary, so a programme's
+/// progress dots colour by who has the next move (D4) and not by the thread's
+/// own status — a queued item is not "idle", and an item waiting on checks is
+/// not "running".
+///
+/// Checks and merged share `ready`'s green; the tooltip is what tells them
+/// apart, so a member is never colour alone (§6).
+Status _waitStatus(FloorWaitGroup group) => switch (group) {
+  FloorWaitGroup.you => Status.needsYou,
+  FloorWaitGroup.working => Status.running,
+  FloorWaitGroup.checks || FloorWaitGroup.merged => Status.ready,
+  FloorWaitGroup.queued => Status.idle,
+};
+
+/// The party a member waits on, in words, for its dot's tooltip.
+String _waitWord(FloorWaitGroup group) => switch (group) {
+  FloorWaitGroup.you => 'Waiting on you',
+  FloorWaitGroup.working => 'Agent working',
+  FloorWaitGroup.checks => 'Waiting on checks',
+  FloorWaitGroup.queued => 'Queued',
+  FloorWaitGroup.merged => 'Merged',
 };
 
 /// A duration as the design system words one: "45m", "8h 23m", "2d 3h".

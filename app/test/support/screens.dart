@@ -2134,10 +2134,10 @@ final screens = <ScreenCase>[
   ),
   ScreenCase(
     name: 'floor · attention list (narrow)',
-    ready: () => _floorAttention(narrow: true),
+    ready: () => _floorAttention(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _floorAttention(narrow: true, state: kind),
+        kind: () => _floorAttention(state: kind),
     },
   ),
   // The factory itself unwell (legibility plan 4): a stopped scheduler and a
@@ -5159,13 +5159,13 @@ FactoryItem _submittedDraft({
 
 /// The attention list of the morning of 12 December (floor-attention D3): a
 /// question a person must answer, a restack the factory could not read, the
-/// plan queued behind the question — grouped by who has the next move, with one
-/// health line.
+/// plan queued behind the question and today's two merges — grouped by who has
+/// the next move, with one health line.
 ///
-/// [narrow] leaves the folded groups to the width's own defaults, which is what
-/// a phone opens on; the wide fixture opens every group so a frame shows them
-/// all. [state] draws the §7 data state around the list.
-Widget _floorAttention({bool narrow = false, StateKind? state}) {
+/// The folded groups are the width's own defaults, resolved by the screen: the
+/// narrow registration is drawn narrower, so it opens what a phone opens.
+/// [state] draws the §7 data state around the list.
+Widget _floorAttention({StateKind? state}) {
   FactoryItem decided(
     String id,
     String title,
@@ -5177,6 +5177,31 @@ Widget _floorAttention({bool narrow = false, StateKind? state}) {
     project: '/home/u/marshal',
     repo: 'acme/marshal',
     decision: decision,
+  );
+
+  /// An item today merged: its pull request is merged, and it last changed an
+  /// hour before the pinned clock, so it belongs in *Merged today* and nowhere
+  /// else.
+  FactoryItem mergedToday(String id, String title, int number) => factoryItem(
+    id: id,
+    title: title,
+    state: 'closed',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    updatedAt: shellNow.subtract(const Duration(hours: 1)),
+    prs: [
+      contract.FactoryPR.fromJson({
+        'number': number,
+        'url': 'https://forge.test/acme/marshal/pull/$number',
+        'nodeId': 'node-$number',
+        'headRef': 'factory/$id',
+        'baseRef': 'main',
+        'headSha': 'sha$number',
+        'baseSha': 'sha${number - 1}',
+        'state': 'merged',
+        'draft': false,
+      }),
+    ],
   );
 
   final model = buildFloorModel(
@@ -5192,7 +5217,9 @@ Widget _floorAttention({bool narrow = false, StateKind? state}) {
             'question': 'Should the capture branch keep the old shim?',
             'reason': '',
             'effectId': '',
-            'createdAt': '2026-12-12T03:35:00Z',
+            'createdAt': shellNow
+                .subtract(const Duration(hours: 6))
+                .toIso8601String(),
           }),
         ),
       ),
@@ -5207,7 +5234,9 @@ Widget _floorAttention({bool narrow = false, StateKind? state}) {
             'question': '',
             'reason': 'factory effect outcome uncertain: restack',
             'effectId': 'restack-2',
-            'createdAt': '2026-12-12T04:55:00Z',
+            'createdAt': shellNow
+                .subtract(const Duration(hours: 5))
+                .toIso8601String(),
           }),
         ),
       ),
@@ -5221,6 +5250,14 @@ Widget _floorAttention({bool narrow = false, StateKind? state}) {
           repo: 'acme/marshal',
           needs: const ['wo-answer'],
         ),
+      ),
+      (
+        host: 'strix',
+        item: mergedToday('wo-merged-1', 'Capture the shim', 288),
+      ),
+      (
+        host: 'strix',
+        item: mergedToday('wo-merged-2', 'Retire the old capture path', 289),
       ),
     ],
     independentAgents: const [],
@@ -5249,6 +5286,8 @@ Widget _floorAttention({bool narrow = false, StateKind? state}) {
       waitingOn: 'need',
       since: shellNow.subtract(const Duration(hours: 4)),
     ),
+    ('strix', 'wo-merged-1'): factoryStatusOf('wo-merged-1', waitingOn: 'none'),
+    ('strix', 'wo-merged-2'): factoryStatusOf('wo-merged-2', waitingOn: 'none'),
   };
 
   return FloorScreen(
@@ -5262,7 +5301,6 @@ Widget _floorAttention({bool narrow = false, StateKind? state}) {
       FloorGrouping.waitingOn,
       shellNow,
     ),
-    folded: narrow ? null : const <String>{},
     health: const FloorHealthLine(
       scheduler: 'running',
       lostNow: 1,

@@ -1,6 +1,8 @@
+import 'package:flutter/widgets.dart' show Container;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/client/preference_store.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
@@ -137,7 +139,7 @@ void main() {
     FloorModel model, {
     Map<(String, String), FactoryItemStatus> statuses = const {},
     FloorGrouping grouping = FloorGrouping.waitingOn,
-    Set<String>? folded,
+    Map<String, bool>? foldOverrides,
     FloorHealthLine health = const FloorHealthLine(
       scheduler: 'running',
       lostNow: 0,
@@ -145,17 +147,21 @@ void main() {
       lanes: 4,
       lostRecent: Duration.zero,
     ),
+    StateKind? state,
+    String? stateDetail,
     void Function(FloorListRow row)? onOpen,
     void Function(String host, String id)? onSelectOrder,
     void Function(FloorGrouping grouping)? onGrouping,
-    void Function(Set<String> folded)? onFolded,
+    void Function(Map<String, bool> overrides)? onFolded,
   }) => FloorScreen(
     model: model,
     now: now,
     groups: floorListGroups(model.allOrders, statuses, grouping, now),
     grouping: grouping,
-    folded: folded,
+    foldOverrides: foldOverrides,
     health: health,
+    state: state,
+    stateDetail: stateDetail,
     onSelectOrder: onSelectOrder,
     onGrouping: onGrouping,
     onFolded: onFolded,
@@ -269,7 +275,15 @@ void main() {
     // Queued folds by default at every width (D10): its heading keeps the
     // count and its row is not drawn.
     expect(find.text('Queued'), findsOneWidget);
-    expect(find.text('1'), findsWidgets);
+    // The count is the heading's own — scoped to it, so this cannot pass on
+    // some other "1" elsewhere on the screen.
+    final heading = find
+        .ancestor(of: find.text('Queued'), matching: find.byType(Surface))
+        .first;
+    expect(
+      find.descendant(of: heading, matching: find.text('1')),
+      findsOneWidget,
+    );
     expect(find.text('Chained plan'), findsNothing);
 
     await tester.tap(find.text('Queued'));
@@ -281,6 +295,11 @@ void main() {
   testWidgets('the grouping is remembered', (tester) async {
     final model = floor([answeredQuestion()]);
     final chosen = <FloorGrouping>[];
+    // The device's own store, as `main.dart` hands the shell's two closures.
+    // The screen never reaches the client lane itself (`ui/` may not import
+    // it), so the test keeps what the screen reports and reads it back through
+    // the same keys and helpers the shell uses.
+    final store = _MemoryPreferences();
 
     await pumpKit(
       tester,
@@ -292,32 +311,112 @@ void main() {
     await tester.tap(find.text('Programme'));
     await tester.pump();
 
-    // The screen hands the choice to its caller, which is the layer that keeps
-    // it with `PreferenceStore` (`ui/` may not reach the client lane).
+    // The screen hands the choice to its caller, which keeps it in the store.
     expect(chosen, [FloorGrouping.programme]);
+    store.write(floorGroupingPreference, chosen.single.name);
 
-    // A reload with that grouping opens on it, with Programme selected.
+    // A reload opens on what the store kept, and the chosen option is drawn as
+    // the choice — `selected`, not the screen's one primary action.
+    final reopened = floorGroupingOf(store.read(floorGroupingPreference));
+    expect(reopened, FloorGrouping.programme);
+
+    await pumpKit(
+      tester,
+      screen(model, statuses: decemberStatuses(), grouping: reopened),
+      width: 1440,
+      height: 900,
+    );
+    final programme = tester.widget<Btn>(
+      find.ancestor(of: find.text('Programme'), matching: find.byType(Btn)),
+    );
+    expect(programme.selected, isTrue);
+    expect(programme.primary, isFalse);
+  });
+
+  testWidgets('a folding choice is kept, and the other groups keep their '
+      'default', (tester) async {
+    final model = floor([
+      answeredQuestion(),
+      queuedBehind('wo-chain', 'Chained plan'),
+      mergedAt('wo-merged', 'Merged overnight'),
+    ]);
+    final store = _MemoryPreferences();
+    final reported = <Map<String, bool>>[];
+
     await pumpKit(
       tester,
       screen(
         model,
         statuses: decemberStatuses(),
-        grouping: FloorGrouping.programme,
+        onFolded: (overrides) {
+          reported.add(overrides);
+          // What the shell does with it, under the same key.
+          store.write(floorFoldedPreference, floorFoldedValue(overrides));
+        },
       ),
       width: 1440,
       height: 900,
     );
-    expect(
-      tester
-          .widget<Btn>(
-            find.ancestor(
-              of: find.text('Programme'),
-              matching: find.byType(Btn),
-            ),
-          )
-          .primary,
-      isTrue,
+
+    // Queued and Merged fold by default at every width (D10).
+    expect(find.text('Chained plan'), findsNothing);
+
+    // Opening Queued records a choice about Queued alone: it does not save
+    // "everything is open", so Merged stays folded.
+    await tester.tap(find.text('Queued'));
+    await tester.pump();
+
+    expect(find.text('Chained plan'), findsOneWidget);
+    expect(reported, [
+      {'queued': false},
+    ]);
+
+    // The stored choice reads back, and the untouched group still takes its
+    // default: a tap never freezes the rest of the list.
+    final overrides = floorFoldedOf(store.read(floorFoldedPreference));
+    expect(overrides, {'queued': false});
+    final groups = floorListGroups(
+      model.allOrders,
+      decemberStatuses(),
+      FloorGrouping.waitingOn,
+      now,
     );
+    final folded = resolvedFloorFolded(
+      groups,
+      narrow: false,
+      overrides: overrides,
+    );
+    expect(folded, contains(floorMergedGroupKey));
+    expect(folded, isNot(contains(floorQueuedGroupKey)));
+  });
+
+  testWidgets('a grouping change keeps the defaults of the new grouping', (
+    tester,
+  ) async {
+    // The failure this guards: after one tap, the stored set used to hold only
+    // Waiting-on keys, so switching to Stage opened its Queued and Merged
+    // groups even though both fold by default (D10).
+    final model = floor([
+      answeredQuestion(),
+      queuedBehind('wo-chain', 'Chained plan'),
+      mergedAt('wo-merged', 'Merged overnight'),
+    ]);
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: decemberStatuses(),
+        grouping: FloorGrouping.stage,
+        foldOverrides: const {'you': false},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // Stage's own groups fold by default, whatever a person chose elsewhere.
+    expect(find.text('Chained plan'), findsNothing);
+    expect(find.text('Merged overnight'), findsNothing);
   });
 
   testWidgets('narrow rows are cards with a 44-tall action', (tester) async {
@@ -332,9 +431,77 @@ void main() {
 
     final action = find.widgetWithText(Btn, 'Answer');
     expect(action, findsOneWidget);
-    expect(tester.getSize(action).height, Sizes.touch);
-    // The card is full width: the row fills the column it is in.
-    expect(tester.getSize(find.byType(Surface).first).width, greaterThan(300));
+    // The drawn button, not the tap area `Press` grows around it: a 28-tall
+    // control inside a 44-tall wrapper is exactly the bug this pins (D10).
+    // The button's box is what is measured — its border sits inside it, so its
+    // own child is 2 short of the 44 it draws.
+    final drawn = find
+        .descendant(of: action, matching: find.byType(Container))
+        .first;
+    expect(tester.getSize(drawn).height, Sizes.touch);
+    // Full width means as wide as the card's own content: the stage strip is
+    // the sibling that already fills it, so the two measure the same.
+    expect(
+      tester.getSize(drawn).width,
+      tester.getSize(find.byType(Segments).first).width,
+    );
+
+    // The card is full width: measured on the Surface the button sits in, not
+    // on the screen's own root Surface.
+    final card = find
+        .ancestor(of: action, matching: find.byType(Surface))
+        .first;
+    expect(
+      tester.getSize(card).width,
+      greaterThan(tester.getSize(drawn).width),
+    );
+  });
+
+  testWidgets('the health line is present on an empty floor and on a failed '
+      'read', (tester) async {
+    const health = FloorHealthLine(
+      scheduler: 'stopped',
+      lostNow: 2,
+      lanesBusy: 0,
+      lanes: 4,
+      lostRecent: Duration.zero,
+    );
+
+    // An empty floor: nothing to list, and still the one thing a person wants
+    // to know — whether the factory is running (D9).
+    await pumpKit(
+      tester,
+      screen(floor(const []), statuses: const {}, health: health),
+      width: 1440,
+      height: 900,
+    );
+    expect(find.text('Stopped'), findsOneWidget);
+    expect(find.text('Lost now 2'), findsOneWidget);
+
+    // A read that failed: the state replaces the content, not the health line.
+    for (final state in [
+      StateKind.loading,
+      StateKind.error,
+      StateKind.unavailable,
+      StateKind.unauthorized,
+    ]) {
+      await pumpKit(
+        tester,
+        screen(
+          floor(const []),
+          statuses: const {},
+          health: health,
+          state: state,
+        ),
+        width: 390,
+        height: 900,
+      );
+      expect(
+        find.text('Stopped'),
+        findsOneWidget,
+        reason: 'the health line is missing in the $state state',
+      );
+    }
   });
 
   testWidgets('the health line shows lanes and lost now', (tester) async {
@@ -424,4 +591,17 @@ void main() {
       findsOneWidget,
     );
   });
+}
+
+/// The device's preference store, in memory: `main.dart` gives the shell
+/// `store.read` and `store.write`, so a test that proves a choice is kept does
+/// what the shell does rather than inventing a second path.
+class _MemoryPreferences implements PreferenceStore {
+  final Map<String, String> _values = {};
+
+  @override
+  String? read(String key) => _values[key];
+
+  @override
+  void write(String key, String value) => _values[key] = value;
 }

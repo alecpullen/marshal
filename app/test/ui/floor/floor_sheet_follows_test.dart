@@ -70,7 +70,7 @@ void main() {
           now: now,
           groups: floorGroupsOf(floor, now),
           // Queued folds by default (D10); these tests open a queued item.
-          folded: const <String>{},
+          foldOverrides: const {'queued': false, 'merged': false},
           onSelectOrder: (_, _) {},
           onAttachTui: (_) {},
           inspectorBuilder: inspectorBuilder,

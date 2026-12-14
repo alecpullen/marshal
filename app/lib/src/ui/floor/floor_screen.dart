@@ -37,7 +37,7 @@ class FloorScreen extends StatefulWidget {
     this.showQueue = false,
     this.groups = const <FloorListGroup>[],
     this.grouping = FloorGrouping.waitingOn,
-    this.folded,
+    this.foldOverrides,
     this.health = const FloorHealthLine(
       scheduler: 'unknown',
       lostNow: 0,
@@ -95,9 +95,10 @@ class FloorScreen extends StatefulWidget {
   /// How the groups are grouped.
   final FloorGrouping grouping;
 
-  /// The keys of the folded groups, or null to fold the groups that start
-  /// folded at this width (D10).
-  final Set<String>? folded;
+  /// The groups a person has folded or unfolded, by group key. It holds only
+  /// what they chose, so a group they have not touched keeps the default its
+  /// width and grouping give it (D10).
+  final Map<String, bool>? foldOverrides;
 
   /// The Floor's one health line (D9).
   final FloorHealthLine health;
@@ -106,8 +107,9 @@ class FloorScreen extends StatefulWidget {
   /// no preference does.
   final void Function(FloorGrouping grouping)? onGrouping;
 
-  /// Keeps the folded set, once a person has folded or unfolded a group.
-  final void Function(Set<String> folded)? onFolded;
+  /// Keeps a person's folding choice, once they have folded or unfolded a
+  /// group. Only the groups they touched are kept.
+  final void Function(Map<String, bool> overrides)? onFolded;
 
   /// The queue read's own state: loading, empty, stale, error, unavailable or
   /// unauthorized. Null draws it.
@@ -152,15 +154,15 @@ class _FloorScreenState extends State<FloorScreen> {
   /// rebuilds a live floor makes, and for as long as the Floor is shown.
   late final _openChildren = <String>{...widget.openChildren};
 
-  /// The folded groups once a person has folded or unfolded one, or null while
-  /// the width's own defaults still apply (D10).
-  late Set<String>? _folded = widget.folded;
+  /// The folding choices a person has made here, by group key. Only the groups
+  /// they touched are held: every other group keeps taking the default its
+  /// width and grouping give it (D10), so a tap never freezes the rest.
+  late Map<String, bool> _foldOverrides = {...?widget.foldOverrides};
 
-  /// Folds or unfolds one group, keeping the result for the caller's own store.
+  /// Folds or unfolds one group, keeping the choice for the caller's own store.
   void _toggleGroup(String key, Set<String> current) {
-    final next = {...current};
-    if (!next.remove(key)) next.add(key);
-    setState(() => _folded = next);
+    final next = {..._foldOverrides, key: !current.contains(key)};
+    setState(() => _foldOverrides = next);
     widget.onFolded?.call(next);
   }
 
@@ -236,6 +238,7 @@ class _FloorScreenState extends State<FloorScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 bar,
+                _healthLine(),
                 Expanded(child: _centeredState(_stateMessage(state!, model))),
               ],
             );
@@ -270,8 +273,11 @@ class _FloorScreenState extends State<FloorScreen> {
                   widget.grouping,
                   widget.now,
                 );
-          final folded =
-              _folded ?? defaultFloorFolded(groups, narrow: isNarrow);
+          final folded = resolvedFloorFolded(
+            groups,
+            narrow: isNarrow,
+            overrides: _foldOverrides,
+          );
           final list = _floorList(
             model,
             isWide: isWide,
@@ -420,6 +426,7 @@ class _FloorScreenState extends State<FloorScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               bar,
+              _healthLine(),
               if (state == StateKind.stale)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -519,6 +526,15 @@ class _FloorScreenState extends State<FloorScreen> {
       ),
     };
   }
+
+  /// The Floor's one health line (D9), drawn under the telemetry bar in every
+  /// state the screen can be in — including an empty floor and a failed read,
+  /// where "is the factory running" is exactly what a person wants to know.
+  /// The list does not draw it, so it is never missing because no rows exist.
+  Widget _healthLine() => Padding(
+    padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
+    child: FloorHealthBar(health: widget.health),
+  );
 
   /// The factory's own troubles, drawn under the telemetry bar (legibility spec
   /// D8): nothing at all when there are no rows, because a healthy factory has
@@ -895,7 +911,6 @@ class _FloorScreenState extends State<FloorScreen> {
       groups: groups,
       grouping: widget.grouping,
       folded: folded,
-      health: widget.health,
       onOpen: (row) => _selectOrder(row.order, openSheet: openSheet),
       // The row's one action opens the item at its ask; it never answers from
       // the row (D3: the AskCard stays the only way an ask is shown).

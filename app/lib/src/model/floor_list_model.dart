@@ -78,8 +78,10 @@ class FloorListGroup {
   /// For a programme: "Blocked on you: …", when it is.
   final String? blockerLine;
 
-  /// For a programme: one entry per member, in order, for the progress bar.
-  final List<ThreadStatus> progress;
+  /// For a programme: who each member waits on, in position order, so the
+  /// progress dots colour by the party that has the next move rather than by
+  /// the thread's own status (D4).
+  final List<FloorWaitGroup> progress;
 
   /// For a programme: "{merged} of {size} merged".
   final String? mergedLine;
@@ -137,15 +139,49 @@ FloorGrouping floorGroupingOf(String? name) {
   return FloorGrouping.waitingOn;
 }
 
-/// The folded groups as one preference value.
-String floorFoldedValue(Iterable<String> keys) => keys.toSet().join(',');
+/// The person's own folding choices as one preference value: `key:1` for a
+/// group they folded, `key:0` for one they opened.
+///
+/// A choice is recorded only for the groups a person touched, so a group they
+/// never touched keeps taking the width's and the grouping's own default
+/// (D10) rather than being frozen by whatever was stored first.
+String floorFoldedValue(Map<String, bool> overrides) => [
+  for (final entry in overrides.entries) '${entry.key}:${entry.value ? 1 : 0}',
+].join(',');
 
-/// The folded groups a stored [value] holds.
-Set<String> floorFoldedOf(String? value) {
-  if (value == null) return <String>{};
+/// The person's own folding choices a stored [value] holds.
+Map<String, bool> floorFoldedOf(String? value) {
+  final overrides = <String, bool>{};
+  if (value == null) return overrides;
+  for (final part in value.split(',')) {
+    final trimmed = part.trim();
+    if (trimmed.isEmpty) continue;
+    // The flag follows the last colon, because a key of its own may carry one
+    //: "stage:queued" and "programme:<id>" both do.
+    final split = trimmed.lastIndexOf(':');
+    if (split <= 0) continue;
+    final flag = trimmed.substring(split + 1).trim();
+    if (flag != '1' && flag != '0') continue;
+    overrides[trimmed.substring(0, split).trim()] = flag == '1';
+  }
+  return overrides;
+}
+
+/// The groups the list draws folded: each group's own default, unless the
+/// person has said otherwise about that group.
+///
+/// This is why the defaults outlive a tap: folding one group changes that
+/// group's answer alone, and a grouping or a width that brings a new group
+/// into view still opens or folds it by its own rule (D10).
+Set<String> resolvedFloorFolded(
+  List<FloorListGroup> groups, {
+  required bool narrow,
+  Map<String, bool> overrides = const {},
+}) {
+  final defaults = defaultFloorFolded(groups, narrow: narrow);
   return {
-    for (final key in value.split(','))
-      if (key.trim().isNotEmpty) key.trim(),
+    for (final group in groups)
+      if (overrides[group.key] ?? defaults.contains(group.key)) group.key,
   };
 }
 
@@ -417,17 +453,11 @@ String _nowLine(
       final summary = _firstLine(order.summaryLabel);
       return summary.isEmpty ? 'A worker is running' : summary;
     case FloorWaitGroup.queued:
-      if ((order.item.state) == 'draft') return 'Waits for its plan approval';
-      final needs = item.needs ?? const <String>[];
-      if (needs.isEmpty) return 'Waits for a free lane';
-      final title = titles[needs.first];
-      return title == null
-          ? 'Waits for a free lane'
-          : 'Waits for ${_lower(title)}';
+      return _queuedNowLine(order, status, titles);
     case FloorWaitGroup.checks:
       // A forge the factory cannot read says so, and says it in D3's words:
       // "GitHub unreachable" is the item's Now, not an empty checks line.
-      if (_forgeCannotRead(order, status)) {
+      if (_forgeCannotRead(status)) {
         return "GitHub can't be read; the factory retries";
       }
       final words = _firstLine(order.summaryLabel);
@@ -440,16 +470,48 @@ String _nowLine(
   }
 }
 
-/// Whether the factory cannot read the forge for [item], so its row says so
-/// rather than claiming the checks are pending.
+/// What a queued item waits for, in the bridge's own words (D3).
 ///
-/// The bridge's own status is what says it (D2's `forge`), so the row never
-/// infers an outage from prose; a status-less order falls back to the summary
-/// the card already carries.
-bool _forgeCannotRead(FloorOrderSummary order, FactoryItemStatus? status) {
-  if ((status?.waitingOn ?? '').trim() == 'forge') return true;
-  return order.summaryLabel.toLowerCase().contains('github');
+/// The line follows `waitingOn` rather than the item's `needs` list: "Waits for
+/// a free lane" is said only when the bridge says the scheduler is holding a
+/// lane. A need the Floor cannot name — another project's item, or a
+/// not-alongside partner it does not list — is named as a need, so the row
+/// never claims a lane the item is not waiting for.
+String _queuedNowLine(
+  FloorOrderSummary order,
+  FactoryItemStatus? status,
+  Map<String, String> titles,
+) {
+  if (order.item.state == 'draft') return 'Waits for its plan approval';
+  final needs = order.item.needs ?? const <String>[];
+  switch ((status?.waitingOn ?? '').trim()) {
+    case 'lane':
+      return 'Waits for a free lane';
+    case 'disk':
+      return 'Waits for disk';
+    case 'provider':
+      return 'Waits for its model provider';
+    case 'need':
+      if (needs.isEmpty) return 'Waits for a need';
+      final title = titles[needs.first];
+      return title == null ? 'Waits for a need' : 'Waits for ${_lower(title)}';
+  }
+  // No status, or a party a newer bridge named: the item's own needs are the
+  // only evidence there is, and an absent one is not a free lane.
+  if (needs.isNotEmpty) {
+    final title = titles[needs.first];
+    return title == null ? 'Waits for a need' : 'Waits for ${_lower(title)}';
+  }
+  return 'Waits for its turn';
 }
+
+/// Whether the factory cannot read the forge, so its row says so rather than
+/// claiming the checks are pending.
+///
+/// Only the bridge's own status says it (D2's `forge`). The row never infers an
+/// outage from prose: the bridge decides, and the Studio words what it was told.
+bool _forgeCannotRead(FactoryItemStatus? status) =>
+    (status?.waitingOn ?? '').trim() == 'forge';
 
 String _firstLine(String text) {
   for (final line in text.split('\n')) {
@@ -606,8 +668,12 @@ List<FloorListGroup> _byProgramme(List<FloorListRow> rows) {
     final first = ordered.first;
     final submission = first.order.item.submission!;
     final merged = ordered.where(_isMergedRow).length;
+    // D4 ranks a programme by its first *open* item: a submission whose head
+    // item has merged is ranked by the next one still moving.
+    final open = ordered.where((row) => !_isMergedRow(row));
+    final rankFirst = open.isEmpty ? first : open.first;
     groups.add((
-      first: first,
+      first: rankFirst,
       group: FloorListGroup(
         key: '$programmeKeyPrefix$id',
         title: submission.title.trim().isEmpty
@@ -615,9 +681,7 @@ List<FloorListGroup> _byProgramme(List<FloorListRow> rows) {
             : submission.title.trim(),
         rows: List.unmodifiable(ordered),
         blockerLine: _blockerLineOf(ordered),
-        progress: List.unmodifiable([
-          for (final row in ordered) row.order.status,
-        ]),
+        progress: List.unmodifiable([for (final row in ordered) row.group]),
         mergedLine: '$merged of ${ordered.length} merged',
       ),
     ));

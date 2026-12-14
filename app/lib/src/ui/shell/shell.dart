@@ -1110,19 +1110,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _floorHostFilter;
 
   /// How the Floor's attention list groups its rows (floor-attention D4) and
-  /// the groups a person has folded (D10). Both are this device's, read from
+  /// which groups a person has folded (D10). Both are this device's, read from
   /// and kept in the preference store, so a reload opens on the same list.
   late FloorGrouping _floorGrouping = floorGroupingOf(
     widget.readPreference?.call(floorGroupingPreference),
   );
-  late Set<String>? _floorFolded = _readFloorFolded();
 
-  /// The folded set this device kept, or null when it kept none — which leaves
-  /// the width's own defaults to the screen, since only it knows the width.
-  Set<String>? _readFloorFolded() {
-    final stored = widget.readPreference?.call(floorFoldedPreference);
-    return stored == null ? null : floorFoldedOf(stored);
-  }
+  /// The folding choices this device kept, by group key. Empty when it kept
+  /// none, which leaves every group to the default its width and grouping give
+  /// it — only the screen knows the width, so it resolves them.
+  late Map<String, bool> _floorFoldOverrides = _readFloorFolded();
+
+  Map<String, bool> _readFloorFolded() =>
+      floorFoldedOf(widget.readPreference?.call(floorFoldedPreference));
 
   /// The host scope the shell's switcher names, or null for every host: what
   /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
@@ -2944,7 +2944,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           store.now,
         ),
         grouping: _floorGrouping,
-        folded: _floorFolded,
+        foldOverrides: _floorFoldOverrides,
         health: floorHealthLine(
           scheduler: queueHost == null
               ? null
@@ -2958,11 +2958,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           setState(() => _floorGrouping = grouping);
           widget.writePreference?.call(floorGroupingPreference, grouping.name);
         },
-        onFolded: (folded) {
-          setState(() => _floorFolded = folded);
+        onFolded: (overrides) {
+          setState(() => _floorFoldOverrides = overrides);
           widget.writePreference?.call(
             floorFoldedPreference,
-            floorFoldedValue(folded),
+            floorFoldedValue(overrides),
           );
         },
         onRetry: () {

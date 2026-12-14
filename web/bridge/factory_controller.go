@@ -3356,6 +3356,17 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 	// reviewed and green and the finish ask is the person's. It has waited
 	// since its newest set_ready completed, which the journal records as the
 	// effect_completed event naming that kind.
+	// A ready item whose merge batch is active has had its finish ask answered:
+	// the person pressed Complete and merge, and the factory is merging it. It
+	// is the factory's move until the batch ends, dated to the authorization.
+	if i.State == "ready" && i.Completion != nil && i.Completion.Batch != nil && i.Completion.Batch.State == "active" {
+		for n := len(i.History) - 1; n >= 0; n-- {
+			if i.History[n].Kind == "completion_batch_authorized" {
+				return contract.FactoryWaitingWorker, i.History[n].At
+			}
+		}
+		return contract.FactoryWaitingWorker, since
+	}
 	if i.State == "ready" {
 		for n := len(i.History) - 1; n >= 0; n-- {
 			if h := i.History[n]; h.Kind == "effect_completed" && h.Message == "set_ready" {

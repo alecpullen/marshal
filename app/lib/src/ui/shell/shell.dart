@@ -1913,7 +1913,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     final draft = 'marshal-about-${++_askMarshalDrafts}';
     _marshalAbout[draft] = text;
-    _go(Place.marshalDraft(draft));
+    // The item's host travels with the draft: on a fleet-wide Floor the
+    // selected scope (or the first live host) is not necessarily the host
+    // that holds the item, and a conversation opened on the wrong daemon
+    // could not answer for it (factory-manager D10).
+    _go(Place.marshalDraft(draft, host: host));
   }
 
   /// What the Floor says about an item a link named that its host does not hold,

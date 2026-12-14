@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
@@ -633,7 +635,21 @@ void main() {
     expect(observed.recoveryWords, isNull);
   });
 
-  test('a decision entry draws as a factory ask', () async {
+  test('a decision entry served with a Floor link opens the Floor', () async {
+    // The link the bridge writes is the one the shared fixture pins
+    // (web/bridge/testdata/floor_links.json). The projection must open the
+    // Floor's item rather than drop the link: a decision is answered on the
+    // Floor, so an ask with nothing to tap cannot be answered at all
+    // (factory-manager D1/D10).
+    final doc = jsonDecode(
+      File('../web/bridge/testdata/floor_links.json').readAsStringSync(),
+    ) as Map<String, dynamic>;
+    final local = (doc['links'] as List<dynamic>)
+        .cast<Map<String, dynamic>>()
+        .firstWhere((entry) => (entry['host'] as String).isEmpty);
+    final link = local['link'] as String;
+    final id = local['id'] as String;
+
     final routes = _Routes();
     final model = routes.model(tasks: [task('a')]);
     final opening = model.open(taskId: 'a');
@@ -643,15 +659,15 @@ void main() {
         taskID: 'a',
         entries: [
           CoordinatorAttentionEntry(
-            source: const CoordinatorThreadRef(
+            source: CoordinatorThreadRef(
               projectID: '/home/u/alpha',
               kind: 'item',
-              id: 'item-8',
+              id: id,
             ),
             kind: CoordinatorAttentionKind.coordinatorAttentionDecision,
             text: 'Work item thread stopped on a question',
             ageSeconds: 60,
-            destination: '/thread/local/item-8',
+            destination: link,
           ),
         ],
         sources: const [],
@@ -669,11 +685,12 @@ void main() {
     expect(entry.kindLabel, factoryDecisionLabel);
     expect(entry.kindLabel, 'Factory decision');
     expect(entry.source.kind, 'item');
-    expect(entry.source.id, 'item-8');
-    expect(
-      entry.place,
-      const Place(PlaceKind.thread, host: 'local', id: 'item-8'),
-    );
+    expect(entry.source.id, id);
+    final place = entry.place;
+    expect(place, isNotNull, reason: 'the decision lost its link');
+    expect(place!.kind, PlaceKind.floor);
+    expect(place.floorItem?.id, id);
+    expect(place.floorItem?.host, floorLocalHost);
   });
 
   test('decision entries keep the served order', () async {

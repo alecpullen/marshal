@@ -125,11 +125,12 @@ bool checksWaitIsLong(FactoryItem item) {
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
 /// it is idle, never running, however its state reads. So is one the queue says
-/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside`, `disk` or
-/// `provider`, [waitsOnScheduler]): its next step is derived and has not
-/// started, so no worker is running for it, even while its state still reads
-/// reviewing. An item the queue says waits on `person` is needs you even with
-/// no decision: its worker agent is parked on a request only a person answers
+/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside`, `disk`,
+/// `slot` or `provider`, [waitsOnScheduler]): its next step is derived and has
+/// not started, so no worker is running for it, even while its state still
+/// reads reviewing. An item the queue says waits on `person` is needs you even
+/// with no decision: its worker agent is parked on a request only a person
+/// answers
 /// ([waitsOnPerson]).
 ThreadStatus statusOfItem(
   FactoryItem item, {

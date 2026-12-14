@@ -54,19 +54,20 @@ class FactorySettingsModel extends ChangeNotifier {
   int _chosen = 1;
 
   /// The count the section opened with: the effective one, which is the
-  /// host's own kept between one lane and its slots.
+  /// host's own kept between one lane and its ceiling.
   ///
   /// It is what an unsaved edit is measured against rather than the stored
-  /// count, because a stored count above the slot limit is honoured as the
-  /// limit (spec §2.2) and preserved: the section is not dirty for showing
-  /// the limit, and saving it would write the limit over the stored count
+  /// count, because a stored count above the ceiling is honoured as the
+  /// ceiling (spec §2.2) and preserved: the section is not dirty for showing
+  /// the ceiling, and saving it would write the ceiling over the stored count
   /// nobody asked to change.
   int _opened = 1;
 
   /// The lanes the host holds now.
   int get lanes => _lanes;
 
-  /// The host's agent slots, which no lane count may exceed.
+  /// The host's agent slots. A lane count is kept within the ceiling they
+  /// imply, which is these divided by the workers one item may hold at once.
   int get slotLimit => _slotLimit;
 
   /// The most lanes this host's slots can run. It is lower than [slotLimit]
@@ -104,8 +105,8 @@ class FactorySettingsModel extends ChangeNotifier {
   /// Whether the count on screen is one the host has not accepted.
   bool get hasUnsavedEdits => _loaded && _chosen != _opened;
 
-  /// Sets the count to save, kept between one lane and the host's slots: a
-  /// lane count the host cannot run is not offered.
+  /// Sets the count to save, kept between one lane and the [ceiling]: a lane
+  /// count the host cannot run is not offered.
   void choose(int lanes) {
     final clamped = _clamp(lanes);
     if (clamped == _chosen) return;
@@ -139,8 +140,8 @@ class FactorySettingsModel extends ChangeNotifier {
   Future<void> save() async {
     if (_saving || !_loaded) return;
     final chosen = _chosen;
-    // Nothing was changed here: a count above the slot limit is shown as the
-    // limit and kept as it is, so saving it would write a value nobody chose.
+    // Nothing was changed here: a count above the ceiling is shown as the
+    // ceiling and kept as it is, so saving it would write a value nobody chose.
     if (chosen == _opened) return;
     _saving = true;
     _saveError = null;
@@ -197,8 +198,10 @@ class FactorySettingsModel extends ChangeNotifier {
   void _apply(FactoryHostSettingsState state) {
     _lanes = state.settings.lanes;
     _slotLimit = state.slotLimit;
-    // A bridge that predates the ceiling reports none, and then a lane may be
-    // kept up to the slots it has: that is the rule the section always had.
+    // A bridge that reports no ceiling sends 0 — the zero value, omitted on the
+    // wire — and then the slots are the limit, which is the rule the section
+    // always had. A bridge old enough to omit the key altogether is refused by
+    // the decode, so this reads the field rather than its absence.
     final ceiling = state.laneCeiling;
     _ceiling = ceiling > 0 ? ceiling : state.slotLimit;
     _effectiveReason = state.effectiveReason;

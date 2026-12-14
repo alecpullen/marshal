@@ -240,3 +240,126 @@ func TestFactorySpawnFailureFromNoSlotIsAWait(t *testing.T) {
 		t.Fatalf("no slot = %v, want neither an uncertain outcome nor a refusal", err)
 	}
 }
+
+// raceSlotEffects is a slot pool whose one free slot is taken between the pass's
+// own check and the claim that follows: slotFree answers yes while the race is
+// armed, and the first claim then finds nothing. It is the race a real host runs
+// whenever another agent takes a slot while a pass is dispatching.
+//
+// armed and lost are separate because the two halves of the race are separate:
+// armed is what the pass's own check sees, and lost is the claim that already
+// missed. A host that later has a slot again arms it once more.
+type raceSlotEffects struct {
+	*slotEffects
+	armed bool
+	lost  bool
+}
+
+// slotFree answers the controller's own check.
+func (f *raceSlotEffects) slotFree() bool { return f.armed }
+
+// Execute loses the race once, then behaves like the plain double: the next
+// claim is a real one, against the pool.
+func (f *raceSlotEffects) Execute(ctx context.Context, i FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	if factoryLaneEffects[e.Kind] && !f.lost {
+		f.lost = true
+		f.armed = false
+		return FactoryOutcome{EffectID: e.ID}, fmt.Errorf("%w: all %d are in use", ErrFactoryNoSlot, f.pool.limit)
+	}
+	return f.slotEffects.Execute(ctx, i, e)
+}
+
+// TestFactorySlotRaceLeavesTheStepPrepared: the pass's own check can see a slot
+// that the claim then misses, because an interactive session or another
+// project's child took it between the two. That is the same wait as a pass that
+// found no slot: the effect goes back to prepared, nothing is recorded as
+// uncertain, no question is raised, and the next pass sends it (factory
+// reliability finding 2).
+//
+// It races a resume rather than an implement because a pass waits for a resume
+// to settle and does not wait for a worker's turn: the resumed step's record is
+// the journal's before the pass returns.
+func TestFactorySlotRaceLeavesTheStepPrepared(t *testing.T) {
+	r, _ := newSlotRig(t, 1, 2)
+	racing := &raceSlotEffects{slotEffects: r.c.effects.(*slotEffects), armed: true}
+	r.c.effects = racing
+	item := scheduleFixture(t, r.c, r.s, "raced", r.clock.advance(time.Minute), scheduleParkedImplementer)
+
+	awaitTick(t, r.c)
+
+	last := lastEffectOf(t, r.s, item.ID)
+	if last.Kind != "resume" || last.Status != "prepared" {
+		t.Fatalf("newest effect is %s/%s, want its resume left prepared", last.Kind, last.Status)
+	}
+	saved := r.get(item.ID)
+	if saved.Decision != nil {
+		t.Fatalf("a step that lost the slot race raised a question: %q", saved.Decision.Reason)
+	}
+	recorded := false
+	for _, ev := range saved.History {
+		if ev.Kind == "slot_wait" && ev.EffectID == last.ID {
+			recorded = true
+		}
+	}
+	if !recorded {
+		t.Fatalf("the journal does not record the slot wait: %+v", saved.History)
+	}
+
+	// The lost claim is the only thing that refused it: the next pass sends it.
+	racing.armed = true
+	r.clock.advance(time.Second)
+	r.tick()
+	if got := effectByID(t, r.s, item.ID, last.ID).Status; got == "prepared" {
+		t.Fatalf("the step is still prepared after the race cleared: effects=%+v queue=%+v", r.get(item.ID).Effects, r.queueEntryOf(item.ID))
+	}
+}
+
+// TestFactorySlotWaitDoesNotHideAHigherGate: a full slot pool is the last gate
+// the queue reads, so an item the disk floor refuses is named as waiting for
+// room on its page too, even when every slot is taken. The item page and the
+// queue are one rule read in one order: a person told "slot" would wait for a
+// worker to finish, and freeing a slot would not move an item the floor holds
+// back (factory reliability finding 2).
+func TestFactorySlotWaitDoesNotHideAHigherGate(t *testing.T) {
+	// A queued item with no effect prepared yet: its lane is free, every slot is
+	// taken, and the disk floor is what refuses its spawn.
+	r, pool := newSlotRig(t, 3, 6)
+	r.c.diskSpace = func(string) (int64, int64, bool) { return 1 << 30, 100 << 30, true }
+	item := queueItem(t, r.c, r.s, "short", r.clock.advance(time.Minute))
+	for n := 0; n < 6; n++ {
+		if !pool.tryAcquire() {
+			t.Fatalf("slot %d of 6 was not free", n)
+		}
+	}
+	awaitTick(t, r.c)
+
+	if got := r.queueEntryOf(item.ID).Waiting; got != factoryWaitDisk {
+		t.Fatalf("queue entry waits for %q, want %q", got, factoryWaitDisk)
+	}
+	if on, _ := r.c.factoryWaitingOn(r.get(item.ID), r.clock.at); on != contract.FactoryWaitingDisk {
+		t.Fatalf("waitingOn = %q, want %q: the page named the slot the disk floor sits behind", on, contract.FactoryWaitingDisk)
+	}
+
+	// The same holds for a spawn that was prepared while the host had room and
+	// whose floor was crossed afterwards: its effect holds a lane, so the worker
+	// would take the next move by default, but nothing runs until the floor
+	// opens.
+	prepared, preparedPool := newSlotRig(t, 3, 6)
+	crossed := queueItem(t, prepared.c, prepared.s, "crossed", prepared.clock.advance(time.Minute))
+	for n := 0; n < 6; n++ {
+		if !preparedPool.tryAcquire() {
+			t.Fatalf("slot %d of 6 was not free", n)
+		}
+	}
+	awaitTick(t, prepared.c)
+	if last := lastEffectOf(t, prepared.s, crossed.ID); last.Kind != "spawn" || last.Status != "prepared" {
+		t.Fatalf("newest effect is %s/%s, want its spawn left prepared", last.Kind, last.Status)
+	}
+	prepared.c.diskSpace = func(string) (int64, int64, bool) { return 1 << 30, 100 << 30, true }
+	if got := prepared.queueEntryOf(crossed.ID).Waiting; got != factoryWaitDisk {
+		t.Fatalf("queue entry waits for %q, want %q", got, factoryWaitDisk)
+	}
+	if on, _ := prepared.c.factoryWaitingOn(prepared.get(crossed.ID), prepared.clock.at); on != contract.FactoryWaitingDisk {
+		t.Fatalf("waitingOn = %q, want %q on a prepared spawn the floor was crossed under", on, contract.FactoryWaitingDisk)
+	}
+}

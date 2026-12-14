@@ -1098,9 +1098,13 @@ type FactoryQueueStatus struct {
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 // by, whether it holds a lane, and why it is waiting when it is not running.
 //
-// Waiting is one of lane, disk, need, not_alongside, provider, ci or person,
-// and empty when the item is not waiting. On names the items a need or a
-// not_alongside wait refers to; every other reason names none.
+// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
+// person, and empty when the item is not waiting. On names the items a need or
+// a not_alongside wait refers to; every other reason names none.
+//
+// A slot wait is a step that needs an agent slot and found none: its lane is
+// free behind the question, and a slot comes back when a worker elsewhere
+// finishes. It is neither a lane wait nor a person's move.
 //
 // A provider wait is an item the scheduler holds back because the model
 // provider its next turn runs on is paused after a limit (HTTP 429, usage or
@@ -1115,7 +1119,7 @@ type FactoryQueueEntry struct {
 	ItemID   string            `json:"itemId"`
 	Rank     string            `json:"rank,omitempty"`
 	Lane     bool              `json:"lane"`
-	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | provider | ci | person
+	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | provider | slot | ci | person
 	On       []string          `json:"on,omitempty"`       // the items a need or not_alongside wait names
 	Provider string            `json:"provider,omitempty"` // the paused provider a provider wait names
 	Until    *time.Time        `json:"until,omitempty"`    // when that provider's pause lifts

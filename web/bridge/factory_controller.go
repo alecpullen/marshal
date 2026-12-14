@@ -3286,7 +3286,10 @@ func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string
 // the factory no longer owns waits on nobody, a decision is the person's, an
 // item the forge cannot be read for waits on the forge, a running effect is the
 // worker's, and only then do the scheduler's queue reasons apply, mapped onto
-// the vocabulary. The rule lives here rather than in the route so the list and
+// the vocabulary. The gate reasons come before the worker answer: a gated
+// step's prepared effect holds the item's lane from the moment it is prepared,
+// but nothing runs until the gate opens, and the queue's own order picks which
+// gate that is. The rule lives here rather than in the route so the list and
 // the queue can never disagree about why an item waits.
 //
 // The time is when that party got the next move: the decision's, the failing
@@ -3334,37 +3337,44 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 	if _, _, held := c.factoryProviderHold(i); held {
 		return contract.FactoryWaitingProvider, since
 	}
-	// A prepared spawn or resume that found no agent slot is the scheduler's
-	// move, not the worker's: the effect holds its lane from the moment it is
-	// prepared, but nothing runs until a slot frees, so the worker cannot move
-	// on it (factory reliability finding 2).
-	if c != nil && c.factoryQueueSlotBlocked(i) {
+	// The queue's own reason, read once so this answer and the list's cannot
+	// disagree: it applies the scheduler's gates in the order they are read
+	// (need, not-alongside, provider, disk, slot, ci, lane).
+	waiting := ""
+	if c != nil {
+		waiting, _ = c.factoryQueueWaiting(i)
+	}
+	// A step the scheduler has gated is the scheduler's move even while its
+	// prepared effect still holds the item's lane: nothing runs until the gate
+	// opens, so the worker cannot move on it (factory reliability finding 2).
+	// The queue's order picks the gate, so a spawn the disk floor refuses is
+	// named as the disk and never as the slot wait behind it. A remembered want
+	// cannot stand against an effect that is in flight or holds a lane
+	// (factoryLaneWantStands), so this reads only a step that is not running.
+	switch waiting {
+	case "need", "not_alongside":
+		return contract.FactoryWaitingNeed, since
+	case "lane":
+		return contract.FactoryWaitingLane, since
+	case "slot":
 		return contract.FactoryWaitingSlot, since
+	case "disk":
+		return contract.FactoryWaitingDisk, since
 	}
 	if e := factoryLastEffect(i); e != nil {
-		// A prepared lane effect holds the item's lane from the moment it is
-		// prepared, so the worker has the next move then too; a prepared
-		// effect with no lane is waiting for the scheduler, below.
+		// A dispatched effect is the worker's, and so is a prepared lane effect
+		// with no gate in its way: it holds the lane from the moment it is
+		// prepared, so the worker has the next move then too. A prepared effect
+		// with no lane is waiting for the scheduler, below.
 		if e.Status == "dispatched" || e.Status == "prepared" && factoryHoldsLane(i) {
 			return contract.FactoryWaitingWorker, e.CreatedAt
 		}
 	}
-	if c != nil {
-		waiting, _ := c.factoryQueueWaiting(i)
-		switch waiting {
-		case "need", "not_alongside":
-			return contract.FactoryWaitingNeed, since
-		case "lane":
-			return contract.FactoryWaitingLane, since
-		case "slot":
-			return contract.FactoryWaitingSlot, since
-		case "disk":
-			return contract.FactoryWaitingDisk, since
-		case "provider":
-			return contract.FactoryWaitingProvider, since
-		case "ci":
-			return contract.FactoryWaitingChecks, since
-		}
+	// Checks are read after the worker answer, not with the gates above: an item
+	// whose effect is running is the worker's, and only one with nothing running
+	// waits on its checks.
+	if waiting == "ci" {
+		return contract.FactoryWaitingChecks, since
 	}
 	// The queue names no reason: the item is either waiting for its checks to
 	// settle, or the scheduler is about to dispatch a step it has derived.

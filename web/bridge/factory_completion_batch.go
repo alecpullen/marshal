@@ -176,21 +176,34 @@ func factoryMergeRunChoice(i FactoryItem, choice string) (string, error) {
 	return choice, nil
 }
 
+// factoryTurnEffectKinds are the steps that start or continue a worker's turn:
+// the work the bridge hands to an agent, and the only thing a merge has to
+// account for.
+//
+// Every other step the journal holds — park, set_ready, set_draft, publish,
+// seed, create_pr, restack, update, stack — moves the item between turns or
+// tidies its pull request. One of those in flight is not a run anybody is in,
+// which is why a merge of a reviewed item, whose park and set_ready steps are
+// routinely prepared when the person presses Merge, records no run choice
+// (factory reliability, finding 3).
+var factoryTurnEffectKinds = map[string]bool{"spawn": true, "resume": true, "implement": true, "review": true}
+
 // factoryBatchRunActive reports whether the item's own run is active, judged
-// from the journal alone: work the factory still owns, with a worker that is
-// running or an effect that is in flight. An item that is draft, closed or
-// stopped owns no run, and an unknown state does own one.
+// from the journal alone: work the factory still owns with a worker in a turn,
+// which is a step that starts or continues that turn, dispatched. A step
+// merely prepared waits for the scheduler and is nobody's turn yet. An item
+// that is draft, closed or stopped owns no run, and an unknown state does own
+// one.
+//
+// It is the same rule the Studio judges a run by (app/lib/src/model/
+// merge_target.dart), so the run choice the app sends is the one this refuses
+// without.
 func factoryBatchRunActive(i FactoryItem) bool {
 	if !factoryOwnsState(i.State) {
 		return false
 	}
-	for _, w := range i.Workers {
-		if !w.Parked {
-			return true
-		}
-	}
 	for _, e := range i.Effects {
-		if e.Status == "prepared" || e.Status == "dispatched" {
+		if e.Status == "dispatched" && factoryTurnEffectKinds[e.Kind] {
 			return true
 		}
 	}

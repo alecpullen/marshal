@@ -84,6 +84,7 @@ void main() {
     FactoryCompletion? completion,
     List<FactoryPR> prs = const [],
     List<FactoryWorker> workers = const [],
+    List<FactoryEffect> effects = const [],
   }) => factoryItem(
     state: state,
     version: version,
@@ -91,6 +92,7 @@ void main() {
     completion: completion,
     prs: prs,
     workers: workers,
+    effects: effects,
     history: [factoryEvent(1, 'created', 'the draft was created')],
   );
 
@@ -129,7 +131,14 @@ void main() {
   }
 
   test('each ask posts its own command kind and fields', () async {
-    final subject = item(prs: [factoryPR()], workers: [factoryWorker()]);
+    // A run is active while a worker is in a turn: an implement step is
+    // dispatched. The merge names that as the choice the bridge demands
+    // (factory reliability, finding 3).
+    final subject = item(
+      prs: [factoryPR()],
+      workers: [factoryWorker()],
+      effects: [factoryEffect('implement')],
+    );
     final started = await start(subject);
     final store = started.store;
 

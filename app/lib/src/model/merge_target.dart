@@ -71,23 +71,35 @@ MergeTarget? mergeTargetOf(FactoryItem item) {
   return null;
 }
 
+/// The steps that start or continue a worker's turn: the work the bridge hands
+/// to an agent, which is the only thing a merge has to account for.
+///
+/// Every other step the bridge journals — park, set_ready, set_draft, publish,
+/// seed, create_pr, restack, update, stack — moves the item between turns or
+/// tidies its pull request. One of those being prepared is a step waiting for
+/// the scheduler, not a run anybody is in, so it is not listed here.
+const turnEffectKinds = {'spawn', 'resume', 'implement', 'review'};
+
 /// Whether [item]'s own run is still active, judged from what the item holds:
 /// the bridge's `factoryBatchRunActive` (web/bridge/factory_completion_batch.go),
 /// so the app names the run choice the bridge will demand instead of posting a
 /// command it answers 409.
+///
+/// A run is active while a worker is in a turn: a step that starts or continues
+/// its turn is dispatched, and the worker is not parked. A step merely prepared
+/// is not a turn — the merge of a reviewed item usually finds the park and
+/// set_ready steps that follow its review prepared, and neither is work a
+/// person has to decide about (factory reliability, finding 3).
 bool runActiveOfItem(FactoryItem item) {
   if (item.state == 'draft' ||
       item.state == 'closed' ||
       item.state == 'stopped') {
     return false;
   }
-  for (final worker in item.workers) {
-    if (!worker.parked) return true;
-  }
   for (final effect in item.effects) {
-    if (effect.status == 'prepared' || effect.status == 'dispatched') {
-      return true;
-    }
+    if (effect.status != 'dispatched') continue;
+    if (!turnEffectKinds.contains(effect.kind)) continue;
+    return true;
   }
   return false;
 }

@@ -312,6 +312,27 @@ FactoryWorker factoryWorker({
   'subagents': {'enabled': false, 'concurrency': 0},
 });
 
+/// One factory effect as the bridge journals it: a step of the item's run, in
+/// the status it holds, naming the worker it starts when it has one.
+FactoryEffect factoryEffect(
+  String kind, {
+  String status = 'dispatched',
+  String? id,
+  String workerRole = 'implementer',
+  FactoryWorker? worker,
+}) => FactoryEffect.fromJson({
+  'id': id ?? 'effect-$kind',
+  'kind': kind,
+  'status': status,
+  'workerRole': workerRole,
+  'round': 1,
+  'approvalRevision': 1,
+  'worker': worker?.toJson(),
+  'expectedHead': 'head-1',
+  'expectedBase': 'base-1',
+  'createdAt': '2026-11-17T09:00:00Z',
+});
+
 /// One linked pull request as a test writes one: the item's own record of the
 /// reviewed identity a merge names.
 FactoryPR factoryPR({

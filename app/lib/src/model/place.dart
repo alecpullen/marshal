@@ -172,37 +172,34 @@ class Place {
   /// `/floor?item=<host>/<id>`, or `/floor?item=<id>` for the local host.
   ///
   /// It is what a notification points at, so a tap on a phone lands on the
-  /// ask, one tap from answering it. Each part is percent-encoded, so an id
-  /// that holds a slash is still one id. Dart cannot give a factory and the
-  /// [floorItem] getter one name, so the factory says what it makes.
+  /// ask, one tap from answering it. The query map holds the value decoded —
+  /// `formatPlace` and `linkQuery` encode and decode it — so an id that holds a
+  /// slash survives because only the first slash separates the host. Dart cannot
+  /// give a factory and the [floorItem] getter one name, so the factory says
+  /// what it makes.
   static Place floorWithItem(String host, String id) => Place(
     PlaceKind.floor,
     query: Map<String, String>.unmodifiable({
-      linkItemKey: host.isEmpty || host == floorLocalHost
-          ? Uri.encodeComponent(id)
-          : '${Uri.encodeComponent(host)}/${Uri.encodeComponent(id)}',
+      linkItemKey: host.isEmpty || host == floorLocalHost ? id : '$host/$id',
     }),
   );
 
   /// The item a Floor link opens, or null when it names none: a link written
   /// before the Studio had item links, or a Floor a person reached another way.
+  ///
+  /// The query map's values arrive decoded ([linkQuery] reads the URL with
+  /// `Uri.splitQueryString`, and [floorWithItem] stores what that would return),
+  /// so this splits and does not decode again: a second decode would turn an id
+  /// that merely looks escaped — `a%20b` — into a different id.
   ({String host, String id})? get floorItem {
     if (kind != PlaceKind.floor) return null;
     final raw = query[linkItemKey];
     if (raw == null || raw.isEmpty) return null;
-    try {
-      final cut = raw.indexOf('/');
-      if (cut < 0) {
-        return (host: floorLocalHost, id: Uri.decodeComponent(raw));
-      }
-      return (
-        host: Uri.decodeComponent(raw.substring(0, cut)),
-        id: Uri.decodeComponent(raw.substring(cut + 1)),
-      );
-    } on ArgumentError {
-      // A malformed escape names no item this build can open.
-      return null;
-    }
+    final cut = raw.indexOf('/');
+    // Only the first slash separates: an id may hold slashes of its own, and the
+    // host is a name that never does.
+    if (cut < 0) return (host: floorLocalHost, id: raw);
+    return (host: raw.substring(0, cut), id: raw.substring(cut + 1));
   }
 
   final PlaceKind kind;

@@ -2036,6 +2036,26 @@ class WorkItemNeed {
   String toString() => 'WorkItemNeed($id, $state)';
 }
 
+/// An item that needs another one, as the needed item's view names it: the
+/// title to draw, and the host and id a row opens it by (floor-attention D5's
+/// needs and needed by).
+class WorkItemDependent {
+  const WorkItemDependent({
+    required this.host,
+    required this.id,
+    required this.title,
+  });
+
+  final String host;
+  final String id;
+
+  /// The dependent's title, or its id when it recorded none.
+  final String title;
+
+  @override
+  String toString() => 'WorkItemDependent($id, $title)';
+}
+
 /// The base a stacked item started on (queue spec §4.2): the branch its
 /// delivery pull request is based on, and the needs that base was made from.
 ///
@@ -2258,7 +2278,7 @@ class WorkItemView {
     this.completionReceipt,
     this.decisionNeedID = '',
     this.needs = const [],
-    this.neededBy = const [],
+    this.dependents = const [],
     this.stack,
     this.targetBranch = '',
     this.conflict,
@@ -2371,11 +2391,15 @@ class WorkItemView {
       needs: [
         for (final id in item.needs ?? const <String>[]) _needOf(id, byID[id]),
       ],
-      neededBy: [
+      dependents: [
         for (final other in items)
           if (other.id != item.id &&
               (other.needs ?? const <String>[]).contains(item.id))
-            other.title.trim().isEmpty ? other.id : other.title.trim(),
+            WorkItemDependent(
+              host: host,
+              id: other.id,
+              title: other.title.trim().isEmpty ? other.id : other.title.trim(),
+            ),
       ],
       stack: stack == null
           ? null
@@ -2508,9 +2532,14 @@ class WorkItemView {
   /// §4.1), each need's state read from the item it names.
   final List<WorkItemNeed> needs;
 
-  /// The titles of the items that need this one: what a dependent waits for
-  /// is this item's own work.
-  final List<String> neededBy;
+  /// The items that need this one, each with the id it opens by: what a
+  /// dependent waits for is this item's own work, and a row for it opens that
+  /// dependent the same way a need's row opens the need (floor-attention D5).
+  final List<WorkItemDependent> dependents;
+
+  /// The titles of the items that need this one, in the order [dependents]
+  /// names them.
+  List<String> get neededBy => [for (final each in dependents) each.title];
 
   /// The base this item started on, when it needs other work (queue spec
   /// §4.2); null for an item that stands on the target branch alone.

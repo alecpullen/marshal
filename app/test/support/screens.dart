@@ -6118,13 +6118,21 @@ Widget _floorPinned({StateKind? state}) =>
     _floorWith(_floorModel(), state: state, pinned: true, itemBuilder: true);
 
 /// The item alone, as the wide modal draws it (D5): two columns, the activity
-/// on the right.
+/// on the right. Below `Layout.medium` the host never opens the item in two
+/// columns — a phone gets the one-column sheet — so the fixture asks the width
+/// the way `FloorScreen` does rather than pinning the flag on.
 Widget _floorItemModal() {
   final order = _floorModel().selectedOrder!;
   return SingleChildScrollView(
     child: Padding(
       padding: const EdgeInsets.all(Space.s16),
-      child: floorItemFor(order, now: shellNow, twoColumns: true),
+      child: Builder(
+        builder: (context) => floorItemFor(
+          order,
+          now: shellNow,
+          twoColumns: MediaQuery.sizeOf(context).width >= Layout.medium,
+        ),
+      ),
     ),
   );
 }

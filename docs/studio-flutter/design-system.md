@@ -488,6 +488,9 @@ rebuilds never reaches it:
   screen rather than a card that grows. Only a swipe down on its handle closes
   it as well: a swipe on the body scrolls, so scrolling a long ask cannot lose
   the sheet, and the Close button is drawn however far the body has scrolled.
+  A narrow sheet is lifted above the on-screen keyboard, because the keyboard
+  is not part of the safe area: an answer typed at the bottom of the sheet and
+  the actions under it stay reachable.
 - **Keyboard.** Everything reachable by mouse is reachable by keyboard, with
   one visible focus ring in `accent`. Shortcuts are listed in one place and
   shown in tooltips.

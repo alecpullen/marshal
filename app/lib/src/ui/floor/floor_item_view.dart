@@ -1,15 +1,18 @@
 import 'dart:async';
 
-import '../../model/age.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart' as model show Ask;
 import '../../model/model_choices.dart';
 import '../../model/work_item_model.dart';
+import '../factory/activity_block.dart';
 import '../factory/item_asks.dart';
 import '../factory/recovery_form.dart' show RecoveryChoice;
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
+import 'floor_wait.dart';
+
+export 'floor_wait.dart' show waitStatus, waitWord;
 
 /// The one control that turns the item into a side panel and back
 /// (floor-attention D6).
@@ -104,6 +107,7 @@ class FloorItemView extends StatefulWidget {
     this.onAccept,
     this.onAdoptHead,
     this.onStopWorker,
+    this.onStop,
     this.onDeliveryChoice,
     this.onRetryWork,
     this.onReconcile,
@@ -113,7 +117,6 @@ class FloorItemView extends StatefulWidget {
     this.onProposeChange,
     this.onDropNeed,
     this.onOpenTranscript,
-    this.onOpenParkedTranscript,
     this.onAttachTui,
     this.onOpenPullRequest,
     this.onOpenFullPage,
@@ -184,6 +187,9 @@ class FloorItemView extends StatefulWidget {
   final Future<void> Function(String reason)? onAccept;
   final Future<void> Function(String reason)? onAdoptHead;
   final Future<void> Function()? onStopWorker;
+
+  /// Stops the item: the ask's own Stop, which the page wires the same way.
+  final Future<void> Function()? onStop;
   final Future<void> Function(String choice, String brief)? onDeliveryChoice;
   final Future<void> Function(RecoveryChoice choice)? onRetryWork;
   final Future<void> Function({bool stopped})? onReconcile;
@@ -193,12 +199,11 @@ class FloorItemView extends StatefulWidget {
   final VoidCallback? onProposeChange;
   final Future<void> Function(String needID)? onDropNeed;
 
-  /// Opens the worker's transcript in the existing transcript modal.
+  /// Opens the item's transcript in the existing transcript modal. A worker that
+  /// has stopped and left a parked session behind is read the same way: the
+  /// modal asks the bridge for a stored transcript when the worker is parked,
+  /// finished or failed.
   final VoidCallback? onOpenTranscript;
-
-  /// Opens the parked worker's stored transcript, for an item whose worker has
-  /// stopped and left its session behind.
-  final VoidCallback? onOpenParkedTranscript;
 
   final void Function(String command)? onAttachTui;
 
@@ -263,13 +268,7 @@ class _FloorItemViewState extends State<FloorItemView> {
   Widget build(BuildContext context) {
     final two = widget.twoColumns;
     final activity = _activity();
-    final left = <Widget>[
-      ..._headerBlock(context),
-      if (activity != null && !two) ...[
-        const SizedBox(height: Space.s16),
-        activity,
-      ],
-    ];
+    final left = <Widget>[..._headerBlock(context)];
     final main = <Widget>[
       ..._asks(context),
       ..._stage(context),
@@ -278,6 +277,13 @@ class _FloorItemViewState extends State<FloorItemView> {
       ..._actions(context),
       ..._timelineBlock(context),
       ..._edges(context),
+      // One column is D10's order, which puts the latest activity last (item
+      // 7) so the ask is on the first screen: below the header it would be an
+      // unasked-for preamble to the reason the item was opened.
+      if (activity != null && !two) ...[
+        const SizedBox(height: Space.s16),
+        activity,
+      ],
     ];
     final columns = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -330,10 +336,10 @@ class _FloorItemViewState extends State<FloorItemView> {
                     const SizedBox(width: Space.s6),
                     Expanded(
                       child: Text(
-                        status.word,
+                        waitWord(widget.status),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: e.small.tint(_statusColour(e, widget.status)),
+                        style: e.small.tint(waitColour(e, widget.status)),
                       ),
                     ),
                   ],
@@ -372,20 +378,31 @@ class _FloorItemViewState extends State<FloorItemView> {
     ];
   }
 
-  /// The colour of the waiting party's word: the same one its dot takes, so a
-  /// row and the item it opens say who has the next move the same way.
-  static Color _statusColour(Ember e, FloorWaitGroup group) => switch (group) {
-    FloorWaitGroup.you => e.warn,
-    FloorWaitGroup.working => e.active,
-    FloorWaitGroup.ready ||
-    FloorWaitGroup.checks ||
-    FloorWaitGroup.queued ||
-    FloorWaitGroup.merged => e.muted,
-  };
+  /// The item's Now (legibility D6): the rows the bridge derived, as the item's
+  /// own page draws them.
+  ///
+  /// It reads [WorkItemView.now] and never re-derives one from the item alone:
+  /// the status-driven rows (Next, Continuing, Unpushed work) are the bridge's,
+  /// and a Floor item that recomputed them would show a different Now from its
+  /// own page for the same item.
+  List<Widget> _now(BuildContext context) {
+    final rows = widget.itemView?.now ?? const <NowRow>[];
+    if (rows.isEmpty) return const [];
+    return [
+      const Label(nowLabel),
+      const SizedBox(height: Space.s4),
+      Rows([
+        for (final row in rows)
+          RowItem(
+            name: row.name,
+            description: row.description,
+            value: row.value,
+          ),
+      ]),
+      const SizedBox(height: Space.s16),
+    ];
+  }
 
-  /// The ask, when there is one, then anything else the item stops on (D5's
-  /// first body item). It is the same `ItemAsks` the work item page draws, so
-  /// answering from here answers exactly as it does there.
   List<Widget> _asks(BuildContext context) {
     final item = widget.itemView;
     final workerAsk = widget.workerAsk;
@@ -420,6 +437,7 @@ class _FloorItemViewState extends State<FloorItemView> {
               onAccept: widget.onAccept,
               onAdoptHead: widget.onAdoptHead,
               onStopWorker: widget.onStopWorker,
+              onStop: widget.onStop,
               onDeliveryChoice: widget.onDeliveryChoice,
               onRetryWork: widget.onRetryWork,
               onReconcile: widget.onReconcile,
@@ -475,26 +493,6 @@ class _FloorItemViewState extends State<FloorItemView> {
     ];
   }
 
-  /// Now (legibility D6), in the rows the item's own screen words.
-  List<Widget> _now(BuildContext context) {
-    final item = widget.order.item;
-    final rows = nowOf(item, null, widget.now);
-    if (rows.isEmpty) return const [];
-    return [
-      const Label(nowLabel),
-      const SizedBox(height: Space.s4),
-      Rows([
-        for (final row in rows)
-          RowItem(
-            name: row.name,
-            description: row.description,
-            value: row.value,
-          ),
-      ]),
-      const SizedBox(height: Space.s16),
-    ];
-  }
-
   /// The held step or stopped node, when the floor's own read named one: what
   /// the inspector drew as a card, kept because it is the one place the item
   /// says a daemon update is holding it.
@@ -546,8 +544,6 @@ class _FloorItemViewState extends State<FloorItemView> {
     final actions = <Widget>[
       if (widget.onOpenTranscript != null)
         sized(Btn('Open transcript', onTap: widget.onOpenTranscript)),
-      if (widget.onOpenParkedTranscript != null)
-        sized(Btn('Open transcript', onTap: widget.onOpenParkedTranscript)),
       if (widget.attachCommand != null && widget.onAttachTui != null)
         sized(
           TuiAttachBtn(
@@ -555,14 +551,19 @@ class _FloorItemViewState extends State<FloorItemView> {
             onTap: () => widget.onAttachTui!(widget.attachCommand!),
           ),
         ),
-      if (prs.isNotEmpty && widget.onOpenPullRequest != null)
-        sized(
-          Btn(
-            'Pull request #${prs.last.number}',
-            icon: Glyphs.arrow_up_right_square,
-            onTap: widget.onOpenPullRequest,
-          ),
-        ),
+      // The pull request: a button when the host can open it, and otherwise the
+      // fact itself. This Studio has no way to hand a URL to the browser, so a
+      // button that promised the forge would be a control that does nothing.
+      if (prs.isNotEmpty)
+        widget.onOpenPullRequest != null
+            ? sized(
+                Btn(
+                  'Pull request #${prs.last.number}',
+                  icon: Glyphs.arrow_up_right_square,
+                  onTap: widget.onOpenPullRequest,
+                ),
+              )
+            : sized(_pullRequestFact(context, prs.last.number)),
       if (widget.onOpenFullPage != null)
         sized(
           Btn(
@@ -582,6 +583,19 @@ class _FloorItemViewState extends State<FloorItemView> {
       ),
       const SizedBox(height: Space.s16),
     ];
+  }
+
+  /// The pull request as a fact rather than a control, for a host that cannot
+  /// open it: its number, in the item's own words, so the row still says which
+  /// delivery the item has.
+  Widget _pullRequestFact(BuildContext context, int number) {
+    final e = Ember.of(context);
+    return Text(
+      'Pull request #$number',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: e.small.tint(e.muted),
+    );
   }
 
   /// The item's time over the range (D7): one `TimeTrack` and the totals in
@@ -618,8 +632,8 @@ class _FloorItemViewState extends State<FloorItemView> {
     final view = widget.itemView;
     if (view == null) return const [];
     final needs = view.needs;
-    final neededBy = view.neededBy;
-    if (needs.isEmpty && neededBy.isEmpty) return const [];
+    final dependents = view.dependents;
+    if (needs.isEmpty && dependents.isEmpty) return const [];
     final host = widget.order.host;
     final open = widget.onOpenItem;
     return [
@@ -637,12 +651,18 @@ class _FloorItemViewState extends State<FloorItemView> {
         ]),
         const SizedBox(height: Space.s16),
       ],
-      if (neededBy.isNotEmpty) ...[
+      if (dependents.isNotEmpty) ...[
         const Label('Needed by'),
         const SizedBox(height: Space.s4),
         Rows([
-          for (final title in neededBy)
-            RowItem(name: title, description: 'It builds on this work item'),
+          for (final dependent in dependents)
+            RowItem(
+              name: dependent.title,
+              description: 'It builds on this work item',
+              onTap: open == null
+                  ? null
+                  : () => open(dependent.host, dependent.id),
+            ),
         ]),
         const SizedBox(height: Space.s16),
       ],
@@ -650,51 +670,25 @@ class _FloorItemViewState extends State<FloorItemView> {
   }
 
   /// The latest activity in sentences, newest first, with the rest behind Show
-  /// all (legibility D6, D7). Null when the item has no history yet.
+  /// all (legibility D6, D7). It is the page's own [ActivityBlock], so the two
+  /// surfaces cannot word or space a history differently. Null only when the
+  /// host handed the view no item at all.
   Widget? _activity() {
     final view = widget.itemView;
     if (view == null) return null;
     final all = view.activity;
-    if (all.isEmpty) return null;
-    final shown = all.reversed.take(latestActivityCount).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         Label(latestActivityLabel, count: all.length),
         const SizedBox(height: Space.s4),
-        Box.flush(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final (index, entry) in shown.indexed) ...[
-                if (index > 0) const Hairline(),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Space.s16,
-                    vertical: Space.s8,
-                  ),
-                  child: ActivityRow(
-                    who: entry.who,
-                    text: entry.text,
-                    age: entry.at == null
-                        ? 'Unknown'
-                        : relativeAge(entry.at!, widget.now),
-                    ageTip: entry.at == null ? null : exactTimeLabel(entry.at!),
-                    detail: entry.detail,
-                  ),
-                ),
-              ],
-            ],
-          ),
+        ActivityBlock(
+          entries: all,
+          now: widget.now,
+          latest: true,
+          onShowAll: () => _showAll(all),
         ),
-        if (all.length > latestActivityCount) ...[
-          const SizedBox(height: Space.s8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Btn(showAllActivityLabel, onTap: () => _showAll(all)),
-          ),
-        ],
       ],
     );
   }
@@ -705,27 +699,7 @@ class _FloorItemViewState extends State<FloorItemView> {
       context,
       Sheet(
         title: 'Activity',
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (index, entry) in all.reversed.indexed) ...[
-              if (index > 0) const Hairline(),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: Space.s8),
-                child: ActivityRow(
-                  who: entry.who,
-                  text: entry.text,
-                  age: entry.at == null
-                      ? 'Unknown'
-                      : relativeAge(entry.at!, widget.now),
-                  ageTip: entry.at == null ? null : exactTimeLabel(entry.at!),
-                  detail: entry.detail,
-                ),
-              ),
-            ],
-          ],
-        ),
+        child: ActivityBlock(entries: all, now: widget.now),
       ),
     );
   }

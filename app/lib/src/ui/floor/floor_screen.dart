@@ -255,11 +255,20 @@ class _FloorScreenState extends State<FloorScreen> {
   /// draws its list and waits for the person, exactly as it did before item
   /// links existed.
   void _openLinkedItem() {
-    if (_sheetSyncQueued || _sheetOpen) return;
     // A link that named an item this host does not have opens nothing: the
     // notice above the list says so (D10).
     final link = widget.linkedItem;
     if (link == null || widget.missingItem != null) return;
+    // The newest link wins: an address that names another item while the sheet
+    // is open moves the sheet to it, rather than being dropped and then
+    // rewritten away when the sheet closes.
+    if (_sheetOpen) {
+      if (_sheetTarget == (link.host, link.id)) return;
+      _sheetTarget = (link.host, link.id);
+      _publishView();
+      return;
+    }
+    if (_sheetSyncQueued) return;
     if (_panelShows || widget.itemBuilder == null) return;
     _sheetSyncQueued = true;
     SchedulerBinding.instance.addPostFrameCallback((_) {
@@ -280,6 +289,28 @@ class _FloorScreenState extends State<FloorScreen> {
       _publishView();
     }
     if (oldWidget.linkedItem != widget.linkedItem) _openLinkedItem();
+    // Pop out returns the item to a modal (D6). The selection is kept, so the
+    // item must not vanish when its panel closes: the screen opens the sheet for
+    // the item it was showing.
+    if (oldWidget.pinned && !widget.pinned) _openSelectedAsSheet();
+  }
+
+  /// Opens the item the floor has selected as a modal, which is where **Pop out**
+  /// puts it (D6). Never inside the build that turned pinning off: a route is
+  /// pushed between frames.
+  void _openSelectedAsSheet() {
+    if (_sheetOpen || _sheetSyncQueued) return;
+    final order = widget.model.selectedOrder;
+    if (order == null || widget.missingItem != null) return;
+    _sheetSyncQueued = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _sheetSyncQueued = false;
+      if (!mounted || _sheetOpen) return;
+      final target = _orderIn(widget.model, order.host, order.item.id);
+      if (target == null) return;
+      unawaited(_openItemSheet(target));
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
   }
 
   /// Hands the sheet the floor as it is now. Never inside the build that
@@ -1353,7 +1384,9 @@ class _FloorScreenState extends State<FloorScreen> {
         ),
       );
     }
-    final width = MediaQuery.sizeOf(context).width;
+    // The same width the panel decision uses: the Floor's own laid-out width, so
+    // Pin is offered exactly where there is a side to pin to.
+    final width = _width > 0 ? _width : MediaQuery.sizeOf(context).width;
     // The pin is offered only where there is a side to pin to (D6). It sits
     // beside the sheet's own Close, which is what D5's header asks for.
     final canPin = width >= Layout.medium;

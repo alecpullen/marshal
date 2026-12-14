@@ -1187,7 +1187,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _notice;
   String? _tuiNotice;
   Timer? _tuiNoticeTimer;
-  String? _floorItemId;
+
+  /// The Floor's open item, with the host it lives on: a reading id can exist on
+  /// two hosts, so the selection names the pair (floor-attention D5, D6).
+  ({String host, String id})? _floorSelection;
   String? _floorProjectFilter;
   String? _floorHostFilter;
 
@@ -1833,7 +1836,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // A Floor link names the item it opens (floor-attention D10), and the
       // item it opens is the one the address names: a reload, Back and a
       // notification all land on the same ask.
-      _floorItemId = next.floorItem?.id;
+      _floorSelection = next.floorItem;
     });
     _writeAddress(next);
   }
@@ -1844,7 +1847,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// It writes with a replace rather than a push, so Back leaves the Floor
   /// rather than closing the item the person just opened.
   void _showFloorItem(String? host, String? id) {
-    setState(() => _floorItemId = id);
+    setState(
+      () => _floorSelection = id == null || id.isEmpty
+          ? null
+          : (host: host ?? floorLocalHost, id: id),
+    );
     if (_place.kind != PlaceKind.floor) return;
     final query = {..._place.query};
     if (id == null || id.isEmpty) {
@@ -1858,14 +1865,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _writeAddress(next, replace: true);
   }
 
-  /// What the Floor says about an item a link named that this host does not
-  /// hold, or null when the link named one it does, or named none at all
+  /// What the Floor says about an item a link named that its host does not hold,
+  /// or null when the link named one it does, or named none at all
   /// (floor-attention D10).
-  String? _missingFloorItem(FloorModel model) {
+  ///
+  /// [items] is every (host, id) the store holds, not the Floor's filtered view:
+  /// a project or host filter hides an item from the list without removing it
+  /// from the host, so asking the filtered model would report a live item as
+  /// gone.
+  String? _missingFloorItem(Iterable<(String, String)> items) {
     final wanted = _place.floorItem;
     if (wanted == null) return null;
-    for (final order in model.allOrders) {
-      if (order.host == wanted.host && order.item.id == wanted.id) return null;
+    for (final (host, id) in items) {
+      if (host == wanted.host && id == wanted.id) return null;
     }
     return 'That work item is no longer on this host';
   }
@@ -2960,13 +2972,26 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       usageByRole: _spendByRole,
     );
     final hostFilter = _floorHostFilter;
-    final items = [
+    final allItems = [
       if (widget.factory != null)
         for (final host in store.hosts)
-          if (hostFilter == null || host.name == hostFilter)
-            for (final item in widget.factory!.items(host: host.name))
-              (host: host.name, item: item),
+          for (final item in widget.factory!.items(host: host.name))
+            (host: host.name, item: item),
     ];
+    // What the Floor draws, which the host filter narrows and the project filter
+    // narrows again. [allItems] stays whole for the one question that must not
+    // be answered from a filtered view: whether an item a link named exists on
+    // its host at all.
+    final items = [
+      for (final entry in allItems)
+        if (hostFilter == null || entry.host == hostFilter) entry,
+    ];
+    // Whether the link that opened the Floor named an item its host does not
+    // hold, asked of everything the store has rather than of the filtered view
+    // (floor-attention D10).
+    final missing = _missingFloorItem([
+      for (final entry in allItems) (entry.host, entry.item.id),
+    ]);
     final workerIds = widget.factory?.workerAgentIds ?? const <String>{};
     final independentAgents = [
       for (final host in store.hosts)
@@ -3031,7 +3056,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         readyPullCount: widget.pulls?.readyCount ?? 0,
         spend: overview.spend,
         projectFilter: _floorProjectFilter,
-        selectedItemId: _floorItemId,
+        selectedItemId: _floorSelection?.id,
+        selectedItemHost: _floorSelection?.host,
         queueRows: queue?.rows ?? const [],
         lanes: queue?.lanes ?? 0,
         held: queue?.held ?? 0,
@@ -3206,12 +3232,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onCloseOrder: () => _showFloorItem(null, null),
         // The item a link named is not on this floor: say so once, rather than
         // opening nothing (floor-attention D10).
-        missingItem: _missingFloorItem(floorModel),
+        missingItem: missing,
         // And the item it named is opened, as a row's tap opens one. A Floor
         // reached another way names none, so it opens nothing.
-        linkedItem: _missingFloorItem(floorModel) == null
-            ? _place.floorItem
-            : null,
+        linkedItem: missing == null ? _place.floorItem : null,
       );
     }
 
@@ -5569,6 +5593,14 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       onStopWorker: store == null
           ? null
           : () => store.stopWorker(host, item.id, view.decisionID),
+      // The ask's own Stop: the page's stop of the item (a convergence ask draws
+      // it), wired here so the control a person sees does what it says.
+      onStop: store == null
+          ? null
+          : () => _command(() => store.stopItem(host, item.id)),
+      onDropNeed: store == null
+          ? null
+          : (needID) => _command(() => store.dropNeed(host, item.id, needID)),
       onDeliveryChoice: store == null
           ? null
           : (choice, brief) => store.deliveryChoice(

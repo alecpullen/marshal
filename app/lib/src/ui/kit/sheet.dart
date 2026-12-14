@@ -90,13 +90,22 @@ class Sheet extends StatelessWidget {
       barrierColor: e.scrim,
       transitionDuration: Duration.zero,
       pageBuilder: (context, _, _) {
-        final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+        final media = MediaQuery.of(context);
+        final narrow = media.size.width < Layout.narrow;
+        // A phone's keyboard is not part of the safe area, so a narrow sheet is
+        // lifted above it: the field being typed into, and the actions under it,
+        // stay reachable while a person answers an ask (D10, §9).
         return SafeArea(
-          child: Align(
-            alignment: narrow ? Alignment.bottomCenter : Alignment.center,
-            child: Padding(
-              padding: EdgeInsets.all(narrow ? 0 : Space.s24),
-              child: content(context),
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom: narrow ? media.viewInsets.bottom : 0,
+            ),
+            child: Align(
+              alignment: narrow ? Alignment.bottomCenter : Alignment.center,
+              child: Padding(
+                padding: EdgeInsets.all(narrow ? 0 : Space.s24),
+                child: content(context),
+              ),
             ),
           ),
         );

@@ -77,6 +77,7 @@ void main() {
     List<FactoryItem> items, {
     String id = 'wo-answer',
     bool twoColumns = false,
+    bool scrollToAsk = false,
     FloorItemTimeline? timeline,
     Future<void> Function(String answer)? onAnswer,
     void Function(String host, String id)? onOpenItem,
@@ -90,6 +91,7 @@ void main() {
       now: now,
       pinned: false,
       twoColumns: twoColumns,
+      scrollToAsk: scrollToAsk,
       timeline: timeline,
       itemView: WorkItemView.of('strix', target, items: all, now: now),
       onAnswer: onAnswer,
@@ -115,6 +117,39 @@ void main() {
       askTop,
       lessThan(tester.getTopLeft(find.text(nowLabel.toUpperCase())).dy),
     );
+    // One column puts the latest activity last (D10's item 7), not between the
+    // header and the ask: every item with history would otherwise open on its
+    // history rather than on the reason it was opened.
+    final activity = find.text(latestActivityLabel.toUpperCase());
+    expect(activity, findsOneWidget);
+    expect(askTop, lessThan(tester.getTopLeft(activity).dy));
+  });
+
+  testWidgets('scrollToAsk brings the ask into view', (tester) async {
+    // A long body above the ask stands in for the sheet's scroll: the row's
+    // action button opens the item at its ask, however far down it is.
+    await pumpKit(
+      tester,
+      SizedBox(
+        height: 400,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 1200),
+              view([item(decision: question())], scrollToAsk: true),
+            ],
+          ),
+        ),
+      ),
+      width: 1000,
+      height: 400,
+    );
+
+    await tester.pumpAndSettle();
+    final askTop = tester.getTopLeft(find.byType(AskCard)).dy;
+    expect(askTop, greaterThanOrEqualTo(0));
+    expect(askTop, lessThan(400));
   });
 
   testWidgets('a wide modal puts the activity in a right-hand column', (
@@ -217,5 +252,28 @@ void main() {
     await tester.tap(find.text('Seed the capture branch'));
     await tester.pump();
     expect(opened, [('strix', 'wo-need')]);
+  });
+
+  testWidgets('a needed-by row opens that item too', (tester) async {
+    // The other half of the same edge: the item this one holds back names the
+    // dependent, and its row opens it (D5's "one row per edge").
+    final need = item(id: 'wo-need', title: 'Seed the capture branch');
+    final dependent = item(id: 'wo-dependent', needs: const ['wo-need']);
+    final opened = <(String, String)>[];
+    await pumpKit(
+      tester,
+      view(
+        [need, dependent],
+        id: 'wo-need',
+        onOpenItem: (host, id) => opened.add((host, id)),
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    expect(find.text('NEEDED BY'), findsOneWidget);
+    await tester.tap(find.text('Restack the capture branch'));
+    await tester.pump();
+    expect(opened, [('strix', 'wo-dependent')]);
   });
 }

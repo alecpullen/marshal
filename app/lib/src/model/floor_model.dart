@@ -465,6 +465,7 @@ FloorModel buildFloorModel({
   SpendSummary? spend,
   String? projectFilter,
   String? selectedItemId,
+  String? selectedItemHost,
   String? selectedNodeId,
   List<ThreadRef> workerAgents = const [],
   Map<(String, String), PlanTaskProgress> planProgress = const {},
@@ -564,7 +565,11 @@ FloorModel buildFloorModel({
       stage: List<FloorOrderSummary>.unmodifiable(grouped[stage]!),
   });
 
-  final selectedOrder = _resolveSelectedOrder(allOrders, selectedItemId);
+  final selectedOrder = _resolveSelectedOrder(
+    allOrders,
+    selectedItemId,
+    selectedItemHost,
+  );
   final selectedNode = _resolveSelectedNode(selectedOrder, selectedNodeId);
   final queueProjection = _projectQueue(
     queueRows,
@@ -970,12 +975,27 @@ int _statusRank(ThreadStatus status) => switch (status) {
 
 FloorOrderSummary? _resolveSelectedOrder(
   List<FloorOrderSummary> orders,
-  String? selectedItemId,
-) {
+  String? selectedItemId, [
+  String? selectedItemHost,
+]) {
   if (orders.isEmpty) return null;
   if (selectedItemId != null) {
+    // A selection that names its host is matched by the pair: two hosts can
+    // hold the same reading id, and a link to one of them must not dock the
+    // other (floor-attention D6, D10).
     for (final order in orders) {
-      if (order.item.id == selectedItemId) return order;
+      if (order.item.id != selectedItemId) continue;
+      if (selectedItemHost == null || order.host == selectedItemHost) {
+        return order;
+      }
+    }
+    // The host it named is not listed (a project filter, or a host the floor
+    // stopped showing): fall back to the id, exactly as a host-less selection
+    // did before item links carried one.
+    if (selectedItemHost != null) {
+      for (final order in orders) {
+        if (order.item.id == selectedItemId) return order;
+      }
     }
   }
   for (final order in orders) {

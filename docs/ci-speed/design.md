@@ -78,6 +78,15 @@ that package is the serial group's one entry, with the reason beside it in
 `scripts/test.sh`. `web/bridge` stays parallel: isolating it would have hidden
 the prune race instead of fixing it.
 
+The first hosted run of the step found two more of the same kinds, and its
+outcomes follow the same rule. `internal/tools/native`'s tail-mode timeout
+asserted a deadline shorter than its subject's start-up and was fixed.
+`internal/app/tui`'s suspended-result test failed once and did not reproduce in
+twenty-two local runs; **it is accepted rather than serialised**, because one
+sighting does not buy an entry that spends the package's own duration on every
+run (38 s pinned locally, 192 s hosted) and may still miss a cause inside the
+package's own scheduling. A second hosted sighting reopens that decision.
+
 A limit is recorded rather than assumed away. The measurement is a 4-vCPU pin
 (`taskset -c 0-3`, `GOMAXPROCS=4`) on a larger machine, because this branch
 cannot push and so cannot run the hand-triggered twenty-run workflow this

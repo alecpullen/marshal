@@ -4273,6 +4273,30 @@ func (c *FactoryController) drain() factoryDrain {
 	return seam
 }
 
+// factorySlots is the seam a factory's effects offer the controller when their
+// spawn and resume claim an agent slot without waiting for one: the same claim
+// the fleet's spawn and resume make, asked before anything is journalled.
+//
+// An adapter that offers none — a test double, or any future adapter with no
+// fleet behind it — has no agent slots to run out of, so it dispatches exactly
+// as it did before the factory knew about slots.
+type factorySlots interface {
+	slotFree() bool
+}
+
+// factorySlotFree reports whether a spawn or a resume would find an agent slot
+// now. It is the pass's own check, made before the journal holds anything: a
+// step that has no slot stays prepared and unjournalled, so the pass never
+// waits for one and a drain's admission is never taken for a step that is only
+// waiting (factory reliability finding 2).
+func (c *FactoryController) factorySlotFree() bool {
+	seam, ok := c.effects.(factorySlots)
+	if !ok {
+		return true
+	}
+	return seam.slotFree()
+}
+
 // reserveDispatch takes the reservation one effect holds from before the journal
 // turns it from prepared into dispatched.
 //
@@ -4300,6 +4324,21 @@ func (c *FactoryController) reserveDispatch(item FactoryItem, e FactoryEffect, w
 }
 
 func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e FactoryEffect) error {
+	if e.Status == "prepared" && factoryLaneEffects[e.Kind] && !c.factorySlotFree() {
+		// No agent slot is free, so there is nothing to dispatch. A pass must
+		// never wait for one: it dispatches its effects synchronously, and the
+		// workers it started earlier in this same pass are idle until it sends
+		// their prompts, so the slot it waits for is one nothing releases — the
+		// deadlock that stopped the factory on strix and held the daemon's own
+		// restart with it (factory reliability finding 2).
+		//
+		// Nothing is journalled, so the effect stays prepared, holds its lane,
+		// and no drain reservation is taken for a step that will not run. The
+		// wait is remembered so the item's queue entry can say why it waits, and
+		// the first pass after a slot frees dispatches the step.
+		c.noteStepWant(i, i, factoryWaitSlot)
+		return nil
+	}
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
@@ -4772,6 +4811,14 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// journalled, so the item keeps running and a person can see why.
 			return c.settleConflictRetry(dispatched, e, runErr)
 		}
+		if errors.Is(runErr, ErrFactoryNoSlot) {
+			// Every agent slot was taken by the time the claim was made, though
+			// the pass's own check saw one free. Nothing started, so the effect
+			// goes back to the step the scheduler dispatches from — prepared,
+			// never uncertain, no decision raised — and the next pass after a
+			// slot frees sends it (factory reliability finding 2).
+			return c.settleSlotWait(dispatched, e, runErr)
+		}
 		if errors.Is(runErr, ErrFactoryNotStarted) {
 			// The worker's process refused the turn before admitting it: nothing
 			// started, so there is no outcome to be unsure of and nothing for a
@@ -4891,17 +4938,39 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 //
 // The caller holds c.mu.
 func (c *FactoryController) settleNotStarted(item FactoryItem, e FactoryEffect, cause error) error {
-	_, err := c.internalUpdate(item, "not_started", func(dst *FactoryItem) error {
+	return c.settleUnstarted(item, e, cause, "dispatch_refused", "continuation_refused")
+}
+
+// settleSlotWait returns a dispatched effect that found every agent slot taken
+// to the step the scheduler dispatches from. Nothing started, so nothing is
+// uncertain and nobody is asked anything: the same prepared effect is sent again
+// by the first pass after a slot frees (factory reliability finding 2).
+//
+// It is settleNotStarted's twin, journalled under its own name so an item's
+// history says a slot was missing rather than that a process refused the turn.
+//
+// The caller holds c.mu.
+func (c *FactoryController) settleSlotWait(item FactoryItem, e FactoryEffect, cause error) error {
+	return c.settleUnstarted(item, e, cause, "slot_wait", "continuation_slot_wait")
+}
+
+// settleUnstarted puts an effect that started nothing back where the scheduler
+// dispatched it from: prepared, or — for a delegated turn — a prepared
+// continuation. No round is consumed and no decision is raised, because nothing
+// about the work is unknown.
+//
+// The caller holds c.mu.
+func (c *FactoryController) settleUnstarted(item FactoryItem, e FactoryEffect, cause error, kind, continuationKind string) error {
+	_, err := c.internalUpdate(item, kind, func(dst *FactoryItem) error {
 		last := &dst.Effects[len(dst.Effects)-1]
 		if last.ID != e.ID || last.Status != "dispatched" {
 			return ErrFactoryConflict
 		}
-		kind := "dispatch_refused"
 		if d := last.Delegated; d != nil && d.State == factoryDelegatedDispatched {
 			next := *d
 			next.State = factoryDelegatedPrepared
 			last.Delegated = &next
-			kind = "continuation_refused"
+			kind = continuationKind
 		} else {
 			last.Status = "prepared"
 		}

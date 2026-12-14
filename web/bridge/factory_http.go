@@ -500,7 +500,19 @@ func (a *factoryAPI) SubmitAuthorized(sub factorySubmission, p factoryPrincipal)
 	}
 	p.RequestID = sub.RequestID
 	sub.RequestID = p.scoped(sub.RequestID)
-	sub.ID = factorySubmissionID(p.ClientID, p.ProjectID, sub.RequestID)
+	if sub.Append {
+		// An append grows a submission that already has an identity, so that
+		// identity is not recomputed: the digest names the call that made the
+		// submission, and this is a different call. Its own request id keys the
+		// replay instead, namespaced by the submission it grows, so one request
+		// id used against two submissions is two calls (spec 4 D5).
+		if strings.TrimSpace(sub.ID) == "" {
+			return nil, fmt.Errorf("%w: an append names the submission it grows", errFactoryInput)
+		}
+		sub.RequestID = factorySubmissionAppendRequest(sub.ID, sub.RequestID)
+	} else {
+		sub.ID = factorySubmissionID(p.ClientID, p.ProjectID, sub.RequestID)
+	}
 	sub.Principal = p
 	return a.store.Submit(sub, time.Now().UTC())
 }

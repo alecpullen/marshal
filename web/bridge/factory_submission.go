@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -56,12 +57,98 @@ type factorySubmissionPlan struct {
 
 // factorySubmission is one call's plans, under the identity a repeat names and
 // the principal whose grant admitted it.
+//
+// Append marks a call that grows an existing submission instead of starting one
+// (spec 4 D5). ID is then that submission's own id, not one this call derives:
+// the digest that names a submission is the call that made it, and an append is
+// a different call. Its replay identity is therefore its own request id,
+// namespaced by the submission it grows (factorySubmissionAppendRequest), so one
+// request id used against two submissions is two calls.
 type factorySubmission struct {
 	ID        string
 	RequestID string
 	Title     string
 	Plans     []factorySubmissionPlan
 	Principal factoryPrincipal
+	Append    bool
+}
+
+// ProjectRoot answers the project this call's plans belong to. One call's plans
+// are resolved against one project, so the first plan's root speaks for all of
+// them.
+func (sub factorySubmission) ProjectRoot() string {
+	if len(sub.Plans) == 0 {
+		return ""
+	}
+	return sub.Plans[0].Create.Config.ProjectRoot
+}
+
+// submissionFirstPlan answers the position the journal recorded for this call's
+// first plan, when it already holds it: a repeat of a partly written append
+// starts where its own first plan was put, not past the drafts the earlier
+// attempt wrote, which are members now (decision 2). The caller holds the
+// store's lock.
+func (s *FactoryStore) submissionFirstPlan(sub factorySubmission) (int, bool) {
+	if len(sub.Plans) == 0 {
+		return 0, false
+	}
+	entry, ok := s.requests[factorySubmissionPlanRequest(sub.RequestID, sub.Plans[0].Key)]
+	if !ok {
+		return 0, false
+	}
+	item, e := s.itemForEntry(entry)
+	if e != nil || item.Submission == nil || item.Submission.ID != sub.ID {
+		return 0, false
+	}
+	return item.Submission.Position, true
+}
+
+// factorySubmissionAppendRequest namespaces one append's request identity by the
+// submission it grows. Two appends of one submission may not share a request id,
+// and one append and the submission it grows may not either, so the request that
+// keys each of the call's plans is derived from both.
+func factorySubmissionAppendRequest(submissionID, requestID string) string {
+	return "append:" + submissionID + ":" + requestID
+}
+
+// submissionMembers answers the journal's items that belong to one submission
+// in one project, in the order their positions give, discarded members
+// included: positions are order, not a count, so a member that was discarded
+// still holds the place it was written at and the next append continues past it
+// (spec 4 D6, decision 2).
+//
+// The caller holds the store's lock.
+func (s *FactoryStore) submissionMembers(id, root string) []FactoryItem {
+	if strings.TrimSpace(id) == "" {
+		return nil
+	}
+	var members []FactoryItem
+	for _, item := range s.items {
+		if item.Submission == nil || item.Submission.ID != id || item.ProjectRoot != root {
+			continue
+		}
+		members = append(members, factoryCopy(item))
+	}
+	sort.SliceStable(members, func(a, b int) bool {
+		return members[a].Submission.Position < members[b].Submission.Position
+	})
+	return members
+}
+
+// factorySubmissionNextPosition answers the position a submission's next member
+// takes: one past the highest stored position, so an append continues the order
+// the earlier call wrote.
+func factorySubmissionNextPosition(members []FactoryItem) int {
+	next := 1
+	for _, member := range members {
+		if member.Submission == nil {
+			continue
+		}
+		if at := member.Submission.Position; at >= next {
+			next = at + 1
+		}
+	}
+	return next
 }
 
 // factorySubmissionID is the identity of one client's submission. It is a
@@ -332,11 +419,36 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 		return nil, ErrFactoryUnavailable
 	}
 	now = now.UTC()
-	size := len(sub.Plans)
+	// start is the position this call's first plan takes: 1 for a submission
+	// that starts one, and one past the highest member's for a call that grows
+	// an existing submission (spec 4 D5). size is the size the submission
+	// reaches with this write (D6).
+	start := 1
+	if sub.Append {
+		members := s.submissionMembers(sub.ID, sub.ProjectRoot())
+		if len(members) == 0 {
+			// An id this project does not hold is the same answer as an id that
+			// names nothing, so a submission id can never be used to learn what
+			// another project holds (decision 2).
+			return nil, fmt.Errorf("%w: submission %s is not in this project", ErrFactoryNotFound, sub.ID)
+		}
+		start = factorySubmissionNextPosition(members)
+		// The call's title is ignored: the submission keeps the one it was made
+		// with (decision 2).
+		sub.Title = members[0].Submission.Title
+		// A repeat of this call starts where its own first plan was recorded,
+		// not past the drafts the earlier attempt wrote: the members now include
+		// them, so the next free position is no longer where this call began
+		// (decision 2).
+		if written, ok := s.submissionFirstPlan(sub); ok {
+			start = written
+		}
+	}
+	size := start - 1 + len(sub.Plans)
 	// The call's items, in the call's order: a plan already written by an
 	// earlier attempt contributes its stored item, and a plan this call writes
 	// contributes the draft built here until the append answers it.
-	items := make([]FactoryItem, size)
+	items := make([]FactoryItem, len(sub.Plans))
 	// The drafts this call will append, in order, and the place in items each
 	// one's stored item goes.
 	type submissionAppend struct {
@@ -393,10 +505,12 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 			}
 			// A repeat is the same call: a plan this request already wrote
 			// belongs to a submission of this call's size, at this plan's
-			// place. Anything else is a different plan set under one request
-			// id, which the specification refuses as a conflict rather than
-			// silently extending the first call (§5.4).
-			if ref := written.Submission; ref == nil || ref.ID != sub.ID || ref.Size != size || ref.Position != at+1 {
+			// place — offset by where the call started, which for an append is
+			// past the members the submission already had. Anything else is a
+			// different plan set under one request id, which the specification
+			// refuses as a conflict rather than silently extending the first
+			// call (§5.4).
+			if ref := written.Submission; ref == nil || ref.ID != sub.ID || ref.Size != size || ref.Position != start+at {
 				return nil, fmt.Errorf("%w: plan %q was written by a plan set this call is not, and a repeat submits the same call", ErrFactoryConflict, plan.Key)
 			}
 			// The plan's own record froze the draft as that append left it. The
@@ -437,7 +551,7 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 		// a draft holds is the text they named and the record of where it came
 		// from, never the ref the submission named.
 		draftCreate := factoryStoredDraft(resolved)
-		draft := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draftCreate, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now, Submission: &contract.FactorySubmissionRef{ID: sub.ID, Title: sub.Title, Position: at + 1, Size: size}}
+		draft := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draftCreate, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now, Submission: &contract.FactorySubmissionRef{ID: sub.ID, Title: sub.Title, Position: start + at, Size: size}}
 		draft.Needs, draft.NotAlongside = factoryEdges(resolved.Needs), factoryEdges(resolved.NotAlongside)
 		draft.BacklogEntryID = resolved.BacklogEntryID
 		// The attribution rides the append that creates the draft, as a create's

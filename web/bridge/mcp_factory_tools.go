@@ -1121,8 +1121,13 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 	// The work answers, per plan, whether that plan's request already committed:
 	// a repeat of the call is replayed by what each plan sent, so its sources are
 	// not read again (spec 4 D3). A plan's journal identity is the scoped call id
-	// and the plan's key, exactly as the store derives it.
+	// and the plan's key, exactly as the store derives it — and a call that grows
+	// an existing submission keys its plans under that submission too, so the
+	// question is asked of the identity the store will use (decision 2).
 	scopedCall := s.factoryToolJournalRequest(c, a.ProjectID, a.RequestID)
+	if submissionID := strings.TrimSpace(a.SubmissionID); submissionID != "" {
+		scopedCall = factorySubmissionAppendRequest(submissionID, scopedCall)
+	}
 	work := &factoryToolSubmissionWork{root: root, spent: func(key string) bool {
 		return s.factoryToolSpentJournal(factorySubmissionPlanRequest(scopedCall, key))
 	}}
@@ -1139,6 +1144,17 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		starts[at] = prepared.Start
 	}
 	sub := factorySubmission{RequestID: a.RequestID, Title: a.Title, Plans: plans}
+	// A call that names a submission grows it instead of starting one: its plans
+	// follow that submission's last member, and it keeps the submission's own id
+	// and title (spec 4 D5).
+	planCall := a.RequestID
+	if submissionID := strings.TrimSpace(a.SubmissionID); submissionID != "" {
+		sub.ID, sub.Append = submissionID, true
+		// The identities derived from this call's own request id are namespaced by
+		// the submission too, so one request id used against two submissions is
+		// two calls here as it is in the journal.
+		planCall = factorySubmissionAppendRequest(submissionID, planCall)
+	}
 	// The shape is checked before any store is touched, so a call that names a
 	// key twice, needs a plan that has not run yet, or names no plan at all is
 	// refused whole and writes nothing.
@@ -1180,7 +1196,7 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		}
 		// A start rides the submission the plan was written in, so a repeat of
 		// the call replays it by the same derived request identity.
-		request := backlogItemStartRequestID(factorySubmissionPlanRequest(a.RequestID, plans[at].Key))
+		request := backlogItemStartRequestID(factorySubmissionPlanRequest(planCall, plans[at].Key))
 		if _, err := work.store.Start(entry.ID, request, entry.Version, BacklogStart{ItemID: items[at].ID}); err != nil {
 			writeFactoryToolFailure(w, id, factoryFailureOf(err))
 			return
@@ -1215,7 +1231,7 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 			FactoryContentDigest: factoryDigestOf(item.Draft.Plan, item.Draft.Spec),
 		}
 		if authority != "" && !stopped && item.State == "draft" {
-			request := factorySubmissionPlanRequest(a.RequestID, plans[at].Key) + ":approve"
+			request := factorySubmissionPlanRequest(planCall, plans[at].Key) + ":approve"
 			saved, err := s.factoryToolSubmissionApprove(r, c, a.ProjectID, item, request, authority)
 			if err != nil {
 				// The refusal is reported on the plan it stopped at, and nothing
@@ -4643,6 +4659,11 @@ type factoryToolSubmitArgs struct {
 	// none exactly as a single create leaves it.
 	Spec       string            `json:"spec,omitempty"`
 	SpecSource *FactorySourceRef `json:"specSource,omitempty"`
+	// SubmissionID names an existing submission to grow: the call's plans join it
+	// after its last member instead of starting one of their own, and the call's
+	// title is ignored in favour of the submission's (spec 4 D5). It is optional,
+	// so a call that starts a submission is exactly the request it always was.
+	SubmissionID string `json:"submissionId,omitempty"`
 	// ExpectedPlans is how many plans the caller believes it is sending. It is
 	// a pointer because "not stated" and "stated as zero" are different
 	// requests: a call that states a count is refused when the count is wrong,
@@ -5144,6 +5165,10 @@ func factoryMCPToolDefinitions() []map[string]any {
 						"type":        "integer",
 						"minimum":     0,
 						"description": "How many plans this call means to send; a different number is refused before anything is written",
+					},
+					"submissionId": map[string]any{
+						"type":        "string",
+						"description": "An existing submission's id from a previous call: these plans join it after its last member, in this order. The call's title is ignored and the submission keeps its own, and its edges may name the call's own earlier plans as key:<key> or a member by item id",
 					},
 					"dryRun": dryRunArg,
 					"approve": map[string]any{

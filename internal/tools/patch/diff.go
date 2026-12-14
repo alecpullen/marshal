@@ -165,6 +165,59 @@ func ApplyPatch(content string, fp FilePatch) string {
 	return normContent
 }
 
+// ApplyPatchPreservingLineEndings applies fp to content while keeping the line
+// endings the file already uses. A replacement whose matched region ended lines
+// with CRLF gets CRLF; every other line, including those the patch never
+// touched, keeps its own bytes. ApplyPatch flattens the whole file to LF, which
+// loses the shape of a CRLF or mixed-ending file.
+func ApplyPatchPreservingLineEndings(content string, fp FilePatch) string {
+	current := content
+	for _, chunk := range fp.Chunks {
+		normSearch := strings.ReplaceAll(chunk.Search, "\r\n", "\n")
+		repl := strings.ReplaceAll(chunk.Replace, "\r\n", "\n")
+
+		// A byte-exact search is the common case for a file whose endings match
+		// the proposal; it needs neither a normalized match nor an ending guess.
+		if chunk.Search != "" && strings.Contains(current, chunk.Search) {
+			current = strings.Replace(current, chunk.Search, chunk.Replace, 1)
+			continue
+		}
+
+		normCurrent := strings.ReplaceAll(current, "\r\n", "\n")
+		normIdx := strings.Index(normCurrent, normSearch)
+		if normIdx < 0 {
+			continue
+		}
+		// Map the normalized match back onto the original bytes, so the region's
+		// own endings decide the replacement's and the untouched lines between
+		// them keep theirs.
+		start := originalIndexForNormalized(current, normIdx)
+		end := originalIndexForNormalized(current, normIdx+len(normSearch))
+		if strings.Contains(current[start:end], "\r\n") {
+			repl = strings.ReplaceAll(repl, "\n", "\r\n")
+		}
+		current = current[:start] + repl + current[end:]
+	}
+	return current
+}
+
+// originalIndexForNormalized maps an index in content's LF-normalized form back
+// to content. Normalization only drops the '\r' of a CRLF pair, so the mapping is
+// a single forward pass.
+func originalIndexForNormalized(content string, normIdx int) int {
+	normPos := 0
+	for i := 0; i < len(content); i++ {
+		if normPos == normIdx {
+			return i
+		}
+		if content[i] == '\r' && i+1 < len(content) && content[i+1] == '\n' {
+			continue
+		}
+		normPos++
+	}
+	return len(content)
+}
+
 // locateWindowCap bounds the sliding window used to LOCATE the best-matching
 // position, independent of how many lines are ultimately displayed. A larger
 // scoring window dilutes precision: brace-only lines like "}" or "})" tokenize

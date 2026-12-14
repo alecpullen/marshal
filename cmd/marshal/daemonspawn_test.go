@@ -46,7 +46,7 @@ func fakeSpawnSocket(t *testing.T, c daemonSpawnClient) {
 func spawn(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	err := runDaemonSpawn(context.Background(), args, &out, &errOut)
+	err := runDaemonSpawn(context.Background(), daemon.DefaultInstance, args, &out, &errOut)
 	return out.String(), err
 }
 
@@ -219,5 +219,35 @@ func TestDaemonSpawnSaysWhenNothingAnswers(t *testing.T) {
 	_, err := spawn(t, "--project", t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "not answering") {
 		t.Fatalf("err = %v, want a note that the daemon is not answering", err)
+	}
+}
+
+// TestDaemonSpawnRespectsInstanceFlag: the instance selector is read before the
+// subcommand, so `daemon --instance NAME spawn` must dial that instance's socket.
+// Resolving the default daemon's socket ignored the selector and spawned into
+// the wrong daemon.
+func TestDaemonSpawnRespectsInstanceFlag(t *testing.T) {
+	home := daemonTestEnv(t)
+
+	var gotSocket string
+	old := daemonSpawnFor
+	t.Cleanup(func() { daemonSpawnFor = old })
+	daemonSpawnFor = func(socket string) daemonSpawnClient {
+		gotSocket = socket
+		return fakeSpawnClient{result: daemon.SpawnResult{AgentID: "a1"}}
+	}
+
+	inst := daemon.Instance("staging")
+	var out, errOut bytes.Buffer
+	if err := runDaemonSpawn(context.Background(), inst, []string{"--project", t.TempDir(), "--json"}, &out, &errOut); err != nil {
+		t.Fatalf("runDaemonSpawn: %v\nstderr: %s", err, errOut.String())
+	}
+
+	want := daemon.PathsForInstance(home, inst).Socket
+	if gotSocket != want {
+		t.Fatalf("spawn dialled %q, want the instance's socket %q", gotSocket, want)
+	}
+	if gotSocket == daemon.PathsFor(home).Socket {
+		t.Fatal("spawn dialled the default instance's socket")
 	}
 }

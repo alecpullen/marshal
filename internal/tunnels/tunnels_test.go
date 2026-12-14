@@ -528,14 +528,16 @@ func TestAMovedPreviewListenerRestartsTheTunnel(t *testing.T) {
 		t.Errorf("the down report's PreviewPort = %d, want 0", h.PreviewPort)
 	}
 	// ...and the next attempt forwards the new address. The wait is on the
-	// recorded process rather than on the start count: Start records its argv
-	// before its process exists, so a count of two can be seen while the
-	// process the assertions below ask for has not been made yet.
+	// recorded forward request, which is what the assertions below read: a
+	// process is recorded when Start makes it, but the attempt asks for its
+	// forwards only after its master answers on the control socket, so a
+	// process count of two can be seen while the request is still the first
+	// attempt's.
 	deadline := time.Now().Add(5 * time.Second)
-	for f.script.processCount() < 2 {
+	for len(f.script.requestArgvs()) < 2 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the tunnel started %d processes in 5s, want the moved listener forwarded",
-				f.script.processCount())
+			t.Fatalf("the tunnel requested %d forwards in 5s, want the moved listener forwarded: %v",
+				len(f.script.requestArgvs()), f.script.requestArgvs())
 		}
 		time.Sleep(time.Millisecond)
 	}

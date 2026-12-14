@@ -189,7 +189,14 @@ Suggested pull requests, in order.
 Both open questions are settled: live tool output is drawn from the tool-call
 rows the stack already carries (a running call is a `WireTool.running`), and
 the budget is **no frame over 32 ms** while scrolling a 5,000-node transcript
-(`app/test/ui/thread/performance_test.dart`).
+(`app/test/ui/thread/performance_test.dart`). The budget is held against the
+**median** of forty measured frames, after five discarded warm-up frames,
+rather than against the slowest one: `flutter test` shares the runner's cores
+with every other suite, so a single frame can straddle a scheduler slip and
+cost tens of milliseconds on unchanged code, while a real regression — a
+builder list that draws the whole tree instead of the window — moves every
+frame by an order of magnitude. The p90 and the slowest frame are reported
+when the check fails.
 
 **What exists.** Tasks 1–8 of the plan, one commit each on
 `studio/f3-agent-thread`:

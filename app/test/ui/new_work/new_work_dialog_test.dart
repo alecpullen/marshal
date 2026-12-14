@@ -358,13 +358,13 @@ void main() {
   });
 
   testWidgets(
-    'a work item dialog is titled New work order with Review handoff',
+    'a work item dialog is titled New work item with Review handoff',
     (tester) async {
       final (:model, spawns: _) = _dialog();
       model.selectKind(NewWorkKind.workItem);
       await pumpKit(tester, newWorkDialog(model), height: 900);
 
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
       expect(find.text('Review handoff'), findsOneWidget);
       expect(find.text('Start a new agent'), findsNothing);
       expect(find.text('Start'), findsNothing);

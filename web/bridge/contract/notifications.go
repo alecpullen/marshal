@@ -87,9 +87,10 @@ type NotifyTestResult struct {
 // It is the identity half of the WorkRef plans 3 and 4 use — an instance, not a
 // host alias, a public URL or a socket, so a relabeled host or a new origin
 // keeps naming the same ask, and a replacement daemon at the same alias names a
-// different one. Kind is the request kind: "approval", "question", "intake" or
-// "pull". ID is the request's own identifier, which is also its generation: a
-// new request on the same thread is a new occurrence.
+// different one. Kind is the request kind: "approval", "question", "intake",
+// "pull" or "factory" — a work item stopped on a decision, whose ID is the
+// decision's. ID is the request's own identifier, which is also its generation:
+// a new request on the same thread is a new occurrence.
 type NotifyOccurrenceRef struct {
 	InstanceID string `json:"instanceId"`
 	Kind       string `json:"kind"`

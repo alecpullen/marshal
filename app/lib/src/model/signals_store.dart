@@ -44,6 +44,9 @@ class SignalsStore extends ChangeNotifier {
   /// the last list rather than dropping that host's rows.
   final _watches = <String, List<WatchInfo>>{};
 
+  List<TrippedWatch> _lastNotified = const [];
+  bool _lastManyHosts = false;
+
   /// The hosts a read is in flight for, and the hosts a refresh was asked for
   /// meanwhile: that refresh runs once, after the read in flight completes.
   final _inFlight = <String>{};
@@ -65,7 +68,7 @@ class SignalsStore extends ChangeNotifier {
     final rows = <(String host, WatchInfo watch)>[];
     for (final entry in _watches.entries) {
       for (final watch in entry.value) {
-        if (watchTripped(watch)) rows.add((entry.key, watch));
+        rows.add((entry.key, watch));
       }
     }
     rows.sort((a, b) {
@@ -130,7 +133,7 @@ class SignalsStore extends ChangeNotifier {
     try {
       final watches = await client.watches();
       if (!_listed(host)) return;
-      _watches[host] = List.unmodifiable(watches);
+      _watches[host] = List.unmodifiable(watches.where(watchTripped));
     } catch (_) {
       // Keep the last tripped watches this host reported.
     }
@@ -151,7 +154,16 @@ class SignalsStore extends ChangeNotifier {
       // Keep the inbox's last hand-over for this host.
     }
 
+    _notifyIfChanged();
+  }
+
+  void _notifyIfChanged() {
     if (_disposed) return;
+    final next = tripped;
+    final many = manyHosts;
+    if (_lastManyHosts == many && listEquals(_lastNotified, next)) return;
+    _lastNotified = next;
+    _lastManyHosts = many;
     notifyListeners();
   }
 
@@ -206,6 +218,7 @@ class SignalsStore extends ChangeNotifier {
       if (!_known.add(owner.name)) continue;
       if (_started) unawaited(refresh(owner.name));
     }
+    _notifyIfChanged();
     if (!forgotten) return;
     // The tick that would read the fleet is dropped and the cycle set again for
     // the hosts that remain: a read still due for the host that is gone is not

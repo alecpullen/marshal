@@ -122,6 +122,8 @@ HandoffModel _handoff({
   WorkingDraftContent? restoring,
   PlanSnapshot? snapshot,
   String? agentID,
+  String? failure,
+  String? failureField,
   Future<FactoryItem> Function(
     String agentID,
     String snapshotID,
@@ -140,6 +142,8 @@ HandoffModel _handoff({
   reviewedSnapshot: snapshot,
   agentID: agentID,
   handoffSnapshot: handoffSnapshot,
+  failure: failure,
+  failureField: failureField,
   create: (draft) async {
     posts?.add(draft);
     return create == null ? _item('item-9', draft) : create(draft);
@@ -522,6 +526,52 @@ void main() {
       ),
       findsNothing,
     );
+  });
+
+  testWidgets('a refusal naming a field shows under that field', (
+    tester,
+  ) async {
+    final model = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        maxRounds: 3,
+        expectedChecks: _checks,
+      ),
+      failure: 'the repository cannot run the factory',
+      failureField: 'config.repoId',
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    // The reason sits under the control the bridge named, where the person is
+    // already looking (factory-authoring 2 D2)...
+    expect(
+      find.descendant(
+        of: _row(HandoffField.repository),
+        matching: find.text('the repository cannot run the factory'),
+      ),
+      findsOneWidget,
+    );
+    // ...and not also in the sheet's notice, which would say it twice.
+    expect(find.text('the repository cannot run the factory'), findsOneWidget);
+  });
+
+  testWidgets('a refusal naming no field stays in the notice', (tester) async {
+    final model = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        maxRounds: 3,
+        expectedChecks: _checks,
+      ),
+      failure: 'the plan has no numbered tasks',
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    // No control is at fault, so the sheet says it once, as its own line.
+    expect(find.text('the plan has no numbered tasks'), findsOneWidget);
   });
 
   testWidgets('the frozen capture is the evidence the sheet shows', (

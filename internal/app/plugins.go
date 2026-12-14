@@ -15,6 +15,15 @@ import (
 // for Run() to register. Plugin problems never abort startup — LoadStore
 // already warns and skips; an unreadable store only logs here.
 func loadPluginContents(cfg *config.Config, idx *skills.Index, homeDir, workingDir string, projectTrusted bool, logger *slog.Logger) []commands.Command {
+	loaded := loadPluginStores(homeDir, workingDir, projectTrusted, logger)
+	return applyPluginContents(cfg, idx, loaded, logger)
+}
+
+// loadPluginStores loads and verifies the global and (when the project is
+// trusted) project plugin stores, without applying them to any state. Splitting
+// the load from the application lets a caller that may still fail — an
+// in-session trust reload — decide what to mutate, and when.
+func loadPluginStores(homeDir, workingDir string, projectTrusted bool, logger *slog.Logger) []plugins.LoadedPlugin {
 	var loaded []plugins.LoadedPlugin
 	global, err := plugins.LoadStore(plugins.GlobalStoreDir(homeDir), plugins.GlobalLockPath(homeDir), logger)
 	if err != nil {
@@ -28,7 +37,7 @@ func loadPluginContents(cfg *config.Config, idx *skills.Index, homeDir, workingD
 		}
 		loaded = append(loaded, project...)
 	}
-	return applyPluginContents(cfg, idx, loaded, logger)
+	return loaded
 }
 
 // applyPluginContents merges verified plugin contents into the startup
@@ -40,10 +49,18 @@ func loadPluginContents(cfg *config.Config, idx *skills.Index, homeDir, workingD
 // first-wins — project plugins win among plugins, and keys already in
 // config (servers, policies) are never overridden.
 func applyPluginContents(cfg *config.Config, idx *skills.Index, loaded []plugins.LoadedPlugin, logger *slog.Logger) []commands.Command {
+	cmds := applyPluginConfig(cfg, loaded, logger)
+	applyPluginSkills(idx, loaded)
+	return cmds
+}
+
+// applyPluginConfig merges the parts of verified plugin contents that belong
+// to the config — hooks, MCP servers and policies — and returns the slash
+// commands the caller should register. It touches no shared index, so a caller
+// can apply it to the config a reload is about to consume and still abandon
+// everything on failure.
+func applyPluginConfig(cfg *config.Config, loaded []plugins.LoadedPlugin, logger *slog.Logger) []commands.Command {
 	for _, p := range loaded {
-		for _, skill := range p.Contents.Skills {
-			idx.Set(skill.Name, skill)
-		}
 		cfg.Hooks.Entries = append(cfg.Hooks.Entries, p.Contents.Hooks...)
 	}
 
@@ -86,4 +103,15 @@ func applyPluginContents(cfg *config.Config, idx *skills.Index, loaded []plugins
 		}
 	}
 	return cmds
+}
+
+// applyPluginSkills puts verified plugin skills into the shared index. It is
+// separate from the config merge because the index is live session state: a
+// trust reload that fails must leave it exactly as it was.
+func applyPluginSkills(idx *skills.Index, loaded []plugins.LoadedPlugin) {
+	for _, p := range loaded {
+		for _, skill := range p.Contents.Skills {
+			idx.Set(skill.Name, skill)
+		}
+	}
 }

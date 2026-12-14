@@ -57,6 +57,26 @@ type MarshalAccess struct {
 	// writes exactly as it did.
 	Operate          *bool   `json:"operate,omitempty"`
 	OperateAuthority *string `json:"operateAuthority,omitempty"` // none, user_directed, standing
+	// Merge is the business-outcome capability — merging reviewed pull
+	// requests, completing an item and reopening one — with an authority of
+	// its own (factory-manager design D6, plan 6). MergeStanding is the record
+	// a standing authority is made of; it is carried on this wire so a surface
+	// that edits any other field of the layer does not revoke a standing grant
+	// made on the other one.
+	Merge          *bool                 `json:"merge,omitempty"`
+	MergeAuthority *string               `json:"mergeAuthority,omitempty"` // none, user_directed, standing
+	MergeStanding  *MarshalStandingGrant `json:"mergeStanding,omitempty"`
+}
+
+// MarshalStandingGrant is the record a standing merge authority is made of:
+// which surface granted it and when, as the bridge's clock reported it.
+//
+// A stored `standing` with no record is user_directed, so this record is what
+// makes standing mean standing. GrantedAt is RFC3339 text rather than a
+// time.Time because it crosses the wire unparsed and is only ever shown.
+type MarshalStandingGrant struct {
+	GrantedAt string `json:"grantedAt,omitempty"`
+	GrantedBy string `json:"grantedBy,omitempty"` // studio | tui
 }
 
 // MarshalAccessLayer is one level's stored access and the opaque version a

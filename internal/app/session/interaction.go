@@ -87,6 +87,7 @@ func (s *State) accessStateLocked() AccessState {
 		Mode:     string(s.access.Mode),
 		Auto:     s.access.Auto,
 		System:   s.access.System,
+		Verify:   s.access.Verify,
 		Revision: s.access.Revision,
 	}
 }

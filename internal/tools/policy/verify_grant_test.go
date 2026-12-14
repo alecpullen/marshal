@@ -24,11 +24,12 @@ func verifyGrantTestWorkspace(t *testing.T) string {
 		"/bin/",
 		"*.test",
 		"*.out",
-		".dart_tool/",
 	}, "\n") + "\n"
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(ignore), 0o600); err != nil {
-		t.Fatalf("write .gitignore: %v", err)
-	}
+	writeVerifyFile(t, root, ".gitignore", ignore)
+	// A flutter package whose own ignore file covers the artifacts a check
+	// rebuilds beside it, as app/.gitignore does in this repository.
+	writeVerifyFile(t, root, "app/pubspec.yaml", "name: app\n")
+	writeVerifyFile(t, root, "app/.gitignore", ".dart_tool/\n/build/\n/coverage/\n")
 	// A repository script that renders screens through a test run, as
 	// scripts/ui-shots.sh does: reading it is how a check that is not one of
 	// the analyzer's known tools is admitted.
@@ -45,6 +46,29 @@ set -euo pipefail
 gofmt -w .
 `)
 	return root
+}
+
+// verifyGrantIgnorelessWorkspace is a checkout whose package writes artifacts
+// the repository does not ignore: the case D2 refuses, and the one a fixture
+// with the right ignore file cannot show.
+func verifyGrantIgnorelessWorkspace(t *testing.T, ignore string) string {
+	t.Helper()
+	root := t.TempDir()
+	writeVerifyFile(t, root, ".gitignore", ignore)
+	writeVerifyFile(t, root, "app/pubspec.yaml", "name: app\n")
+	return root
+}
+
+// writeVerifyFile writes one file into a test checkout.
+func writeVerifyFile(t *testing.T, root, rel, body string) {
+	t.Helper()
+	path := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir for %s: %v", rel, err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", rel, err)
+	}
 }
 
 // writeVerifyScript writes one script into the test checkout.
@@ -305,6 +329,9 @@ func TestVerifyAdmitsScratchAndIgnoredWrites(t *testing.T) {
 		"mkdir -p " + filepath.Join(os.TempDir(), "marshal-verify-scratch"),
 		"touch " + filepath.Join(root, "coverage.out"),
 		"touch " + filepath.Join(root, "app.test"),
+		// app/build is inside the checkout, so it is admitted only because
+		// app/.gitignore ignores it (D2).
+		"mkdir -p " + filepath.Join(root, "app", "build"),
 	}
 	for _, cmd := range admits {
 		if got := evalVerifyCommand(t, pe, granted, root, cmd); got.Decision != DecisionAllow {
@@ -314,7 +341,7 @@ func TestVerifyAdmitsScratchAndIgnoredWrites(t *testing.T) {
 
 	refuses := []string{
 		"touch " + filepath.Join(root, "notes.md"),
-		"mkdir -p " + filepath.Join(root, "app", "build"),
+		"mkdir -p " + filepath.Join(root, "app", "lib", "generated"),
 	}
 	for _, cmd := range refuses {
 		got := evalVerifyCommand(t, pe, granted, root, cmd)
@@ -344,5 +371,163 @@ func TestVerifyRefusesCheckWritingIntoWorkspace(t *testing.T) {
 	// The same redirect to an ignored path is admitted, as D2 says.
 	if got := evalVerifyCommand(t, pe, granted, root, "go test ./... > coverage.out"); got.Decision != DecisionAllow {
 		t.Fatalf("ask+verify %q = %s (%+v), want allow", "go test ./... > coverage.out", got.Decision, got.Reasons)
+	}
+}
+
+// TestVerifyChecksNamedOutputPaths pins the flag half of D2: a build or test
+// run that names where it writes is checked, in the "=value" spelling as well
+// as the space-separated one, and an ignored or outside path is still admitted.
+func TestVerifyChecksNamedOutputPaths(t *testing.T) {
+	root := verifyGrantTestWorkspace(t)
+	pe := verifyGrantTestEngine(t)
+	granted := verifyGrantState(interaction.ModeAsk, true)
+
+	refuses := []string{
+		"go build --output=notes.md ./cmd/marshal",
+		"go build -o=notes.md ./cmd/marshal",
+		"go build -output=notes.md ./cmd/marshal",
+		"go build -o notes.md ./cmd/marshal",
+		"go test -coverprofile=cover.md ./...",
+		"go test -coverprofile cover.md ./...",
+	}
+	for _, cmd := range refuses {
+		got := evalVerifyCommand(t, pe, granted, root, cmd)
+		if got.Decision != DecisionDeny {
+			t.Errorf("ask+verify %q = %s (%+v), want deny: the output path is tracked", cmd, got.Decision, got.Reasons)
+			continue
+		}
+		if !hasReason(got, ReasonVerifyRefused) {
+			t.Errorf("ask+verify %q reasons = %+v, want a verify refusal", cmd, got.Reasons)
+		}
+	}
+
+	admits := []string{
+		// A named output the repository ignores, and one outside the checkout.
+		"go build -o bin/marshal ./cmd/marshal",
+		"go test -coverprofile=cover.out ./...",
+		"go build -o " + filepath.Join(os.TempDir(), "marshal-verify-bin") + " ./cmd/marshal",
+		// An unresolvable value is refused rather than skipped; a readable one
+		// that lands outside the checkout is admitted.
+		"go test -coverprofile=" + filepath.Join(os.TempDir(), "marshal-verify-cover") + " ./...",
+	}
+	for _, cmd := range admits {
+		if got := evalVerifyCommand(t, pe, granted, root, cmd); got.Decision != DecisionAllow {
+			t.Errorf("ask+verify %q = %s (%+v), want allow", cmd, got.Decision, got.Reasons)
+		}
+	}
+
+	// A flag whose value is not in the command cannot be resolved, so the run
+	// is refused rather than admitted on an unchecked default.
+	got := evalVerifyCommand(t, pe, granted, root, "go test -coverprofile")
+	if got.Decision != DecisionDeny || !hasReason(got, ReasonVerifyRefused) {
+		t.Fatalf("ask+verify %q = %s (%+v), want a verify refusal", "go test -coverprofile", got.Decision, got.Reasons)
+	}
+}
+
+// TestVerifyChecksWriteOperandsWithRedirect pins that a redirect does not
+// launder the write operands beside it: every target the command names is
+// checked, not only the one the redirect points at.
+func TestVerifyChecksWriteOperandsWithRedirect(t *testing.T) {
+	root := verifyGrantTestWorkspace(t)
+	pe := verifyGrantTestEngine(t)
+	granted := verifyGrantState(interaction.ModeAsk, true)
+
+	for _, cmd := range []string{
+		"touch notes.md > coverage.out",
+		"touch coverage.out > notes.md",
+		"tee notes.md > coverage.out",
+	} {
+		got := evalVerifyCommand(t, pe, granted, root, cmd)
+		if got.Decision != DecisionDeny {
+			t.Fatalf("ask+verify %q = %s (%+v), want deny: a named operand writes into the workspace", cmd, got.Decision, got.Reasons)
+		}
+		if !hasReason(got, ReasonVerifyRefused) {
+			t.Fatalf("ask+verify %q reasons = %+v, want a verify refusal", cmd, got.Reasons)
+		}
+	}
+}
+
+// TestVerifyChecksInCheckoutArtifacts pins D2's build-output clause for the
+// toolchains that write inside the checkout: a flutter run rebuilds beside its
+// manifest, so those paths are admitted only where the repository ignores them.
+func TestVerifyChecksInCheckoutArtifacts(t *testing.T) {
+	granted := verifyGrantState(interaction.ModeAsk, true)
+	pe := verifyGrantTestEngine(t)
+
+	t.Run("ignored artifacts are admitted", func(t *testing.T) {
+		root := verifyGrantTestWorkspace(t)
+		for _, cmd := range []string{
+			"cd app && flutter test test/model",
+			"cd app && flutter test --coverage",
+			"cd app && flutter build web",
+			"cd app && flutter analyze",
+			// A package root that is not there claims nothing: the command
+			// cannot run for a package, so it cannot write one's artifacts.
+			"flutter test test/model",
+		} {
+			if got := evalVerifyCommand(t, pe, granted, root, cmd); got.Decision != DecisionAllow {
+				t.Errorf("ask+verify %q = %s (%+v), want allow", cmd, got.Decision, got.Reasons)
+			}
+		}
+	})
+
+	t.Run("unignored artifacts are refused", func(t *testing.T) {
+		root := verifyGrantIgnorelessWorkspace(t, "/marshal\n")
+		for _, cmd := range []string{
+			"cd app && flutter test test/model",
+			"cd app && flutter build web",
+		} {
+			got := evalVerifyCommand(t, pe, granted, root, cmd)
+			if got.Decision != DecisionDeny {
+				t.Errorf("ask+verify %q = %s (%+v), want deny: the artifact path is tracked", cmd, got.Decision, got.Reasons)
+				continue
+			}
+			if !hasReason(got, ReasonVerifyRefused) {
+				t.Errorf("ask+verify %q reasons = %+v, want a verify refusal", cmd, got.Reasons)
+			}
+		}
+	})
+
+	t.Run("coverage is checked on its own", func(t *testing.T) {
+		// .dart_tool ignored, coverage/ not: the test run is admitted and the
+		// coverage run is refused. The rule sits in the package's own ignore
+		// file, as app/.gitignore has it in this repository.
+		root := verifyGrantIgnorelessWorkspace(t, "/marshal\n")
+		writeVerifyFile(t, root, "app/.gitignore", ".dart_tool/\n")
+		if got := evalVerifyCommand(t, pe, granted, root, "cd app && flutter test test/model"); got.Decision != DecisionAllow {
+			t.Fatalf("ask+verify flutter test = %s (%+v), want allow", got.Decision, got.Reasons)
+		}
+		got := evalVerifyCommand(t, pe, granted, root, "cd app && flutter test --coverage")
+		if got.Decision != DecisionDeny || !hasReason(got, ReasonVerifyRefused) {
+			t.Fatalf("ask+verify flutter test --coverage = %s (%+v), want a verify refusal", got.Decision, got.Reasons)
+		}
+	})
+}
+
+// TestVerifyTracksStderrRedirects pins the write plumbing for stderr: this
+// shell parser spells `2> f` as a stdout redirect on descriptor 2, so it writes
+// a file exactly as `> f` does, and /dev/null discards it instead.
+func TestVerifyTracksStderrRedirects(t *testing.T) {
+	root := verifyGrantTestWorkspace(t)
+	pe := verifyGrantTestEngine(t)
+	granted := verifyGrantState(interaction.ModeAsk, true)
+
+	for _, cmd := range []string{
+		"go vet ./... 2> notes.md",
+		"go vet ./... 2>> notes.md",
+		"go test ./... 2>notes.md",
+	} {
+		got := evalVerifyCommand(t, pe, granted, root, cmd)
+		if got.Decision != DecisionDeny {
+			t.Fatalf("ask+verify %q = %s (%+v), want deny: the redirect writes into the workspace", cmd, got.Decision, got.Reasons)
+		}
+	}
+
+	if got := evalVerifyCommand(t, pe, granted, root, "go vet ./... 2> /dev/null"); got.Decision != DecisionAllow {
+		t.Fatalf("ask+verify %q = %s (%+v), want allow", "go vet ./... 2> /dev/null", got.Decision, got.Reasons)
+	}
+	// The same stderr redirect to an ignored path is admitted, as D2 says.
+	if got := evalVerifyCommand(t, pe, granted, root, "go vet ./... 2> coverage.out"); got.Decision != DecisionAllow {
+		t.Fatalf("ask+verify %q = %s (%+v), want allow", "go vet ./... 2> coverage.out", got.Decision, got.Reasons)
 	}
 }

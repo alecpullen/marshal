@@ -148,7 +148,9 @@ type ShellOperation struct {
 	// WriteTargets are the paths this operation writes on purpose, kept
 	// apart from Targets because an operand of a read-and-write command is
 	// not always a write: `go test ./pkg` reads ./pkg and writes only caches.
-	// A redirect target and a named write operand land here.
+	// Only redirect targets are recorded here; a named write operand stays in
+	// Targets, so a policy that must see both checks both (see
+	// verifyAdmitsOperation).
 	WriteTargets []ShellTarget
 	Effects      ShellEffect
 	Reasons      []PolicyReason

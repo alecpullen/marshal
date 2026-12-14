@@ -19,10 +19,11 @@ type PolicyParams struct {
 	Mode  string   `json:"mode,omitempty"`
 	Auto  *bool    `json:"auto,omitempty"`
 	Allow []string `json:"allow,omitempty"`
-	// Verify asks for the verify grant beside the starting tuple, exactly as
-	// Auto does: nil inherits, an explicit false is preserved as a real patch
-	// value. It widens Ask's shell ceiling to build and test commands; it is
-	// not a third mode and never changes the mode.
+	// Verify asks for the verify grant beside the starting tuple. Unlike Auto
+	// it has no configured default to inherit, so nil means off and an
+	// explicit false is preserved as a real patch value. It widens Ask's shell
+	// ceiling to build and test commands; it is not a third mode and never
+	// changes the mode.
 	Verify *bool `json:"verify,omitempty"`
 }
 
@@ -67,7 +68,10 @@ func (pp *PolicyParams) validate() (interaction.Patch, error) {
 // seam and adds each allow pattern as a session rule. The ACP transport makes
 // no policy decision and never calls a runner setter directly.
 func applyPolicy(rt *app.Runtime, pp *PolicyParams, patch interaction.Patch) error {
-	if patch.Mode != nil || patch.Auto != nil || patch.System != nil {
+	// Every field of the patch is a reason to apply it. A verify-only policy is
+	// a real request — a spawn that names no mode sends just {"verify": true} —
+	// so leaving it out of this guard would silently drop the grant.
+	if patch.Mode != nil || patch.Auto != nil || patch.System != nil || patch.Verify != nil {
 		if rt == nil {
 			return serverErrorf("policy cannot be applied: session has no runtime")
 		}

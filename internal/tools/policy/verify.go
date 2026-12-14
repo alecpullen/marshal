@@ -96,16 +96,21 @@ func verifyAdmitsOperation(in Input, op *ShellOperation) (PolicyReason, bool) {
 		return PolicyReason{}, true
 	}
 
-	// A build or test run writes its own caches and artifacts. Those are
-	// outside the checkout by construction, so only the writes it carries on
-	// purpose — a redirect, a build output beside the package — are checked.
+	// A build or test run has three kinds of write to check: the ones it
+	// carries on purpose (a redirect), the output path a flag names, and the
+	// artifact directories a toolchain rewrites beside its manifest. Every one
+	// of them must land where a check may write.
 	if op.Effects&ShellBuildTest != 0 {
 		for _, target := range op.WriteTargets {
 			if !verifyTargetAdmits(in, target) {
 				return refuse("this command writes into the workspace: " + targetName(target))
 			}
 		}
-		for _, path := range buildOutputPaths(op) {
+		paths, unknown := buildWritePaths(op)
+		if unknown {
+			return refuse("this command names an output path that cannot be resolved, so verify does not admit it")
+		}
+		for _, path := range append(paths, inCheckoutArtifactPaths(in, op)...) {
 			target := verifyResolveTarget(in, op, path)
 			if !verifyTargetAdmits(in, target) {
 				return refuse("this command writes into the workspace: " + targetName(target))
@@ -115,12 +120,14 @@ func verifyAdmitsOperation(in Input, op *ShellOperation) (PolicyReason, bool) {
 	}
 
 	// Any other write is a write into the workspace unless every target it
-	// names resolves outside it, or inside it on an ignored path. A write with
-	// no placeable target fails closed: `git commit` rewrites the index
-	// without naming a path, and that is a workspace write.
+	// names resolves outside it, or inside it on an ignored path. A named write
+	// operand and a redirect are both writes, so both are checked: a redirect
+	// must not launder the operand beside it (`touch notes.md > coverage.out`
+	// creates notes.md too). A write with no placeable target fails closed:
+	// `git commit` rewrites the index without naming a path.
 	targets := op.WriteTargets
-	if len(targets) == 0 {
-		targets = op.Targets
+	if len(op.Targets) > 0 {
+		targets = append(append([]ShellTarget{}, targets...), op.Targets...)
 	}
 	if len(targets) == 0 {
 		return refuse("this command writes into the workspace")
@@ -259,30 +266,145 @@ func targetName(target ShellTarget) string {
 	return target.Word.Text
 }
 
-// buildOutputPaths returns the paths a check writes into the checkout itself,
-// which D2 admits only when the repository ignores them. Only the paths the
-// analyzer can determine are listed, and an unexpected shape returns nothing:
-// this is a tightening for the ordinary case, not a place to guess.
-func buildOutputPaths(op *ShellOperation) []string {
-	if lastPathSegment(op.Executable.Value) != "go" || firstOperand(op) != "build" {
-		return nil
+// buildWritePaths returns the paths a build or test command names for its own
+// output. A redirect is recorded elsewhere on the operation, but a flag names a
+// file the command rewrites inside the checkout, and D2 admits those only where
+// the repository ignores them. An unresolvable value reports unknown rather
+// than being skipped, so the caller refuses instead of guessing.
+func buildWritePaths(op *ShellOperation) (paths []string, unknown bool) {
+	if lastPathSegment(op.Executable.Value) != "go" {
+		return nil, false
 	}
-	// `-o <path>` writes wherever it says; anything else about the invocation
-	// than the plain single-package form is left alone.
-	for _, f := range op.Flags {
-		if f.Name == "-o" || f.Name == "--output" {
-			return nil
+	switch firstOperand(op) {
+	case "build":
+		if values, bad := argvFlagValues(op, "o", "output"); len(values) > 0 || bad {
+			return values, bad
 		}
+		// Without an output flag go writes the last package's binary into the
+		// operation's directory. Anything but the plain single-package form is
+		// left alone rather than guessed at.
+		pkgs := op.Operands[1:]
+		if len(pkgs) != 1 || !pkgs[0].Known {
+			return nil, false
+		}
+		name := lastPathSegment(pkgs[0].Value)
+		if strings.ContainsAny(pkgs[0].Value, "*?[") || name == "" || name == "." {
+			return nil, false
+		}
+		return []string{name}, false
+	case "test":
+		// Profiles and a cross-compiled binary are files, not caches.
+		return argvFlagValues(op, "o", "coverprofile", "cpuprofile", "memprofile", "blockprofile", "mutexprofile", "trace")
 	}
-	pkgs := op.Operands[1:]
-	if len(pkgs) != 1 || !pkgs[0].Known {
+	return nil, false
+}
+
+// argvFlagValues reads one flag's values from an operation's argv, in both the
+// "=value" and the space-separated spelling. A value it cannot read reports
+// unknown: a flag that names where a command writes must never be skipped,
+// because being in the struct is not the same as being checked.
+func argvFlagValues(op *ShellOperation, names ...string) (values []string, unknown bool) {
+	wanted := make(map[string]bool, len(names))
+	for _, name := range names {
+		wanted[name] = true
+	}
+	for i := 0; i < len(op.Argv); i++ {
+		w := op.Argv[i]
+		if !w.Known || len(w.Value) < 2 || w.Value[0] != '-' || w.Value == "--" {
+			continue
+		}
+		name, value, hasValue := strings.Cut(strings.TrimLeft(w.Value, "-"), "=")
+		if !wanted[name] {
+			continue
+		}
+		if hasValue {
+			if value == "" {
+				unknown = true
+				continue
+			}
+			values = append(values, value)
+			continue
+		}
+		if i+1 >= len(op.Argv) || !op.Argv[i+1].Known || op.Argv[i+1].Value == "" {
+			unknown = true
+			continue
+		}
+		values = append(values, op.Argv[i+1].Value)
+		i++
+	}
+	return values, unknown
+}
+
+// inCheckoutArtifactPaths returns the paths a build or test command rewrites
+// inside the checkout itself: the artifact directory and reports a toolchain
+// keeps beside the manifest it runs for. D2 admits those only when the
+// repository ignores them, since a write to an ignored path cannot change what
+// `git status` reports. A command whose manifest is not found claims nothing:
+// it cannot run for a package, so it cannot write that package's artifacts.
+func inCheckoutArtifactPaths(in Input, op *ShellOperation) []string {
+	var marker string
+	var rel []string
+	switch lastPathSegment(op.Executable.Value) {
+	case "flutter":
+		marker = "pubspec.yaml"
+		rel = []string{".dart_tool"}
+		switch firstOperand(op) {
+		case "build":
+			rel = append(rel, "build")
+		case "test":
+			if hasFlag(op, "--coverage") {
+				rel = append(rel, filepath.Join("coverage", "lcov.info"))
+			}
+		}
+	case "cargo":
+		marker = "Cargo.toml"
+		rel = []string{"target"}
+	default:
 		return nil
 	}
-	name := lastPathSegment(pkgs[0].Value)
-	if strings.ContainsAny(pkgs[0].Value, "*?[") || name == "" || name == "." {
+	root := packageRootFor(in, op, marker)
+	if root == "" {
 		return nil
 	}
-	return []string{name}
+	paths := make([]string, 0, len(rel))
+	for _, name := range rel {
+		paths = append(paths, filepath.Join(root, name))
+	}
+	return paths
+}
+
+// packageRootFor returns the directory of the package a command runs for: the
+// nearest ancestor of the directory it runs in that holds marker, never above
+// the workspace root. An empty result means the command has no package here.
+func packageRootFor(in Input, op *ShellOperation, marker string) string {
+	if in.Shell == nil || in.WorkspaceRoot == "" {
+		return ""
+	}
+	root, err := pathutil.ResolveAbsolute(in.WorkspaceRoot)
+	if err != nil {
+		root = filepath.Clean(in.WorkspaceRoot)
+	}
+	dir := in.Shell.Input.Dir
+	if len(op.Directories) > 0 {
+		dir = op.Directories[0]
+	}
+	if dir == "" {
+		return ""
+	}
+	if resolved, rerr := pathutil.ResolveAbsolute(dir); rerr == nil {
+		dir = resolved
+	}
+	for isWithinRoot(dir, root) {
+		if _, serr := os.Stat(filepath.Join(dir, marker)); serr == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+	return ""
 }
 
 // pathIgnoredByRepo reports whether a resolved path inside the workspace is
@@ -313,6 +435,17 @@ func pathIgnoredByRepo(workspaceRoot, path string) bool {
 			continue
 		}
 		stack.Push(strings.Join(parts[:i+1], "/"), nested)
+	}
+	// Every prefix is read as a directory, the path itself included: a
+	// directory-only pattern (`build/`, `.dart_tool/`) ignores the directory
+	// and therefore everything a check writes inside it, and a build command
+	// creates directories rather than files. A file that shares a name with a
+	// directory-only pattern is read as ignored too; the alternative is
+	// refusing paths the repository plainly ignores.
+	for i := range parts {
+		if stack.Match(strings.Join(parts[:i+1], "/"), true) {
+			return true
+		}
 	}
 	return stack.Match(relSlash, false)
 }

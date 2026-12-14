@@ -192,7 +192,8 @@ import '../model/support.dart'
         factoryItem,
         factoryRound,
         factoryWorker;
-import '../ui/floor/rack_fixture.dart' show partnerWaitFloor;
+import '../ui/floor/rack_fixture.dart'
+    show busyRackFloor, manyParkedRackFloor, partnerWaitFloor;
 import 'floor_list.dart' show factoryStatusOf, floorGroupsOf;
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
@@ -2221,6 +2222,62 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorWith(partnerWaitFloor(now: shellNow), state: kind),
+    },
+  ),
+  // The worker rack folds (the rack's collapse): one summary line by default,
+  // the running workers and lanes when opened, and the parked sessions in a
+  // group of their own that is closed until it is opened.
+  ScreenCase(
+    name: 'floor · worker rack (collapsed)',
+    ready: () => _floorWith(manyParkedRackFloor(now: shellNow)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(manyParkedRackFloor(now: shellNow), state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · worker rack (expanded)',
+    ready: () => _floorWith(
+      busyRackFloor(now: shellNow),
+      foldOverrides: const {'rack': false},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(
+          busyRackFloor(now: shellNow),
+          state: kind,
+          foldOverrides: const {'rack': false},
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · worker rack (many parked)',
+    ready: () => _floorWith(
+      manyParkedRackFloor(now: shellNow),
+      foldOverrides: const {'rack': false},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(
+          manyParkedRackFloor(now: shellNow),
+          state: kind,
+          foldOverrides: const {'rack': false},
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · worker rack (parked group opened)',
+    ready: () => _floorWith(
+      manyParkedRackFloor(now: shellNow),
+      foldOverrides: const {'rack': false, 'rack:parked': false},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(
+          manyParkedRackFloor(now: shellNow),
+          state: kind,
+          foldOverrides: const {'rack': false, 'rack:parked': false},
+        ),
     },
   ),
   // The attention list (floor-attention D3): every item grouped by who has the
@@ -5764,10 +5821,12 @@ Widget _floorWith(
   FloorModel model, {
   StateKind? state,
   Set<String> openChildren = const {},
+  Map<String, bool>? foldOverrides,
 }) => FloorScreen(
   model: model,
   now: shellNow,
   groups: floorGroupsOf(model, shellNow),
+  foldOverrides: foldOverrides,
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,
   openChildren: openChildren,

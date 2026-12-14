@@ -5,7 +5,8 @@ import '../../model/dag_model.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/overview_model.dart' show HostCapacity;
-import '../../model/rack_model.dart' show RackChildTint, RackSlot;
+import '../../model/rack_model.dart'
+    show RackChildTint, RackSlot, parkedGroupKey, rackFolded, workerRackKey;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
@@ -167,6 +168,13 @@ class _FloorScreenState extends State<FloorScreen> {
   }
 
   static String _openKey(String host, String agentId) => '$host/$agentId';
+
+  /// Which parts of the worker rack are folded: closed until a person opens
+  /// them, and kept in the same choices the attention list's groups are.
+  Set<String> get _rackFolded => {
+    for (final key in [workerRackKey, parkedGroupKey])
+      if (rackFolded(_foldOverrides, key)) key,
+  };
 
   /// What the floor draws now, for the sheet an order opens: a sheet lives in
   /// the navigator's overlay, outside this screen's subtree, so it cannot
@@ -1005,7 +1013,12 @@ class _FloorScreenState extends State<FloorScreen> {
 
   Widget _workerRack(FloorModel model, {bool openSheet = false}) {
     return WorkerRack(
-      label: model.lanes.isEmpty ? 'Workers' : 'Lanes & workers',
+      label: 'Workers',
+      summary: model.rackSummary.line,
+      open: !_rackFolded.contains(workerRackKey),
+      onToggle: () => _toggleGroup(workerRackKey, _rackFolded),
+      parkedOpen: !_rackFolded.contains(parkedGroupKey),
+      onToggleParked: () => _toggleGroup(parkedGroupKey, _rackFolded),
       hint: 'Click a worker to inspect transcript or copy TUI command',
       slots: [
         // One slot per lane, filled by the order holding it or left empty, so
@@ -1013,6 +1026,7 @@ class _FloorScreenState extends State<FloorScreen> {
         for (final lane in model.lanes)
           RackSlotData(
             slotCode: 'L${lane.number}',
+            lane: true,
             host: lane.host,
             role: lane.filled ? (lane.title ?? lane.itemID!) : 'Empty',
             detail: 'Lane ${lane.number}',
@@ -1029,11 +1043,13 @@ class _FloorScreenState extends State<FloorScreen> {
           RackSlotData(
             slotCode: slot.slotCode,
             host: slot.host,
-            // A parked worker says so in its own words: the idle dot is the
-            // same as an empty lane's, and the role is what tells them apart.
-            role: slot.parked ? '${slot.role} · parked' : slot.role,
+            role: slot.role,
             detail: slot.detail,
-            status: _status(slot.status),
+            parked: slot.parked,
+            // A parked worker's item may wait on the person, which its dot says.
+            status: slot.parked && slot.itemNeedsYou
+                ? Status.needsYou
+                : _status(slot.status),
             tooltip: _slotTooltip(slot),
             summary: slot.summary,
             route: slot.route,

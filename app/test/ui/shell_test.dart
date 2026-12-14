@@ -1,3 +1,6 @@
+import 'package:marshal_app/src/model/floor_list_model.dart'
+    show floorFoldedPreference, floorFoldedValue;
+
 import 'dart:async';
 
 import 'package:flutter/services.dart'
@@ -2324,6 +2327,9 @@ void main() {
             store: fixture.store,
             inbox: inboxModel,
             factory: factoryStore,
+            readPreference: (key) => key == floorFoldedPreference
+                ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
+                : null,
             threadStore: (thread) {
               sessionReads?.add(thread.id);
               return _emptyStore(thread.id);
@@ -2429,7 +2435,7 @@ void main() {
         await tester.tap(
           find.descendant(
             of: find.byType(WorkerRack),
-            matching: find.text('Implementer · parked'),
+            matching: find.text('Implementer'),
           ),
         );
         await tester.pump();
@@ -2462,7 +2468,7 @@ void main() {
         await tester.tap(
           find.descendant(
             of: find.byType(WorkerRack),
-            matching: find.text('Implementer · parked'),
+            matching: find.text('Implementer'),
           ),
         );
         await tester.pump();

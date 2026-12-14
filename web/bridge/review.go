@@ -164,6 +164,9 @@ func (f *Fleet) RecentPrompts(project string, limit int) []string {
 }
 
 func (s *Server) listReviewComments(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	id := r.PathValue("id")
 	if _, ok := s.fleet.ws.Agent(id); !ok {
 		writeErr(w, fmt.Errorf("%w: agent %s", ErrUnknownAgent, id))
@@ -173,6 +176,9 @@ func (s *Server) listReviewComments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) addReviewComment(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	var body ReviewCommentRequest
 	if !decodeJSON(w, r, &body) {
 		return
@@ -188,6 +194,9 @@ func (s *Server) addReviewComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resolveReviewComment(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	id := r.PathValue("id")
 	if _, ok := s.fleet.ws.Agent(id); !ok {
 		writeErr(w, fmt.Errorf("%w: agent %s", ErrUnknownAgent, id))
@@ -201,6 +210,9 @@ func (s *Server) resolveReviewComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recentPrompts(w http.ResponseWriter, r *http.Request) {
+	if !s.requireFleet(w) {
+		return
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	writeJSON(w, http.StatusOK, contract.RecentPrompts{Prompts: s.fleet.RecentPrompts(r.URL.Query().Get("project"), limit)})
 }

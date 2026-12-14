@@ -1,12 +1,14 @@
 import '../../model/dag_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/floor_model.dart';
+import '../../model/inbox_model.dart' as model show Ask;
 import '../../model/model_choices.dart';
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
 import '../factory/item_asks.dart';
 import '../factory/recovery_form.dart' show RecoveryChoice;
+import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 
 /// Contextual right-hand Station Inspector drawer for a selected work order
@@ -21,6 +23,8 @@ class FloorInspector extends StatefulWidget {
     this.models = const [],
     this.conflict,
     this.outcome,
+    this.workerAsk,
+    this.onAnswerWorkerAsk,
     this.onAttachTui,
     this.onOpenTranscript,
     this.onApprove,
@@ -48,6 +52,17 @@ class FloorInspector extends StatefulWidget {
   /// What a command the bridge took but that changed nothing said
   /// (factory-legibility D5), or null when the item moved.
   final String? outcome;
+
+  /// The request the order's worker is parked on, as the ask a person answers
+  /// (the queue's `ask`, projected by the inbox). Null when the worker asks
+  /// nothing; the card is drawn only when this and the order's own
+  /// [FloorOrderSummary.workerAsk] both name one.
+  final model.Ask? workerAsk;
+
+  /// Posts an answer to [workerAsk], the way the inbox posts one: its own
+  /// sending and failure states are the ask's, so the card says what the bridge
+  /// said.
+  final AnswerAsk? onAnswerWorkerAsk;
   final void Function(String command)? onAttachTui;
   final VoidCallback? onOpenTranscript;
   final Future<void> Function()? onApprove;
@@ -161,6 +176,10 @@ class _FloorInspectorState extends State<FloorInspector> {
                 endWord: itemView?.endWord,
               ),
               const SizedBox(height: Space.s16),
+              if (widget.workerAsk != null && order.workerAsk != null) ...[
+                _workerAsk(e, order.workerAsk!.role ?? '', widget.workerAsk!),
+                const SizedBox(height: Space.s16),
+              ],
               if (itemView != null &&
                   (itemView.asks.isNotEmpty ||
                       itemView.completionReceipt != null ||
@@ -317,6 +336,32 @@ class _FloorInspectorState extends State<FloorInspector> {
           ],
         );
       },
+    );
+  }
+
+  /// What the order's worker is waiting on: who asks, then the inbox's own card
+  /// for the request, so an approval or a question is answered here as it is
+  /// there.
+  Widget _workerAsk(Ember e, String role, model.Ask ask) {
+    return Column(
+      key: const ValueKey('floor-worker-ask'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: Space.s4),
+          child: Text(
+            '${roleWords(role.trim())} is waiting on you',
+            style: e.small.tint(e.muted),
+          ),
+        ),
+        const SizedBox(height: Space.s4),
+        AnswerableAsk(
+          ask: ask,
+          placement: AskPlacement.thread,
+          now: widget.now,
+          onAnswer: widget.onAnswerWorkerAsk,
+        ),
+      ],
     );
   }
 

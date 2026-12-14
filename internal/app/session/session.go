@@ -753,6 +753,25 @@ func (s *State) BeginGeneration(id string, seq int, seedDigest string) {
 	}
 }
 
+// RestoreGeneration restores the active generation metadata loaded from
+// SQLite on session resume. Unlike BeginGeneration it takes the boundary from
+// the caller rather than deriving it from the current leaf: the messages were
+// loaded from the database AFTER the generation row was written, so advancing
+// the boundary past them would drop the whole transcript from the replay.
+//
+// startMsgID is the id of the last message written strictly before the
+// generation started, or 0 when the generation spans the whole transcript.
+func (s *State) RestoreGeneration(genID string, seq int, seedDigest string, startMsgID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.generation = GenerationInfo{
+		ID:         genID,
+		Seq:        seq,
+		SeedDigest: seedDigest,
+		StartMsgID: startMsgID,
+	}
+}
+
 // Generation returns the stored generation boundary.
 func (s *State) Generation() GenerationInfo {
 	s.mu.Lock()

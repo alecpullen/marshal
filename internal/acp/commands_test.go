@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"marshal/internal/acpwire"
@@ -263,5 +264,58 @@ func TestCommandManagerCommandRejectsPromptBodyOnly(t *testing.T) {
 	_, err := mgr.Command(context.Background(), raw)
 	if err == nil {
 		t.Fatal("Command(someplugincmd): got nil error, want an error (prompt-body command has no headless handler)")
+	}
+}
+
+// TestCommandManagerCommandRefusalsCarryTheirOwnCode pins that a command this
+// session will not run over ACP answers with commandRefused, names why in the
+// refusal's data, and keeps its sentence through wireError. It used to answer
+// methodNotFound, whose text the wire strips (F-SEC-37), so a client could only
+// report the whole feature as missing.
+func TestCommandManagerCommandRefusalsCarryTheirOwnCode(t *testing.T) {
+	reg := newTestCommandRegistry(t)
+	mgr := NewCommandManager(CommandManagerConfig{
+		Lookup: func(sessionID string) (*CommandRuntime, bool) {
+			return &CommandRuntime{State: &session.State{}, Registry: reg}, true
+		},
+		HasActive: func(sessionID string) bool { return false },
+	})
+
+	cases := []struct {
+		name       string
+		wantReason string
+		wantWords  string
+	}{
+		{"does-not-exist", CommandRefusedUnknown, "no command of that name"},
+		{"settings", CommandRefusedTUIOnly, "that command runs only in the terminal"},
+		{"someplugincmd", CommandRefusedPrompt, "that command is a prompt: send its body with session/prompt instead"},
+	}
+	for _, tc := range cases {
+		raw, _ := json.Marshal(CommandParams{SessionID: "sess_1", Name: tc.name})
+		_, err := mgr.Command(context.Background(), raw)
+		var rpc *jsonRPCError
+		if !errors.As(err, &rpc) {
+			t.Fatalf("%s: err = %v, want a JSON-RPC error", tc.name, err)
+		}
+		if rpc.Code != commandRefused {
+			t.Fatalf("%s: code = %d, want %d", tc.name, rpc.Code, commandRefused)
+		}
+		if rpc.Message != tc.wantWords {
+			t.Errorf("%s: message = %q, want %q", tc.name, rpc.Message, tc.wantWords)
+		}
+		var data struct {
+			Reason string `json:"reason"`
+		}
+		if jsonErr := json.Unmarshal(rpc.Data, &data); jsonErr != nil {
+			t.Fatalf("%s: refusal data = %s, want a reason", tc.name, rpc.Data)
+		}
+		if data.Reason != tc.wantReason {
+			t.Errorf("%s: reason = %q, want %q", tc.name, data.Reason, tc.wantReason)
+		}
+		// The caller reads the sentence, not "server error": the refusal names
+		// no client input, so the wire keeps it whole.
+		if got := wireError(err); got != tc.wantWords {
+			t.Errorf("%s: wireError = %q, want %q", tc.name, got, tc.wantWords)
+		}
 	}
 }

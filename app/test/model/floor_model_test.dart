@@ -708,7 +708,7 @@ void main() {
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'GitHub');
+      expect(rows.single.name, 'Forge');
       expect(rows.single.value, 'paused');
       expect(
         rows.single.description,
@@ -970,6 +970,37 @@ void main() {
 
     test('an empty floor says so', () {
       expect(attentionLine(const []), 'Nothing on the floor');
+    });
+  });
+
+  group('how an order left the floor', () {
+    test('a discarded draft was thrown away, not closed', () {
+      final item = factoryItem(id: 'item-8', state: 'discarded');
+
+      // A discarded draft never ran and has no pull request, so "closed" would
+      // name the wrong ending: it was discarded (factory-authoring 1 D1).
+      expect(
+        departureWords('item-8', item),
+        'item-8 was discarded and left the floor',
+      );
+    });
+
+    test('a stopped order says it stopped', () {
+      final item = factoryItem(id: 'item-8', state: 'stopped');
+
+      expect(
+        departureWords('item-8', item),
+        'item-8 stopped and left the floor',
+      );
+    });
+
+    test('an order the model never saw is only said to be gone', () {
+      // The floor filtered it out or the bridge stopped reporting it: there is
+      // no ending to name, so the line claims only what is known.
+      expect(
+        departureWords('item-8', null),
+        'item-8 is no longer on the floor',
+      );
     });
   });
 }

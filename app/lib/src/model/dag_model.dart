@@ -412,7 +412,9 @@ ThreadStatus _prNodeStatus({
   }
 
   if (pr.draft) {
-    if (item.state == 'stopped' || item.state == 'closed') {
+    if (item.state == 'stopped' ||
+        item.state == 'closed' ||
+        item.state == 'discarded') {
       return ThreadStatus.idle;
     }
     return ThreadStatus.running;

@@ -131,6 +131,27 @@ func (db *DB) ArchiveTurns(generationID string, turns []ArchivedTurn, blobThresh
 	return nil
 }
 
+// NextArchivedTurnSeq returns the archive sequence a generation's next archived
+// message must take: one past the highest turn_seq it already stores, or 0 for
+// a generation with no archived turns.
+//
+// A resumed generation continues from here rather than restarting at 0.
+// generation_turns has no uniqueness on (generation_id, turn_seq) and
+// TurnsForGeneration orders by turn_seq alone, so a resumed controller that
+// restarted its numbering would interleave new turns with stored ones and
+// report them in the wrong order.
+func (db *DB) NextArchivedTurnSeq(generationID string) (int, error) {
+	var next int
+	err := db.sqlDB.QueryRow(
+		`SELECT COALESCE(MAX(turn_seq), -1) + 1 FROM generation_turns WHERE generation_id = ?`,
+		generationID,
+	).Scan(&next)
+	if err != nil {
+		return 0, fmt.Errorf("next archived turn seq: %w", err)
+	}
+	return next, nil
+}
+
 // TurnsForGeneration returns archived turns for a generation, resolving blob
 // refs transparently.
 func (db *DB) TurnsForGeneration(generationID string) ([]ArchivedTurn, error) {

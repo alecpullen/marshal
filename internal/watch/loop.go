@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"marshal/internal/pubsub"
+	"marshal/internal/tools/native"
 )
 
 // sourceSampler dispatches to the real per-source sampler based on the
@@ -52,17 +55,33 @@ func (m *Manager) runPollWatch(w *watch) {
 	}
 }
 
-// runJobWatch is the event-driven loop for job sources. It does one
-// synchronous state check at goroutine start (so a job already finished at
-// registration fires deterministically), then subscribes to the job event
-// stream and fires when the watched job reaches a terminal state.
+// runJobWatch is the event-driven loop for job sources. It subscribes to the
+// job event stream FIRST, then does one synchronous state check (so a job
+// already finished at registration fires deterministically), then fires when
+// the watched job reaches a terminal state.
+//
+// The order matters: a job that reaches a terminal state between the check and
+// the subscription would be invisible to both — the check saw it running, and
+// the event was published before there was a subscriber. Subscribing first
+// buffers that transition on the channel, so the loop's first receive delivers
+// it. Subscribing also before the no-subscription early return keeps the two
+// paths shaped the same for a caller that wires nothing.
 func (m *Manager) runJobWatch(w *watch) {
+	var ch <-chan pubsub.Event[native.JobEvent]
+	if m.deps.SubscribeJobs != nil {
+		var unsubscribe func()
+		ch, unsubscribe = m.deps.SubscribeJobs(w.ctx)
+		if unsubscribe != nil {
+			defer unsubscribe()
+		}
+	}
+
 	// Synchronous initial check: if the job is already terminal, fire
 	// immediately and exit.
 	if m.checkJobTerminal(w) {
 		return
 	}
-	if m.deps.SubscribeJobs == nil {
+	if ch == nil {
 		// No subscription configured; just wait for shutdown (mirrors the
 		// task-1 behavior so a bare job watch is inert, not erroring).
 		select {
@@ -70,10 +89,6 @@ func (m *Manager) runJobWatch(w *watch) {
 		case <-w.ctx.Done():
 		}
 		return
-	}
-	ch, unsubscribe := m.deps.SubscribeJobs(w.ctx)
-	if unsubscribe != nil {
-		defer unsubscribe()
 	}
 	for {
 		select {

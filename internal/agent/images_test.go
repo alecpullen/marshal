@@ -1,13 +1,77 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"marshal/internal/agent/agenttest"
+	"marshal/internal/app/config"
 	"marshal/internal/imagepayload"
+	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
+	"marshal/internal/tools/policy"
 	"marshal/internal/tools/registry"
 )
+
+// TestVisionRefusalDoesNotPersistOrphanedImageTurn pins the ordering of the
+// pre-turn image refusal. The refusal is decided from the resolved route, and it
+// must be decided BEFORE the goal is published: publishing first left the
+// refused user message — and its images — in the transcript, where every later
+// turn replayed a request the model never saw.
+func TestVisionRefusalDoesNotPersistOrphanedImageTurn(t *testing.T) {
+	state := newTestState(t)
+	p := &agenttest.ScriptedProvider{Responses: []string{"hello"}}
+	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	// A resolved route whose preset has vision off is what the refusal names.
+	r.RouteResolver = &staticResolver{route: routing.Route{
+		Preset: routing.ModelSpec{Provider: "test", Model: "blind-model"},
+	}}
+
+	_, err := r.RunTaskWithImages(context.Background(), "look at this screenshot",
+		[]schema.ImageRef{{Hash: "abcdef0123456789", MIME: "image/png"}})
+	if err == nil {
+		t.Fatal("want the image refusal, got nil")
+	}
+	if !strings.Contains(err.Error(), "blind-model") {
+		t.Fatalf("refusal = %v, want it to name the model", err)
+	}
+	for _, m := range state.Messages() {
+		if len(m.Images) > 0 {
+			t.Fatalf("the refused image turn was persisted: %+v", m)
+		}
+	}
+	if p.Calls != 0 {
+		t.Fatalf("provider calls = %d, want 0 (the turn was refused before any request)", p.Calls)
+	}
+}
+
+// TestMidTurnVisionRejectionLatchesVisionOffForRemainingSteps pins the latch a
+// mid-turn vision rejection must leave behind. The images that triggered the
+// refusal are still on the wire (this turn's tool results, a later screenshot),
+// so without the latch every later step re-sends them, re-pays the refusal and
+// re-runs the text-only retry. The retry itself must carry no images.
+func TestMidTurnVisionRejectionLatchesVisionOffForRemainingSteps(t *testing.T) {
+	p := &visionFailProvider{name: "vision-fake", errs: []error{visionRejectionErr()}}
+	r, _, _ := visionRunner(t, p)
+
+	res, err := r.chatOnce(context.Background(), p, "vision-model", imageMessages(), nil, false)
+	if err != nil {
+		t.Fatalf("chatOnce err = %v, want the text-only retry to succeed", err)
+	}
+	if !strings.Contains(res.Text, "hello") {
+		t.Fatalf("res.Text = %q, want the retried answer", res.Text)
+	}
+	if !r.turnRequestOptions.visionOff {
+		t.Fatal("a mid-turn vision rejection did not latch visionOff")
+	}
+	if len(p.reqs) < 2 {
+		t.Fatalf("requests = %d, want the image request and its text-only retry", len(p.reqs))
+	}
+	if carriesImages(p.reqs[1].Messages) {
+		t.Fatal("the text-only retry still carried images")
+	}
+}
 
 // imgRef builds an ImageRef for the tests below. The hash is padded so
 // shortHash's 8-character truncation is observable, and the MIME is the

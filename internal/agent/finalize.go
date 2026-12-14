@@ -137,7 +137,7 @@ func (r *Runner) finalize(ctx context.Context, p provider.Provider, model string
 			if attempt < maxFinalizeAttempts-1 {
 				r.noteReplayedReasoning(res.Reasoning)
 				final = append(final,
-					schema.ChatMessage{Role: schema.RoleAssistant, Content: raw, Reasoning: res.Reasoning},
+					schema.ChatMessage{Role: schema.RoleAssistant, Content: finalizeAssistantContent(raw), Reasoning: res.Reasoning},
 					schema.ChatMessage{Role: schema.RoleSystem, Content: nativeFinalizeEmptyResponsePrompt},
 				)
 			}
@@ -158,7 +158,7 @@ func (r *Runner) finalize(ctx context.Context, p provider.Provider, model string
 			}
 			r.noteReplayedReasoning(res.Reasoning)
 			final = append(final,
-				schema.ChatMessage{Role: schema.RoleAssistant, Content: raw, Reasoning: res.Reasoning},
+				schema.ChatMessage{Role: schema.RoleAssistant, Content: finalizeAssistantContent(raw), Reasoning: res.Reasoning},
 				schema.ChatMessage{Role: schema.RoleSystem, Content: correction},
 			)
 		}
@@ -181,6 +181,20 @@ func (r *Runner) finalize(ctx context.Context, p provider.Provider, model string
 		return task, session.ErrSendNow
 	}
 	return task, nil
+}
+
+// finalizeAssistantContent is what a finalize retry records as the model's
+// assistant turn. A model that returned nothing (all output went to the
+// reasoning channel, or the provider sent an empty delta) must not be replayed
+// as an EMPTY assistant message: several providers — Kimi's coding endpoint is
+// the confirmed one — reject the next request with "message with role
+// 'assistant' must not be empty", which turns a finalize retry into a failed
+// turn. The placeholder keeps the message structurally valid.
+func finalizeAssistantContent(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return emptyModelResponsePlaceholder
+	}
+	return raw
 }
 
 // extractUsefulProse tries to parse raw as a JSON action envelope. For any

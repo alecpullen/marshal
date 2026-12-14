@@ -80,8 +80,15 @@ func (g *gzipResponseWriter) decide(status int) {
 		h.Add("Vary", "Accept-Encoding")
 	}
 	switch {
-	case status < 200, status == http.StatusNoContent, status == http.StatusNotModified,
-		status == http.StatusPartialContent:
+	case status == http.StatusNotModified:
+		// A 304 has no body to compress, but its validator must be the one the
+		// full answer sends: that answer's ETag is weakened below, and the
+		// client revalidates with whichever it last saw.
+		if etag := h.Get("ETag"); etag != "" && !strings.HasPrefix(etag, "W/") && jsonContentType(h.Get("Content-Type")) {
+			h.Set("ETag", "W/"+etag)
+		}
+		return
+	case status < 200, status == http.StatusNoContent, status == http.StatusPartialContent:
 		return
 	case h.Get("Content-Encoding") != "" || !jsonContentType(h.Get("Content-Type")):
 		return

@@ -100,6 +100,7 @@ const turnEffectKinds = {'spawn', 'resume', 'implement', 'review'};
 /// person has to decide about (factory reliability, finding 3).
 bool runActiveOfItem(FactoryItem item) {
   if (item.state == 'draft' ||
+      item.state == 'discarded' ||
       item.state == 'closed' ||
       item.state == 'stopped') {
     return false;

@@ -36,6 +36,12 @@ const (
 	PhaseAgentFallback = "agent fallback"
 )
 
+// branchLevelGateTitle names the gate opened for the final branch review.
+// A branch-level gate is reported as task 0 (the branch review resumes there,
+// not at any task), so without a title of its own the surfaces that name the
+// asking task would render "Task 0".
+const branchLevelGateTitle = "branch review"
+
 // ErrHumanGateRequired is returned by Run when the controller needs the
 // human to answer a subagent's question. The caller renders the question,
 // collects the answer, calls Answer, and calls Run again; the controller
@@ -796,6 +802,12 @@ func (c *Controller) openGate(taskN int, question string) error {
 // report. openGate remains for callers with no report in hand.
 func (c *Controller) openGateWithContext(taskN int, question string, report ImplementerReport) error {
 	c.gateTaskTitle = ""
+	// Task 0 is the branch-level gate: a plan's tasks are numbered from 1,
+	// so no task can match and the title would stay empty, leaving the UI to
+	// name the asking task as "Task 0". Give it a subject of its own.
+	if taskN == 0 {
+		c.gateTaskTitle = branchLevelGateTitle
+	}
 	for _, t := range c.Plan.Tasks {
 		if t.N == taskN {
 			c.gateTaskTitle = t.Title
@@ -810,8 +822,9 @@ func (c *Controller) openGateWithContext(taskN int, question string, report Impl
 func (c *Controller) Question() string { return c.pendingQuestion }
 
 // QuestionContext returns the asking task's title and the implementer's
-// report for the open gate. Both are empty when there is no gate or when
-// the gate is branch-level rather than task-level.
+// report for the open gate. Both are empty only when there is no gate: a
+// branch-level gate reports branchLevelGateTitle as its title and the branch
+// reviewer's report as its report, since it has no plan task to name.
 func (c *Controller) QuestionContext() (string, string) {
 	return c.gateTaskTitle, c.gateReport
 }
@@ -1116,6 +1129,11 @@ func (c *Controller) Run(ctx context.Context) error {
 			cancel()
 		}
 	}
+	// Run is re-entered after every human gate, and each entry wraps the
+	// callback again. Without restoring the previous value on the way out,
+	// resume k would chain k wrappers and charge every subagent's usage k
+	// times, exhausting the budget on a run with a handful of gates.
+	defer func() { c.Dispatch.OnTokens = prevOnTokens }()
 	// Initialize run store if not already set (recovery sets it).
 	if c.RunStore == nil {
 		c.RunStore = NewRunStore(c.Paths)
@@ -1240,6 +1258,12 @@ func (c *Controller) Run(ctx context.Context) error {
 	if c.RunStore != nil {
 		cps, _ := c.RunStore.Replay()
 		var last Checkpoint
+		// Usage only grows within a run, so the highest value any checkpoint
+		// recorded is the spend that must survive the resume. It cannot be
+		// read off `last`: Run appends a fresh run_started checkpoint before
+		// this replay, so `last` is always that checkpoint and always carries
+		// zero usage.
+		replayedTokens := 0
 		for _, cp := range cps {
 			if cp.Phase == "task_completed" && cp.TaskN > 0 {
 				// Validate the commit still exists on the branch, not just
@@ -1265,16 +1289,34 @@ func (c *Controller) Run(ctx context.Context) error {
 					}
 				}
 			}
+			if cp.TokensUsed > replayedTokens {
+				replayedTokens = cp.TokensUsed
+			}
 			c.lastSeq = cp.Seq
 			last = cp
 		}
 		// A gate is restored only when the run actually stopped at it — the
-		// last checkpoint is a blocked gate. If the run progressed past the
-		// gate (the answer was given and a later checkpoint was written), the
-		// gate must not be re-opened.
+		// last checkpoint is a blocked gate. That never holds today: Run
+		// appends a fresh run_started checkpoint above, before this replay,
+		// and Replay returns checkpoints in append order, so `last` is always
+		// that checkpoint, much as it always carries zero usage. This branch
+		// is therefore dead, and a run cancelled at a human gate loses its
+		// pending question on resume: it re-dispatches the incomplete work and
+		// asks again, spending what it already spent. The condition and its
+		// restore are kept as the shape a sequence-ordered replay would need.
+		// The usage restore below is deliberately order-insensitive so that it
+		// does not share this branch's fate.
 		if last.Phase == PhaseBlocked && last.GateQuestion != "" {
 			c.pendingQuestion = last.GateQuestion
 			c.nextTask = last.TaskN
+		}
+		// Replayed usage: this Controller is a fresh value on every resume, so
+		// UsageTokens starts at zero while the checkpoints remember what the
+		// run has already spent. Without this the budget restarts from scratch
+		// on each resume and a run that already exhausted its cap keeps
+		// dispatching.
+		if replayedTokens > c.UsageTokens {
+			c.UsageTokens = replayedTokens
 		}
 	}
 	// A restored human gate must be answered before any task runs.
@@ -1412,6 +1454,12 @@ func (c *Controller) branchReview(ctx context.Context) error {
 		WorkDir:        dir,
 		Reason:         "the final branch review requested changes before merge",
 		Findings:       findings,
+		// The answer resumes here, not at a task: Answer() cannot append it
+		// to a brief (there is no task 0 brief), and without it in the prompt
+		// the re-dispatched fixer would see the identical findings and ask
+		// the same question again, spending a review and a fixer per answer
+		// until the token budget ran out.
+		Answer: c.takeAnswer(),
 	})
 	if err != nil {
 		return err
@@ -1424,6 +1472,14 @@ func (c *Controller) branchReview(ctx context.Context) error {
 	report, err := c.implementWithRetry(ctx, 0, PhaseFixing, routing.RoleSDDImplementer, "branch review fix", fixPrompt)
 	if err != nil {
 		return fmt.Errorf("pipeline: branch review fixer: %w", err)
+	}
+	// A fixer that stops to ask has produced no fix: running the re-gate and
+	// the re-review against an unchanged branch would report the same
+	// findings and end the run with a plain error instead of the gate the
+	// human needs to answer. Match runTaskAgent and reviewTask and open the
+	// gate here, task-level 0 so the answer resumes at the branch review.
+	if report.NeedsHuman() {
+		return c.openGateWithContext(0, report.Question, report)
 	}
 	select {
 	case <-ctx.Done():

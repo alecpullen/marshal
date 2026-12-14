@@ -118,6 +118,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('StateMessage', _states()),
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
+        ..._section('SuggestionMenu', _suggestions()),
         ..._section('Sheet', [Box(child: _sheet(context))]),
         ..._section('Tip', [_tip(e)]),
         ..._section('Factory Floor', _factoryFloor(e)),
@@ -324,7 +325,7 @@ class _GalleryState extends State<Gallery> {
         tooltip: 'Projects and threads',
         onTap: () {},
       ),
-      const IconBtn(Glyphs.mic, tooltip: 'Talking it through is planned'),
+      const IconBtn(Glyphs.paperclip, tooltip: 'Attach a text file'),
     ]),
   ];
 
@@ -1181,6 +1182,27 @@ class _GalleryState extends State<Gallery> {
     ]),
   ];
 
+  /// The suggestion list a composer opens at the caret: some items, an empty
+  /// list, and one too long to show at once.
+  List<Widget> _suggestions() => [
+    _narrow(
+      Layout.sidebar,
+      SuggestionMenu(
+        items: const [
+          Suggestion(title: '/help', detail: 'Show the commands'),
+          Suggestion(title: '/review', detail: 'Review the working diff'),
+          Suggestion(title: '/model', detail: 'Change the model'),
+        ],
+        selected: 0,
+        onChoose: (_) {},
+      ),
+    ),
+    _narrow(
+      Layout.sidebar,
+      SuggestionMenu(items: const [], selected: 0, onChoose: (_) {}),
+    ),
+  ];
+
   /// The transcript rows (F3): what the user said, a step's header, its calls,
   /// the agent's words and output, the live row, and the field that drives it.
   List<Widget> _turnPrompts() => [
@@ -1554,8 +1576,21 @@ class _GalleryState extends State<Gallery> {
         DagEdgeData(from: 'ff-2', to: 'ff-3', status: Status.running),
       ],
     ),
+    // The rack closed: one line, which is what it is until it is opened.
+    const WorkerRack(
+      label: 'Workers',
+      summary: '8 of 8 lanes busy · 1 needs you · 4 running · 31 parked',
+      open: false,
+      onToggle: _noop,
+      slots: [],
+    ),
     WorkerRack(
       label: 'Workers',
+      summary: '2 of 3 lanes busy · 1 needs you · 1 running · 2 parked',
+      open: true,
+      onToggle: _noop,
+      parkedOpen: true,
+      onToggleParked: _noop,
       hint: 'Click a slot to open in TUI',
       slots: [
         RackSlotData(
@@ -1630,13 +1665,46 @@ class _GalleryState extends State<Gallery> {
           ],
         ),
         const RackSlotData(
-          slotCode: 'W3',
+          slotCode: 'L1',
           host: 'studio-box',
-          role: 'Reviewer · parked',
-          detail: 'WO-14 · Parked',
+          role: 'WO-12 · Rack collapse',
+          detail: 'Lane 1',
+          status: Status.running,
+          tooltip: 'Lane 1 · WO-12',
+          lane: true,
+          onTap: _noop,
+        ),
+        const RackSlotData(
+          slotCode: 'L2',
+          host: 'studio-box',
+          role: 'Empty',
+          detail: 'Lane 2',
           status: Status.idle,
-          tooltip: 'Parked: its session is saved',
-          summary: 'Parked · session saved',
+          stateWord: 'Free',
+          tooltip: 'Lane 2 · empty',
+          lane: true,
+        ),
+        // The parked group: a line each, the one whose item needs the person
+        // first, the status's word only on that one.
+        const RackSlotData(
+          slotCode: 'S03',
+          host: 'studio-box',
+          role: 'Reviewer',
+          detail: 'WO-14 · Decision',
+          status: Status.needsYou,
+          tooltip: 'Reviewer on studio-box · parked',
+          parked: true,
+          onTap: _noop,
+        ),
+        const RackSlotData(
+          slotCode: 'S04',
+          host: 'studio-box',
+          role: 'Implementer',
+          detail: 'WO-09 · Parked',
+          status: Status.idle,
+          tooltip: 'Implementer on studio-box · parked',
+          parked: true,
+          onTap: _noop,
         ),
       ],
     ),

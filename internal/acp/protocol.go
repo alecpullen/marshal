@@ -10,11 +10,18 @@ import (
 
 // JSON-RPC error codes.
 const (
-	parseError       = -32700
-	invalidRequest   = -32600
-	methodNotFound   = -32601
-	invalidParams    = -32602
-	internalError    = -32603
+	parseError     = -32700
+	invalidRequest = -32600
+	methodNotFound = -32601
+	invalidParams  = -32602
+	internalError  = -32603
+	// commandRefused is a command this session will not run through
+	// session/command — an unknown name, a prompt command, or a terminal-only
+	// one. It is deliberately not methodNotFound: "this agent has no
+	// session/command at all" and "this command cannot run over ACP" are
+	// different answers, and a client that reads the second as the first tells
+	// the person the feature is missing instead of what the session said.
+	commandRefused   = -32004
 	requestCancelled = -32800
 	serverError      = -32000
 )

@@ -310,6 +310,86 @@ void main() {
     expect(model.items.single.id, 'w2');
   });
 
+  test(
+    'a new webhook sends no id and adopts the id the bridge assigns',
+    () async {
+      // The bridge owns destination ids: blank() sends an empty id and
+      // notificationsPut fills it with newAgentID (web/bridge/notify.go), the
+      // same authority that names agents and push devices. A client-side
+      // host+counter would collide across clients, so the plan's step 2 id rule
+      // is recorded as void in the plan's Rulings.
+      expect(NotificationsModel.blank().id, isEmpty);
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/secrets': Response(
+          status: 200,
+          body: jsonEncode({'refs': []}),
+        ),
+        'PUT /api/notifications': configReply([
+          hook('bridge-chosen-id', 'https://hooks.example/new'),
+        ]),
+      });
+      final model = NotificationsModel(BridgeClient(transport));
+      addTearDown(model.dispose);
+      await model.load();
+
+      model.edit(NotificationsModel.blank());
+      model.change(
+        NotificationsModel.blank().copyWith(url: 'https://hooks.example/new'),
+      );
+      await model.save();
+
+      final sent =
+          ((bodyOf(transport, 'PUT', '/api/notifications') as Map)['webhooks']
+                  as List)
+              .cast<Map>();
+      expect(sent.single['id'], isEmpty, reason: 'the bridge assigns the id');
+      expect(model.items.single.id, 'bridge-chosen-id');
+    },
+  );
+
+  test('a new webhook posts every event by default', () {
+    final blank = NotificationsModel.blank();
+    // A new destination hears about everything until someone unticks it. The
+    // names are the bridge's own (`web/bridge/notify.go`, `notifyEvents`); a
+    // destination naming none would be stored and never posted to, which is
+    // why the save below refuses that.
+    expect(blank.events, [
+      'needs_you',
+      'run_finished',
+      'budget',
+      'automation',
+      'watch_fired',
+      'network_block',
+    ]);
+  });
+
+  test('a destination with no events cannot be saved', () async {
+    final model = NotificationsModel.fixture();
+    addTearDown(model.dispose);
+    model.edit(NotificationsModel.blank());
+    model.change(NotificationsModel.blank().copyWith(events: const []));
+
+    await model.save();
+
+    expect(model.saveState, SaveState.failed);
+    expect(
+      model.saveError,
+      'Choose at least one event, or remove the webhook.',
+    );
+    // Nothing was written, so no destination that hears nothing exists.
+    expect(model.items, isEmpty);
+  });
+
+  test('a webhook with no events says it receives nothing', () {
+    const row = NotifyRow(
+      id: 'w1',
+      url: 'https://hooks.example/one',
+      events: [],
+    );
+    expect(row.eventsLabel, 'No events: nothing is sent');
+  });
+
   group('a test delivery', () {
     test('records each target, and a failure never reads accepted', () async {
       final transport = Scripted({

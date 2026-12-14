@@ -432,4 +432,82 @@ void main() {
       );
     });
   });
+
+  testWidgets('a url refusal is drawn beside the address', (tester) async {
+    final transport = Scripted({
+      'GET /api/notifications': configReply([
+        hook('w1', 'https://hooks.example/one'),
+      ]),
+      'GET /api/secrets': const Response(status: 200, body: '{"refs":[]}'),
+      'PUT /api/notifications': const Response(
+        status: 400,
+        body:
+            '{"error":"bridge: invalid notification config: webhook 1: url '
+            'must be an http or https URL"}',
+      ),
+    });
+    final model = NotificationsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(tester, NotificationsSection(model: model));
+    await tester.tap(find.text('https://hooks.example/one'));
+    await tester.pumpAndSettle();
+    // An edit, so Save is offered; the canned answer refuses it.
+    await tester.tap(inSheet(find.text('Budget cap')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    // Once, under the URL field it names — not in the block above the whole
+    // edit.
+    final refusal = find.textContaining('url must be an http or https URL');
+    expect(refusal, findsOneWidget);
+    final at = tester.getTopLeft(refusal).dy;
+    expect(at, greaterThan(tester.getTopLeft(inSheet(find.text('URL'))).dy));
+    expect(at, lessThan(tester.getTopLeft(inSheet(find.text('EVENTS'))).dy));
+  });
+
+  testWidgets('an event refusal is drawn beside the events', (tester) async {
+    final transport = Scripted({
+      'GET /api/notifications': configReply([
+        hook('w1', 'https://hooks.example/one'),
+      ]),
+      'GET /api/secrets': const Response(status: 200, body: '{"refs":[]}'),
+      'PUT /api/notifications': const Response(
+        status: 400,
+        body:
+            '{"error":"bridge: invalid notification config: webhook 1: '
+            'unknown event \\"nope\\""}',
+      ),
+    });
+    final model = NotificationsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(tester, NotificationsSection(model: model));
+    await tester.tap(find.text('https://hooks.example/one'));
+    await tester.pumpAndSettle();
+    // An edit, so Save is offered; the canned answer refuses it.
+    await tester.tap(inSheet(find.text('Budget cap')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    final refusal = find.textContaining('unknown event');
+    expect(refusal, findsOneWidget);
+    // Under the events it names, above the note that follows them.
+    final at = tester.getTopLeft(refusal).dy;
+    expect(at, greaterThan(tester.getTopLeft(inSheet(find.text('EVENTS'))).dy));
+    expect(
+      at,
+      lessThan(
+        tester
+            .getTopLeft(
+              inSheet(find.textContaining('Only the events that are on')),
+            )
+            .dy,
+      ),
+    );
+  });
 }

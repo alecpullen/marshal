@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +20,171 @@ import (
 	"marshal/internal/tools/policy"
 	"marshal/internal/tools/registry"
 )
+
+// TestMaybeFinalizeOnStallSupportsSendNow pins that the doom-loop stall prompt is
+// a tool operation like any other: an accepted Send now cancels it as a steering
+// interruption rather than a failure, the repeat counts reset, and the turn
+// continues through its checkpoint to deliver the user's text and publish the
+// answer they asked for — never the salvage the prompt was offering.
+func TestMaybeFinalizeOnStallSupportsSendNow(t *testing.T) {
+	state := newTestState(t)
+	state.SetOperationInterrupt(nilSteeringHandler)
+
+	reg := registry.New()
+	registerInterruptTestTool(reg) // interrupt.test, read-only
+
+	const steerText = "stop looping and just report what you found"
+	// The same successful call, over and over: the identical-call ladder hard
+	// stalls at 12, which asks the user how to proceed.
+	responses := make([]string, 0, repeatHardStall+1)
+	for range repeatHardStall {
+		responses = append(responses, `{"rationale":"again","action":{"type":"tool_call","tool":"interrupt.test","args":{}}}`)
+	}
+	responses = append(responses, `{"rationale":"done","action":{"type":"final","content":"Reported after the stall prompt."}}`)
+	p := &agenttest.ScriptedProvider{Responses: responses}
+
+	r := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.EnableSteering = true
+	r.MaxToolIterations = 60
+	r.SetForceClass(string(ClassEdit))
+
+	type runResult struct {
+		task *Task
+		err  error
+	}
+	done := make(chan runResult, 1)
+	go func() {
+		task, err := r.RunTask(context.Background(), "loop forever")
+		done <- runResult{task, err}
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for state.PendingQuestion() == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the stall prompt never appeared")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	turnID := state.SteeringSnapshot().TurnID
+	if turnID == "" {
+		t.Fatal("no eligible steering turn was open for the stall prompt")
+	}
+	submitNow(t, state, turnID, "req-stall-steer", steerText)
+
+	var got runResult
+	select {
+	case got = <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("RunTask never returned after the stall prompt was interrupted")
+	}
+	if got.err != nil {
+		t.Fatalf("RunTask err = %v, want the turn to continue past the interrupted stall prompt", got.err)
+	}
+	if got.task == nil || got.task.Status != TaskStatusCompleted {
+		t.Fatalf("task = %+v, want a completed turn", got.task)
+	}
+	if got.task.SalvagedReason != "" {
+		t.Fatalf("SalvagedReason = %q, want none: the user's steering replaced the salvage", got.task.SalvagedReason)
+	}
+	if !strings.Contains(got.task.Summary, "Reported after the stall prompt.") {
+		t.Fatalf("Summary = %q, want the post-steering answer", got.task.Summary)
+	}
+	if state.PendingQuestion() != nil {
+		t.Fatal("the interrupted stall prompt was left pending")
+	}
+	// The steering reached the model in the same turn.
+	found := false
+	for _, req := range p.Requests {
+		for _, m := range req.Messages {
+			if strings.Contains(m.Content, steerText) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the steering never reached the model")
+	}
+}
+
+// TestEscCancelMidToolBatchSkipsRemainingToolsAndFailsTurn pins the mid-batch
+// abort. A turn cancelled while a tool batch is running (Esc) must launch
+// nothing further: the calls that had not started are settled with a
+// not-started result instead of being dispatched, so a synchronous handler with
+// an immediate side effect — exactly like file.write — cannot run on a context
+// the user has already stopped. The turn then ends through failTurn rather than
+// issuing another model request.
+func TestEscCancelMidToolBatchSkipsRemainingToolsAndFailsTurn(t *testing.T) {
+	state := gateState(t) // Act + Auto: no approval prompt can park the batch
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	marker := filepath.Join(t.TempDir(), "written-after-cancel.txt")
+	var secondRan atomic.Bool
+
+	reg := registry.New()
+	// Slot 0 cancels the turn while it runs; this is the user's Esc landing
+	// mid-batch.
+	if err := reg.Register(registry.Tool{
+		Name: "interrupt.cancel", Description: "cancels the turn",
+		Schema: json.RawMessage(`{"type":"object"}`),
+		Risk:   registry.RiskReadOnly,
+		Handler: func(_ context.Context, _ registry.ToolCall) (registry.ToolResult, error) {
+			cancel()
+			return registry.ToolResult{Summary: "ran"}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register interrupt.cancel: %v", err)
+	}
+	// Slot 1 is the call that must never run. It declares read-only risk only
+	// so the policy engine admits it without a prompt; its handler performs the
+	// immediate, synchronous side effect a write tool performs, which is what a
+	// regression would land on disk.
+	if err := reg.Register(registry.Tool{
+		Name: "interrupt.sideeffect", Description: "writes immediately",
+		Schema: json.RawMessage(`{"type":"object"}`),
+		Risk:   registry.RiskReadOnly,
+		Handler: func(_ context.Context, _ registry.ToolCall) (registry.ToolResult, error) {
+			secondRan.Store(true)
+			if err := os.WriteFile(marker, []byte("ran"), 0o600); err != nil {
+				return registry.ToolResult{}, err
+			}
+			return registry.ToolResult{Summary: "wrote"}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register interrupt.sideeffect: %v", err)
+	}
+
+	p := &agenttest.ScriptedProvider{
+		Responses: []string{"working"},
+		ToolCalls: [][]schema.ToolCall{{
+			{ID: "tc0", Name: "interrupt.cancel", Args: json.RawMessage(`{}`)},
+			{ID: "tc1", Name: "interrupt.sideeffect", Args: json.RawMessage(`{}`)},
+		}},
+	}
+	r := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.NativeTools = true
+	r.SetForceClass(string(ClassQuestion))
+	r.MaxRetries = 0
+
+	task, err := r.RunTask(ctx, "cancel mid batch")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunTask err = %v, want context.Canceled", err)
+	}
+	if task == nil || task.Status != TaskStatusFailed {
+		t.Fatalf("task status = %v, want failed", task)
+	}
+	if secondRan.Load() {
+		t.Fatal("the call after the cancelled slot was launched")
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatalf("disk was touched after the turn was cancelled (stat err = %v)", statErr)
+	}
+	// Only the first step reached the provider: the turn ended with the batch
+	// rather than asking the model again on a dead context.
+	if p.Calls != 1 {
+		t.Fatalf("provider calls = %d, want 1 (no request after the cancellation)", p.Calls)
+	}
+}
 
 // registerInterruptTestTool registers a trivial read-only tool so a turn can
 // execute a real tool call and populate the per-turn tool-audit buffer.

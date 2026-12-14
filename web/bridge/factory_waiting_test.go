@@ -243,3 +243,90 @@ func TestStatusesCarryWaitingOn(t *testing.T) {
 		t.Fatalf("no item waited on the person it has a decision for: %+v", got.Statuses)
 	}
 }
+
+// TestWaitingOnPersonForAReadyItemSinceItsSetReady proves a ready item with no
+// decision and no worker is the person's move, dated to the completion of its
+// newest set_ready effect: the pull request is reviewed and green and only the
+// finish ask is left. An earlier set_ready, from before the item was returned
+// to draft and readied again, does not date it.
+func TestWaitingOnPersonForAReadyItemSinceItsSetReady(t *testing.T) {
+	x := newWaitingFixture(t)
+	first := time.Date(2026, 12, 12, 7, 0, 0, 0, time.UTC)
+	later := time.Date(2026, 12, 12, 8, 10, 0, 0, time.UTC)
+	reviewed := time.Date(2026, 12, 12, 8, 20, 0, 0, time.UTC)
+	i := statusItem(t, x.store, "ready", func(dst *FactoryItem) error {
+		dst.State = "ready"
+		dst.ApprovedAt = time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)
+		dst.Effects = []FactoryEffect{
+			{ID: "effect-ready-1", Kind: "set_ready", Status: "completed", CreatedAt: first},
+			{ID: "effect-ready-2", Kind: "set_ready", Status: "completed", CreatedAt: later},
+			{ID: "effect-review", Kind: "review", Status: "completed", WorkerRole: "reviewer", CreatedAt: reviewed},
+		}
+		dst.History = []FactoryEvent{
+			{At: first, Kind: "effect_completed", EffectID: "effect-ready-1", Message: "set_ready"},
+			{At: later, Kind: "effect_completed", EffectID: "effect-ready-2", Message: "set_ready"},
+			{At: reviewed, Kind: "effect_completed", EffectID: "effect-review", Message: "review"},
+		}
+		return nil
+	})
+	on, since := x.waitingOf(t, i.ID)
+	if on != contract.FactoryWaitingPerson {
+		t.Fatalf("waitingOn = %q, want %q for a ready item", on, contract.FactoryWaitingPerson)
+	}
+	if !since.Equal(later) {
+		t.Fatalf("waitingSince = %s, want the newest set_ready's %s", since, later)
+	}
+}
+
+// TestWaitingOnPersonForAReadyItemWithADecisionSinceTheDecision proves a ready
+// item that also holds a decision, such as a failed merge, is still the
+// person's, and since the decision: the decision is the move.
+func TestWaitingOnPersonForAReadyItemWithADecisionSinceTheDecision(t *testing.T) {
+	x := newWaitingFixture(t)
+	ready := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	asked := time.Date(2026, 12, 12, 8, 50, 0, 0, time.UTC)
+	i := statusItem(t, x.store, "ready-decision", func(dst *FactoryItem) error {
+		dst.State = "ready"
+		dst.Effects = []FactoryEffect{{ID: "effect-ready", Kind: "set_ready", Status: "completed", CreatedAt: ready}}
+		dst.History = []FactoryEvent{{At: ready, Kind: "effect_completed", EffectID: "effect-ready", Message: "set_ready"}}
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "conflict", Question: "the merge failed", CreatedAt: asked}
+		return nil
+	})
+	on, since := x.waitingOf(t, i.ID)
+	if on != contract.FactoryWaitingPerson {
+		t.Fatalf("waitingOn = %q, want %q", on, contract.FactoryWaitingPerson)
+	}
+	if !since.Equal(asked) {
+		t.Fatalf("waitingSince = %s, want the decision's %s", since, asked)
+	}
+}
+
+// TestWaitingOnWorkerForAReadyItemWhoseMergeIsUnderWay proves a ready item the
+// person has already completed — its merge batch is authorized and active — is
+// no longer the person's move: the factory is merging it. Before, the ready
+// rule reported it as waiting on the person, so pressing Complete and merge
+// moved the item into Waiting on you.
+func TestWaitingOnWorkerForAReadyItemWhoseMergeIsUnderWay(t *testing.T) {
+	x := newWaitingFixture(t)
+	ready := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	authorized := time.Date(2026, 12, 12, 8, 30, 0, 0, time.UTC)
+	i := statusItem(t, x.store, "ready-merging", func(dst *FactoryItem) error {
+		dst.State = "ready"
+		dst.Effects = []FactoryEffect{{ID: "effect-ready", Kind: "set_ready", Status: "completed", CreatedAt: ready}}
+		dst.Completion = &FactoryCompletion{Batch: &FactoryMergeBatch{ID: "batch-1", RequestID: "req-1", State: "active", Steps: []FactoryMergeStep{
+			{RepoID: "repo", Number: 1, NodeID: "node-1", HeadSHA: "head", BaseRef: "main", Strategy: "squash", State: "unattempted"},
+		}}}
+		dst.History = []FactoryEvent{
+			{At: ready, Kind: "effect_completed", EffectID: "effect-ready", Message: "set_ready"},
+			{At: authorized, Kind: "completion_batch_authorized", Message: "squash merge of #1"},
+		}
+		return nil
+	})
+	on, since := x.waitingOf(t, i.ID)
+	if on != contract.FactoryWaitingWorker {
+		t.Fatalf("waitingOn = %q, want %q for a ready item whose merge is under way", on, contract.FactoryWaitingWorker)
+	}
+	if !since.Equal(authorized) {
+		t.Fatalf("waitingSince = %s, want the authorization's %s", since, authorized)
+	}
+}

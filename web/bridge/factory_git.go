@@ -598,39 +598,82 @@ func (g *factoryGit) descends(ctx context.Context, dir, expectedRemote, head str
 // read as an option or a revision expression.
 var factoryCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
 
-// BaseAdvanced reports whether newBase descends from oldBase in the repository
+// factoryBaseProof is what the bridge's git could say about whether one commit
+// descends from another.
+type factoryBaseProof int
+
+const (
+	// factoryBaseUnknown is no answer: git could not be asked, or did not have
+	// what it needed. A momentary failure is this, and a later pass asks again.
+	factoryBaseUnknown factoryBaseProof = iota
+	// factoryBaseDescends is a proof that the newer commit descends from the
+	// older: the target branch moved forward.
+	factoryBaseDescends
+	// factoryBaseDiverged is a proof that it does not: git had both commits and
+	// the older one is not an ancestor, or the names are not commits at all.
+	factoryBaseDiverged
+)
+
+// BaseDescent answers whether newBase descends from oldBase in the repository
 // as the remote has it now: the target branch moved forward from the base the
 // journal recorded for a delivery PR, rather than being rewritten or swapped
-// for another branch. It reads the repository's mirror, refreshed from the
-// remote, because the target's new tip is on the remote and in no worker's
-// checkout, and the question needs no worker at all.
+// for another branch. It reads the repository's mirror, which it refreshes from
+// the remote first, because the target's new tip is on the remote and in no
+// worker's checkout, and the question needs no worker at all.
 //
-// Every failure answers false: a commit the remote does not have, a refresh
-// that failed, or a name that is not a full commit. That is no proof of
-// descent, and the caller keeps treating the base as changed.
-func (g *factoryGit) BaseAdvanced(ctx context.Context, item FactoryItem, oldBase, newBase string) bool {
+// Only git's own "no" is a disproof (factoryBaseDiverged): both commits present
+// and merge-base --is-ancestor exiting 1, or names that are not full commits.
+// A refresh that failed, a commit the mirror lacks even after the refresh (the
+// forge can name a tip before the remote's git side serves it) and any other
+// failure are factoryBaseUnknown, which the controller waits on rather than
+// reading as a change somebody else made. A caller that has no mirror to ask
+// (no repository, no credential) answers diverged, as it always did: there is
+// nothing a later pass would find.
+func (g *factoryGit) BaseDescent(ctx context.Context, item FactoryItem, oldBase, newBase string) factoryBaseProof {
 	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil {
-		return false
+		return factoryBaseDiverged
 	}
 	if oldBase == newBase || !factoryCommitPattern.MatchString(oldBase) || !factoryCommitPattern.MatchString(newBase) {
-		return false
+		return factoryBaseDiverged
 	}
 	repo, ok := g.fleet.ws.Repo(item.RepoID)
 	if !ok {
-		return false
+		return factoryBaseDiverged
 	}
 	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
 	if err != nil {
-		return false
+		return factoryBaseDiverged
 	}
 	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
 	if err != nil {
-		return false
+		return factoryBaseUnknown
 	}
-	if _, err := g.git(ctx, mirror, "cat-file", "-e", newBase+"^{commit}"); err != nil {
-		return false
+	for _, c := range []string{oldBase, newBase} {
+		if _, err := g.git(ctx, mirror, "cat-file", "-e", c+"^{commit}"); err != nil {
+			return factoryBaseUnknown
+		}
 	}
-	return g.descends(ctx, mirror, oldBase, newBase)
+	_, err = g.git(ctx, mirror, "merge-base", "--is-ancestor", oldBase, newBase)
+	switch {
+	case err == nil:
+		return factoryBaseDescends
+	case isGitExit(err, 1):
+		return factoryBaseDiverged
+	default:
+		return factoryBaseUnknown
+	}
+}
+
+// BaseAdvanced reports whether git proved newBase descends from oldBase.
+func (g *factoryGit) BaseAdvanced(ctx context.Context, item FactoryItem, oldBase, newBase string) bool {
+	return g.BaseDescent(ctx, item, oldBase, newBase) == factoryBaseDescends
+}
+
+// isGitExit reports whether err is git exiting with the given status, as
+// opposed to failing to run, being cancelled or timing out.
+func isGitExit(err error, code int) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == code
 }
 
 // factoryRestackNotOnBase is the refusal Restack answers, before it changes

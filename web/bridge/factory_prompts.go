@@ -870,7 +870,19 @@ func factoryPrePushSection(item FactoryItem, effect FactoryEffect) string {
 	if at <= 0 {
 		return ""
 	}
+	// The publish this turn answers is the step before it, or — when a recovery
+	// put a resume in between — the step before that. A resume names no step of
+	// its own, which is the rule the other look-back helpers here follow, so
+	// skipping it keeps a failure the implementer has to fix from going
+	// unreported.
 	prev := item.Effects[at-1]
+	for n := at - 1; n >= 0; n-- {
+		if item.Effects[n].Kind == "resume" {
+			continue
+		}
+		prev = item.Effects[n]
+		break
+	}
 	if prev.Kind != "publish" || prev.Outcome == nil || prev.Outcome.StopReason != factoryPrePushFailed {
 		return ""
 	}

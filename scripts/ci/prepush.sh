@@ -4,9 +4,9 @@
 #
 # A work item's project names this command, and the factory runs it in the
 # item's checkout after committing the round and before pushing it
-# (docs/ci-speed/design.md, C4). A failure here costs the round minutes: the
-# output goes straight back to the implementer and nothing is pushed, instead of
-# a twenty-minute CI round that fails at the end.
+# (docs/studio-fleet-factory/factory-prepush-check-spec.md). A failure here costs
+# the round minutes: the output goes straight back to the implementer and nothing
+# is pushed, instead of a twenty-minute CI round that fails at the end.
 #
 # It is not CI. It runs the Go packages the diff can affect, and the app's own
 # analyzer and tests when the diff touches app/. CI still runs everything on
@@ -43,6 +43,7 @@ changed_files() {
 		git diff --name-only "$base"...HEAD --
 		git diff --name-only --
 		git diff --cached --name-only --
+		git ls-files --others --exclude-standard --
 	} | sort -u
 }
 

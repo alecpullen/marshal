@@ -9,8 +9,9 @@
 #
 #   scripts/ci/prepush_test.sh
 #
-# The three cases are the ones the plan names: a Go-only change, an app change,
-# and an app change on a host with no flutter.
+# The three cases the plan names come first: a Go-only change, an app change, and
+# an app change on a host with no flutter. Two more follow: a Go check that
+# fails, and a run with no base to diff against.
 
 set -uo pipefail
 

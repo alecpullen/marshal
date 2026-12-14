@@ -142,6 +142,21 @@ func TestPassingPrePushCheckPushes(t *testing.T) {
 	if next.State != "checking" {
 		t.Fatalf("state = %q, want checking", next.State)
 	}
+	// A pass reaches the item's timeline as well, so the record says a check ran
+	// and what it cost, not only that one failed (design C4, decision 6).
+	passed := false
+	for _, ev := range next.History {
+		if ev.Kind != "prepush_passed" || ev.EffectID != "publish-1" {
+			continue
+		}
+		if !strings.Contains(ev.Message, "check.sh") || !strings.Contains(ev.Message, "passed in") {
+			t.Fatalf("the passing check's entry = %q, want the command and its duration", ev.Message)
+		}
+		passed = true
+	}
+	if !passed {
+		t.Fatalf("a passing check left no prepush_passed entry: %+v", next.History)
+	}
 }
 
 // TestFailingPrePushCheckPushesNothing: a check that fails ends the publish with

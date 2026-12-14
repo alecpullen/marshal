@@ -557,7 +557,7 @@ class _LaneChip extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: Space.s4),
               child: Align(
                 alignment: Alignment.centerLeft,
-                widthFactor: 1,
+                widthFactor: compact ? null : 1,
                 child: text,
               ),
             ),

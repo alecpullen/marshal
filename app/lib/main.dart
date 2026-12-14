@@ -11,6 +11,7 @@ import 'src/client/host.dart';
 import 'src/client/host_discovery_stub.dart'
     if (dart.library.io) 'src/client/host_discovery_io.dart';
 import 'src/client/preference_store.dart';
+import 'src/client/url_hosts.dart';
 import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
 import 'src/model/access_model.dart';
@@ -108,13 +109,17 @@ import 'src/ui/thread/thread_screen.dart' show threadKeys;
 /// browser the page is the window, and [startTray] is the stub.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final hosts = HostRegistry(discovery: discoverHosts);
   // This device's own preferences: a build with a store keeps them (browser
   // storage on the web, `studio.json` on a desktop) and a test build keeps
-  // none. It is opened before the fleet store because the store remembers in
-  // it which hosts were set up once, so the Overview's "Getting set up" card
-  // does not come back for a host that was ready before.
+  // none. It is opened before the hosts because the addresses the person
+  // added are kept in it (native apps D1), and before the fleet store because
+  // the store remembers in it which hosts were set up once, so the Overview's
+  // "Getting set up" card does not come back for a host that was ready before.
   final preferenceStore = openPreferenceStore();
+  final urlHosts = UrlHosts(preferenceStore);
+  final hosts = HostRegistry(
+    discovery: () => discoverHosts(urls: urlHosts),
+  );
   final store = FleetStore(
     hosts,
     setupMemory: SetupMemory(
@@ -185,6 +190,7 @@ Future<void> main() async {
     store: store,
     preferences: preferences,
     signals: signals,
+    urlHosts: urlHosts,
   );
   // The appearance and density General sets are the window's, so the root is
   // what listens: every screen is drawn under the theme the person chose, not
@@ -690,6 +696,7 @@ HostsModel studioHostsModel({
   required FleetStore store,
   required HostRegistry registry,
   required BridgeClient client,
+  required UrlHosts urlHosts,
 }) => HostsModel(
   () => store.hosts,
   // A host that stops answering, or answers again, moves its row without the
@@ -701,6 +708,12 @@ HostsModel studioHostsModel({
   profiles: _hostsCommands(registry),
   rediscover: registry.discover,
   forget: registry.forget,
+  // The hosts the person added by their address are this device's own, kept in
+  // its preferences rather than in the daemon's fleet file (native apps D1).
+  urlHosts: urlHosts,
+  // What answers at an address is read before a host is kept there: the add
+  // form shows the daemon's version and profile, or why nothing answered (D2).
+  probeUrl: probeUrlHost,
   // The tunnels the local daemon keeps, as `GET /api/daemon` reports them. A
   // browser has no daemon of its own to ask (D7).
   tunnels: kIsWeb
@@ -870,6 +883,7 @@ class _Sections {
     required this.store,
     required this.preferences,
     required this.signals,
+    required this.urlHosts,
   }) {
     _automations = PerHost<_Automations>(
       (host) => _Automations(
@@ -893,6 +907,7 @@ class _Sections {
         store: store,
         preferences: preferences,
         registry: hosts,
+        urlHosts: urlHosts,
       ),
       dispose: (models) => models.dispose(),
     );
@@ -908,6 +923,11 @@ class _Sections {
   final HostRegistry hosts;
   final FleetStore store;
   final GeneralPreferences preferences;
+
+  /// The hosts this device reaches at an address of their own, kept in its
+  /// preferences (native apps D1). One store under every host, as the fleet's
+  /// host list is one.
+  final UrlHosts urlHosts;
 
   /// Every host's signals, re-read whenever an Automations section writes:
   /// the Overview's card and the inbox's asks are that read's (spec D4).
@@ -1241,10 +1261,12 @@ class _Settings {
     required this.store,
     required this.preferences,
     required HostRegistry registry,
+    required UrlHosts urlHosts,
   }) : hosts = studioHostsModel(
          store: store,
          registry: registry,
          client: client,
+         urlHosts: urlHosts,
        ),
        environments = EnvironmentsModel(client),
        connections = ConnectionsModel(client),

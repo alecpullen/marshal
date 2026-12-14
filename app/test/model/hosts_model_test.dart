@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
 import 'package:marshal_app/src/client/fleet_profiles.dart';
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
+import 'package:marshal_app/src/client/preference_store.dart';
+import 'package:marshal_app/src/client/url_hosts.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/hosts_model.dart';
@@ -377,4 +379,187 @@ void main() {
       expect(runner.calls, isEmpty, reason: 'nothing is written');
     },
   );
+
+  // Native apps 1, task 2: hosts the person adds by their address (D1, D2).
+  test('a host added by its address is kept and rediscovered', () async {
+    final runner = _Runner();
+    final urls = UrlHosts(_MemoryPreferences());
+    final model = HostsModel(
+      () => const <HostView>[],
+      profiles: runner,
+      rediscover: () async => runner.calls.add('discover'),
+      urlHosts: urls,
+      probeUrl: (url) async =>
+          const UrlHostAnswer.answered(version: '0.9.1', profile: 'default'),
+    );
+
+    final answer = await model.addUrl(
+      const HostDraft(name: 'strix', url: 'https://strix.tailnet.ts.net'),
+    );
+
+    expect(answer.ok, isTrue);
+    expect(answer.version, '0.9.1');
+    expect(
+      urls.read().single.name,
+      'strix',
+      reason: 'the address is kept in this device\'s own preferences',
+    );
+    expect(urls.read().single.url, Uri.parse('https://strix.tailnet.ts.net'));
+    expect(
+      runner.calls,
+      ['discover'],
+      reason: 'nothing is written to the daemon\'s fleet file',
+    );
+  });
+
+  test('an address that answers nothing is not kept', () async {
+    // The read is what separates adding a host from finding one later: an
+    // address nothing answered on is shown with its words, and nothing is
+    // stored (D2).
+    final urls = UrlHosts(_MemoryPreferences());
+    final model = HostsModel(
+      () => const <HostView>[],
+      urlHosts: urls,
+      probeUrl: (url) async =>
+          const UrlHostAnswer.failed('nothing answered at strix.'),
+    );
+
+    final answer = await model.addUrl(
+      const HostDraft(name: 'strix', url: 'https://strix.tailnet.ts.net'),
+    );
+
+    expect(answer.ok, isFalse);
+    expect(answer.failure, 'nothing answered at strix.');
+    expect(urls.read(), isEmpty);
+  });
+
+  test('checking an address reads it without keeping anything', () async {
+    var reads = 0;
+    final urls = UrlHosts(_MemoryPreferences());
+    final model = HostsModel(
+      () => const <HostView>[],
+      urlHosts: urls,
+      probeUrl: (url) async {
+        reads++;
+        expect(url, Uri.parse('https://strix.tailnet.ts.net'));
+        return const UrlHostAnswer.answered(version: '0.9.1', profile: 'work');
+      },
+    );
+
+    final answer = await model.checkUrl(
+      const HostDraft(name: 'strix', url: 'strix.tailnet.ts.net'),
+    );
+
+    expect(reads, 1);
+    expect(answer.profile, 'work');
+    expect(urls.read(), isEmpty, reason: 'a check keeps nothing');
+  });
+
+  test('an address is refused when its name is already one of the hosts', () async {
+    final urls = UrlHosts(_MemoryPreferences())
+      ..add(UrlHost(name: 'strix', url: Uri.parse('https://old.example')));
+    final model = HostsModel(
+      () => [_host('strix')],
+      urlHosts: urls,
+      probeUrl: (url) async =>
+          const UrlHostAnswer.answered(version: '0.9.1'),
+    );
+
+    await expectLater(
+      model.addUrl(
+        const HostDraft(name: 'strix', url: 'https://strix.tailnet.ts.net'),
+      ),
+      throwsA(isA<FleetProfileFailure>()),
+    );
+    expect(urls.read().single.url, Uri.parse('https://old.example'));
+  });
+
+  test('an address that is not one is refused with the right words', () async {
+    final model = HostsModel(
+      () => const <HostView>[],
+      urlHosts: UrlHosts(_MemoryPreferences()),
+      probeUrl: (url) async =>
+          const UrlHostAnswer.answered(version: '0.9.1'),
+    );
+
+    await expectLater(
+      model.addUrl(const HostDraft(name: 'strix', url: 'not an address')),
+      throwsA(
+        isA<FleetProfileFailure>().having(
+          (failure) => failure.message,
+          'words',
+          contains('A host needs its address'),
+        ),
+      ),
+    );
+  });
+
+  test('removing a host added by its address forgets it here only', () async {
+    // Its machine is not this app's to change: nothing is run on the daemon,
+    // and the host leaves this app's own list (D1).
+    final runner = _Runner();
+    final forgotten = <String>[];
+    final urls = UrlHosts(_MemoryPreferences())
+      ..add(
+        UrlHost(name: 'strix', url: Uri.parse('https://strix.tailnet.ts.net')),
+      );
+    final model = HostsModel(
+      () => [_host('strix')],
+      profiles: runner,
+      forget: forgotten.add,
+      urlHosts: urls,
+    );
+
+    await model.remove('strix');
+
+    expect(urls.read(), isEmpty);
+    expect(forgotten, ['strix']);
+    expect(runner.calls, isEmpty, reason: 'no fleet command runs for it');
+  });
+
+  test('a model with no store cannot add a host by its address', () async {
+    final model = HostsModel(
+      () => const <HostView>[],
+      probeUrl: (url) async =>
+          const UrlHostAnswer.answered(version: '0.9.1'),
+    );
+
+    expect(model.canAddUrl, isFalse);
+    await expectLater(
+      model.addUrl(
+        const HostDraft(name: 'strix', url: 'https://strix.tailnet.ts.net'),
+      ),
+      throwsA(isA<FleetProfileFailure>()),
+    );
+  });
+
+  test('what a host added by its address is reached at is the store\'s', () async {
+    // The store answers, so the detail and the removal both know where a host
+    // came from without the row having to say it.
+    final urls = UrlHosts(_MemoryPreferences())
+      ..add(
+        UrlHost(name: 'strix', url: Uri.parse('https://strix.tailnet.ts.net')),
+      );
+    final model = HostsModel(
+      () => const <HostView>[],
+      urlHosts: urls,
+      probeUrl: (url) async =>
+          const UrlHostAnswer.answered(version: '0.9.1'),
+    );
+
+    expect(model.canAddUrl, isTrue);
+    expect(model.urlOf('strix'), Uri.parse('https://strix.tailnet.ts.net'));
+    expect(model.urlOf('box'), isNull);
+  });
+}
+
+/// This device's preference store, in memory.
+class _MemoryPreferences implements PreferenceStore {
+  final Map<String, String> written = {};
+
+  @override
+  String? read(String key) => written[key];
+
+  @override
+  void write(String key, String value) => written[key] = value;
 }

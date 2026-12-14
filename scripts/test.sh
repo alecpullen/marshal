@@ -111,8 +111,7 @@ packages_for_files() {
 			path = $0
 			if (path ~ /^docs\/tools\//) path = "internal/app/" path
 			else if (path ~ /^\.marshal\/skills\//) path = "internal/skills/" path
-			else if (path == "app/lib/src/client/contract.g.dart") \
-				path = "web/bridge/contract/dartgen/" path
+			else if (path == "app/lib/src/client/contract.g.dart") path = "web/bridge/contract/dartgen/" path
 
 			dir = root path
 			sub(/\/[^\/]*$/, "", dir)

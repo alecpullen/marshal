@@ -72,10 +72,15 @@ The factory adds its own serial waits on top:
   that holds a tracked `*.go` file, because a package owns its directory and
   everything under it: `testdata/`, `//go:embed` sources and cgo files are
   inputs to that package's result. Nothing is classified by suffix alone.
-- The **app work** rule is the design's list plus the scripts the app and
-  acceptance jobs execute (`scripts/studio-smoke.sh`,
-  `scripts/compress-studio.sh`, `scripts/e2e/`): a change to one of those must
-  run the job that runs it.
+- The **app work** rule is the design's list plus what the app and acceptance
+  jobs build or execute (`web/bridge/`, `cmd/webbridge/`,
+  `scripts/studio-smoke.sh`, `scripts/compress-studio.sh`, `scripts/e2e/`): a
+  change to any of those must run the job that runs it. The webbridge trees
+  widen the design's `web/bridge/contract/`, because the app job builds
+  `./cmd/webbridge` and serves the Studio through it, and the acceptance job
+  boots a real two-daemon deployment of both binaries — the only steps that
+  exercise webbridge at runtime, and the ones a `web/bridge/*.go` or
+  `cmd/webbridge/**` change would otherwise leave silently skipped.
 - A third rule covers **a file a test reads that no package owns**. Walking up
   from `docs/tools/*.md`, `.marshal/skills/*.md` or the generated
   `app/lib/src/client/contract.g.dart` reaches no `.go` file, yet
@@ -86,13 +91,16 @@ The factory adds its own serial waits on top:
   "nothing to test" pass cannot hide a real failure. Both halves are required:
   naming the path alone would select no package.
 - `scripts/ci/changes_test.sh` is the selector's test — a Go-only change, an
-  app-only change, a contract change, `go.mod`, `go.sum`, the workflow, the
-  test runner, the selector itself, a docs-only change, an embedded file, the
-  tools documentation, a project skill, the generated Dart contract, the app's
-  scripts, the built Studio, a mixed change, an empty diff, `--all`, and an
-  unknown argument. The `changes` job runs it before the selector decides
-  anything, so a selector that has stopped selecting fails the pull request
-  instead of quietly running less than it must.
+  app-only change, a contract change, a bridge change, a webbridge command
+  change, `go.mod`, `go.sum`, the workflow, the test runner, the selector
+  itself, a docs-only change, an embedded file, the tools documentation, a
+  project skill, the generated Dart contract, the app's scripts, the built
+  Studio, a mixed change, an empty diff, `--all`, an unknown argument, and the
+  three `packages_for_files` mappings the other half of the "a file a test
+  reads" rule needs (a grep, since that half is awk inside a shell script). The
+  `changes` job runs it before the selector decides anything, so a selector
+  that has stopped selecting fails the pull request instead of quietly running
+  less than it must.
 - The job outputs are `needs.changes.outputs.{go,app,all,base}`; `base` is the
   merge base of the pull request's base branch and its head, which the Go job
   hands to `scripts/test.sh changed --base`.

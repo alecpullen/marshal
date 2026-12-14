@@ -18,12 +18,14 @@
 # reports, because a check that never reports holds the factory's item in
 # "checking" forever.
 #
-# Two rules keep the selection honest:
+# Three rules keep the selection honest:
 #
 #   - A Go package owns its directory *and everything under it*, because
 #     `//go:embed` and `testdata/` are inputs to that package's test result. A
 #     changed file is Go-relevant when walking up from it reaches a directory
-#     that holds a tracked `*.go` file. Nothing here guesses at suffixes.
+#     that holds a tracked `*.go` file — or the repository root does, since a
+#     root-level package owns everything below it. Nothing here guesses at
+#     suffixes.
 #   - A file a package's *tests read* is Go-relevant even though no package
 #     owns it: `docs/tools/*.md` is read by `internal/app`'s drift test,
 #     `.marshal/skills/*.md` by `internal/skills`'s, and the generated Dart
@@ -76,7 +78,10 @@ awk -v gofiles="$scratch/go-files" '
 
 	BEGIN {
 		while ((getline line < gofiles) > 0) {
-			sub(/\/[^\/]*$/, "", line)
+			# A root-level `main.go` has no directory to strip: it owns the
+			# root, which is the empty prefix. Keying it by its file name would
+			# register a directory no ancestor can ever match.
+			if (!sub(/\/[^\/]*$/, "", line)) line = ""
 			godir[line] = 1
 		}
 		close(gofiles)
@@ -106,9 +111,14 @@ awk -v gofiles="$scratch/go-files" '
 
 		# The app job builds and tests the Studio: the Flutter app, the wire
 		# contract its generated Dart module comes from, the built Studio it
-		# ships and serves, and the scripts those steps run.
+		# ships and serves, and the scripts those steps run. The webbridge
+		# trees are app work too, because the app step "The Studio is served"
+		# builds `./cmd/webbridge` and serves the Studio through it, and the
+		# acceptance job boots a real deployment of both binaries — those are
+		# the only steps that exercise that binary at runtime.
 		if (path == "app" || path ~ /^app\//) a = 1
-		if (path == "web/bridge/contract" || path ~ /^web\/bridge\/contract\//) a = 1
+		if (path == "web/bridge" || path ~ /^web\/bridge\//) a = 1
+		if (path == "cmd/webbridge" || path ~ /^cmd\/webbridge\//) a = 1
 		if (path == "share/marshal" || path ~ /^share\/marshal\//) a = 1
 		if (path == "scripts/ui-shots.sh") a = 1
 		if (path == "scripts/studio-smoke.sh") a = 1
@@ -134,6 +144,7 @@ awk -v gofiles="$scratch/go-files" '
 				break
 			}
 		}
+		if (("" in godir)) g = 1
 	}
 
 	END {

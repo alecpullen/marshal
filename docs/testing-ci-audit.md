@@ -65,10 +65,12 @@ test is `scripts/ci/changes_test.sh`.
   runs `scripts/test.sh changed --base <the pull request's merge base>`, so the
   packages tested are the ones the mode already selects — changed packages
   plus every package that imports them, test variants included.
-- **App work** when `app/`, `web/bridge/contract/`, `share/marshal/`, the
-  workflow, `scripts/ui-shots.sh`, `scripts/studio-smoke.sh`,
-  `scripts/compress-studio.sh` or `scripts/e2e/` changed — the last four
-  because the app and acceptance jobs execute them. The
+- **App work** when `app/`, `web/bridge/`, `cmd/webbridge/`, `share/marshal/`,
+  the workflow, `scripts/ui-shots.sh`, `scripts/studio-smoke.sh`,
+  `scripts/compress-studio.sh` or `scripts/e2e/` changed — the webbridge trees
+  and the last four because the app and acceptance jobs build or execute them:
+  the app job compiles `./cmd/webbridge` and serves the Studio through it, and
+  the acceptance job boots both binaries as real daemons. The
   remote operator job follows the app job, because it serves the Studio the app
   job builds.
 - **Every check still reports.** A job with nothing to run executes one step
@@ -80,7 +82,7 @@ test is `scripts/ci/changes_test.sh`.
 The selector is a shell script over `git`, with no marketplace action and no
 toolchain: it reads paths on stdin and prints three `$GITHUB_OUTPUT` lines. It
 takes well under a second here (five runs, `git diff | changes.sh`, each
-reported 0.00s), and its 22-case test takes 0.20s, so the decision costs less
+reported 0.00s), and its 27-case test takes 0.20s, so the decision costs less
 than starting a runner step. The `changes` job needs `fetch-depth: 0` — a
 pull request is diffed against its base, and `git merge-base` needs the history
 that joins the two — and so does the Go job, which hands that base to

@@ -19,6 +19,7 @@ set -eu
 
 here=$(cd -P "$(dirname "$0")" && pwd -P)
 selector="$here/changes.sh"
+runner="$here/../test.sh"
 
 passed=0
 failed=0
@@ -53,6 +54,22 @@ check() {
 	report "$_name" "$_want" "$_got"
 }
 
+# pin_mapping <the path as scripts/test.sh spells it> <the package it maps to>
+#
+# The other half of the "a file a test reads" rule is `packages_for_files` in
+# scripts/test.sh, which is awk inside a shell script, so only a grep can pin
+# it. It needs pinning: any touch of scripts/test.sh asks for the whole suite,
+# so a dropped mapping passes its own pull request and then under-runs every
+# later one that changes just that path.
+pin_mapping() {
+	if grep -F "$1" "$runner" | grep -qF "$2"; then
+		passed=$((passed + 1))
+		return 0
+	fi
+	failed=$((failed + 1))
+	printf 'FAIL  scripts/test.sh maps %s to %s\n' "$1" "$2" >&2
+}
+
 # A Go-only change: the Go job tests the affected packages, the app job has
 # nothing to do. Both still report.
 check 'a Go-only change' "$(expect true false false)" \
@@ -66,6 +83,14 @@ check 'an app-only change' "$(expect false true false)" \
 # that read it are Go work.
 check 'a contract change' "$(expect true true false)" \
 	web/bridge/contract/agents.go
+
+# The bridge and the command that serves the Studio through it: the app job's
+# "The Studio is served" step builds `./cmd/webbridge` and runs the smoke script
+# against it, and the acceptance job boots both binaries as real daemons. Those
+# are the only steps that exercise webbridge at runtime, so a change to either
+# tree must run them.
+check 'a bridge change' "$(expect true true false)" web/bridge/webguard.go
+check 'a webbridge command change' "$(expect true true false)" cmd/webbridge/main.go
 
 # What is built or how it is tested changed: everything.
 check 'go.mod' "$(expect true true true)" go.mod
@@ -97,6 +122,12 @@ check 'a project skill' "$(expect true false false)" \
 # tracked, and it is app work too, so both jobs run.
 check 'the generated Dart contract' "$(expect true true false)" \
 	app/lib/src/client/contract.g.dart
+
+# Both ends of the rule above: each path the selector names as Go work must
+# still be mapped onto the package whose test reads it.
+pin_mapping 'docs\/tools\/' 'internal/app/'
+pin_mapping '\.marshal\/skills\/' 'internal/skills/'
+pin_mapping 'app/lib/src/client/contract.g.dart' 'web/bridge/contract/dartgen/'
 
 # A script the app job and the acceptance job run.
 check 'the Studio smoke script' "$(expect false true false)" scripts/studio-smoke.sh

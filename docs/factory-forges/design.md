@@ -17,7 +17,7 @@ need them:
 | 1. A forge-neutral factory | The factory asks a forge what it can do instead of requiring GitHub, and a shared behaviour suite says what every factory forge must do. | — | Done |
 | 2. The Gitea factory forge | A Gitea repository runs the whole factory lifecycle: draft, CI with logs, ready, retarget, merge. | 1 | Implemented; live check (task 6) outstanding |
 | 3. The Forgejo factory forge | Forgejo is its own forge kind, with a capability probe that adapts to the instance in front of it, customized ones included. | 2 | Done |
-| 4. Live forge conformance | The behaviour suite runs against real Gitea and Forgejo servers in CI, and against a named instance on demand. | 2, 3 | |
+| 4. Live forge conformance | The behaviour suite runs against real Gitea and Forgejo servers in CI, and against a named instance on demand. | 2, 3 | Implemented; the home-instance run is outstanding |
 | 5. Gitea and Forgejo in the Studio | A person connects a Gitea or Forgejo repository to the factory from the Studio, and nothing there says GitHub when it means "the forge". | 1 | |
 
 ## Findings
@@ -254,7 +254,7 @@ it because a proxy was in the way.
 
 ### F8. One behaviour suite for every factory forge — done
 
-Plan 1 implemented this decision.
+Plans 1 and 4 implemented this decision.
 
 - One suite of behaviours applies to every factory forge: drafts, CI
   evidence, mergeability, retarget, merge guards, pagination and refusals.
@@ -266,8 +266,22 @@ Plan 1 implemented this decision.
 
   The suite is `web/bridge/factoryforgetest`. It takes the forge, a way to
   drive the server behind it, and the repository, so it speaks no forge's wire
-  format. Plan 1 runs it over GitHub's forge against a recorded fake; the
-  container and live-instance runs belong to plan 4.
+  format. Plan 1 runs it over GitHub's forge against a recorded fake.
+
+  Plan 4 added the other two settings: the live driver behind the `forgelive`
+  build tag (`web/bridge/factoryforgetest/live.go`, entered by
+  `web/bridge/forge_live_test.go`), the **Forge conformance** job in
+  `.github/workflows/go-checks.yml`, and `scripts/forge-conformance.sh` for a
+  named instance. A live server cannot be given four of the suite's states —
+  truncated evidence, a pagination cycle, a lost merge answer and an uncomputed
+  mergeability — so the driver declares them through the suite's optional
+  `Unarranged` interface, and the run reports each with its reason rather than
+  failing a forge that was never given it.
+
+  How to run the suite and how to read its report is
+  [`conformance.md`](conformance.md). The CI job is not a required check: a
+  forge change is not blocked on a container, and the job is where an
+  instance-shaped change shows up first.
 
 ## Non-goals
 

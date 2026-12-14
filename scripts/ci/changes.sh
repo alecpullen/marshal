@@ -65,9 +65,9 @@ if [ "$forced" = true ]; then
 fi
 
 scratch=$(mktemp -d)
-# The path is baked into the trap: a variable would be gone by the time the
-# EXIT trap fires.
-trap "rm -rf '$scratch'" EXIT INT TERM
+# Single-quoted so the trap reads `scratch` when it fires rather than now, and
+# guarded so an empty value never becomes `rm -rf ""`.
+trap '[ -z "$scratch" ] || rm -rf "$scratch"' EXIT INT TERM
 
 # The directories that hold a Go package, which is where the walk-up starts.
 git -C "$root" ls-files '*.go' >"$scratch/go-files"

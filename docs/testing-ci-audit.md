@@ -83,7 +83,8 @@ The selector is a shell script over `git`, with no marketplace action and no
 toolchain: it reads paths on stdin and prints three `$GITHUB_OUTPUT` lines. It
 takes well under a second here (five runs, `git diff | changes.sh`, each
 reported 0.00s), and its 27-case test takes 0.20s, so the decision costs less
-than starting a runner step. The `changes` job needs `fetch-depth: 0` — a
+than starting a runner step. Both scripts are `shellcheck`-clean and run under
+dash, which is what the runner's `sh` is. The `changes` job needs `fetch-depth: 0` — a
 pull request is diffed against its base, and `git merge-base` needs the history
 that joins the two — and so does the Go job, which hands that base to
 `scripts/test.sh changed`. That is the trade: one full-history checkout per job

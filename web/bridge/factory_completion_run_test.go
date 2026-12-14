@@ -19,10 +19,23 @@ type runEffects struct {
 	factory   FactoryForge
 	cancels   []string
 	cancelErr error
+	// target is the target branch's head a delivery choice reads through
+	// targetBranchHead; nil reads "base", the commit every fixture's round
+	// stands on.
+	target *string
 }
 
 func (e *runEffects) forge(context.Context, FactoryItem) (Repo, Forge, FactoryForge, Credential, error) {
 	return e.repo, e.base, e.factory, Credential{}, nil
+}
+
+// targetBranchHead answers "base", the commit every fixture's round stands on,
+// or the head a test pinned, as the base a new_pr delivery choice reads.
+func (e *runEffects) targetBranchHead(context.Context, FactoryItem) (string, error) {
+	if e.target != nil {
+		return *e.target, nil
+	}
+	return "base", nil
 }
 
 func (e *runEffects) Cancel(_ context.Context, item FactoryItem) error {

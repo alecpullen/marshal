@@ -115,10 +115,15 @@ func (f *restartEffects) awaitKinds(t *testing.T, n int) []string {
 }
 
 // awaitKind waits until Execute has run an effect of kind, and returns
-// everything it ran. A count is not enough: how many effects precede the one
-// under test depends on the recovery path, and Execute records a kind before it
-// runs it — so a test that samples at "at least two" can catch the resume while
-// the implement is still being dispatched, and fails only when the sampler gets
+// everything it ran.
+//
+// A count is not enough to find a turn: how many effects a recovery runs before
+// it — a park, a resume, or both — depends on the tick the controller found the
+// worker in and on the recovery path, so waiting for n of them can return
+// before the turn in question has been seen, and a test that then reads the
+// last n reads the wrong window. Execute also records a kind before it runs it,
+// so a test that samples at "at least two" can catch the resume while the
+// implement is still being dispatched, and fails only when the sampler gets
 // there first, which is what a loaded machine does.
 func (f *restartEffects) awaitKind(t *testing.T, kind string) []string {
 	t.Helper()
@@ -407,17 +412,21 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			// The implement runs off the tick, so the wait is on the effect the
-			// assertion names: a worker still recorded live is parked first, and
-			// one the journal already parked resumes straight away. Waiting for
-			// the implement rather than a count of effects is what keeps this
-			// honest — Execute records a kind before it runs it, so a count can
-			// catch the resume while the implement is still being dispatched.
+			// The implement runs off the tick, so the test waits on that turn
+			// itself rather than on a count of effects: a worker still
+			// recorded live is parked first, and one the journal already
+			// parked resumes straight away, so how many effects precede the
+			// turn is not fixed. Waiting for the turn is what lets the
+			// adapter's record of it be the thing this test reads — Execute
+			// records a kind before it runs it, so a count can catch the
+			// resume while the implement is still being dispatched. The count
+			// below is what each of those two recovery paths must have run.
 			want := 2
 			if !parked {
 				want = 3
 			}
-			if kinds := f.awaitKind(t, "implement"); len(kinds) < want || kinds[len(kinds)-2] != "resume" {
+			kinds := f.awaitKind(t, "implement")
+			if len(kinds) < want || kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
 			}
 		})

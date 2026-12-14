@@ -537,6 +537,9 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// completes, closes or stops corrects the entry that began it
 	// (backlog_reconcile.go).
 	c.SetItemObserver(f.observeFactoryItem)
+	// A worker parked on a request only a person answers is a wait on the
+	// person, which the queue reads from the fleet (factory_worker_ask.go).
+	c.SetWorkerAsk(f.factoryWorkerAsk)
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.
@@ -2410,15 +2413,22 @@ func (f *Fleet) Discard(ctx context.Context, id string) error {
 func (f *Fleet) ProjectStatus() []ProjectStatus {
 	roots := f.ws.Projects()
 	f.mu.Lock()
-	runtimeErrors := make(map[string]error)
+	runtimeErrors := make(map[string]error, len(f.runtimes))
 	for _, rt := range f.runtimes {
 		if rt.spawnErr != nil {
 			runtimeErrors[rt.root] = rt.spawnErr
 		}
 	}
+	// A worktree reconciliation can replace these lists while a Studio read is
+	// building its response. Copy the map and each slice under the same lock as
+	// the runtime errors, then read only the copy after unlocking.
+	orphans := make(map[string][]string, len(f.orphans))
+	for root, list := range f.orphans {
+		orphans[root] = append([]string(nil), list...)
+	}
 	f.mu.Unlock()
 	seen := make(map[string]bool)
-	out := make([]ProjectStatus, 0, len(roots)+len(f.runtimes))
+	out := make([]ProjectStatus, 0, len(roots)+len(runtimeErrors))
 	add := func(root string) {
 		// A root that is not a git checkout is not a project Marshal can run,
 		// so it is never offered — the composer must not list a target every
@@ -2431,7 +2441,7 @@ func (f *Fleet) ProjectStatus() []ProjectStatus {
 		seen[root] = true
 		st := ProjectStatus{
 			Root: root, Available: true, Trust: contract.TrustState(projectTrust(root)),
-			Isolation: isolationSupport(root), OrphanWorktrees: f.orphans[root],
+			Isolation: isolationSupport(root), OrphanWorktrees: orphans[root],
 		}
 		if spawnErr := runtimeErrors[root]; spawnErr != nil {
 			st.Available = false

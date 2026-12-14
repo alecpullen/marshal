@@ -181,15 +181,78 @@ jobs:
             echo "MARSHAL_FORGE_LIVE_OWNER=conform"
             echo "MARSHAL_FORGE_LIVE_TOKEN=$token"
           } >> "$GITHUB_ENV"
+      - id: runner
+        name: Register an Actions runner (best effort)
+        # A job log needs a real Actions run, and a run needs a runner
+        # registered with the instance. Registering one is the heavy,
+        # version-sensitive half of this job, so it is best effort: when it does
+        # not come up, the log check reports itself uncovered and the job stays
+        # green, which is the design's fallback (plan 4, decision 3).
+        if: steps.scope.outputs.run == 'true'
+        continue-on-error: true
+        run: |
+          set -eu
+          port=${{ matrix.port }}
+          name="forge-conformance-${{ matrix.product }}"
+          token="$(curl -fsS -X POST -H "Authorization: token $MARSHAL_FORGE_LIVE_TOKEN" \
+            "http://127.0.0.1:$port/api/v1/admin/actions/runners/registration-token" \
+            | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')"
+          gateway="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$name")"
+          docker run -d --name "$name-runner" \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -e GITEA_INSTANCE_URL="http://$gateway:3000" \
+            -e GITEA_RUNNER_REGISTRATION_TOKEN="$token" \
+            -e GITEA_RUNNER_NAME="$name-runner" \
+            -e GITEA_RUNNER_LABELS=ubuntu-latest:docker://node:20-bookworm \
+            "${{ matrix.runner }}"
+          for _ in $(seq 1 30); do
+            if curl -fsS -H "Authorization: token $MARSHAL_FORGE_LIVE_TOKEN" \
+              "http://127.0.0.1:$port/api/v1/admin/actions/runners" | grep -q '"id"'; then
+              echo "MARSHAL_FORGE_LIVE_WORKFLOW=1" >> "$GITHUB_ENV"
+              echo "a runner registered: the job-log behaviour runs"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "no runner answered within 150s: the job-log behaviour will record itself uncovered" >&2
+          exit 1
       - name: The behaviour suite against ${{ matrix.product }}
         if: steps.scope.outputs.run == 'true'
         run: |
           go test -tags forgelive ./web/bridge \
             -run TestLiveForgeConformance -v -count=1 -timeout 15m
+      - name: Actions job logs, and record whether they were covered
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -u
+          out="$(go test -tags forgelive ./web/bridge \
+            -run TestLiveForgeJobLogs -v -count=1 -timeout 10m 2>&1)" && status=0 || status=$?
+          printf '%s\n' "$out"
+          if printf '%s\n' "$out" | grep -q -- '--- SKIP: TestLiveForgeJobLogs'; then
+            why="$(printf '%s\n' "$out" \
+              | sed -n 's/^ *[a-z_]*\.go:[0-9]*: no Actions runner was promised: //p' \
+              | head -1)"
+            {
+              echo "### Actions job logs: not covered"
+              echo
+              echo "No runner registered, so the job-log behaviour was not exercised here."
+              echo "Against an instance with a runner: \`scripts/forge-conformance.sh --workflow\`."
+              echo
+              echo "> ${why:-no reason given}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "### Actions job logs: FAILED" >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
+          echo "### Actions job logs: covered" >> "$GITHUB_STEP_SUMMARY"
+          echo "The failed check carried the Actions job's own log." >> "$GITHUB_STEP_SUMMARY"
       - name: Remove the containers
         if: always()
         run: |
-          docker rm -f "forge-conformance-${{ matrix.product }}" 2>/dev/null || true
+          docker rm -f "forge-conformance-${{ matrix.product }}" \
+            "forge-conformance-${{ matrix.product }}-runner" 2>/dev/null || true
 
   usability:
     name: Scripted usability

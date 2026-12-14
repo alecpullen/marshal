@@ -147,11 +147,23 @@ current Forgejo, one matrix leg each:
 
 A job log needs a real Actions run, and a run needs a runner registered with the
 instance. The job registers one best-effort (`gitea/act_runner` for Gitea,
-`forgejo/runner` for Forgejo) and, when a runner appears within 150 seconds, the
+`forgejo-runner` for Forgejo) and, when a runner appears within 150 seconds, the
 log check runs; when it does not, the step fails without failing the job and
 `TestLiveForgeJobLogs` reports itself uncovered. This is decision 3's fallback:
 the log behaviour is covered where a runner is reliable, and the run says which
 way it went instead of quietly leaving it out.
+
+The two runners are not interchangeable, and the matrix carries a field for
+each difference rather than hiding it in a conditional:
+
+| | Gitea (`act_runner`) | Forgejo (`forgejo-runner` 13) |
+| --- | --- | --- |
+| registration token | `POST /api/v1/admin/actions/runners/registration-token` | `GET /api/v1/admin/runners/registration-token` — the path moved off `actions`, and a POST answers 405 |
+| registering | from `GITEA_RUNNER_*` variables alone, then daemonises | reads no registration from the environment: `register --no-interactive …` then `daemon` |
+| "is it up?" | `GET /api/v1/admin/actions/runners` lists it with an `id` | no such admin list exists (404); the runner's own log line plus a live container is the answer |
+
+Forgejo's runner image is tagged by major (`13`, `13.3.0`) like its server image,
+never `latest` — a `latest` reference there fails the pull before anything runs.
 
 What the suite always covers, runner or not: a failed commit status carries the
 status's own evidence — its description and its link — which is the degradation

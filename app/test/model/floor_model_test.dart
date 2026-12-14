@@ -3,6 +3,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/provider_words.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' show ThreadStatus;
 import 'package:marshal_app/src/model/work_item_model.dart';
@@ -250,6 +251,7 @@ void main() {
       bool lane = false,
       String? waiting,
       List<String> on = const [],
+      Map<String, Object?> extra = const {},
     }) {
       final entry = <String, Object?>{
         'itemId': item.id,
@@ -257,6 +259,7 @@ void main() {
         'lane': lane,
         'waiting': waiting,
         'on': on,
+        ...extra,
       };
       return QueueRow(
         entry: FactoryQueueEntry.fromJson(entry),
@@ -396,6 +399,98 @@ void main() {
         reason: 'no step of an order the floor holds back is running',
       );
       expect(model.queue.single.reason, 'Waiting for disk');
+    });
+
+    // The strix incident of 14 December: the ollama-cloud plan hit its weekly
+    // limit, the factory paused the provider, and the items it held back had no
+    // reason in the queue, so they looked idle for no cause.
+    test('an order held for a paused provider says which and until when', () {
+      final until = DateTime.utc(2026, 12, 14, 1, 10);
+      final waiting = queued(
+        'item-2',
+        title: 'Reclaim checkouts',
+        state: 'reviewing',
+      );
+      final model = project([
+        row(
+          waiting,
+          rank: 'a0',
+          waiting: 'provider',
+          extra: {'provider': 'ollama-cloud', 'until': until.toIso8601String()},
+        ),
+      ]);
+
+      final order = model.allOrders.single;
+      // It lifts by itself and no worker runs for it: idle, not running and
+      // not needing the person.
+      expect(order.status, ThreadStatus.idle);
+      final words =
+          'Waiting for Ollama Cloud, paused until '
+          '${localClockLabel(until, until)}';
+      expect(order.summaryLabel, words);
+      expect(model.queue.single.reason, words);
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+      );
+      expect(waitsOnScheduler('provider'), isTrue);
+    });
+
+    // The strix reviewers parked ten hours on the subagent model consent: the
+    // item held its lane, its effect stayed dispatched, and nothing said a
+    // person was needed.
+    test('an order whose worker asks for a person needs you and says what', () {
+      final reviewing = queued(
+        'item-1',
+        title: 'Journal size 3',
+        state: 'reviewing',
+      );
+      final model = project([
+        row(
+          reviewing,
+          rank: 'a0',
+          lane: true,
+          waiting: 'person',
+          extra: {
+            'ask': {
+              'agentId': 'agent-reviewer',
+              'role': 'reviewer',
+              'kind': 'approval',
+              'requestId': 'subagent-model-consent',
+              'text': 'Subagent will use glm-5.3-flash. Approve?',
+              'since': '2026-12-13T15:00:00Z',
+            },
+          },
+        ),
+      ]);
+
+      final order = model.allOrders.single;
+      expect(order.status, ThreadStatus.needsYou);
+      expect(
+        order.summaryLabel,
+        'Waiting for you: Subagent will use glm-5.3-flash. Approve?',
+      );
+      expect(model.queue.single.reason, order.summaryLabel);
+      expect(model.queue.single.status, ThreadStatus.needsYou);
+      expect(attentionLine(model.allOrders), '1 need you');
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+        reason: 'the reviewer is parked on the request, not reviewing',
+      );
+    });
+
+    test('a person wait with no ask is still just "Waiting for you"', () {
+      final model = project([
+        row(
+          queued('item-1', state: 'reviewing'),
+          rank: 'a0',
+          waiting: 'person',
+        ),
+      ]);
+      expect(model.queue.single.reason, 'Waiting for you');
+      // A decision paints needs-you through the item, not through the queue.
+      expect(model.queue.single.status, ThreadStatus.idle);
     });
 
     test('the queue draws needs between orders, layered by what they need', () {
@@ -567,7 +662,9 @@ void main() {
       int failingItems = 0,
       String waitingFor = '',
       String refused = '',
+      List<FactoryProviderPause>? providerPauses,
     }) => FactoryHealth(
+      providerPauses: providerPauses,
       scheduler: scheduler,
       lastPassAt: '2026-11-17T09:55:00Z',
       failures: failures,
@@ -618,6 +715,90 @@ void main() {
         contains(exactTimeLabel(DateTime.utc(2026, 11, 17, 10, 15))),
       );
     });
+
+    // A model provider's usage limit holds its turns: the Floor says which
+    // provider, until when and in the provider's own words.
+    String hhmm(DateTime at) {
+      final local = at.toLocal();
+      String two(int v) => v.toString().padLeft(2, '0');
+      return '${two(local.hour)}:${two(local.minute)}';
+    }
+
+    test('a paused provider names the time and the provider’s reason', () {
+      final until = now.add(const Duration(minutes: 70));
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPauses: [
+            FactoryProviderPause(
+              provider: 'ollama-cloud',
+              until: until.toIso8601String(),
+              reason:
+                  'HTTP 429: {"error":"you have reached your weekly usage '
+                  'limit, upgrade for higher limits"}',
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Ollama Cloud');
+      expect(
+        rows.single.description,
+        'Paused until ${hhmm(until)} — you have reached your weekly usage '
+        'limit, upgrade for higher limits',
+      );
+      expect(rows.single.value, 'paused');
+    });
+
+    test('a long or plain reason is clipped to a line', () {
+      final until = now.add(const Duration(minutes: 5));
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPauses: [
+            FactoryProviderPause(
+              provider: 'acme',
+              until: until.toIso8601String(),
+              reason: 'HTTP 429: ${'slow down ' * 40}\nsecond line',
+            ),
+          ],
+        ),
+        now,
+      );
+      final text = rows.single.description;
+      expect(text, endsWith('…'));
+      expect(text, isNot(contains('second line')));
+      expect(text.length, lessThan(130));
+    });
+
+    test(
+      'a pause that has lifted draws nothing, and no pauses draw nothing',
+      () {
+        expect(
+          factoryHealthRows(
+            'local',
+            health(
+              providerPauses: [
+                FactoryProviderPause(
+                  provider: 'ollama-cloud',
+                  until: now
+                      .subtract(const Duration(minutes: 1))
+                      .toIso8601String(),
+                  reason: 'HTTP 429: limit',
+                ),
+              ],
+            ),
+            now,
+          ),
+          isEmpty,
+        );
+        expect(
+          factoryHealthRows('local', health(providerPauses: []), now),
+          isEmpty,
+        );
+      },
+    );
 
     test('a pending restart names the command and what it waits for', () {
       final rows = factoryHealthRows(

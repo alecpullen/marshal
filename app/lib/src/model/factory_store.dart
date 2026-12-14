@@ -956,6 +956,28 @@ class FactoryStore extends ChangeNotifier {
     );
   }
 
+  /// Stops the runtime of the item's worker and records it as stopped, which
+  /// answers the recovery decision the item is stopped on
+  /// (`web/bridge/factory_stop_worker.go`).
+  ///
+  /// It is the way out of an attestation the bridge refuses because a runtime
+  /// is still live: the factory ends the process itself, keeps the agent record
+  /// and the retained checkout, and then records the attestation. The bridge
+  /// refuses a worker that is in the middle of a turn, and says so; that reason
+  /// is thrown rather than recorded as [conflictWords], because the card shows
+  /// the bridge's own words and offers the action again.
+  Future<FactoryItem> stopWorker(String host, String id, String decisionId) =>
+      command(
+        host,
+        id,
+        _command({
+          'kind': 'stop_worker',
+          'decisionId': decisionId,
+          'reason': 'Stopped from the recovery card',
+        }),
+        rethrowConflict: true,
+      );
+
   /// Proposes a plan revision against the approved one (F6 plan 1, task 5).
   ///
   /// The candidate is named by its exact bytes and the revision and hash it

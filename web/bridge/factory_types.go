@@ -91,6 +91,8 @@ type (
 	FactoryQueueStatus = contract.FactoryQueueStatus
 	// FactoryQueueEntry is contract.FactoryQueueEntry.
 	FactoryQueueEntry = contract.FactoryQueueEntry
+	// FactoryWorkerAsk is contract.FactoryWorkerAsk.
+	FactoryWorkerAsk = contract.FactoryWorkerAsk
 	// FactoryQueueCommand is contract.FactoryQueueCommand.
 	FactoryQueueCommand = contract.FactoryQueueCommand
 	// FactoryDiscardItem is contract.FactoryDiscardItem: one draft a discard

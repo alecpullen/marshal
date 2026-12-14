@@ -276,6 +276,21 @@ void main() {
     );
   });
 
+  test('stopping the worker names the decision it answers', () async {
+    final subject = item(
+      state: 'recovering',
+      workers: [factoryWorker(agentId: 'agent-1')],
+    );
+    final started = await start(subject);
+
+    await started.store.stopWorker('local', subject.id, 'decision-3');
+
+    final body = lastCommand(started.fixture);
+    expect(body['kind'], 'stop_worker');
+    expect(body['decisionId'], 'decision-3');
+    expect(body['reason'], isNotEmpty);
+  });
+
   test('an attestation names the worker', () async {
     final subject = item(
       state: 'recovering',
@@ -881,6 +896,141 @@ void main() {
     await tester.tap(find.widgetWithText(Btn, workerStoppedLabel).last);
     await tester.pump();
     expect(reconciles, [false, true]);
+  });
+
+  FactoryItemStatus liveWorkerStatus() => FactoryItemStatus(
+    itemID: 'item-1',
+    retryNeedsRounds: false,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '2026-11-17T09:45:00Z',
+    waitingSince: '2026-11-17T09:45:00Z',
+    actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
+  );
+
+  testWidgets('a live worker is stopped after the confirmation', (
+    tester,
+  ) async {
+    var stops = 0;
+    var reconciles = 0;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+        onReconcile: ({bool stopped = false}) async => reconciles++,
+        onStopWorker: () async => stops++,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    // The attestation the bridge would refuse is not on the card.
+    expect(find.text(workerStoppedLabel), findsNothing);
+
+    await tester.tap(find.text(stopWorkerLabel));
+    await tester.pump();
+    // What ends and what is kept is said before anything is sent.
+    expect(find.text(stopWorkerLoss), findsOneWidget);
+    expect(stops, 0, reason: 'nothing is sent before the person says');
+
+    await tester.tap(find.widgetWithText(Btn, stopWorkerLabel).last);
+    await tester.pump();
+    expect(stops, 1);
+    expect(reconciles, 0, reason: 'the stop is its own command');
+  });
+
+  testWidgets('keeping the worker running sends nothing', (tester) async {
+    var stops = 0;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+        onStopWorker: () async => stops++,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(stopWorkerLabel));
+    await tester.pump();
+    await tester.tap(find.text('Keep it'));
+    await tester.pump();
+    expect(find.text(stopWorkerLoss), findsNothing);
+    expect(stops, 0);
+  });
+
+  testWidgets('a worker the bridge would not stop says why', (tester) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+        onStopWorker: () async =>
+            throw StateError('the worker is in the middle of a turn'),
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(stopWorkerLabel));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, stopWorkerLabel).last);
+    await tester.pumpAndSettle();
+    // The bridge's refusal is shown in its own words, with the choice offered
+    // again, and nothing claims the worker stopped.
+    expect(find.textContaining('in the middle of a turn'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+  });
+
+  testWidgets('a host that cannot stop a worker draws no such action', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    expect(find.text(stopWorkerLabel), findsNothing);
+    expect(find.text(checkAgainLabel), findsOneWidget);
   });
 
   testWidgets('a failure is never offered an answer', (tester) async {

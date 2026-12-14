@@ -16,7 +16,7 @@ need them:
 | --- | --- | --- | --- |
 | 1. A forge-neutral factory | The factory asks a forge what it can do instead of requiring GitHub, and a shared behaviour suite says what every factory forge must do. | — | Done |
 | 2. The Gitea factory forge | A Gitea repository runs the whole factory lifecycle: draft, CI with logs, ready, retarget, merge. | 1 | Implemented; live check (task 6) outstanding |
-| 3. The Forgejo factory forge | Forgejo is its own forge kind, with a capability probe that adapts to the instance in front of it, customized ones included. | 2 | |
+| 3. The Forgejo factory forge | Forgejo is its own forge kind, with a capability probe that adapts to the instance in front of it, customized ones included. | 2 | Done |
 | 4. Live forge conformance | The behaviour suite runs against real Gitea and Forgejo servers in CI, and against a named instance on demand. | 2, 3 | |
 | 5. Gitea and Forgejo in the Studio | A person connects a Gitea or Forgejo repository to the factory from the Studio, and nothing there says GitHub when it means "the forge". | 1 | |
 

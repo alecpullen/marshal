@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -48,6 +49,16 @@ const forgeProbeTTL = 10 * time.Minute
 // forgeProbeTimeout bounds the whole probe: three or four reads of one
 // instance, after which the answer is "could not tell" rather than a wait.
 const forgeProbeTimeout = 15 * time.Second
+
+// errForgeProbeUnreachable marks a probe that reached nothing at all: not one
+// read got an answer, so nothing was learned about the instance. It is the
+// "could not ask" half of the distinction this file rests on, and the consumers
+// answer it as the design says — the repository keeps the record it had,
+// nothing is cached, and the family's capabilities stay claimed, so a temporary
+// outage never becomes a refusal (design F7). A fault in the repository's own
+// entry, such as no API base to probe, is a different error and stays the
+// caller's to refuse.
+var errForgeProbeUnreachable = errors.New("bridge: the forge instance answered none of the probe's reads")
 
 // ForgeProbe is contract.ForgeProbe: what a probe of an instance recorded, as
 // the repository carries it (design F7, decision 2). It is declared in the
@@ -259,7 +270,7 @@ func probeForgeInstance(ctx context.Context, client *http.Client, repo Repo, cre
 		// Not one read reached the instance. That is "could not ask", not an
 		// answer: the caller keeps the record it had and the cache stays empty,
 		// so a proxy in the way cannot rewrite a working repository's probe.
-		return forgeProbeResult{}, fmt.Errorf("bridge: %s answered none of the probe's reads", root)
+		return forgeProbeResult{}, fmt.Errorf("%w: %s", errForgeProbeUnreachable, root)
 	}
 	return result, nil
 }
@@ -306,7 +317,10 @@ const (
 )
 
 // classifyProbeRead classifies one read's status and transport error.
-// forgeProbeDo answers a non-nil error only when no response arrived at all.
+// forgeProbeDo answers a non-nil error when no response arrived at all, and also
+// when a response arrived but its body could not be read or was over the size
+// limit; both are "could not ask", which is why only a status is ever decisive
+// and a present read is the one case that has to say something.
 func classifyProbeRead(status int, err error) probeRead {
 	switch {
 	case err != nil:

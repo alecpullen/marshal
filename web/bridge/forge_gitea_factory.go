@@ -139,9 +139,18 @@ func giteaDraft(p giteaPR) bool {
 // An operation the probe found is supported. One it did not carries the reason
 // the instance itself gave, so a refusal can say which operation is missing and
 // why, in words that name the instance's own API.
+//
+// A probe that could not ask is not a refusal. The instance was unreachable —
+// a brief outage, a proxy in the way — so nothing was learned about it, and the
+// family's claims stand exactly as they did before there was a probe, mirroring
+// the Actions reads (forgeActionsReadsFor). A fault in the repository's own
+// entry, such as no API base to probe, is the caller's to refuse.
 func (g *giteaForge) FactoryCapabilities(ctx context.Context, repo Repo, cred Credential) ([]FactoryForgeCapability, error) {
 	result, err := probeForge(ctx, g.client, repo, cred)
 	if err != nil {
+		if errors.Is(err, errForgeProbeUnreachable) {
+			return giteaFamilyCapabilities(), nil
+		}
 		return nil, err
 	}
 	report := make([]FactoryForgeCapability, 0, len(FactoryForgeOperations))
@@ -153,6 +162,20 @@ func (g *giteaForge) FactoryCapabilities(ctx context.Context, repo Repo, cred Cr
 		report = append(report, FactoryForgeCapability{Operation: op, Supported: true})
 	}
 	return report, nil
+}
+
+// giteaFamilyCapabilities is what one Gitea-family forge claims when its
+// instance could not be asked: every operation the family performs, which is
+// what FactoryCapabilities answered before the probe existed and what
+// forgeActionsReadsFor falls back to. The caller intersects it with the
+// interfaces this bridge actually implements (FactoryCapabilities), so a claim
+// this forge cannot keep is still refused at preflight.
+func giteaFamilyCapabilities() []FactoryForgeCapability {
+	report := make([]FactoryForgeCapability, 0, len(FactoryForgeOperations))
+	for _, op := range FactoryForgeOperations {
+		report = append(report, FactoryForgeCapability{Operation: op, Supported: true})
+	}
+	return report
 }
 
 // ProbeInstance answers what a probe of this instance recorded: its product, its

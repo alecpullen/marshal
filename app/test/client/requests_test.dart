@@ -764,6 +764,11 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     'steer',
     () => c.steer('session-1', const SteerRequest(text: 'hi')),
   );
+  await r.call('commands', () => c.commands('session-1'));
+  await r.call(
+    'runCommand',
+    () => c.runCommand('session-1', 'status', const []),
+  );
   await r.call(
     'recordPrompt',
     () => c.recordPrompt(
@@ -889,6 +894,14 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // The factory's own screen.
   await r.call('factoryItems', c.factoryItems);
+  await r.call(
+    'factoryItemSummaries',
+    () => c.factoryItemSummaries(etag: 'etag-1'),
+  );
+  await r.call(
+    'factoryClosedItems',
+    () => c.factoryClosedItems(before: 'cursor-1'),
+  );
   await r.call('factoryStatuses', c.factoryStatuses);
   await r.call('factoryHealth', c.factoryHealth);
   await r.call('factoryItem', () => c.factoryItem('item-1'));

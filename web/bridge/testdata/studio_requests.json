@@ -160,6 +160,13 @@
     "body": []
   },
   {
+    "method": "commands",
+    "http": "GET",
+    "path": "/api/sessions/session-1/commands",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "commitDraft",
     "http": "GET",
     "path": "/api/agents/agent-1/commit-draft",
@@ -564,6 +571,18 @@
     "body": []
   },
   {
+    "method": "factoryClosedItems",
+    "http": "GET",
+    "path": "/api/factory/items",
+    "query": [
+      "before",
+      "limit",
+      "state",
+      "view"
+    ],
+    "body": []
+  },
+  {
     "method": "factoryCommand",
     "http": "POST",
     "path": "/api/factory/items/item-1/commands",
@@ -616,6 +635,15 @@
     "http": "GET",
     "path": "/api/factory/items/item-1",
     "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryItemSummaries",
+    "http": "GET",
+    "path": "/api/factory/items",
+    "query": [
+      "view"
+    ],
     "body": []
   },
   {
@@ -1397,6 +1425,13 @@
     "method": "rotatePushKey",
     "http": "POST",
     "path": "/api/push/key/rotate",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "runCommand",
+    "http": "POST",
+    "path": "/api/sessions/session-1/commands/status",
     "query": [],
     "body": []
   },

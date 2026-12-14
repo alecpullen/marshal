@@ -45,6 +45,9 @@ const Map<String, String> clientCalls = {
   'clients': 'live/settings_test.dart',
   'closeTerminal':
       'requests only: terminals are a live PTY the fixture does not start',
+  'commands':
+      'requests only: the palette is drawn through ComposerModel, which no '
+      'live test builds',
   'commitDraft': 'live/inspector_test.dart',
   'confirmPlugin':
       'requests only: a plugin scan needs a staged archive on disk',
@@ -122,6 +125,8 @@ const Map<String, String> clientCalls = {
   'externalAgents':
       'requests only: external agents are user-global configuration the '
       'fixture leaves unset',
+  'factoryClosedItems':
+      'requests only: no screen reads closed items yet, so nothing sends it',
   'factoryCommand': 'live/factory_test.dart · FactoryStore.approve',
   'factoryDiscard': 'live/factory_test.dart · FactoryStore.discardMany',
   'factoryGrant': 'live/settings_test.dart',
@@ -133,6 +138,8 @@ const Map<String, String> clientCalls = {
       'does not publish',
   'factoryItem': 'live/factory_test.dart',
   'factoryItems': 'live/factory_test.dart',
+  'factoryItemSummaries':
+      'live/factory_test.dart · FactoryStore.refresh',
   'factoryQueue':
       'requests only: the queue reads the scheduler the fixture does not run',
   'factoryRefreshSources':
@@ -295,6 +302,9 @@ const Map<String, String> clientCalls = {
       'requests only: rollback needs an installed external agent',
   'rotatePushKey':
       'requests only: Web Push needs a VAPID key the fixture does not install',
+  'runCommand':
+      'requests only: running one is ComposerModel\'s job, and no live test '
+      'builds it',
   'runRecipe':
       'requests only: running a recipe starts a turn the fixture does not '
       'script',

@@ -1,9 +1,7 @@
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' show WorkItemView;
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
-import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
 import '../../support/kit.dart';

@@ -45,6 +45,12 @@ class PlanTab extends StatelessWidget {
           ],
         ),
         const SizedBox(height: Space.s6),
+        // Where the plan was read from, when it was read from the repository
+        // rather than sent as text (factory-authoring 4 D2).
+        if (item.planFrom case final from?) ...[
+          Text(from.line, style: e.small.tint(e.muted)),
+          const SizedBox(height: Space.s6),
+        ],
         if (plan.isEmpty)
           Text('No plan text.', style: e.body.tint(e.muted))
         else
@@ -58,6 +64,10 @@ class PlanTab extends StatelessWidget {
         if (spec.isNotEmpty) ...[
           const SizedBox(height: Space.s12),
           const Label('Specification'),
+          if (item.specFrom case final from?) ...[
+            const SizedBox(height: Space.s6),
+            Text(from.line, style: e.small.tint(e.muted)),
+          ],
           const SizedBox(height: Space.s6),
           Text(spec, style: e.small),
         ],

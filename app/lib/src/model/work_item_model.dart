@@ -2095,6 +2095,37 @@ FactoryDiscard? _discardedOf(FactoryItem item) {
   return null;
 }
 
+/// Where a draft's or an approval's plan or spec was read from
+/// (factory-authoring 4 D2): the path in the repository, the commit the ref
+/// resolved to when it was read, and the ref itself.
+///
+/// The text is stored beside it, so the line is information about bytes that
+/// are already here — the Plan tab shows what was read and where it came from.
+@immutable
+class WorkItemSource {
+  const WorkItemSource({
+    required this.path,
+    required this.commit,
+    required this.ref,
+  });
+
+  final String path;
+  final String commit;
+  final String ref;
+
+  /// The commit as a person reads it: the short form git prints.
+  String get shortCommit =>
+      commit.length <= 7 ? commit : commit.substring(0, 7);
+
+  /// The one line both places show: "From {path} at {short commit} on {ref}".
+  String get line => 'From $path at $shortCommit on $ref';
+}
+
+/// [source] as the screen reads it, or null when nothing was recorded.
+WorkItemSource? _sourceOf(FactorySource? source) => source == null
+    ? null
+    : WorkItemSource(path: source.path, commit: source.commit, ref: source.ref);
+
 /// A work item as its screen draws it: everything the thread needs, read from
 /// the wire once here.
 ///
@@ -2141,6 +2172,8 @@ class WorkItemView {
     this.targetBranch = '',
     this.conflict,
     this.discarded,
+    this.planFrom,
+    this.specFrom,
   });
 
   /// The conflict with the base the factory found and has not finished
@@ -2151,6 +2184,12 @@ class WorkItemView {
   /// The page a link opens reads it: "Discarded on {date} by {who}", with the
   /// person's note under it (factory-authoring 1 §D4).
   final FactoryDiscard? discarded;
+
+  /// Where the plan and the spec were read from, when the request named a file
+  /// instead of sending text (factory-authoring 4 D2). Null on every draft and
+  /// approval composed from inline text, which shows no source line.
+  final WorkItemSource? planFrom;
+  final WorkItemSource? specFrom;
 
   /// Reads [item] as [host]'s screen draws it.
   ///
@@ -2182,6 +2221,10 @@ class WorkItemView {
       id: item.id,
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
       discarded: _discardedOf(item),
+      // An approved item reads its approval's record; a draft reads its own.
+      // Both were copied from the request when the text was read.
+      planFrom: _sourceOf(approval?.planFrom ?? item.draft.planFrom),
+      specFrom: _sourceOf(approval?.specFrom ?? item.draft.specFrom),
       title: item.title.trim().isEmpty ? item.id : item.title.trim(),
       state: item.state,
       stage: stageOf(item),

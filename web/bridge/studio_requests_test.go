@@ -71,6 +71,12 @@ func TestStudioRequestsReachARoute(t *testing.T) {
 		case rec.Code == http.StatusNotFound && isMuxNotFound(rec.Body.String()):
 			failures = append(failures, record.Method+": "+record.HTTP+" "+record.Path+
 				" matches no route")
+		case rec.Code >= 300 && rec.Code < 400:
+			// The replay does not follow redirects, so a 301 or 308 is a path
+			// the mux answers only by cleaning it up: the client's own path is
+			// not the one the route is registered at.
+			failures = append(failures, record.Method+": "+record.HTTP+" "+record.Path+
+				" redirects to "+rec.Header().Get("Location"))
 		}
 	}
 	if len(failures) > 0 {

@@ -16,80 +16,96 @@ void main() {
       : null;
 
   group('automations', () {
-    test('schedules create, list and delete one', () async {
-      expect(await live!.client.schedules(), isEmpty);
-
-      final created = await live.client.saveSchedule(
-        Schedule(
-          id: '',
-          name: 'live schedule',
-          recipe: 'fix-ci',
-          cron: '0 3 * * *',
-          enabled: true,
-          ownerID: 'local',
-          project: live.project,
-          inputs: const {'check': 'build'},
-        ),
-      );
-      expect(
-        created.id,
-        isNotEmpty,
-        reason: 'a created schedule answered no id',
-      );
-
-      expect(
-        (await live.client.schedules()).map((s) => s.id),
-        contains(created.id),
-        reason: 'a created schedule is not in the list',
-      );
-
-      await live.client.deleteSchedule(created.id);
-      expect(
-        (await live.client.schedules()).map((s) => s.id),
-        isNot(contains(created.id)),
-        reason: 'a deleted schedule is still listed',
-      );
-    }, skip: skip);
-
     test(
-      'recipes list the built-in, and save, copy and delete round trip',
+      'schedules list the seeded one, and create and delete round trip',
       () async {
-        final builtin = await live!.client.recipes();
+        final seeded = live!.extra('schedule');
+        expect(seeded, isNotEmpty, reason: 'the fixture seeded no schedule');
         expect(
-          builtin.map((r) => r.name),
-          contains('fix-ci'),
-          reason: 'the built-in recipe the fixture relies on is missing',
+          (await live.client.schedules()).map((s) => s.id),
+          contains(seeded),
+          reason: 'the seeded schedule is not in the list',
         );
 
-        await live.client.saveRecipe(
-          const Recipe(
-            name: 'live-recipe',
-            kind: 'prompt',
-            mode: 'act',
-            prompt: 'Do the live thing.',
+        final created = await live.client.saveSchedule(
+          Schedule(
+            id: '',
+            name: 'live schedule',
+            recipe: 'fix-ci',
+            cron: '0 3 * * *',
+            enabled: true,
+            ownerID: 'local',
+            project: live.project,
+            inputs: const {'check': 'build'},
           ),
         );
         expect(
-          (await live.client.recipes()).map((r) => r.name),
-          contains('live-recipe'),
+          created.id,
+          isNotEmpty,
+          reason: 'a created schedule answered no id',
         );
 
-        final copied = await live.client.copyRecipe('live-recipe', 'live-copy');
-        expect(copied.name, 'live-copy');
         expect(
-          (await live.client.recipes()).map((r) => r.name),
-          contains('live-copy'),
+          (await live.client.schedules()).map((s) => s.id),
+          contains(created.id),
+          reason: 'a created schedule is not in the list',
         );
 
-        await live.client.deleteRecipe('live-copy');
-        await live.client.deleteRecipe('live-recipe');
+        await live.client.deleteSchedule(created.id);
+        final after = (await live.client.schedules()).map((s) => s.id).toList();
         expect(
-          (await live.client.recipes()).map((r) => r.name),
-          isNot(anyOf(contains('live-copy'), contains('live-recipe'))),
+          after,
+          isNot(contains(created.id)),
+          reason: 'a deleted schedule is still listed',
+        );
+        expect(
+          after,
+          contains(seeded),
+          reason: 'deleting one schedule removed the seeded one beside it',
         );
       },
       skip: skip,
     );
+
+    test('recipes list the built-in and the seeded one, and save, copy and '
+        'delete round trip', () async {
+      final seeded = live!.extra('recipe');
+      expect(seeded, isNotEmpty, reason: 'the fixture seeded no recipe');
+      final listed = await live.client.recipes();
+      expect(
+        listed.map((r) => r.name),
+        containsAll(<String>['fix-ci', seeded]),
+        reason: 'the built-in or the seeded recipe is missing from $listed',
+      );
+
+      await live.client.saveRecipe(
+        const Recipe(
+          name: 'live-recipe',
+          kind: 'prompt',
+          mode: 'act',
+          prompt: 'Do the live thing.',
+        ),
+      );
+      expect(
+        (await live.client.recipes()).map((r) => r.name),
+        contains('live-recipe'),
+      );
+
+      final copied = await live.client.copyRecipe('live-recipe', 'live-copy');
+      expect(copied.name, 'live-copy');
+      expect(
+        (await live.client.recipes()).map((r) => r.name),
+        contains('live-copy'),
+      );
+
+      await live.client.deleteRecipe('live-copy');
+      await live.client.deleteRecipe('live-recipe');
+      expect(
+        (await live.client.recipes()).map((r) => r.name),
+        isNot(anyOf(contains('live-copy'), contains('live-recipe'))),
+        reason: 'a deleted recipe is still listed',
+      );
+    }, skip: skip);
 
     test('watches create, list and stop one', () async {
       expect(await live!.client.watches(), isEmpty);
@@ -107,13 +123,30 @@ void main() {
       );
       expect(started.id, isNotEmpty, reason: 'a created watch answered no id');
       // A start is a write the control agent receives, so it is asserted
-      // there: a route that answered an id proves nothing about the agent the
-      // watch runs on.
-      await live.waitForCall('session/watch_start', control: true);
+      // there, carrying the spec that was asked for: a route that answered an
+      // id proves nothing about the agent the watch runs on.
+      final start = await live.waitForCall(
+        'session/watch_start',
+        control: true,
+        containing: 'live-watch',
+      );
+      expect(
+        start,
+        contains('"command":"true"'),
+        reason: 'the watch reached the agent without the command it runs',
+      );
       expect(
         started.agentID,
         isNotEmpty,
         reason: 'a started watch named no agent to stop it on',
+      );
+
+      // The list is read after the start, so it pins that the bridge holds the
+      // watch it answered for rather than only that it answered.
+      expect(
+        (await live.client.watches()).map((w) => w.id),
+        contains(started.id),
+        reason: 'a started watch is not in the list',
       );
 
       await live.client.stopWatch(started.agentID!, started.id);

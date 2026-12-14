@@ -68,8 +68,16 @@ void main() {
       );
       expect(preview.stagingToken, 'stage-live-1');
       // Staging is a write the control agent receives, so it is asserted
-      // there: an answer that names a token proves nothing about the agent.
-      await live.waitForCall('session/skills_install_preview', control: true);
+      // there, carrying the source that was asked for: an answer that names a
+      // token proves nothing about the agent. `global` is not a param — it
+      // selects the control session the write goes to, which `control: true`
+      // is what pins.
+      final params = await live.waitForCall(
+        'session/skills_install_preview',
+        control: true,
+        containing: 'https://example.invalid/skill.md',
+      );
+      expect(params, contains('"source":"https://example.invalid/skill.md"'));
     }, skip: skip);
 
     test('discardSkill drops the staged skill at the agent', () async {

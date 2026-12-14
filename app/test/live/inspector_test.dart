@@ -20,29 +20,59 @@ void main() {
   group('inspector', () {
     test('diff answers the change the session reports', () async {
       final diff = await live!.client.diff(live.agent);
+      // The fixture committed README.md with `one` and left `two` uncommitted,
+      // so the diff is git's own: the added line, and the file it is in.
       expect(diff.diff, contains('README.md'));
+      expect(diff.diff, contains('+two'));
+      expect(
+        diff.files.map((f) => f.path),
+        contains('README.md'),
+        reason: 'the diff answered no file list',
+      );
+      expect(diff.files.single.added, 1);
+      expect(diff.files.single.removed, 0);
     }, skip: skip);
 
     test('files answers the tree it is asked for', () async {
       final files = await live!.client.files(live.agent, '');
-      expect(files.root, isNotEmpty);
-      expect(files.entries, isEmpty);
+      // The PR 216 fault class: a tree that answers a different root than the
+      // one seeded is exactly what a fake cannot catch.
+      expect(
+        files.root,
+        live.project,
+        reason: 'the file tree answered a root that is not the seeded project',
+      );
+      expect(files.path, isEmpty);
+      expect(
+        files.entries.map((e) => e.name),
+        contains('README.md'),
+        reason: 'the seeded checkout\'s file is not in the tree: $files',
+      );
+      final readme = files.entries.firstWhere((e) => e.name == 'README.md');
+      expect(readme.dir, isFalse);
+      expect(readme.size, greaterThan(0));
     }, skip: skip);
 
     test('file answers one file\'s content', () async {
       final file = await live!.client.file(live.agent, 'README.md');
       expect(file.path, 'README.md');
+      // The working-tree bytes, which is the uncommitted half of the change.
       expect(file.content, 'one\ntwo\n');
+      expect(file.binary, isFalse);
+      expect(file.truncated, isFalse);
     }, skip: skip);
 
     test('commitDraft answers the message the session proposes', () async {
       final draft = await live!.client.commitDraft(live.agent);
-      expect(draft.message, isNotEmpty);
+      expect(draft.message, 'Update README.md');
     }, skip: skip);
 
     test('stepDiffs answers the steps envelope', () async {
       final steps = await live!.client.stepDiffs(live.agent);
-      expect(steps, isNotNull);
+      // The scripted agent records no per-step diff, so an empty list is the
+      // answer a correct query gives; a wrong route answers nothing at all and
+      // throws before this.
+      expect(steps.steps, isEmpty);
     }, skip: skip);
 
     test('node answers one node\'s detail', () async {
@@ -113,6 +143,27 @@ void main() {
       },
       skip: skip,
     );
+
+    test('issues lists the open issue the forge reports', () async {
+      final repoID = live!.extra('issuesRepo');
+      expect(
+        repoID,
+        isNotEmpty,
+        reason: 'the fixture registered no issues repo',
+      );
+      final issues = await live.client.issues(repoID);
+      expect(
+        issues.map((i) => i.number),
+        contains(3),
+        reason: 'the issue the stub reports is not in the list: $issues',
+      );
+      final one = issues.firstWhere((i) => i.number == 3);
+      expect(one.title, 'The live issue');
+      expect(one.body, contains('cold start'));
+      // The labels are the field a repo's issue query filters on, so an answer
+      // that lost them would pass a narrower read.
+      expect(one.labels, contains('bug'));
+    }, skip: skip);
 
     test('pulls lists the pull request the fixture recorded', () async {
       final pulls = await live!.client.pulls();

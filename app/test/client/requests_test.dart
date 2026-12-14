@@ -162,6 +162,24 @@ void main() {
       isEmpty,
       reason: 'these calls say nothing about their coverage: $unexplained',
     );
+    // `requests only: ` with nothing after it is not a reason: decision 3 asks
+    // for the reason, so the text past the prefix has to say something.
+    const prefix = 'requests only: ';
+    final reasonless = clientCalls.entries
+        .where(
+          (entry) =>
+              entry.value.startsWith('requests only: ') &&
+              entry.value.substring(prefix.length).trim().isEmpty,
+        )
+        .map((entry) => entry.key)
+        .toList();
+    expect(
+      reasonless,
+      isEmpty,
+      reason:
+          'these calls are marked requests-only without a reason: '
+          '$reasonless',
+    );
     final bare = clientCalls.entries
         .where(
           (entry) =>
@@ -176,6 +194,56 @@ void main() {
       reason:
           'a coverage entry is either the live test file that calls it or a '
           'reason beginning "requests only: " (decision 3): $bare',
+    );
+  });
+
+  test('the guards see the shapes the client and its tests use', () {
+    // The extraction above reads method declarations of one shape, and the
+    // live-claim check reads calls of another. A shape either does not see
+    // makes both silent rather than wrong: a getter returning a Future escapes
+    // the listing, and a torn-off method reference escapes the claim check, so
+    // a method could go uncovered with every test above green. Neither exists
+    // today, which is exactly why the assertion is loud rather than assumed.
+    final client = File('lib/src/client/bridge_client.dart').readAsStringSync();
+    expect(
+      RegExp(
+        r'^  (?:Future<.+>|Stream<.+>|EventStream) get ',
+        multiLine: true,
+      ).allMatches(client),
+      isEmpty,
+      reason:
+          'BridgeClient declares a getter the listing test cannot see; teach '
+          'it the shape before adding the getter',
+    );
+
+    final torn = <String>[];
+    for (final file in Directory('test/live').listSync().whereType<File>()) {
+      final source = file.readAsStringSync();
+      for (final match in RegExp(
+        r'(?:live!\s*\.\s*client|live\s*\.\s*client)\.([A-Za-z][A-Za-z0-9_]*)',
+      ).allMatches(source)) {
+        // What follows the name decides. A call passes arguments, and a name
+        // followed by a comma is handed to a model as the function it calls
+        // through — the claim check already reads both. Anything else is a
+        // bare reference (`final f = client.agents;`) that no check can see.
+        // Read by hand rather than with a lookahead, because a lookahead
+        // backtracks into a shorter name and then matches every call there is.
+        var i = match.end;
+        while (i < source.length && (source[i] == ' ' || source[i] == '\n')) {
+          i++;
+        }
+        if (i < source.length && (source[i] == '(' || source[i] == ',')) {
+          continue;
+        }
+        torn.add('${file.path}: ${match.group(0)}');
+      }
+    }
+    expect(
+      torn,
+      isEmpty,
+      reason:
+          'a live test binds a client method instead of calling it, which the '
+          'claim check cannot see: $torn',
     );
   });
 }

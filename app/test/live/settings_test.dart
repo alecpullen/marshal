@@ -9,7 +9,9 @@ import 'live_bridge.dart';
 ///
 /// Every write reads back, or is asserted against what the control agent
 /// received — a route that accepted a call proves nothing about what it
-/// carried.
+/// carried. The four `config/set_*` writes are asserted at the agent for that
+/// reason: the bridge proxies the body verbatim, so the params the agent
+/// records are the payload the screen sent.
 void main() {
   final live = liveBridge();
   final skip = live == null
@@ -24,22 +26,78 @@ void main() {
       expect(models.models.default_, 'test/model');
     }, skip: skip);
 
-    test('setProviders reaches the control agent', () async {
-      await live!.client.setProviders(const ProvidersUpdate(providers: {}));
-      await live.waitForCall('config/set_providers', control: true);
-    }, skip: skip);
-
-    test('setRouting reaches the control agent', () async {
-      await live!.client.setRouting(const RoutingUpdate());
-      await live.waitForCall('config/set_routing', control: true);
-    }, skip: skip);
-
-    test('setModelOverrides reaches the control agent', () async {
-      await live!.client.setModelOverrides(
-        const ModelOverridesUpdate(overrides: {}),
+    test('setProviders carries the provider it named', () async {
+      await live!.client.setProviders(
+        const ProvidersUpdate(
+          providers: {
+            'live-provider': ProviderWrite(
+              type: 'openai_compatible',
+              baseURL: 'http://example.invalid/v1',
+              toolCalling: true,
+            ),
+          },
+        ),
       );
-      await live.waitForCall('config/set_overrides', control: true);
+      final params = await live.waitForCall(
+        'config/set_providers',
+        control: true,
+        containing: 'live-provider',
+      );
+      expect(
+        params,
+        contains('http://example.invalid/v1'),
+        reason: 'the provider reached the agent without its base URL',
+      );
     }, skip: skip);
+
+    test('setRouting carries the slot it named', () async {
+      await live!.client.setRouting(
+        const RoutingUpdate(default_: 'test/live-model'),
+      );
+      final params = await live.waitForCall(
+        'config/set_routing',
+        control: true,
+        containing: 'test/live-model',
+      );
+      expect(params, contains('test/live-model'));
+    }, skip: skip);
+
+    test('setModelOverrides carries the tuning it named', () async {
+      await live!.client.setModelOverrides(
+        const ModelOverridesUpdate(
+          overrides: {'test/live-model': ModelOverride(contextWindow: 123456)},
+        ),
+      );
+      final params = await live.waitForCall(
+        'config/set_overrides',
+        control: true,
+        containing: 'test/live-model',
+      );
+      expect(
+        params,
+        contains('123456'),
+        reason: 'the override reached the agent without its tuning',
+      );
+    }, skip: skip);
+
+    test(
+      'setProviderKey sends the key to the agent, and nothing back',
+      () async {
+        await live!.client.setProviderKey('test', 'live-key-value');
+        final params = await live.waitForCall(
+          'config/set_provider_key',
+          control: true,
+          containing: 'live-key-value',
+        );
+        expect(
+          params,
+          contains('"name":"test"'),
+          reason:
+              'the key reached the agent without the provider it belongs to',
+        );
+      },
+      skip: skip,
+    );
 
     test(
       'repos lists the seeded repository and round trips a new one',
@@ -93,6 +151,52 @@ void main() {
       expect(
         (await live.client.credentials()).map((c) => c.id),
         isNot(contains('live-cred')),
+      );
+    }, skip: skip);
+
+    test('a factory grant round trips under its version', () async {
+      final clientID = live!.extra('client');
+      final projectID = live.extra('projectID');
+      expect(clientID, isNotEmpty, reason: 'the fixture registered no client');
+      expect(projectID, isNotEmpty, reason: 'the seeded project has no id');
+
+      final state = await live.client.factoryGrant(clientID, projectID);
+      expect(
+        state.grant.read,
+        isFalse,
+        reason: 'a grant nobody wrote has to grant nothing',
+      );
+      expect(state.version, isNotEmpty);
+
+      final written = await live.client.putFactoryGrant(
+        clientID,
+        projectID,
+        PutGrantRequest(
+          grant: MCPFactoryProjectGrant(
+            projectID: projectID,
+            read: true,
+            createDraft: true,
+            editDraft: false,
+            answerQuestion: false,
+            approveAndQueue: false,
+            approvalAuthority: ApprovalAuthority.approvalAuthorityNone,
+          ),
+          version: state.version,
+        ),
+      );
+      expect(written.grant.read, isTrue);
+      expect(written.grant.createDraft, isTrue);
+      expect(
+        written.version,
+        isNot(state.version),
+        reason: 'a write that changed the grant left its version as it was',
+      );
+
+      final reread = await live.client.factoryGrant(clientID, projectID);
+      expect(
+        reread.grant.read,
+        isTrue,
+        reason: 'the grant answered but did not persist',
       );
     }, skip: skip);
 
@@ -158,12 +262,25 @@ void main() {
       expect(disk, isNotNull);
     }, skip: skip);
 
-    test('notifications read back what was saved', () async {
-      final current = await live!.client.notifications();
-      final saved = await live.client.saveNotifications(
-        NotifyConfig(webhooks: current.webhooks),
+    test('notifications read back the list that was saved', () async {
+      await live!.client.notifications();
+      const saved = NotifyConfig(
+        webhooks: [
+          NotifyWebhook(
+            id: 'live-hook',
+            url: 'https://example.invalid/hook',
+            events: ['run_finished'],
+          ),
+        ],
       );
-      expect(saved.webhooks, hasLength(current.webhooks.length));
+      await live.client.saveNotifications(saved);
+      // A length comparison would pass on an echo as easily as on a store, so
+      // the whole list is compared field by field.
+      final reread = await live.client.notifications();
+      expect(reread.webhooks.map((w) => w.id), ['live-hook']);
+      final hook = reread.webhooks.single;
+      expect(hook.url, 'https://example.invalid/hook');
+      expect(hook.events, ['run_finished']);
     }, skip: skip);
 
     test('status links create, list and revoke one', () async {
@@ -201,7 +318,18 @@ void main() {
 
       final loaded = await live.client.environment('live-env');
       expect(loaded.source, isNotEmpty);
-      await live.client.saveEnvironmentDraft('live-env', loaded.source);
+
+      // A distinctive edit, so a re-read tells a stored draft from the one that
+      // was already there: saving back the source that was read would pass on
+      // an echo as easily as on a write.
+      final edited = '${loaded.source}\n# the live suite saved this draft\n';
+      await live.client.saveEnvironmentDraft('live-env', edited);
+      final reread = await live.client.environment('live-env');
+      expect(
+        reread.source,
+        contains('# the live suite saved this draft'),
+        reason: 'the draft answered but did not persist',
+      );
 
       await live.client.deleteEnvironment('live-env');
       expect(

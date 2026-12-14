@@ -71,14 +71,26 @@ void main() {
     test('projectSettings write reads back, and a stale write is refused '
         'with 412', () async {
       final read = await live!.client.projectSettings(live.project);
+      // The bridge's settings route replaces the document whole, so the write
+      // is built from what was read: a body naming only its intake would drop
+      // every other field — the factory defaults among them — for the three
+      // files that run after this one.
+      ProjectSettings withLabels(List<String> labels) {
+        final json = <String, dynamic>{...read.settings.toJson()};
+        final intake = json['intake'];
+        json['intake'] = <String, dynamic>{
+          ...(intake is Map<String, dynamic>
+              ? intake
+              : const <String, dynamic>{}),
+          'repoId': live.repo,
+          'labels': labels,
+        };
+        return ProjectSettings.fromJson(json);
+      }
+
       final written = await live.client.putProjectSettings(
         live.project,
-        ProjectSettings(
-          intake: ProjectIntake(
-            repoID: live.repo,
-            labels: const ['studio-live'],
-          ),
-        ),
+        withLabels(const ['studio-live']),
         etag: read.etag,
       );
       expect(written.settings.intake.labels, contains('studio-live'));
@@ -89,17 +101,17 @@ void main() {
         contains('studio-live'),
         reason: 'the write answered but did not persist',
       );
+      expect(
+        reread.settings.factoryDefaults?.targetBranch,
+        'main',
+        reason: 'the write dropped the factory defaults the fixture seeded',
+      );
 
       // The ETag the first read named is now stale: the write above moved it.
       await expectLater(
         live.client.putProjectSettings(
           live.project,
-          ProjectSettings(
-            intake: ProjectIntake(
-              repoID: live.repo,
-              labels: const ['studio-live-stale'],
-            ),
-          ),
+          withLabels(const ['studio-live-stale']),
           etag: read.etag,
         ),
         throwsA(isA<BridgeFailure>().having((f) => f.status, 'status', 412)),

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,9 +55,18 @@ const (
 	// so the routes a person reaches are unchanged.
 	studioAgentCallsPath = "/test/agent-calls"
 	// Every automation id is 16 hex characters (automation.go autoIDRe), so
-	// the seeded review draft and CI history entry have ids of that shape.
+	// the seeded review draft, CI history entry and schedule have ids of that
+	// shape.
 	studioReviewDraftID = "0123456789abcdef"
 	studioCIHistoryID   = "fedcba9876543210"
+	studioScheduleID    = "1111222233334444"
+	// studioRecipeName is the stored recipe the fixture seeds, so the recipes
+	// list answers a record of its own beside the built-ins.
+	studioRecipeName = "live-seeded"
+	// studioClientID and studioIssuesRepoID name the pair a factory grant is
+	// about, and the repository whose issues the fixture's forge stub answers.
+	studioClientID     = "studio-live-client"
+	studioIssuesRepoID = "issues-live"
 )
 
 // serveStudioFixture builds a seeded server and serves it on a unix socket
@@ -74,8 +84,10 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 
 	// The daemon's project list offers only git checkouts (isGitProjectRoot),
 	// so the seeded project is one: a project the bridge holds but never
-	// lists is exactly what a naive seed gets wrong.
-	initStudioCheckout(t, f.root)
+	// lists is exactly what a naive seed gets wrong. It carries one committed
+	// change and one uncommitted one, and the inspector's scripted answers are
+	// shaped from it rather than written beside it.
+	worktree := initStudioCheckout(t, f.root)
 
 	// The project's factory defaults, which a draft that leaves a field blank
 	// follows at conversion: without a target branch a conversion is refused
@@ -114,18 +126,13 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	// mistake this suite exists to catch.
 	child.results["session/agents_roster"] = studioLiveRoster()
 	child.results["session/access_state"] = studioLiveAccess()
-	// The inspector's reads proxy to the agent; these are the answers a
-	// session with one uncommitted change gives.
-	child.results["session/diff"] = map[string]any{
-		"files": []any{},
-		"diff":  "diff --git a/README.md b/README.md\n",
-	}
-	child.results["session/files"] = map[string]any{"root": f.root, "path": "", "entries": []any{}}
-	child.results["session/file"] = map[string]any{
-		"path": "README.md", "size": 8, "binary": false, "truncated": false,
-		"content": "one\ntwo\n",
-	}
-	child.results["session/commit_draft"] = map[string]any{"message": "Update README"}
+	// The inspector's reads proxy to the agent; these are the answers the
+	// seeded checkout actually supports, so a read that decodes but answers a
+	// different tree than the fixture committed fails instead of passing.
+	child.results["session/diff"] = worktree.diffAnswer()
+	child.results["session/files"] = worktree.filesAnswer(f.root)
+	child.results["session/file"] = worktree.fileAnswer()
+	child.results["session/commit_draft"] = map[string]any{"message": worktree.CommitMessage}
 	child.results["session/stack_node"] = map[string]any{
 		"node":   map[string]any{"id": "s1", "kind": "step"},
 		"detail": map[string]any{},
@@ -163,6 +170,10 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	// and keeps the budgets a write states, so a save is a real round trip
 	// rather than a route that accepts one.
 	var cfgMu sync.Mutex
+	// watchesMu guards the control agent's watch row:
+	// the list answers only a watch the start created.
+	var watchesMu sync.Mutex
+	watchStarted := false
 	// A complete budgets record: the client's view requires both amounts, so
 	// an empty object would fail to decode before a save ever reached it.
 	budgets := map[string]any{
@@ -187,6 +198,21 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 		switch method {
 		case "config/get":
 			return config(), nil, true
+		case "session/watch_list":
+			// The list reports the watch the start created, and nothing before
+			// it: a static row would pass a test that never proved the start
+			// reached the agent at all.
+			watchesMu.Lock()
+			defer watchesMu.Unlock()
+			if !watchStarted {
+				return map[string]any{"watches": []any{}}, nil, true
+			}
+			return map[string]any{"watches": []any{map[string]any{
+				"id": "watch-live", "name": "live-watch", "kind": "command",
+				"state": "watching", "mode": "notify", "intervalMs": 60000,
+				"fireCount": 0, "createdAt": time.Now().UnixMilli(),
+				"samples": []any{},
+			}}}, nil, true
 		case "config/set_budgets":
 			var req struct {
 				Budgets map[string]any `json:"budgets"`
@@ -198,7 +224,11 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 			return config(), nil, true
 		case "session/watch_start":
 			// A Studio watch is started on the control session, and the id it
-			// answers is the client's handle on it.
+			// answers is the client's handle on it. The list below reports it
+			// only once this has run.
+			watchesMu.Lock()
+			watchStarted = true
+			watchesMu.Unlock()
 			return map[string]any{"id": "watch-live", "name": "live-watch"}, nil, true
 		}
 		return nil, nil, false
@@ -213,6 +243,17 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 			"settings": map[string]any{"enabled": true, "model": "test/model", "concurrency": 2},
 			"digest":   "studio-live-digest",
 		},
+	}
+	// A Studio watch runs on the control session, so the list is asked of it:
+	// the start answers an id and the list reports the row, which is what the
+	// live test reads back rather than trusting the start's own answer.
+	f.agent.results["session/watch_list"] = map[string]any{
+		"watches": []any{map[string]any{
+			"id": "watch-live", "name": "live-watch", "kind": "command",
+			"state": "watching", "mode": "notify", "intervalMs": 60000,
+			"fireCount": 0, "createdAt": time.Now().UnixMilli(),
+			"samples": []any{},
+		}},
 	}
 	agent, err := f.fleet.Spawn(context.Background(), f.root, SpawnOptions{Name: "studio-live"})
 	if err != nil {
@@ -280,7 +321,8 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	// The automations and the Library, seeded in the fixture's own stores: a
 	// held review draft, a CI history entry, a pull request and a factory
 	// draft. Their ids are 16 hex characters, which every automation id is.
-	seedStudioAutomations(t, f)
+	seedStudioAutomations(t, f, seeds.Extra)
+	seedStudioGrants(t, f, seeds.Extra)
 
 	// A factory draft of the shape the Studio posts, created through the
 	// fixture's own route so the item a read finds is a real one.
@@ -405,11 +447,15 @@ type studioAgentCallsAnswer struct {
 }
 
 // seedStudioAutomations seeds what the automations and the Library read: a
-// held review draft, a CI history entry and a recorded pull request, all in
-// the fixture's own stores, plus the answers the Library's reads get from the
-// scripted control agent (skills, plugins and memory are proxied to it). The
-// routes stay the bridge's own: only the data behind them is seeded.
-func seedStudioAutomations(t *testing.T, f *factoryDefaultsFixture) {
+// held review draft, a CI history entry, a recorded pull request, one schedule
+// and one recipe, all in the fixture's own stores, plus the answers the
+// Library's reads get from the scripted control agent (skills, plugins and
+// memory are proxied to it). The routes stay the bridge's own: only the data
+// behind them is seeded.
+//
+// A list that answers an empty envelope cannot tell a correct query key from
+// one the bridge ignores, which is why each of these seeds is read back.
+func seedStudioAutomations(t *testing.T, f *factoryDefaultsFixture, extra map[string]string) {
 	t.Helper()
 	// Every automation id is 16 hex characters (automation.go autoIDRe).
 	reviewID := studioReviewDraftID
@@ -490,6 +536,93 @@ func seedStudioAutomations(t *testing.T, f *factoryDefaultsFixture) {
 	}
 	f.agent.results["session/skills_install_discard"] = map[string]any{}
 	f.agent.results["session/memory_promote"] = map[string]any{}
+
+	// One schedule and one recipe, so the two lists answer a stored record
+	// rather than an empty envelope: the save/delete round trips below then
+	// have something beside them to leave alone.
+	if err := f.fleet.recipes.Put(Recipe{
+		Name:   studioRecipeName,
+		Kind:   RecipePrompt,
+		Mode:   "act",
+		Prompt: "Say the seeded line.",
+	}); err != nil {
+		t.Fatalf("seed the live fixture's recipe: %v", err)
+	}
+	extra["recipe"] = studioRecipeName
+	if err := f.fleet.ws.PutSchedule(Schedule{
+		ID:      studioScheduleID,
+		Name:    "live seeded schedule",
+		Recipe:  "fix-ci",
+		Project: f.root,
+		Inputs:  map[string]string{"check": "build"},
+		Cron:    "0 4 * * *",
+		Enabled: true,
+		OwnerID: DefaultOwnerID,
+	}); err != nil {
+		t.Fatalf("seed the live fixture's schedule: %v", err)
+	}
+	extra["schedule"] = studioScheduleID
+}
+
+// seedStudioGrants seeds the two things a factory grant names — a registered
+// client and a registered project — and a repository whose issues list comes
+// from the fixture's own forge stub.
+//
+// A grant is per client and per project, and the management routes refuse a
+// pair the store does not hold, so a fixture without both can only ever
+// exercise the refusal. The issue route reads a repo's forge, so it needs a
+// forge to read: the scripted answer is a GitHub-shaped list, which is what
+// the route's own client decodes.
+func seedStudioGrants(t *testing.T, f *factoryDefaultsFixture, extra map[string]string) {
+	t.Helper()
+	if err := f.fleet.ws.PutClient(MCPClient{
+		ID:        studioClientID,
+		Name:      "Studio live",
+		OwnerID:   DefaultOwnerID,
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed the live fixture's client: %v", err)
+	}
+	projectID, ok := f.fleet.ws.ProjectID(f.root)
+	if !ok {
+		t.Fatalf("the seeded project has no id, so no grant can name it")
+	}
+	extra["client"] = studioClientID
+	extra["projectID"] = projectID
+
+	// The issues route reads a repo's forge, and the route's client decodes the
+	// GitHub shape — labels are objects with a name, not bare strings — so the
+	// stub answers the API's own form rather than the bridge's internal one.
+	issues := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/you/issues-live/issues" {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, []any{map[string]any{
+			"number":   3,
+			"title":    "The live issue",
+			"body":     "It fails on a cold start.",
+			"html_url": "https://example.invalid/you/issues-live/issues/3",
+			"labels":   []any{map[string]any{"name": "bug"}},
+		}})
+	}))
+	t.Cleanup(issues.Close)
+
+	// A repository is reached through its forge, so the registration names the
+	// stub's own API base. Its credential is the harness's PAT, which the
+	// fixture registered and put on the environment.
+	if err := f.fleet.ws.PutRepo(Repo{
+		ID:      studioIssuesRepoID,
+		URL:     "https://github.com/you/issues-live.git",
+		Branch:  "main",
+		OwnerID: DefaultOwnerID,
+		Forge:   "github",
+		CredRef: "test-pat",
+		APIBase: issues.URL,
+	}); err != nil {
+		t.Fatalf("seed the live fixture's issues repository: %v", err)
+	}
+	extra["issuesRepo"] = studioIssuesRepoID
 }
 
 // seedStudioFactoryItem creates one factory draft through the fixture's own
@@ -520,16 +653,124 @@ func studioAgentCalls(child *fakeAgent) []studioAgentCall {
 	return out
 }
 
-// initStudioCheckout makes root the top of a git checkout, which is the only
-// shape the daemon offers as a project.
-func initStudioCheckout(t *testing.T, root string) {
+// studioWorktree is the checkout the fixture seeds: one committed change and
+// one uncommitted one, with the inspector's answers shaped from it.
+//
+// The answers are the agent's own, because the bridge proxies the inspector's
+// reads to it; deriving them from a real tree is what lets a test assert the
+// content a person sees rather than a constant agreeing with itself. A wrong
+// path or ref sent into a proxy still cannot be caught this way — the scripted
+// agent ignores its params — but the committed half and the content are real.
+type studioWorktree struct {
+	// Root is the checkout's top.
+	Root string
+	// Path is the file both changes touch, and Content its working-tree bytes.
+	Path    string
+	Content string
+	// Diff is `git diff`: the uncommitted change, as git writes it.
+	Diff string
+	// CommitMessage is what the agent proposes committing.
+	CommitMessage string
+}
+
+// diffAnswer is the session/diff result for the seeded checkout.
+func (w studioWorktree) diffAnswer() map[string]any {
+	added, removed := 0, 0
+	for _, line := range strings.Split(w.Diff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"):
+			// The hunk headers name the files; they are not changed lines.
+		case strings.HasPrefix(line, "+"):
+			added++
+		case strings.HasPrefix(line, "-"):
+			removed++
+		}
+	}
+	return map[string]any{
+		"files": []any{map[string]any{"path": w.Path, "added": added, "removed": removed}},
+		"diff":  w.Diff,
+	}
+}
+
+// filesAnswer is the session/files result for the checkout's top.
+func (w studioWorktree) filesAnswer(root string) map[string]any {
+	entries := []any{}
+	dirents, err := os.ReadDir(root)
+	if err != nil {
+		return map[string]any{"root": root, "path": "", "entries": entries}
+	}
+	for _, e := range dirents {
+		// A leading dot is git's own bookkeeping, not a file a person opens.
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		entries = append(entries, map[string]any{
+			"name": e.Name(), "dir": e.IsDir(), "size": info.Size(),
+		})
+	}
+	return map[string]any{"root": root, "path": "", "entries": entries}
+}
+
+// fileAnswer is the session/file result for the changed file.
+func (w studioWorktree) fileAnswer() map[string]any {
+	return map[string]any{
+		"path": w.Path, "size": len(w.Content), "binary": false, "truncated": false,
+		"content": w.Content,
+	}
+}
+
+// initStudioCheckout makes root the top of a git checkout with one committed
+// change and one uncommitted one, and answers what the tree holds. A checkout
+// is the only shape the daemon offers as a project.
+func initStudioCheckout(t *testing.T, root string) studioWorktree {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatalf("the live fixture seeds a git checkout; install git and put it on PATH: %v", err)
 	}
-	cmd := exec.Command("git", "-C", root, "init", "-q")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init %s: %v\n%s", root, err, out)
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		// An explicit identity keeps the commit off the developer's own git
+		// configuration, which a test must not depend on.
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=live", "GIT_AUTHOR_EMAIL=live@example.invalid",
+			"GIT_COMMITTER_NAME=live", "GIT_COMMITTER_EMAIL=live@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+
+	// The committed change: the file the uncommitted change is against, so a
+	// diff has a base and the "before" side is a real blob.
+	const path = "README.md"
+	const committed = "one\n"
+	const working = "one\ntwo\n"
+	if err := os.WriteFile(filepath.Join(root, path), []byte(committed), 0o600); err != nil {
+		t.Fatalf("write the seeded checkout's file: %v", err)
+	}
+	git("init", "-q")
+	git("add", path)
+	git("commit", "-q", "-m", "Add a README")
+
+	// The uncommitted change: the working tree's edit of the same file, which
+	// is what the inspector's diff and file reads show.
+	if err := os.WriteFile(filepath.Join(root, path), []byte(working), 0o600); err != nil {
+		t.Fatalf("edit the seeded checkout's file: %v", err)
+	}
+
+	return studioWorktree{
+		Root:          root,
+		Path:          path,
+		Content:       working,
+		Diff:          git("diff"),
+		CommitMessage: "Update " + path,
 	}
 }
 

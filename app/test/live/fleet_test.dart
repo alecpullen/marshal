@@ -225,22 +225,41 @@ void main() {
       expect(params, contains('"mode":"ask"'));
     }, skip: skip);
 
-    test('cancel reaches the agent', () async {
-      await live!.client.cancel(live.session);
-      await live.waitForCall('session/cancel');
+    test('cancel names the session it stops', () async {
+      // The seeded project session, whose id this test knows, so the frame the
+      // agent receives is checked against the session the cancel named — the
+      // form every other write here uses, and the one that keeps working when
+      // a second test cancels something else.
+      final session = live!.extra('clientSession');
+      expect(session, isNotEmpty, reason: 'the fixture opened no session');
+      await live.client.cancel(session);
+      final params = await live.waitForCall(
+        'session/cancel',
+        containing: session,
+      );
+      expect(params, contains(session));
     }, skip: skip);
 
-    test('spawn starts a thread the fleet then lists', () async {
+    test('spawn starts a thread under the name it was given', () async {
       final result = await live!.client.spawn(
         SpawnRequest(project: live.project, name: 'live-spawn'),
       );
       expect(result.agentID, isNotEmpty);
       final agents = await live.client.agents();
+      final seeded = agents.where((a) => a.id == result.agentID).toList();
       expect(
-        agents.map((a) => a.id),
-        contains(result.agentID),
+        seeded,
+        hasLength(1),
         reason: 'a spawn answered an id the fleet does not hold',
       );
+      // The name is the body's only field a list can read back, so it is what
+      // pins the request the client actually carried.
+      expect(
+        seeded.single.name,
+        'live-spawn',
+        reason: 'the spawn reached the bridge without the name it was given',
+      );
+      expect(seeded.single.project, live.project);
     }, skip: skip);
   });
 }

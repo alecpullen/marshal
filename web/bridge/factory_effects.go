@@ -530,7 +530,10 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if len(conflict) > 0 {
 			// Nothing was pushed: two needs cannot share one base, which is a
 			// question for the person rather than an uncertain outcome.
-			out.Error = factoryStackConflictReason(*item.Stack, conflict)
+			// The heads ride along so the controller, which holds the journal,
+			// writes the reason with each need's title (finishEffect).
+			out.StackConflict = conflict
+			out.Error = factoryStackConflictReason(nil, *item.Stack, conflict)
 			out.Confirmed = true
 			return out, nil
 		}
@@ -553,7 +556,10 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if len(conflict) > 0 {
 			// The needs cannot share one base any more: that is the person's
 			// question, raised again exactly as the first stack raises it.
-			out.Error = factoryStackConflictReason(*item.Stack, conflict)
+			// The heads ride along so the controller, which holds the journal,
+			// writes the reason with each need's title (finishEffect).
+			out.StackConflict = conflict
+			out.Error = factoryStackConflictReason(nil, *item.Stack, conflict)
 			out.Confirmed = true
 			return out, nil
 		}

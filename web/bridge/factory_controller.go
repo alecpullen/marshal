@@ -896,9 +896,9 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// journal's view, on its own pass. Nothing is derived here.
 			return i, nil, nil
 		case err != nil:
-			// The needs no longer share a base: that is the person's question,
-			// raised the way the first stack raises it.
-			factoryDecision(&i, "need_conflict", "the needs no longer share a base: "+err.Error(), now)
+			// A need the item builds on is no longer one it can build on: that
+			// is the person's question, raised the way the first stack raises it.
+			factoryDecision(&i, "need_conflict", factoryNeedBlockReason(view, err), now)
 			return i, nil, nil
 		case plan.BaseBranch != i.Stack.BaseBranch:
 			// The pull request still merges into the branch this item was built
@@ -3356,6 +3356,17 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 	// reviewed and green and the finish ask is the person's. It has waited
 	// since its newest set_ready completed, which the journal records as the
 	// effect_completed event naming that kind.
+	// A ready item whose merge batch is active has had its finish ask answered:
+	// the person pressed Complete and merge, and the factory is merging it. It
+	// is the factory's move until the batch ends, dated to the authorization.
+	if i.State == "ready" && i.Completion != nil && i.Completion.Batch != nil && i.Completion.Batch.State == "active" {
+		for n := len(i.History) - 1; n >= 0; n-- {
+			if i.History[n].Kind == "completion_batch_authorized" {
+				return contract.FactoryWaitingWorker, i.History[n].At
+			}
+		}
+		return contract.FactoryWaitingWorker, since
+	}
 	if i.State == "ready" {
 		for n := len(i.History) - 1; n >= 0; n-- {
 			if h := i.History[n]; h.Kind == "effect_completed" && h.Message == "set_ready" {
@@ -4834,6 +4845,11 @@ func (c *FactoryController) finishContinuation(ctx context.Context, dispatched F
 
 func (c *FactoryController) finishEffect(ctx context.Context, dispatched FactoryItem, e FactoryEffect, execute func(context.Context, FactoryItem, FactoryEffect) (FactoryOutcome, error)) error {
 	out, runErr := execute(ctx, dispatched, e)
+	if len(out.StackConflict) > 0 && dispatched.Stack != nil {
+		// The needs cannot share a base: the reason names each one by its
+		// title, which only the journal holds, so it is written here.
+		out.Error = factoryStackConflictReason(c.factoryNeedView(), *dispatched.Stack, out.StackConflict)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closing {

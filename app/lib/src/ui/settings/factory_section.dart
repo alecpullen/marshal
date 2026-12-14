@@ -91,13 +91,15 @@ class FactorySection extends StatelessWidget {
   List<Widget> _lanes(BuildContext context) {
     final e = Ember.of(context);
     final chosen = model.chosen;
-    final limit = model.slotLimit;
+    final limit = model.ceiling;
+    final slots = model.slotLimit;
+    final reason = model.effectiveReason;
     final note = model.note;
     final failure = model.saveError;
     return [
       Text(
         'A lane works on one work item at a time. This host runs that many at '
-        'once, and never more than it has agent slots.',
+        'once, and never more than its agent slots can hold.',
         style: e.body.tint(e.muted),
       ),
       const SizedBox(height: Space.s20),
@@ -124,11 +126,15 @@ class FactorySection extends StatelessWidget {
                   onTap: chosen < limit ? () => model.choose(chosen + 1) : null,
                 ),
                 Text(
-                  limit == 1 ? 'of 1 agent slot' : 'of $limit agent slots',
+                  _rangeWords(limit, slots),
                   style: e.body.tint(e.muted),
                 ),
               ],
             ),
+            if (reason != null) ...[
+              const SizedBox(height: Space.s8),
+              Text(reason, style: e.small.tint(e.muted)),
+            ],
           ],
         ),
       ),
@@ -149,5 +155,16 @@ class FactorySection extends StatelessWidget {
         Text(failure, style: e.small.tint(e.err)),
       ],
     ];
+  }
+
+  /// What the count on screen may go up to: the slots, when a lane may take one,
+  /// and otherwise the fewer lanes those slots can run, with the slots named so
+  /// the smaller number is not a mystery.
+  static String _rangeWords(int ceiling, int slots) {
+    if (ceiling == slots) {
+      return slots == 1 ? 'of 1 agent slot' : 'of $slots agent slots';
+    }
+    final lanes = ceiling == 1 ? '1 lane' : '$ceiling lanes';
+    return 'of $lanes on $slots agent ${slots == 1 ? 'slot' : 'slots'}';
   }
 }

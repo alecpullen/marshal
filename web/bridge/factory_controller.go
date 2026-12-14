@@ -2654,6 +2654,28 @@ func (c *FactoryController) SetSlotLimit(n int) {
 // for none, and what a controller built without SetSlotLimit reports.
 const factoryDefaultSlotLimit = 4
 
+// factoryMaxWorkersPerItem is the most agent slots one work item can hold at
+// once, and so the number a host's slots are divided by to get its lanes.
+//
+// The factory's own rules answer it. A worker is spawned for exactly one of two
+// roles — SpawnFactoryWorker refuses any other — and an item keeps one worker
+// per role: factoryWorker reads the item's last non-retired worker of a role,
+// and a reviewer whose route changed under a newer approval is replaced rather
+// than kept beside its successor. So an item runs one implementer and one
+// reviewer, and nothing in the journal bounds them to one at a time: an
+// implementer resumed to repair a candidate can hold its slot while the reviewer
+// that raised the finding is still running until its own park settles.
+const factoryMaxWorkersPerItem = 2
+
+// factorySlotsPerLane is the slot count one lane may take: the workers an item
+// can hold at once.
+func factorySlotsPerLane() int {
+	if factoryMaxWorkersPerItem < 1 {
+		return 1
+	}
+	return factoryMaxWorkersPerItem
+}
+
 // slotLimitNow reads the slot limit under the controller's lock.
 func (c *FactoryController) slotLimitNow() int {
 	if c == nil {
@@ -2667,20 +2689,74 @@ func (c *FactoryController) slotLimitNow() int {
 	return c.slotLimit
 }
 
-// effectiveLanes caps a stored lane count at the host's slot limit. The stored
-// value is kept; only the count actually run is reduced.
+// factoryLanesCeiling is the most lanes a host with this many slots can run: one
+// lane per item, and one item per factorySlotsPerLane() slots. It is never below
+// one, because a host with fewer slots than an item can hold workers still runs
+// one item at a time.
+func factoryLanesCeiling(slots int) int {
+	ceil := slots / factorySlotsPerLane()
+	if ceil < 1 {
+		return 1
+	}
+	return ceil
+}
+
+// effectiveLanes caps a stored lane count at what the host's agent slots can
+// actually run. The stored value is kept; only the count actually run is
+// reduced.
+//
+// The cap is not the slot count: a lane is one item's step and an item can hold
+// two workers at once (factoryMaxWorkersPerItem), so a lane count equal to the
+// slot count promises the host more workers than it has slots. Sixteen lanes on
+// sixteen slots asked for up to thirty-two agents, and the pass that asked for
+// them took every slot and then blocked on one more (factory reliability
+// finding 2).
 func (c *FactoryController) effectiveLanes(lanes int) int {
-	limit := c.slotLimitNow()
+	limit := factoryLanesCeiling(c.slotLimitNow())
 	if lanes > limit {
 		return limit
 	}
 	return lanes
 }
 
+// factoryLanesCapReason says why the effective lane count is below the stored
+// one, in words a person can act on, or "" when nothing capped it. It names both
+// numbers the cap comes from — the host's slots and the workers one item can
+// hold — so a stored 16 on a 16-slot host is explained rather than silently
+// halved.
+func factoryLanesCapReason(stored, effective, slots int) string {
+	if effective >= stored {
+		return ""
+	}
+	ceiling := factoryLanesCeiling(slots)
+	lanes, workers, slotCount := "lanes", "workers", "slots"
+	if ceiling == 1 {
+		lanes = "lane"
+	}
+	if factorySlotsPerLane() == 1 {
+		workers = "worker"
+	}
+	if slots == 1 {
+		slotCount = "slot"
+	}
+	return fmt.Sprintf("This host runs %d %s because it has %d agent %s and one work item can hold %d %s at once, so its slots run %d %s. The %d %s you stored are kept and run again when the host has more slots.",
+		effective, lanes, slots, slotCount, factorySlotsPerLane(), workers, ceiling, lanes, stored, lanes)
+}
+
 // factoryHostSettingsState is the answer both host-settings routes send: the
-// stored settings, the host's agent-slot limit and the lanes actually in use.
+// stored settings, the host's agent-slot limit, the lanes actually in use, and
+// why they are fewer than the stored count when they are.
 func (c *FactoryController) factoryHostSettingsState(settings FactoryHostSettings, etag string) FactoryHostSettingsState {
-	return FactoryHostSettingsState{Settings: settings, SlotLimit: c.slotLimitNow(), Effective: c.effectiveLanes(settings.Lanes), ETag: etag}
+	slots := c.slotLimitNow()
+	effective := c.effectiveLanes(settings.Lanes)
+	return FactoryHostSettingsState{
+		Settings:        settings,
+		SlotLimit:       slots,
+		Effective:       effective,
+		LaneCeiling:     factoryLanesCeiling(slots),
+		EffectiveReason: factoryLanesCapReason(settings.Lanes, effective, slots),
+		ETag:            etag,
+	}
 }
 
 // Item returns one item from the journal, and whether it is there.

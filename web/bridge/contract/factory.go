@@ -1069,12 +1069,22 @@ type FactoryHostSettings struct {
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
 // stored settings, the host's agent-slot limit, the lanes actually in use —
-// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+// min(lanes, slotLimit / the workers one item can hold) — and the ETag naming
+// the exact stored bytes.
 type FactoryHostSettingsState struct {
 	Settings  FactoryHostSettings `json:"settings"`
 	SlotLimit int                 `json:"slotLimit"`
-	Effective int                 `json:"effective"` // min(lanes, slotLimit)
-	ETag      string              `json:"etag"`
+	Effective int                 `json:"effective"` // min(lanes, laneCeiling)
+	// LaneCeiling is the most lanes this host's slots can run: one item per
+	// lane, and one item per the workers it can hold at once. A client caps a
+	// lane count at it without having to know that rule.
+	LaneCeiling int `json:"laneCeiling"`
+	// EffectiveReason says why Effective is below Settings.Lanes — the host's
+	// slot count and the workers one work item can hold at once — so a person
+	// who stored more lanes than the host can run is told what happened to
+	// them. It is empty when nothing capped the count.
+	EffectiveReason string `json:"effectiveReason,omitempty"`
+	ETag            string `json:"etag"`
 }
 
 // FactoryQueueStatus is the host's factory queue: how many lanes it runs, how

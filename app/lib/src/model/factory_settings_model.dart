@@ -18,12 +18,22 @@ class FactorySettingsModel extends ChangeNotifier {
   FactorySettingsModel(this._client);
 
   /// A model already holding its settings, for a test or the gallery.
-  FactorySettingsModel.fixture({int lanes = 2, int slotLimit = 8})
-    : _client = null,
-      _eTag = 'v1',
-      _loaded = true {
+  ///
+  /// [ceiling] is the most lanes the host's slots can run, which the bridge
+  /// reports; it defaults to the slot limit, which is what a host that could run
+  /// one lane per slot answered before the cap existed.
+  FactorySettingsModel.fixture({
+    int lanes = 2,
+    int slotLimit = 8,
+    int? ceiling,
+    String? reason,
+  }) : _client = null,
+       _eTag = 'v1',
+       _loaded = true {
     _lanes = lanes;
     _slotLimit = slotLimit;
+    _ceiling = ceiling ?? slotLimit;
+    _effectiveReason = reason;
     _chosen = _clamp(lanes);
     _opened = _chosen;
   }
@@ -32,6 +42,8 @@ class FactorySettingsModel extends ChangeNotifier {
 
   int _lanes = 1;
   int _slotLimit = 1;
+  int _ceiling = 1;
+  String? _effectiveReason;
   String _eTag = '';
   bool _loaded = false;
   bool _loading = false;
@@ -56,6 +68,15 @@ class FactorySettingsModel extends ChangeNotifier {
 
   /// The host's agent slots, which no lane count may exceed.
   int get slotLimit => _slotLimit;
+
+  /// The most lanes this host's slots can run. It is lower than [slotLimit]
+  /// when one work item can hold more than one worker at once, which is why a
+  /// lane count is kept between one and this rather than one and the slots.
+  int get ceiling => _ceiling;
+
+  /// Why the host runs fewer lanes than were stored, in the bridge's words, or
+  /// null when nothing capped the stored count.
+  String? get effectiveReason => _effectiveReason;
 
   /// The count the section is showing: the host's, or one changed and not yet
   /// saved.
@@ -164,9 +185,9 @@ class FactorySettingsModel extends ChangeNotifier {
   static String _saved(int lanes) =>
       'Saved: this host runs $lanes ${lanes == 1 ? 'lane' : 'lanes'}.';
 
-  /// [lanes] kept between one and the host's agent slots.
+  /// [lanes] kept between one and the lanes the host can run.
   int _clamp(int lanes) {
-    final limit = _slotLimit < 1 ? 1 : _slotLimit;
+    final limit = _ceiling < 1 ? 1 : _ceiling;
     if (lanes < 1) return 1;
     if (lanes > limit) return limit;
     return lanes;
@@ -176,6 +197,11 @@ class FactorySettingsModel extends ChangeNotifier {
   void _apply(FactoryHostSettingsState state) {
     _lanes = state.settings.lanes;
     _slotLimit = state.slotLimit;
+    // A bridge that predates the ceiling reports none, and then a lane may be
+    // kept up to the slots it has: that is the rule the section always had.
+    final ceiling = state.laneCeiling;
+    _ceiling = ceiling > 0 ? ceiling : state.slotLimit;
+    _effectiveReason = state.effectiveReason;
     _eTag = state.eTag;
     _chosen = _clamp(_lanes);
     _opened = _chosen;

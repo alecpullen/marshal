@@ -877,6 +877,15 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 		}
 		return factoryConfigRefusal("config.repoId", reason, nil)
 	}
+	// The probe's answer is recorded on the repository, so what the instance
+	// reported about itself is readable where the repository is (design F7).
+	// A declaration that disagrees with the instance keeps working for every
+	// operation the probe found, and the notice says which kind to declare
+	// (decision 3).
+	if notice := recordForgeProbe(ctx, a.fleet.ws, forge, repo, cred); notice != "" {
+		slog.Default().Warn("webbridge: the repository's forge declaration disagrees with its instance",
+			"request", requestID, "repo", c.RepoID, "declared", repo.Forge, "notice", notice)
+	}
 	return nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -94,6 +95,45 @@ func ProbeForge(ctx context.Context, client *http.Client, repo Repo, cred Creden
 		return ForgeProbe{}, err
 	}
 	return result.probe, nil
+}
+
+// forgeProber is a forge that can say what its instance reported about itself.
+// It is asked through this interface rather than the concrete Gitea family so a
+// test's stand-in forge, which has no instance behind it, is simply not probed.
+type forgeProber interface {
+	ProbeInstance(context.Context, Repo, Credential) (ForgeProbe, error)
+}
+
+// recordForgeProbe stores what a probe of the instance found on the repository,
+// and answers the notice a person should act on (design F7, decision 3).
+//
+// It is best-effort in one direction only: an instance that cannot be read
+// leaves the previous record in place, and the forge keeps whatever the
+// declaration says. That is the same degradation the capability report has had
+// since plan 1 — a probe that cannot answer is not a refusal — and it means
+// registering a repository never fails because an instance is briefly down.
+func recordForgeProbe(ctx context.Context, ws *Workspace, forge Forge, repo Repo, cred Credential) string {
+	prober, ok := forge.(forgeProber)
+	if !ok {
+		return ""
+	}
+	probe, err := prober.ProbeInstance(ctx, repo, cred)
+	if err != nil {
+		return ""
+	}
+	// A repository whose declaration and instance disagree keeps working for
+	// every operation the probe found; the notice is what tells the person
+	// which kind to declare. It is read back every time, so a declaration
+	// fixed on the repository clears it.
+	notice := probe.Notice
+	if repo.Probe != nil && reflect.DeepEqual(*repo.Probe, probe) {
+		return notice
+	}
+	repo.Probe = &probe
+	if ws != nil {
+		_ = ws.PutRepo(repo)
+	}
+	return notice
 }
 
 // probeForge answers the cached result, or probes the instance and caches it.

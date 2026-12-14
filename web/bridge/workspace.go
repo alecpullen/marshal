@@ -236,6 +236,11 @@ type Repo struct {
 	// dead watcher is indistinguishable from "no matching issues".
 	LastPolled  time.Time `json:"lastPolled,omitempty"`
 	LastPollErr string    `json:"lastPollErr,omitempty"`
+	// Probe is what the last probe of the instance recorded: the product it
+	// reports itself as, its version, and which of the factory's operations
+	// its API offers (design F7). It is written by the bridge and read-only on
+	// the wire: a repository registers a forge, never a probe result.
+	Probe *contract.ForgeProbe `json:"probe,omitempty"`
 }
 
 // PendingSpawn is an intake submission awaiting operator confirmation.

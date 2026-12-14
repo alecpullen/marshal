@@ -315,7 +315,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStartupRecovery(w)
 		return
 	}
-	s.route(s.mux, w, r)
+	// The web listener gzips the API's JSON for a client that asks (apigzip.go);
+	// the socket's route below does not.
+	s.route(gzipAPI(s.mux), w, r)
 }
 
 // startupRecoveryBody is the one answer a gated operation gets. The bridge
@@ -2516,11 +2518,16 @@ func (s *Server) putMarshalAccessDefaultRoute(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	surface, err := factoryMergeSurfaceOrStudio(body.Surface)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	if strings.TrimSpace(body.Version) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "version is required"})
 		return
 	}
-	wrote, state, err := s.factoryAuth.putMarshalAccessDefault(body.ProjectID, body.Access, body.Version)
+	wrote, state, err := s.factoryAuth.putMarshalAccessDefault(body.ProjectID, body.Access, body.Version, surface)
 	if err != nil {
 		factoryAuthError(w, err)
 		return
@@ -2557,6 +2564,11 @@ func (s *Server) putMarshalAccessOverrideRoute(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	surface, err := factoryMergeSurfaceOrStudio(body.Surface)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	if strings.TrimSpace(body.SessionID) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "sessionId is required"})
 		return
@@ -2565,7 +2577,7 @@ func (s *Server) putMarshalAccessOverrideRoute(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "version is required"})
 		return
 	}
-	wrote, state, err := s.factoryAuth.putMarshalAccessOverride(body.ProjectID, body.SessionID, body.WorkerID, body.Access, body.Version)
+	wrote, state, err := s.factoryAuth.putMarshalAccessOverride(body.ProjectID, body.SessionID, body.WorkerID, body.Access, body.Version, surface)
 	if err != nil {
 		factoryAuthError(w, err)
 		return
@@ -2679,6 +2691,20 @@ func validateMarshalAccessLayer(a MarshalFactoryAccess) error {
 	}
 	if a.Operate != nil && *a.Operate && a.OperateAuthority != nil && *a.OperateAuthority == factoryAuthorityNone {
 		return fmt.Errorf("%w: operate requires user_directed or standing authority", errFactoryGrantInvalid)
+	}
+	// Merging has its own authority, validated exactly as operate's is: a layer
+	// written before it existed still validates, an authority a value names
+	// must be a known one, and an explicit `none` beside the flag is the one
+	// contradiction worth refusing (factory-manager design D6).
+	if a.MergeAuthority != nil {
+		switch *a.MergeAuthority {
+		case factoryAuthorityNone, factoryAuthorityUserDirected, factoryAuthorityStanding:
+		default:
+			return fmt.Errorf("%w: mergeAuthority must be none, user_directed or standing", errFactoryGrantInvalid)
+		}
+	}
+	if a.Merge != nil && *a.Merge && a.MergeAuthority != nil && *a.MergeAuthority == factoryAuthorityNone {
+		return fmt.Errorf("%w: merge requires user_directed or standing authority", errFactoryGrantInvalid)
 	}
 	return nil
 }

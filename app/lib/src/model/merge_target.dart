@@ -77,6 +77,7 @@ MergeTarget? mergeTargetOf(FactoryItem item) {
 /// command it answers 409.
 bool runActiveOfItem(FactoryItem item) {
   if (item.state == 'draft' ||
+      item.state == 'discarded' ||
       item.state == 'closed' ||
       item.state == 'stopped') {
     return false;

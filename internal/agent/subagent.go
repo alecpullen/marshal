@@ -989,12 +989,18 @@ func newSubagentConsentID() string {
 	return subagentConsentIDPrefix + rand.Text()
 }
 
-// requestSubagentConsent sets a pending approval on the session state and
-// blocks until the user responds. Returns (true, false) when approved,
-// (false, true) when explicitly denied, and (false, false) when the
-// context is cancelled (e.g. shutdown). The approval uses the existing
-// PendingToolCall mechanism so the TUI renders the standard approve/deny
-// panel — the consent reason is displayed as the approval reason.
+// requestSubagentConsent registers a consent prompt on the session state and
+// blocks until the user answers it. The prompt is registered as a canonical
+// approval (RegisterApproval) so it has a settle signal, exactly as an
+// ordinary tool approval does; the TUI renders the standard approve/deny panel
+// and the consent reason is displayed as the approval reason.
+//
+// It returns (approved, denied, err): approved is true only for an explicit
+// approval, denied is true only for an explicit denial, and err reports why
+// the wait ended without an answer. A cancelled prompt is never reported as a
+// denial — it comes back as (false, false, cause), so a steering interruption
+// reaches the caller as the steering signal and can be settled like any other
+// interrupted call rather than surfacing as "the user denied consent".
 func requestSubagentConsent(ctx context.Context, state *session.State, reason string) (approved, denied bool, err error) {
 	if cause := consentCancelCause(ctx); cause != nil {
 		return false, false, cause

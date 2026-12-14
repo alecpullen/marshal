@@ -205,7 +205,7 @@ void main() {
     expect(model.notice, 'Queued for the subagent');
   });
 
-  test('a lost answer is resent with the same request id', () async {
+  test('a lost answer is resent with the same id', () async {
     var attempt = 0;
     steer = (message, requestId) async {
       steers.add((message: message, requestId: requestId));

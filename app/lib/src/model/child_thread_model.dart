@@ -9,10 +9,10 @@ import 'stack_store.dart';
 /// Where a subagent stands, as its parent's transcript shows it.
 ///
 /// The bridge does not report a child's state on a route of its own: a child
-/// is live while the row that started it is live and no completion names it
-/// (`WireCompletion.subagentID`), and its terminal state arrives as that
-/// completion. So this is read from the parent's tree, never guessed from an
-/// acknowledgement — a cancel's `cancelled` says the request was passed on,
+/// is live while the agent still lists it as a running card and no completion
+/// names it (`WireCompletion.subagentID`), and its terminal state arrives as
+/// that completion. So this is read from the parent's tree, never guessed from
+/// an acknowledgement — a cancel's `cancelled` says the request was passed on,
 /// not that the child stopped (agent control, decision 2).
 enum ChildState {
   /// The child is working: no completion names it yet.

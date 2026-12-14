@@ -3,7 +3,6 @@ package plugins
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"marshal/internal/app/config"
 	"marshal/internal/hooks"
@@ -28,7 +27,7 @@ type hooksFile struct {
 // load time and run through the existing hooks runner — including its
 // trust gate and secret-scrubbed environment.
 func parseHooksFile(dir string) ([]config.HookConfig, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, HooksFileName))
+	raw, err := readPluginFile(dir, HooksFileName)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

@@ -727,6 +727,25 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			cmd.ImplementerFreeze, cmd.ReviewerFreeze = &frozen.implementer, &frozen.reviewer
 		}
 	}
+	if cmd.Kind == "set_route" {
+		// A route change is validated exactly as a route-only retry is: the
+		// route rules alone, over the latest approval's configuration with the
+		// named routes replaced. An item that takes no change is refused with
+		// its own reason before the model configuration is read.
+		if err := factorySetRouteRefusal(item); err != nil {
+			return FactoryItem{}, err
+		}
+		candidate, named, err := factoryRouteCandidate(item, cmd)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		if !named {
+			return FactoryItem{}, fmt.Errorf("%w: set_route names no route; give implementerRouting, reviewerRouting or followUpReviewerRouting", errFactoryInput)
+		}
+		if err := a.factoryValidateRoutes(ctx, candidate); err != nil {
+			return FactoryItem{}, err
+		}
+	}
 	if cmd.Kind == "revision_follow_up_confirm" {
 		// A follow-up becomes a normal factory draft, so it passes the same
 		// preflight every handoff does before the journal records its intent.

@@ -45,8 +45,8 @@ const daemonSpawnTimeout = 2 * time.Minute
 // budget gate, isolation, routing and the project's defaults all apply exactly
 // as they do for a spawn from the UI.
 //
-// Usage: marshal daemon spawn [--project DIR] [--prompt TEXT] [--json]
-func runDaemonSpawn(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+// Usage: marshal daemon spawn [--instance NAME] [--project DIR] [--prompt TEXT] [--json]
+func runDaemonSpawn(ctx context.Context, inst daemon.Instance, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("daemon spawn", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	project := fs.String("project", "", "the project to spawn in (default: the working directory's repository root)")
@@ -112,7 +112,11 @@ func runDaemonSpawn(ctx context.Context, args []string, stdout, stderr io.Writer
 	if err != nil {
 		return err
 	}
-	socket := daemon.PathsFor(home).Socket
+	// The selected instance's socket, not the default daemon's: the selector is
+	// read before the subcommand, so `daemon --instance NAME spawn` must talk to
+	// that instance. Resolving PathsFor(home) here silently spawned into the
+	// default instance instead.
+	socket := daemon.PathsForInstance(home, inst).Socket
 
 	spawnCtx, cancel := context.WithTimeout(ctx, daemonSpawnTimeout)
 	defer cancel()

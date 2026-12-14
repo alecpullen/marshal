@@ -398,6 +398,17 @@ class _ClientDetailState extends State<_ClientDetail> {
           grant.backlog ?? false,
           'backlog',
         ),
+        // The run controls are the stop card's actions — retry, stop,
+        // reconcile, drop a need, adopt a head, recover and discard — served
+        // through factory_act (factory-manager design D4). They are their own
+        // capability on purpose: a client that may approve work may not
+        // thereby restart or stop what is already running.
+        toggle(
+          'Run controls',
+          'Retry, stop or reconcile work that is running',
+          grant.operate ?? false,
+          'operate',
+        ),
       ]),
       const SizedBox(height: Space.s16),
       Text(
@@ -415,6 +426,31 @@ class _ClientDetailState extends State<_ClientDetail> {
                 _authorityName(authority),
                 onTap: () => setState(() {
                   _grant = _withAuthority(grant, authority);
+                  _note = null;
+                }),
+              ),
+        ],
+      ),
+      const SizedBox(height: Space.s16),
+      // Run controls carry their own authority, in the same three words.
+      // Standing approval does not imply it, and it does not imply standing
+      // approval: the bridge checks the one the operation names.
+      Text(
+        'Run controls authority: '
+        '${_authorityName(grant.operateAuthority ?? ApprovalAuthority.approvalAuthorityNone, none: 'No authority')}',
+        style: e.body,
+      ),
+      const SizedBox(height: Space.s8),
+      Wrap(
+        spacing: Space.s8,
+        runSpacing: Space.s8,
+        children: [
+          for (final authority in ApprovalAuthority.values)
+            if (authority != ApprovalAuthority.unknown)
+              Btn(
+                _authorityName(authority, none: 'No authority'),
+                onTap: () => setState(() {
+                  _grant = _withOperateAuthority(grant, authority);
                   _note = null;
                 }),
               ),
@@ -453,6 +489,8 @@ class _ClientDetailState extends State<_ClientDetail> {
         ? !(grant.approveRoutineRevision ?? false)
         : grant.approveRoutineRevision,
     backlog: key == 'backlog' ? !(grant.backlog ?? false) : grant.backlog,
+    operate: key == 'operate' ? !(grant.operate ?? false) : grant.operate,
+    operateAuthority: grant.operateAuthority,
   );
 
   static MCPFactoryProjectGrant _withAuthority(
@@ -469,15 +507,41 @@ class _ClientDetailState extends State<_ClientDetail> {
     assessPlanChanges: grant.assessPlanChanges,
     approveRoutineRevision: grant.approveRoutineRevision,
     backlog: grant.backlog,
+    operate: grant.operate,
+    operateAuthority: grant.operateAuthority,
   );
 
-  static String _authorityName(ApprovalAuthority authority) =>
-      switch (authority) {
-        ApprovalAuthority.approvalAuthorityNone => 'No approval',
-        ApprovalAuthority.approvalAuthorityUserDirected => 'User-directed',
-        ApprovalAuthority.approvalAuthorityStanding => 'Standing',
-        ApprovalAuthority.unknown => 'Unknown',
-      };
+  /// The run controls' authority, set on its own. Approval's is untouched:
+  /// each capability is checked against the authority it names.
+  static MCPFactoryProjectGrant _withOperateAuthority(
+    MCPFactoryProjectGrant grant,
+    ApprovalAuthority authority,
+  ) => MCPFactoryProjectGrant(
+    projectID: grant.projectID,
+    read: grant.read,
+    createDraft: grant.createDraft,
+    editDraft: grant.editDraft,
+    answerQuestion: grant.answerQuestion,
+    approveAndQueue: grant.approveAndQueue,
+    approvalAuthority: grant.approvalAuthority,
+    assessPlanChanges: grant.assessPlanChanges,
+    approveRoutineRevision: grant.approveRoutineRevision,
+    backlog: grant.backlog,
+    operate: grant.operate,
+    operateAuthority: authority,
+  );
+
+  /// The words for one authority. Approval says "No approval" for none, and
+  /// the run controls say "No authority": they grant no approval at all.
+  static String _authorityName(
+    ApprovalAuthority authority, {
+    String none = 'No approval',
+  }) => switch (authority) {
+    ApprovalAuthority.approvalAuthorityNone => none,
+    ApprovalAuthority.approvalAuthorityUserDirected => 'User-directed',
+    ApprovalAuthority.approvalAuthorityStanding => 'Standing',
+    ApprovalAuthority.unknown => 'Unknown',
+  };
 }
 
 /// One labelled fact of a read-only detail.

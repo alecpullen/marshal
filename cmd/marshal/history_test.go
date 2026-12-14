@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -37,5 +39,21 @@ func TestRunHistoryRequiresASessionID(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "session") {
 		t.Fatalf("error = %v, want it to mention the missing session id", err)
+	}
+}
+
+// TestRunHistoryDoesNotCreateDB: `marshal history` only reads, so in a
+// directory with no project database it must report that rather than create an
+// empty database and migrate it.
+func TestRunHistoryDoesNotCreateDB(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	var out bytes.Buffer
+	if err := runHistory(context.Background(), []string{"s1"}, &out); err == nil {
+		t.Fatal("runHistory returned nil in a directory with no database")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".marshal")); !os.IsNotExist(err) {
+		t.Fatalf("runHistory created .marshal in %s (stat err: %v)", dir, err)
 	}
 }

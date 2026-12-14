@@ -361,24 +361,31 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 }
 
 // managerToolListTokens is the budget TestManagerToolListSize holds the manager
-// set to: the size at the time of writing plus ten percent (D8). The manager set
-// measured 8142 tokens (32567 bytes) when this budget was derived, so the budget
-// is 8957.
+// set to: the size at the time of writing plus ten percent (D8), rounded up.
+// The manager set measured 8142 tokens (32567 bytes) on main before it merged,
+// so that alone made the budget 8957.
+//
+// Raised again on 2026-12-14 for set_route (#433), which landed on the needs
+// branch: the run control added a sentence to factory_act's description and an
+// argument of its own, so the set is 305 tokens (1218 bytes) larger than main's
+// 8142 and now measures 8447 tokens (33785 bytes). The budget is that plus ten
+// percent, 9292.
+//
+// The 8142 figure came from four changes that were in review beside this plan
+// and merged before it — delivery_choice's choice and brief (#416),
+// stop_worker (#421), the workers waiting on a person in status (#429), and
+// plans and specs by reference (#324) — none of which brought this record with
+// them. That growth is not this branch's: the set measures 8142 at c4fa8588f,
+// the commit that landed both the surface table and this test, and again on
+// main, so the first raise recorded a measurement that went stale before the
+// parity test existed. TestEveryCommandKindHasASurface now covers the run
+// controls themselves, so a command cannot land without this table.
 //
 // Raising it is a deliberate edit, and the commit that raises it says what grew
-// and why. What grew is factory_act, the one tool the run controls share:
-// delivery_choice (#416) and stop_worker (#421) each added a sentence to its
-// description, and delivery_choice a schema of its own to its arguments, so the
-// set is 5131 bytes larger than the 6859 tokens (27436 bytes) this constant was
-// first derived from. That growth is not this branch's — the set measures 8142
-// at c4fa8588f, the commit that landed both the surface table and this test,
-// and again on main — so this raise records a measurement that went stale
-// before the parity test existed, not a growth of this work's own.
-//
-// The design's rule is that a local model must be able to hold this list
-// alongside its work; a budget nobody watches is how a tool list quietly
+// and why. The design's rule is that a local model must be able to hold this
+// list alongside its work; a budget nobody watches is how a tool list quietly
 // becomes the reason a small context cannot manage the factory.
-const managerToolListTokens = 8957
+const managerToolListTokens = 9292
 
 // TestManagerToolListSize measures the whole manager set in tokens, estimated as
 // bytes over four, and fails when it has grown past the recorded budget.

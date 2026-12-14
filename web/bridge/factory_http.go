@@ -27,7 +27,7 @@ type FactoryAPI interface {
 	// inside it and do no external work.
 	PrepareDraft(FactoryCreate) (FactoryCreate, error)
 	CreateDraftAuthorized(FactoryCreate, FactoryCreate, factoryPrincipal) (FactoryItem, error)
-	ReplaceDraftAuthorized(string, FactoryCreate, uint64, factoryPrincipal) (FactoryItem, error)
+	ReplaceDraftAuthorized(string, FactoryCreate, FactoryCreate, uint64, factoryPrincipal) (FactoryItem, error)
 	CommandAuthorized(context.Context, string, FactoryCommand, factoryPrincipal) (FactoryItem, error)
 }
 type factoryAPI struct {
@@ -166,7 +166,9 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 	// A replay returns the original item, so it must be recognised before the
 	// project's defaults are read: resolution consults mutable state and is
 	// therefore not deterministic, while the replay identity is the request the
-	// operator sent.
+	// operator sent. It is also recognised before a source is read: a request
+	// that already committed is answered by what it sent, and a branch that has
+	// moved since must not turn a retry into a second read (decision 1, D3).
 	if a.priorRequest(req.RequestID) {
 		item, err := a.store.Create(req, time.Now().UTC())
 		if err != nil {
@@ -174,7 +176,14 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 		}
 		return a.factoryCurrent(item), nil
 	}
-	resolved, err := a.factoryResolveDefaults(req)
+	// The sources are resolved into text before default resolution, so what a
+	// request read from its repository is never replaced by a value resolution
+	// supplied. req keeps its own bytes: it is the replay identity.
+	sourced, err := a.factoryReadSources(context.Background(), req)
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	resolved, err := a.factoryResolveDefaults(sourced)
 	if err != nil {
 		return FactoryItem{}, err
 	}
@@ -400,11 +409,17 @@ func (a *factoryAPI) prepareDraft(req FactoryCreate) (FactoryCreate, error) {
 	return resolved, err
 }
 
-// prepareDraftWithSources is the one implementation of prepareDraft: resolution
-// with its source map, then normalisation — which is where the import limit is
-// enforced — and preflight.
+// prepareDraftWithSources is the one implementation of prepareDraft: reading a
+// source into the text it names, resolution with its source map, then
+// normalisation — which is where the import limit is enforced — and preflight.
 func (a *factoryAPI) prepareDraftWithSources(req FactoryCreate) (FactoryCreate, map[string]string, error) {
-	resolved, sources, err := a.factoryResolveDefaultsWithSources(req)
+	// The sources are read before default resolution, so the text a draft
+	// carries was named by the request and never supplied by resolution.
+	sourced, err := a.factoryReadSources(context.Background(), req)
+	if err != nil {
+		return FactoryCreate{}, nil, err
+	}
+	resolved, sources, err := a.factoryResolveDefaultsWithSources(sourced)
 	if err != nil {
 		return FactoryCreate{}, nil, err
 	}
@@ -496,7 +511,13 @@ func (a *factoryAPI) SubmitAuthorized(sub factorySubmission, p factoryPrincipal)
 // validated the candidate with PrepareDraft. The store rechecks the state, the
 // item/project/repo identity and the expected version under its own lock, so a
 // draft approved in the meantime is refused rather than rewritten.
-func (a *factoryAPI) ReplaceDraftAuthorized(id string, candidate FactoryCreate, expectedVersion uint64, p factoryPrincipal) (FactoryItem, error) {
+//
+// req is the replacement as the client sent it and resolved is the same
+// replacement with its sources read and its configuration resolved. Both are
+// passed because the journal's identity is the request and its content is the
+// resolved draft: a retried update that named a source must be answered by what
+// it sent, never by text read on a later attempt (spec 4 D3).
+func (a *factoryAPI) ReplaceDraftAuthorized(id string, req, resolved FactoryCreate, expectedVersion uint64, p factoryPrincipal) (FactoryItem, error) {
 	if a.store == nil {
 		return FactoryItem{}, ErrFactoryUnavailable
 	}
@@ -504,12 +525,14 @@ func (a *factoryAPI) ReplaceDraftAuthorized(id string, candidate FactoryCreate, 
 		(strings.TrimSpace(p.ClientID) == "" && strings.TrimSpace(p.SessionID) == "") {
 		return FactoryItem{}, fmt.Errorf("%w: authenticated principal and action required", errFactoryInput)
 	}
-	if strings.TrimSpace(id) == "" || strings.TrimSpace(candidate.RequestID) == "" || expectedVersion == 0 {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(req.RequestID) == "" || expectedVersion == 0 {
 		return FactoryItem{}, fmt.Errorf("%w: item, requestId and expectedVersion required", errFactoryInput)
 	}
-	p.RequestID = candidate.RequestID
-	request := p.scoped(candidate.RequestID)
-	return a.store.ReplaceDraft(id, request, expectedVersion, candidate, p, time.Now().UTC())
+	p.RequestID = req.RequestID
+	request := p.scoped(req.RequestID)
+	req.RequestID = request
+	resolved.RequestID = request
+	return a.store.ReplaceDraft(id, request, expectedVersion, req, resolved, p, time.Now().UTC())
 }
 
 // DiscardAuthorized ends a set of drafts on behalf of an authenticated MCP

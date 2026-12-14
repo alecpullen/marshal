@@ -530,6 +530,10 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	}
 	previous := i.Approvals[len(i.Approvals)-1]
 	approval.EditSnapshot = factoryCloneSnapshot(previous.EditSnapshot)
+	// Where the approved text came from rides along with it: the route moved,
+	// and the work did not.
+	approval.PlanFrom = factoryCloneSource(previous.PlanFrom)
+	approval.SpecFrom = factoryCloneSource(previous.SpecFrom)
 	approval.ImplementerSubagents = previous.ImplementerSubagents
 	approval.ReviewerSubagents = previous.ReviewerSubagents
 	approval.RouteOnly = routeOnly

@@ -182,6 +182,15 @@ class HealthRow {
   final String? value;
 }
 
+/// How long one scheduling pass may run before the Floor calls the scheduler
+/// stuck. It matches the bridge's own `factoryPassStuckAfter`
+/// (`web/bridge/factory_health.go`): a pass is the assessment and the tick over
+/// a host's items, a handful of forge reads each, and the bridge's poll delay is
+/// fifteen seconds by default, so five minutes is twenty of those — far past a
+/// pass that is making progress, and well inside the twenty minutes the pass of
+/// 14 December sat blocked (reliability finding 2).
+const factoryPassStuckAfter = Duration(minutes: 5);
+
 /// The factory's own troubles as rows, in the order the Floor draws them
 /// (legibility spec D8): nothing at all on a healthy factory, and nothing at
 /// all when the bridge does not say.
@@ -208,6 +217,24 @@ List<HealthRow> factoryHealthRows(
         'Scheduler',
         'The factory has stopped on $host. '
             'Nothing moves until the daemon restarts.',
+      ),
+    );
+  }
+
+  // A pass that has not returned, far past the time a pass takes (reliability
+  // finding 2): the scheduler is inside one pass, so it is not starting the
+  // next one, and the person is told that rather than left with a last good
+  // pass that simply stops moving. The bridge reports the start; the threshold
+  // is the same one the bridge warns at, so the log and the screen agree.
+  final passStartedAt = DateTime.tryParse(health.passStartedAt ?? '');
+  if (passStartedAt != null &&
+      now.difference(passStartedAt) >= factoryPassStuckAfter) {
+    rows.add(
+      HealthRow(
+        'Scheduler',
+        'The scheduler has been in one pass since '
+            '${exactTimeLabel(passStartedAt)}, so no work is being started.',
+        value: relativeAge(passStartedAt, now),
       ),
     );
   }

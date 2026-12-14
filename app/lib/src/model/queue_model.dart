@@ -106,7 +106,7 @@ class QueueModel extends ChangeNotifier {
     this._factory, {
     required this.host,
     DateTime Function()? now,
-    this.rereadAfter = const Duration(milliseconds: 400),
+    this.rereadAfter = const Duration(milliseconds: 100),
   }) : _now = now ?? DateTime.now {
     _factory.addListener(_itemsChanged);
     _seen = _stamp();
@@ -226,6 +226,8 @@ class QueueModel extends ChangeNotifier {
   Future<void> refresh() async {
     if (_disposed) return;
     if (_reading) {
+      // One follow-up is enough however many callers ask while a read is in
+      // flight: the read at the end of this loop takes the latest stamp.
       _again = true;
       return;
     }
@@ -233,6 +235,7 @@ class QueueModel extends ChangeNotifier {
     try {
       do {
         _again = false;
+        _consumeReread();
         await _read();
       } while (_again && !_disposed);
     } finally {
@@ -475,6 +478,18 @@ class QueueModel extends ChangeNotifier {
     await refresh();
   }
 
+  /// Cancels a settled wait that this read already covers.
+  ///
+  /// The read starts after whatever store change armed the wait, so it sees
+  /// that change's stamp too. Without this, a write's explicit refresh would
+  /// be followed by the timer it had already made unnecessary.
+  void _consumeReread() {
+    final timer = _reread;
+    if (timer == null) return;
+    timer.cancel();
+    _reread = null;
+  }
+
   /// Reads the host's queue and joins it with the items the store holds.
   Future<void> _read() async {
     final owner = _ownerOf(host);
@@ -568,7 +583,10 @@ class QueueModel extends ChangeNotifier {
     final now = _stamp();
     if (mapEquals(now, _seen)) return;
     _seen = now;
-    _reread?.cancel();
+    // The first change opens a fixed window. Later changes in it are already
+    // covered by that read, so they must not postpone it: a stream of changes
+    // that never lets the wait expire would never read the queue at all.
+    if (_reread != null) return;
     _reread = Timer(rereadAfter, () {
       _reread = null;
       if (_disposed) return;

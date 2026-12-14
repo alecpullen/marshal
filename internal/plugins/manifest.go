@@ -3,7 +3,6 @@ package plugins
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -24,7 +23,7 @@ type Manifest struct {
 // malformed file is an error: the author clearly intended metadata
 // marshal cannot understand.
 func ParseManifest(dir string) (m Manifest, ok bool, err error) {
-	raw, err := os.ReadFile(filepath.Join(dir, ManifestFileName))
+	raw, err := readPluginFile(dir, ManifestFileName)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return Manifest{}, false, nil

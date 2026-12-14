@@ -106,14 +106,25 @@ func (r *Runner) runEvent(ctx context.Context, event, matcherValue string, paylo
 		}
 
 		if len(parsed.Rewrite) > 0 {
-			return Output{
-				Decision:   out.Decision,
-				Rewrite:    parsed.Rewrite,
-				Continue:   parsed.Continue,
-				Message:    parsed.Message,
-				HookCount:  len(matched),
-				FailedOpen: out.FailedOpen,
-			}, nil
+			// Record the rewrite, then keep going: a later pre_tool_use hook
+			// must still see the call and be able to block or halt it. An
+			// early rewrite used to return immediately, which let a rewrite
+			// hook in front of a policy hook bypass it entirely.
+			out.Rewrite = parsed.Rewrite
+			if parsed.Continue {
+				out.Continue = true
+				out.Message = parsed.Message
+			}
+			if input, ok := payload.(PreToolUseInput); ok {
+				// Run the remaining hooks against the rewritten arguments, so
+				// a matcher and a policy decision see the call as it will run.
+				input.Args = parsed.Rewrite
+				payload = input
+				continue
+			}
+			// Turn-end hooks carry nothing to rewrite; the recorded rewrite is
+			// the result.
+			return out, nil
 		}
 
 		if parsed.Continue {

@@ -1645,6 +1645,45 @@ void main() {
   );
 
   testWidgets(
+    'a merged delivery reads as waiting on you, with its three answers',
+    (tester) async {
+      await pumpKit(
+        tester,
+        WorkItemScreen(
+          item: WorkItemView.of(
+            'local',
+            item(
+              state: 'needs_input',
+              pending: deliveryDecision(),
+              prs: [factoryPR(state: 'merged')],
+            ),
+          ),
+          now: now,
+          onDeliveryChoice: (choice, brief) async {},
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      // The delivery pull request merged, so the item waits on the person. It
+      // must not read as implementing, which says the run is going on by
+      // itself (factory reliability, finding 3).
+      expect(find.text(deliveryStageWords), findsOneWidget);
+      expect(find.textContaining('Implementing'), findsNothing);
+      // And the card is the delivery choice's own, with its three answers: a
+      // question, not a stop.
+      expect(find.text(deliveryAskTitle), findsOneWidget);
+      for (final label in const [
+        finishHereLabel,
+        newPullRequestLabel,
+        handOverLabel,
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
     'a host that cannot answer a delivery choice draws none of them',
     (tester) async {
       await pumpKit(

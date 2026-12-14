@@ -2324,6 +2324,26 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A merged delivery waiting on its choice: the delivery pull request merged
+  // and the run waits on the person, so the item reads as merged rather than
+  // as work still going (factory reliability, finding 3).
+  ScreenCase(
+    name: 'work item · a merged delivery waiting on you',
+    ready: () => _workItemScreen(
+      decisionKind: 'delivery_decision',
+      deliveryChoice: true,
+      deliveryMerged: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'delivery_decision',
+          deliveryChoice: true,
+          deliveryMerged: true,
+        ),
+    },
+  ),
   // The run kept going in a new pull request after its delivery merged: the
   // item holds the record of that choice and waits on nothing.
   ScreenCase(
@@ -3541,12 +3561,17 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 /// the item's merge asks what happens to that run (factory reliability,
 /// finding 3). It holds an open pull request too, since a merge with nothing to
 /// merge is not offered.
+///
+/// [deliveryMerged] is the item its delivery choice is asked on: its delivery
+/// pull request merged and the run waits on the person, so the item holds that
+/// merged pull request rather than an open one (factory reliability, finding 3).
 contract.FactoryItem _workItem({
   String itemState = 'needs_input',
   String? decisionKind = 'question',
   bool pull = false,
   bool legible = false,
   bool activeRun = false,
+  bool deliveryMerged = false,
   bool reviewingBesideChecks = false,
   contract.FactoryDeliveryRecord? delivery,
 }) => contract.FactoryItem.fromJson({
@@ -3658,7 +3683,7 @@ contract.FactoryItem _workItem({
       'subagents': {'enabled': false, 'concurrency': 0},
     },
   ],
-  'prs': pull
+  'prs': pull || deliveryMerged
       ? <Object?>[
           {
             'number': 412,
@@ -3668,7 +3693,7 @@ contract.FactoryItem _workItem({
             'baseRef': 'main',
             'headSha': 'head-412',
             'baseSha': 'base-1',
-            'state': 'open',
+            'state': deliveryMerged ? 'merged' : 'open',
             'draft': false,
           },
         ]
@@ -3840,6 +3865,10 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
 ///
 /// [activeRun] leaves a worker in a turn and an open pull request, so the merge
 /// control asks what happens to that run (factory reliability, finding 3).
+///
+/// [deliveryMerged] is the item its delivery choice is asked on: its delivery
+/// pull request merged, so the item reads as a merge waiting on the person
+/// rather than as work still going (factory reliability, finding 3).
 Widget _workItemScreen({
   StateKind? state,
   String itemState = 'needs_input',
@@ -3847,6 +3876,7 @@ Widget _workItemScreen({
   contract.FactoryItemStatus? status,
   bool adoptHead = false,
   bool deliveryChoice = false,
+  bool deliveryMerged = false,
   bool stopWorker = false,
   bool legible = false,
   bool activeRun = false,
@@ -3860,6 +3890,7 @@ Widget _workItemScreen({
       pull: adoptHead || activeRun,
       legible: legible,
       activeRun: activeRun,
+      deliveryMerged: deliveryMerged,
       delivery: delivery,
     ),
     status: status,

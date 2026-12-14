@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show Listenable, kIsWeb;
 
 import 'src/client/bridge_client.dart';
@@ -195,6 +197,11 @@ Future<void> main() async {
         brightness: preferences.brightness,
         home: Studio(
           density: preferences.density,
+          // The Floor's grouping and its folded groups are this device's own
+          // (floor-attention D4, D10): they go through the same store the
+          // appearance and density do, so a reload opens on the same list.
+          readPreference: preferenceStore?.read,
+          writePreference: preferenceStore?.write,
           store: store,
           inbox: inbox,
           pulls: pulls,
@@ -305,6 +312,10 @@ Future<void> main() async {
             // restart, plan 6 task 3). Without it the receipt drew "Queued"
             // with no machine named and nothing to open.
             host: thread.host,
+            // The paperclip opens the host's own file dialog. The composer
+            // decides whether what came back is text: a filter would refuse a
+            // text file that has no extension and offer a binary named .txt.
+            pick: pickTextFile,
           ),
           // The new-work dialog starts on the thread's own host and may start
           // on any other that answers with a project (spec D10, P8 plan 2
@@ -423,6 +434,9 @@ Future<void> main() async {
               state: InspectorState(),
               body: (tab) => inspectorBody(models, tab),
               start: models.start,
+              // The composer's "@" menu searches the same files this tab
+              // draws, so a mention is a path the person can see.
+              files: () => models.files.knownFiles,
               dispose: () {
                 models.dispose();
               },
@@ -1333,4 +1347,18 @@ class _Settings {
     agentRegistry.dispose();
     factory.dispose();
   }
+}
+
+/// The composer's paperclip: the host's own file dialog, and the bytes of the
+/// file it chose. Null when the person closed it without choosing.
+///
+/// The dialog offers every file rather than filtering by extension. Whether a
+/// file is text is decided from its bytes — a text file may have no extension,
+/// and a binary may be named `.txt` — and the composer is where that rule
+/// lives, so a filter here would only be a second, disagreeing opinion.
+Future<({String name, Uint8List bytes})?> pickTextFile() async {
+  const group = XTypeGroup(label: 'Text files');
+  final file = await openFile(acceptedTypeGroups: const [group]);
+  if (file == null) return null;
+  return (name: file.name, bytes: await file.readAsBytes());
 }

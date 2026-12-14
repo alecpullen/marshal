@@ -790,11 +790,14 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 		return factoryConfigRefusal("config.repoId", "repository is not registered", nil)
 	}
 	// Each condition names the value the caller has to change, so a refusal
-	// never points at a field the request already set. A repository that is not
-	// a GitHub one, or that has no URL, is the repository's own refusal; a
-	// target branch is asked for where the branch is what is missing.
-	if repo.Forge != "github" || repo.URL == "" {
-		return factoryConfigRefusal("config.repoId", "GitHub repository required", nil)
+	// never points at a field the request already set. A repository with no
+	// URL or no declared forge is the repository's own refusal; a target
+	// branch is asked for where the branch is what is missing.
+	if repo.URL == "" {
+		return factoryConfigRefusal("config.repoId", "repository url required", nil)
+	}
+	if repo.Forge == "" {
+		return factoryConfigRefusal("config.repoId", "repository forge required", nil)
 	}
 	if repo.Branch == "" && c.TargetBranch == "" {
 		return factoryConfigRefusal("config.targetBranch", "target branch required", nil)
@@ -852,14 +855,42 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 	if err := a.factoryValidateRoutes(ctx, c); err != nil {
 		return err
 	}
-	forge, _, err := a.fleet.forgeFor(ctx, repo)
+	// The forge decides, not its name: a repository is accepted when the forge
+	// it resolves to performs what the factory needs, and the refusal names the
+	// forge and the operation that is missing, so a person is told which of the
+	// two to change. A credential that cannot be resolved is its own refusal,
+	// because nothing was asked of the forge at all.
+	forge, cred, err := a.fleet.forgeFor(ctx, repo)
 	if err != nil {
-		return factoryConfigRefusal("config.repoId", "GitHub credential unavailable", nil)
+		return factoryConfigRefusal("config.repoId", factoryForgeUnavailableReason(repo.Forge, err), nil)
 	}
-	if _, err := FactoryForgeFor(forge); err != nil {
-		return factoryConfigRefusal("config.repoId", "GitHub factory lifecycle unsupported", nil)
+	capabilities, err := FactoryCapabilities(ctx, forge, repo, cred)
+	if err != nil {
+		slog.Default().Warn("webbridge: factory forge capabilities unavailable",
+			"request", requestID, "repo", c.RepoID, "forge", repo.Forge, "err", err)
+		return factoryConfigRefusal("config.repoId", repo.Forge+" capabilities unavailable", err)
+	}
+	if op, missing := capabilities.FirstMissing(FactoryRequiredOperations); missing {
+		reason := repo.Forge + ": " + string(op) + " unsupported"
+		if why, ok := capabilities.Reason(op); ok && why != "" {
+			reason += " (" + why + ")"
+		}
+		return factoryConfigRefusal("config.repoId", reason, nil)
 	}
 	return nil
+}
+
+// factoryForgeUnavailableReason says which of the two things a person has to
+// change when a repository's forge could not be resolved. A credential that
+// cannot be resolved is its own refusal (decision 2), so an entry this bridge
+// cannot build a forge from — an unknown forge kind, an API base it cannot use
+// — is reported as its own reason rather than sending the reader looking for a
+// token.
+func factoryForgeUnavailableReason(kind string, err error) string {
+	if errors.Is(err, errForgeEntry) {
+		return kind + ": forge unusable"
+	}
+	return kind + " credential unavailable"
 }
 
 func (s *Server) factoryRoutes(api FactoryAPI) {

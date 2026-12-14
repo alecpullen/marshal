@@ -1655,7 +1655,7 @@ func TestSubagentConsentRequestsGetDistinctIDs(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 		}()
-		approved, _ := requestSubagentConsent(context.Background(), state, "why")
+		approved, _, _ := requestSubagentConsent(context.Background(), state, "why")
 		if !approved {
 			t.Fatalf("request %d not approved", i)
 		}
@@ -1694,7 +1694,7 @@ func TestSubagentConsentIsACanonicalPrompt(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}()
-	approved, denied := requestSubagentConsent(context.Background(), state, "why")
+	approved, denied, _ := requestSubagentConsent(context.Background(), state, "why")
 	if approved || !denied {
 		t.Fatalf("approved=%v denied=%v, want a denial", approved, denied)
 	}

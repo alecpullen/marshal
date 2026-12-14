@@ -1437,6 +1437,31 @@ class BridgeClient {
     );
   }
 
+  /// GET /api/sessions/{id}/commands: the commands this session offers, with
+  /// the ones only a terminal can run already left out by the bridge.
+  Future<CommandList> commands(String sessionId) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/commands',
+    CommandList.fromJson,
+  );
+
+  /// POST /api/sessions/{id}/commands/{name}: runs one command with [args] and
+  /// answers what it produced — text, or a panel of rows.
+  ///
+  /// A command sent while a turn is running is refused with a 409 whose body
+  /// says to wait for the turn to finish, which is an answer rather than a
+  /// transport failure.
+  Future<CommandResult> runCommand(
+    String sessionId,
+    String name,
+    List<String> args,
+  ) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/commands/'
+    '${Uri.encodeComponent(name)}',
+    CommandResult.fromJson,
+    method: 'POST',
+    body: CommandRun(args: args.isEmpty ? null : args),
+  );
+
   /// POST /api/sessions/{id}/prompt carrying [PromptRequest.requestID]: the
   /// bridge records the send under that ID before it acknowledges or
   /// dispatches (contract CapabilitySendReceipts), and answers its receipt.

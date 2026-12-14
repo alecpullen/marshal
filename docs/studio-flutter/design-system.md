@@ -229,8 +229,9 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
 | `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`) |
 | `Menu` | A popover of choices | Each item is a name and one line of explanation |
+| `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most |
-| `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why |
+| `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
 | `Rail` | A 52px desktop vertical icon navigation rail | `RailItem` icons carry required tooltips, an active accent bar, an optional count badge, and a trailing footer slot |
 | `TelemetryBar` | A 48px Factory Floor header bar | Title, optional subtitle, host status chips, optional spend `Meter`, filter chip slot, and single primary action button |
@@ -666,6 +667,51 @@ What it must not be used for:
 - A range the person can pan or zoom. The range belongs to the caller — a
   range control, not a gesture — so a track never scrolls a page sideways and
   never needs a pinch (§4, D10).
+
+### `SuggestionMenu` (added for the composer)
+
+What it is: the list a text field opens at the caret while the person is
+typing — a command after `/`, a file after `@` — with the selected row filled
+in `selected`, a mono title and one muted line under it.
+
+When to use it: a field that offers completions as it is typed, so far only a
+thread's `Composer`. The caller owns the text and the selection, and the
+component reports a move, a choice and a dismissal. It holds one piece of state
+of its own: the scroll that keeps the selected row visible.
+
+Its behaviour: the list holds no keyboard state. It draws the `selected` row it
+is given and reports a move, a choice and a dismissal through `onMove`,
+`onChoose` and `onCancel`, so the field that owns the text owns the selection.
+
+The field keeps the keyboard, and what it forwards is the whole of the
+component's keyboard behaviour: the composer draws the list above the field and
+forwards arrow down, arrow up, Enter and Escape to those three callbacks, so the
+keystroke that opened the list and every one after it still reaches the field.
+The list is wrapped where it cannot take focus (`Focus(canRequestFocus: false,
+descendantsAreFocusable: false)`), which is what makes that forwarding the
+arrangement that runs — and it is the only one that works, because a list that
+took focus would stop the person typing the word it is completing mid-word.
+
+Arrow down and arrow up move the selection and wrap at the ends; when the list
+is taller than eight rows it scrolls the least it can so the selected row stays
+visible, so Enter never chooses a row the person cannot see. Enter chooses the
+selected row; Escape closes it. A pointer may choose any row, so the list is
+never keyboard-only. An empty list is the words `No matches` in `small`
+`muted`, never an empty bordered box; a list still being read says `Loading…`
+instead, because "no matches" is a fact about a list that was read.
+
+The component also listens for those three keys itself, for a caller with no
+field to forward from; the kit's own tests drive it that way. In the `Composer`
+row above — its only use — that path is never taken.
+
+What it must not be used for:
+
+- A menu of actions from a page control, which is `Menu`: that is a button's
+  popover, not something the keyboard opens mid-sentence.
+- A list whose rows are not text completions. A chosen row inserts or runs
+  something in the field it belongs to; anything else is `Rows`.
+- A picker of a value the field already holds. A suggestion list never
+  re-selects what is already written.
 
 ## 11. Enforcement
 

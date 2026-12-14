@@ -5,6 +5,7 @@ import '../../model/composer_model.dart';
 import '../../model/place.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
+import 'command_result.dart';
 
 /// Where a thread's draft stands besides this device, in one line, or null when
 /// the daemon keeps no copy at all (remote Studio plan 3 task 2).
@@ -109,6 +110,10 @@ class _ThreadComposerState extends State<ThreadComposer> {
   }
 
   void _syncToThread() {
+    // The model derives the suggestion menu from the text, so it hears every
+    // change: a "/" at the start opens the command menu, and typing after it
+    // filters what that menu lists.
+    widget.model.draftChanged(_text.text);
     if (widget.view.draft == _text.text) return;
     widget.view.draft = _text.text;
   }
@@ -164,7 +169,57 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 onStop: model.running ? model.stop : null,
                 onMode: widget.onMode,
                 onModel: widget.onModel,
+                suggestions: _suggestions(model),
+                onSuggestionMove: (step) {
+                  final menu = model.suggestions;
+                  if (menu == null) return;
+                  model.moveSuggestion(menu.selected + step);
+                },
+                onSuggestionChoose: () {
+                  final menu = model.suggestions;
+                  if (menu == null || menu.items.isEmpty) {
+                    // Nothing to choose — a list that failed, or one still
+                    // being read. Enter is the person asking for the line they
+                    // typed, so it runs it rather than being swallowed by a
+                    // menu with no rows.
+                    model.dismissSuggestions();
+                    if (!model.readOnly) unawaited(model.send(_text.text));
+                    return;
+                  }
+                  unawaited(model.chooseSuggestion(menu.selected));
+                },
+                onSuggestionDismiss: model.dismissSuggestions,
+                onAttach: model.pickAndAttach,
+                chips: [
+                  for (final path in model.mentions)
+                    ComposerChip(
+                      label: path,
+                      tooltip: 'Mentioned file',
+                      onRemove: () => model.removeMention(path),
+                    ),
+                  for (final (index, file) in model.attachments.indexed)
+                    ComposerChip(
+                      label:
+                          '${file.name} · '
+                          '${ComposerModel.sizeWords(ComposerModel.attachmentBytes(file))}',
+                      tooltip: 'Attached text file',
+                      onRemove: () => model.removeAttachment(index),
+                    ),
+                ],
               ),
+              // What a command answered: its text, or its panel of rows, drawn
+              // read-only (composer decision 2). It sits under the field it was
+              // run from, so the words it answers are beside the words that
+              // asked.
+              if (model.lastResult != null && model.lastResultCommand != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s8),
+                  child: CommandResultView(
+                    name: model.lastResultCommand!,
+                    result: model.lastResult!,
+                    onDismiss: model.dismissResult,
+                  ),
+                ),
               // What became of the last send, in the bridge's own terms. The
               // three an operator must never confuse read differently and are
               // toned differently: admitted is quiet, a replay says nothing was
@@ -282,6 +337,36 @@ class _ThreadComposerState extends State<ThreadComposer> {
             Btn('Open ${receipt.host}', onTap: () => open(place)),
           ],
         ],
+      ),
+    );
+  }
+
+  /// The open suggestion menu, as the kit draws it, or null when none is open.
+  ///
+  /// A list that could not be read says so where its rows would be, because an
+  /// empty menu and a failed one are different facts: one means nothing
+  /// matched, the other means the session could not be asked.
+  Widget? _suggestions(ComposerModel model) {
+    final menu = model.suggestions;
+    if (menu == null) return null;
+    final error = menu.error;
+    // The field keeps the keyboard and forwards the keys the menu listens for,
+    // so the menu itself must not take focus here: a list that did would stop
+    // the person typing the word it is completing.
+    return Focus(
+      canRequestFocus: false,
+      descendantsAreFocusable: false,
+      child: SuggestionMenu(
+        items: [
+          for (final item in menu.items)
+            Suggestion(title: item.title, detail: item.detail),
+        ],
+        selected: menu.selected,
+        loading: menu.loading,
+        onChoose: (index) => unawaited(model.chooseSuggestion(index)),
+        onMove: model.moveSuggestion,
+        onCancel: model.dismissSuggestions,
+        empty: error ?? 'No matches',
       ),
     );
   }

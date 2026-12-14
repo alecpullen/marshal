@@ -186,9 +186,18 @@ func (f *Fleet) schedulerTick(now time.Time) {
 		if next := c.Next(last); next.IsZero() || next.After(now) {
 			continue
 		}
-		if _, err := f.runSchedule(context.Background(), s.ID, now); err != nil {
-			slog.Default().Warn("webbridge: scheduled run failed", "schedule", s.ID, "err", err)
-		}
+		// Each due run is dispatched on its own goroutine: a start that waits
+		// on admission or capacity — a drain, a full slot pool — would
+		// otherwise hold the tick for its whole duration, drop the other due
+		// schedules behind it, and skip the following minute's tick. The
+		// schedule's own inflight entry is what keeps one schedule from
+		// running twice, so a duplicate fire still skips rather than doubling.
+		id := s.ID
+		go func() {
+			if _, err := f.runSchedule(context.Background(), id, now); err != nil {
+				slog.Default().Warn("webbridge: scheduled run failed", "schedule", id, "err", err)
+			}
+		}()
 	}
 }
 

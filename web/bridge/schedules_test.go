@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -87,9 +88,12 @@ func TestSchedulerSkipsWhileThePreviousRunIsActive(t *testing.T) {
 	if n := len(scheduleAgents(f)); n != 1 {
 		t.Fatalf("overlapping run started: %d agents", n)
 	}
-	if s, _ := f.ws.Schedule("s1"); s.LastResult != "skipped: previous run active" {
-		t.Errorf("lastResult = %q", s.LastResult)
-	}
+	// A due run is dispatched on its own goroutine, so the skip is recorded
+	// asynchronously rather than before the tick returns.
+	waitFor(t, 5*time.Second, "the overlapping run to be skipped", func() bool {
+		s, _ := f.ws.Schedule("s1")
+		return s.LastResult == "skipped: previous run active"
+	})
 	close(release)
 	waitFor(t, 5*time.Second, "the first run to end", func() bool {
 		f.sched.mu.Lock()
@@ -107,15 +111,81 @@ func TestSchedulerRecordsAFailureToStart(t *testing.T) {
 	putSchedule(t, f, Schedule{ID: "s1", Project: t.TempDir(), Cron: "* * * * *", Enabled: true, Recipe: "gone"})
 	f.sched.lastTick = utc("2026-03-02 12:00")
 	f.schedulerTick(utc("2026-03-02 12:01"))
+	// The tick dispatches its due runs on their own goroutines, so the failure
+	// is recorded asynchronously.
+	waitFor(t, 5*time.Second, "the failed start to be recorded", func() bool {
+		s, _ := f.ws.Schedule("s1")
+		return strings.HasPrefix(s.LastResult, "failed to start:")
+	})
 	s, _ := f.ws.Schedule("s1")
 	if !strings.HasPrefix(s.LastResult, "failed to start:") || !s.LastRun.Equal(utc("2026-03-02 12:01")) {
 		t.Errorf("schedule = %+v", s)
 	}
 	// The slot is free again: the next minute tries again rather than skipping.
 	f.schedulerTick(utc("2026-03-02 12:02"))
-	if s, _ := f.ws.Schedule("s1"); strings.HasPrefix(s.LastResult, "skipped") {
-		t.Errorf("a failed start blocked the next run: %q", s.LastResult)
+	waitFor(t, 5*time.Second, "the retry to run", func() bool {
+		s, _ := f.ws.Schedule("s1")
+		return s.LastRun.Equal(utc("2026-03-02 12:02")) && !strings.HasPrefix(s.LastResult, "skipped")
+	})
+}
+
+// TestSchedulerTickDoesNotBlockOnSlowSchedule pins the asynchronous dispatch: a
+// due schedule whose start is held must not hold the tick, so the schedules
+// sorted behind it still start in the same minute. A synchronous tick would run
+// the held schedule's start inline, never reach the one behind it, and never
+// return.
+func TestSchedulerTickDoesNotBlockOnSlowSchedule(t *testing.T) {
+	f, _ := recipeFleet(t, nil)
+	scheduleRecipe(t, f)
+	slowRoot, fastRoot := t.TempDir(), t.TempDir()
+	// Schedules are sorted by id, so the held one is reached first.
+	putSchedule(t, f, Schedule{ID: "a-slow", Project: slowRoot, Cron: "* * * * *", Enabled: true})
+	putSchedule(t, f, Schedule{ID: "b-fast", Project: fastRoot, Cron: "* * * * *", Enabled: true})
+
+	release := make(chan struct{})
+	// Closed on every exit path, so a failing assertion never leaves the held
+	// start parked: the fixture's cleanup would wait its full timeout for the
+	// in-flight run before closing the fleet.
+	defer close(release)
+	started := make(chan struct{}, 1)
+	buildChild := f.newProjectChild
+	f.newProjectChild = func(root, socket string) (*Child, error) {
+		if filepath.Clean(root) == filepath.Clean(slowRoot) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		return buildChild(root, socket)
 	}
+
+	f.sched.lastTick = utc("2026-03-02 12:00")
+	tickDone := make(chan struct{})
+	go func() {
+		f.schedulerTick(utc("2026-03-02 12:01"))
+		close(tickDone)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held schedule's start never began")
+	}
+	// The start is still holding, so the tick can only have returned if it
+	// dispatched it rather than running it inline.
+	select {
+	case <-tickDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("schedulerTick was held by one schedule's blocked start")
+	}
+	waitFor(t, 5*time.Second, "the schedule behind the held one to start", func() bool {
+		for _, a := range scheduleAgents(f) {
+			if filepath.Clean(a.Project) == filepath.Clean(fastRoot) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestScheduleRunNowRoute(t *testing.T) {

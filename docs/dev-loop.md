@@ -63,10 +63,51 @@ which flags the next restart will change, and `--json` carries the same as
 environment the unit gives it, as before.
 
 The version string comes from `buildinfo`: `dev+<12 hex of the commit>`, with
-`+dirty` for a modified tree. Two `+dirty` builds of one commit share it, so the
-pair ID (derived from the two executable digests) is what identifies a staged
-build, and the daemon's start time, which `--status` prints, is what proves an
-activation happened.
+`+dirty` for a modified tree. The helper stamps that value itself, with git run
+in the checkout it is building, so a deploy from a worktree names the worktree's
+commit rather than the main checkout's (see "Deploying from a worktree" below).
+Two `+dirty` builds of one commit share it, so the pair ID (derived from the two
+executable digests) is what identifies a staged build, and the daemon's start
+time, which `--status` prints, is what proves an activation happened.
+
+### Deploying from a worktree
+
+Running `scripts/dev-daemon.sh` from a worktree is a supported path: it is how a
+deploy is made without disturbing the sessions working in the main checkout. Two
+things have to follow the worktree rather than the directory the daemon was
+installed from.
+
+**The version names the worktree's commit.** `go build`'s own version-control
+stamping looks for the repository that *encloses* the tree, so a build from
+`.marshal/worktrees/deploy-main` would otherwise report the main checkout's
+commit and modified state. The helper computes the version itself — with `git`
+run in the checkout being built — and passes it through the same `-ldflags -X
+main.version=…` a release stamps (`.goreleaser.yaml`), for both `marshal` and
+`webbridge`, in the scratch build and the in-place one. So a staged pair from a
+worktree reports `dev+<the worktree's commit>`, and `+dirty` only when the
+worktree — not the checkout around it — has modified files. With no `git`, or
+outside a repository, nothing is stamped and the build reports whatever Go
+found, as before.
+
+**The Studio is published where the daemon serves it.** `--studio` still builds
+into the checkout's own `share/marshal/studio`, but that is not where a daemon
+installed from the main checkout reads: its unit holds `--studio-dir
+~/projects/marshal/share/marshal/studio`. The helper therefore asks the running
+daemon which directory it serves (`daemon.studioDir` in `status --json`, else
+the unit's `--studio-dir`), and when that is a different path it:
+
+1. copies the new build to a sibling of the served directory, so a request
+   during the copy reads the old files rather than half of the new ones;
+2. moves the served directory aside to `<served>.previous-<date>`, keeping the
+   copy it replaces;
+3. moves the new build into place.
+
+It prints all three paths, so the deploy names where the Studio now is, where
+the copy it replaced is kept, and where the build was made. Putting the old
+Studio back is one `mv`. A daemon that does not answer, or one that names no
+Studio directory, keeps the old behaviour — the build stays in the checkout —
+and the helper says where that is. `--studio --no-build --no-restart` publishes
+the same way, and still touches no binary, unit or service.
 
 ### When the helper refuses
 
@@ -101,10 +142,10 @@ daemon is silent.
 ## Checking an update path without touching this machine
 
 `scripts/dev-daemon-drain_test.sh` drives the helper against fake tools in a
-throwaway checkout: fake `go`, `marshal`, `systemctl`/`launchctl`, `uname`,
-`flutter` and `podman`/`docker`, with `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`
-and `TMPDIR` inside the fixture. Nothing it runs reaches this machine's daemon,
-unit, binaries, Studio or images.
+throwaway checkout: fake `go`, `git`, `marshal`, `systemctl`/`launchctl`,
+`uname`, `flutter` and `podman`/`docker`, with `HOME`, `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME` and `TMPDIR` inside the fixture. Nothing it runs reaches this
+machine's daemon, unit, binaries, Studio or images.
 
 ```bash
 sh scripts/dev-daemon-drain_test.sh                    # every case
@@ -195,6 +236,7 @@ thing to do next.
 | the staged pair (`marshal` + `webbridge`) | `dev-daemon.sh` (`marshal daemon stage --from DIR`) | Go code changes; the drain activates it when the work finishes |
 | `./marshal`, `./webbridge` | `dev-daemon.sh` on a host with no daemon installed | the first install; afterwards they are only the `--no-build` staging source |
 | `share/marshal/studio/` | built by `dev-daemon.sh --studio` | read on each request, so no restart |
+| the served Studio directory (the unit's `--studio-dir`) | `dev-daemon.sh --studio`, from that build, when the running daemon serves a different path | with the build; the copy it replaced is kept beside it as `<served>.previous-<date>` |
 | `ghcr.io/marshal/agent:latest` | `dev-daemon.sh --dev-image` (from the staged marshal), `--agent-image` for the release-shaped build | Go code changes, for daemon-spawned agents |
 
 `share/marshal/studio/` is build output and gitignored, so a build never shows
@@ -209,7 +251,7 @@ serves a page naming every directory it looked in instead.
 ./scripts/dev-daemon.sh --no-restart     # build and stage only; no drain requested
 ./scripts/dev-daemon.sh --install        # first install, on a host with no unit
 ./scripts/dev-daemon.sh --status         # query only
-./scripts/dev-daemon.sh --studio         # also rebuild share/marshal/studio
+./scripts/dev-daemon.sh --studio         # also rebuild share/marshal/studio, and publish it where the daemon serves it
 ./scripts/dev-daemon.sh --studio --no-build --no-restart   # Studio only: no relink, no stage, no restart
 ./scripts/dev-daemon.sh --dev-image      # fast: agent image from the staged marshal
 ./scripts/dev-daemon.sh --agent-image    # slow: compile marshal inside the image (release-shaped)

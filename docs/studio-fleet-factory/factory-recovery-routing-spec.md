@@ -482,7 +482,9 @@ same version.
   producing an item that cannot spawn a worker.
 - The route change refuses the retry while a worker is still active, exactly
   as today's retry does. The operator's existing named-worker attestation
-  path is the way past it.
+  path is the way past it. When that attestation is refused only because the worker's runtime is
+  still live, `stop_worker` is the way past it: the factory stops the runtime
+  and records the attestation (bootstrap factory design, section 7).
 - An invalid route never reaches the store: the refusal happens before the
   controller is called, so the request id is not recorded and the retry can be
   corrected and sent again.

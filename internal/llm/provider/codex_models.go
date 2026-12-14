@@ -21,10 +21,12 @@ const codexModelsPath = "/codex/models"
 // but a legacy catalog — older models only, without context windows or
 // reasoning levels. 0.160.0 was verified current on 2026-10-04 and already
 // returned the legacy catalog by 2026-10-19, so the cutoff moves within weeks
-// of a release. 0.163.0 is the current codex CLI release (2026-10-15). When
-// Codex models go missing, bump this to the latest CLI release and watch for
-// the legacy-catalog warning fetchLiveModels logs.
-const codexModelsClientVersion = "0.163.0"
+// of a release. 0.163.0 was current on 2026-10-15 and had gone stale by
+// 2026-12-13, when the catalog served it a legacy list. 0.177.4 is the latest
+// codex CLI release on npm (verified 2026-12-13). When Codex models go
+// missing, bump this to the latest CLI release and watch for the
+// legacy-catalog warning fetchLiveModels logs.
+const codexModelsClientVersion = "0.177.4"
 
 // codexModelEntry is one entry in the catalog's models array. Only the
 // fields marshal consumes are decoded; the catalog carries much more

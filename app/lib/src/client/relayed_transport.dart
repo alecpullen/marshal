@@ -40,5 +40,6 @@ class _RelayedTransport implements Transport {
     query: request.query,
     body: request.body,
     headers: request.headers,
+    cancelled: request.cancelled,
   );
 }

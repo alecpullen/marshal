@@ -953,9 +953,8 @@ func TestSubagentModelConsentSerialized(t *testing.T) {
 	)
 
 	// Answer every pending approval as it appears. Dedup by ResponseChan
-	// (unique per approval) rather than ID: the consent gate uses a fixed
-	// ID, so two approvals share the same ID and a stale read of the same
-	// PendingToolCall must not count as a second answer.
+	// (unique per approval): a stale read of the same PendingToolCall must
+	// not count as a second answer.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1457,5 +1456,80 @@ func TestAgentWorkBindingFailurePreservesDelivery(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the durable report message was not appended to the transcript")
+	}
+}
+
+// TestSubagentConsentRequestsGetDistinctIDs: the ID is the permission's
+// toolCallId on the wire, so two agents' consent asks (or one agent's two
+// asks in turn) must not share it. The risk stays the stable thing to match.
+func TestSubagentConsentRequestsGetDistinctIDs(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+		got := make(chan *session.PendingToolCall, 1)
+		go func() {
+			for {
+				if tc := state.PendingApproval(); tc != nil {
+					got <- tc
+					tc.Respond(session.UserApprovalDecision{Approved: true})
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		approved, _ := requestSubagentConsent(context.Background(), state, "why")
+		if !approved {
+			t.Fatalf("request %d not approved", i)
+		}
+		tc := <-got
+		if tc.Risk != "model-cost-consent" || tc.Name != "agent.run" {
+			t.Fatalf("request %d: risk %q, name %q", i, tc.Risk, tc.Name)
+		}
+		if !strings.HasPrefix(tc.ID, subagentConsentIDPrefix) || tc.ID == subagentConsentIDPrefix {
+			t.Fatalf("request %d: ID %q lacks a unique suffix", i, tc.ID)
+		}
+		if seen[tc.ID] {
+			t.Fatalf("request %d reused ID %q", i, tc.ID)
+		}
+		seen[tc.ID] = true
+	}
+}
+
+// TestSubagentConsentIsACanonicalPrompt: the ACP layer cancels the permission
+// request it sent the bridge when the prompt settles, but only for a prompt
+// with a key. A consent answered on another screen (the TUI on the same
+// agent) must therefore settle a keyed prompt, or the bridge keeps the ask.
+func TestSubagentConsentIsACanonicalPrompt(t *testing.T) {
+	state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+	type seen struct {
+		key     session.PromptKey
+		settled <-chan struct{}
+	}
+	got := make(chan seen, 1)
+	go func() {
+		for {
+			if tc := state.PendingApproval(); tc != nil {
+				got <- seen{tc.Key, state.PromptSettled(tc.Key)}
+				tc.Respond(session.UserApprovalDecision{Approved: false})
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	approved, denied := requestSubagentConsent(context.Background(), state, "why")
+	if approved || !denied {
+		t.Fatalf("approved=%v denied=%v, want a denial", approved, denied)
+	}
+	s := <-got
+	if s.key.ID == "" || s.settled == nil {
+		t.Fatalf("consent has no prompt key (%+v): nothing tells the bridge it was answered elsewhere", s.key)
+	}
+	select {
+	case <-s.settled:
+	case <-time.After(time.Second):
+		t.Fatal("the prompt did not settle when the consent was answered")
+	}
+	if state.PendingApproval() != nil {
+		t.Fatal("the consent is still the pending approval after it was answered")
 	}
 }

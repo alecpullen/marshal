@@ -19,12 +19,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 const (
 	factoryRequestLimit = 2 << 20
 	factoryImportLimit  = 1 << 20
 	factoryRecordLimit  = 16 << 20
+	// factoryLivePendingLimit is how many distinct items may be coalesced
+	// before the live change sink asks readers to reconcile instead.
+	factoryLivePendingLimit = 256
 )
 
 var (
@@ -137,6 +142,13 @@ type FactoryStore struct {
 	seq         uint64
 	unavailable bool
 	closed      bool
+	// liveWake and livePending carry committed changes to the host's fleet
+	// stream. Both are installed only when a sink attaches; liveDone closes
+	// when the one drain goroutine exits.
+	liveWake    chan struct{}
+	livePending map[string]uint64
+	liveResync  bool
+	liveDone    chan struct{}
 	// size is the journal's length after the last append that was written and
 	// synced, or after replay: the only length the in-memory state describes.
 	size int64
@@ -162,6 +174,71 @@ type FactoryStore struct {
 	// compactFloor overrides the 64 MiB size below which compaction is not
 	// worth it, for a test that cannot write a journal that large.
 	compactFloor int64
+}
+
+// attachLiveSink installs the one live-change sink a store serves. Repeated
+// registration is ignored, so a store never starts a second drain.
+func (s *FactoryStore) attachLiveSink(sink func(any)) {
+	if sink == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.liveWake != nil {
+		return
+	}
+	wake := make(chan struct{}, 1)
+	done := make(chan struct{})
+	s.liveWake = wake
+	s.livePending = make(map[string]uint64)
+	s.liveResync = false
+	s.liveDone = done
+	go s.drainLive(sink, wake, done)
+}
+
+// enqueueLive records one committed change. The caller holds s.mu and has
+// already installed the record and the request index entry.
+func (s *FactoryStore) enqueueLive(id string, version uint64) {
+	if s.liveWake == nil || s.closed || s.liveResync {
+		return
+	}
+	if _, ok := s.livePending[id]; !ok && len(s.livePending) >= factoryLivePendingLimit {
+		s.livePending = make(map[string]uint64)
+		s.liveResync = true
+	} else if previous, ok := s.livePending[id]; !ok || version > previous {
+		s.livePending[id] = version
+	}
+	select {
+	case s.liveWake <- struct{}{}:
+	default:
+	}
+}
+
+// drainLive publishes what the journal committed. It swaps the pending set
+// under the store lock and calls the sink only after unlocking, so a slow
+// reader can never stall a write. Closing the wake channel terminates it.
+func (s *FactoryStore) drainLive(sink func(any), wake <-chan struct{}, done chan struct{}) {
+	defer close(done)
+	for range wake {
+		s.mu.Lock()
+		pending := s.livePending
+		resync := s.liveResync
+		s.livePending = make(map[string]uint64)
+		s.liveResync = false
+		s.mu.Unlock()
+		if resync {
+			sink(contract.FactoryItemDelta{Kind: contract.DeltaFactoryItem, Resync: true})
+			continue
+		}
+		ids := make([]string, 0, len(pending))
+		for id := range pending {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			sink(contract.FactoryItemDelta{Kind: contract.DeltaFactoryItem, ItemID: id, Version: pending[id]})
+		}
+	}
 }
 
 // factoryReplayPhase is how far replay has moved through a compacted journal's
@@ -1116,6 +1193,9 @@ func (s *FactoryStore) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.liveWake != nil {
+		close(s.liveWake)
+	}
 	var e error
 	if s.file != nil {
 		e = s.file.Close()
@@ -1847,15 +1927,69 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 	if _, e = rand.Read(idBytes); e != nil {
 		return FactoryItem{}, e
 	}
-	id := hex.EncodeToString(idBytes)
+	return s.appendDraft(req, resolved, hex.EncodeToString(idBytes), hash, p, now)
+}
+
+// CreateHandOver stores the draft a delivery hand_over starts from one item's
+// work, under the id and the request identity the item's close already named
+// (factoryHandOverID, factoryHandOverRequestID). The caller holds the candidate
+// the closed item yields, which is the same on every attempt, so the hash the
+// request index binds the request to is too: a repeat of the command after a
+// failure between the close and this create replays the draft the first
+// landing made, and lands no second one.
+//
+// The id is the store's own shape, but it is derived rather than drawn, so the
+// draft is refused — never overwritten — if an item already holds it without
+// the request that made it.
+func (s *FactoryStore) CreateHandOver(req FactoryCreate, id, requestID string, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused() {
+		return FactoryItem{}, ErrFactoryUnavailable
+	}
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(requestID) == "" {
+		return FactoryItem{}, fmt.Errorf("%w: a handed-over draft needs the id and the request its close named", ErrFactoryConflict)
+	}
+	// The request identity travels in the record, as an operator's does, so
+	// the bytes the hash is taken over are the bytes the journal holds.
+	req.RequestID = requestID
+	raw, e := json.Marshal(req)
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	canonical, e := factoryCanonical(raw)
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	hash := factoryDigest(append([]byte("create:"), canonical...))
+	if i, ok, e := s.replayRequest(requestID, "", hash); ok {
+		return i, e
+	}
+	if _, taken := s.items[id]; taken {
+		return FactoryItem{}, fmt.Errorf("%w: draft %s already exists, so the hand-over cannot land it again", ErrFactoryConflict, id)
+	}
+	if e = factoryNormalize(&req); e != nil {
+		return FactoryItem{}, e
+	}
+	return s.appendDraft(req, req, id, hash, p, now)
+}
+
+// appendDraft journals one new draft under id, in the shape every create
+// gives an item. The caller holds the store's lock, has normalized resolved
+// and has already settled replay for request against hash, which is what the
+// request index binds the request to.
+func (s *FactoryStore) appendDraft(req, resolved FactoryCreate, id, hash string, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
 	now = now.UTC()
-	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: resolved, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
+	// The journal keeps the request-only source fields out of the draft: what a
+	// draft holds is the text they named and the record of where it came from.
+	draft := factoryStoredDraft(resolved)
+	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draft, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
 	// A draft's edges are checked against the journal under the lock that
 	// admits it, so a create cannot name an item that does not exist, one in
 	// another repository, or one that would close a cycle — and it copies them
 	// onto the item, which is what the scheduler reads.
 	view, _ := s.factoryViews()
-	if e = factoryCheckEdges(view, i, resolved.Needs, resolved.NotAlongside); e != nil {
+	if e := factoryCheckEdges(view, i, resolved.Needs, resolved.NotAlongside); e != nil {
 		return FactoryItem{}, e
 	}
 	i.Needs, i.NotAlongside = factoryEdges(resolved.Needs), factoryEdges(resolved.NotAlongside)
@@ -2005,8 +2139,9 @@ func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, comm
 }
 
 // factoryReplaceIdentity is the journal's replay identity for a draft
-// replacement: the version it was made against, the whole normalized
-// candidate and the authority it was admitted under.
+// replacement: the version it was made against, the request as the client sent
+// it — sources and all, before they were read and before the candidate was
+// normalised — and the authority it was admitted under.
 type factoryReplaceIdentity struct {
 	Kind      string        `json:"kind"`
 	Version   uint64        `json:"expectedVersion"`
@@ -2026,23 +2161,42 @@ type factoryReplaceIdentity struct {
 // every earlier event, approval, grant, round, effect and every immutable
 // identity field is carried over untouched, and the replacement's attribution
 // is part of the same append.
-func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64, candidate FactoryCreate, p factoryPrincipal, now time.Time) (FactoryItem, error) {
-	c := candidate
-	// The candidate names the journal's request identity, so two clients that
+//
+// req is the request as the client sent it and resolved is the same request
+// with its sources read and its configuration resolved. The identity is hashed
+// over req, exactly as a create's is: a replacement that named a source is
+// replayed by what it sent, so a repeat after the branch moved is answered with
+// the item the first call made instead of a conflict (spec 4 D3).
+func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64, req, resolved FactoryCreate, p factoryPrincipal, now time.Time) (FactoryItem, error) {
+	// The request names the journal's request identity, so two clients that
 	// sent one request ID are two operations, and the version the caller read
 	// is part of what is hashed.
+	sent := req
+	sent.RequestID = requestID
+	c := resolved
 	c.RequestID = requestID
-	if e := factoryNormalize(&c); e != nil {
-		return FactoryItem{}, e
-	}
+	// The identity is hashed before the candidate is normalised, exactly as a
+	// create's is: a request that already committed is answered by what it sent,
+	// so a retry is replayed without the text a source would have to be read
+	// again for (spec 4 D3).
 	command, e := json.Marshal(factoryReplaceIdentity{
-		Kind: "replace", Version: expectedVersion, Candidate: c,
+		Kind: "replace", Version: expectedVersion, Candidate: sent,
 		ClientID: p.ClientID, ProjectID: p.ProjectID, Action: p.Action, Authority: p.Authority,
 	})
 	if e != nil {
 		return FactoryItem{}, e
 	}
 	return s.UpdateWithView(id, requestID, expectedVersion, command, func(i *FactoryItem, view factoryItemView, _ factoryItems) error {
+		// The candidate is normalised here, inside the append that writes it and
+		// never on a replay, so a repeat whose request named a source does not
+		// need that source's text at all.
+		if e := factoryNormalize(&c); e != nil {
+			return e
+		}
+		// The request-only source fields stay out of the journal, exactly as a
+		// create's do: the replacement stores the text and the record of where
+		// it came from.
+		draft := factoryStoredDraft(c)
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, i.State)
 		}
@@ -2060,14 +2214,19 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		// The item's title and its draft's title are one field reported
 		// twice, so a replacement moves both: a stale Draft.Title would be
 		// projected beside the new title and read as a contradiction.
-		i.Title = c.Title
-		i.Draft.Title = c.Title
-		i.Draft.Plan = c.Plan
-		i.Draft.Spec = c.Spec
-		i.Draft.Config = c.Config
-		i.Draft.Needs = factoryEdges(c.Needs)
-		i.Draft.NotAlongside = factoryEdges(c.NotAlongside)
-		i.Needs, i.NotAlongside = factoryEdges(c.Needs), factoryEdges(c.NotAlongside)
+		i.Title = draft.Title
+		i.Draft.Title = draft.Title
+		i.Draft.Plan = draft.Plan
+		i.Draft.Spec = draft.Spec
+		// The record of where the text came from moves with the text: a
+		// replacement that read nothing carries none, so a stale record can
+		// never sit beside text it does not describe.
+		i.Draft.PlanFrom = draft.PlanFrom
+		i.Draft.SpecFrom = draft.SpecFrom
+		i.Draft.Config = draft.Config
+		i.Draft.Needs = factoryEdges(draft.Needs)
+		i.Draft.NotAlongside = factoryEdges(draft.NotAlongside)
+		i.Needs, i.NotAlongside = factoryEdges(draft.Needs), factoryEdges(draft.NotAlongside)
 		i.History = append(i.History, p.event("replace", "draft replaced", "", now))
 		return nil
 	}, now)
@@ -2101,5 +2260,6 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	s.seq = p.Sequence
 	s.items[i.ID] = factoryCopy(i)
 	s.requests[request] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: at, Length: int64(len(line))}
+	s.enqueueLive(i.ID, i.Version)
 	return factoryCopy(i), nil
 }

@@ -101,10 +101,26 @@ class _UnixTransport implements Transport {
   @override
   Stream<String> lines(Request request) async* {
     final client = _client();
+    var active = true;
+    var closed = false;
+    void closeClient({bool force = false}) {
+      if (closed) return;
+      closed = true;
+      client.close(force: force);
+    }
+
+    if (request.cancelled != null) {
+      // Armed before the request opens: a silent connect and a silent body
+      // read both end when the owner completes the attempt's cancellation.
+      request.cancelled!.then((_) {
+        if (active) closeClient(force: true);
+      });
+    }
     try {
       yield* _readLines(await _open(client, request));
     } finally {
-      client.close();
+      active = false;
+      closeClient();
     }
   }
 }

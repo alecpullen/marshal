@@ -62,6 +62,13 @@ enum _ProgressStart { started, wait, drop }
 /// live, every minute otherwise (F6 plan 1) — and reads the item again after a
 /// command answered or a version conflict.
 ///
+/// What it polls is the summary list (contract.FactoryItemSummary): each item
+/// cut down to what a list draws, closed work left out, so the read stays small
+/// however long the factory has run. The poll names the last list's validator
+/// and a bridge that still holds it answers 304 with no body. An item is read
+/// whole only when a screen opens it ([open]); while it is open a change to it
+/// refreshes the whole record, and every other change is read as the list.
+///
 /// A failed read keeps the items it has and says why: a host being away is not
 /// a claim that its work items are gone.
 class FactoryStore extends ChangeNotifier {
@@ -97,6 +104,35 @@ class FactoryStore extends ChangeNotifier {
   /// Invalidates a wake-up left over from a stopped or restarted store.
   int _pollEpoch = 0;
   final _items = <String, List<FactoryItem>>{};
+
+  /// The rows in [_items] that hold the whole record, as `host|id`. The list
+  /// the store polls is of summaries, which carry what a list draws and not
+  /// the rounds, the plan or the journal; an item is whole once it has been
+  /// opened ([open]) or a command has answered with it.
+  final _full = <String>{};
+
+  /// How many screens hold each item open, as `host|id`. An open item's whole
+  /// record is kept current; every other item is read as its summary.
+  final _open = <String, int>{};
+
+  /// Open items the summary list no longer names (they closed, or were
+  /// discarded), asked about once each so the screen that holds one learns
+  /// what became of it, and then left as they are.
+  final _openProbed = <String>{};
+
+  /// Open items whose whole record is being read for the first time, and why a
+  /// read of one failed.
+  final _opening = <String>{};
+  final _detailFailure = <String, String>{};
+
+  /// The validator of the summary list last applied for each host. It is named
+  /// back on the next read, and a host that still holds that list answers 304
+  /// with no body.
+  final _listEtags = <Host, String>{};
+
+  /// The agents that worked the closed items the summary list leaves out, per
+  /// host. They stay the factory's own agents, whether or not the item is held.
+  final _closedWorkers = <String, Set<String>>{};
   // The derived status of each item, per host (legibility spec D1). It is read
   // beside the items and never merged into them: a status is what the bridge
   // derived at that read, not part of the journal record, and a host whose
@@ -259,6 +295,82 @@ class FactoryStore extends ChangeNotifier {
     return _detached[host]?[id];
   }
 
+  /// Whether the row [byId] answers for [id] is the item's whole record: its
+  /// rounds, plan and journal, not a list's summary of them. A screen that
+  /// reads more than a list draws waits for this.
+  bool isFull(String host, String id) => _full.contains(_key(host, id));
+
+  /// Whether the whole record of [id] is being read for a screen that opened it.
+  bool isOpening(String host, String id) => _opening.contains(_key(host, id));
+
+  /// Why the whole record of [id] could not be read, in the bridge's words, or
+  /// null.
+  String? detailFailure(String host, String id) =>
+      _detailFailure[_key(host, id)];
+
+  /// Holds [id] open for a screen that shows more of it than a list does, and
+  /// reads its whole record. While any screen holds it the record is kept
+  /// current: a change to it refreshes the record, where every other item
+  /// refreshes as its summary. Each call is matched by one [close].
+  ///
+  /// An item the summary list does not name (a closed one a link reaches) is
+  /// read by its id and added.
+  void open(String host, String id) {
+    final key = _key(host, id);
+    _open[key] = (_open[key] ?? 0) + 1;
+    unawaited(_readOpened(host, id));
+  }
+
+  /// Releases one hold taken by [open]. The row stays until the next list
+  /// read, which replaces it with its summary or, for an item that has closed,
+  /// drops it.
+  void close(String host, String id) {
+    final key = _key(host, id);
+    final held = _open[key] ?? 0;
+    if (held > 1) {
+      _open[key] = held - 1;
+      return;
+    }
+    _open.remove(key);
+    _openProbed.remove(key);
+    _detailFailure.remove(key);
+  }
+
+  /// Reads an open item's whole record again, for a screen whose read failed.
+  void reread(String host, String id) {
+    _detailFailure.remove(_key(host, id));
+    unawaited(_readOpened(host, id));
+  }
+
+  /// Reads one open item's whole record unless the row already is that and no
+  /// newer version is known.
+  Future<void> _readOpened(String host, String id) async {
+    final owner = _ownerOf(host);
+    if (owner == null || _disposed) return;
+    final key = _key(host, id);
+    final held = byId(host, id);
+    if (held != null &&
+        _full.contains(key) &&
+        held.version >= _knownVersion(owner, id)) {
+      return;
+    }
+    if (!_opening.add(key)) return;
+    _detailFailure.remove(key);
+    try {
+      final item = await owner.client.factoryItem(id);
+      if (_disposed || !identical(_ownerOf(host), owner)) return;
+      _apply(host, item, owner: owner);
+    } catch (error) {
+      if (_disposed) return;
+      _detailFailure[key] = error is BridgeUnreachable
+          ? 'The Studio could not reach ${host == 'local' ? 'the daemon' : 'the daemon on $host'}.'
+          : describeFailure(error);
+    } finally {
+      _opening.remove(key);
+    }
+    if (!_disposed) notifyListeners();
+  }
+
   /// What [host]'s bridge derived about one item, or null when it said nothing
   /// (legibility spec D1): an older bridge, a host that has not answered yet, or
   /// a statuses read that failed while the item itself stayed readable.
@@ -340,7 +452,7 @@ class FactoryStore extends ChangeNotifier {
   /// started again by hand is still the factory's, and listing it twice would
   /// make one agent look like two.
   Set<String> get workerAgentIds {
-    final ids = <String>{};
+    final ids = <String>{for (final held in _closedWorkers.values) ...held};
     for (final item in items()) {
       for (final worker in item.workers) {
         if (worker.agentID.isNotEmpty) ids.add(worker.agentID);
@@ -619,39 +731,24 @@ class FactoryStore extends ChangeNotifier {
 
   Future<void> _readItems(Host owner, int generation) async {
     final name = owner.name;
+    var changed = true;
     try {
-      final items = await owner.client.factoryItems();
+      final read = await owner.client.factoryItemSummaries(
+        etag: _listEtags[owner],
+      );
       if (!_isCurrent(owner, _FactoryRead.items, generation)) return;
-      final previous = _items[name] ?? const <FactoryItem>[];
-      final heldRows = <String, FactoryItem>{
-        for (final item in previous) item.id: item,
-      };
-      // The list is the authoritative membership, but it is a snapshot: a
-      // detail or a command that landed after it asked has already put a newer
-      // row on screen. Keep that row until a snapshot taken after it arrives;
-      // never move an item back to an older version.
-      final next = <FactoryItem>[];
-      for (final item in items) {
-        final held = heldRows[item.id];
-        if (held != null && held.version > item.version) {
-          next.add(held);
-          continue;
+      if (read.unchanged) {
+        // The bridge still holds the list this store applied: no row moved,
+        // so there is nothing to merge and nothing for a screen to redraw.
+        changed = _failure.containsKey(name) || !_loaded.contains(name);
+      } else {
+        _mergeSummaries(owner, read.items);
+        _closedWorkers[name] = read.closedWorkerIDs;
+        if (read.etag.isEmpty) {
+          _listEtags.remove(owner);
+        } else {
+          _listEtags[owner] = read.etag;
         }
-        next.add(item);
-        _rememberVersion(owner, item.id, item.version);
-        // A newer version has moved past whatever a command answered, so the
-        // line it left describes an answer that no longer applies
-        // (factory-legibility D5).
-        final key = _key(name, item.id);
-        final outcome = _outcomes[key];
-        if (outcome != null && item.version > outcome.version) {
-          _outcomes.remove(key);
-        }
-      }
-      _items[name] = List.unmodifiable(next);
-      for (final item in next) {
-        final previous = heldRows[item.id];
-        if (previous != null) _noteProgressItem(owner, previous, item);
       }
       _loaded.add(name);
       _lastRead[name] = _now();
@@ -672,7 +769,83 @@ class FactoryStore extends ChangeNotifier {
     // The list is what the screens draw. Publish what answered before the
     // derived routes are done; a failure says why without claiming the items
     // went away.
-    if (!_disposed && _isLiveHost(owner)) notifyListeners();
+    if (changed && !_disposed && _isLiveHost(owner)) notifyListeners();
+  }
+
+  /// Folds one summary list into [owner]'s rows.
+  ///
+  /// The list is the authoritative membership, but it is a snapshot: a detail
+  /// or a command that landed after it asked has already put a newer row on
+  /// screen. Keep that row until a snapshot taken after it arrives; never move
+  /// an item back to an older version.
+  ///
+  /// A row that is whole and as new as its summary stays whole. A whole row
+  /// that an open screen holds, and whose summary is newer, stays on screen
+  /// while its whole record is read again; every other row becomes the summary.
+  /// An item the list no longer names has closed or been discarded: it is
+  /// dropped unless a screen holds it open, which is then asked about it once.
+  void _mergeSummaries(Host owner, List<FactoryItem> summaries) {
+    final name = owner.name;
+    final previous = _items[name] ?? const <FactoryItem>[];
+    final heldRows = <String, FactoryItem>{
+      for (final item in previous) item.id: item,
+    };
+    final next = <FactoryItem>[];
+    final reread = <String, int>{};
+    final named = <String>{};
+    for (final item in summaries) {
+      named.add(item.id);
+      final held = heldRows[item.id];
+      final key = _key(name, item.id);
+      if (held != null && held.version > item.version) {
+        next.add(held);
+        continue;
+      }
+      _rememberVersion(owner, item.id, item.version);
+      if (held != null && _full.contains(key)) {
+        if (held.version == item.version) {
+          next.add(held);
+          continue;
+        }
+        if (_open.containsKey(key)) {
+          next.add(held);
+          reread[item.id] = item.version;
+          continue;
+        }
+        _full.remove(key);
+      }
+      next.add(item);
+      // A newer version has moved past whatever a command answered, so the
+      // line it left describes an answer that no longer applies
+      // (factory-legibility D5).
+      final outcome = _outcomes[key];
+      if (outcome != null && item.version > outcome.version) {
+        _outcomes.remove(key);
+      }
+    }
+    final probe = <String>[];
+    for (final held in previous) {
+      if (named.contains(held.id)) continue;
+      final key = _key(name, held.id);
+      if (_open.containsKey(key)) {
+        next.add(held);
+        if (_openProbed.add(key)) probe.add(held.id);
+      } else {
+        _full.remove(key);
+      }
+    }
+    _items[name] = List.unmodifiable(next);
+    for (final item in next) {
+      final before = heldRows[item.id];
+      if (before != null) _noteProgressItem(owner, before, item);
+    }
+    for (final entry in reread.entries) {
+      _wantDetail(owner, entry.key, entry.value);
+    }
+    for (final id in probe) {
+      final held = heldRows[id];
+      if (held != null) _wantDetail(owner, id, held.version);
+    }
   }
 
   Future<void> _readStatuses(Host owner, int generation) async {
@@ -1703,6 +1876,8 @@ class FactoryStore extends ChangeNotifier {
         ? [...held, item]
         : [for (var i = 0; i < held.length; i++) i == at ? item : held[i]];
     _items[host] = List.unmodifiable(next);
+    // What a command or an open screen read is the whole record.
+    _full.add(_key(host, item.id));
     _rememberVersion(owner ?? _ownerOf(host), item.id, item.version);
     _loaded.add(host);
     _lastRead[host] = _now();
@@ -1882,7 +2057,14 @@ class FactoryStore extends ChangeNotifier {
       return;
     }
     _rememberVersion(owner, id, version);
-    _wantDetail(owner, id, version);
+    // An item a screen holds open refreshes its whole record. Any other is read
+    // as its summary, in the one list read that covers every item that moved,
+    // so a busy factory does not cost a whole record per change.
+    if (_open.containsKey(_key(owner.name, id))) {
+      _wantDetail(owner, id, version);
+    } else {
+      _scheduleReconcile(owner);
+    }
   }
 
   /// Queues one item read. The newest version wins when several frames land
@@ -1999,6 +2181,7 @@ class FactoryStore extends ChangeNotifier {
         each.id == id ? item : each,
     ];
     _items[name] = List.unmodifiable(next);
+    _full.add(_key(name, id));
     _noteProgressItem(owner, row, item);
     _rememberVersion(owner, id, item.version);
     final outcome = _outcomes[_key(name, id)];
@@ -2069,6 +2252,7 @@ class FactoryStore extends ChangeNotifier {
     }
     _streams.remove(owner)?.dispose();
     _versions.removeWhere((key, _) => identical(key.$1, owner));
+    _listEtags.remove(owner);
     _wanted.removeWhere((key, _) => identical(key.$1, owner));
     _fetching.removeWhere((key) => identical(key.$1, owner));
     _generations.remove(owner);
@@ -2174,6 +2358,12 @@ class FactoryStore extends ChangeNotifier {
     for (final name in _items.keys.toList(growable: false)) {
       if (listed.contains(name)) continue;
       _items.remove(name);
+      _closedWorkers.remove(name);
+      _full.removeWhere((key) => key.startsWith('$name|'));
+      _open.removeWhere((key, _) => key.startsWith('$name|'));
+      _openProbed.removeWhere((key) => key.startsWith('$name|'));
+      _opening.removeWhere((key) => key.startsWith('$name|'));
+      _detailFailure.removeWhere((key, _) => key.startsWith('$name|'));
       // What described that list describes nothing now: a host that is added
       // again is read afresh rather than opening on the list this one left.
       // Dropping the generation also discards a read still in flight.

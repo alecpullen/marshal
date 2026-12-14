@@ -40,9 +40,12 @@ Map<String, String> _headers(HttpClientResponse response) {
   return headers;
 }
 
-/// Reads a non-2xx answer and fails with it. A success is left to the caller.
+/// Reads a non-2xx answer and fails with it. A success is left to the caller,
+/// and so is a 304: it answers a request that named a validator, and it says
+/// the caller's copy is current, which is not a failure.
 Future<void> _check(HttpClientResponse response) async {
-  if (response.statusCode >= 200 && response.statusCode < 300) {
+  if (response.statusCode >= 200 && response.statusCode < 300 ||
+      response.statusCode == HttpStatus.notModified) {
     return;
   }
   final body = await response.transform(utf8.decoder).join();

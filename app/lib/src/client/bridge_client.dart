@@ -141,12 +141,39 @@ class BridgeClient {
       _listOf('/api/pending', PendingSubmission.fromJson);
 
   /// POST /api/permissions/{toolCallId}: answer one parked approval.
-  Future<void> answerPermission(String toolCallId, Decision decision) =>
-      _post('/api/permissions/${Uri.encodeComponent(toolCallId)}', decision);
+  ///
+  /// A request's id is unique only within its session (two agents can both
+  /// park `skillgate-review`), so [sessionId], the session the request came
+  /// from (`PendingRequest.sessionID`), names which one is meant. Without it
+  /// the bridge answers only when exactly one parked request has the id.
+  Future<void> answerPermission(
+    String toolCallId,
+    Decision decision, {
+    String? sessionId,
+  }) => _post(
+    '/api/permissions/${Uri.encodeComponent(toolCallId)}',
+    decision,
+    query: _session(sessionId),
+  );
 
-  /// POST /api/questions/{questionId}: answer one parked question.
-  Future<void> answerQuestion(String questionId, Answers answers) =>
-      _post('/api/questions/${Uri.encodeComponent(questionId)}', answers);
+  /// POST /api/questions/{questionId}: answer one parked question, on the
+  /// session that asked it as [answerPermission] names one.
+  Future<void> answerQuestion(
+    String questionId,
+    Answers answers, {
+    String? sessionId,
+  }) => _post(
+    '/api/questions/${Uri.encodeComponent(questionId)}',
+    answers,
+    query: _session(sessionId),
+  );
+
+  /// The `sessionId` query an answer names its session with; none when the
+  /// request carried none (an older daemon's).
+  static Map<String, String> _session(String? sessionId) =>
+      sessionId == null || sessionId.isEmpty
+      ? const {}
+      : {'sessionId': sessionId};
 
   /// POST /api/pending/{id}/approve: start the submission's agent.
   Future<ApproveResult> approveIntake(String id) async {

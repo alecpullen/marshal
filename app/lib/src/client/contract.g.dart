@@ -1006,6 +1006,7 @@ class PendingRequest {
   const PendingRequest({
     required this.kind,
     required this.id,
+    this.sessionID,
     this.params,
     this.at,
     this.rawEnums = const {},
@@ -1015,6 +1016,10 @@ class PendingRequest {
   final PendingKind kind;
   /// ID is the toolCallId or questionId to POST the resolution to.
   final String id;
+  /// SessionID is the session that issued the request. An id is only
+  /// unique within its session (two agents can both park "skillgate-x"), so
+  /// the resolution is POSTed with it as the sessionId query parameter.
+  final String? sessionID;
   /// Params is the original request payload, verbatim.
   final Object? params;
   /// At is when the bridge first saw the request parked, in Unix
@@ -1035,6 +1040,7 @@ class PendingRequest {
     return PendingRequest(
       kind: kind,
       id: json['id'] as String,
+      sessionID: json['sessionId'] as String?,
       params: json['params'],
       at: (json['at'] as num?)?.toInt(),
       rawEnums: rawEnums,
@@ -1045,6 +1051,9 @@ class PendingRequest {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
     json['id'] = id;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
     if (params != null) {
       json['params'] = params;
     }

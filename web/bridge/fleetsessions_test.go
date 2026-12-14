@@ -182,7 +182,7 @@ func TestForgettingUntracksWithoutAClose(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		reg.permMu.Lock()
 		defer reg.permMu.Unlock()
-		_, ok := reg.permissions["tc-9"]
+		_, ok := reg.permissions[pk(reg.permissions, "tc-9")]
 		return ok
 	})
 

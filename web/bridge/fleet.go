@@ -1447,17 +1447,28 @@ func (f *Fleet) LogForSession(id string) (*EventLog, error) {
 	}
 	return rs.Log, nil
 }
-func (f *Fleet) ResolvePermission(id string, d Decision) error {
+
+// requestRegistries is every registry an answer can land on, each once: the
+// agents' runtimes and the project children's. A fleet agent that runs on its
+// project's child shares that child's registry, and counting it twice would
+// make one request look like two.
+func (f *Fleet) requestRegistries() []*Registry {
 	f.mu.Lock()
 	rts := make([]*agentRuntime, 0, len(f.runtimes))
 	for _, rt := range f.runtimes {
 		rts = append(rts, rt)
 	}
 	f.mu.Unlock()
-	for _, rt := range rts {
-		if err := rt.reg.ResolvePermission(id, d); !errors.Is(err, ErrGone) {
-			return err
+	seen := make(map[*Registry]bool)
+	var out []*Registry
+	add := func(reg *Registry) {
+		if reg != nil && !seen[reg] {
+			seen[reg] = true
+			out = append(out, reg)
 		}
+	}
+	for _, rt := range rts {
+		add(rt.reg)
 	}
 	// A terminal's session lives on its project's child, not on an agent's
 	// runtime, and the Studio answers it through the same route (P7 D2).
@@ -1465,42 +1476,39 @@ func (f *Fleet) ResolvePermission(id string, d Decision) error {
 		pc.mu.Lock()
 		reg := pc.reg
 		pc.mu.Unlock()
-		if reg == nil {
-			continue
-		}
-		if err := reg.ResolvePermission(id, d); !errors.Is(err, ErrGone) {
-			return err
-		}
+		add(reg)
 	}
-	return ErrGone
+	return out
 }
 
-func (f *Fleet) ResolveQuestion(id string, a Answers) error {
-	f.mu.Lock()
-	rts := make([]*agentRuntime, 0, len(f.runtimes))
-	for _, rt := range f.runtimes {
-		rts = append(rts, rt)
+// ResolvePermission answers the approval that sessionID's agent parked under
+// id. The id alone is not unique across agents, so an empty sessionID (an old
+// client) resolves only when exactly one parked approval anywhere has the id;
+// several answer ErrSessionRequired rather than a guess.
+func (f *Fleet) ResolvePermission(sessionID, id string, d Decision) error {
+	var matches []parkedMatch
+	for _, reg := range f.requestRegistries() {
+		matches = append(matches, reg.permissionMatches(sessionID, id)...)
 	}
-	f.mu.Unlock()
-	for _, rt := range rts {
-		if err := rt.reg.ResolveQuestion(id, a); !errors.Is(err, ErrGone) {
-			return err
-		}
+	m, err := pickMatch("permission", id, matches)
+	if err != nil {
+		return err
 	}
-	// The same rule as ResolvePermission: a client session's ask is parked on
-	// its project child's registry.
-	for _, pc := range f.projectChildSnapshot() {
-		pc.mu.Lock()
-		reg := pc.reg
-		pc.mu.Unlock()
-		if reg == nil {
-			continue
-		}
-		if err := reg.ResolveQuestion(id, a); !errors.Is(err, ErrGone) {
-			return err
-		}
+	return m.reg.resolvePermissionKey(m.key, d)
+}
+
+// ResolveQuestion answers a parked question the way ResolvePermission answers
+// an approval.
+func (f *Fleet) ResolveQuestion(sessionID, id string, a Answers) error {
+	var matches []parkedMatch
+	for _, reg := range f.requestRegistries() {
+		matches = append(matches, reg.questionMatches(sessionID, id)...)
 	}
-	return ErrGone
+	m, err := pickMatch("question", id, matches)
+	if err != nil {
+		return err
+	}
+	return m.reg.resolveQuestionKey(m.key, a)
 }
 
 func (f *Fleet) RegistryForSession(id string) (*Registry, error) {

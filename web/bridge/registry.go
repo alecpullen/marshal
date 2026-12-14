@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,26 +150,28 @@ type Registry struct {
 	// spawn and restore (P5 F5, plan 4c). Guarded by mu.
 	followWarned map[string]bool
 
+	// Parked requests are keyed by the issuing session and the id the agent
+	// gave: the id alone is not unique (a skill gate's "skillgate-<skill>"
+	// and a model's call ids repeat across agents), so a bare id could land
+	// an answer on another agent's request.
 	permMu      sync.Mutex
-	permissions map[string]chan Decision
-	permSession map[string]string // toolCallId -> issuing sessionId
+	permissions map[requestKey]chan Decision
 	// permParams holds each parked permission's payload as received, so a
 	// listing can report it verbatim. Guarded by permMu, and reset wherever
-	// permSession is.
-	permParams map[string]json.RawMessage // toolCallId -> request params
+	// permissions is.
+	permParams map[requestKey]json.RawMessage
 	// permAt is when each parked permission was first seen. Guarded by
-	// permMu, and reset wherever permSession is.
-	permAt map[string]time.Time // toolCallId -> parked at
+	// permMu, and reset wherever permissions is.
+	permAt map[requestKey]time.Time
 
-	quesMu      sync.Mutex
-	questions   map[string]chan Answers
-	quesSession map[string]string // questionId -> issuing sessionId
+	quesMu    sync.Mutex
+	questions map[requestKey]chan Answers
 	// quesParams holds each parked question's payload as received. Guarded
-	// by quesMu, and reset wherever quesSession is.
-	quesParams map[string]json.RawMessage // questionId -> request params
+	// by quesMu, and reset wherever questions is.
+	quesParams map[requestKey]json.RawMessage
 	// quesAt is when each parked question was first seen. Guarded by
-	// quesMu, and reset wherever quesSession is.
-	quesAt map[string]time.Time // questionId -> parked at
+	// quesMu, and reset wherever questions is.
+	quesAt map[requestKey]time.Time
 
 	// steerMu guards the Send now receipts this registry observed: the newest
 	// receipt per session and request, bounded by
@@ -186,14 +189,12 @@ func NewRegistry(child *Child) *Registry {
 		child:        child,
 		sessions:     make(map[string]*sessionInfo),
 		followWarned: make(map[string]bool),
-		permissions:  make(map[string]chan Decision),
-		permSession:  make(map[string]string),
-		permParams:   make(map[string]json.RawMessage),
-		permAt:       make(map[string]time.Time),
-		questions:    make(map[string]chan Answers),
-		quesSession:  make(map[string]string),
-		quesParams:   make(map[string]json.RawMessage),
-		quesAt:       make(map[string]time.Time),
+		permissions:  make(map[requestKey]chan Decision),
+		permParams:   make(map[requestKey]json.RawMessage),
+		permAt:       make(map[requestKey]time.Time),
+		questions:    make(map[requestKey]chan Answers),
+		quesParams:   make(map[requestKey]json.RawMessage),
+		quesAt:       make(map[requestKey]time.Time),
 	}
 	child.OnRequest = r.handleChildRequest
 	// Followed runs are reported as session/update notifications, so the
@@ -926,8 +927,8 @@ func (r *Registry) Pending(sessionID string) string {
 		return ""
 	}
 	r.permMu.Lock()
-	for _, id := range r.permSession {
-		if id == sessionID {
+	for key := range r.permissions {
+		if key.Session == sessionID {
 			r.permMu.Unlock()
 			return "approval"
 		}
@@ -936,8 +937,8 @@ func (r *Registry) Pending(sessionID string) string {
 
 	r.quesMu.Lock()
 	defer r.quesMu.Unlock()
-	for _, id := range r.quesSession {
-		if id == sessionID {
+	for key := range r.questions {
+		if key.Session == sessionID {
 			return "question"
 		}
 	}
@@ -945,56 +946,157 @@ func (r *Registry) Pending(sessionID string) string {
 }
 
 // PendingRequest is the request id's session is parked on, with its payload;
-// an approval wins over a question, as Pending's does.
+// an approval wins over a question, as Pending's does. A session holding
+// several (a skill gate and a model's consent, say) reports the one parked
+// longest, so the answer is the same on every read and each one surfaces in
+// turn as the person answers.
 func (r *Registry) PendingRequest(sessionID string) (contract.PendingRequest, bool) {
 	if sessionID == "" {
 		return contract.PendingRequest{}, false
 	}
 	r.permMu.Lock()
-	for toolCallID, sid := range r.permSession {
-		if sid == sessionID {
-			out := contract.PendingRequest{
-				Kind:   contract.PendingApproval,
-				ID:     toolCallID,
-				Params: r.permParams[toolCallID],
-			}
-			if at := r.permAt[toolCallID]; !at.IsZero() {
-				out.At = at.UnixMilli()
-			}
-			r.permMu.Unlock()
-			return out, true
+	if key, ok := oldestKey(r.permissions, r.permAt, sessionID); ok {
+		out := contract.PendingRequest{
+			Kind:      contract.PendingApproval,
+			ID:        key.ID,
+			SessionID: key.Session,
+			Params:    r.permParams[key],
 		}
+		if at := r.permAt[key]; !at.IsZero() {
+			out.At = at.UnixMilli()
+		}
+		r.permMu.Unlock()
+		return out, true
 	}
 	r.permMu.Unlock()
 
 	r.quesMu.Lock()
 	defer r.quesMu.Unlock()
-	for questionID, sid := range r.quesSession {
-		if sid == sessionID {
-			out := contract.PendingRequest{
-				Kind:   contract.PendingQuestion,
-				ID:     questionID,
-				Params: r.quesParams[questionID],
-			}
-			if at := r.quesAt[questionID]; !at.IsZero() {
-				out.At = at.UnixMilli()
-			}
-			return out, true
+	if key, ok := oldestKey(r.questions, r.quesAt, sessionID); ok {
+		out := contract.PendingRequest{
+			Kind:      contract.PendingQuestion,
+			ID:        key.ID,
+			SessionID: key.Session,
+			Params:    r.quesParams[key],
 		}
+		if at := r.quesAt[key]; !at.IsZero() {
+			out.At = at.UnixMilli()
+		}
+		return out, true
 	}
 	return contract.PendingRequest{}, false
 }
 
-// ResolvePermission delivers the HTTP layer's decision to a pending
-// session/request_permission. Late or duplicate resolves return ErrGone.
-func (r *Registry) ResolvePermission(toolCallId string, d Decision) error {
+// oldestKey is the session's parked request that has waited longest, ties
+// broken by id so the choice never depends on map order.
+func oldestKey[V any](parked map[requestKey]V, at map[requestKey]time.Time, sessionID string) (requestKey, bool) {
+	var best requestKey
+	found := false
+	for key := range parked {
+		if key.Session != sessionID {
+			continue
+		}
+		if !found || at[key].Before(at[best]) || (at[key].Equal(at[best]) && key.ID < best.ID) {
+			best, found = key, true
+		}
+	}
+	return best, found
+}
+
+// requestKey names one parked request: the session that issued it and the id
+// the agent gave it.
+type requestKey struct {
+	Session string
+	ID      string
+}
+
+// ErrSessionRequired is returned when an answer names a request by its id
+// alone and more than one parked request carries that id. Guessing would put
+// the answer on another agent's request, so the caller must name the session.
+// The HTTP layer maps it to 409 with the code "session_required".
+type ErrSessionRequired struct {
+	// Kind is "permission" or "question".
+	Kind string
+	ID   string
+	// Sessions are the sessions holding a request with this id, sorted.
+	Sessions []string
+}
+
+func (e ErrSessionRequired) Error() string {
+	return fmt.Sprintf("bridge: %s %q is parked on %d sessions (%s): the session is required to say which to answer",
+		e.Kind, e.ID, len(e.Sessions), strings.Join(e.Sessions, ", "))
+}
+
+// parkedMatch is one registry's match for an answer: the request's exact
+// key, so the answer lands on it and on nothing else.
+type parkedMatch struct {
+	reg *Registry
+	key requestKey
+}
+
+// permissionMatches lists the parked approvals an answer could mean: those
+// with this id, and with this session when one is named.
+func (r *Registry) permissionMatches(sessionID, id string) []parkedMatch {
 	r.permMu.Lock()
-	ch, ok := r.permissions[toolCallId]
+	defer r.permMu.Unlock()
+	return matchesIn(r, r.permissions, sessionID, id)
+}
+
+// questionMatches is permissionMatches for questions.
+func (r *Registry) questionMatches(sessionID, id string) []parkedMatch {
+	r.quesMu.Lock()
+	defer r.quesMu.Unlock()
+	return matchesIn(r, r.questions, sessionID, id)
+}
+
+func matchesIn[V any](r *Registry, parked map[requestKey]V, sessionID, id string) []parkedMatch {
+	var out []parkedMatch
+	for key := range parked {
+		if key.ID == id && (sessionID == "" || key.Session == sessionID) {
+			out = append(out, parkedMatch{reg: r, key: key})
+		}
+	}
+	return out
+}
+
+// pickMatch chooses the one request an answer means: none is ErrGone, one is
+// the answer's target, and several are ErrSessionRequired.
+func pickMatch(kind, id string, matches []parkedMatch) (parkedMatch, error) {
+	switch len(matches) {
+	case 0:
+		return parkedMatch{}, ErrGone
+	case 1:
+		return matches[0], nil
+	}
+	sessions := make([]string, 0, len(matches))
+	for _, m := range matches {
+		sessions = append(sessions, m.key.Session)
+	}
+	sort.Strings(sessions)
+	return parkedMatch{}, ErrSessionRequired{Kind: kind, ID: id, Sessions: sessions}
+}
+
+// ResolvePermission delivers the HTTP layer's decision to a pending
+// session/request_permission. An empty sessionID names the request by its id
+// alone, which resolves only when exactly one parked request has that id;
+// several answer ErrSessionRequired. Late or duplicate resolves return
+// ErrGone.
+func (r *Registry) ResolvePermission(sessionID, toolCallID string, d Decision) error {
+	m, err := pickMatch("permission", toolCallID, r.permissionMatches(sessionID, toolCallID))
+	if err != nil {
+		return err
+	}
+	return m.reg.resolvePermissionKey(m.key, d)
+}
+
+// resolvePermissionKey answers exactly the request key names.
+func (r *Registry) resolvePermissionKey(key requestKey, d Decision) error {
+	r.permMu.Lock()
+	ch, ok := r.permissions[key]
 	if ok {
-		delete(r.permissions, toolCallId)
-		delete(r.permSession, toolCallId)
-		delete(r.permParams, toolCallId)
-		delete(r.permAt, toolCallId)
+		delete(r.permissions, key)
+		delete(r.permParams, key)
+		delete(r.permAt, key)
 	}
 	r.permMu.Unlock()
 	if !ok {
@@ -1005,15 +1107,24 @@ func (r *Registry) ResolvePermission(toolCallId string, d Decision) error {
 }
 
 // ResolveQuestion delivers the HTTP layer's answers to a pending
-// session/request_question. Late or duplicate resolves return ErrGone.
-func (r *Registry) ResolveQuestion(questionId string, a Answers) error {
+// session/request_question, naming the request as ResolvePermission does.
+// Late or duplicate resolves return ErrGone.
+func (r *Registry) ResolveQuestion(sessionID, questionID string, a Answers) error {
+	m, err := pickMatch("question", questionID, r.questionMatches(sessionID, questionID))
+	if err != nil {
+		return err
+	}
+	return m.reg.resolveQuestionKey(m.key, a)
+}
+
+// resolveQuestionKey answers exactly the request key names.
+func (r *Registry) resolveQuestionKey(key requestKey, a Answers) error {
 	r.quesMu.Lock()
-	ch, ok := r.questions[questionId]
+	ch, ok := r.questions[key]
 	if ok {
-		delete(r.questions, questionId)
-		delete(r.quesSession, questionId)
-		delete(r.quesParams, questionId)
-		delete(r.quesAt, questionId)
+		delete(r.questions, key)
+		delete(r.quesParams, key)
+		delete(r.quesAt, key)
 	}
 	r.quesMu.Unlock()
 	if !ok {
@@ -1060,10 +1171,10 @@ func (r *Registry) awaitPermission(ctx context.Context, params json.RawMessage) 
 	}
 	ch := make(chan Decision, 1)
 	r.permMu.Lock()
-	r.permissions[req.ToolCallID] = ch
-	r.permSession[req.ToolCallID] = req.SessionID
-	r.permParams[req.ToolCallID] = params
-	r.permAt[req.ToolCallID] = time.Now().UTC()
+	key := requestKey{Session: req.SessionID, ID: req.ToolCallID}
+	r.permissions[key] = ch
+	r.permParams[key] = params
+	r.permAt[key] = time.Now().UTC()
 	r.permMu.Unlock()
 	r.changed(req.SessionID, changePending)
 	// Clean up the pending entry on every exit path (resolve, session
@@ -1071,10 +1182,13 @@ func (r *Registry) awaitPermission(ctx context.Context, params json.RawMessage) 
 	// that returns via the session context cannot leak its map entry.
 	defer func() {
 		r.permMu.Lock()
-		delete(r.permissions, req.ToolCallID)
-		delete(r.permSession, req.ToolCallID)
-		delete(r.permParams, req.ToolCallID)
-		delete(r.permAt, req.ToolCallID)
+		// Only this wait's own entry: a later request with the same key
+		// (a repeat park) has replaced it, and is not this wait's to drop.
+		if r.permissions[key] == ch {
+			delete(r.permissions, key)
+			delete(r.permParams, key)
+			delete(r.permAt, key)
+		}
 		r.permMu.Unlock()
 		r.changed(req.SessionID, changePending)
 	}()
@@ -1140,10 +1254,10 @@ func (r *Registry) awaitQuestion(ctx context.Context, params json.RawMessage) (a
 	}
 	ch := make(chan Answers, 1)
 	r.quesMu.Lock()
-	r.questions[req.QuestionID] = ch
-	r.quesSession[req.QuestionID] = req.SessionID
-	r.quesParams[req.QuestionID] = params
-	r.quesAt[req.QuestionID] = time.Now().UTC()
+	key := requestKey{Session: req.SessionID, ID: req.QuestionID}
+	r.questions[key] = ch
+	r.quesParams[key] = params
+	r.quesAt[key] = time.Now().UTC()
 	r.quesMu.Unlock()
 	r.changed(req.SessionID, changePending)
 	// Clean up the pending entry on every exit path (resolve, session
@@ -1151,10 +1265,11 @@ func (r *Registry) awaitQuestion(ctx context.Context, params json.RawMessage) (a
 	// that returns via the session context cannot leak its map entry.
 	defer func() {
 		r.quesMu.Lock()
-		delete(r.questions, req.QuestionID)
-		delete(r.quesSession, req.QuestionID)
-		delete(r.quesParams, req.QuestionID)
-		delete(r.quesAt, req.QuestionID)
+		if r.questions[key] == ch {
+			delete(r.questions, key)
+			delete(r.quesParams, key)
+			delete(r.quesAt, key)
+		}
 		r.quesMu.Unlock()
 		r.changed(req.SessionID, changePending)
 	}()
@@ -1311,29 +1426,23 @@ func (r *Registry) DrainSession(id string) {
 // issuing session is id, with deny/decline, and removes the entries.
 func (r *Registry) drainSession(id string) {
 	r.permMu.Lock()
-	for toolCallID, sid := range r.permSession {
-		if sid == id {
-			if ch, ok := r.permissions[toolCallID]; ok {
-				ch <- Decision{Approved: false}
-				delete(r.permissions, toolCallID)
-			}
-			delete(r.permSession, toolCallID)
-			delete(r.permParams, toolCallID)
-			delete(r.permAt, toolCallID)
+	for key, ch := range r.permissions {
+		if key.Session == id {
+			ch <- Decision{Approved: false}
+			delete(r.permissions, key)
+			delete(r.permParams, key)
+			delete(r.permAt, key)
 		}
 	}
 	r.permMu.Unlock()
 
 	r.quesMu.Lock()
-	for questionID, sid := range r.quesSession {
-		if sid == id {
-			if ch, ok := r.questions[questionID]; ok {
-				ch <- Answers{Declined: true}
-				delete(r.questions, questionID)
-			}
-			delete(r.quesSession, questionID)
-			delete(r.quesParams, questionID)
-			delete(r.quesAt, questionID)
+	for key, ch := range r.questions {
+		if key.Session == id {
+			ch <- Answers{Declined: true}
+			delete(r.questions, key)
+			delete(r.quesParams, key)
+			delete(r.quesAt, key)
 		}
 	}
 	r.quesMu.Unlock()
@@ -1394,23 +1503,21 @@ func (r *Registry) resumeAll() {
 // are gone, so waiting (or resolving) against them is meaningless.
 func (r *Registry) clearPending() {
 	r.permMu.Lock()
-	for id, ch := range r.permissions {
+	for key, ch := range r.permissions {
 		ch <- Decision{Approved: false}
-		delete(r.permissions, id)
+		delete(r.permissions, key)
 	}
-	r.permSession = make(map[string]string)
-	r.permParams = make(map[string]json.RawMessage)
-	r.permAt = make(map[string]time.Time)
+	r.permParams = make(map[requestKey]json.RawMessage)
+	r.permAt = make(map[requestKey]time.Time)
 	r.permMu.Unlock()
 
 	r.quesMu.Lock()
-	for id, ch := range r.questions {
+	for key, ch := range r.questions {
 		ch <- Answers{Declined: true}
-		delete(r.questions, id)
+		delete(r.questions, key)
 	}
-	r.quesSession = make(map[string]string)
-	r.quesParams = make(map[string]json.RawMessage)
-	r.quesAt = make(map[string]time.Time)
+	r.quesParams = make(map[requestKey]json.RawMessage)
+	r.quesAt = make(map[requestKey]time.Time)
 	r.quesMu.Unlock()
 }
 

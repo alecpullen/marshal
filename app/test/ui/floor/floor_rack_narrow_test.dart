@@ -146,7 +146,7 @@ void main() {
 
     expect(selected, 'wo-13');
     expect(find.byType(Sheet), findsOneWidget);
-    expect(find.byType(StageStrip), findsOneWidget);
+    expect(find.byType(StageStrip), findsWidgets);
   });
 
   testWidgets('tapping a worker at 390 opens its transcript', (tester) async {

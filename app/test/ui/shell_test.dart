@@ -20,6 +20,7 @@ import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
 import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
+import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
@@ -137,13 +138,18 @@ Future<void> settle(WidgetTester tester) async {
   await tester.pump();
 }
 
-typedef _ShellCardId = (String host, String itemId);
+typedef _ShellRowId = (String host, String itemId);
 
-_ShellCardId _shellCardId(OrderCard card) =>
-    (card.key! as ValueKey).value as _ShellCardId;
-
-List<OrderCard> _shellCards(WidgetTester tester) =>
-    tester.widgetList<OrderCard>(find.byType(OrderCard)).toList();
+/// The attention list's rows, by host and item: the Floor shows who has each
+/// item's next move now that the assembly line's bays and cards have left it
+/// (floor-attention D1).
+List<_ShellRowId> _shellRows(WidgetTester tester) {
+  final list = tester.widget<FloorList>(find.byType(FloorList));
+  return [
+    for (final group in list.groups)
+      for (final row in group.rows) (row.order.host, row.order.item.id),
+  ];
+}
 
 Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
   fixture.delta('local', {
@@ -2506,7 +2512,7 @@ void main() {
     });
   });
 
-  testWidgets('shell notification keeps quiet bays', (tester) async {
+  testWidgets('shell notification keeps the quiet rows', (tester) async {
     final wired = await _pumpQuietStudio(tester);
     final fixture = wired.fixture;
     final studio = wired.studio;
@@ -2516,94 +2522,86 @@ void main() {
       await tester.pump();
     }
 
-    List<PipelineBay> bays() =>
-        tester.widgetList<PipelineBay>(find.byType(PipelineBay)).toList();
-
-    void expectSameBays(List<PipelineBay> before) {
-      final after = bays();
-      expect(after.length, 5);
-      for (var i = 0; i < before.length; i++) {
-        expect(after[i].label, before[i].label);
-        expect(after[i], same(before[i]), reason: before[i].label);
-      }
-    }
-
-    void expectFreshBays(List<PipelineBay> before) {
-      final after = bays();
-      expect(after.length, 5);
-      for (var i = 0; i < before.length; i++) {
-        expect(after[i].label, before[i].label);
-        expect(after[i], isNot(same(before[i])), reason: before[i].label);
-      }
-    }
+    Tabs viewTabs() => tester.widget<Tabs>(
+      find.descendant(
+        of: find.byType(FloorScreen),
+        matching: find.byType(Tabs),
+      ),
+    );
 
     TelemetryBar inspectorTelemetry() =>
         tester.widget<TelemetryBar>(find.byType(TelemetryBar));
     FloorInspector inspector() =>
         tester.widget<FloorInspector>(find.byType(FloorInspector));
 
+    /// The list holds one row per work item, and no item twice: two daemons can
+    /// hold work whose ids read the same, so the host is part of the identity.
+    void expectOneRowPerItem() {
+      final ids = _shellRows(tester);
+      expect(ids, hasLength(5));
+      expect(ids.toSet(), hasLength(5));
+    }
+
+    void expectHolds(Set<_ShellRowId> before) =>
+        expect(_shellRows(tester).toSet(), before);
+
     void expectCurrentSelection({bool docked = true}) {
       final floor = tester.widget<FloorScreen>(find.byType(FloorScreen));
       final selected = floor.model.selectedOrder?.item.id;
       expect(selected, isNotNull);
-      final selectedCards = _shellCards(tester)
-          .where((card) => card.selected)
-          .toList();
-      expect(selectedCards, hasLength(1));
-      expect(_shellCardId(selectedCards.single).$2, selected);
+      expect(
+        _shellRows(tester).where((row) => row.$2 == selected),
+        hasLength(1),
+      );
       if (docked) {
         expect(inspector().order.item.id, selected);
       }
     }
 
-    void expectUniqueKeys() {
-      final ids = _shellCards(tester).map(_shellCardId).toList();
-      expect(ids, hasLength(5));
-      expect(ids.toSet(), hasLength(5));
-    }
-
-    expectUniqueKeys();
-    expectSameBays(bays());
+    expectOneRowPerItem();
     expectCurrentSelection();
-    final beforeNotice = bays();
+    final beforeNotice = _shellRows(tester).toSet();
     final beforeTelemetry = inspectorTelemetry();
     final beforeInspector = inspector();
 
     await _sendQuietDelta(tester, fixture);
 
-    expectSameBays(beforeNotice);
+    // The frame said nothing about this floor: its rows are the ones it had,
+    // and the chrome that does follow the read took it.
+    expectHolds(beforeNotice);
     expect(inspectorTelemetry(), isNot(same(beforeTelemetry)));
     expect(inspector(), isNot(same(beforeInspector)));
-    expectUniqueKeys();
+    expectOneRowPerItem();
     expectCurrentSelection();
 
-    final beforeQueue = bays();
+    final beforeQueue = _shellRows(tester).toSet();
     final beforeQueueTelemetry = inspectorTelemetry();
     final beforeQueueInspector = inspector();
-    tester.widget<Tabs>(find.byType(Tabs)).onChanged(1);
+    // List, Timeline, Queue (floor-attention D1).
+    viewTabs().onChanged(2);
     await tester.pump();
-    expect(find.byType(PipelineBay), findsNothing);
-    tester.widget<Tabs>(find.byType(Tabs)).onChanged(0);
+    expect(find.byType(FloorList), findsNothing);
+    viewTabs().onChanged(0);
     await tester.pump();
 
-    expectSameBays(beforeQueue);
+    expectHolds(beforeQueue);
     expect(inspectorTelemetry(), isNot(same(beforeQueueTelemetry)));
     expect(inspector(), isNot(same(beforeQueueInspector)));
-    expectUniqueKeys();
+    expectOneRowPerItem();
     expectCurrentSelection();
 
-    final beforeTheme = bays();
+    final beforeTheme = _shellRows(tester).toSet();
     await repump(Brightness.dark);
-    expectSameBays(beforeTheme);
-    expectUniqueKeys();
+    expectHolds(beforeTheme);
+    expectOneRowPerItem();
     expectCurrentSelection();
 
     tester.view.physicalSize = const Size(600, 900);
     await repump(Brightness.dark);
-    expectFreshBays(beforeTheme);
+    expectHolds(beforeTheme);
     expect(find.byType(TelemetryBar), findsNothing);
     expect(find.byType(FloorInspector), findsNothing);
-    expectUniqueKeys();
+    expectOneRowPerItem();
     expectCurrentSelection(docked: false);
   });
 }

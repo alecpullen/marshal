@@ -649,3 +649,47 @@ func unstackedDependent(f *restackFixture) (FactoryItem, FactoryWorker) {
 		Review: &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: f.needAt, HeadSHA: f.depAt, Findings: []ReviewFinding{}}}}
 	return item, worker
 }
+
+// TestDeliveryStepIsClassifiedByForgeID is spec F1 on the merge path: a forge
+// that reports only its own id for a pull request, with no node id — what Gitea
+// and Forgejo will do — still has its own delivery pull request classified as
+// the delivery one, so the guard that precedes a merge applies. Here that
+// guard's evidence is failing, so the merge is not sent and the batch stops
+// saying why. A classification that fell back to the node id would find none,
+// take the item's own delivery pull request for somebody else's, skip the guard
+// and merge on evidence nobody checked.
+func TestDeliveryStepIsClassifiedByForgeID(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 47, 0, 0, time.UTC)
+	s, item := readyBatchJournal(t, now)
+	forgeOnly, err := s.Update(item.ID, "forge-only-identity", item.Version, []byte(`{"forgeOnly":true}`), func(dst *FactoryItem) error {
+		dst.PRs[0].ForgeID, dst.PRs[0].NodeID = "forge-12", ""
+		dst.Completion.Links[0].PR.ForgeID, dst.Completion.Links[0].PR.NodeID = "forge-12", ""
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := forgeOnly.PRs[0]
+	forge := &batchForge{prs: map[int]FactoryPR{12: pr}, ci: failedCI("head")}
+	c := batchController(s, forge, forge, func() time.Time { return now })
+	cmd := mergeCommand("merge_and_complete", "squash", "continue", 12)
+	cmd.PRs[0] = FactoryCompletionPR{RepoID: "repo", Number: 12, ForgeID: "forge-12", HeadSHA: pr.HeadSHA, BaseRef: pr.BaseRef}
+	if _, err := c.Command(context.Background(), forgeOnly.ID, FactoryCommand{
+		RequestID: "merge-forge-only", Kind: "merge_and_complete", ExpectedVersion: forgeOnly.Version, Completion: cmd,
+	}); err != nil {
+		t.Fatalf("the review naming only the forge id was not accepted: %v", err)
+	}
+	advanceBatches(t, c)
+
+	if len(forge.ciHeads) != 1 || forge.ciHeads[0] != "head" {
+		t.Fatalf("CI reads %v: the guard did not run for the item's own delivery pull request", forge.ciHeads)
+	}
+	if len(forge.merges) != 0 {
+		t.Fatalf("a merge was sent on checks that had not passed: %+v", forge.merges)
+	}
+	stopped := currentItem(t, s, forgeOnly.ID)
+	batch := stopped.Completion.Batch
+	if batch.State != "stopped" || batch.Steps[0].State != "failed" || !strings.Contains(batch.Steps[0].Result, "checks") {
+		t.Fatalf("batch %+v: the pre-merge guard did not apply to the delivery pull request", batch)
+	}
+}

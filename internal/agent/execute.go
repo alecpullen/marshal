@@ -389,11 +389,31 @@ func (r *Runner) handlePolicyDecision(ctx context.Context, tool registry.Tool, t
 						r.countToolCall(true, false)
 						return policyLoopResult{Messages: []schema.ChatMessage{r.buildToolErrorMessage(toolName, "denied by user", toolCallID)}}, nil
 					}
-					approvedEditProof, editApproveErr := r.Authorizer.ApproveExact(editedProof, editKey.ID)
-					if editApproveErr != nil {
-						return policyLoopResult{}, editApproveErr
+					if r.State.InteractionState().Auto {
+						// Auto may have been enabled while this second prompt was
+						// waiting — the same race the first approval handles. The
+						// prompt's proof names the pre-Auto revision, so binding it
+						// would leave the edited command approved by a rule the
+						// session no longer runs under. Admit fresh facts instead.
+						freshCall, callErr := r.policyCall(ctx, invocationID, toolName, argsMap)
+						if callErr != nil {
+							return policyLoopResult{}, callErr
+						}
+						fresh, ev, evalErr := r.Authorizer.Evaluate(ctx, freshCall)
+						if evalErr != nil {
+							return policyLoopResult{}, evalErr
+						}
+						if ev.Decision != policy.DecisionAllow {
+							return policyLoopResult{Messages: []schema.ChatMessage{r.buildToolErrorMessage(toolName, "not started: "+evaluationReason(ev), toolCallID)}}, nil
+						}
+						editedProof = fresh
+					} else {
+						approvedEditProof, editApproveErr := r.Authorizer.ApproveExact(editedProof, editKey.ID)
+						if editApproveErr != nil {
+							return policyLoopResult{}, editApproveErr
+						}
+						editedProof = approvedEditProof
 					}
-					editedProof = approvedEditProof
 				} else {
 					// A non-shell edit IS the consent: the user typed the new
 					// arguments in the approval dialog, so bind that prompt's
@@ -1462,6 +1482,24 @@ func (r *Runner) executeNativeToolCalls(ctx context.Context, calls []schema.Tool
 
 	for i, call := range calls {
 		call.Name = normalizeToolName(r.Registry, call.Name)
+		// A cancelled turn (Esc) launches nothing further. Once the context is
+		// done the remaining slots are settled here, without invoking a
+		// handler, so a synchronous tool (file.write, a shell command) cannot
+		// run on a context the user has already stopped. They are all settled,
+		// not dropped: the provider rejects a request whose assistant message
+		// lists tool_calls without one result per call.
+		if cerr := ctx.Err(); cerr != nil && !steeringStopped(ctx, cerr) {
+			for _, pending := range runBatch {
+				slots[pending.idx] = r.unlaunchedCallResult(ctx, actionForCall(pending.call), cerr)
+			}
+			runBatch = runBatch[:0]
+			for j := i; j < len(calls); j++ {
+				rest := calls[j]
+				rest.Name = normalizeToolName(r.Registry, rest.Name)
+				slots[j] = r.unlaunchedCallResult(ctx, actionForCall(rest), cerr)
+			}
+			break
+		}
 		action := actionForCall(call)
 		if call.Name == "question.ask" {
 			flushRunBatch()
@@ -1520,10 +1558,14 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 	timing := toolTiming{now: r.Now, started: r.Now(), tool: "question.ask", callID: call.ID}
 	defer func() { timing.emit(r.State.Logger(), returnedErr) }()
 	if r.role() != RoleGeneral {
-		return BuildNativeToolErrorMessage(call.Name, fmt.Sprintf("%s is not available for the %s role", call.Name, r.role()), call.ID), nil
+		reason := fmt.Sprintf("%s is not available for the %s role", call.Name, r.role())
+		r.rejectedQuestionAsk(call, reason)
+		return BuildNativeToolErrorMessage(call.Name, reason, call.ID), nil
 	}
 	if r.State != nil && r.State.InteractionState().Auto {
-		return BuildNativeToolErrorMessage(call.Name, "question.ask is not available in auto mode; proceed with your best judgment and state the assumption you made", call.ID), nil
+		const reason = "question.ask is not available in auto mode; proceed with your best judgment and state the assumption you made"
+		r.rejectedQuestionAsk(call, reason)
+		return BuildNativeToolErrorMessage(call.Name, reason, call.ID), nil
 	}
 	// executeNativeToolCalls short-circuits on tool name before the agent
 	// path's early validation runs, so question.ask needs an explicit
@@ -1584,6 +1626,26 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 		return schema.ChatMessage{Role: schema.RoleTool, ToolCallID: call.ID, Content: "The user declined to answer every question. Proceed with your best judgment."}, nil
 	}
 	return schema.ChatMessage{Role: schema.RoleTool, ToolCallID: call.ID, Content: strings.Join(parts, "\n")}, nil
+}
+
+// rejectedQuestionAsk charges a question.ask the runner refused before it ever
+// reached the user: the wrong role, or auto mode. Left uncharged, a remote
+// route (maxTools == 0) has no ceiling at all — every rejection costs nothing,
+// nothing about the turn advances, and a model that keeps re-emitting the same
+// call loops forever. The rejection is bookkeeping, not work, so it is counted
+// as an invalid call (which the loop reclassifies as overhead when it is the
+// whole batch) and recorded as a FAILED call so the stall detector sees the
+// repeat rather than a run of idle ones.
+func (r *Runner) rejectedQuestionAsk(call schema.ToolCall, reason string) {
+	r.countToolCall(true, false)
+	r.noteInvalidArgs()
+	args := string(call.Args)
+	if normalized, err := normalizeArgs(call.Args); err == nil {
+		args = string(normalized)
+	}
+	r.trackerMu.Lock()
+	r.tracker.record(call.Name, args, hashToolResult(reason), false)
+	r.trackerMu.Unlock()
 }
 
 func (r *Runner) allReadOnly(actions []ModelAction) error {
@@ -1676,6 +1738,13 @@ func (r *Runner) executeActions(ctx context.Context, actions []ModelAction) ([]s
 			results[i] = msgs
 			continue
 		}
+		// A cancelled turn launches nothing further: the slot is settled
+		// without invoking the handler. Steering settles through
+		// admitToolCall above and keeps the operation's own evidence.
+		if cerr := ctx.Err(); cerr != nil && !steeringStopped(ctx, cerr) {
+			results[i] = r.unlaunchedCallResult(ctx, a, cerr)
+			continue
+		}
 		msgs, err := r.executeToolCall(ctx, a)
 		if err != nil {
 			// A serial tool that was interrupted still gets a settled result for
@@ -1699,6 +1768,12 @@ func (r *Runner) executeActions(ctx context.Context, actions []ModelAction) ([]s
 				results[idx] = msgs
 				continue
 			}
+			// A cancelled turn launches nothing further, exactly as the serial
+			// phase does: the slot is settled rather than dispatched.
+			if cerr := ctx.Err(); cerr != nil && !steeringStopped(ctx, cerr) {
+				results[idx] = r.unlaunchedCallResult(ctx, act, cerr)
+				continue
+			}
 			// The semaphore wait is itself cancelable: a worker that would
 			// otherwise park here until a slot frees must wake when the
 			// operation is interrupted, and it must not launch after acquiring
@@ -1712,6 +1787,14 @@ func (r *Runner) executeActions(ctx context.Context, actions []ModelAction) ([]s
 			if msgs, stop := r.admitToolCall(ctx, act); stop {
 				<-sem
 				results[idx] = msgs
+				continue
+			}
+			// A slot can free at the same instant the turn is cancelled, and
+			// select picks randomly among ready cases — so the cancellation is
+			// re-checked here, after the slot is held, before the handler runs.
+			if cerr := ctx.Err(); cerr != nil && !steeringStopped(ctx, cerr) {
+				<-sem
+				results[idx] = r.unlaunchedCallResult(ctx, act, cerr)
 				continue
 			}
 			wg.Add(1)

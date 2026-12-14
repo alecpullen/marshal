@@ -22,6 +22,64 @@ import (
 	"marshal/internal/tools/registry"
 )
 
+// TestWaitForConnectivityDoesNotOvershootMaxWait pins the ceiling on the TOTAL
+// wait: the budget is checked before each backoff and the backoff is capped to
+// what remains. Sleeping a full delay first let the loop overshoot the cap by up
+// to one delay — the same defect the per-attempt bound fixed one level down.
+func TestWaitForConnectivityDoesNotOvershootMaxWait(t *testing.T) {
+	drop := &url.Error{Op: "Post", URL: "http://provider", Err: syscall.ECONNRESET}
+	p := &partialThenErrorProvider{partial: "", err: drop}
+	state := newTestState(t)
+	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.MaxRetries = 0
+	r.ReconnectMaxWait = 1500 * time.Millisecond
+
+	// A fake clock advanced by each sleep, so the cap is reached without waiting.
+	now := time.Unix(1000, 0)
+	r.Now = func() time.Time { return now }
+	var slept time.Duration
+	r.Sleep = func(ctx context.Context, d time.Duration) error {
+		slept += d
+		now = now.Add(d)
+		return ctx.Err()
+	}
+
+	_, err := r.chatWithRetry(context.Background(), p, "test-model",
+		[]schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}}, nil)
+	if err == nil {
+		t.Fatal("expected the reconnect budget to be exhausted, got nil")
+	}
+	if slept > r.ReconnectMaxWait {
+		t.Fatalf("slept %s in total, want at most the %s reconnect budget", slept, r.ReconnectMaxWait)
+	}
+}
+
+// TestChatWithRetryNoNativeToolsDoesNotRetryRequestCeiling pins that a request
+// that blew its total ceiling is not re-sent without tool definitions. The
+// ceiling says nothing about tool_choice, so retrying cannot succeed — and
+// latching the provider to tool-less calls because a slow request timed out
+// would cost the prompt cache for the rest of the session.
+func TestChatWithRetryNoNativeToolsDoesNotRetryRequestCeiling(t *testing.T) {
+	p := &agenttest.ScriptedProvider{Errs: []error{errRequestCeiling, errRequestCeiling}}
+	state := newTestState(t)
+	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	// Native mode is what makes the tool_choice fallback reachable at all.
+	r.NativeTools = true
+	r.MaxRetries = 2
+
+	_, err := r.chatWithRetryNoNativeTools(context.Background(), p, "test-model",
+		[]schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}}, nil)
+	if !errors.Is(err, errRequestCeiling) {
+		t.Fatalf("err = %v, want errRequestCeiling", err)
+	}
+	if p.Calls != 1 {
+		t.Fatalf("provider calls = %d, want 1 (a ceiling is not a tool_choice problem)", p.Calls)
+	}
+	if r.toolChoiceNoneRejected(p.Name()) {
+		t.Fatal("errRequestCeiling must not latch the provider to tool-less calls")
+	}
+}
+
 func TestChatWithRetryStopsOnNonRetryable4xx(t *testing.T) {
 	p := &agenttest.ScriptedProvider{
 		Errs: []error{&provider.ProviderError{Provider: "test", StatusCode: 400, Body: "bad request"}},

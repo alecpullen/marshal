@@ -74,6 +74,7 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
+import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
@@ -183,7 +184,6 @@ import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 
-import '../ui/floor/rack_fixture.dart' show partnerWaitFloor;
 import '../model/support.dart'
     show
         agent,
@@ -192,6 +192,8 @@ import '../model/support.dart'
         factoryItem,
         factoryRound,
         factoryWorker;
+import '../ui/floor/rack_fixture.dart' show partnerWaitFloor;
+import 'floor_list.dart' show factoryStatusOf, floorGroupsOf;
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -2221,6 +2223,24 @@ final screens = <ScreenCase>[
         kind: () => _floorWith(partnerWaitFloor(now: shellNow), state: kind),
     },
   ),
+  // The attention list (floor-attention D3): every item grouped by who has the
+  // next move, with one health line, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · attention list',
+    ready: () => _floorAttention(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorAttention(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · attention list (narrow)',
+    ready: () => _floorAttention(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorAttention(state: kind),
+    },
+  ),
   // The factory itself unwell (legibility plan 4): a stopped scheduler and a
   // new build waiting to load, above the assembly line.
   ScreenCase(
@@ -3057,6 +3077,83 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · a command result',
+    ready: () => _threadScreen(
+      composer: _commandComposer(
+        command: 'help',
+        result: const CommandOutput(
+          text: 'The commands are /help, /review and /model.',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _commandComposer(
+            command: 'help',
+            result: const CommandOutput(
+              text: 'The commands are /help, /review and /model.',
+            ),
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a command panel',
+    ready: () => _threadScreen(
+      composer: _commandComposer(
+        command: 'help',
+        result: const CommandOutput(
+          title: 'Commands',
+          footer: 'esc closes',
+          rows: [
+            CommandOutputRow(header: 'Chat'),
+            CommandOutputRow(text: '/help', detail: 'Show the commands'),
+            CommandOutputRow(
+              text: '/review',
+              detail: 'Review the working diff',
+            ),
+          ],
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _commandComposer(
+            command: 'help',
+            result: const CommandOutput(
+              title: 'Commands',
+              footer: 'esc closes',
+              rows: [
+                CommandOutputRow(header: 'Chat'),
+                CommandOutputRow(text: '/help', detail: 'Show the commands'),
+                CommandOutputRow(
+                  text: '/review',
+                  detail: 'Review the working diff',
+                ),
+              ],
+            ),
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a command refused',
+    ready: () => _threadScreen(
+      composer: _commandComposer(failure: 'Wait for the turn to finish.'),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _commandComposer(failure: 'Wait for the turn to finish.'),
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'session thread',
     ready: () => _threadScreen(
       thread: _sessionThreadRef,
@@ -3463,6 +3560,24 @@ Widget _drainComposer({required DraftPlacement placement}) {
     ),
   );
   return ThreadComposer(model: model, view: view, onOpenHost: (_) {});
+}
+
+/// A thread's composer with a command's answer under it (composer decision 2):
+/// the text it produced, the panel of rows it produced, or the bridge's
+/// refusal — a command sent while a turn is running says to wait.
+Widget _commandComposer({
+  CommandOutput? result,
+  String? command,
+  String? failure,
+}) {
+  final view = ThreadViewState();
+  final model = ComposerModel.fixture(
+    view: view,
+    lastResult: result,
+    lastResultCommand: command,
+    failure: failure,
+  );
+  return ThreadComposer(model: model, view: view);
 }
 
 /// One coordinated task as the Marshal fixture names it.
@@ -5416,6 +5531,167 @@ FactoryItem _submittedDraft({
   return FactoryItem.fromJson(json);
 }
 
+/// The attention list of the morning of 12 December (floor-attention D3): a
+/// question a person must answer, a restack the factory could not read, the
+/// plan queued behind the question and today's two merges — grouped by who has
+/// the next move, with one health line.
+///
+/// The folded groups are the width's own defaults, resolved by the screen: the
+/// narrow registration is drawn narrower, so it opens what a phone opens.
+/// [state] draws the §7 data state around the list.
+Widget _floorAttention({StateKind? state}) {
+  FactoryItem decided(
+    String id,
+    String title,
+    contract.FactoryDecision decision,
+  ) => factoryItem(
+    id: id,
+    title: title,
+    state: 'needs_input',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    decision: decision,
+  );
+
+  /// An item today merged: its pull request is merged, and it last changed an
+  /// hour before the pinned clock, so it belongs in *Merged today* and nowhere
+  /// else.
+  FactoryItem mergedToday(String id, String title, int number) => factoryItem(
+    id: id,
+    title: title,
+    state: 'closed',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    updatedAt: shellNow.subtract(const Duration(hours: 1)),
+    prs: [
+      contract.FactoryPR.fromJson({
+        'number': number,
+        'url': 'https://forge.test/acme/marshal/pull/$number',
+        'nodeId': 'node-$number',
+        'headRef': 'factory/$id',
+        'baseRef': 'main',
+        'headSha': 'sha$number',
+        'baseSha': 'sha${number - 1}',
+        'state': 'merged',
+        'draft': false,
+      }),
+    ],
+  );
+
+  final model = buildFloorModel(
+    items: [
+      (
+        host: 'strix',
+        item: decided(
+          'wo-answer',
+          'Restack the capture branch',
+          contract.FactoryDecision.fromJson({
+            'id': 'dec-answer',
+            'kind': 'question',
+            'question': 'Should the capture branch keep the old shim?',
+            'reason': '',
+            'effectId': '',
+            'createdAt': shellNow
+                .subtract(const Duration(hours: 6))
+                .toIso8601String(),
+          }),
+        ),
+      ),
+      (
+        host: 'strix',
+        item: decided(
+          'wo-lost',
+          'Restack after the rebase',
+          contract.FactoryDecision.fromJson({
+            'id': 'dec-lost',
+            'kind': 'recovery',
+            'question': '',
+            'reason': 'factory effect outcome uncertain: restack',
+            'effectId': 'restack-2',
+            'createdAt': shellNow
+                .subtract(const Duration(hours: 5))
+                .toIso8601String(),
+          }),
+        ),
+      ),
+      (
+        host: 'strix',
+        item: factoryItem(
+          id: 'wo-chain',
+          title: 'Chain the capture plans',
+          state: 'queued',
+          project: '/home/u/marshal',
+          repo: 'acme/marshal',
+          needs: const ['wo-answer'],
+        ),
+      ),
+      (
+        host: 'strix',
+        item: mergedToday('wo-merged-1', 'Capture the shim', 288),
+      ),
+      (
+        host: 'strix',
+        item: mergedToday('wo-merged-2', 'Retire the old capture path', 289),
+      ),
+    ],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    lanes: 3,
+    held: 1,
+    queueHost: 'strix',
+    now: shellNow,
+  );
+
+  final statuses = {
+    ('strix', 'wo-answer'): factoryStatusOf(
+      'wo-answer',
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 6)),
+    ),
+    ('strix', 'wo-lost'): factoryStatusOf(
+      'wo-lost',
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 5)),
+    ),
+    ('strix', 'wo-chain'): factoryStatusOf(
+      'wo-chain',
+      waitingOn: 'need',
+      since: shellNow.subtract(const Duration(hours: 4)),
+    ),
+    ('strix', 'wo-merged-1'): factoryStatusOf('wo-merged-1', waitingOn: 'none'),
+    ('strix', 'wo-merged-2'): factoryStatusOf('wo-merged-2', waitingOn: 'none'),
+  };
+
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      FloorGrouping.waitingOn,
+      shellNow,
+    ),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 1,
+      lanesBusy: 1,
+      lanes: 3,
+      lostRecent: Duration.zero,
+    ),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
 Widget _floorScreen({StateKind? state}) =>
     _floorWith(_floorModel(), state: state);
 
@@ -5427,6 +5703,7 @@ Widget _floorWith(
 }) => FloorScreen(
   model: model,
   now: shellNow,
+  groups: floorGroupsOf(model, shellNow),
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,
   openChildren: openChildren,

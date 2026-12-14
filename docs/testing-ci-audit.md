@@ -261,6 +261,75 @@ with `-parallel=2` (9.44–10.32 seconds each). The smaller concurrency limit
 preserves all scenarios and models a shared runner more closely, but it is
 still a laptop measurement rather than a hosted result.
 
+## The Studio's client against a real bridge
+
+`app/test/client` and the app's other tests answer from
+`test/support/fake_bridge.dart`, which scripts a reply per path. That catches a
+decoded type changing; it cannot catch a path, a method, a query key, an
+envelope or a status, because the fake answers what the client expects rather
+than what the bridge serves. Every recent Studio fault was one of those: a
+`root` query where the handler reads `projectRoot`, two lists read bare where
+the bridge wraps them (`{"drafts"}`, `{"history"}`), a `{"model"}` where the
+bridge takes `{"profile"}`.
+
+Two layers check that, in this order:
+
+1. **Every request reaches a route.** `app/test/client/requests_test.dart`
+   calls every `BridgeClient` method once through a recording transport and
+   writes each request to `web/bridge/testdata/studio_requests.json`. The Go
+   test `TestStudioRequestsReachARoute` replays that record against the server
+   `webbridge` serves and fails on a 405, or on the mux's own `404 page not
+   found`. It is cheap, it is complete, and it needs no daemon, no Flutter and
+   no environment variable. Regenerate the record with:
+
+   ```sh
+   cd app && UPDATE_STUDIO_REQUESTS=1 flutter test test/client/requests_test.dart
+   ```
+
+   Only regenerate it once the client and the bridge agree: the diff is a list
+   of routes the bridge must still accept.
+
+2. **Seeded round trips.** `web/bridge/studio_live_test.go` builds the whole
+   bridge in-process (the same fixture the offline factory tests use — only the
+   agent behind it is scripted), seeds it, serves it on a unix socket and runs
+   `flutter test test/live` against it, passing the socket and the seed file as
+   `--dart-defines`. The Dart side uses the production `BridgeClient` over the
+   production unix transport. Each read asserts the seeded project is there and
+   each write reads back.
+
+Run it locally with Go and Flutter both installed:
+
+```sh
+MARSHAL_STUDIO_LIVE=1 go test ./web/bridge -run TestStudioAgainstTheBridge -count=1 -v
+```
+
+Without `MARSHAL_STUDIO_LIVE=1` the Go test skips, so `go test ./...` and
+`scripts/test.sh` stay green on a machine with no Flutter, and each live test
+file marks its tests `skip` when it finds no bridge. The `app` CI job sets the
+variable, which is what makes it a required check rather than an optional one.
+
+### A new client call
+
+`app/test/client/client_calls.dart` lists every `BridgeClient` method with how
+the live suite covers it: the live test file that calls it, or a reason
+beginning `requests only: `. Three tests hold that table to the client, so a new
+call cannot arrive unaccounted for:
+
+- `every client method is listed` reads `bridge_client.dart` and fails on a
+  method in no entry, and on an entry naming no method.
+- `a live claim names a file that makes the call` fails when an entry claims a
+  live file that does not exist or does not call the method.
+- `every call is covered or explained` fails on an empty or malformed value.
+
+Adding a method therefore means regenerating the request record, adding the
+entry, and — if the entry claims live coverage — writing the live test that
+makes the call. A changed path, method or body shows up in the record diff,
+which is the reviewable artifact.
+
+The live suite stops short of a browser: the listener guard in front of the
+Studio is `scripts/studio-smoke.sh`'s subject, and the real-agent chain is the
+first-run plan's, not this one's.
+
 ## Performance and security
 
 The default Go suite already contains wall-clock performance budgets. In one

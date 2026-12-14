@@ -25,6 +25,7 @@ dependencies:
   web: ^1.1.1
   re_highlight: ^0.0.3
   xterm: 4.0.0
+  file_selector: ^1.1.0
 
 dev_dependencies:
   flutter_test:

@@ -284,6 +284,26 @@ func (f *Fleet) recycleProjectChild(ctx context.Context, pc *projectChild, state
 		pc.closeRecycleLocked()
 		pc.mu.Unlock()
 		failure = fmt.Errorf("the bridge closed before the new generation came up: %w", ctx.Err())
+	case <-f.done:
+		// The fleet is closing. This runs under sweepMu, which Close also
+		// takes, so waiting out the full recycleTimeout here would hold
+		// shutdown open for a restart nobody is left to want.
+		pc.mu.Lock()
+		pc.closeRecycleLocked()
+		pc.mu.Unlock()
+		failure = fmt.Errorf("the fleet closed before the new generation came up")
+	}
+	if failure == nil {
+		// The marker closed, so the restart's own handshake ran. A failed
+		// reinitProjectChild leaves pc unready: the child is unusable, and
+		// clearing pc.restart would report a restart that never came back as a
+		// healthy one.
+		pc.mu.Lock()
+		ready := pc.ready
+		pc.mu.Unlock()
+		if !ready {
+			failure = fmt.Errorf("the new generation did not answer its initialize handshake")
+		}
 	}
 	if failure != nil {
 		f.dropProjectChild(pc, child, version, reasons, failure)

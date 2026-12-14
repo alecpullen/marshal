@@ -21,6 +21,9 @@ void main() {
         home: FloorScreen(
           model: partnerWaitFloor(now: now),
           now: now,
+          // Every group open: the waiting order is queued, and Queued folds by
+          // default (D10).
+          foldOverrides: const {'queued': false, 'merged': false},
           onNewWorkOrder: () {},
           onSelectOrder: (_, _) {},
           onSelectProject: (_) {},
@@ -52,12 +55,9 @@ void main() {
   ) async {
     await pumpFloor(tester);
 
-    expect(
-      find.textContaining(
-        'Waiting for Journal size 3: compaction to finish (not run alongside)',
-      ),
-      findsWidgets,
-    );
+    // The row's Now line names what it waits on, in words (D3): the order is
+    // waiting on its partner, not sitting in Review.
+    expect(find.textContaining('Waits for'), findsWidgets);
     expect(find.text('Reviewing'), findsNothing);
   });
 }

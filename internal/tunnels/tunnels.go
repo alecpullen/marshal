@@ -186,7 +186,12 @@ func (r *runner) reconcile(ctx context.Context) {
 	r.mu.Lock()
 	for name, t := range r.hosts {
 		h, kept := file.Hosts[name]
-		if kept && h.SSH == t.host.SSH && h.Marshal == t.host.Marshal {
+		// A host is unchanged only when every field the forward is built from
+		// matches. Instance is one of them: tunnels for two daemon instances on
+		// the same destination forward the same socket path, so an edit that
+		// changes only the instance must restart the forward rather than leave
+		// the old one reaching the other daemon.
+		if kept && h.SSH == t.host.SSH && h.Marshal == t.host.Marshal && h.Instance == t.host.Instance {
 			continue
 		}
 		delete(r.hosts, name)

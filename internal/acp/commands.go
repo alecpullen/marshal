@@ -100,6 +100,39 @@ type CommandParams struct {
 	Args      []string `json:"args,omitempty"`
 }
 
+// Why session/command will not run a command, in the refusal's data. A caller
+// branches on one of these rather than on the sentence, and web/ (which may not
+// import this package) repeats the strings.
+const (
+	// CommandRefusedUnknown is a name the session's registry does not hold.
+	CommandRefusedUnknown = "unknown"
+	// CommandRefusedPrompt is a command that only fills a prompt; its body is
+	// the turn, so the caller sends it with session/prompt.
+	CommandRefusedPrompt = "prompt"
+	// CommandRefusedTUIOnly is a command whose only implementation is the
+	// terminal's.
+	CommandRefusedTUIOnly = "tui_only"
+)
+
+// commandRefusal is a command this session will not run through
+// session/command, in words the caller can act on.
+//
+// The code is its own (commandRefused), not methodNotFound: an agent with no
+// session/command at all and a command that cannot run over ACP are different
+// answers, and a client that reads the second as the first tells the person the
+// feature is missing instead of what the session said. The sentence names no
+// client input — the caller knows the name it sent — so it may cross the wire
+// with its meaning intact (F-SEC-37).
+func commandRefusal(reason, message string) error {
+	data, err := json.Marshal(struct {
+		Reason string `json:"reason"`
+	}{Reason: reason})
+	if err != nil {
+		data = nil
+	}
+	return &jsonRPCError{Code: commandRefused, Message: message, Data: data}
+}
+
 // Command handles session/command. It rejects unknown commands, commands
 // with no headless implementation (a bare PromptBody, or a TUIOnly command
 // the manager cannot run itself), and any command while the session has an
@@ -128,15 +161,14 @@ func (m *CommandManager) Command(ctx context.Context, params json.RawMessage) (a
 
 	cmd, ok := rt.Registry.Lookup(p.Name)
 	if !ok {
-		return nil, &jsonRPCError{Code: methodNotFound, Message: "unknown command: " + p.Name}
+		return nil, commandRefusal(CommandRefusedUnknown, "no command of that name")
 	}
 	headless := m.supportsHeadless(cmd.Name)
 	if !headless && cmd.Handler == nil {
-		reason := "prompt command; send its body via session/prompt instead"
 		if cmd.TUIOnly {
-			reason = "command is TUI-only and has no headless handler"
+			return nil, commandRefusal(CommandRefusedTUIOnly, "that command runs only in the terminal")
 		}
-		return nil, &jsonRPCError{Code: methodNotFound, Message: fmt.Sprintf("command %q not available over ACP: %s", p.Name, reason)}
+		return nil, commandRefusal(CommandRefusedPrompt, "that command is a prompt: send its body with session/prompt instead")
 	}
 
 	if m.hasActive(p.SessionID) {
@@ -181,19 +213,16 @@ func (m *CommandManager) CommandList(ctx context.Context, params json.RawMessage
 	cmds := rt.Registry.ListAll()
 	out := make([]acpwire.CommandInfo, len(cmds))
 	for i, c := range cmds {
-		kind := c.Kind()
+		// Every field the registry carries, not only the five ACP first
+		// reported: a client outside the terminal offers these commands, and a
+		// prompt command it cannot see the body of is one it cannot offer.
+		info := commands.Info(c)
 		if m.supportsHeadless(c.Name) {
 			// A command the manager runs itself is headless-capable over the
 			// wire even though its registry entry is TUIOnly.
-			kind = acpwire.CommandKindHeadless
+			info.Kind = acpwire.CommandKindHeadless
 		}
-		out[i] = acpwire.CommandInfo{
-			Name:        c.Name,
-			Description: c.Description,
-			Args:        c.Args,
-			Group:       c.Group,
-			Kind:        kind,
-		}
+		out[i] = info
 	}
 	return acpwire.CommandListResult{Commands: out}, nil
 }

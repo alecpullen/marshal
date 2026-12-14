@@ -987,6 +987,41 @@ func (r *Registry) PendingRequest(sessionID string) (contract.PendingRequest, bo
 	return contract.PendingRequest{}, false
 }
 
+// ParkedRequests is every approval and question parked on this registry's
+// sessions, oldest first. The drain reads it to tell work waiting on a person
+// from work that is running.
+func (r *Registry) ParkedRequests() []contract.PendingRequest {
+	var out []contract.PendingRequest
+	r.permMu.Lock()
+	for key, params := range r.permParams {
+		req := contract.PendingRequest{Kind: contract.PendingApproval, ID: key.ID, SessionID: key.Session, Params: params}
+		if at := r.permAt[key]; !at.IsZero() {
+			req.At = at.UnixMilli()
+		}
+		out = append(out, req)
+	}
+	r.permMu.Unlock()
+	r.quesMu.Lock()
+	for key, params := range r.quesParams {
+		req := contract.PendingRequest{Kind: contract.PendingQuestion, ID: key.ID, SessionID: key.Session, Params: params}
+		if at := r.quesAt[key]; !at.IsZero() {
+			req.At = at.UnixMilli()
+		}
+		out = append(out, req)
+	}
+	r.quesMu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].At != out[j].At {
+			return out[i].At < out[j].At
+		}
+		if out[i].SessionID != out[j].SessionID {
+			return out[i].SessionID < out[j].SessionID
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
 // oldestKey is the session's parked request that has waited longest, ties
 // broken by id so the choice never depends on map order.
 func oldestKey[V any](parked map[requestKey]V, at map[requestKey]time.Time, sessionID string) (requestKey, bool) {

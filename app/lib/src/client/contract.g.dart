@@ -6183,6 +6183,7 @@ class DrainBlocker {
     this.generation,
     required this.running,
     this.waiting,
+    this.needsPerson,
     this.installing,
     this.detail,
     this.work,
@@ -6204,6 +6205,12 @@ class DrainBlocker {
   /// is written as zero: a client must not read a missing count as none.
   final int running;
   final int? waiting;
+  /// NeedsPerson is how many of the Waiting operations are parked on an
+  /// approval or question only a person can answer. They are not running and
+  /// will not finish by themselves: the drain waits until someone answers
+  /// (or stops the work), and Detail names which request and where. Work, when
+  /// set for such a blocker, is the session holding the first of them.
+  final int? needsPerson;
   /// Installing is true while the owner has not installed its gate yet: it is
   /// still admitting new work, rather than waiting for the work it has. Status
   /// distinguishes the two because they need different things from the reader.
@@ -6221,6 +6228,7 @@ class DrainBlocker {
       generation: (json['generation'] as num?)?.toInt(),
       running: (json['running'] as num).toInt(),
       waiting: (json['waiting'] as num?)?.toInt(),
+      needsPerson: (json['needsPerson'] as num?)?.toInt(),
       installing: json['installing'] as bool?,
       detail: json['detail'] as String?,
       work: _objectOrNull(
@@ -6242,6 +6250,9 @@ class DrainBlocker {
     json['running'] = running;
     if (waiting != null) {
       json['waiting'] = waiting;
+    }
+    if (needsPerson != null) {
+      json['needsPerson'] = needsPerson;
     }
     if (installing != null) {
       json['installing'] = installing;

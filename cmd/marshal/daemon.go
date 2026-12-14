@@ -1883,6 +1883,11 @@ func daemonDrainBlocker(b daemon.DrainBlocker) string {
 		return label + ": installing its drain gate"
 	}
 	line := fmt.Sprintf("%s: %d running, %d waiting", label, b.Running, b.Waiting)
+	if b.NeedsPerson > 0 {
+		// Work parked on an approval or a question ends only when a person
+		// answers; the count says so before the detail names the request.
+		line = fmt.Sprintf("%s: %d running, %d waiting (%d need a person)", label, b.Running, b.Waiting, b.NeedsPerson)
+	}
 	if b.Detail != "" {
 		line += " (" + b.Detail + ")"
 	}

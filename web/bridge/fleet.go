@@ -3472,6 +3472,7 @@ type drainMember struct {
 	reportDetail string
 	running      int
 	waiting      int
+	needsPerson  int
 	work         *contract.WorkRef
 	// terminals is every terminal the fleet holds open on this owner. A
 	// terminal is work outside the child's own session membership, so it is
@@ -3509,6 +3510,10 @@ type fleetDrain struct {
 	inst   string
 	bootID string
 	owners map[string]*drainMember
+	// parked reports the approvals and questions parked for an owner's
+	// sessions. It reads the fleet, so it is never called with mu held. Nil
+	// reports none.
+	parked func(owner string) []contract.PendingRequest
 	// closing is set once this process has decided to restart: admission stays
 	// shut from that decision until the process is replaced, whatever phase the
 	// durable record then settles at.
@@ -3531,7 +3536,36 @@ func (f *Fleet) SetDrainCoordinator(c *drainCoordinator) {
 		inst, boot := c.identity()
 		d = newFleetDrain(c, inst, boot)
 	}
+	if d != nil {
+		d.parked = f.parkedRequestsFor
+	}
 	f.drain.Store(d)
+}
+
+// parkedRequestsFor is every approval and question parked on the sessions one
+// drain owner serves: an agent's own runtime, or a project's shared child.
+func (f *Fleet) parkedRequestsFor(owner string) []contract.PendingRequest {
+	var reg *Registry
+	if id, ok := strings.CutPrefix(owner, drainOwnerAgentPrefix); ok {
+		f.mu.Lock()
+		if rt := f.runtimes[id]; rt != nil {
+			reg = rt.reg
+		}
+		f.mu.Unlock()
+	} else if root, ok := strings.CutPrefix(owner, drainOwnerProjectPrefix); ok {
+		f.projMu.Lock()
+		pc := f.projects[root]
+		f.projMu.Unlock()
+		if pc != nil {
+			pc.mu.Lock()
+			reg = pc.reg
+			pc.mu.Unlock()
+		}
+	}
+	if reg == nil {
+		return nil
+	}
+	return reg.ParkedRequests()
 }
 
 // drainOwners returns the fleet's drain account, nil when no coordinator is
@@ -3665,7 +3699,7 @@ func (d *fleetDrain) bind(owner, name string, epoch uint64) {
 	o := d.memberLocked(owner, name)
 	o.process = drainProcess(d.bootID, epoch)
 	o.gone, o.unsupported = false, false
-	o.running, o.waiting, o.work = 0, 0, nil
+	o.running, o.waiting, o.needsPerson, o.work = 0, 0, 0, nil
 	o.gate, o.reportGate = drainGateInstalling, drainGateInstalling
 	o.detail = "the owner's process has started and has not installed its gate"
 	o.reportDetail = o.detail
@@ -3941,7 +3975,7 @@ func (d *fleetDrain) exit(owner string) {
 	o.gone = true
 	o.gate, o.reportGate = drainGateExited, drainGateExited
 	o.detail, o.reportDetail = "", ""
-	o.running, o.waiting = 0, 0
+	o.running, o.waiting, o.needsPerson = 0, 0, 0
 	o.terminals = map[string]struct{}{}
 	d.ackLocked(owner, o)
 }
@@ -3969,7 +4003,7 @@ func (d *fleetDrain) exitIf(owner string, generation uint64) {
 	o.gone = true
 	o.gate, o.reportGate = drainGateExited, drainGateExited
 	o.detail, o.reportDetail = "", ""
-	o.running, o.waiting = 0, 0
+	o.running, o.waiting, o.needsPerson = 0, 0, 0
 	o.terminals = map[string]struct{}{}
 	d.ackLocked(owner, o)
 }
@@ -4105,6 +4139,12 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return
 	}
+	// The parked requests are read before the lock: they come from the fleet,
+	// which takes its own locks.
+	var parked []contract.PendingRequest
+	if d.parked != nil {
+		parked = d.parked(owner)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	o := d.memberLocked(owner, owner)
@@ -4127,6 +4167,24 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage) {
 	o.reportDetail = st.Detail
 	if o.reportDetail == "" && len(st.Blockers) > 0 {
 		o.reportDetail = strings.Join(st.Blockers, "; ")
+	}
+	// An operation whose session is parked on an approval or a question is not
+	// running: it makes no progress until a person answers, so it is counted
+	// as waiting and named, or a drain that waits on a person reads as work
+	// still in flight and nobody looks.
+	members := make([]drainMemberSession, 0, len(st.Members))
+	for _, m := range st.Members {
+		members = append(members, drainMemberSession{Kind: m.Kind, SessionID: m.SessionID})
+	}
+	if n, detail, work := drainWaitingOnPerson(members, parked, d.inst); n > 0 {
+		o.running, o.waiting, o.needsPerson = o.running-n, n, n
+		if o.running > 0 {
+			detail += fmt.Sprintf("; %d still running", o.running)
+		}
+		o.reportDetail = detail
+		o.work = work
+	} else {
+		o.needsPerson, o.work = 0, nil
 	}
 	o.gate, o.detail = o.reportGate, o.reportDetail
 	if len(o.terminals) > 0 {
@@ -4311,15 +4369,16 @@ func (d *fleetDrain) ackLocked(owner string, o *drainMember) {
 		gate = drainGateInstalling
 	}
 	_, _ = d.c.AcknowledgeOwner(d.inst, drainOwnerAck{
-		DrainID:    st.OperationID,
-		Owner:      owner,
-		Generation: o.generation,
-		Process:    o.process,
-		Gate:       gate,
-		Running:    o.running,
-		Waiting:    waiting,
-		Detail:     o.detail,
-		Work:       o.work,
+		DrainID:     st.OperationID,
+		Owner:       owner,
+		Generation:  o.generation,
+		Process:     o.process,
+		Gate:        gate,
+		Running:     o.running,
+		Waiting:     waiting,
+		NeedsPerson: o.needsPerson,
+		Detail:      o.detail,
+		Work:        o.work,
 	})
 }
 

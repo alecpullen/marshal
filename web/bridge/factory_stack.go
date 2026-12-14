@@ -130,14 +130,14 @@ func factoryStackPlan(view factoryItemView, i FactoryItem) (FactoryStack, []stri
 	for _, id := range i.Needs {
 		need, ok := factoryEdgeTarget(view, id)
 		if !ok {
-			return FactoryStack{}, nil, fmt.Errorf("%w: need %s is not in this factory", ErrFactoryConflict, id)
+			return FactoryStack{}, nil, &factoryNeedBlock{need: id, kind: factoryNeedMissing, cause: fmt.Errorf("%w: need %s is not in this factory", ErrFactoryConflict, id)}
 		}
 		if factoryNeedStateOf(need, ok) != factoryNeedMet {
 			// A need that has not reached ready is a wait, not a conflict: the
 			// dependent builds on it once it is ready again (spec §4.3). The
 			// conflict stays in the chain, because a plan this build cannot
 			// make is still one every caller refuses.
-			return FactoryStack{}, nil, fmt.Errorf("%w: need %s is not met yet (%w)", ErrFactoryConflict, id, errFactoryNeedPending)
+			return FactoryStack{}, nil, &factoryNeedBlock{need: id, kind: factoryNeedPending, cause: fmt.Errorf("%w: need %s is not met yet (%w)", ErrFactoryConflict, id, errFactoryNeedPending)}
 		}
 		needs = append(needs, need)
 	}
@@ -151,7 +151,7 @@ func factoryStackPlan(view factoryItemView, i FactoryItem) (FactoryStack, []stri
 		if !entry.Merged {
 			entry.HeadSHA = factoryNeedHead(need)
 			if entry.HeadSHA == "" {
-				return FactoryStack{}, nil, fmt.Errorf("%w: need %s has no published head", ErrFactoryConflict, need.ID)
+				return FactoryStack{}, nil, &factoryNeedBlock{need: need.ID, kind: factoryNeedUnpublished, cause: fmt.Errorf("%w: need %s has no published head", ErrFactoryConflict, need.ID)}
 			}
 			heads = append(heads, entry.HeadSHA)
 			unmerged = append(unmerged, need)
@@ -216,15 +216,90 @@ func factoryStackNeedOf(stack FactoryStack, head string) string {
 	return factorySeedShortSHA(head)
 }
 
-// factoryStackConflictReason says, in words meant for a person, which two needs
-// could not be merged into one base and what they can do about it. The need ids
-// are in the text: they are the names `drop_need` takes.
-func factoryStackConflictReason(stack FactoryStack, conflict []string) string {
+// The kinds of need a plan cannot build on. They tell the decision that raises
+// the block which sentence to write; the plan's own wrapped errors are unchanged.
+const (
+	factoryNeedMissing     = "missing"
+	factoryNeedPending     = "pending"
+	factoryNeedUnpublished = "unpublished"
+)
+
+// factoryNeedBlock is the error factoryStackPlan returns for a need it cannot
+// build on. It names the need and wraps the sentinel the plan always wrapped, so
+// errors.Is answers as before; the decision that raises it reads the need from
+// here rather than from the wording of the message.
+type factoryNeedBlock struct {
+	need  string
+	kind  string
+	cause error
+}
+
+func (e *factoryNeedBlock) Error() string { return e.cause.Error() }
+
+func (e *factoryNeedBlock) Unwrap() error { return e.cause }
+
+// factoryShortNeedID is the form a person sees an id in: its first eight
+// characters. A full id is never shown in a reason.
+func factoryShortNeedID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+// factoryNeedLabel names a need for a person: its title and short id when the
+// view holds the need with a title, the short id alone when it does not.
+func factoryNeedLabel(view factoryItemView, id string) string {
+	short := factoryShortNeedID(id)
+	if need, ok := factoryEdgeTarget(view, id); ok {
+		if title := strings.TrimSpace(need.Title); title != "" {
+			return fmt.Sprintf(`"%s" (%s)`, title, short)
+		}
+	}
+	return short
+}
+
+// factoryJoinNeedLabels joins names as a sentence does: "A", "A and B", or
+// "A, B and C".
+func factoryJoinNeedLabels(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
+
+// factoryNeedBlockReason says, in words meant for a person, why a need stops an
+// item's base and what they can do about it. It is the reason of the decision
+// the plan's error raises; an error that carries no need gets the general
+// answer, never its own text.
+func factoryNeedBlockReason(view factoryItemView, err error) string {
+	var block *factoryNeedBlock
+	if !errors.As(err, &block) {
+		return "a need this item builds on cannot be built on yet. Drop the need or stop this item to go on."
+	}
+	label := factoryNeedLabel(view, block.need)
+	switch block.kind {
+	case factoryNeedMissing:
+		return fmt.Sprintf("The need %s, which this item builds on, is no longer in the factory. Drop the need or stop this item to go on.", label)
+	case factoryNeedUnpublished:
+		return fmt.Sprintf("The need %s, which this item builds on, has no published branch to build on yet. Retry this item once it has pushed its work, or drop the need.", label)
+	}
+	return fmt.Sprintf("The need %s, which this item builds on, is not ready yet. The item waits for it.", label)
+}
+
+// factoryStackConflictReason says, in words meant for a person, which needs
+// cannot be combined into one base and what they can do about it. A need the
+// view does not hold, or a stack that does not name the head, is named by its
+// short id alone.
+func factoryStackConflictReason(view factoryItemView, stack FactoryStack, conflict []string) string {
 	names := make([]string, 0, len(conflict))
 	for _, head := range conflict {
-		names = append(names, factoryStackNeedOf(stack, head))
+		names = append(names, factoryNeedLabel(view, factoryStackNeedOf(stack, head)))
 	}
-	return fmt.Sprintf("needs %s cannot be merged into one base on %s; drop one of them or stop this item to go on", strings.Join(names, " and "), stack.BaseBranch)
+	return fmt.Sprintf("The needs %s cannot be combined into one base: their changes conflict with each other. Resolve it in one of them, or drop a need, then retry.", factoryJoinNeedLabels(names))
 }
 
 // factoryRestackNeeded reports whether a stacked item's base has been overtaken

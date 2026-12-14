@@ -896,9 +896,9 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// journal's view, on its own pass. Nothing is derived here.
 			return i, nil, nil
 		case err != nil:
-			// The needs no longer share a base: that is the person's question,
-			// raised the way the first stack raises it.
-			factoryDecision(&i, "need_conflict", "the needs no longer share a base: "+err.Error(), now)
+			// A need the item builds on is no longer one it can build on: that
+			// is the person's question, raised the way the first stack raises it.
+			factoryDecision(&i, "need_conflict", factoryNeedBlockReason(view, err), now)
 			return i, nil, nil
 		case plan.BaseBranch != i.Stack.BaseBranch:
 			// The pull request still merges into the branch this item was built
@@ -4834,6 +4834,11 @@ func (c *FactoryController) finishContinuation(ctx context.Context, dispatched F
 
 func (c *FactoryController) finishEffect(ctx context.Context, dispatched FactoryItem, e FactoryEffect, execute func(context.Context, FactoryItem, FactoryEffect) (FactoryOutcome, error)) error {
 	out, runErr := execute(ctx, dispatched, e)
+	if len(out.StackConflict) > 0 && dispatched.Stack != nil {
+		// The needs cannot share a base: the reason names each one by its
+		// title, which only the journal holds, so it is written here.
+		out.Error = factoryStackConflictReason(c.factoryNeedView(), *dispatched.Stack, out.StackConflict)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closing {

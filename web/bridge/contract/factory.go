@@ -570,6 +570,10 @@ type FactoryOutcome struct {
 	// beside the effect is what persists, and a recovered outcome is proved
 	// from the session's own transcript instead.
 	Continuation string `json:"-"`
+	// StackConflict is the heads a stack or restack could not merge into one
+	// base. A bridge-internal carrier, never on the wire: the controller reads
+	// it to name the conflicting needs by title when it raises the decision.
+	StackConflict []string `json:"-"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a

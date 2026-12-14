@@ -4,6 +4,7 @@ import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
+import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -154,7 +155,9 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.text('Not alongside Prioritize intake queue labels'),
+      find.text(
+        'Waiting for Prioritize intake queue labels to finish (not run alongside)',
+      ),
       findsOneWidget,
     );
     expect(find.text('Waiting for CI'), findsOneWidget);
@@ -222,6 +225,41 @@ void main() {
     expect({alongside.from, alongside.to}, {needed.id, apart.id});
   });
 
+  testWidgets('a failed read keeps the last queue on screen', (tester) async {
+    final model = floor(
+      rows: [
+        row(
+          order('wo-1', title: 'Running order', state: 'implementing'),
+          rank: 'a0',
+          lane: true,
+        ),
+        row(order('wo-2'), rank: 'a1', waiting: 'lane'),
+      ],
+    );
+
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: model,
+        now: now,
+        showQueue: true,
+        queueState: StateKind.stale,
+        queueDetail: 'queue is down',
+        queueStaleAge: '1m',
+        onSelectOrder: (_, _) {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('Last updated 1m ago'), findsOneWidget);
+    expect(find.text('queue is down'), findsOneWidget);
+    // The rack and the last queue rows each name the orders again.
+    expect(find.text('Running order'), findsNWidgets(2));
+    expect(find.text('Order wo-2'), findsNWidgets(2));
+    expect(find.byType(RankedList), findsOneWidget);
+  });
+
   testWidgets('a host without the queue says so', (tester) async {
     final model = buildFloorModel(
       items: [(host: 'build-arm', item: order('wo-1', title: 'Read the item'))],
@@ -275,7 +313,7 @@ void main() {
     expect(find.byType(RankedList), findsNothing);
   });
 
-  testWidgets('the bays return from the queue through the header', (
+  testWidgets('the list returns from the queue through the header', (
     tester,
   ) async {
     final model = floor(
@@ -285,10 +323,11 @@ void main() {
     await pumpKit(tester, screen(model), width: 1440, height: 900);
     expect(find.byType(RankedList), findsOneWidget);
 
-    await tester.tap(find.text('Assembly line'));
+    await tester.tap(find.text('List'));
     await tester.pump();
 
-    expect(find.byType(PipelineBay), findsNWidgets(5));
+    expect(find.byType(FloorList), findsOneWidget);
+    expect(find.byType(PipelineBay), findsNothing);
     expect(find.byType(RankedList), findsNothing);
   });
 }

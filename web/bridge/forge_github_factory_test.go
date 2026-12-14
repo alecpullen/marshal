@@ -426,3 +426,35 @@ func TestFactoryGitHubPRListLeavesMergeabilityUnsaid(t *testing.T) {
 		t.Fatalf("a listed pull request carries Mergeable %q", pr.Mergeable)
 	}
 }
+
+// A required job that needs a failed job is skipped by the forge. On December
+// 14 the factory read that skip as a block and stopped four items as "CI
+// evidence unavailable or blocked" instead of giving them a repair round for
+// the failure. The failure decides; a skip with nothing failed still blocks.
+func TestFactoryCIRequiredSkipAfterAFailureIsTheFailure(t *testing.T) {
+	goKey := FactoryCheckKey{Kind: "check_run", Name: "Go tests and vet", AppID: 1}
+	planKey := FactoryCheckKey{Kind: "check_run", Name: "Remote operator acceptance (plan 7)", AppID: 1}
+	check := func(k FactoryCheckKey, conclusion string) FactoryCheck {
+		return FactoryCheck{Key: k, SHA: "sha", Status: "completed", Conclusion: conclusion}
+	}
+	expected := []FactoryCheckKey{goKey, planKey}
+
+	ci := FactoryCI{HeadSHA: "sha", Complete: true, Checks: []FactoryCheck{check(planKey, "skipped"), check(goKey, "failure")}}
+	state, actionable := EvaluateFactoryCI(ci, expected, false)
+	if state != "failed" {
+		t.Fatalf("a skip caused by a failure gave %q, want failed", state)
+	}
+	if len(actionable) != 1 || actionable[0].Key != goKey {
+		t.Fatalf("actionable = %+v, want only the failed check", actionable)
+	}
+
+	ci.Checks = []FactoryCheck{check(goKey, "success"), check(planKey, "skipped")}
+	if state, _ := EvaluateFactoryCI(ci, expected, false); state != "blocked" {
+		t.Fatalf("a required skip with nothing failed gave %q, want blocked", state)
+	}
+
+	ci.Checks = []FactoryCheck{check(goKey, "failure"), check(planKey, "cancelled")}
+	if state, _ := EvaluateFactoryCI(ci, expected, false); state != "blocked" {
+		t.Fatalf("a cancelled required check gave %q, want blocked", state)
+	}
+}

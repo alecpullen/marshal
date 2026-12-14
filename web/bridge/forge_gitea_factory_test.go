@@ -102,10 +102,14 @@ type giteaFakeServer struct {
 	jobs      map[int64][]giteaFakeJob
 	logs      map[int64]string
 	truncated map[string]bool
-	cycle     bool
-	merge     map[int]giteaFakeMerge
-	nextNo    int
-	nextID    int64
+	// branches are the branches the fake holds. A pull request's head is one of
+	// them, and a delete removes it, so the suite's branch-delete behaviour
+	// checks a real effect rather than a plausible 204.
+	branches map[string]bool
+	cycle    bool
+	merge    map[int]giteaFakeMerge
+	nextNo   int
+	nextID   int64
 	// actions is whether the instance's Actions API answers at all. An instance
 	// without it is a forge whose failed statuses have no job log, which is what
 	// design F2 says the check must say plainly rather than guess at.
@@ -142,6 +146,7 @@ func newGiteaFake(t *testing.T) *giteaFakeServer {
 		jobs:        map[int64][]giteaFakeJob{},
 		logs:        map[int64]string{},
 		truncated:   map[string]bool{},
+		branches:    map[string]bool{},
 		merge:       map[int]giteaFakeMerge{},
 		jobShapes:   map[string]giteaFakeJobShape{},
 		nextNo:      100,
@@ -239,6 +244,7 @@ func (f *giteaFakeServer) Reset() {
 	f.jobs = map[int64][]giteaFakeJob{}
 	f.logs = map[int64]string{}
 	f.truncated = map[string]bool{}
+	f.branches = map[string]bool{}
 	f.merge = map[int]giteaFakeMerge{}
 	f.jobShapes = map[string]giteaFakeJobShape{}
 	f.cycle = false
@@ -263,6 +269,7 @@ func (f *giteaFakeServer) Open(head, base, headSHA string) (int, string) {
 		mergeable: "clean",
 	}
 	f.prs[number] = pr
+	f.branches[head] = true
 	return number, strconv.FormatInt(pr.id, 10)
 }
 
@@ -433,6 +440,13 @@ func (f *giteaFakeServer) Merged(number int) bool {
 	return ok && pr.merged
 }
 
+// Branch reports whether the fake still holds a branch.
+func (f *giteaFakeServer) Branch(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.branches[name]
+}
+
 // serve routes one fake Gitea request. The root the forge builds is
 // /api/v1/repos/{owner}/{repo}, and every path below it keeps the escaping that
 // was sent, so a branch name with a slash stays one segment.
@@ -470,11 +484,24 @@ func (f *giteaFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		f.serveJobs(w, segs[2])
 	case len(segs) == 4 && segs[0] == "actions" && segs[1] == "jobs" && segs[3] == "logs":
 		f.serveLog(w, r, segs[2])
-	case len(segs) == 2 && segs[0] == "branches":
-		w.WriteHeader(http.StatusNoContent)
+	case len(segs) == 2 && segs[0] == "branches" && r.Method == http.MethodDelete:
+		f.serveBranchDelete(w, segs[1])
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// serveBranchDelete removes a branch, and answers 404 for one the fake does not
+// hold: the forge reads that as "already gone", which is the wanted state, not a
+// failure. The name arrives already unescaped, so a factory branch with a slash
+// is one segment.
+func (f *giteaFakeServer) serveBranchDelete(w http.ResponseWriter, name string) {
+	if !f.branches[name] {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	delete(f.branches, name)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // prJSON is one pull request as the API reports it. withMergeable carries what

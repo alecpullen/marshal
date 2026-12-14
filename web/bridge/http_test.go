@@ -445,7 +445,7 @@ func TestHTTPResolvePermission(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
 
@@ -550,7 +550,7 @@ func TestHTTPResolveQuestion(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending question", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return ok
 	})
 
@@ -1472,7 +1472,7 @@ func TestARestartBetweenAdmissionAndDispatchResumesOnce(t *testing.T) {
 		SessionID:   "s-1",
 		Operation:   contract.SendOperationPrompt,
 		RequestID:   "req-restart",
-		Fingerprint: sendFingerprint(contract.SendOperationPrompt, text),
+		Fingerprint: sendFingerprint(contract.SendOperationPrompt, contract.PromptRequest{Text: text}),
 		State:       contract.SendAccepted,
 	})
 
@@ -1506,7 +1506,7 @@ func TestARestartAfterDispatchIsUnknown(t *testing.T) {
 		SessionID:   "s-1",
 		Operation:   contract.SendOperationPrompt,
 		RequestID:   "req-unproved",
-		Fingerprint: sendFingerprint(contract.SendOperationPrompt, text),
+		Fingerprint: sendFingerprint(contract.SendOperationPrompt, contract.PromptRequest{Text: text}),
 		State:       contract.SendDispatched,
 	})
 

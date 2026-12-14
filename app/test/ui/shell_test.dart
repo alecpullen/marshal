@@ -20,12 +20,17 @@ import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
 import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
+import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/overview_model.dart'
+    show FleetAudit, FleetUsage, HostReading;
+import 'package:marshal_app/src/model/selection.dart'
+    show ProjectMemory, SharedPlace, SharedPlaces;
 import 'package:marshal_app/src/model/place_host.dart'
     show OwnerRead, readOwner;
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
@@ -34,6 +39,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/sections/unsaved_guard.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/shell/host_switcher.dart';
+import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -130,6 +136,76 @@ Future<void> settle(WidgetTester tester) async {
     );
   }
   await tester.pump();
+}
+
+typedef _ShellRowId = (String host, String itemId);
+
+/// The attention list's rows, by host and item: the Floor shows who has each
+/// item's next move now that the assembly line's bays and cards have left it
+/// (floor-attention D1).
+List<_ShellRowId> _shellRows(WidgetTester tester) {
+  final list = tester.widget<FloorList>(find.byType(FloorList));
+  return [
+    for (final group in list.groups)
+      for (final row in group.rows) (row.order.host, row.order.item.id),
+  ];
+}
+
+Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
+  fixture.delta('local', {
+    'kind': 'activity',
+    'sessionId': 'not-a-worker',
+    'activity': 'unrelated',
+  });
+  await settle(tester);
+}
+
+/// A Studio over a five-station factory floor, with one order in each bay.
+Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
+  WidgetTester tester,
+) async {
+  tester.view.physicalSize = const Size(1440, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+
+  final fixture = (await tester.runAsync(
+    () => ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        agents: [agent(id: 'a-1')],
+        factoryItems: [
+          factoryItem(id: 'wo-plan', title: 'Plan order', state: 'draft'),
+          factoryItem(
+            id: 'wo-impl',
+            title: 'Implement order',
+            state: 'implementing',
+          ),
+          factoryItem(id: 'wo-check', title: 'Checks order', state: 'checking'),
+          factoryItem(id: 'wo-rev', title: 'Review order', state: 'reviewing'),
+          factoryItem(id: 'wo-ready', title: 'Ready order', state: 'ready'),
+        ],
+      ),
+    ], now: DateTime.utc(2026, 11, 17, 12)),
+  ))!;
+  await tester.runAsync(() => fixture.refresh());
+  final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+  addTearDown(factory.dispose);
+  await tester.runAsync(() => factory.refresh('local'));
+  final asks = inbox.InboxModel(fixture.store, client: fixture.clientFor);
+  addTearDown(asks.dispose);
+  final studio = Studio(store: fixture.store, inbox: asks, factory: factory);
+
+  await tester.pumpWidget(EmberApp(brightness: Brightness.light, home: studio));
+  await settle(tester);
+  await tester.runAsync(() async {
+    await eventually(
+      () => fixture.requests('local').any((r) => r.uri == '/api/events'),
+    );
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+  });
+  await tester.pump();
+  return (fixture: fixture, studio: studio);
 }
 
 /// The session thread's place, pumped through the Studio: the only widget that
@@ -375,6 +451,48 @@ void main() {
 
     expect(recorded.last, 'studio');
     expect(find.text('Settings at studio'), findsOneWidget);
+  });
+
+  testWidgets('the switcher moves a place that pins its host', (tester) async {
+    // A place the Overview's setup card (or a composer's "Set up a model")
+    // opened names the host whose provider is missing, and reads it ahead of
+    // the switcher. Choosing another host there must move the page, or the
+    // switcher would name a host the page ignores until the person left it.
+    final (shell, opened) = shellAt(
+      const Place(PlaceKind.settings, section: 'connections', host: 'studio'),
+      settingsFor: (host, section, state) => Text('Connections at $host'),
+    );
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+    expect(find.text('Connections at studio'), findsOneWidget);
+
+    await chooseHost(tester, 'local');
+
+    // The shell asks for the same place on the host that was chosen; the
+    // parent is what rebuilds the page from it.
+    expect(opened.last.host, 'local');
+    expect(opened.last.section, 'connections');
+    expect(opened.last.kind, PlaceKind.settings);
+  });
+
+  testWidgets('the switcher leaves a place that names no host alone', (
+    tester,
+  ) async {
+    // A place that pins no host reads the scope, so the switcher narrows what
+    // it shows without rewriting the address: the page is the same place.
+    final (shell, opened) = shellAt(
+      const Place(PlaceKind.settings, section: 'connections'),
+      settingsFor: (host, section, state) => Text('Connections at $host'),
+    );
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    await chooseHost(tester, 'studio');
+
+    expect(opened, isEmpty);
+    expect(find.text('Connections at studio'), findsOneWidget);
   });
 
   testWidgets('under all hosts the builder receives the first live host', (
@@ -1419,6 +1537,117 @@ void main() {
     });
   });
 
+  group('the Floor state (§7)', () {
+    HostView host(HostReach reach) => HostView(
+      name: 'local',
+      kind: HostKind.local,
+      reach: reach,
+      lastContact: shellNow,
+    );
+
+    Future<(FactoryStore, List<HostView>)> factoryOver({
+      required bool loadFirst,
+      required bool failNow,
+    }) async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      if (loadFirst) await factory.refresh('local');
+      if (failNow) {
+        fixture.bridges['local']!.reply(
+          'GET',
+          '/api/factory/items',
+          const FakeReply(
+            502,
+            headers: {'content-type': 'application/json'},
+            body: '{"error":"the daemon is not answering"}',
+          ),
+        );
+        await factory.refresh('local');
+      }
+      return (factory, [host(HostReach.live)]);
+    }
+
+    test(
+      'a first read that failed is one error, never empty or stale',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: false,
+          failNow: true,
+        );
+        final (state, detail) = floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: false,
+        );
+        expect(state, StateKind.error);
+        expect(detail, 'the daemon is not answering');
+      },
+    );
+
+    test(
+      'even a fleet that reads as stale gives a first failure as an error',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: false,
+          failNow: true,
+        );
+        final (state, _) = floorStateKind(
+          fleet: StateKind.stale,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: false,
+        );
+        expect(state, StateKind.error);
+      },
+    );
+
+    test(
+      'a refresh that failed over orders keeps them, marked stale',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: true,
+          failNow: true,
+        );
+        expect(factory.byId('local', 'item-1'), isNotNull);
+        final (state, detail) = floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: true,
+        );
+        expect(state, StateKind.stale);
+        expect(detail, 'the daemon is not answering');
+      },
+    );
+
+    test('a read that worked draws the floor as it is', () async {
+      final (factory, hosts) = await factoryOver(
+        loadFirst: true,
+        failNow: false,
+      );
+      expect(
+        floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: true,
+        ),
+        (null, null),
+      );
+    });
+  });
+
   testWidgets('a session\'s thread place opens the session thread', (
     tester,
   ) async {
@@ -1783,7 +2012,171 @@ void main() {
     },
   );
 
-  testWidgets('New work order on Factory floor opens Work Order modal', (
+  testWidgets(
+    'Factory floor waits for orders but renders before optional reads',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final fixture = (await tester.runAsync(
+        () => ModelFixture.start([
+          FixtureHost(
+            name: 'local',
+            factoryItems: [factoryItem(title: 'First factory order')],
+          ),
+        ]),
+      ))!;
+      final factory = FactoryStore(fixture.registry);
+      addTearDown(factory.dispose);
+      final asks = InboxModel(fixture.store, client: fixture.clientFor);
+      addTearDown(asks.dispose);
+      final discovery = Completer<void>();
+      final audit = Completer<FleetAudit>();
+      final recent = Completer<List<SharedPlace>>();
+      final usage = <String, Completer<FleetUsage>>{};
+      var readRecent = false;
+      var readAudit = false;
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(
+            store: fixture.store,
+            factory: factory,
+            inbox: asks,
+            read: () => discovery.future,
+            memory: ProjectMemory(
+              shared: SharedPlaces(
+                read: () {
+                  readRecent = true;
+                  return recent.future;
+                },
+                remember: (_) async {},
+              ),
+            ),
+            readAudit: (_) {
+              readAudit = true;
+              return audit.future;
+            },
+            readUsage: (_, {by = 'project'}) =>
+                (usage[by] = Completer<FleetUsage>()).future,
+          ),
+        ),
+      );
+      FloorScreen floor() =>
+          tester.widget<FloorScreen>(find.byType(FloorScreen));
+      expect(floor().state, StateKind.loading);
+      expect(readRecent, isFalse);
+      expect(readAudit, isFalse);
+      expect(usage, isEmpty);
+
+      discovery.complete();
+      await tester.pump();
+      expect(floor().state, StateKind.loading);
+      expect(
+        find.text('No active work items on the factory floor.'),
+        findsNothing,
+      );
+      expect(readRecent, isTrue);
+      expect(readAudit, isTrue);
+      expect(usage.keys, unorderedEquals(['project', 'day', 'role']));
+
+      await tester.runAsync(() => factory.refresh('local'));
+      await tester.pump();
+      expect(floor().state, isNull);
+      expect(find.text('First factory order'), findsWidgets);
+      expect(recent.isCompleted, isFalse);
+      expect(audit.isCompleted, isFalse);
+
+      recent.complete([]);
+      audit.complete(const FleetAudit());
+      for (final MapEntry(:key, :value) in usage.entries) {
+        value.complete(FleetUsage(by: key));
+      }
+      await tester.pump();
+    },
+  );
+
+  testWidgets('a newer report scope keeps its own partial usage and audit', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          agents: [agent(id: 'a-1')],
+        ),
+        FixtureHost(name: 'studio'),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final asks = InboxModel(fixture.store, client: fixture.clientFor);
+    addTearDown(asks.dispose);
+    final audit = <String, Completer<FleetAudit>>{};
+    final usage = <(String, String), Completer<FleetUsage>>{};
+    String scope(Set<String> hosts) => hosts.join(',');
+    final now = DateTime.utc(2026, 12, 13);
+    // A report is awaited inside the screen, so its continuation runs after the
+    // frame a pump draws: the first pump delivers the answer, the second draws
+    // what the screen did with it.
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump();
+    }
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: asks,
+          initialPlace: const Place(PlaceKind.overview),
+          readAudit: (hosts) =>
+              (audit[scope(hosts)] = Completer<FleetAudit>()).future,
+          readUsage: (hosts, {by = 'project'}) =>
+              (usage[(scope(hosts), by)] = Completer<FleetUsage>()).future,
+        ),
+      ),
+    );
+    await tester.pump();
+    final original = audit.keys.single;
+    expect(original.split(','), unorderedEquals(['local', 'studio']));
+    tester.widget<Shell>(find.byType(Shell)).onHostScope!('studio');
+    await tester.pump();
+    final report = FleetUsage(
+      by: 'project',
+      readings: [HostReading(host: 'studio', at: now, failure: 'Offline')],
+    );
+    usage[('studio', 'project')]!.complete(report);
+    usage[('studio', 'role')]!.completeError(StateError('role read failed'));
+    await settle();
+    Overview overview() => tester.widget<Overview>(find.byType(Overview));
+    expect(overview().overview.usageByProject, same(report));
+    expect(overview().overview.usageByProject!.missing, ['studio']);
+    expect(overview().overview.usageByDay, isNull);
+
+    final latestAudit = FleetAudit(
+      readings: [
+        HostReading(host: 'studio', at: now, value: const <AuditEvent>[]),
+      ],
+    );
+    audit['studio']!.complete(latestAudit);
+    usage[('studio', 'day')]!.complete(const FleetUsage(by: 'day'));
+    audit[original]!.complete(const FleetAudit());
+    for (final by in ['project', 'day', 'role']) {
+      usage[(original, by)]!.complete(FleetUsage(by: by));
+    }
+    await settle();
+    expect(overview().overview.audit, same(latestAudit));
+    expect(overview().overview.usageByProject, same(report));
+    expect(overview().overview.usageByDay, isNotNull);
+    expect(overview().overview.usageByRole, isNull);
+  });
+
+  testWidgets('New work item on Factory floor opens New work item modal', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1200, 900);
@@ -1836,7 +2229,7 @@ void main() {
     }
     await tester.pump();
 
-    await tester.tap(find.text('New work order'));
+    await tester.tap(find.text('New work item'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -1844,11 +2237,11 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(Sheet),
-        matching: find.text('New work order'),
+        matching: find.text('New work item'),
       ),
       findsOneWidget,
     );
-    expect(find.text('Work order brief'), findsOneWidget);
+    expect(find.text('Work item brief'), findsOneWidget);
     expect(find.text('Review handoff'), findsOneWidget);
     expect(find.text('Start a new agent'), findsNothing);
     expect(find.text('Send'), findsNothing);
@@ -2117,5 +2510,98 @@ void main() {
       expect(asked, 0);
       expect(sessionReads, isNotEmpty);
     });
+  });
+
+  testWidgets('shell notification keeps the quiet rows', (tester) async {
+    final wired = await _pumpQuietStudio(tester);
+    final fixture = wired.fixture;
+    final studio = wired.studio;
+
+    Future<void> repump(Brightness brightness) async {
+      await tester.pumpWidget(EmberApp(brightness: brightness, home: studio));
+      await tester.pump();
+    }
+
+    Tabs viewTabs() => tester.widget<Tabs>(
+      find.descendant(
+        of: find.byType(FloorScreen),
+        matching: find.byType(Tabs),
+      ),
+    );
+
+    TelemetryBar inspectorTelemetry() =>
+        tester.widget<TelemetryBar>(find.byType(TelemetryBar));
+    FloorInspector inspector() =>
+        tester.widget<FloorInspector>(find.byType(FloorInspector));
+
+    /// The list holds one row per work item, and no item twice: two daemons can
+    /// hold work whose ids read the same, so the host is part of the identity.
+    void expectOneRowPerItem() {
+      final ids = _shellRows(tester);
+      expect(ids, hasLength(5));
+      expect(ids.toSet(), hasLength(5));
+    }
+
+    void expectHolds(Set<_ShellRowId> before) =>
+        expect(_shellRows(tester).toSet(), before);
+
+    void expectCurrentSelection({bool docked = true}) {
+      final floor = tester.widget<FloorScreen>(find.byType(FloorScreen));
+      final selected = floor.model.selectedOrder?.item.id;
+      expect(selected, isNotNull);
+      expect(
+        _shellRows(tester).where((row) => row.$2 == selected),
+        hasLength(1),
+      );
+      if (docked) {
+        expect(inspector().order.item.id, selected);
+      }
+    }
+
+    expectOneRowPerItem();
+    expectCurrentSelection();
+    final beforeNotice = _shellRows(tester).toSet();
+    final beforeTelemetry = inspectorTelemetry();
+    final beforeInspector = inspector();
+
+    await _sendQuietDelta(tester, fixture);
+
+    // The frame said nothing about this floor: its rows are the ones it had,
+    // and the chrome that does follow the read took it.
+    expectHolds(beforeNotice);
+    expect(inspectorTelemetry(), isNot(same(beforeTelemetry)));
+    expect(inspector(), isNot(same(beforeInspector)));
+    expectOneRowPerItem();
+    expectCurrentSelection();
+
+    final beforeQueue = _shellRows(tester).toSet();
+    final beforeQueueTelemetry = inspectorTelemetry();
+    final beforeQueueInspector = inspector();
+    // List, Timeline, Queue (floor-attention D1).
+    viewTabs().onChanged(2);
+    await tester.pump();
+    expect(find.byType(FloorList), findsNothing);
+    viewTabs().onChanged(0);
+    await tester.pump();
+
+    expectHolds(beforeQueue);
+    expect(inspectorTelemetry(), isNot(same(beforeQueueTelemetry)));
+    expect(inspector(), isNot(same(beforeQueueInspector)));
+    expectOneRowPerItem();
+    expectCurrentSelection();
+
+    final beforeTheme = _shellRows(tester).toSet();
+    await repump(Brightness.dark);
+    expectHolds(beforeTheme);
+    expectOneRowPerItem();
+    expectCurrentSelection();
+
+    tester.view.physicalSize = const Size(600, 900);
+    await repump(Brightness.dark);
+    expectHolds(beforeTheme);
+    expect(find.byType(TelemetryBar), findsNothing);
+    expect(find.byType(FloorInspector), findsNothing);
+    expectOneRowPerItem();
+    expectCurrentSelection(docked: false);
   });
 }

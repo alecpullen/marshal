@@ -22,7 +22,12 @@ type Watcher struct {
 	// deterministic readiness signal instead of sleeping. Production leaves it
 	// nil, and a nil hook does nothing.
 	ready func()
-	wg    sync.WaitGroup
+	// events, when set, replaces the fsnotify event channel Run selects on.
+	// Tests use it to close the channel and exercise the shutdown drain
+	// without depending on an inotify instance failing. Production leaves it
+	// nil and Run uses fsw.Events.
+	events <-chan fsnotify.Event
+	wg     sync.WaitGroup
 }
 
 func NewWatcher(root string, debounce time.Duration, run func(ctx context.Context) error, log *slog.Logger) *Watcher {
@@ -38,6 +43,14 @@ func NewWatcher(root string, debounce time.Duration, run func(ctx context.Contex
 func (w *Watcher) Name() string { return "index-watcher" }
 
 func (w *Watcher) Run(ctx context.Context) error {
+	// Drain in-flight indexing passes on every return path. Run can leave the
+	// event loop three ways — cancellation, a closed fsw.Events channel, a
+	// closed fsw.Errors channel — and the latter two return while a pass
+	// started moments earlier may still be writing to SQLite. Returning
+	// without joining it hands the caller a "watcher stopped" signal that is
+	// not true yet.
+	defer w.wg.Wait()
+
 	fsw, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
@@ -60,6 +73,14 @@ func (w *Watcher) Run(ctx context.Context) error {
 	// change violates this invariant, the defensive select below
 	// prevents a deadlock.
 	finished := make(chan struct{}, 1)
+
+	// events is the channel the loop selects on: production reads fsnotify's,
+	// a test may substitute its own so it can close it and prove Run drains an
+	// in-flight pass before returning.
+	events := (<-chan fsnotify.Event)(fsw.Events)
+	if w.events != nil {
+		events = w.events
+	}
 
 	fire := func() {
 		running = true
@@ -86,7 +107,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			w.wg.Wait()
 			return nil
-		case ev, ok := <-fsw.Events:
+		case ev, ok := <-events:
 			if !ok {
 				return nil
 			}

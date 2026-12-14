@@ -258,6 +258,17 @@ class UsageModel extends SectionModel<UsageRow> {
             ('Total', bytes(disk.total)),
             ('Budget', '${disk.budgetMB} MB'),
             ('Measured', disk.measuredAt),
+            // The factory's share of the working trees, and the floor that
+            // holds its workers back (multi-host factory design H8). A host
+            // that cannot measure its own free space reports no free figure
+            // rather than a zero one, so the row never claims a floor it is
+            // not keeping.
+            ('Factory checkouts', bytes(disk.factoryLive)),
+            ('Awaiting retirement', bytes(disk.factoryAwaiting)),
+            if (disk.freeKnown)
+              ('Free', '${bytes(disk.free)} above a ${bytes(disk.floor)} floor')
+            else
+              ('Free', 'not measurable on this host'),
             if (_pruned != null)
               (
                 'Last prune',

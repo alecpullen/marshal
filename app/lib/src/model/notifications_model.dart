@@ -47,6 +47,17 @@ const notifyEventChoices = <NotifyEventChoice>[
   NotifyEventChoice(NotifyEvent.notifyEventNetworkBlock, 'Request blocked'),
 ];
 
+/// A failure the person made, in words: a destination with no events.
+@immutable
+class NotifyValueError implements Exception {
+  const NotifyValueError(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// Whether the bridge holds a signing secret for a destination's reference.
 ///
 /// The Studio shows only this: a reference names a value that has no route out
@@ -128,8 +139,9 @@ class NotifyRow {
   final String id;
   final String url;
 
-  /// The event filters the destination is subscribed to, as wire text. Empty
-  /// subscribes to every event.
+  /// The event filters the destination is subscribed to, as wire text. An
+  /// empty list subscribes to nothing: the bridge posts only the kinds a
+  /// destination names, which [eventsLabel] says in words.
   final List<String> events;
 
   /// The `vault:` reference a signing secret is read from, if any.
@@ -180,7 +192,7 @@ class NotifyRow {
   /// The event filters, in words. An empty list is not "every event": the
   /// bridge posts only the kinds a destination names, so nothing is sent.
   String get eventsLabel => events.isEmpty
-      ? 'No event'
+      ? 'No events: nothing is sent'
       : [
           for (final choice in notifyEventChoices)
             if (events.contains(choice.wire)) choice.label,
@@ -514,6 +526,14 @@ class NotificationsModel extends SectionModel<NotifyRow> {
   /// revision it read.
   @override
   Future<NotifyRow> persist(NotifyRow item) async {
+    // The bridge posts only the events a destination names, so a destination
+    // naming none would be stored and never used. Refusing the save says what
+    // the row shows, before anything is written.
+    if (item.events.isEmpty) {
+      throw const NotifyValueError(
+        'Choose at least one event, or remove the webhook.',
+      );
+    }
     final client = _client;
     if (client == null) return item;
     final next = _wireListWith(item);

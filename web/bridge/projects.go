@@ -455,12 +455,17 @@ func (s *Server) getProjectSettings(w http.ResponseWriter, r *http.Request) {
 
 // settingsIfMatch reads the ETag a conditional settings write names. A missing
 // header is the legacy unconditional write. The tag is opaque to clients, but
-// it has exactly one form — the quoted tag a GET returns — so a wildcard, a
-// list, an unquoted value or anything else is a malformed request (400), not a
-// conflict: the bridge cannot compare a version it never emitted. Hex digits
-// in upper case are still a well-formed tag, so they are compared rather than
-// rejected; they simply never equal the lower-case tag the bridge emits, which
-// makes such a write a conflict (412), not a malformed request.
+// it has one form: the tag a GET returns. That tag arrives weak when the
+// response was compressed — apigzip prefixes the strong tag with `W/` when it
+// gzips the body — and a client writes with exactly what its own read
+// returned, so the weak prefix is stripped and the opaque tag compared: the
+// prefix says how the bytes travelled, not which version they are. A
+// wildcard, a list, an unquoted value or anything else is a malformed request
+// (400), not a conflict: the bridge cannot compare a version it never
+// emitted. Hex digits in upper case are still a well-formed tag, so they are
+// compared rather than rejected; they simply never equal the lower-case tag
+// the bridge emits, which makes such a write a conflict (412), not a
+// malformed request.
 func settingsIfMatch(r *http.Request) (string, bool, error) {
 	values := r.Header.Values("If-Match")
 	if len(values) == 0 {
@@ -469,7 +474,7 @@ func settingsIfMatch(r *http.Request) (string, bool, error) {
 	if len(values) > 1 {
 		return "", false, fmt.Errorf("%w: If-Match must name exactly one ETag", errInvalidProjectSettings)
 	}
-	tag := values[0]
+	tag := strings.TrimPrefix(values[0], "W/")
 	if len(tag) != 66 || tag[0] != '"' || tag[65] != '"' {
 		return "", false, fmt.Errorf("%w: If-Match must be one quoted ETag", errInvalidProjectSettings)
 	}

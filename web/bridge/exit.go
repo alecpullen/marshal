@@ -200,13 +200,18 @@ func (f *Fleet) credentialForAgent(ctx context.Context, a Agent) (Credential, er
 // It returns errNoForge when the repo has no forge declared or its
 // credential cannot make HTTP API calls — the documented degradation
 // path, not an error worth logging.
+//
+// A failure that is not that path says which of the two it was, because the
+// two have different answers: a credential that cannot be resolved is
+// errForgeCredential, and an entry this bridge cannot build a forge from is
+// errForgeEntry. Both keep the cause reachable through errors.Is.
 func (f *Fleet) forgeFor(ctx context.Context, repo Repo) (Forge, Credential, error) {
 	if repo.Forge == "" {
 		return nil, Credential{}, errNoForge
 	}
 	cred, err := f.creds.Resolve(ctx, repo.OwnerID, repo.CredRef)
 	if err != nil {
-		return nil, Credential{}, err
+		return nil, Credential{}, fmt.Errorf("%w: %w", errForgeCredential, err)
 	}
 	if cred.Kind != "pat" {
 		return nil, Credential{}, errNoForge
@@ -217,7 +222,7 @@ func (f *Fleet) forgeFor(ctx context.Context, repo Repo) (Forge, Credential, err
 	}
 	forge, err := build(repo, forgeHTTPClient)
 	if err != nil {
-		return nil, Credential{}, err
+		return nil, Credential{}, fmt.Errorf("%w: %w", errForgeEntry, err)
 	}
 	return forge, cred, nil
 }

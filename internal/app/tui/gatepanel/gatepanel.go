@@ -242,8 +242,13 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// title names the asking task so the question has a subject.
+// title names the asking task so the question has a subject. A branch-level
+// gate is reported as task 0 — it resumes at the final branch review rather
+// than at any plan task — so it is named for the review, not as "Task 0".
 func (p *Panel) title() string {
+	if p.gate.TaskN == 0 {
+		return "Branch review needs an answer"
+	}
 	if p.gate.TaskTitle != "" {
 		return fmt.Sprintf("Task %d needs an answer — %s", p.gate.TaskN, p.gate.TaskTitle)
 	}

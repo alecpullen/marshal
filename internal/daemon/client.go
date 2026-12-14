@@ -32,9 +32,11 @@ const (
 	daemonRestartPath = "/api/daemon/restart"
 	daemonHostsPath   = "/api/daemon/hosts"
 	// The durable restart's own mutations: peer-only socket routes the daemon
-	// serves and the network listener never does (plan 5 task 1).
-	drainStartPath    = "/api/daemon/drain/start"
-	drainWithdrawPath = "/api/daemon/drain/withdraw"
+	// serves and the network listener never does (plan 5 task 1). A supersede
+	// retargets a waiting operation at the pair the daemon has staged (R7).
+	drainStartPath     = "/api/daemon/drain/start"
+	drainWithdrawPath  = "/api/daemon/drain/withdraw"
+	drainSupersedePath = "/api/daemon/drain/supersede"
 
 	// mcpPath is the bridge's MCP endpoint. It authenticates per client with
 	// that client's own credential rather than with the daemon's identity, so
@@ -1075,6 +1077,23 @@ func (c *Client) WithdrawDrain(ctx context.Context, instanceID, drainID string) 
 		InstanceID string `json:"instanceId"`
 		DrainID    string `json:"drainId"`
 	}{InstanceID: instanceID, DrainID: drainID})
+}
+
+// SupersedeDrain retargets the waiting operation drainID at targetID, the pair
+// the daemon has staged, in one durable commit, and answers the operation it
+// holds.
+//
+// It is how a second staged build replaces the one a waiting drain was requested
+// for, without withdrawing and asking again: the operation keeps its identity,
+// every gate stays closed across the commit, and nobody's work is touched (R7).
+// The daemon takes the pair's bytes from its own catalog, so the caller names the
+// staged pair's identity and not a path.
+func (c *Client) SupersedeDrain(ctx context.Context, instanceID, drainID, targetID string) (DrainStatus, error) {
+	return c.drain(ctx, drainSupersedePath, instanceID, 0, struct {
+		InstanceID string `json:"instanceId"`
+		DrainID    string `json:"drainId"`
+		TargetID   string `json:"targetId"`
+	}{InstanceID: instanceID, DrainID: drainID, TargetID: targetID})
 }
 
 // drain issues one drain mutation. observed is carried as If-Match when it is

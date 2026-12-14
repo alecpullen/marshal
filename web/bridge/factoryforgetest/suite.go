@@ -85,6 +85,10 @@ type Server interface {
 	Merge(number int, applied, ambiguous bool)
 	// Merged reports whether the server holds the pull request as merged.
 	Merged(number int) bool
+	// Branch reports whether the server still holds a branch. Opening a pull
+	// request gives the server its head branch, so a delete has something to
+	// remove.
+	Branch(name string) bool
 }
 
 // CheckKinds is optional: a server whose forge has no check runs says which
@@ -153,6 +157,7 @@ func Run(t *testing.T, s Suite) {
 		{"retargets a pull request", retarget},
 		{"refuses a merge at a moved head", mergeMovedHead},
 		{"reports an ambiguous merge as uncertain", mergeAmbiguous},
+		{"deletes a branch it is asked to delete", deleteBranch},
 		{"refuses a pagination cycle", paginationCycle},
 		{"refuses what it does not implement", unsupportedRefused},
 	} {
@@ -306,6 +311,23 @@ func ciTruncated(t *testing.T, s Suite) {
 	)
 	s.Server.Truncate("head-1", true)
 
+	// The control: the same evidence served whole must read complete. Without
+	// it a forge whose read fails for an unrelated reason — a credential it
+	// cannot resolve, a transport error — would satisfy this behaviour by
+	// erroring, and nothing would be held.
+	healthy := func() {
+		t.Helper()
+		s.Server.Truncate("head-1", false)
+		whole, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
+		if err != nil {
+			t.Fatalf("the evidence the server serves whole was refused: %v", err)
+		}
+		if !whole.Complete {
+			t.Fatalf("the evidence the server serves whole is not complete: %+v", whole.Checks)
+		}
+		s.Server.Truncate("head-1", true)
+	}
+	healthy()
 	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
 	if err == nil && ci.Complete {
 		t.Fatalf("truncated evidence read as complete: %+v", ci.Checks)
@@ -473,6 +495,36 @@ func mergeAmbiguous(t *testing.T, s Suite) {
 	}
 }
 
+// deleteBranch: a branch the forge is asked to remove is gone afterwards, and a
+// forge without the capability says so rather than reporting a delete it did
+// not make. The integration branch a stack no longer stands on is retired this
+// way (spec §4.5).
+func deleteBranch(t *testing.T, s Suite) {
+	deleter, err := bridge.FactoryBranchDeleterFor(s.Forge)
+	if err != nil {
+		if !errors.Is(err, bridge.ErrFactoryBranchDeleteUnsupported) {
+			t.Fatalf("a forge without branch delete answered %v, want the unsupported error", err)
+		}
+		t.Skip("this forge does not delete branches; the suite records that as its capability")
+	}
+	const branch = "marshal/factory/item"
+	s.Server.Open(branch, "main", "head-1")
+	if !s.Server.Branch(branch) {
+		t.Fatal("the server does not hold the branch the pull request was opened from")
+	}
+	if err := deleter.DeleteFactoryBranch(context.Background(), s.Repo, branch, s.Cred); err != nil {
+		t.Fatalf("delete the branch: %v", err)
+	}
+	if s.Server.Branch(branch) {
+		t.Fatal("the forge reported a delete the server did not make")
+	}
+	// A branch the server no longer holds is the wanted state, not a failure:
+	// the caller only needs it gone.
+	if err := deleter.DeleteFactoryBranch(context.Background(), s.Repo, branch, s.Cred); err != nil {
+		t.Fatalf("delete a branch the server no longer holds: %v", err)
+	}
+}
+
 // paginationCycle: a set of pages that points back at one it already served is
 // refused, so a reading loop cannot become a reading hang.
 func paginationCycle(t *testing.T, s Suite) {
@@ -480,6 +532,18 @@ func paginationCycle(t *testing.T, s Suite) {
 	s.Server.Open("marshal/factory/item", "main", "head-1")
 	kind := servedKinds(s)[0]
 	s.Server.Checks("head-1", Check{Kind: kind, Name: "build", AppID: checkAppID(kind), Status: "completed", Conclusion: "success"})
+
+	// The control: the same read with no cycle answers complete, so a forge
+	// whose read fails for an unrelated reason cannot satisfy the behaviour
+	// below by erroring.
+	s.Server.CyclePagination(false)
+	whole, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
+	if err != nil {
+		t.Fatalf("the evidence the server serves in one page was refused: %v", err)
+	}
+	if !whole.Complete {
+		t.Fatalf("the evidence the server serves in one page is not complete: %+v", whole.Checks)
+	}
 	s.Server.CyclePagination(true)
 
 	ci, err := forge.ObserveFactoryCI(context.Background(), s.Repo, "head-1", s.Cred)
@@ -503,6 +567,8 @@ func unsupportedRefused(t *testing.T, s Suite) {
 			_, err = bridge.FactoryPRDescriptionFor(s.Forge)
 		case bridge.FactoryOperationRetarget:
 			_, err = bridge.FactoryPRBaseFor(s.Forge)
+		case bridge.FactoryOperationDeleteBranch:
+			_, err = bridge.FactoryBranchDeleterFor(s.Forge)
 		case bridge.FactoryOperationMerge, bridge.FactoryOperationMergeHeadGuard:
 			_, err = bridge.FactoryPRMergerFor(s.Forge)
 		default:

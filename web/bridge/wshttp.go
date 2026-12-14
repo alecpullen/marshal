@@ -466,7 +466,10 @@ func (s *Server) listWorkspaceBuilds(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) workspaceBuildEvents(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	n, err := strconv.Atoi(r.PathValue("n"))
+	build := r.PathValue("n")
+	r, cleanup := s.streamRequest(r)
+	defer cleanup()
+	n, err := strconv.Atoi(build)
 	if err != nil || n < 1 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "build number must be a positive integer"})
 		return

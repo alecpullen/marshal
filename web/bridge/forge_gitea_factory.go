@@ -70,7 +70,7 @@ var (
 	_ FactoryForgeCapabilities = (*giteaForge)(nil)
 	_ FactoryPRDescription     = (*giteaForge)(nil)
 	_ FactoryPRBaseSetter      = (*giteaForge)(nil)
-	_ factoryBranchDeleter     = (*giteaForge)(nil)
+	_ FactoryBranchDeleter     = (*giteaForge)(nil)
 	_ FactoryPRMerger          = (*giteaForge)(nil)
 	_ FactoryConflictConfirmer = (*giteaForge)(nil)
 )

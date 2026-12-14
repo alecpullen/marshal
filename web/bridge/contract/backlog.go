@@ -37,10 +37,10 @@ type BacklogLink struct {
 	Title string `json:"title,omitempty"`
 }
 
-// BacklogSource is who asked for an entry: the person, or an MCP client by its
-// id.
+// BacklogSource is who asked for an entry: the person, an MCP client by its
+// id, or the bridge itself for an entry it filed from a review finding.
 type BacklogSource struct {
-	Kind     string `json:"kind"` // person | client
+	Kind     string `json:"kind"` // person | client | factory
 	ClientID string `json:"clientId,omitempty"`
 }
 

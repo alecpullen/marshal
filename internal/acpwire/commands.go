@@ -9,9 +9,11 @@ const (
 	CommandKindPrompt   = "prompt"
 )
 
-// CommandInfo is one entry in the session/command_list result. Name to Kind
-// are what ACP reports today. Hidden, TUIOnly, HasHandler and PromptBody are
-// what a client's dispatch reads (plan 6); ACP leaves them unset until P3.
+// CommandInfo is one entry in the session/command_list result. ACP reports
+// every field from the session's registry entry (commands.Info): a client
+// outside the terminal offers these commands, so it needs the body of a prompt
+// command as much as its name. A command the agent runs itself is reported as
+// headless whatever its registry entry says.
 type CommandInfo struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`

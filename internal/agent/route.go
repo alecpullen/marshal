@@ -500,11 +500,42 @@ func markCacheAnchor(messages []schema.ChatMessage) {
 	}
 }
 
+// resetContextPackWire forgets the tracked context-pack message so a caller that
+// rebuilds the wire from scratch can insert a fresh one. It clears the ABSENT
+// freeze with it: the rebuilt wire has not been sent, so whether it carries a
+// pack message is decided by that wire's own render, not by the discarded one.
+func (r *Runner) resetContextPackWire() {
+	r.contextPackMsgIndex = -1
+	r.packFrozenAbsent = false
+}
+
+// freezeContextPackMessage records that the wire's context-pack message — or its
+// deliberate absence, when the pack rendered no message — is now part of the
+// prefix the provider has cached, so nothing may insert or rewrite it for the
+// rest of the turn.
+func (r *Runner) freezeContextPackMessage() {
+	r.packFrozenForTurn = true
+	r.packFrozenAbsent = r.contextPackMsgIndex < 0
+}
+
 // setContextPackMessage ensures messages contains exactly one up-to-date
 // context-pack message, replacing the one tracked at r.contextPackMsgIndex.
 // It updates r.contextPackMsgIndex to the message's final index. Callers that
 // rebuild messages from scratch must reset r.contextPackMsgIndex to -1 first.
 func (r *Runner) setContextPackMessage(messages []schema.ChatMessage, pack contextpack.Pack) []schema.ChatMessage {
+	// The rendered message is frozen once the turn has sent it: a steering pin
+	// arriving later must not rewrite bytes the provider already cached. The
+	// pin still applies to the pack, so the NEXT turn's prefix carries it.
+	//
+	// The freeze covers the absent case too. A turn whose pack was empty when
+	// its first request went out has no tracked message (its index is -1), but
+	// its prefix is frozen just the same: inserting a pack message at index 1
+	// now would shift every byte after it.
+	if r.packFrozenForTurn {
+		if r.packFrozenAbsent || (r.contextPackMsgIndex >= 0 && r.contextPackMsgIndex < len(messages)) {
+			return messages
+		}
+	}
 	msg, ok := BuildContextPackMessage(pack)
 	if !ok {
 		// Empty pack: remove the tracked message if it still exists. An

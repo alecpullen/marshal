@@ -44,7 +44,12 @@
     "work": 209715200,
     "total": 943718400,
     "measuredAt": "2026-11-17T04:00:00Z",
-    "budgetMB": 4096
+    "budgetMB": 4096,
+    "factoryLive": 419430400,
+    "factoryAwaiting": 104857600,
+    "floor": 5368709120,
+    "free": 21474836480,
+    "freeKnown": true
   },
   "PruneResult": {
     "reclaimed": 1048576,

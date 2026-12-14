@@ -43,6 +43,9 @@ var usingWorktreesSkill []byte
 //go:embed builtin/progress-reporting.md
 var progressReportingSkill []byte
 
+//go:embed builtin/factory-authoring.md
+var factoryAuthoringSkill []byte
+
 // builtInSources is the embedded skill files by name. The name doubles as the
 // built-in source's own identity for the entry.
 func builtInSources() map[string][]byte {
@@ -60,6 +63,7 @@ func builtInSources() map[string][]byte {
 		"postmortem":                     postmortemSkill,
 		"using-worktrees":                usingWorktreesSkill,
 		"progress-reporting":             progressReportingSkill,
+		"factory-authoring":              factoryAuthoringSkill,
 	}
 }
 

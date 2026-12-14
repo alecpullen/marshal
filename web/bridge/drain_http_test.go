@@ -473,7 +473,7 @@ func TestDrainSocket(t *testing.T) {
 		if slices.Contains(info.Capabilities, CapabilityDurableRestartDrain) {
 			t.Fatalf("capabilities = %v, want no %q", info.Capabilities, CapabilityDurableRestartDrain)
 		}
-		for _, path := range []string{daemonDrainStartPath, daemonDrainWithdrawPath} {
+		for _, path := range []string{daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath} {
 			body, err := json.Marshal(map[string]string{"instanceId": info.InstanceID, "targetId": "pair-1", "drainId": "op-1"})
 			if err != nil {
 				t.Fatal(err)
@@ -485,6 +485,61 @@ func TestDrainSocket(t *testing.T) {
 			if rec.Code != http.StatusNotImplemented {
 				t.Errorf("%s = %d, body = %s, want 501", path, rec.Code, rec.Body.String())
 			}
+		}
+	})
+
+	t.Run("a waiting drain is superseded at the staged pair", func(t *testing.T) {
+		x := newDrainSocketFixture(t)
+
+		started := decodeDrainAnswer(t, x.start(x.pair.ID, 0))
+		if started.Error != "" {
+			t.Fatalf("start refused: %s", started.Error)
+		}
+		// A newer build is staged while the operation waits, and the operator
+		// retargets it rather than withdrawing and asking again.
+		second := x.stage("0.9.3")
+		rec := x.drainRequest(daemonDrainSupersedePath, map[string]string{
+			"instanceId": x.instance,
+			"drainId":    started.Drain.OperationID,
+			"targetId":   second.ID,
+		}, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("supersede = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		answer := decodeDrainAnswer(t, rec)
+		if answer.Error != "" {
+			t.Fatalf("supersede refused: %s", answer.Error)
+		}
+		if answer.Drain.OperationID != started.Drain.OperationID {
+			t.Fatalf("supersede recorded operation %q, want the waiting one %q",
+				answer.Drain.OperationID, started.Drain.OperationID)
+		}
+		if answer.Drain.Target == nil || answer.Drain.Target.ID != second.ID {
+			t.Fatalf("target = %+v, want the staged pair %q", answer.Drain.Target, second.ID)
+		}
+		if answer.Drain.Phase != contract.DrainPhaseInstalling && answer.Drain.Phase != contract.DrainPhaseDraining {
+			t.Fatalf("phase = %q, want the operation still waiting", answer.Drain.Phase)
+		}
+
+		// A pair this daemon did not stage is refused, and the record keeps the
+		// pair it has.
+		refused := x.drainRequest(daemonDrainSupersedePath, map[string]string{
+			"instanceId": x.instance,
+			"drainId":    started.Drain.OperationID,
+			"targetId":   "pair-not-staged",
+		}, "")
+		if refused.Code != http.StatusConflict {
+			t.Fatalf("supersede to an unstaged pair = %d, body = %s, want 409", refused.Code, refused.Body.String())
+		}
+		if got := decodeDrainAnswer(t, refused).Drain.Target; got == nil || got.ID != second.ID {
+			t.Fatalf("a refused supersede changed the target to %+v", got)
+		}
+
+		// The route is the socket's own: the network listener answers 404, for
+		// the same reason the other two mutations are not served there.
+		if web := doReq(t, x.srv, http.MethodPost, daemonDrainSupersedePath,
+			map[string]string{"instanceId": x.instance, "drainId": started.Drain.OperationID, "targetId": second.ID}, nil); web.Code != http.StatusNotFound {
+			t.Fatalf("web %s = %d, want 404: a drain is the daemon owner's decision", daemonDrainSupersedePath, web.Code)
 		}
 	})
 }

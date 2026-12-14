@@ -692,13 +692,50 @@ cleanup_scratch() {
 }
 trap cleanup_scratch EXIT
 
+# checkout_version prints the version the binaries this run builds report: the
+# same string buildinfo derives for an unstamped build — dev+ and the first 12
+# hex characters of the commit, with +dirty for a modified tree.
+#
+# It is computed here, with git run in the checkout being built, because Go's
+# own version-control stamping looks for the *enclosing repository*: a build
+# from a worktree (`.marshal/worktrees/deploy-main`) stamps the main checkout's
+# commit and modified state, not the worktree's. `go build -ldflags -X
+# main.version=…` is the same variable a release stamps (.goreleaser.yaml), and
+# buildinfo.Version prefers it, so passing it here makes the pair report the
+# commit it was actually built from.
+#
+# Without git, or outside a repository, nothing prints and the build is exactly
+# what it was: Go's own stamps, however they resolve.
+checkout_version() {
+	local commit dirty
+	command -v git >/dev/null 2>&1 || return 0
+	commit=$(git -C "$repo_root" rev-parse HEAD 2>/dev/null) || return 0
+	commit=$(printf '%s' "$commit" | cut -c1-12)
+	[ -n "$commit" ] || return 0
+	dirty=""
+	if [ -n "$(git -C "$repo_root" status --porcelain 2>/dev/null)" ]; then
+		dirty="+dirty"
+	fi
+	printf 'dev+%s%s\n' "$commit" "$dirty"
+}
+
+# build_ldflags is the -ldflags argument both builds pass, empty when this
+# checkout has no version to stamp.
+build_ldflags=""
+if [ "$build" -eq 1 ]; then
+	version_stamp=$(checkout_version)
+	if [ -n "$version_stamp" ]; then
+		build_ldflags="-X main.version=$version_stamp"
+	fi
+fi
+
 if [ "$build" -eq 1 ] && [ "$mode" = staged ]; then
 	# Outside every watched path, so a compile that is still running can never
 	# be exec'd by a service restart, and a failed build leaves the running
 	# generation exactly as it was.
 	scratch=$(mktemp -d "${TMPDIR:-/tmp}/dev-daemon-stage.XXXXXX")
 	echo "building marshal and webbridge into $scratch"
-	CGO_ENABLED=1 go build -o "$scratch" ./cmd/marshal ./cmd/webbridge
+	CGO_ENABLED=1 go build ${build_ldflags:+-ldflags "$build_ldflags"} -o "$scratch" ./cmd/marshal ./cmd/webbridge
 	version=$("$scratch/marshal" --version)
 	version=${version#marshal }
 	echo "built marshal ${version%% *}"
@@ -710,7 +747,7 @@ elif [ "$build" -eq 1 ]; then
 	# watched artifact yet: this is the first install, and it may publish in
 	# place exactly as it always has.
 	echo "building marshal and webbridge"
-	CGO_ENABLED=1 go build -o . ./cmd/marshal ./cmd/webbridge
+	CGO_ENABLED=1 go build ${build_ldflags:+-ldflags "$build_ldflags"} -o . ./cmd/marshal ./cmd/webbridge
 	version=$(./marshal --version)
 	version=${version#marshal }
 	echo "built marshal ${version%% *}"

@@ -389,9 +389,11 @@ expect_live_changed() {
 # write_marshal renders the fake marshal. The stamp is what tells the old
 # binary in the checkout apart from one the fake `go` just built: the fake
 # records every call with the stamp of the binary that made it, so a case can
-# check which location served the probe, the stage and the drain.
+# check which location served the probe, the stage and the drain. The version
+# defaults to dev+<stamp>, which is what a build without a -ldflags stamp
+# reports; the fake `go` overrides it from the -ldflags it is given.
 write_marshal() {
-	sed "s|@STAMP@|$2|g" "$root/marshal.tmpl" >"$1"
+	sed -e "s|@STAMP@|$2|g" -e "s|@VERSION@|${3:-dev+$2}|g" "$root/marshal.tmpl" >"$1"
 	chmod +x "$1"
 }
 
@@ -401,6 +403,7 @@ init_tools() {
 #!/bin/sh
 # fake marshal for scripts/dev-daemon-drain_test.sh; build stamp @STAMP@
 stamp='@STAMP@'
+version='@VERSION@'
 state=${FAKE_STATE:?}
 log=${FAKE_LOG:?}
 printf 'marshal %s %s\n' "$stamp" "$*" >>"$log/marshal.log"
@@ -412,7 +415,7 @@ done
 
 case ${1:-} in
 --version)
-	printf 'marshal dev+%s\n' "$stamp"
+	printf 'marshal %s\n' "$version"
 	exit 0
 	;;
 daemon)
@@ -656,9 +659,11 @@ if [ -f "$state/go_fail" ]; then
 	exit 1
 fi
 out=.
+ldflags=""
 prev=""
 for arg in "$@"; do
 	if [ "$prev" = "-o" ]; then out=$arg; fi
+	if [ "$prev" = "-ldflags" ]; then ldflags=$arg; fi
 	prev=$arg
 done
 if [ "$out" = "." ]; then out=$(pwd -P); fi
@@ -666,14 +671,73 @@ n=$(cat "$state/builds" 2>/dev/null || echo 0)
 n=$((n + 1))
 printf '%s\n' "$n" >"$state/builds"
 stamp="built-$n"
+# The -ldflags a release stamps, so the fake binary reports the version the
+# helper computed: -X main.version=dev+<12 hex>[+dirty]. Without one the
+# version is dev+<build stamp>, which is what the helper printed before it
+# stamped anything of its own.
+version="dev+$stamp"
+case $ldflags in
+*main.version=*)
+	version=${ldflags#*main.version=}
+	version=${version%% *}
+	;;
+esac
+printf 'ldflags %s\n' "$ldflags" >>"$log/go.log"
 mkdir -p "$out"
-sed "s|@STAMP@|$stamp|g" "$FAKE_MARSHAL_TEMPLATE" >"$out/marshal"
+sed -e "s|@STAMP@|$stamp|g" -e "s|@VERSION@|$version|g" "$FAKE_MARSHAL_TEMPLATE" >"$out/marshal"
 chmod +x "$out/marshal"
 printf 'built webbridge %s\n' "$stamp" >"$out/webbridge"
 chmod +x "$out/webbridge"
 printf 'built %s stamp %s cksum %s\n' "$out/marshal" "$stamp" "$(cksum <"$out/marshal" | awk '{print $1 "-" $2}')" >>"$log/go.log"
 exit 0
 GO
+
+	# git answers for the nearest ancestor holding a .fake-git-HEAD, so a
+	# checkout nested inside another one has a commit of its own and a case can
+	# tell the two apart. A directory with no .fake-git-HEAD above it is not a
+	# repository, which is the fixture's default: nothing is stamped, and the
+	# build reports what it reported before this stamping existed.
+	cat >"$root/bin/git" <<'GIT'
+#!/bin/sh
+log=${FAKE_LOG:?}
+printf 'git %s\n' "$*" >>"$log/git.log"
+dir=$(pwd -P)
+prev=""
+for arg in "$@"; do
+	if [ "$prev" = "-C" ]; then dir=$arg; fi
+	prev=$arg
+done
+marker=""
+while :; do
+	if [ -f "$dir/.fake-git-HEAD" ]; then
+		marker=$dir
+		break
+	fi
+	if [ "$dir" = "/" ]; then
+		break
+	fi
+	dir=$(dirname "$dir")
+done
+if [ -z "$marker" ]; then
+	printf 'fatal: not a git repository (or any of the parent directories): .git\n' >&2
+	exit 128
+fi
+case "$*" in
+*"rev-parse HEAD"*)
+	cat "$marker/.fake-git-HEAD"
+	;;
+*"status --porcelain"*)
+	if [ -f "$marker/.fake-git-dirty" ]; then
+		printf ' M modified.go\n'
+	fi
+	;;
+*)
+	printf 'fake git: unsupported call: %s\n' "$*" >&2
+	exit 2
+	;;
+esac
+exit 0
+GIT
 
 	cat >"$root/bin/podman" <<'RUNTIME'
 #!/bin/sh
@@ -1260,12 +1324,70 @@ case_studio_served_unknown() {
 	finish_case
 }
 
+# write_nested_worktree makes this fixture a worktree nested inside another
+# checkout: the enclosing checkout has a commit of its own and a modified tree,
+# and the checkout this run builds in has a different commit and a clean one.
+# The fake git answers for the nearest of the two, so a version that names the
+# enclosing checkout's commit — or adds its +dirty — is one read from the
+# repository that encloses the tree rather than from the tree being built.
+write_nested_worktree() {
+	printf 'fedcba9876543210fedcba9876543210fedcba98\n' >"$work/repo/.fake-git-HEAD"
+	printf '0123456789abcdef0123456789abcdef01234567\n' >"$work/.fake-git-HEAD"
+	: >"$work/.fake-git-dirty"
+}
+
+# expect_worktree_version pins the version the helper printed: the worktree's
+# own commit, without the enclosing checkout's commit or its dirty state.
+expect_worktree_version() {
+	expect_out 'built marshal dev+fedcba987654'
+	expect_log "$work/log/git.log" 'rev-parse HEAD'
+	if grep -q 'dev+0123456789ab' "$work/out.txt" "$work/log/go.log"; then
+		fail 'the build was stamped with the enclosing checkout'"'"'s commit'
+	fi
+	if grep -q '+dirty' "$work/out.txt" "$work/log/go.log"; then
+		fail 'the build was stamped with the enclosing checkout'"'"'s dirty state'
+	fi
+}
+
+# case_worktree_version is a deploy from a worktree nested inside another
+# checkout. The staged pair is built into a scratch directory, and both binaries
+# are stamped from the worktree's own commit through the variable a release
+# uses — so the pair reports the commit it was built from, not the main
+# checkout's.
+case_worktree_version() {
+	begin worktree-version
+	install_unit
+	write_status true true true '["durableRestartDrain"]'
+	write_nested_worktree
+	run_helper --no-restart
+	expect_rc_zero
+	expect_worktree_version
+	if ! grep -q 'ldflags -X main.version=dev+fedcba987654' "$work/log/go.log"; then
+		fail "the build was not given the version stamp: $(grep '^ldflags' "$work/log/go.log" | tr '\n' ';')"
+	fi
+	finish_case
+}
+
+# case_version_in_place is the same stamp on the first install's in-place build:
+# a host with no unit has no scratch directory, and its binaries report the same
+# commit the checkout is on.
+case_version_in_place() {
+	begin version-in-place
+	write_status false false false '[]'
+	write_nested_worktree
+	run_helper --no-restart
+	expect_rc_zero
+	expect_log "$work/log/go.log" "built $work/repo/marshal"
+	expect_worktree_version
+	finish_case
+}
+
 # all_cases lists every case in the order a bare run uses. A case named on the
 # command line runs alone, plus any supporting case it names in needs_<case>.
 all_cases='offline-installed offline-install-options unsupported failed-build
 replaced-target scratch-removed no-build no-restart install-live dev-image studio-only
 studio-only-offline studio-published studio-served-unknown busy supersede bootstrap
-named-instance legacy-adoption'
+named-instance legacy-adoption worktree-version version-in-place'
 
 # needs_of prints the cases a scenario builds on: `legacy-adoption` needs
 # nothing, and the variable exists so a scenario that does can say so.

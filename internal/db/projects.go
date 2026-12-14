@@ -15,14 +15,20 @@ type Project struct {
 	UpdatedAt time.Time
 }
 
+// ErrProjectNotFound reports that no project row matched a lookup. A caller
+// can tell "nothing recorded yet" from a database that failed to read by
+// wrapping it with errors.Is.
+var ErrProjectNotFound = errors.New("project not found")
+
 // scanProject scans a single project row and parses its timestamps.
-// notFound is the error text returned when no row exists.
+// notFound names the row that was looked for when no row exists; the error
+// wraps ErrProjectNotFound so a caller can distinguish it from a read failure.
 func scanProject(row *sql.Row, notFound string) (Project, error) {
 	var p Project
 	var createdAt, updatedAt string
 	if err := row.Scan(&p.ID, &p.RootPath, &p.Name, &createdAt, &updatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return Project{}, errors.New(notFound)
+			return Project{}, fmt.Errorf("%w: %s", ErrProjectNotFound, notFound)
 		}
 		return Project{}, fmt.Errorf("load project: %w", err)
 	}

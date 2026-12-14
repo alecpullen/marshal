@@ -101,7 +101,14 @@ func (f *skillFetcher) httpClient() *http.Client {
 // and bodies larger than maxBytes.
 func (f *skillFetcher) fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+	// Scheme comparison is case-insensitive: RFC 3986 makes the scheme
+	// case-insensitive, and "HTTPS://…" is a valid URL that must not be
+	// rejected as "only http(s) allowed".
+	scheme := ""
+	if err == nil {
+		scheme = strings.ToLower(parsed.Scheme)
+	}
+	if err != nil || (scheme != "http" && scheme != "https") {
 		return nil, fmt.Errorf("only http(s) URLs are allowed")
 	}
 	if f.ssrfCheck(parsed) {

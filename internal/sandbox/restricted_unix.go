@@ -5,10 +5,12 @@ package sandbox
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -43,27 +45,68 @@ func ulimitBlockSize() int {
 	return 512
 }
 
-// clampUlimit clamps a ulimit value to at least 1 and at most the system
-// hard limit for RLIMIT_NOFILE. Values outside this range are clamped and a
-// warning is logged. RLIMIT_NOFILE is used as a conservative upper bound for
-// all ulimit types: a value above the max FD limit is almost certainly a
-// misconfiguration (TOOLS-MIN-F20).
-func clampUlimit(val int, name string) int {
+// rlimitUnlimited is the threshold above which a resource's hard limit is
+// treated as unlimited. It covers both RLIM_INFINITY (^uint64(0) on Linux,
+// MaxInt64 on darwin) and the "enormous but finite" values some systems
+// report, without assuming a single representation of infinity.
+const rlimitUnlimited = uint64(1) << 50
+
+// rlimitNproc is the RLIMIT_* resource that caps the number of processes a
+// user may have. It is a named helper so a platform whose syscall package
+// names it differently — or lacks it — can supply its own definition without
+// touching the ulimit wrapping logic.
+func rlimitNproc() int { return unix.RLIMIT_NPROC }
+
+// clampUlimit clamps a ulimit value to at least 1 and at most the hard limit
+// of the resource that ulimit flag actually governs. Values outside this
+// range are clamped and a warning is logged (TOOLS-MIN-F20).
+//
+// The resource matters: an earlier version clamped every limit against
+// RLIMIT_NOFILE, so a memory cap expressed in KiB (524288 for 512 MiB) or a
+// file-size cap expressed in blocks was compared against a typical
+// NOFILE hard limit of 1024 and silently cut down to it, capping memory at
+// 1 MiB and file writes at 1 MiB respectively. Each limit is now judged
+// against its own RLIMIT_* resource.
+func clampUlimit(resource int, val int, name string) int {
 	if val < 1 {
 		slog.Warn("ulimit value clamped to minimum of 1",
 			"name", name, "original", val)
 		return 1
 	}
-	var rlimit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rlimit); err == nil {
-		max := int(rlimit.Max)
-		if max > 0 && val > max {
-			slog.Warn("ulimit value clamped to system hard limit",
-				"name", name, "original", val, "clamped", max)
-			return max
-		}
+	max, ok := resourceHardLimit(resource)
+	if !ok || val <= max {
+		return val
 	}
-	return val
+	slog.Warn("ulimit value clamped to system hard limit",
+		"name", name, "original", val, "clamped", max)
+	return max
+}
+
+// resourceHardLimit reports the hard limit of an RLIMIT_* resource in the
+// unit the corresponding `ulimit` flag takes: raw for -t (CPU seconds) and
+// -u (process count), KiB for -v (RLIMIT_AS reports bytes) and
+// ulimitBlockSize blocks for -f (RLIMIT_FSIZE reports bytes). ok is false
+// when the limit cannot be read or is effectively unlimited.
+func resourceHardLimit(resource int) (int, bool) {
+	var rlimit unix.Rlimit
+	if err := unix.Getrlimit(resource, &rlimit); err != nil {
+		return 0, false
+	}
+	raw := uint64(rlimit.Max)
+	if raw == 0 || raw >= rlimitUnlimited {
+		return 0, false
+	}
+	limit := raw
+	switch resource {
+	case unix.RLIMIT_AS:
+		limit = raw / 1024
+	case unix.RLIMIT_FSIZE:
+		limit = raw / uint64(ulimitBlockSize())
+	}
+	if limit == 0 || limit > uint64(math.MaxInt32) {
+		return 0, false
+	}
+	return int(limit), true
 }
 
 // restrictedWrapCommand wraps a command in ulimit caps the restricted config
@@ -93,24 +136,24 @@ func restrictedWrapCommand(command string, cfg Config) string {
 	var pre strings.Builder
 	if cfg.CPUSeconds > 0 {
 		pre.WriteString("ulimit -t ")
-		pre.WriteString(strconv.Itoa(clampUlimit(cfg.CPUSeconds, "cpu_seconds")))
+		pre.WriteString(strconv.Itoa(clampUlimit(unix.RLIMIT_CPU, cfg.CPUSeconds, "cpu_seconds")))
 		pre.WriteString("; ")
 	}
 	if cfg.FileSizeLimitMB > 0 {
 		blockSize := ulimitBlockSize()
 		blocks := int((int64(cfg.FileSizeLimitMB) * 1024 * 1024) / int64(blockSize))
 		pre.WriteString("ulimit -f ")
-		pre.WriteString(strconv.Itoa(clampUlimit(blocks, "file_size_limit")))
+		pre.WriteString(strconv.Itoa(clampUlimit(unix.RLIMIT_FSIZE, blocks, "file_size_limit")))
 		pre.WriteString("; ")
 	}
 	if cfg.MaxProcesses > 0 {
 		pre.WriteString("ulimit -u ")
-		pre.WriteString(strconv.Itoa(clampUlimit(cfg.MaxProcesses, "max_processes")))
+		pre.WriteString(strconv.Itoa(clampUlimit(rlimitNproc(), cfg.MaxProcesses, "max_processes")))
 		pre.WriteString("; ")
 	}
 	if cfg.MemoryLimitMB > 0 && ulimitSupportsMem() {
 		pre.WriteString("ulimit -v ")
-		pre.WriteString(strconv.Itoa(clampUlimit(cfg.MemoryLimitMB*1024, "memory_limit_mb")))
+		pre.WriteString(strconv.Itoa(clampUlimit(unix.RLIMIT_AS, cfg.MemoryLimitMB*1024, "memory_limit_mb")))
 		pre.WriteString("; ")
 	}
 	pre.WriteString(command)

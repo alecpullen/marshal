@@ -3343,6 +3343,19 @@ MarshalRead _marshalRead({bool clear = false}) => MarshalRead(
             ),
             place: const Place(PlaceKind.pulls),
           ),
+          // A factory item whose next move is the person's (factory-manager
+          // design D1): it draws as an ask and is named for the factory.
+          MarshalEntry(
+            kind: MarshalEntryKind.decision,
+            text: 'Work item thread stopped on a question',
+            age: const Duration(hours: 5),
+            source: const MarshalSourceRef(
+              projectId: 'p-alpha',
+              kind: 'item',
+              id: 'item-8',
+            ),
+            place: const Place(PlaceKind.thread, host: 'local', id: 'item-8'),
+          ),
         ],
   sources: const [
     MarshalSource(freshness: MarshalFreshness.fresh),

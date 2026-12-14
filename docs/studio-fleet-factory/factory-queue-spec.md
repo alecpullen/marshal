@@ -320,7 +320,8 @@ links, rank, state, source, a started record, a note, version and timestamps.
   reference and an optional title. A finding's reference is its item id, round
   number and finding index.
 - The state is `open`, `started`, `done` or `dropped`.
-- The source is the person or an MCP client by its id.
+- The source is the person, an MCP client by its id, or the bridge (`factory`)
+  for an entry it filed from a review (§6.4).
 - The started record holds the working draft id or factory item id the entry
   became.
 
@@ -349,6 +350,15 @@ a list leaves tombstones out.
 The item page offers "Add to backlog" on a review finding. It creates an entry
 whose title is the finding's title, whose notes are its body and path, and
 which links the finding and its item.
+
+The bridge also files what it will not act on, without being asked: every nit
+a recorded review carries, and every blocking or should-fix finding a person
+accepted at readiness. The backlog reconciler files them after each item
+change and once at start-up, one entry per finding, tagged `review` and `nit`
+or `accepted`, linked to the finding and its item, with the bridge as the
+source. A finding already linked by an entry, or whose title one filed from
+the same item carries, is not filed again, and nothing is retracted when a
+later repair fixes it. `docs/factory-backlog/design.md` holds the design.
 
 ## 7. Interfaces
 

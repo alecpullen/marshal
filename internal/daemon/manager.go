@@ -120,6 +120,12 @@ func (m *Manager) Install(ctx context.Context, u UnitSpec) error {
 	if u.instance() != m.Instance {
 		return fmt.Errorf("daemon: unit for instance %q installed through the manager for %q", u.instance(), m.Instance)
 	}
+	// A value holding a line break would end the directive it is written on
+	// and let the next line pose as a unit directive of its own. Nothing is
+	// rendered or written for such a spec.
+	if err := ValidateUnitSpec(u); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(u.Paths.Dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", u.Paths.Dir, err)
 	}

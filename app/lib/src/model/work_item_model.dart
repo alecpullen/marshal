@@ -20,8 +20,14 @@ enum ItemFilter { current, needsYou, ready, history }
 
 /// Whether [item] is finished as far as a list is concerned: it leaves the
 /// current work for history.
+///
+/// `discarded` is one of them: it is a draft thrown away before it was ever
+/// approved, so it is over as surely as a closed or stopped item (factory-
+/// authoring 1 D1).
 bool isHistoricalItem(FactoryItem item) =>
-    item.state == 'closed' || item.state == 'stopped';
+    item.state == 'closed' ||
+    item.state == 'stopped' ||
+    item.state == 'discarded';
 
 /// The stage [item] is at.
 ///
@@ -41,7 +47,7 @@ Stage stageOf(FactoryItem item) => switch (item.state) {
   'needs_input' || 'recovering' => _interruptedStage(item),
   // An ending item keeps the stage it reached: the end itself is a word
   // beside the strip, not a fifth stage.
-  'stopping' || 'stopped' || 'closed' => _endStage(item),
+  'stopping' || 'stopped' || 'closed' || 'discarded' => _endStage(item),
   _ => Stage.plan,
 };
 
@@ -79,6 +85,7 @@ String? endStateWord(FactoryItem item, {bool held = false}) =>
       'stopping' => 'Stopping',
       'stopped' => 'Stopped',
       'closed' => 'Closed',
+      'discarded' => 'Discarded',
       _ => held ? heldForUpdateWords : null,
     };
 
@@ -135,7 +142,6 @@ ThreadStatus statusOfItem(
   FactoryItem item, {
   bool held = false,
   String? waiting,
-  bool workerAsking = false,
 }) {
   final stopped = item.state == 'stopped';
   final paused = held || waitsOnScheduler(waiting);
@@ -144,7 +150,6 @@ ThreadStatus statusOfItem(
   }
   if (item.decision != null ||
       waitsOnPerson(waiting) ||
-      workerAsking ||
       item.state == 'draft' ||
       item.state == 'needs_input') {
     return ThreadStatus.needsYou;
@@ -157,7 +162,12 @@ ThreadStatus statusOfItem(
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
-  if (item.state == 'closed' || stopped || paused) return ThreadStatus.idle;
+  if (item.state == 'closed' ||
+      item.state == 'discarded' ||
+      stopped ||
+      paused) {
+    return ThreadStatus.idle;
+  }
   return ThreadStatus.running;
 }
 
@@ -181,22 +191,12 @@ bool waitsOnPerson(String? waiting) => (waiting ?? '').trim() == 'person';
 
 /// Whether [item] belongs in [filter]. An unknown filter falls back to the
 /// current list rather than emptying it.
-///
-/// [workerAsking] says one of the item's workers is parked on a request a
-/// person answers, which the item's own record does not carry: [statusOfItem]
-/// reads the same thing from the status, and a caller filtering a list has
-/// only the item and its status to go on.
-bool matches(
-  FactoryItem item,
-  ItemFilter filter, {
-  bool workerAsking = false,
-}) => switch (filter) {
+bool matches(FactoryItem item, ItemFilter filter) => switch (filter) {
   ItemFilter.needsYou =>
     !waitsForChecksItself(item) &&
         (item.decision != null ||
             item.state == 'draft' ||
-            item.state == 'needs_input' ||
-            workerAsking),
+            item.state == 'needs_input'),
   ItemFilter.ready => item.state == 'ready',
   ItemFilter.history => isHistoricalItem(item),
   ItemFilter.current => !isHistoricalItem(item),
@@ -204,21 +204,13 @@ bool matches(
 
 /// The items in [filter], needs-you first, then ready, then newest, with the
 /// id breaking a tie (web/ui/src/lib/studio/model.ts's `filterFactoryItems`).
-///
-/// [workerAsking] answers whether an item has a worker parked on a request, so
-/// an item waiting on a person that way is listed as needing them.
-List<FactoryItem> filterItems(
-  List<FactoryItem> items,
-  ItemFilter filter, {
-  bool Function(FactoryItem item)? workerAsking,
-}) {
-  bool asking(FactoryItem item) => workerAsking?.call(item) ?? false;
+List<FactoryItem> filterItems(List<FactoryItem> items, ItemFilter filter) {
   final kept = [
     for (final item in items)
-      if (matches(item, filter, workerAsking: asking(item))) item,
+      if (matches(item, filter)) item,
   ];
   kept.sort((a, b) {
-    final byRank = _rank(a, asking: asking).compareTo(_rank(b, asking: asking));
+    final byRank = _rank(a).compareTo(_rank(b));
     if (byRank != 0) return byRank;
     final byTime = lastActiveOfItem(b).compareTo(lastActiveOfItem(a));
     return byTime != 0 ? byTime : a.id.compareTo(b.id);
@@ -226,8 +218,8 @@ List<FactoryItem> filterItems(
   return List.unmodifiable(kept);
 }
 
-int _rank(FactoryItem item, {required bool Function(FactoryItem) asking}) {
-  if (matches(item, ItemFilter.needsYou, workerAsking: asking(item))) return 0;
+int _rank(FactoryItem item) {
+  if (matches(item, ItemFilter.needsYou)) return 0;
   return item.state == 'ready' ? 1 : 2;
 }
 
@@ -286,6 +278,7 @@ String _headline(FactoryItem item, bool held) {
     'ready' => 'Ready for review',
     'stopped' => 'Stopped',
     'closed' => 'Closed',
+    'discarded' => 'Discarded',
     _ => '',
   };
 }
@@ -661,7 +654,7 @@ ConflictView? conflictOfItem(FactoryItem item) {
   }
   if (found < 0) return null;
   switch (item.state) {
-    case 'draft' || 'stopped' || 'stopping' || 'closed':
+    case 'draft' || 'stopped' || 'stopping' || 'closed' || 'discarded':
       return null;
     case 'ready':
       var merge = -1;
@@ -689,6 +682,10 @@ const conflictRepairingWords = 'Resolving a conflict with the base branch';
 
 /// The title of the ask a conflict the factory cannot resolve builds.
 const conflictAskTitle = 'A conflict needs you';
+
+/// The primary action of the completion ask: what a ready item's row says it
+/// offers, since the row only opens the item at that ask.
+const completeLabel = 'Complete';
 
 /// The title of the completion ask while its merge batch is running.
 const mergeActiveAskTitle = 'Merging pull request';
@@ -947,20 +944,20 @@ StopCopy stopCopyOf(
       );
     case 'forge_retrying':
       return const StopCopy(
-        'GitHub has been unreachable for a while',
-        'The factory keeps trying and carries on by itself when GitHub '
+        'The forge has been unreachable for a while',
+        'The factory keeps trying and carries on by itself when the forge '
             'answers.',
       );
     case 'forge_unreachable':
       return const StopCopy(
-        "GitHub can't be reached",
+        "The forge can't be reached",
         "The factory couldn't read the pull request or its checks.",
       );
     case 'checks_blocked':
       return const StopCopy(
         "The checks can't pass as they are",
         'A required check was cancelled, skipped or timed out, or needs '
-            'approval on GitHub.',
+            'approval on the forge.',
       );
   }
   switch (kind) {
@@ -1407,7 +1404,7 @@ List<Ask> asksOf(
             : mergeFailedAskTitle,
         body: completionDetail(item),
         actions: const [
-          AskAction('Complete', primary: true),
+          AskAction(completeLabel, primary: true),
           AskAction('Merge and complete'),
           AskAction('Reopen', kind: AskActionKind.reply),
         ],
@@ -1600,163 +1597,6 @@ class WorkItemWorker {
     WorkerState.parked => 'Parked',
     WorkerState.unknown => 'Unknown',
   };
-}
-
-/// What a worker's parked request asks of a person (factory reliability
-/// finding 7): an approval or a question, which worker holds it, and the
-/// session and id an answer must name.
-enum WorkerAskKind { approval, question, unknown }
-
-/// The request one of an item's workers is parked on, as the item's page draws
-/// it.
-///
-/// It is read from the item's derived status, which the factory store already
-/// holds for the item ([FactoryStore.statusOf]) and which the bridge derives
-/// from the fleet on every read. Nothing here is journalled, so the card leaves
-/// as soon as a status read stops carrying the ask; nothing removes it ahead of
-/// that.
-@immutable
-class WorkerAsk {
-  const WorkerAsk({
-    required this.agentID,
-    required this.role,
-    required this.kind,
-    required this.text,
-    required this.sessionID,
-    required this.requestID,
-    required this.since,
-    this.questions = const [],
-  });
-
-  factory WorkerAsk.of(FactoryWorkerAsk ask) => WorkerAsk(
-    agentID: ask.agentID,
-    role: (ask.role ?? '').trim(),
-    kind: switch (ask.kind) {
-      PendingKind.pendingApproval => WorkerAskKind.approval,
-      PendingKind.pendingQuestion => WorkerAskKind.question,
-      PendingKind.unknown => WorkerAskKind.unknown,
-    },
-    text: (ask.text ?? '').trim(),
-    sessionID: (ask.sessionID ?? '').trim(),
-    requestID: ask.requestID,
-    since:
-        DateTime.tryParse(ask.since) ??
-        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-    questions: [
-      for (final question in ask.questions ?? const <FactoryWorkerAskQuestion>[])
-        WorkerAskQuestion(
-          text: question.text.trim(),
-          multi: question.multi ?? false,
-          options: [
-            for (final option in question.options ??
-                const <FactoryWorkerAskOption>[])
-              WorkerAskOption(
-                label: option.label.trim(),
-                value: option.value.trim(),
-                description: (option.description ?? '').trim(),
-              ),
-          ],
-        ),
-    ],
-  );
-
-  /// The agent holding the request.
-  final String agentID;
-
-  /// The worker's role on the item: implementer, reviewer, ...
-  final String role;
-
-  final WorkerAskKind kind;
-
-  /// What is asked, in the agent's own words.
-  final String text;
-
-  /// The session that issued the request: an answer names it, because an id is
-  /// unique only within its session.
-  final String sessionID;
-
-  /// The tool call or question the answer is posted to.
-  final String requestID;
-
-  /// When the bridge first saw the request parked.
-  final DateTime since;
-
-  /// What a question asks, with the options it named; empty for an approval.
-  final List<WorkerAskQuestion> questions;
-
-  /// The role in the design system's words: "The reviewer".
-  String get roleInWords => roleWords(role);
-
-  /// Whether this is a question, whose answers are the options it named.
-  bool get isQuestion => kind == WorkerAskKind.question;
-
-  /// The question an answer names, so the agent matches it to what it asked.
-  String get question => questions.isEmpty ? text : questions.first.text;
-
-  /// The options a question offers, empty for an approval or for a question
-  /// asked in the agent's own words.
-  List<WorkerAskOption> get options =>
-      questions.isEmpty ? const [] : questions.first.options;
-}
-
-/// One question of a worker's parked question request, as the agent asked it.
-@immutable
-class WorkerAskQuestion {
-  const WorkerAskQuestion({
-    required this.text,
-    this.options = const [],
-    this.multi = false,
-  });
-
-  /// What is asked.
-  final String text;
-
-  /// The answers offered, in the agent's order. Empty for a question asked in
-  /// the agent's own words.
-  final List<WorkerAskOption> options;
-
-  /// Whether the answer may name several options.
-  final bool multi;
-}
-
-/// One answer a worker's question offers.
-@immutable
-class WorkerAskOption {
-  const WorkerAskOption({
-    required this.label,
-    required this.value,
-    this.description = '',
-  });
-
-  /// What a person reads.
-  final String label;
-
-  /// What the agent reads.
-  final String value;
-
-  /// What choosing it means, as the agent wrote it; empty when it wrote none.
-  final String description;
-}
-
-/// What a person answered a worker's request with (factory reliability
-/// finding 7): an approval's decision, or the words a question is answered in.
-@immutable
-class WorkerAskAnswer {
-  const WorkerAskAnswer.approved()
-    : approved = true,
-      answer = null;
-
-  const WorkerAskAnswer.denied()
-    : approved = false,
-      answer = null;
-
-  const WorkerAskAnswer.answer(this.answer) : approved = null;
-
-  /// True or false for an approval, null for a question.
-  final bool? approved;
-
-  /// The words a question is answered in, null for an approval.
-  final String? answer;
 }
 
 /// One CI check as a work item's screen draws it (F6 decision 6).
@@ -2253,7 +2093,7 @@ NeedState needStateOf(FactoryItem? need, {bool merged = false}) {
   }
   return switch (need.state) {
     'ready' => NeedState.ready,
-    'stopped' || 'closed' => NeedState.failed,
+    'stopped' || 'closed' || 'discarded' => NeedState.failed,
     _ => NeedState.waiting,
   };
 }
@@ -2272,6 +2112,110 @@ bool isNeedDecision(String kind) =>
     kind == 'need_failed' ||
     kind == 'need_conflict' ||
     kind == 'retarget_unavailable';
+
+/// What ended an item as a discarded draft: when, by whom, and the note the
+/// person left when they gave one.
+///
+/// The bridge journals a `discarded` event whose message is the reason, or its
+/// own "draft discarded" when none was given (factory-authoring 1 D1), so the
+/// two are told apart here rather than shown as the person's words.
+@immutable
+class FactoryDiscard {
+  const FactoryDiscard({this.at, required this.who, required this.reason});
+
+  final DateTime? at;
+
+  /// Who discarded it, in the words the activity list uses.
+  final String who;
+
+  /// The person's note, or '' when they gave none.
+  final String reason;
+}
+
+/// The discard that ended [item], or null when it never was one.
+FactoryDiscard? _discardedOf(FactoryItem item) {
+  for (final event in item.history.reversed) {
+    if (event.kind != 'discarded') continue;
+    final message = event.message.trim();
+    return FactoryDiscard(
+      at: DateTime.tryParse(event.at),
+      who: whoActed(item, event),
+      // The bridge's own fill-in is not the person's note.
+      reason: message == 'draft discarded' ? '' : message,
+    );
+  }
+  return null;
+}
+
+/// Where a draft's or an approval's plan or spec was read from
+/// (factory-authoring 4 D2): the path in the repository, the commit the ref
+/// resolved to when it was read, and the ref itself.
+///
+/// The text is stored beside it, so the line is information about bytes that
+/// are already here — the Plan tab shows what was read and where it came from.
+@immutable
+class WorkItemSource {
+  const WorkItemSource({
+    required this.path,
+    required this.commit,
+    required this.ref,
+  });
+
+  final String path;
+  final String commit;
+  final String ref;
+
+  /// The commit as a person reads it: the short form git prints.
+  String get shortCommit =>
+      commit.length <= 7 ? commit : commit.substring(0, 7);
+
+  /// The one line both places show: "From {path} at {short commit} on {ref}".
+  String get line => 'From $path at $shortCommit on $ref';
+}
+
+/// [source] as the screen reads it, or null when nothing was recorded.
+WorkItemSource? _sourceOf(FactorySource? source) => source == null
+    ? null
+    : WorkItemSource(path: source.path, commit: source.commit, ref: source.ref);
+
+/// One field a source refresh re-read, as the Plan tab words it
+/// (factory-authoring 4 D2).
+///
+/// It names the field, the commit the draft recorded and the commit it reads
+/// now, so the tab says what changed rather than only that something did.
+@immutable
+class WorkItemSourceRefresh {
+  const WorkItemSourceRefresh({
+    required this.field,
+    required this.oldCommit,
+    required this.newCommit,
+  });
+
+  /// The field the bridge names: `plan` or `spec`.
+  final String field;
+  final String oldCommit;
+  final String newCommit;
+
+  /// The commit as a person reads it: the short form git prints.
+  String get shortCommit =>
+      newCommit.length <= 7 ? newCommit : newCommit.substring(0, 7);
+
+  /// The field in the words the tab heads its sections with.
+  String get fieldWords => field == 'spec' ? 'Specification' : 'Plan';
+
+  /// What the answer says about this field: "Specification updated to 1a2b3c4".
+  String get line => '$fieldWords updated to $shortCommit';
+}
+
+/// What a refresh's whole answer says: one line per field that moved, or that
+/// nothing had (factory-authoring 4 D2).
+///
+/// An empty list is not a failure: the bridge compared every recorded file and
+/// found each one still holding what the draft stored, so nothing was written.
+String refreshNoticeWords(List<WorkItemSourceRefresh> refreshed) =>
+    refreshed.isEmpty
+    ? 'Already current'
+    : [for (final each in refreshed) each.line].join('. ');
 
 /// A work item as its screen draws it: everything the thread needs, read from
 /// the wire once here.
@@ -2307,7 +2251,6 @@ class WorkItemView {
     required this.activity,
     required this.now,
     required this.asks,
-    this.workerAsks = const [],
     required this.proposals,
     this.convergence,
     this.merge,
@@ -2319,11 +2262,25 @@ class WorkItemView {
     this.stack,
     this.targetBranch = '',
     this.conflict,
+    this.discarded,
+    this.planFrom,
+    this.specFrom,
   });
 
   /// The conflict with the base the factory found and has not finished
   /// answering, or null: repairing when the factory is resolving it itself.
   final ConflictView? conflict;
+
+  /// What ended this item as a discarded draft, or null when it never was one.
+  /// The page a link opens reads it: "Discarded on {date} by {who}", with the
+  /// person's note under it (factory-authoring 1 §D4).
+  final FactoryDiscard? discarded;
+
+  /// Where the plan and the spec were read from, when the request named a file
+  /// instead of sending text (factory-authoring 4 D2). Null on every draft and
+  /// approval composed from inline text, which shows no source line.
+  final WorkItemSource? planFrom;
+  final WorkItemSource? specFrom;
 
   /// Reads [item] as [host]'s screen draws it.
   ///
@@ -2354,18 +2311,15 @@ class WorkItemView {
       host: host,
       id: item.id,
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
+      discarded: _discardedOf(item),
+      // An approved item reads its approval's record; a draft reads its own.
+      // Both were copied from the request when the text was read.
+      planFrom: _sourceOf(approval?.planFrom ?? item.draft.planFrom),
+      specFrom: _sourceOf(approval?.specFrom ?? item.draft.specFrom),
       title: item.title.trim().isEmpty ? item.id : item.title.trim(),
       state: item.state,
       stage: stageOf(item),
-      // A worker parked on a request is what a person answers, so the item
-      // reads as needing them even with no decision of its own (factory
-      // reliability finding 7). The status is where that request travels, so
-      // one read of the item carries both.
-      status: statusOfItem(
-        item,
-        held: held,
-        workerAsking: status?.asks?.isNotEmpty ?? false,
-      ),
+      status: statusOfItem(item, held: held),
       endWord: endStateWord(item, held: held),
       lastActive: lastActiveOfItem(item),
       version: item.version,
@@ -2409,12 +2363,6 @@ class WorkItemView {
       now: nowOf(item, status, now ?? DateTime.now()),
       conflict: conflictOfItem(item),
       asks: asksOf(host, item, held: held, status: status),
-      // The worker's own requests, carried beside the item's own asks: they
-      // are read from the status the store already holds, never fetched again.
-      workerAsks: [
-        for (final ask in status?.asks ?? const <FactoryWorkerAsk?>[])
-          if (ask != null) WorkerAsk.of(ask),
-      ],
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       activeMerge: activeMergeOf(item),
@@ -2538,16 +2486,6 @@ class WorkItemView {
 
   /// What it waits on a person for, pinned above its activity.
   final List<Ask> asks;
-
-  /// The requests its workers are parked on, empty when none is: what a person
-  /// answers where the item is shown (factory reliability finding 7).
-  ///
-  /// They are separate asks from [asks]: those are the item's own factory
-  /// decisions, answered by a factory command, while these are the workers' own
-  /// agent requests, answered where those agents' requests are answered, by the
-  /// session and id each names. An implementer and a reviewer can both be live
-  /// on one item, so an item can hold more than one.
-  final List<WorkerAsk> workerAsks;
 
   /// The reviewed pull request its merge names, or null when the item holds
   /// no open one. A merge with no identity is drawn disabled rather than

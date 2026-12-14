@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart'
     show InputDecoration, Material, MaterialType, TextField;
@@ -8,6 +9,28 @@ import 'icon_btn.dart';
 import 'pill.dart';
 import 'press.dart';
 import 'vocabulary.dart';
+
+/// One thing a send will carry besides its text — a file the person mentioned,
+/// a text file they attached — drawn as a chip above the field with the
+/// control that takes it off.
+@immutable
+class ComposerChip {
+  const ComposerChip({
+    required this.label,
+    required this.onRemove,
+    this.tooltip,
+  });
+
+  /// What the chip says: a path, a file name.
+  final String label;
+
+  /// What removing it does.
+  final VoidCallback onRemove;
+
+  /// What the chip is, when its label alone does not say. Also the accessible
+  /// name of the control that removes it.
+  final String? tooltip;
+}
 
 /// The one field a thread is driven from (design-system.md §5): the text, the
 /// permission mode and the model, and the button that sends or steers.
@@ -29,6 +52,12 @@ class Composer extends StatelessWidget {
     this.onStop,
     this.onMode,
     this.onModel,
+    this.suggestions,
+    this.onSuggestionMove,
+    this.onSuggestionChoose,
+    this.onSuggestionDismiss,
+    this.chips = const [],
+    this.onAttach,
   });
 
   final TextEditingController controller;
@@ -66,6 +95,34 @@ class Composer extends StatelessWidget {
 
   /// Opens the model menu.
   final VoidCallback? onModel;
+
+  /// The open suggestion menu, drawn above the field because that is where
+  /// the text it completes is (`SuggestionMenu`). Null draws none.
+  final Widget? suggestions;
+
+  /// Moves the open menu's selection by [step] rows. The field keeps the
+  /// keyboard while the menu is open — a suggestion list that took it would
+  /// stop the person typing the word it is completing — so the field forwards
+  /// arrows, Enter and Escape here instead.
+  final void Function(int step)? onSuggestionMove;
+
+  /// Chooses the open menu's selected row. Enter reaches this while the menu is
+  /// open, so Enter completes rather than sends.
+  final VoidCallback? onSuggestionChoose;
+
+  /// Closes the open menu without choosing.
+  final VoidCallback? onSuggestionDismiss;
+
+  /// What this send will carry besides its text. Drawn as removable chips
+  /// above the field, so a mentioned file is visible as a reference rather
+  /// than a word in the sentence.
+  final List<ComposerChip> chips;
+
+  /// Opens the host's file dialog. Null leaves the paperclip disabled, which is
+  /// what a build with no picker shows. There is no dictation control: the
+  /// system's own dictation works in the field on macOS, iOS and in a browser,
+  /// and a button that does nothing is worse than none.
+  final VoidCallback? onAttach;
 
   /// A chip that opens a menu when it has one: the kit's one clickable, so an
   /// actionable chip behaves like every other control.
@@ -135,18 +192,74 @@ class Composer extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (suggestions != null) ...[
+              suggestions!,
+              const SizedBox(height: Space.s8),
+            ],
+            if (chips.isNotEmpty) ...[
+              Wrap(
+                spacing: Space.s8,
+                runSpacing: Space.s6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final chip in chips)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxWidth: Layout.sidebar,
+                          ),
+                          child: Pill(
+                            chip.label,
+                            tooltip: chip.tooltip,
+                            mono: true,
+                          ),
+                        ),
+                        IconBtn(
+                          Glyphs.xmark_circle_fill,
+                          tooltip: 'Remove ${chip.label}',
+                          onTap: chip.onRemove,
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+              const SizedBox(height: Space.s8),
+            ],
             Material(
               type: MaterialType.transparency,
-              child: TextField(
-                controller: controller,
-                minLines: 1,
-                maxLines: 6,
-                style: e.body,
-                cursorColor: e.accent,
-                onSubmitted: (_) => onSend?.call(),
-                decoration: InputDecoration.collapsed(
-                  hintText: hint,
-                  hintStyle: e.body.tint(e.faint),
+              // While a menu is open the field keeps the keyboard and forwards
+              // the three keys the menu listens for. A list that took focus
+              // would stop the person typing the word it is completing, and a
+              // raw Enter reaches the field's shortcuts but never its
+              // onSubmitted, so the forwarding has to wrap the field.
+              child: CallbackShortcuts(
+                bindings: suggestions == null
+                    ? const <ShortcutActivator, VoidCallback>{}
+                    : <ShortcutActivator, VoidCallback>{
+                        const SingleActivator(
+                          LogicalKeyboardKey.arrowDown,
+                        ): () =>
+                            onSuggestionMove?.call(1),
+                        const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+                            onSuggestionMove?.call(-1),
+                        const SingleActivator(LogicalKeyboardKey.enter): () =>
+                            onSuggestionChoose?.call(),
+                        const SingleActivator(LogicalKeyboardKey.escape): () =>
+                            onSuggestionDismiss?.call(),
+                      },
+                child: TextField(
+                  controller: controller,
+                  minLines: 1,
+                  maxLines: 6,
+                  style: e.body,
+                  cursorColor: e.accent,
+                  onSubmitted: (_) => onSend?.call(),
+                  decoration: InputDecoration.collapsed(
+                    hintText: hint,
+                    hintStyle: e.body.tint(e.faint),
+                  ),
                 ),
               ),
             ),
@@ -195,13 +308,10 @@ class Composer extends StatelessWidget {
                           ),
                           onModel,
                         ),
-                      const IconBtn(
+                      IconBtn(
                         Glyphs.paperclip,
-                        tooltip: 'Attach: not in this phase',
-                      ),
-                      const IconBtn(
-                        Glyphs.mic,
-                        tooltip: 'Dictate: not in this phase',
+                        tooltip: 'Attach a text file',
+                        onTap: onAttach,
                       ),
                     ],
                   ),

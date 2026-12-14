@@ -161,9 +161,11 @@ func TestDrainIntake(t *testing.T) {
 		// that was refused.
 		x.withdraw(t, opID)
 		f.schedulerTick(utc("2026-03-02 12:05"))
-		if n := len(scheduleAgents(f)); n != 1 {
-			t.Fatalf("%d runs after the drain settled, want 1", n)
-		}
+		// A due run is dispatched on its own goroutine, so the released
+		// occurrence starts asynchronously.
+		waitFor(t, 5*time.Second, "the released run to start", func() bool {
+			return len(scheduleAgents(f)) == 1
+		})
 		waitFor(t, 5*time.Second, "the released run to finish", func() bool {
 			s, _ := f.ws.Schedule("s1")
 			return s.LastResult == "ok"

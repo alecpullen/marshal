@@ -49,7 +49,6 @@ class ItemAsks extends StatefulWidget {
     this.onAdoptHead,
     this.onStopWorker,
     this.onDeliveryChoice,
-    this.onAnswerWorkerAsk,
   });
 
   final WorkItemView item;
@@ -135,15 +134,6 @@ class ItemAsks extends StatefulWidget {
   /// is blocked on itself, as the adoption does.
   final Future<void> Function(String choice, String brief)? onDeliveryChoice;
 
-  /// Answers a request one of the item's workers is parked on, with the
-  /// answer that worker's own request takes (factory reliability finding 7).
-  ///
-  /// Null draws the cards with no answer: a control that could only fail is
-  /// worse than one fewer answer (§7), and a host that cannot answer here
-  /// leaves the request to the inbox, which can.
-  final Future<void> Function(WorkerAsk ask, WorkerAskAnswer answer)?
-  onAnswerWorkerAsk;
-
   @override
   State<ItemAsks> createState() => _ItemAsksState();
 }
@@ -215,15 +205,6 @@ class _ItemAsksState extends State<ItemAsks> {
   /// it carried, so deciding again costs no retyping.
   VoidCallback? _deliveryAgain;
 
-  /// The bridge's refusal of the last answer to a worker's request, in its own
-  /// words. The card stays: a refusal means the answer did not land, and the
-  /// request is still the worker's (factory reliability finding 7).
-  String? _workerAskError;
-
-  /// The answer [_workerAskError] refused, kept so trying again costs no
-  /// second decision.
-  (WorkerAsk, WorkerAskAnswer)? _workerAskAgain;
-
   /// The brief the person typed for a delivery choice, kept after the sheet
   /// closed so deciding again costs no retyping.
   String _deliveryBrief = '';
@@ -288,17 +269,12 @@ class _ItemAsksState extends State<ItemAsks> {
   @override
   Widget build(BuildContext context) {
     final asks = widget.item.asks;
-    final workerAsks = widget.item.workerAsks;
     final receipt = asks.isEmpty ? widget.item.completionReceipt : null;
     final conflict = widget.conflict;
     final outcome = widget.outcome;
     final hasConflict = conflict != null && conflict.isNotEmpty;
     final hasOutcome = outcome != null && outcome.isNotEmpty;
-    if (asks.isEmpty &&
-        workerAsks.isEmpty &&
-        receipt == null &&
-        !hasConflict &&
-        !hasOutcome) {
+    if (asks.isEmpty && receipt == null && !hasConflict && !hasOutcome) {
       return const SizedBox.shrink();
     }
     final e = Ember.of(context);
@@ -316,22 +292,6 @@ class _ItemAsksState extends State<ItemAsks> {
           Text(outcome, style: e.small.tint(e.muted)),
           if (asks.isNotEmpty || receipt != null)
             const SizedBox(height: Space.s8),
-        ],
-        // A worker parked on its own request is answered here, where the item
-        // says it waits for the person: the card names which worker asks and
-        // quotes what it asks (factory reliability finding 7).
-        for (final ask in workerAsks) ...[
-          _workerAskCard(context, ask),
-          const SizedBox(height: Space.s8),
-        ],
-        // A refusal is the bridge's own words: the answer did not land, so the
-        // request is still the worker's and the card stays (§7).
-        if (_workerAskError != null) ...[
-          StateMessage.error(
-            message: _workerAskError!,
-            retry: StateAction('Try again', onTap: _retryWorkerAsk),
-          ),
-          const SizedBox(height: Space.s8),
         ],
         for (final ask in asks) ...[
           _card(context, ask),
@@ -372,134 +332,6 @@ class _ItemAsksState extends State<ItemAsks> {
         ],
       ),
     );
-  }
-
-  /// The card for a request one of the item's workers is parked on (factory
-  /// reliability finding 7).
-  ///
-  /// It names which worker asks and quotes what it asks, then offers the
-  /// answers that worker's own request takes: approve and deny for an approval,
-  /// the options the agent framed for a question. Answering names the session
-  /// and id the request carries, and the card goes only when a status read
-  /// stops carrying it — never before.
-  Widget _workerAskCard(BuildContext context, WorkerAsk ask) {
-    final pending = _draft.isPending(ask.requestID);
-    final e = Ember.of(context);
-    final text = ask.text.trim();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        AskCard(
-          kind: ask.isQuestion ? AskKind.question : AskKind.approval,
-          placement: AskPlacement.thread,
-          title: text.isEmpty ? '${ask.roleInWords} needs your answer' : text,
-          body: text.isEmpty
-              ? null
-              : '${ask.roleInWords} is waiting on this before it goes on.',
-          waiting: relativeAgeWords(widget.now, ask.since),
-          actions: _workerAskActions(ask, pending: pending),
-        ),
-        if (pending) ...[
-          const SizedBox(height: Space.s4),
-          Text('Sending…', style: e.small.tint(e.muted)),
-        ],
-      ],
-    );
-  }
-
-  /// What a worker's request offers: the two answers an approval takes, or the
-  /// options the agent framed for a question. A screen with no way to answer
-  /// draws the request alone rather than a control that could only fail (§7).
-  List<AskAction> _workerAskActions(WorkerAsk ask, {required bool pending}) {
-    if (widget.onAnswerWorkerAsk == null) {
-      return const [
-        AskAction(
-          'Answer in the inbox',
-          onTap: null,
-          note: 'This screen cannot answer it; the inbox can',
-        ),
-      ];
-    }
-    if (pending) return const [AskAction('Sending…', onTap: null)];
-    switch (ask.kind) {
-      case WorkerAskKind.unknown:
-        return const [
-          AskAction(
-            'Answer in the inbox',
-            onTap: null,
-            note: 'This build cannot answer that request',
-          ),
-        ];
-      case WorkerAskKind.approval:
-        return [
-          AskAction(
-            'Approve',
-            primary: true,
-            onTap: () =>
-                _answerWorkerAsk(ask, const WorkerAskAnswer.approved()),
-          ),
-          AskAction(
-            'Deny',
-            onTap: () => _answerWorkerAsk(ask, const WorkerAskAnswer.denied()),
-          ),
-        ];
-      case WorkerAskKind.question:
-        final options = ask.options;
-        if (options.isEmpty) {
-          // A question the agent asked in its own words is not answered by
-          // choosing: the person answers it in the session that asked.
-          return const [
-            AskAction(
-              'Answer in the session',
-              onTap: null,
-              note: 'The worker asked in its own words; open its session',
-            ),
-          ];
-        }
-        return [
-          for (final (index, option) in options.indexed)
-            AskAction(
-              option.label,
-              primary: index == 0,
-              note: option.description.isEmpty ? null : option.description,
-              onTap: () =>
-                  _answerWorkerAsk(ask, WorkerAskAnswer.answer(option.value)),
-            ),
-        ];
-    }
-  }
-
-  /// Sends the answer to the worker's own request, by the session and id it
-  /// names. The card is not removed here: the next status read that stops
-  /// carrying the ask is what takes it away, and a refusal is the bridge's to
-  /// say until then.
-  Future<void> _answerWorkerAsk(WorkerAsk ask, WorkerAskAnswer answer) async {
-    if (_draft.isPending(ask.requestID)) return;
-    setState(() {
-      _workerAskError = null;
-      _workerAskAgain = null;
-    });
-    _draft.begin(ask.requestID);
-    try {
-      await widget.onAnswerWorkerAsk?.call(ask, answer);
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _workerAskError = describeFailure(error);
-          _workerAskAgain = (ask, answer);
-        });
-      }
-    } finally {
-      _draft.end(ask.requestID);
-    }
-  }
-
-  /// Sends the answer the bridge last refused again, so deciding again costs no
-  /// second decision.
-  void _retryWorkerAsk() {
-    final again = _workerAskAgain;
-    if (again == null) return;
-    _answerWorkerAsk(again.$1, again.$2);
   }
 
   Widget _card(BuildContext context, model.Ask ask) {

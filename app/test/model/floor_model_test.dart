@@ -708,7 +708,7 @@ void main() {
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'GitHub');
+      expect(rows.single.name, 'Forge');
       expect(rows.single.value, 'paused');
       expect(
         rows.single.description,
@@ -968,46 +968,39 @@ void main() {
       expect(attentionLine(model.allOrders), '1 waiting on checks');
     });
 
-    test('an item whose worker asks counts as needing the person', () {
-      final item = factoryItem(id: 'ask-1', state: 'reviewing');
-      final ask = FactoryWorkerAsk.fromJson({
-        'agentId': 'agent-r',
-        'role': 'reviewer',
-        'kind': 'approval',
-        'sessionId': 'sess-r',
-        'requestId': 'subagent-model-consent',
-        'text': 'Subagent will use glm-5.3-flash. Approve?',
-        'since': '2026-12-14T01:00:00Z',
-      });
-      final model = buildFloorModel(
-        items: [(host: 'local', item: item)],
-        independentAgents: const [],
-        hosts: [_host('local')],
-        needsYouCount: 0,
-        readyPullCount: 0,
-        queueRows: [
-          QueueRow(
-            entry: FactoryQueueEntry.fromJson({
-              'itemId': 'ask-1',
-              'lane': true,
-              'waiting': 'person',
-              'ask': ask.toJson(),
-            }),
-            item: item,
-            on: const [],
-          ),
-        ],
-        queueHost: 'local',
-      );
-
-      // A reviewer parked on a consent holds its lane, so the item is nobody's
-      // running turn: it waits on the person whose answer it needs.
-      expect(model.allOrders.single.status, ThreadStatus.needsYou);
-      expect(attentionLine(model.allOrders), '1 need you');
-    });
-
     test('an empty floor says so', () {
       expect(attentionLine(const []), 'Nothing on the floor');
+    });
+  });
+
+  group('how an order left the floor', () {
+    test('a discarded draft was thrown away, not closed', () {
+      final item = factoryItem(id: 'item-8', state: 'discarded');
+
+      // A discarded draft never ran and has no pull request, so "closed" would
+      // name the wrong ending: it was discarded (factory-authoring 1 D1).
+      expect(
+        departureWords('item-8', item),
+        'item-8 was discarded and left the floor',
+      );
+    });
+
+    test('a stopped order says it stopped', () {
+      final item = factoryItem(id: 'item-8', state: 'stopped');
+
+      expect(
+        departureWords('item-8', item),
+        'item-8 stopped and left the floor',
+      );
+    });
+
+    test('an order the model never saw is only said to be gone', () {
+      // The floor filtered it out or the bridge stopped reporting it: there is
+      // no ending to name, so the line claims only what is known.
+      expect(
+        departureWords('item-8', null),
+        'item-8 is no longer on the floor',
+      );
     });
   });
 }

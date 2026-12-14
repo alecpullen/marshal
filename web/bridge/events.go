@@ -215,14 +215,19 @@ func (l *EventLog) Subscribe(sessionID string) (<-chan Event, func()) {
 				delete(l.subCount, sessionID)
 				last = true
 			}
-			// Invoke the callback while holding the same lock as the
-			// subscriber-count decision. This prevents a reconnect from
-			// interleaving between the last-subscriber check and draining
-			// the session. The bridge callback does not call EventLog.
-			if last && l.OnUnsubscribe != nil {
-				l.OnUnsubscribe(sessionID)
-			}
+			cb := l.OnUnsubscribe
 			l.mu.Unlock()
+			// The count decision is taken under the lock; the callback runs
+			// after it is released. The callback is the bridge's (a registry
+			// touch), and running it while holding the log's mutex makes the
+			// log's lock a link in whatever lock the callback takes — a lock
+			// inversion that deadlocks the two subsystems against each other.
+			// A reconnect may now interleave between the last-subscriber check
+			// and this call; the callback is a timestamp touch, so that is
+			// harmless, while a deadlock is not.
+			if last && cb != nil {
+				cb(sessionID)
+			}
 		})
 	}
 	return s.ch, unsub

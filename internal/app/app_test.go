@@ -134,6 +134,135 @@ func TestPipelineRegistryFactoryExcludesWebTools(t *testing.T) {
 	}
 }
 
+// TestPipelineRegistryFactoryStripsInteractiveToolsAndPreservesDenylist pins
+// the authority of an unattended pipeline child. A child runs with no human
+// present, so the parent-session surfaces it must never reach are stripped
+// from every scope: question.ask (nobody to answer — the dispatch stalls
+// instead of reporting), mode.request (a child widening its own authority),
+// workspace.worktree / workspace.finish (escaping the controller's
+// worktree), tools.select (re-exposing a tool the scope view removed) and
+// shell.sudo (root with no confirmation). The test also pins that a
+// route-derived denylist applied on top of the scope view survives it.
+func TestPipelineRegistryFactoryStripsInteractiveToolsAndPreservesDenylist(t *testing.T) {
+	cfg := config.Default()
+	dir := t.TempDir()
+	state := session.New(cfg, dir, time.Unix(100, 0), session.Persistence{})
+	state.SetSDDFallbackAllowedFiles([]string{"internal/foo"})
+
+	// Control: the same native toolset WITHOUT the filter. Assert only on the
+	// denied tools this environment actually registers, so the exclusion
+	// assertions can never pass vacuously.
+	control := registry.New()
+	if err := native.RegisterAll(control, native.Options{WorkspaceRoot: dir, Config: cfg}); err != nil {
+		t.Fatalf("control RegisterAll: %v", err)
+	}
+	var present []string
+	for _, name := range []string{
+		"question.ask", "mode.request", "workspace.worktree",
+		"workspace.finish", "tools.select", "shell.sudo",
+	} {
+		if _, ok := control.Lookup(name); ok {
+			present = append(present, name)
+		}
+	}
+	if len(present) == 0 {
+		t.Fatal("control registry registers none of the unattended-parent tools; the assertions would be vacuous")
+	}
+
+	factory := makePipelineRegistryFactory(cfg, state, nil, nil, nil, nil, 0, nil, nil, nil)
+	ctx := pipeline.ExecutionContext{
+		RepoRoot:      dir,
+		WorkspaceRoot: dir,
+		ArtifactRoot:  filepath.Join(dir, "run"),
+		ArtifactAlias: "@run",
+	}
+
+	for _, scope := range []pipeline.RegistryScope{
+		pipeline.ScopeFull,
+		pipeline.ScopeReadOnly,
+		pipeline.ScopeArtifactWriter,
+		pipeline.ScopeFallback,
+	} {
+		reg, err := factory(ctx, scope, state)
+		if err != nil {
+			t.Fatalf("factory(%v): %v", scope, err)
+		}
+		for _, name := range present {
+			if _, ok := reg.Lookup(name); ok {
+				t.Errorf("scope %v must not expose the unattended-parent tool %s", scope, name)
+			}
+		}
+	}
+
+	// The strip is not a blanket removal: the implementer scope still needs
+	// its write and shell tools, so a future scope cannot pass by returning
+	// an empty registry.
+	reg, err := factory(ctx, pipeline.ScopeFull, state)
+	if err != nil {
+		t.Fatalf("factory(ScopeFull): %v", err)
+	}
+	for _, name := range []string{"file.write_patch", "shell.run"} {
+		if _, ok := reg.Lookup(name); !ok {
+			t.Errorf("ScopeFull must retain %s", name)
+		}
+	}
+
+	// A route-derived restriction (a custom agent's tool_denylist, or the
+	// image.view denial for a model that cannot see images) is applied after
+	// the scope view. It must not be undone by the child strip.
+	denied := agent.DenylistView(reg, []string{"shell.run"})
+	view := pipelineChildView(denied)
+	if _, ok := view.Lookup("shell.run"); ok {
+		t.Error("a route-derived tool_denylist was lost under the pipeline scope view")
+	}
+	if _, ok := view.Lookup("file.write_patch"); !ok {
+		t.Error("the child strip removed a tool the route did not deny")
+	}
+}
+
+// TestPipelineRegistryViewFailsClosedWhenRoleResolutionFails pins the
+// dispatcher's fail-closed branch. The view replaces the runner's registry, so
+// when the role's route cannot be resolved the custom agent's tool_denylist is
+// unknowable. Denying image.view is the choice that cannot be worse than
+// letting an image-blind model keep a tool it cannot serve — and the view must
+// still drop nothing else.
+func TestPipelineRegistryViewFailsClosedWhenRoleResolutionFails(t *testing.T) {
+	childReg := registry.New()
+	for _, name := range []string{"image.view", "file.read"} {
+		name := name
+		if err := childReg.Register(registry.Tool{
+			Name:        name,
+			Description: name,
+			Schema:      json.RawMessage(`{"type":"object"}`),
+			Risk:        registry.RiskReadOnly,
+			Handler: func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+				return registry.ToolResult{Summary: name}, nil
+			},
+		}); err != nil {
+			t.Fatalf("register %s: %v", name, err)
+		}
+	}
+
+	resolveErr := errors.New("route config changed underneath the dispatch")
+	got := pipelineRegistryView(
+		func(routing.AgentRole) (routing.Route, provider.Provider, error) {
+			return routing.Route{}, nil, resolveErr
+		},
+		routing.RoleImplementer,
+		childReg,
+	)
+
+	if _, ok := got.Lookup("image.view"); ok {
+		t.Fatal("image.view survived a failed route resolution; the view must fail closed")
+	}
+	if _, ok := got.Lookup("file.read"); !ok {
+		t.Fatal("file.read was dropped; the fail-closed view must drop only image.view")
+	}
+	if _, ok := childReg.Lookup("image.view"); !ok {
+		t.Fatal("the source registry was mutated; the view must leave it untouched")
+	}
+}
+
 func TestStartRuntimeDoesNotRunTUI(t *testing.T) {
 	tmp := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(tmp, ".marshal"), 0755); err != nil {

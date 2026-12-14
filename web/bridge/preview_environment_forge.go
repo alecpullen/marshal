@@ -33,7 +33,7 @@ func PreviewForgeFor(repo Repo, client *http.Client) (PreviewForge, error) {
 	switch repo.Forge {
 	case "github":
 		return &previewGitHubForge{client: client}, nil
-	case "gitea":
+	case "gitea", "forgejo":
 		// Gitea and Forgejo, which forked from it and keeps API compatibility.
 		return &previewGiteaForge{client: client}, nil
 	default:

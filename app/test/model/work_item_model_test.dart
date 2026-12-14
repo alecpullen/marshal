@@ -3,9 +3,6 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
-// `matches` is also a matcher in `flutter_test`, so the model's own filter is
-// named through a prefix where a test means the item filter.
-import 'package:marshal_app/src/model/work_item_model.dart' as work_item;
 
 import 'support.dart';
 
@@ -27,6 +24,10 @@ void main() {
       'stopping': (Stage.plan, ThreadStatus.running, 'Stopping'),
       'stopped': (Stage.plan, ThreadStatus.idle, 'Stopped'),
       'closed': (Stage.plan, ThreadStatus.idle, 'Closed'),
+      // A draft thrown away before it was approved: terminal, at the end
+      // stage, and idle because nothing will run for it (factory-authoring 1
+      // D1).
+      'discarded': (Stage.plan, ThreadStatus.idle, 'Discarded'),
     };
     for (final MapEntry(key: state, value: want) in table.entries) {
       final item = factoryItem(state: state);
@@ -1532,9 +1533,9 @@ void main() {
       expect(copy.explanation, contains('kept in the checkout'));
     });
 
-    test('a forge stop says GitHub', () {
+    test('a forge stop names the forge, not one product', () {
       final copy = stopCopyOf('ci_unavailable', 'forge_unreachable');
-      expect(copy.title, "GitHub can't be reached");
+      expect(copy.title, "The forge can't be reached");
       expect(copy.explanation, contains('pull request'));
     });
 
@@ -1542,7 +1543,7 @@ void main() {
       final copy = stopCopyOf('ci_unavailable', 'forge_retrying');
       expect(
         copy.title,
-        'GitHub has been unreachable for a while',
+        'The forge has been unreachable for a while',
         reason:
             'a stop that clears itself is not the same stop as a dead forge',
       );
@@ -1563,7 +1564,7 @@ void main() {
       final blocked = stopCopyOf('ci_unavailable', 'checks_blocked');
       final unreachable = stopCopyOf('ci_unavailable', 'forge_unreachable');
       expect(blocked.title, "The checks can't pass as they are");
-      expect(unreachable.title, "GitHub can't be reached");
+      expect(unreachable.title, "The forge can't be reached");
       expect(blocked.explanation, isNot(unreachable.explanation));
     });
 
@@ -1596,158 +1597,6 @@ void main() {
         reason: 'a bridge that names no round still says what happens',
       );
       expect(nextStepNote('', 0), isNull);
-    });
-  });
-
-  group('a worker’s own request', () {
-    /// The consent a reviewer parks on, as the bridge serves it on the item's
-    /// status (factory reliability finding 7).
-    FactoryWorkerAsk workerAsk({
-      String agentId = 'agent-r',
-      String role = 'reviewer',
-      PendingKind kind = PendingKind.pendingApproval,
-      String sessionId = 'sess-r',
-      String requestId = 'subagent-model-consent',
-      String text = 'Subagent will use glm-5.3-flash @ ollama-cloud. Approve?',
-      List<FactoryWorkerAskQuestion>? questions,
-    }) => FactoryWorkerAsk(
-      agentID: agentId,
-      role: role,
-      kind: kind,
-      sessionID: sessionId,
-      requestID: requestId,
-      text: text,
-      questions: questions,
-      since: '2026-12-14T01:00:00Z',
-    );
-
-    /// The item's status with [asks] on it: what a person wait carries.
-    FactoryItemStatus statusWithAsk(List<FactoryWorkerAsk> asks) =>
-        FactoryItemStatus(
-          itemID: 'item-1',
-          retryNeedsRounds: false,
-          unpushed: 0,
-          unpushedKnown: false,
-          observedAt: '2026-12-14T01:00:00Z',
-          waitingOn: 'person',
-          waitingSince: '2026-12-14T01:00:00Z',
-          asks: asks,
-        );
-
-    test('the item page reads it from the status the store already holds', () {
-      final item = factoryItem(
-        state: 'reviewing',
-        workers: [factoryWorker(agentId: 'agent-r', role: 'reviewer')],
-      );
-      final view = WorkItemView.of(
-        'local',
-        item,
-        status: statusWithAsk([workerAsk()]),
-      );
-
-      final ask = view.workerAsks.single;
-      expect(ask.agentID, 'agent-r');
-      expect(ask.role, 'reviewer');
-      expect(ask.roleInWords, 'The reviewer', reason: 'it names who asks');
-      expect(ask.kind, WorkerAskKind.approval);
-      expect(ask.sessionID, 'sess-r', reason: 'an answer must name the session');
-      expect(ask.requestID, 'subagent-model-consent');
-      expect(ask.text, contains('glm-5.3-flash'));
-      expect(ask.isQuestion, isFalse);
-      expect(ask.since, DateTime.utc(2026, 12, 14, 1));
-    });
-
-    test('an item can hold more than one worker’s request', () {
-      final item = factoryItem(
-        state: 'reviewing',
-        workers: [
-          factoryWorker(agentId: 'agent-i', role: 'implementer'),
-          factoryWorker(agentId: 'agent-r', role: 'reviewer'),
-        ],
-      );
-      final view = WorkItemView.of(
-        'local',
-        item,
-        status: statusWithAsk([
-          workerAsk(agentId: 'agent-i', role: 'implementer', sessionId: 'sess-i'),
-          workerAsk(agentId: 'agent-r', role: 'reviewer', sessionId: 'sess-r'),
-        ]),
-      );
-
-      // Two live workers can both be parked, and each card names its own
-      // session: answering the implementer must not answer the reviewer.
-      expect(view.workerAsks, hasLength(2));
-      expect(view.workerAsks.map((ask) => ask.roleInWords), [
-        'The implementer',
-        'The reviewer',
-      ]);
-      expect(view.workerAsks.map((ask) => ask.sessionID), ['sess-i', 'sess-r']);
-    });
-
-    test('an item whose worker asks needs the person', () {
-      final item = factoryItem(state: 'reviewing');
-      expect(
-        WorkItemView.of('local', item).status,
-        ThreadStatus.running,
-        reason: 'nothing asks until a status says so',
-      );
-      expect(
-        WorkItemView.of(
-          'local',
-          item,
-          status: statusWithAsk([workerAsk()]),
-        ).status,
-        ThreadStatus.needsYou,
-      );
-    });
-
-    test('the needs-you filter matches it', () {
-      final item = factoryItem(state: 'reviewing');
-      expect(work_item.matches(item, ItemFilter.needsYou), isFalse);
-      expect(
-        work_item.matches(item, ItemFilter.needsYou, workerAsking: true),
-        isTrue,
-        reason: 'a parked worker is the person’s move, not a running turn',
-      );
-      expect(filterItems([item], ItemFilter.needsYou, workerAsking: (_) => true), [
-        item,
-      ]);
-    });
-
-    test('a question carries the options its agent framed', () {
-      final ask = WorkerAsk.of(
-        workerAsk(
-          kind: PendingKind.pendingQuestion,
-          requestId: 'q-1',
-          questions: const [
-            FactoryWorkerAskQuestion(
-              text: 'Which model should the subagent use?',
-              options: [
-                FactoryWorkerAskOption(
-                  label: 'glm-5.3-flash',
-                  value: 'glm-5.3-flash',
-                  description: 'Cheap and quick',
-                ),
-              ],
-            ),
-          ],
-        ),
-      );
-      expect(ask.isQuestion, isTrue);
-      expect(ask.questions.single.text, 'Which model should the subagent use?');
-      expect(ask.options.single.label, 'glm-5.3-flash');
-      expect(ask.options.single.description, 'Cheap and quick');
-      expect(ask.question, 'Which model should the subagent use?');
-    });
-
-    test('a status with no ask leaves the item with none', () {
-      final item = factoryItem(state: 'reviewing');
-      expect(WorkItemView.of('local', item).workerAsks, isEmpty);
-      expect(
-        WorkItemView.of('local', item, status: statusOf()).workerAsks,
-        isEmpty,
-        reason: 'an item that is not asking shows no card',
-      );
     });
   });
 }

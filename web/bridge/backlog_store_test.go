@@ -624,3 +624,33 @@ func TestBacklogStoreListLeavesOutTombstones(t *testing.T) {
 		t.Fatalf("get a missing entry: %v", err)
 	}
 }
+
+func TestBacklogStoreFactorySourceRoundTrips(t *testing.T) {
+	s, dir := openBacklogStore(t)
+	created, err := s.Create(
+		BacklogEntryCreate{RequestID: "factory-1", ProjectRoot: backlogTestRoot, Title: "name it plainly"},
+		BacklogSource{Kind: backlogSourceFactory},
+	)
+	if err != nil {
+		t.Fatalf("create with a factory source: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := OpenBacklogStore(dir, backlogTestClock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	entry, err := reopened.Get(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Source != (BacklogSource{Kind: backlogSourceFactory}) {
+		t.Fatalf("source = %+v, want factory", entry.Source)
+	}
+	if err := backlogCheckSource(BacklogSource{Kind: "reviewer"}); err == nil {
+		t.Fatal("an unknown source kind was accepted")
+	}
+}

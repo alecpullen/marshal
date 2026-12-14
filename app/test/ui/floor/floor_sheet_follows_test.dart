@@ -11,6 +11,7 @@ import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
+import '../../support/floor_list.dart';
 import '../../support/kit.dart';
 
 /// The inspector Sheet a phone opens from an order card follows the floor: it
@@ -20,17 +21,14 @@ import '../../support/kit.dart';
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
-  FactoryItem ready({
-    String id = 'wo-ship',
-    int version = 1,
-    FactoryCompletion? completion,
-  }) => factoryItem(
-    id: id,
-    title: 'Ship worker rack slots',
-    state: completion?.status == 'complete' ? 'closed' : 'ready',
-    version: version,
-    completion: completion,
-  );
+  FactoryItem ready({int version = 1, FactoryCompletion? completion}) =>
+      factoryItem(
+        id: 'wo-ship',
+        title: 'Ship worker rack slots',
+        state: completion?.status == 'complete' ? 'closed' : 'ready',
+        version: version,
+        completion: completion,
+      );
 
   FactoryItem recovering() => factoryItem(
     id: 'wo-ship',
@@ -60,7 +58,6 @@ void main() {
     WidgetTester tester,
     FloorModel first, {
     Widget Function(FloorOrderSummary, FloorDagNode)? inspectorBuilder,
-    void Function(String host, String id)? onSelectOrder,
   }) async {
     final model = ValueNotifier(first);
     addTearDown(model.dispose);
@@ -71,7 +68,10 @@ void main() {
         builder: (context, floor, _) => FloorScreen(
           model: floor,
           now: now,
-          onSelectOrder: onSelectOrder,
+          groups: floorGroupsOf(floor, now),
+          // Queued folds by default (D10); these tests open a queued item.
+          foldOverrides: const {'queued': false, 'merged': false},
+          onSelectOrder: (_, _) {},
           onAttachTui: (_) {},
           inspectorBuilder: inspectorBuilder,
         ),
@@ -83,12 +83,9 @@ void main() {
   }
 
   Future<void> openSheet(WidgetTester tester) async {
-    final card = find.descendant(
-      of: find.byType(OrderCard),
-      matching: find.text('Ship worker rack slots'),
-    );
-    await tester.scrollUntilVisible(card, 200);
-    await tester.tap(card);
+    final row = find.text('Ship worker rack slots').first;
+    await tester.scrollUntilVisible(row, 200);
+    await tester.tap(row);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(Sheet), findsOneWidget);
@@ -221,7 +218,13 @@ void main() {
     );
     await openSheet(tester);
 
-    await tester.tap(find.widgetWithText(Btn, 'Complete'));
+    // The list's own Ready to merge row carries a button of the same name, so
+    // the ask pressed is the sheet's.
+    final complete = find.descendant(
+      of: find.byType(Sheet),
+      matching: find.widgetWithText(Btn, 'Complete'),
+    );
+    await tester.tap(complete);
     await tester.pump();
     expect(find.text('Sending…'), findsOneWidget);
 
@@ -238,46 +241,8 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.widgetWithText(Btn, 'Complete'), findsOneWidget);
+    expect(complete, findsOneWidget);
     finish.complete();
     await tester.pump();
-  });
-
-  testWidgets('same label opens new details', (tester) async {
-    Widget inspector(FloorOrderSummary order, FloorDagNode _) =>
-        Text('version ${order.item.version}');
-    final model = await pumpFloor(
-      tester,
-      floorOf(ready()),
-      inspectorBuilder: inspector,
-    );
-    final before = tester.widget<OrderCard>(find.byType(OrderCard));
-
-    await change(tester, model, floorOf(ready(version: 2)));
-
-    final after = tester.widget<OrderCard>(find.byType(OrderCard));
-    expect(after, same(before));
-    await openSheet(tester);
-    expect(
-      find.descendant(of: find.byType(Sheet), matching: find.text('version 2')),
-      findsOneWidget,
-    );
-  });
-
-  testWidgets('a removed card cannot open an obsolete item', (tester) async {
-    (String, String)? tapped;
-    final model = await pumpFloor(
-      tester,
-      floorOf(ready()),
-      onSelectOrder: (host, id) => tapped = (host, id),
-    );
-    final staleTap = tester.widget<OrderCard>(find.byType(OrderCard)).onTap;
-
-    await change(tester, model, floorOf(ready(id: 'wo-other')));
-    staleTap();
-    await tester.pump();
-
-    expect(tapped, isNull);
-    expect(find.byType(Sheet), findsNothing);
   });
 }

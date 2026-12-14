@@ -109,6 +109,12 @@ void main() {
           mode: 'Act',
           model: 'qwen3-coder',
           onSend: () {},
+          // What a send carries sits with the chips, so the leading group is
+          // what wraps first at a phone's width.
+          chips: [
+            ComposerChip(label: 'lib/src/theme.dart', onRemove: () {}),
+            ComposerChip(label: 'notes.txt · 16 B', onRemove: () {}),
+          ],
         ),
       ),
     );
@@ -137,13 +143,21 @@ void main() {
     final narrowMode = tester.getRect(
       find.ancestor(of: find.text('Act'), matching: find.byType(Pill)),
     );
-    final mic = tester.getRect(find.byType(IconBtn).last);
     final narrowSend = tester.getRect(
       find.ancestor(of: find.text('Send'), matching: find.byType(Btn)),
     );
-    expect(mic.top, greaterThan(narrowMode.top), reason: 'the chips wrap');
+    // The leading group took a second run, which is what makes the composer
+    // taller at this width.
+    expect(
+      narrow.height,
+      greaterThan(composer.height),
+      reason: 'the chips take a second run',
+    );
+    // The actions stay at the composer's end: the defect this guards was their
+    // landing at the left when the group they shared a run with no longer
+    // fitted.
     expect(narrow.right - narrowSend.right, lessThanOrEqualTo(Space.s8));
-    expect(narrowSend.left, greaterThan(mic.right));
+    expect(narrowSend.left, greaterThan(narrowMode.left));
   });
 
   testWidgets('a running turn steers and offers Stop', (tester) async {
@@ -218,7 +232,9 @@ void main() {
         ),
       ),
     );
-    expect(find.byType(IconBtn), findsNWidgets(2));
+    // The paperclip is the one icon-only control, and it has no words of its
+    // own, so its tooltip is its name.
+    expect(find.byType(IconBtn), findsOneWidget);
     for (final button in tester.widgetList<IconBtn>(find.byType(IconBtn))) {
       expect(button.tooltip, isNotEmpty);
     }

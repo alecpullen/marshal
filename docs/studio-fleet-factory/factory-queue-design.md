@@ -95,7 +95,9 @@ All read from `main` at `47c62b8a`. Nothing was run.
    client with the `backlog` capability may add, edit, drop and reopen entries,
    but not delete them. One that may already create drafts may start an entry by
    creating a draft that names it. A reviewer's `nit` or `should-fix` finding can
-   be sent to the backlog from the item page in one action.
+   be sent to the backlog from the item page in one action, and the bridge files
+   the nits and the findings a person accepted itself
+   (`docs/factory-backlog/design.md`).
 6. **The backlog is ranked by hand**, by dragging, per project. A new entry
    goes to the bottom.
 

@@ -790,11 +790,14 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 		return factoryConfigRefusal("config.repoId", "repository is not registered", nil)
 	}
 	// Each condition names the value the caller has to change, so a refusal
-	// never points at a field the request already set. A repository that is not
-	// a GitHub one, or that has no URL, is the repository's own refusal; a
-	// target branch is asked for where the branch is what is missing.
-	if repo.Forge != "github" || repo.URL == "" {
-		return factoryConfigRefusal("config.repoId", "GitHub repository required", nil)
+	// never points at a field the request already set. A repository with no
+	// URL or no declared forge is the repository's own refusal; a target
+	// branch is asked for where the branch is what is missing.
+	if repo.URL == "" {
+		return factoryConfigRefusal("config.repoId", "repository url required", nil)
+	}
+	if repo.Forge == "" {
+		return factoryConfigRefusal("config.repoId", "repository forge required", nil)
 	}
 	if repo.Branch == "" && c.TargetBranch == "" {
 		return factoryConfigRefusal("config.targetBranch", "target branch required", nil)
@@ -852,14 +855,42 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 	if err := a.factoryValidateRoutes(ctx, c); err != nil {
 		return err
 	}
-	forge, _, err := a.fleet.forgeFor(ctx, repo)
+	// The forge decides, not its name: a repository is accepted when the forge
+	// it resolves to performs what the factory needs, and the refusal names the
+	// forge and the operation that is missing, so a person is told which of the
+	// two to change. A credential that cannot be resolved is its own refusal,
+	// because nothing was asked of the forge at all.
+	forge, cred, err := a.fleet.forgeFor(ctx, repo)
 	if err != nil {
-		return factoryConfigRefusal("config.repoId", "GitHub credential unavailable", nil)
+		return factoryConfigRefusal("config.repoId", factoryForgeUnavailableReason(repo.Forge, err), nil)
 	}
-	if _, err := FactoryForgeFor(forge); err != nil {
-		return factoryConfigRefusal("config.repoId", "GitHub factory lifecycle unsupported", nil)
+	capabilities, err := FactoryCapabilities(ctx, forge, repo, cred)
+	if err != nil {
+		slog.Default().Warn("webbridge: factory forge capabilities unavailable",
+			"request", requestID, "repo", c.RepoID, "forge", repo.Forge, "err", err)
+		return factoryConfigRefusal("config.repoId", repo.Forge+" capabilities unavailable", err)
+	}
+	if op, missing := capabilities.FirstMissing(FactoryRequiredOperations); missing {
+		reason := repo.Forge + ": " + string(op) + " unsupported"
+		if why, ok := capabilities.Reason(op); ok && why != "" {
+			reason += " (" + why + ")"
+		}
+		return factoryConfigRefusal("config.repoId", reason, nil)
 	}
 	return nil
+}
+
+// factoryForgeUnavailableReason says which of the two things a person has to
+// change when a repository's forge could not be resolved. A credential that
+// cannot be resolved is its own refusal (decision 2), so an entry this bridge
+// cannot build a forge from — an unknown forge kind, an API base it cannot use
+// — is reported as its own reason rather than sending the reader looking for a
+// token.
+func factoryForgeUnavailableReason(kind string, err error) string {
+	if errors.Is(err, errForgeEntry) {
+		return kind + ": forge unusable"
+	}
+	return kind + " credential unavailable"
 }
 
 func (s *Server) factoryRoutes(api FactoryAPI) {
@@ -874,7 +905,8 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 	// transport that only serves the journal routes still answers the default
 	// list.
 	s.mux.HandleFunc("GET /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
-		include := strings.TrimSpace(r.URL.Query().Get("include"))
+		query := r.URL.Query()
+		include := strings.TrimSpace(query.Get("include"))
 		items := api.List()
 		switch include {
 		case "":
@@ -886,7 +918,43 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			factoryWriteError(w, fmt.Errorf("%w: include takes discarded", errFactoryInput), "", 0)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": items})
+		// `view=summary` is the list the Studio's surfaces read: each item
+		// reduced to what a list draws, closed items left out (they are asked for
+		// a page at a time with `state=closed`). Without it the route answers the
+		// whole records, as it always has, so a client that has not moved keeps
+		// working. Both answers carry a validator, so an unchanged poll is a
+		// 304 with no body.
+		switch view := strings.TrimSpace(query.Get("view")); view {
+		case "":
+			if query.Has("state") || query.Has("before") || query.Has("limit") {
+				factoryWriteError(w, fmt.Errorf("%w: state, before and limit belong to view=summary", errFactoryInput), "", 0)
+				return
+			}
+			writeJSONConditional(w, r, map[string]any{"items": items})
+		case "summary":
+			closedOnly := false
+			switch state := strings.TrimSpace(query.Get("state")); state {
+			case "":
+			case "closed":
+				closedOnly = true
+			default:
+				factoryWriteError(w, fmt.Errorf("%w: state takes closed", errFactoryInput), "", 0)
+				return
+			}
+			limit, err := factoryListLimit(query.Get("limit"))
+			if err != nil {
+				factoryWriteError(w, err, "", 0)
+				return
+			}
+			page, err := factorySummaryList(items, closedOnly, query.Get("before"), limit)
+			if err != nil {
+				factoryWriteError(w, err, "", 0)
+				return
+			}
+			writeJSONConditional(w, r, page)
+		default:
+			factoryWriteError(w, fmt.Errorf("%w: view takes summary", errFactoryInput), "", 0)
+		}
 	})
 	// Several drafts end in one request, all or nothing: a feature's whole plan
 	// set that went wrong is thrown away together, and a refusal writes nothing
@@ -926,6 +994,68 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		// items itself.
 		concrete.noteDiscarded(items)
 		writeJSON(w, http.StatusOK, FactoryDiscardResult{Items: items})
+	})
+	// A draft holds the text its sources gave it when it was written, and a
+	// person refreshes it on purpose (factory-authoring 4 D2). This is that
+	// refresh for the Studio: the files the draft records are read again at the
+	// refs they recorded, and the text is replaced where one moved. It is the
+	// same re-read factory_update_draft does for refreshSources, with no other
+	// part of the draft to restate.
+	//
+	// A refresh that finds every file unchanged writes nothing: there is no
+	// new text, so there is no record to keep, and the answer says so with an
+	// empty refreshed list.
+	s.mux.HandleFunc("POST /api/factory/items/{id}/sources/refresh", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		var body FactorySourcesRefreshRequest
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		if strings.TrimSpace(body.RequestID) == "" || body.ExpectedVersion == 0 {
+			factoryWriteError(w, fmt.Errorf("%w: requestId and expectedVersion required", errFactoryInput), id, 0)
+			return
+		}
+		item, err := api.Get(id)
+		if err != nil {
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		// The state is checked before the repository is touched: refreshing a
+		// run or a finished item is refused in the store's own words, and a
+		// refusal about state must not cost a fetch.
+		if item.State != "draft" {
+			factoryWriteError(w, fmt.Errorf("%w: the item is %s, and only a draft can be refreshed", ErrFactoryConflict, item.State), id, item.Version)
+			return
+		}
+		if item.Draft.PlanFrom == nil && item.Draft.SpecFrom == nil {
+			factoryWriteError(w, fmt.Errorf("%w: the draft records no source, so there is nothing to refresh", errFactoryInput), id, item.Version)
+			return
+		}
+		refresher, ok := api.(factorySourceRefresher)
+		if !ok {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		fresh, refreshed, err := refresher.RefreshSources(r.Context(), item.Draft)
+		if err != nil {
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		if len(refreshed) == 0 {
+			writeJSON(w, http.StatusOK, FactorySourcesRefreshResult{Item: item, Refreshed: []FactorySourceRefresh{}})
+			return
+		}
+		saved, err := concrete.store.RefreshDraftSources(id, body.RequestID, body.ExpectedVersion, fresh, nil, time.Now().UTC())
+		if err != nil {
+			factoryWriteError(w, err, id, item.Version)
+			return
+		}
+		writeJSON(w, http.StatusOK, FactorySourcesRefreshResult{Item: saved, Refreshed: refreshed})
 	})
 	s.mux.HandleFunc("POST /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
 		var body FactoryCreate

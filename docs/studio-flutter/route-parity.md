@@ -94,6 +94,8 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/factory/items` | createFactoryItem |  |
 | GET | `/api/factory/items/X` | factoryItem |  |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
+| POST | `/api/factory/discard` | factoryDiscard | several drafts ended in one all-or-nothing request |
+| POST | `/api/factory/items/X/sources/refresh` | factoryRefreshSources | a draft's recorded sources re-read at the refs it recorded; the Studio's Plan tab is the only caller |
 | GET | `/api/factory/items/X/progress` | factoryWorkerProgress | which plan tasks the implementer's commits name; read-only git |
 | GET | `/api/factory/workers/X/transcript` | factoryWorkerTranscript | a worker with no running agent: its stored transcript, read without a runtime |
 | GET | `/api/factory/backlog?project=X` | backlog | one project's entries, in rank order |
@@ -194,9 +196,11 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/repos` | registerRepo |  |
 | DELETE | `/api/repos/X` | removeRepo |  |
 | POST | `/api/repos/X/discover` | discoverRepo |  |
+| GET | `/api/repos/X/factory-capabilities` | forgeCapabilities | what the forge offers the factory, for the Connections row and detail |
 | GET | `/api/repos/X/issues` | issues |  |
 | POST | `/api/repos/X/issues/X/spawn` | — | dropped: the new-work dialog starts an agent through spawn; the issue shortcut has no caller |
 | GET | `/api/repos/X/preview-environments?ref=…` | — | dropped: no screen reads preview environments; a preview is opened through the agent’s own /preview route |
+| GET | `/api/repos/X/status-contexts?branch=…` | statusContexts | the contexts a branch’s recent commits carry, for the expected-checks editor |
 | POST | `/api/repos/X/webhook-secret` | issueWebhookSecret |  |
 | POST | `/api/reroutes/X/undo` | undoReroute |  |
 | GET | `/api/runs` | runs |  |
@@ -225,6 +229,8 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/sessions/X/mode` | setMode |  |
 | GET | `/api/sessions/X/nodes/X` | node |  |
 | POST | `/api/sessions/X/prompt` | prompt |  |
+| GET | `/api/sessions/X/commands` | commands |  |
+| POST | `/api/sessions/X/commands/X` | runCommand |  |
 | GET | `/api/sessions/X/roster` | sessionRoster |  |
 | GET | `/api/sessions/X/stack` | stack |  |
 | POST | `/api/sessions/X/steer` | steer |  |

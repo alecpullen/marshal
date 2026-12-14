@@ -21,7 +21,7 @@ void main() {
       width: 900,
     );
 
-    expect(find.text('WORKERS'), findsOneWidget);
+    expect(find.text('Workers'), findsOneWidget);
     expect(find.text('No active workers'), findsOneWidget);
     expect(find.text('Click a slot to open in TUI'), findsOneWidget);
   });
@@ -61,7 +61,7 @@ void main() {
         width: 900,
       );
 
-      expect(find.text('W1 · studio-box'), findsOneWidget);
+      expect(find.text('studio-box'), findsOneWidget);
       expect(find.text('Implementer'), findsOneWidget);
       expect(find.text('WO-12 · PR #102'), findsOneWidget);
       expect(
@@ -87,11 +87,8 @@ void main() {
         e.activeBorder,
       );
       expect(borderColour(decorationUnder(tester, slots.at(2))), e.attention);
-      expect(find.byType(RunningBar), findsOneWidget);
-      expect(
-        tester.widget<RunningBar>(find.byType(RunningBar)).tooltip,
-        'Implementer running',
-      );
+      // A running worker is its dot and tint: no bar is drawn for it.
+      expect(find.byType(RunningBar), findsNothing);
     },
   );
 
@@ -127,7 +124,10 @@ void main() {
     );
 
     expect(find.text('file.edit'), findsOneWidget);
-    expect(find.text('ollama-cloud/deepseek-v4.1-flash:1017'), findsOneWidget);
+    expect(
+      find.text('studio-box · ollama-cloud/deepseek-v4.1-flash:1017'),
+      findsOneWidget,
+    );
     expect(find.text('2m'), findsOneWidget);
     expect(find.text('Todos 3 of 7'), findsOneWidget);
     // A count that cannot be read says so and draws no bar of zero.
@@ -562,4 +562,250 @@ void main() {
       expect(taps, 1);
     },
   );
+
+  group('the collapsible rack', () {
+    RackSlotData lane(int n, {bool free = false}) => RackSlotData(
+      slotCode: 'L$n',
+      host: 'studio-box',
+      role: free ? 'Empty' : 'Order $n',
+      detail: 'Lane $n',
+      status: free ? Status.idle : Status.running,
+      stateWord: free ? 'Free' : '',
+      tooltip: 'Lane $n',
+      lane: true,
+    );
+
+    RackSlotData worker(
+      String role, {
+      Status status = Status.running,
+      VoidCallback? onTap,
+    }) => RackSlotData(
+      slotCode: 'S01',
+      host: 'studio-box',
+      role: role,
+      detail: 'Item of $role',
+      status: status,
+      tooltip: '$role tooltip',
+      summary: 'file.edit',
+      onTap: onTap,
+    );
+
+    RackSlotData parked(String role, {VoidCallback? onTap, Status? status}) =>
+        RackSlotData(
+          slotCode: 'S09',
+          host: 'studio-box',
+          role: role,
+          detail: 'Parked item of $role',
+          status: status ?? Status.idle,
+          tooltip: '$role parked tooltip',
+          summary: 'Parked · session saved',
+          parked: true,
+          onTap: onTap,
+        );
+
+    Future<void> pumpRack(
+      WidgetTester tester, {
+      bool open = false,
+      bool parkedOpen = false,
+      VoidCallback? onToggle,
+      VoidCallback? onToggleParked,
+      List<RackSlotData>? slots,
+      double width = 900,
+    }) => pumpKit(
+      tester,
+      SizedBox(
+        width: width - 64,
+        child: WorkerRack(
+          label: 'Workers',
+          summary: '2 of 2 lanes busy · 1 running · 2 parked',
+          open: open,
+          onToggle: onToggle ?? () {},
+          parkedOpen: parkedOpen,
+          onToggleParked: onToggleParked ?? () {},
+          hint: 'Click a worker',
+          slots:
+              slots ??
+              [
+                lane(1),
+                lane(2, free: true),
+                worker('Implementer'),
+                parked('Reviewer'),
+                parked('Verifier'),
+              ],
+        ),
+      ),
+      width: width,
+      height: 900,
+    );
+
+    testWidgets('closed, it is one line: the label and its summary', (
+      tester,
+    ) async {
+      await pumpRack(tester);
+
+      expect(find.text('Workers'), findsOneWidget);
+      expect(
+        find.text('2 of 2 lanes busy · 1 running · 2 parked'),
+        findsOneWidget,
+      );
+      expect(find.text('Implementer'), findsNothing);
+      expect(find.text('Order 1'), findsNothing);
+      expect(find.text('Reviewer'), findsNothing);
+      expect(find.text('2 parked'), findsNothing);
+      expect(find.text('Click a worker'), findsNothing);
+      // One line: the rack is no taller than a row, not the strip it was.
+      expect(tester.getSize(find.byType(WorkerRack)).height, lessThan(60));
+    });
+
+    testWidgets('its line has a tooltip and opens the rack on a tap', (
+      tester,
+    ) async {
+      var toggles = 0;
+      await pumpRack(tester, onToggle: () => toggles++);
+
+      expect(hasTip(tester, find.text('Workers'), 'Show the workers'), isTrue);
+      await tester.tap(find.text('Workers'));
+      expect(toggles, 1);
+      await tester.tap(find.text('2 of 2 lanes busy · 1 running · 2 parked'));
+      expect(toggles, 2);
+    });
+
+    testWidgets('open, it says how to close it and shows the workers', (
+      tester,
+    ) async {
+      await pumpRack(tester, open: true);
+
+      expect(hasTip(tester, find.text('Workers'), 'Hide the workers'), isTrue);
+      expect(find.text('Implementer'), findsOneWidget);
+      expect(find.text('Click a worker'), findsOneWidget);
+    });
+
+    testWidgets('running workers come first, then lanes, then the parked', (
+      tester,
+    ) async {
+      await pumpRack(tester, open: true);
+
+      final worker = tester.getTopLeft(find.text('Implementer')).dy;
+      final lanes = tester.getTopLeft(find.text('LANES')).dy;
+      final lane = tester.getTopLeft(find.text('L1')).dy;
+      final group = tester.getTopLeft(find.text('2 parked')).dy;
+      expect(worker, lessThan(lanes));
+      expect(lanes, lessThan(lane));
+      expect(lane, lessThan(group));
+      expect(find.text('Free'), findsOneWidget);
+    });
+
+    testWidgets('the parked group is closed, counted and tipped', (
+      tester,
+    ) async {
+      var toggles = 0;
+      await pumpRack(tester, open: true, onToggleParked: () => toggles++);
+
+      expect(find.text('2 parked'), findsOneWidget);
+      expect(find.text('Reviewer'), findsNothing);
+      expect(find.text('Verifier'), findsNothing);
+      expect(
+        hasTip(tester, find.text('2 parked'), 'Show the parked sessions'),
+        isTrue,
+      );
+
+      await tester.tap(find.text('2 parked'));
+      expect(toggles, 1);
+    });
+
+    testWidgets('opened, the parked group lists a line a session', (
+      tester,
+    ) async {
+      var taps = 0;
+      await pumpRack(
+        tester,
+        open: true,
+        parkedOpen: true,
+        slots: [
+          worker('Implementer'),
+          parked('Reviewer', onTap: () => taps++),
+          parked('Verifier', status: Status.needsYou),
+        ],
+      );
+
+      expect(
+        hasTip(tester, find.text('2 parked'), 'Hide the parked sessions'),
+        isTrue,
+      );
+      expect(find.text('Reviewer'), findsOneWidget);
+      expect(find.text('Parked item of Reviewer'), findsOneWidget);
+      // The summary every parked worker shares is not repeated on each row.
+      expect(find.text('Parked · session saved'), findsNothing);
+      // A parked worker whose item needs the person says so, in a word.
+      expect(find.text('Needs you'), findsOneWidget);
+      expect(
+        hasTip(tester, find.text('Reviewer'), 'Reviewer parked tooltip'),
+        isTrue,
+      );
+
+      await tester.tap(find.text('Reviewer'));
+      expect(taps, 1);
+    });
+
+    testWidgets('a rack with nothing parked draws no parked group', (
+      tester,
+    ) async {
+      await pumpRack(tester, open: true, slots: [worker('Implementer')]);
+
+      expect(find.byTooltip('Show the parked sessions'), findsNothing);
+      expect(find.text('2 parked'), findsNothing);
+    });
+
+    testWidgets('closed, it shows a dot only when a worker needs the person', (
+      tester,
+    ) async {
+      await pumpRack(
+        tester,
+        slots: [worker('Implementer', status: Status.needsYou)],
+      );
+      expect(find.byTooltip('A worker needs you'), findsOneWidget);
+
+      await pumpRack(tester, slots: [worker('Implementer')]);
+      expect(find.byTooltip('A worker needs you'), findsNothing);
+      expect(find.byTooltip('A worker failed'), findsNothing);
+    });
+
+    testWidgets('a rack with no toggle is always open and has no chevron', (
+      tester,
+    ) async {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 800,
+          child: WorkerRack(label: 'Workers', slots: [worker('Implementer')]),
+        ),
+        width: 900,
+      );
+
+      expect(find.text('Implementer'), findsOneWidget);
+      expect(find.byTooltip('Hide the workers'), findsNothing);
+    });
+
+    for (final width in [390.0, 900.0]) {
+      testWidgets('an open rack with a parked group fits at $width', (
+        tester,
+      ) async {
+        await pumpRack(
+          tester,
+          open: true,
+          parkedOpen: true,
+          width: width + 64,
+          slots: [
+            lane(1),
+            lane(2, free: true),
+            worker('Implementer'),
+            for (var i = 0; i < 12; i++) parked('Reviewer $i'),
+          ],
+        );
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(Scrollable), findsNothing);
+      });
+    }
+  });
 }

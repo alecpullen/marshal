@@ -1011,6 +1011,9 @@ class _ChecksSheetState extends State<_ChecksSheet> {
   void initState() {
     super.initState();
     widget.model.addListener(_changed);
+    // Which kind of check this project can state is the forge's answer, so it
+    // is read when the editor opens rather than assumed.
+    unawaited(widget.model.loadRepo());
   }
 
   @override
@@ -1023,7 +1026,15 @@ class _ChecksSheetState extends State<_ChecksSheet> {
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    // A Gitea or Forgejo repository reports CI as commit statuses, so a form
+    // that was opened offering both kinds narrows to the one the forge has.
+    setState(() {
+      if (widget.model.commitStatusesOnly &&
+          _kind == ExpectedCheck.checkRunKind) {
+        _kind = ExpectedCheck.commitStatusKind;
+      }
+    });
   }
 
   @override
@@ -1068,6 +1079,8 @@ class _ChecksSheetState extends State<_ChecksSheet> {
         if (_raw || !_unreadable(draft)) ...[
           const SizedBox(height: Space.s20),
           ..._suggestions(context),
+          const SizedBox(height: Space.s20),
+          ..._contextSuggestions(context, draft),
         ],
       ],
     );
@@ -1161,6 +1174,7 @@ class _ChecksSheetState extends State<_ChecksSheet> {
   Widget _rawMode(BuildContext context, ProjectDraft draft) {
     final e = Ember.of(context);
     final error = parseExpectedChecks(draft.expectedChecksText).error;
+    final statusesOnly = widget.model.commitStatusesOnly;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1168,14 +1182,19 @@ class _ChecksSheetState extends State<_ChecksSheet> {
           label: 'Checks',
           controller: _rawText,
           mono: true,
-          hint: 'check_run:build:42\ncommit_status:ci/lint',
+          hint: statusesOnly
+              ? 'commit_status:ci/lint\ncommit_status:ci/build'
+              : 'check_run:build:42\ncommit_status:ci/lint',
           onChanged: widget.model.setExpectedChecksText,
         ),
         const SizedBox(height: Space.s8),
         Text(
           error ??
-              'One check per line: check_run:<name>:<app id>, or '
-                  'commit_status:<context>.',
+              (statusesOnly
+                  ? 'One check per line: commit_status:<context>. This forge '
+                        'reports CI as commit statuses.'
+                  : 'One check per line: check_run:<name>:<app id>, or '
+                        'commit_status:<context>.'),
           style: e.small.tint(error == null ? e.muted : e.err),
         ),
       ],
@@ -1183,43 +1202,55 @@ class _ChecksSheetState extends State<_ChecksSheet> {
   }
 
   /// The form that adds one check: its kind, its name and, for a check run,
-  /// the app that runs it.
+  /// the app that runs it. A Gitea or Forgejo repository reports CI as commit
+  /// statuses, so it offers that one kind and asks for no app id.
   Widget _addForm(BuildContext context) {
     final e = Ember.of(context);
+    final statusesOnly = widget.model.commitStatusesOnly;
     final checkRun = _kind == ExpectedCheck.checkRunKind;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Menu(
-          choices: [
-            MenuChoice(
-              _kindWords(ExpectedCheck.checkRunKind),
-              'An app check, told apart by the app that runs it',
-              onSelect: () => setState(() {
-                _kind = ExpectedCheck.checkRunKind;
-                _addError = null;
-              }),
+        if (statusesOnly)
+          Text(
+            'This forge reports CI as commit statuses, so a check is one of '
+            'its contexts.',
+            style: e.small.tint(e.muted),
+          )
+        else
+          Menu(
+            choices: [
+              MenuChoice(
+                _kindWords(ExpectedCheck.checkRunKind),
+                'An app check, told apart by the app that runs it',
+                onSelect: () => setState(() {
+                  _kind = ExpectedCheck.checkRunKind;
+                  _addError = null;
+                }),
+              ),
+              MenuChoice(
+                _kindWords(ExpectedCheck.commitStatusKind),
+                'A status the forge reports under its own context',
+                onSelect: () => setState(() {
+                  _kind = ExpectedCheck.commitStatusKind;
+                  _addError = null;
+                }),
+              ),
+            ],
+            anchor: (context, toggle) => Btn(
+              _kindWords(statusesOnly ? ExpectedCheck.commitStatusKind : _kind),
+              icon: Glyphs.chevron_down,
+              onTap: toggle,
             ),
-            MenuChoice(
-              _kindWords(ExpectedCheck.commitStatusKind),
-              'A status the forge reports under its own context',
-              onSelect: () => setState(() {
-                _kind = ExpectedCheck.commitStatusKind;
-                _addError = null;
-              }),
-            ),
-          ],
-          anchor: (context, toggle) =>
-              Btn(_kindWords(_kind), icon: Glyphs.chevron_down, onTap: toggle),
-        ),
+          ),
         const SizedBox(height: Space.s12),
         Field(
-          label: 'Name',
+          label: statusesOnly ? 'Context' : 'Name',
           controller: _name,
-          hint: 'build',
+          hint: statusesOnly ? 'ci/test' : 'build',
           onChanged: (_) => _clearAddError(),
         ),
-        if (checkRun) ...[
+        if (checkRun && !statusesOnly) ...[
           const SizedBox(height: Space.s12),
           Field(
             label: 'App id',
@@ -1260,7 +1291,8 @@ class _ChecksSheetState extends State<_ChecksSheet> {
   /// the draft until the check is one the project can store.
   void _add() {
     final name = _name.text.trim();
-    final checkRun = _kind == ExpectedCheck.checkRunKind;
+    final statusesOnly = widget.model.commitStatusesOnly;
+    final checkRun = !statusesOnly && _kind == ExpectedCheck.checkRunKind;
     final appID = checkRun ? int.tryParse(_appID.text.trim()) ?? 0 : 0;
     final error = name.isEmpty
         ? 'A check needs a name.'
@@ -1332,6 +1364,88 @@ class _ChecksSheetState extends State<_ChecksSheet> {
     final checks = [...draft.expectedChecks];
     if (!checks.contains(check)) checks.add(check);
     widget.model.setExpectedChecks(checks);
+  }
+
+  /// The commit status contexts the target branch's recent commits carry,
+  /// offered for the person to pick from (decision 3). The forge is asked only
+  /// when the person asks; what it answered is offered as evidence, and each
+  /// context is added only when chosen.
+  List<Widget> _contextSuggestions(BuildContext context, ProjectDraft draft) {
+    final e = Ember.of(context);
+    if (!widget.model.canDiscoverContexts) return const [];
+    final branch = draft.targetBranch;
+    if (widget.model.contextsLoading) {
+      return [
+        Text(
+          'Asking the forge which contexts its recent commits carry…',
+          style: e.small.tint(e.muted),
+        ),
+      ];
+    }
+    if (widget.model.contextsError case final error?) {
+      return [
+        Text(error, style: e.small.tint(e.err)),
+        const SizedBox(height: Space.s8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn(
+            'Ask the forge again',
+            onTap: () => unawaited(widget.model.loadStatusContexts(branch)),
+          ),
+        ),
+      ];
+    }
+    if (!widget.model.contextsAsked) {
+      return [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn(
+            'Show the contexts this branch’s commits carry',
+            onTap: () => unawaited(widget.model.loadStatusContexts(branch)),
+          ),
+        ),
+      ];
+    }
+    final contexts = widget.model.observedContexts;
+    if (contexts.isEmpty) {
+      return [
+        Text(
+          'No commit status context has appeared on this branch’s recent '
+          'commits yet. Add the ones you expect by hand.',
+          style: e.small.tint(e.muted),
+        ),
+      ];
+    }
+    return [
+      Label(
+        branch.isEmpty
+            ? 'Seen on the branch’s recent commits'
+            : 'Seen on $branch’s recent commits',
+      ),
+      const SizedBox(height: Space.s8),
+      Rows([
+        for (final context in contexts)
+          RowItem(
+            name: context,
+            description: 'A commit status context',
+            value: 'Add',
+            onTap: () => _addContext(context),
+          ),
+      ]),
+      const SizedBox(height: Space.s8),
+      Text(
+        'These are the contexts the forge reported; they are what the branch '
+        'was seen to carry, not a promise of what it requires.',
+        style: e.small.tint(e.muted),
+      ),
+    ];
+  }
+
+  /// Adds one context the forge reported, and nothing else.
+  void _addContext(String context) {
+    _addObserved(
+      ExpectedCheck(kind: ExpectedCheck.commitStatusKind, name: context),
+    );
   }
 }
 

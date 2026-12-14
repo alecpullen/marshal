@@ -708,7 +708,7 @@ void main() {
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'GitHub');
+      expect(rows.single.name, 'Forge');
       expect(rows.single.value, 'paused');
       expect(
         rows.single.description,

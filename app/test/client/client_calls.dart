@@ -45,6 +45,8 @@ const Map<String, String> clientCalls = {
   'clients': 'live/settings_test.dart',
   'closeTerminal':
       'requests only: terminals are a live PTY the fixture does not start',
+  'commands':
+      'requests only: the seeded bridge runs no session to list commands for',
   'commitDraft': 'live/inspector_test.dart',
   'confirmPlugin':
       'requests only: a plugin scan needs a staged archive on disk',
@@ -53,9 +55,6 @@ const Map<String, String> clientCalls = {
   'convertWorkingDraft': 'live/factory_test.dart',
   'coordinatorAssignments':
       'requests only: coordinator tasks need a source thread and workers',
-  'commands':
-      'requests only: no live file builds the composer, which is the only '
-      'caller',
   'coordinatorAttention':
       'requests only: coordinator tasks need a source thread and workers',
   'coordinatorSourceView':
@@ -126,7 +125,7 @@ const Map<String, String> clientCalls = {
       'requests only: external agents are user-global configuration the '
       'fixture leaves unset',
   'factoryClosedItems':
-      'requests only: no screen pages closed items through the client yet',
+      'requests only: the seeded journal holds no closed items to page through',
   'factoryCommand': 'live/factory_test.dart · FactoryStore.approve',
   'factoryDiscard': 'live/factory_test.dart · FactoryStore.discardMany',
   'factoryGrant': 'live/settings_test.dart',
@@ -164,6 +163,9 @@ const Map<String, String> clientCalls = {
   'fleetEvents':
       'requests only: a fleet event stream needs a turn that emits updates, '
       'and the fixture runs none',
+  'forgeCapabilities':
+      'requests only: a capability report needs a forge the fixture does not '
+      'configure',
   'freezePlan':
       'requests only: the planner was retired by docs/external-agents/',
   'gate': 'live/inspector_test.dart',
@@ -302,8 +304,7 @@ const Map<String, String> clientCalls = {
   'rotatePushKey':
       'requests only: Web Push needs a VAPID key the fixture does not install',
   'runCommand':
-      'requests only: no live file builds the composer, which is the only '
-      'caller',
+      'requests only: the seeded bridge runs no session to run a command in',
   'runRecipe':
       'requests only: running a recipe starts a turn the fixture does not '
       'script',
@@ -365,6 +366,9 @@ const Map<String, String> clientCalls = {
   'startDrain':
       'requests only: draining needs a staged update pair on the daemon',
   'startEnvironmentBuild': 'requests only: a build needs a container runtime',
+  'statusContexts':
+      'requests only: commit status contexts are read from the forge the '
+      'fixture does not configure',
   'statusLinks': 'live/settings_test.dart',
   'steer': 'live/fleet_test.dart',
   'stepDiffs': 'live/inspector_test.dart',

@@ -683,6 +683,10 @@ const conflictRepairingWords = 'Resolving a conflict with the base branch';
 /// The title of the ask a conflict the factory cannot resolve builds.
 const conflictAskTitle = 'A conflict needs you';
 
+/// The primary action of the completion ask: what a ready item's row says it
+/// offers, since the row only opens the item at that ask.
+const completeLabel = 'Complete';
+
 /// The title of the completion ask while its merge batch is running.
 const mergeActiveAskTitle = 'Merging pull request';
 
@@ -940,20 +944,20 @@ StopCopy stopCopyOf(
       );
     case 'forge_retrying':
       return const StopCopy(
-        'GitHub has been unreachable for a while',
-        'The factory keeps trying and carries on by itself when GitHub '
+        'The forge has been unreachable for a while',
+        'The factory keeps trying and carries on by itself when the forge '
             'answers.',
       );
     case 'forge_unreachable':
       return const StopCopy(
-        "GitHub can't be reached",
+        "The forge can't be reached",
         "The factory couldn't read the pull request or its checks.",
       );
     case 'checks_blocked':
       return const StopCopy(
         "The checks can't pass as they are",
         'A required check was cancelled, skipped or timed out, or needs '
-            'approval on GitHub.',
+            'approval on the forge.',
       );
   }
   switch (kind) {
@@ -1400,7 +1404,7 @@ List<Ask> asksOf(
             : mergeFailedAskTitle,
         body: completionDetail(item),
         actions: const [
-          AskAction('Complete', primary: true),
+          AskAction(completeLabel, primary: true),
           AskAction('Merge and complete'),
           AskAction('Reopen', kind: AskActionKind.reply),
         ],

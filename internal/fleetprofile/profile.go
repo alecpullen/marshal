@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -95,11 +96,20 @@ func Path(home string) string {
 func Load(path string) (File, error) {
 	empty := File{Path: path, Hosts: map[string]Host{}, Local: Local{Notify: true}}
 
-	info, err := os.Stat(path)
+	// The file is opened once and both the check and the read use that
+	// descriptor: a stat followed by a separate read can be pointed at another
+	// file in between, so the mode and owner that were verified would not be
+	// the ones whose contents are trusted.
+	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return empty, nil
 		}
+		return File{}, fmt.Errorf("fleet.toml at %s: %w", path, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
 		return File{}, fmt.Errorf("fleet.toml at %s: %w", path, err)
 	}
 	if info.IsDir() {
@@ -111,7 +121,7 @@ func Load(path string) (File, error) {
 		return File{}, err
 	}
 
-	src, err := os.ReadFile(path)
+	src, err := io.ReadAll(f)
 	if err != nil {
 		return File{}, fmt.Errorf("fleet.toml at %s: %w", path, err)
 	}

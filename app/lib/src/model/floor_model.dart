@@ -163,7 +163,7 @@ class FloorQueueEdge {
 class HealthRow {
   const HealthRow(this.name, this.description, {this.value});
 
-  /// Which part of the factory the row is about: "Scheduler", "GitHub" or
+  /// Which part of the factory the row is about: "Scheduler", "Forge" or
   /// "Daemon".
   final String name;
 
@@ -224,8 +224,8 @@ List<HealthRow> factoryHealthRows(
   if (pausedAt != null && pausedAt.isAfter(now)) {
     rows.add(
       HealthRow(
-        'GitHub',
-        'GitHub asked the factory to slow down. '
+        'Forge',
+        'The forge asked the factory to slow down. '
             'Pull requests are read again at ${exactTimeLabel(pausedAt)}',
         value: 'paused',
       ),
@@ -236,8 +236,8 @@ List<HealthRow> factoryHealthRows(
     final n = health.failingItems;
     rows.add(
       HealthRow(
-        'GitHub',
-        '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from GitHub. '
+        'Forge',
+        '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from the forge. '
             'The factory keeps trying',
       ),
     );
@@ -332,6 +332,13 @@ class FloorModel {
   final FloorOrderSummary? selectedOrder;
   final FloorDagNode? selectedNode;
   final List<RackSlot> rack;
+
+  /// The facts the worker rack's one line says when it is closed.
+  RackSummary get rackSummary => summarizeRack(
+    lanes: lanes.length,
+    lanesBusy: lanes.where((lane) => lane.filled).length,
+    slots: rack,
+  );
 
   /// One slot per lane the host runs, filled or empty, in lane order.
   final List<FloorLaneSlot> lanes;

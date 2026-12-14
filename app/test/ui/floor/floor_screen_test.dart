@@ -290,6 +290,7 @@ void main() {
         FloorScreen(
           model: floor,
           now: now,
+          foldOverrides: const {'rack': false, 'rack:parked': false},
           onSelectOrder: (host, id) => selectedOrder = (host, id),
           onAttachTui: (cmd) => attachedCommand = cmd,
         ),
@@ -621,6 +622,7 @@ void main() {
         FloorScreen(
           model: idleFloor(withRack: true),
           now: now,
+          foldOverrides: const {'rack': false, 'rack:parked': false},
           onNewWorkOrder: () => newWorkOrderTaps++,
           onAttachTui: (cmd) => attached = cmd,
         ),
@@ -807,6 +809,7 @@ void main() {
       FloorScreen(
         model: floor,
         now: now,
+        foldOverrides: const {'rack': false, 'rack:parked': false},
         onOpenTranscript: (host, id) => openedTranscript = (host, id),
         onAttachTui: (cmd) => attachedCommand = cmd,
       ),
@@ -878,6 +881,7 @@ void main() {
         FloorScreen(
           model: floor,
           now: now,
+          foldOverrides: const {'rack': false, 'rack:parked': false},
           onOpenTranscript: (host, id) => opened = (host, id),
         ),
         width: 1440,
@@ -885,18 +889,16 @@ void main() {
       );
 
       final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
-      expect(rack.slots.map((s) => s.role), [
-        'Implementer',
-        'Reviewer · parked',
-      ]);
+      expect(rack.slots.map((s) => s.role), ['Implementer', 'Reviewer']);
       final parked = rack.slots.last;
+      expect(parked.parked, isTrue);
       expect(parked.status, Status.idle);
       expect(parked.tooltip, contains('parked'));
       expect(parked.onTap, isNotNull);
 
       final chip = find.descendant(
         of: find.byType(WorkerRack),
-        matching: find.text('Reviewer · parked'),
+        matching: find.text('Reviewer'),
       );
       expect(chip, findsOneWidget);
       // The tooltip is on the slot's own widget, so a hover or a long press

@@ -167,6 +167,13 @@
     "body": []
   },
   {
+    "method": "commands",
+    "http": "GET",
+    "path": "/api/sessions/session-1/commands",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "commitDraft",
     "http": "GET",
     "path": "/api/agents/agent-1/commit-draft",
@@ -575,6 +582,7 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
+      "before",
       "limit",
       "state",
       "view"
@@ -740,6 +748,13 @@
     "query": [
       "stream"
     ],
+    "body": []
+  },
+  {
+    "method": "forgeCapabilities",
+    "http": "GET",
+    "path": "/api/repos/repo-1/factory-capabilities",
+    "query": [],
     "body": []
   },
   {
@@ -1430,9 +1445,18 @@
   {
     "method": "runCommand",
     "http": "POST",
-    "path": "/api/sessions/session-1/commands/help",
+    "path": "/api/sessions/session-1/commands/plan",
     "query": [],
     "body": []
+  },
+  {
+    "method": "runCommand",
+    "http": "POST",
+    "path": "/api/sessions/session-1/commands/review",
+    "query": [],
+    "body": [
+      "args"
+    ]
   },
   {
     "method": "runRecipe",
@@ -1769,6 +1793,15 @@
     "http": "POST",
     "path": "/api/workspaces/env-1/builds",
     "query": [],
+    "body": []
+  },
+  {
+    "method": "statusContexts",
+    "http": "GET",
+    "path": "/api/repos/repo-1/status-contexts",
+    "query": [
+      "branch"
+    ],
     "body": []
   },
   {

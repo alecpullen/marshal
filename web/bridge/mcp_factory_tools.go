@@ -2824,6 +2824,21 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: message})
 		return
 	}
+	routeCall := FactoryCommand{ImplementerRouting: a.ImplementerRouting, ReviewerRouting: a.ReviewerRouting, FollowUpReviewerRouting: a.FollowUpReviewerRouting}
+	routes, err := factoryRouteSelectionOf(routeCall)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: strings.TrimPrefix(err.Error(), errFactoryInput.Error()+": ")})
+		return
+	}
+	named := routes.hasImplementer || routes.hasReviewer || routes.hasFollowUpReviewer
+	switch {
+	case action == "set_route" && !named:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "set_route names no route; give implementerRouting, reviewerRouting or followUpReviewerRouting"})
+		return
+	case action != "set_route" && named:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "implementerRouting, reviewerRouting and followUpReviewerRouting are the arguments a set_route takes"})
+		return
+	}
 	root, err := s.factoryToolMutationRoot(a.ProjectID)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -2884,11 +2899,25 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 			writeFactoryToolFailure(w, id, failure)
 			return
 		}
-		commands = append(commands, factoryActCommand(action, entry, item, a.Reason, a.RequestID))
+		cmd := factoryActCommand(action, entry, item, a.Reason, a.RequestID)
+		if action == "set_route" {
+			cmd.ImplementerRouting, cmd.ReviewerRouting, cmd.FollowUpReviewerRouting = a.ImplementerRouting, a.ReviewerRouting, a.FollowUpReviewerRouting
+			cmd.Reason = factoryActReason(strings.TrimSpace(a.Reason), action)
+		}
+		commands = append(commands, cmd)
 		items = append(items, item)
 		if !seenRepo[item.RepoID] {
 			seenRepo[item.RepoID] = true
 			repos = append(repos, item.RepoID)
+		}
+	}
+
+	if action == "set_route" {
+		// The route rules read the model configuration, which is the fleet's to
+		// answer, so they run here, before the policy lock the apply holds.
+		if err := s.factoryToolValidateRoutes(r.Context(), items, commands, a.Items); err != nil {
+			writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+			return
 		}
 	}
 
@@ -2911,6 +2940,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	if len(a.Items) == 1 {
 		summaryArgs = factorySummaryArgs{Rounds: a.Items[0].Rounds, Head: a.Items[0].Head, Choice: a.Items[0].Choice}
 	}
+	summaryArgs.Routes = factoryRouteWords(routes)
 	summary := factoryActSummary(action, items, summaryArgs)
 	apply := func(p factoryPrincipal) ([]FactoryItem, error) {
 		return s.factoryToolActApply(r.Context(), action, a, items, commands, p)
@@ -2984,6 +3014,67 @@ func (s *Server) factoryToolActApply(ctx context.Context, action string, a facto
 		out = append(out, saved)
 	}
 	return out, nil
+}
+
+// factoryRouteValidator is the part of the factory service that checks a
+// configuration's routes against the provider and model configuration the fleet
+// serves. It is its own interface because it reaches the fleet, which the
+// transport-free service interface does not.
+type factoryRouteValidator interface {
+	ValidateRoutes(ctx context.Context, conf FactoryConfig) error
+}
+
+// factoryToolValidateRoutes runs the route rules over the configuration each
+// item of a set_route call would be left with, once per distinct
+// configuration of routes: moving forty items to one model reads the model
+// configuration once, not forty times.
+//
+// An item whose version has moved is a repeat of a call already journalled, or
+// a stale one the journal answers itself, so it is not checked here — the same
+// rule the admission check follows.
+func (s *Server) factoryToolValidateRoutes(ctx context.Context, items []FactoryItem, commands []FactoryCommand, entries []factoryToolActItemArg) error {
+	validator, ok := s.factory.(factoryRouteValidator)
+	if !ok {
+		return fmt.Errorf("%w: the model configuration cannot be read here", ErrFactoryUnavailable)
+	}
+	checked := make(map[string]bool, len(items))
+	for n, item := range items {
+		if item.Version != entries[n].ExpectedVersion {
+			continue
+		}
+		candidate, named, err := factoryRouteCandidate(item, commands[n])
+		if err != nil {
+			return err
+		}
+		if !named {
+			continue
+		}
+		key := string(candidate.ImplementerRouting) + "\x00" + string(candidate.ReviewerRouting) + "\x00" + string(candidate.FollowUpReviewerRouting)
+		if checked[key] {
+			continue
+		}
+		if err := validator.ValidateRoutes(ctx, candidate); err != nil {
+			return err
+		}
+		checked[key] = true
+	}
+	return nil
+}
+
+// factoryRouteWords says which routes a selection moves and to what, as a
+// person reads it in a confirmation: "reviewer ollama-cloud/glm-5.3-flash".
+func factoryRouteWords(sel factoryRouteSelection) string {
+	parts := []string{}
+	if sel.hasImplementer {
+		parts = append(parts, "implementer "+factoryRouteLabel(sel.implementer))
+	}
+	if sel.hasReviewer {
+		parts = append(parts, "reviewer "+factoryRouteLabel(sel.reviewer))
+	}
+	if sel.hasFollowUpReviewer {
+		parts = append(parts, "follow-up reviewer "+factoryRouteLabel(sel.followUpReviewer))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // factoryActRefusal is why an item does not take one run control now, in the
@@ -3132,8 +3223,9 @@ func factoryActRequestID(callRequestID, itemID string) string {
 // rounds is no evidence for five, nor for another head, so the arguments the
 // confirmation words are the arguments the receipt covers (design D5).
 func factoryActTargetArguments(action string, a factoryToolActArgs) []string {
-	out := make([]string, 0, 2+5*len(a.Items))
-	out = append(out, action, strings.TrimSpace(a.Reason))
+	out := make([]string, 0, 5+5*len(a.Items))
+	out = append(out, action, strings.TrimSpace(a.Reason),
+		string(bytes.TrimSpace(a.ImplementerRouting)), string(bytes.TrimSpace(a.ReviewerRouting)), string(bytes.TrimSpace(a.FollowUpReviewerRouting)))
 	for _, entry := range a.Items {
 		out = append(out,
 			strconv.Itoa(entry.Rounds),
@@ -4462,6 +4554,14 @@ type factoryToolActArgs struct {
 	Action    string                  `json:"action"`
 	Reason    string                  `json:"reason"`
 	Items     []factoryToolActItemArg `json:"items"`
+	// ImplementerRouting, ReviewerRouting and FollowUpReviewerRouting are the
+	// routes a set_route moves every item of the call to. They belong to the
+	// call, not to an item, because moving a set of items to one model is what
+	// the action is for. A route a call does not name stays as it is on every
+	// item; an action other than set_route takes none of them.
+	ImplementerRouting      json.RawMessage `json:"implementerRouting,omitempty"`
+	ReviewerRouting         json.RawMessage `json:"reviewerRouting,omitempty"`
+	FollowUpReviewerRouting json.RawMessage `json:"followUpReviewerRouting,omitempty"`
 }
 
 // factoryToolActItemArg is one item of a factory_act call, at the version the
@@ -5486,7 +5586,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolAct,
-			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker or discard. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
+			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker, discard or set_route. set_route moves the implementer, reviewer or follow-up reviewer route of approved items that are not waiting on a decision (queued, checking, reviewing, implementing, repairing, recovering, ready) without a retry or any rounds: pass the new route(s) once on the call and list every item to move. A worker that is running keeps its model; the next worker the factory starts for the role uses the new route. Items that are over, drafts and items with an authorized plan amendment waiting are refused, which refuses the whole call, so leave them out. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -5497,6 +5597,18 @@ func factoryMCPToolDefinitions() []map[string]any {
 						"description": "The control to run, named by the item's actions",
 					},
 					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and journalled"},
+					"implementerRouting": map[string]any{
+						"type":        "object",
+						"description": "set_route only: the route new implementer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"}; omit to leave the implementer route as it is",
+					},
+					"reviewerRouting": map[string]any{
+						"type":        "object",
+						"description": "set_route only: the route new reviewer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"}; omit to leave the reviewer route as it is",
+					},
+					"followUpReviewerRouting": map[string]any{
+						"type":        "object",
+						"description": "set_route only: the route reviewers of later rounds start on; omit to leave it as it is",
+					},
 					"items": map[string]any{
 						"type":        "array",
 						"description": "The items to act on, each at the version it was read at; all of them are checked before any is written",

@@ -177,7 +177,7 @@ func TestActionsForARecoveryDecision(t *testing.T) {
 func TestActionsForAConflictWithAPullRequest(t *testing.T) {
 	store := actionStore(t)
 	item := conflictItem(t, store, "conflict")
-	want := []string{"retry", "stop", "reconcile", "adopt_head", "complete"}
+	want := []string{"retry", "stop", "reconcile", "adopt_head", "set_route", "complete"}
 	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}

@@ -308,6 +308,40 @@ func (r *holdRig) runningTo(name, model string) FactoryItem {
 	return item
 }
 
+// spawnPrepared journals a queued item whose newest effect is a prepared spawn
+// and whose worker is not started: the state a lane effect sits in when a drain
+// refused its reservation, when a dispatch was interrupted, or when the lane
+// recheck failed after the step gate passed, and the state the next pass
+// dispatches from.
+func (r *holdRig) spawnPrepared(name, model string) FactoryItem {
+	r.t.Helper()
+	req := factoryReq()
+	req.RequestID = "create-" + name
+	req.Title = name
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerRouting = factoryModelRouting(model, "")
+	created, err := r.s.Create(req, r.clock.now())
+	if err != nil {
+		r.t.Fatalf("create %s: %v", name, err)
+	}
+	item, err := r.s.Update(created.ID, "shape", created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "queued"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.ApprovedAt = r.clock.now()
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: r.clock.now()}}
+		dst.Effects = []FactoryEffect{{
+			ID: created.ID + "-1", Kind: "spawn", Status: "prepared", WorkerRole: "implementer",
+			ApprovalRevision: 1, CreatedAt: r.clock.now(),
+		}}
+		return nil
+	}, r.clock.now())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return item
+}
+
 // spawned reports whether the item has journalled a spawn.
 func spawned(i FactoryItem) bool {
 	for _, e := range i.Effects {
@@ -349,8 +383,12 @@ func TestProviderLimitHoldsTheNextTurn(t *testing.T) {
 	}
 
 	// The status served beside the journal says the same thing (decision 7).
-	if h := r.c.Health(); len(h.ProviderHolds) != 1 || h.ProviderHolds[0].Provider != "ollama-cloud" {
+	h := r.c.Health()
+	if len(h.ProviderHolds) != 1 || h.ProviderHolds[0].Provider != "ollama-cloud" {
 		t.Fatalf("health lists holds %+v, want ollama-cloud", h.ProviderHolds)
+	}
+	if want := resetOf(t, full); !h.ProviderHolds[0].Until.Equal(want) {
+		t.Fatalf("health resumes the hold at %s, want the window's reset %s", h.ProviderHolds[0].Until, want)
 	}
 }
 
@@ -513,6 +551,57 @@ func TestProviderLimitAsksForAReadingWhileATurnRuns(t *testing.T) {
 	r.c.askPlanUsage(context.Background(), []FactoryItem{r.get(idle.ID)})
 	if r.usage.refreshes() != before {
 		t.Fatalf("an item with no running turn asked for %d readings", r.usage.refreshes()-before)
+	}
+}
+
+// TestProviderLimitHoldsAPreparedStep is decisions 2 and 4 for a lane effect
+// that is already prepared: a spawn derived while the reading was low, and
+// dispatched on a later pass with the window full, would take a lane and start a
+// worker whose first turn then waits. It is held instead — no worker, no turn —
+// and dispatched once the reading drops, the same way a paused provider holds it.
+func TestProviderLimitHoldsAPreparedStep(t *testing.T) {
+	r := newHoldRig(t, 1)
+	full := reading("ollama-cloud", "week", 0.96, 40*time.Minute, r.clock.at)
+	r.usage.set(full)
+	item := r.spawnPrepared("prepared", "ollama-cloud/glm-4.6")
+
+	heldSpawn := func(got FactoryItem) bool {
+		last := got.Effects[len(got.Effects)-1]
+		return last.Kind == "spawn" && last.Status == "prepared" && len(got.Workers) == 0
+	}
+	if !heldSpawn(r.get(item.ID)) {
+		t.Fatalf("the prepared spawn did not start prepared: %+v", r.get(item.ID).Effects)
+	}
+
+	r.tick()
+	if got := r.get(item.ID); !heldSpawn(got) {
+		t.Fatalf("the pass dispatched the prepared spawn onto a full provider: status %s, %d workers", got.Effects[len(got.Effects)-1].Status, len(got.Workers))
+	}
+	hold, ok := r.c.providerLimitWait(r.get(item.ID))
+	if !ok || hold.provider != "ollama-cloud" || hold.step != "spawn" {
+		t.Fatalf("the prepared spawn's hold is %+v/%v, want ollama-cloud's spawn", hold, ok)
+	}
+
+	// A newer reading below the threshold dispatches the step it held.
+	r.usage.set(reading("ollama-cloud", "week", 0.50, 40*time.Minute, r.clock.at))
+	r.tick()
+	if got := r.get(item.ID); len(got.Workers) == 0 {
+		t.Fatalf("the held spawn was not dispatched after the reading dropped: %+v", got.Effects)
+	}
+}
+
+// TestProviderPauseHoldsAPreparedSpawn is the same guard for the provider pause:
+// a prepared spawn on a paused provider stays prepared rather than starting a
+// worker to wait, which is what the pre-existing pause check did for a turn.
+func TestProviderPauseHoldsAPreparedSpawn(t *testing.T) {
+	r := newHoldRig(t, 1)
+	item := r.spawnPrepared("paused", "ollama-cloud/glm-4.6")
+	r.c.pauseProvider("other", &FactoryProviderLimitedError{Provider: "ollama-cloud", Cause: errors.New("HTTP 429")})
+
+	r.tick()
+	got := r.get(item.ID)
+	if last := got.Effects[len(got.Effects)-1]; last.Status != "prepared" || len(got.Workers) != 0 {
+		t.Fatalf("the pass started a spawn on a paused provider: status %s, %d workers", last.Status, len(got.Workers))
 	}
 }
 

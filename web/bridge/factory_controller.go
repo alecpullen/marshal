@@ -3569,7 +3569,14 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	if len(i.Effects) > 0 {
 		e := i.Effects[len(i.Effects)-1]
 		if e.Status == "prepared" && i.State != "stopping" {
-			if (e.Kind == "implement" || e.Kind == "review") && i.Decision == nil {
+			// Every step a provider is spent on is checked, not only the two a
+			// worker runs a turn for: a prepared spawn or resume is the step that
+			// takes the lane and starts the worker whose first turn would then
+			// wait, so dispatching it while the provider is paused or full is
+			// exactly the lane the hold exists to keep free (plan 4 decision 2).
+			// The kind set is factoryProviderTurnSteps, the same one the
+			// derivation path and the hold reporting read.
+			if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
 				if _, _, waiting := c.providerWait(i); waiting {
 					// The provider this item's turn runs on is paused: the turn
 					// is sent when the pause lifts (factory_provider_limits.go).

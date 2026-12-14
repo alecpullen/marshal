@@ -74,13 +74,16 @@ Stage _endStage(FactoryItem item) => switch (item.stage) {
 /// An item whose next step is held ([held]) says so in the same place: it is
 /// waiting, and nothing is running for it. [hold] is the hold itself, which says
 /// what it waits for; without one the words are the daemon update's.
-String? endStateWord(FactoryItem item, {bool held = false, FactoryHold? hold}) =>
-    switch (item.state) {
-      'stopping' => 'Stopping',
-      'stopped' => 'Stopped',
-      'closed' => 'Closed',
-      _ => held ? heldWords(hold) : null,
-    };
+String? endStateWord(
+  FactoryItem item, {
+  bool held = false,
+  FactoryHold? hold,
+}) => switch (item.state) {
+  'stopping' => 'Stopping',
+  'stopped' => 'Stopped',
+  'closed' => 'Closed',
+  _ => held ? heldWords(hold) : null,
+};
 
 /// What an item says while the daemon is being updated and its next step, which
 /// the factory has recorded, has not started. The new daemon starts it, so the

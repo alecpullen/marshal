@@ -772,6 +772,34 @@ func (g *factoryGit) MergeTarget(ctx context.Context, item FactoryItem, worker F
 	return newHead, tree, nil, nil
 }
 
+// UndoTargetMerge puts the checkout back at head after MergeTarget made a merge
+// the factory will not push, so nothing is left behind: every later step reads
+// the checkout at the published head, and a merge left in it would make the next
+// update refuse (factory_merge_target.go).
+func (g *factoryGit) UndoTargetMerge(ctx context.Context, item FactoryItem, worker FactoryWorker, head string) error {
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return err
+	}
+	if worker.Role != "implementer" {
+		return fmt.Errorf("factory: only implementer can update")
+	}
+	if head == "" {
+		return fmt.Errorf("factory: an undone update needs the published head")
+	}
+	if _, err := g.git(ctx, a.Project, factoryGitArgs("reset", "--hard", head)...); err != nil {
+		return err
+	}
+	got, _, branch, dirty, err := g.state(ctx, a.Project)
+	if err != nil {
+		return err
+	}
+	if branch != item.Branch || dirty || got != head {
+		return fmt.Errorf("factory: the update did not leave the checkout at the published head")
+	}
+	return nil
+}
+
 // factoryPathList splits git's NUL-separated path output into whole paths. A
 // path holding a space, a quote or a non-ASCII byte is one path, not several,
 // which is what a conflict message has to say to be actionable.

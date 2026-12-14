@@ -448,27 +448,8 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		// before anything is pushed, so a failure the host can find costs this
 		// round minutes instead of a CI round (design C4). It runs on the host,
 		// where the checkout is, whether the worker is containerized or not.
-		if check := factoryPrePushCheckConfig(item); check != nil && dir != "" {
-			base := factoryRoundBase(item)
-			res := factoryRunPrePushCheck(ctx, dir, check, base)
-			rec := &FactoryPrePush{Command: append([]string(nil), check.Command...), DurationMillis: res.Duration.Milliseconds(), Passed: res.Passed}
-			out.PrePush = rec
-			if res.Unrunnable {
-				// A check that cannot run is a question for a person: the
-				// implementer is not asked to fix the host (design C5).
-				out.StopReason = factoryPrePushUnavailable
-				out.Error = res.Reason
-				out.Confirmed = true
-				return out, nil
-			}
-			if !res.Passed {
-				// Nothing is pushed, and the output goes back to the
-				// implementer in the round it is already in.
-				out.StopReason = factoryPrePushFailed
-				out.Output = res.Output
-				out.Confirmed = true
-				return out, nil
-			}
+		if factoryRunPrePushForPush(ctx, item, dir, factoryRoundBase(item), &out) {
+			return out, nil
 		}
 		head, tree, err := f.git.Publish(ctx, item, *e.Worker, factoryPublishExpected(item))
 		if err != nil {

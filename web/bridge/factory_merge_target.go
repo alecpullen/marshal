@@ -146,6 +146,27 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 		out.Confirmed = true
 		return out, nil
 	}
+	// The project's own quick check runs here too: a target merge git makes
+	// cleanly can still not build, and CI finding that costs a whole round for
+	// the same reason a failed publish does (design C4). It runs on the merged
+	// tree, before anything is pushed, with the target commit in
+	// MARSHAL_CHECK_BASE. A merge that changed nothing has nothing new to check:
+	// the head it would push is the one already checked when it was published.
+	if head != oldHead {
+		a, _, err := f.git.checkout(item, *e.Worker)
+		if err != nil {
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
+		if factoryRunPrePushForPush(ctx, item, a.Project, target, &out) {
+			// Nothing is pushed, and the merge is undone, so the checkout is
+			// exactly where it was: the implementer answers the check in the
+			// round it is already in, on the target it could not merge.
+			if err := f.git.UndoTargetMerge(ctx, item, *e.Worker, oldHead); err != nil {
+				return out, fmt.Errorf("%w: undo update: %v", ErrFactoryUncertain, err)
+			}
+			return out, nil
+		}
+	}
 	head, tree, err := f.git.Publish(ctx, item, *e.Worker, oldHead)
 	if err != nil {
 		return out, fmt.Errorf("%w: update publish: %v", ErrFactoryUncertain, err)

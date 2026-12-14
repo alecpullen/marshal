@@ -32,14 +32,24 @@ applies to.
 
 ## When it runs
 
-Inside the `publish` effect, after the round's commit and before the push. It
-runs on the host, where the checkout is, whether the worker is containerized or
-not: a containerized worker's checkout is on the host too.
+The factory pushes in two places, and the check runs before both of them:
+
+- **`publish`**, after the round's commit and before the push.
+- **`update`**, after the merge of the target branch that moved and before the
+  merge is pushed. A merge git makes cleanly can still not build, and CI finding
+  that costs the same round a failing publish does. Here the command runs on the
+  merged tree with the **target commit** in `MARSHAL_CHECK_BASE` — the base the
+  merged head will stand on — and a failure undoes the merge, so the checkout is
+  left exactly where the round left it and nothing is pushed.
+
+It runs on the host, where the checkout is, whether the worker is containerized
+or not: a containerized worker's checkout is on the host too.
 
 The command runs in the checkout with:
 
-- the base the round stands on in `MARSHAL_CHECK_BASE`, which is what lets a
-  project point the check at a diff of its own;
+- the base of the push in `MARSHAL_CHECK_BASE` — the base the round stands on for
+  a publish, the target commit for an update — which is what lets a project point
+  the check at a diff of its own;
 - the host's environment, plus every variable the project named, read from the
   host.
 
@@ -48,7 +58,7 @@ The command runs in the checkout with:
 | Outcome | What happened | What follows |
 | --- | --- | --- |
 | pass | The check exited zero. | The push goes ahead as it always did, and the round records the check, how long it took, and that it passed. |
-| `prepush_failed` | The check ran and failed, or ran past its timeout. | Nothing is pushed. The effect's outcome carries the last 64 KiB of output, cut the way a check log is. |
+| `prepush_failed` | The check ran and failed, or ran past its timeout. | Nothing is pushed. The effect's outcome carries the last 64 KiB of output, cut the way a check log is. For an `update`, the merge it was checking is undone, so the checkout is exactly where the round left it. |
 | `prepush_unavailable` | The program is not there, is a directory, or is not executable. | A decision for a person. The implementer is never asked to fix the host. |
 
 A timeout is a failure and never a pass: nothing was proven.
@@ -58,7 +68,9 @@ A timeout is a failure and never a pass: nothing was proven.
 The implementer resumes **in the round it is already in**: no round is spent, and
 the round allowance is not consulted. Its prompt names the command and its
 output, in the same shape a CI failure is reported, so a round reads one list of
-evidence whatever stage found it.
+evidence whatever stage found it. After an `update` failure the prompt also names
+the target commit and says the factory's merge was undone, so the implementer
+makes that merge itself to see what the check saw.
 
 After three pre-push failures in a row on one round the factory raises a
 `prepush_failed` decision instead of repairing again: a check that fails three

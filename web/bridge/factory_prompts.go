@@ -883,7 +883,7 @@ func factoryPrePushSection(item FactoryItem, effect FactoryEffect) string {
 		prev = item.Effects[n]
 		break
 	}
-	if prev.Kind != "publish" || prev.Outcome == nil || prev.Outcome.StopReason != factoryPrePushFailed {
+	if !factoryPrePushPush(prev.Kind) || prev.Outcome == nil || prev.Outcome.StopReason != factoryPrePushFailed {
 		return ""
 	}
 	command := ""
@@ -892,6 +892,13 @@ func factoryPrePushSection(item FactoryItem, effect FactoryEffect) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Pre-push check failure %s: %s\n", command, prev.Outcome.Output)
+	if prev.Kind == "update" {
+		// The check ran on a merge of the target the factory made and then
+		// undid, so the implementer has to make that merge itself to see what
+		// the check saw.
+		fmt.Fprintf(&b, "This check runs in your checkout before the factory pushes. It ran on a merge of the target branch (%s) that the factory made and then undid, so your checkout is at the published head and nothing was pushed. Merge that commit yourself, fix what it reports, and commit your work; the factory runs the check again before pushing, and does not ask you to push.\n", factorySeedShortSHA(prev.ExpectedBase))
+		return b.String()
+	}
 	b.WriteString("This check runs in your checkout before the factory pushes, and nothing was pushed. Fix what it reports and commit your work; the factory runs it again before pushing, and does not ask you to push.\n")
 	return b.String()
 }

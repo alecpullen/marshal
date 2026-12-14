@@ -955,6 +955,18 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			kind = "park"
 			role = "implementer"
 		case "update":
+			if last.Outcome != nil && last.Outcome.StopReason == factoryPrePushFailed {
+				// The check the host can run failed on the merged tree, so
+				// nothing was pushed and the merge was undone: the implementer
+				// answers it in the round it is already in, and no round is
+				// spent (design C4). Reaching the decision case, the item waits
+				// for a person instead.
+				kind = "implement"
+				role = "implementer"
+				prePushRepair = true
+				round = len(i.Rounds)
+				break
+			}
 			if _, ok := factoryUpdateConflict(last); ok {
 				// A merge of the target git could not make is the
 				// implementer's conflict repair, on the target it tried to
@@ -1882,8 +1894,10 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	// A pre-push check that could not run at all is a question for a person:
 	// the command is not there, or it is not executable, and the implementer is
 	// never asked to fix the host (design C5). It is answered before the generic
-	// failure below, which would otherwise call it the worker's failure.
-	if e.Kind == "publish" && outcome.StopReason == factoryPrePushUnavailable {
+	// failure below, which would otherwise call it the worker's failure. Both of
+	// the factory's pushes run the check — a round's publish and an update's
+	// merge of the target — so both are answered here.
+	if factoryPrePushPush(e.Kind) && outcome.StopReason == factoryPrePushUnavailable {
 		factoryDecision(&i, factoryPrePushUnavailable, outcome.Error, now)
 		return i, nil
 	}
@@ -1892,7 +1906,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	// in the round it is already in. No round is spent, so the allowance is not
 	// consulted; after three in a row the factory asks a person instead of
 	// repairing again (design C4).
-	if e.Kind == "publish" && outcome.StopReason == factoryPrePushFailed {
+	if factoryPrePushPush(e.Kind) && outcome.StopReason == factoryPrePushFailed {
 		if len(i.Rounds) == 0 {
 			return item, fmt.Errorf("factory: pre-push failure without a round")
 		}
@@ -1998,21 +2012,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// it carried does not describe this one (design C4).
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
-			if outcome.PrePush != nil {
-				// The check ran and passed, so what it cost is part of the round
-				// (design C4). It replaces the record of an earlier failure on
-				// this round, and its failure count starts again at nothing.
-				rec := *outcome.PrePush
-				rec.Passed = true
-				rec.Failures = 0
-				r.PrePush = &rec
-				// The item's timeline says a check ran and what it cost, on a
-				// pass as well as on a failure (design C4, decision 6): a round
-				// that was checked and pushed is a different round from one that
-				// was never checked.
-				i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_passed", EffectID: effectID,
-					Message: fmt.Sprintf("the pre-push check %s passed in %s", strings.Join(rec.Command, " "), factoryPrePushDurationText(rec.DurationMillis))})
-			}
+			factoryRoundPrePushPassed(&i, now, effectID, outcome)
 		}
 		if e.Kind == "publish" && len(i.PRs) > 0 {
 			i.PRs[len(i.PRs)-1].HeadSHA = outcome.HeadSHA
@@ -2093,6 +2093,10 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// waits for the forge to report on this one.
 			r.CI = nil
 			r.CarriedReviewFrom = ""
+			// The project's check ran on the merged tree before it was pushed,
+			// so the round says so exactly as it does after a publish
+			// (design C4, decision 6).
+			factoryRoundPrePushPassed(&i, now, effectID, outcome)
 			if outcome.Report != nil && outcome.Report.HeadSHA != "" {
 				// The merge left the item's own patches as they were, so the
 				// review the round had describes them still (as a restack's

@@ -349,3 +349,243 @@ func TestPrePushFailureReachesTheImplementer(t *testing.T) {
 		t.Fatalf("the prompt does not say nothing was pushed:\n%s", prompt)
 	}
 }
+
+// prepushUpdateItem is an item whose update is the step about to complete, so a
+// pre-push outcome has a round to be recorded on and a target merge to name.
+func prepushUpdateItem(check *FactoryPrePushCheck) FactoryItem {
+	i := prepushItem(check)
+	i.Effects = []FactoryEffect{{ID: "update-1", Kind: "update", Status: "dispatched", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, ExpectedHead: "head", ExpectedBase: "main-2"}}
+	return i
+}
+
+// updateObservation is what the scheduler sees while the implementer's update is
+// the item's newest step.
+func updateObservation(now time.Time) FactoryObservation {
+	return FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, HeadSHA: "head", TreeSHA: "tree", BaseSHA: "base", ObservedAt: now}
+}
+
+// TestUpdatePrePushCheckStopsTheMerge drives the update effect against real git:
+// the target's head merges cleanly, the project's check fails on the merged
+// tree, and nothing is pushed — the merge is undone, so the checkout is exactly
+// where the round left it.
+func TestUpdatePrePushCheckStopsTheMerge(t *testing.T) {
+	ctx := context.Background()
+	f := newRestackFixture(t)
+	item, worker := unstackedDependent(f)
+
+	// Main moves on in a line the dependent never touched, so the merge is clean
+	// and only the check can stop it.
+	gitText(t, f.work, "checkout", "main")
+	setLine(t, f.work, "line 2", "line 2 main")
+	gitText(t, f.work, "commit", "-am", "main moves")
+	gitText(t, f.work, "push", "origin", "main")
+	mainAt := gitText(t, f.work, "rev-parse", "HEAD")
+
+	// The check lives outside the checkout: a script written into it would make
+	// the tree dirty and the update would refuse before merging anything.
+	script := filepath.Join(t.TempDir(), "check.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'FAIL: the merge does not build'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	item.Approvals[0].Config.PrePushCheck = &FactoryPrePushCheck{Command: []string{script}}
+
+	e := FactoryEffect{ID: "update-1", Kind: "update", Status: "dispatched", WorkerRole: "implementer", Worker: &worker, ExpectedHead: f.depAt, ExpectedBase: mainAt}
+	out, err := f.effects.real.Execute(ctx, item, e)
+	if err != nil {
+		t.Fatalf("update stopped by its check: %v", err)
+	}
+	if out.StopReason != factoryPrePushFailed || !out.Confirmed {
+		t.Fatalf("outcome %+v, want a pre-push failure", out)
+	}
+	if out.HeadSHA != "" || out.BaseSHA != "" || out.TreeSHA != "" {
+		t.Fatalf("outcome %+v claims a push that never happened", out)
+	}
+	if out.PrePush == nil || out.PrePush.Passed {
+		t.Fatalf("the round's record %+v, want a failed check", out.PrePush)
+	}
+	if !strings.Contains(out.Output, "FAIL: the merge does not build") {
+		t.Fatalf("the failure's output was lost: %q", out.Output)
+	}
+	// Nothing reached the remote, and the merge the factory made was undone.
+	if got := f.pushed(item.Branch); got != f.depAt {
+		t.Fatalf("the branch was pushed to %q, want it where it was", got)
+	}
+	if got := gitText(t, f.depWork, "rev-parse", "HEAD"); got != f.depAt {
+		t.Fatalf("the checkout moved to %s, want the published head %s", got, f.depAt)
+	}
+	if status := gitText(t, f.depWork, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("the checkout is not clean: %q", status)
+	}
+}
+
+// TestUpdatePrePushCheckSeesTheTarget: the check runs on the merged tree with the
+// target commit — not the round's old base — in MARSHAL_CHECK_BASE, which is what
+// lets a project diff the merge it is about to push.
+func TestUpdatePrePushCheckSeesTheTarget(t *testing.T) {
+	ctx := context.Background()
+	f := newRestackFixture(t)
+	item, worker := unstackedDependent(f)
+
+	gitText(t, f.work, "checkout", "main")
+	setLine(t, f.work, "line 2", "line 2 main")
+	gitText(t, f.work, "commit", "-am", "main moves")
+	gitText(t, f.work, "push", "origin", "main")
+	mainAt := gitText(t, f.work, "rev-parse", "HEAD")
+
+	dir := t.TempDir()
+	baseFile := filepath.Join(dir, "base.txt")
+	script := filepath.Join(dir, "check.sh")
+	body := "#!/bin/sh\necho \"$MARSHAL_CHECK_BASE\" > " + baseFile + "\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	item.Approvals[0].Config.PrePushCheck = &FactoryPrePushCheck{Command: []string{script}}
+
+	e := FactoryEffect{ID: "update-1", Kind: "update", Status: "dispatched", WorkerRole: "implementer", Worker: &worker, ExpectedHead: f.depAt, ExpectedBase: mainAt}
+	out, err := f.effects.real.Execute(ctx, item, e)
+	if err != nil || out.Error != "" {
+		t.Fatalf("a passing update check: %v (%s)", err, out.Error)
+	}
+	if out.BaseSHA != mainAt || out.HeadSHA == "" {
+		t.Fatalf("outcome %+v, want the merge of %s pushed", out, mainAt)
+	}
+	got, err := os.ReadFile(baseFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != mainAt {
+		t.Fatalf("MARSHAL_CHECK_BASE = %q, want the target %s", strings.TrimSpace(string(got)), mainAt)
+	}
+	if out.PrePush == nil || !out.PrePush.Passed {
+		t.Fatalf("the round's record %+v, want a passing check", out.PrePush)
+	}
+}
+
+// TestUpdatePrePushPassIsRecorded: a check that passes on the merged tree is part
+// of the round and of the item's timeline, exactly as it is after a publish.
+func TestUpdatePrePushPassIsRecorded(t *testing.T) {
+	now := time.Now().UTC()
+	check := &FactoryPrePushCheck{Command: []string{"scripts/ci/prepush.sh"}}
+	i := prepushUpdateItem(check)
+	out := FactoryOutcome{EffectID: "update-1", BaseSHA: "main-2", HeadSHA: "merged", TreeSHA: "tree", Confirmed: true,
+		PrePush: &FactoryPrePush{Command: check.Command, DurationMillis: 1500, Passed: true}}
+	next, err := CompleteFactoryEffect(i, "update-1", out, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := next.Rounds[len(next.Rounds)-1]
+	if r.PrePush == nil || !r.PrePush.Passed || r.PrePush.Failures != 0 {
+		t.Fatalf("the round did not record the passing check: %+v", r.PrePush)
+	}
+	if r.BaseSHA != "main-2" || r.HeadSHA != "merged" {
+		t.Fatalf("round = %+v, want the merge recorded", r)
+	}
+	if next.State != "checking" {
+		t.Fatalf("state = %q, want checking", next.State)
+	}
+	found := false
+	for _, ev := range next.History {
+		if ev.Kind == "prepush_passed" && ev.EffectID == "update-1" && strings.Contains(ev.Message, "passed in") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a passing update check left no prepush_passed entry: %+v", next.History)
+	}
+}
+
+// TestUpdatePrePushFailureResumesTheImplementerInTheSameRound: the check failed on
+// the merge, so nothing was pushed and the implementer answers it in the round it
+// is already in.
+func TestUpdatePrePushFailureResumesTheImplementerInTheSameRound(t *testing.T) {
+	now := time.Now().UTC()
+	i := prepushUpdateItem(&FactoryPrePushCheck{Command: []string{"check.sh"}})
+	i.Effects[0].Status = "completed"
+	i.Effects[0].Outcome = &FactoryOutcome{EffectID: "update-1", StopReason: factoryPrePushFailed, Output: "boom", Confirmed: true}
+	i.Rounds[0].PrePush = &FactoryPrePush{Command: []string{"check.sh"}, Passed: false, Failures: 1}
+	next, e, err := AdvanceFactory(i, updateObservation(now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "implement" || e.WorkerRole != "implementer" {
+		t.Fatalf("a failed update check derived %+v, want an implement", e)
+	}
+	if e.Round != 1 || len(next.Rounds) != 1 {
+		t.Fatalf("round = %d with %d rounds, want the same round and no new one", e.Round, len(next.Rounds))
+	}
+	if next.State != "repairing" {
+		t.Fatalf("state = %q, want repairing", next.State)
+	}
+}
+
+// TestThirdUpdatePrePushFailureRaisesADecision: three failures in a row on one
+// round stop the item for a person, whichever push they came from.
+func TestThirdUpdatePrePushFailureRaisesADecision(t *testing.T) {
+	now := time.Now().UTC()
+	i := prepushUpdateItem(&FactoryPrePushCheck{Command: []string{"check.sh"}})
+	i.Rounds[0].PrePush = &FactoryPrePush{Command: []string{"check.sh"}, Passed: false, Failures: 2}
+	out := FactoryOutcome{EffectID: "update-1", StopReason: factoryPrePushFailed, Output: "boom", Confirmed: true,
+		PrePush: &FactoryPrePush{Command: []string{"check.sh"}, Passed: false}}
+	next, err := CompleteFactoryEffect(i, "update-1", out, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Decision == nil || next.Decision.Kind != "prepush_failed" {
+		t.Fatalf("decision = %+v, want prepush_failed", next.Decision)
+	}
+	if next.State != "needs_input" {
+		t.Fatalf("state = %q, want needs_input", next.State)
+	}
+	if got := next.Rounds[0].PrePush.Failures; got != 3 {
+		t.Fatalf("failures = %d, want 3", got)
+	}
+}
+
+// TestMissingUpdatePrePushCommandIsADecision: a check that cannot run on the
+// merged tree is the host's problem, so the implementer is not asked to fix it.
+func TestMissingUpdatePrePushCommandIsADecision(t *testing.T) {
+	now := time.Now().UTC()
+	i := prepushUpdateItem(&FactoryPrePushCheck{Command: []string{"not-there.sh"}})
+	out := FactoryOutcome{EffectID: "update-1", StopReason: factoryPrePushUnavailable, Error: "the pre-push check is not there", Confirmed: true}
+	next, err := CompleteFactoryEffect(i, "update-1", out, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Decision == nil || next.Decision.Kind != "prepush_unavailable" {
+		t.Fatalf("decision = %+v, want prepush_unavailable", next.Decision)
+	}
+	if next.State != "needs_input" {
+		t.Fatalf("state = %q, want needs_input", next.State)
+	}
+}
+
+// TestUpdatePrePushFailureReachesTheImplementer: the repair turn is told the
+// check ran on a merge the factory undid, so it knows to make that merge itself.
+func TestUpdatePrePushFailureReachesTheImplementer(t *testing.T) {
+	i := prepushUpdateItem(&FactoryPrePushCheck{Command: []string{"scripts/ci/prepush.sh"}})
+	i.Effects[0].Status = "completed"
+	i.Effects[0].Outcome = &FactoryOutcome{
+		EffectID:   "update-1",
+		StopReason: factoryPrePushFailed,
+		Output:     "FAIL: TestThing",
+		Confirmed:  true,
+		PrePush:    &FactoryPrePush{Command: []string{"scripts/ci/prepush.sh"}, Passed: false},
+	}
+	i.Effects = append(i.Effects, FactoryEffect{ID: "implement-2", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1})
+	prompt, err := BuildFactoryPrompt(i, i.Effects[len(i.Effects)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "Pre-push check failure scripts/ci/prepush.sh") {
+		t.Fatalf("the prompt does not name the check:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "FAIL: TestThing") {
+		t.Fatalf("the prompt does not carry the output:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "the factory made and then undid") {
+		t.Fatalf("the prompt does not say the merge was undone:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "main-2") {
+		t.Fatalf("the prompt does not name the target it must merge:\n%s", prompt)
+	}
+}

@@ -68,6 +68,63 @@ func factoryPrePushCheckConfig(i FactoryItem) *FactoryPrePushCheck {
 	return i.Approvals[len(i.Approvals)-1].Config.PrePushCheck
 }
 
+// factoryPrePushPush reports whether an effect kind is one of the factory's
+// pushes, which are the two places the project's check runs before anything
+// reaches the remote: a round's publish, and an update's merge of the target.
+func factoryPrePushPush(kind string) bool {
+	return kind == "publish" || kind == "update"
+}
+
+// factoryRunPrePushForPush runs the item's configured check in dir, records what
+// it cost on out, and answers whether the push must stop.
+//
+// It is the one place the factory's two pushes — a round's publish and an
+// update's merge of the target — run the check, so a project's check stops both
+// the same way and the round records both the same way (design C4). A project
+// that names no check, or a path with no checkout to run it in, stops nothing.
+func factoryRunPrePushForPush(ctx context.Context, item FactoryItem, dir, base string, out *FactoryOutcome) bool {
+	check := factoryPrePushCheckConfig(item)
+	if check == nil || dir == "" {
+		return false
+	}
+	res := factoryRunPrePushCheck(ctx, dir, check, base)
+	out.PrePush = &FactoryPrePush{Command: append([]string(nil), check.Command...), DurationMillis: res.Duration.Milliseconds(), Passed: res.Passed}
+	if res.Unrunnable {
+		// A check that cannot run is a question for a person: the implementer is
+		// not asked to fix the host (design C5).
+		out.StopReason = factoryPrePushUnavailable
+		out.Error = res.Reason
+		out.Confirmed = true
+		return true
+	}
+	if !res.Passed {
+		// Nothing is pushed, and the output goes back to the implementer in the
+		// round it is already in.
+		out.StopReason = factoryPrePushFailed
+		out.Output = res.Output
+		out.Confirmed = true
+		return true
+	}
+	return false
+}
+
+// factoryRoundPrePushPassed records a check that ran and passed on the round and
+// in the item's timeline (design C4, decision 6): a round that was checked and
+// pushed is a different round from one that was never checked, and both of the
+// factory's pushes say the same thing about it.
+func factoryRoundPrePushPassed(i *FactoryItem, now time.Time, effectID string, outcome FactoryOutcome) {
+	if outcome.PrePush == nil || len(i.Rounds) == 0 {
+		return
+	}
+	rec := *outcome.PrePush
+	rec.Passed = true
+	// The count starts again at nothing: it is failures in a row.
+	rec.Failures = 0
+	i.Rounds[len(i.Rounds)-1].PrePush = &rec
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_passed", EffectID: effectID,
+		Message: fmt.Sprintf("the pre-push check %s passed in %s", strings.Join(rec.Command, " "), factoryPrePushDurationText(rec.DurationMillis))})
+}
+
 // factoryValidatePrePushCheck refuses a check that could not run as stated.
 //
 // The three refusals are the ones a project can only find out too late: a check

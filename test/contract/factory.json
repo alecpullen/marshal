@@ -396,6 +396,7 @@
   "FactoryHealth": {
     "scheduler": "running",
     "lastPassAt": "2026-11-17T09:55:00Z",
+    "passStartedAt": "2026-11-17T09:58:00Z",
     "failures": 2,
     "lastError": "tick: item item-1 could not be advanced",
     "lastErrorAt": "2026-11-17T09:56:00Z",

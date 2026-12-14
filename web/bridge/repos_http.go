@@ -236,7 +236,7 @@ func (s *Server) registerRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	if repo.Forge != "" {
 		if _, err := ForgeFor(repo, forgeHTTPClient); err != nil {
-			bad(fmt.Sprintf("unknown forge %q: expected github or gitea", repo.Forge))
+			bad(fmt.Sprintf("unknown forge %q: expected github, gitea or forgejo", repo.Forge))
 			return
 		}
 	}

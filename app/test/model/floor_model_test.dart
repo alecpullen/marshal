@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/model/age.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/provider_words.dart';
@@ -225,6 +226,43 @@ void main() {
     expect(fallback.selectedNode?.id, 'review');
   });
 
+  test('a selection that names its host never docks another host\'s twin', () {
+    // Two daemons hold an item with the same reading id: a link names one of
+    // them, and the floor lists both.
+    final local = factoryItem(
+      id: 'wo-1',
+      title: 'The local one',
+      state: 'implementing',
+    );
+    final remote = factoryItem(
+      id: 'wo-1',
+      title: 'The remote one',
+      state: 'implementing',
+    );
+
+    FloorModel floor({String? host, String? id = 'wo-1'}) => buildFloorModel(
+      items: [(host: 'local', item: local), (host: 'strix', item: remote)],
+      independentAgents: const [],
+      hosts: [_host('local'), _host('strix')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      selectedItemId: id,
+      selectedItemHost: host,
+    );
+
+    // The pair decides, whichever host it names.
+    expect(floor(host: 'strix').selectedOrder?.host, 'strix');
+    expect(floor(host: 'local').selectedOrder?.host, 'local');
+
+    // A host the floor is not showing selects nothing: the twin on another host
+    // is not what the address named, so it is not docked in its place.
+    expect(floor(host: 'gone').selectedOrder, isNull);
+
+    // A selection with no host — what the Floor had before links carried one —
+    // still matches by id.
+    expect(floor(host: null).selectedOrder?.item.id, 'wo-1');
+  });
+
   group('the queue', () {
     /// One item with the queue's edges on it: needs and not-alongside travel
     /// as the item carries them.
@@ -434,6 +472,25 @@ void main() {
         isEmpty,
       );
       expect(waitsOnScheduler('provider'), isTrue);
+    });
+
+    // The strix pass that took every agent slot: the item's lane was free and
+    // its resume had nowhere to run, so it waited with nothing running for it.
+    // "Waiting for a lane" would send a reader looking for the wrong thing.
+    test('an order waiting for an agent slot says so and is idle', () {
+      final waiting = queued('item-1', title: 'Reap inherited children');
+      final model = project([
+        row(waiting, rank: 'a0', lane: true, waiting: 'slot'),
+      ]);
+
+      final order = model.allOrders.single;
+      expect(order.status, ThreadStatus.idle);
+      expect(model.queue.single.reason, 'Waiting for an agent slot');
+      expect(waitsOnScheduler('slot'), isTrue);
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+      );
     });
 
     // The strix reviewers parked ten hours on the subagent model consent: the
@@ -658,6 +715,7 @@ void main() {
       int failures = 0,
       String lastError = '',
       String lastErrorAt = '2026-11-17T09:56:00Z',
+      String? passStartedAt,
       String forgePausedTil = '',
       int failingItems = 0,
       String waitingFor = '',
@@ -667,6 +725,7 @@ void main() {
       providerPauses: providerPauses,
       scheduler: scheduler,
       lastPassAt: '2026-11-17T09:55:00Z',
+      passStartedAt: passStartedAt,
       failures: failures,
       lastError: lastError,
       lastErrorAt: lastErrorAt,
@@ -701,6 +760,53 @@ void main() {
       expect(rows.single.value, isNull);
     });
 
+    // A pass that never returns (reliability finding 2): the scheduler is
+    // inside one pass, so nothing is being started. The Floor says so once the
+    // pass is older than the bridge's own threshold, and not before.
+    test('a pass that has run past the threshold is called stuck', () {
+      final started = now.subtract(factoryPassStuckAfter);
+      final rows = factoryHealthRows(
+        'studio',
+        health(passStartedAt: started.toIso8601String()),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Scheduler');
+      expect(
+        rows.single.description,
+        'The scheduler has been in one pass since '
+        '${exactTimeLabel(started)}, so no work is being started.',
+      );
+      expect(rows.single.value, relativeAge(started, now));
+    });
+
+    test('a pass one second inside the threshold is not called stuck', () {
+      final started = now.subtract(
+        factoryPassStuckAfter - const Duration(seconds: 1),
+      );
+      expect(
+        factoryHealthRows(
+          'studio',
+          health(passStartedAt: started.toIso8601String()),
+          now,
+        ),
+        isEmpty,
+      );
+    });
+
+    // A pass that finished is not in progress: the bridge omits the start, and
+    // an old pass that did not return is the only thing the row is about.
+    test('a finished pass has no start and no stuck row', () {
+      expect(
+        factoryHealthRows('studio', health(passStartedAt: null), now),
+        isEmpty,
+      );
+      expect(
+        factoryHealthRows('studio', health(passStartedAt: ''), now),
+        isEmpty,
+      );
+    });
+
     test('a forge pause names the time', () {
       final rows = factoryHealthRows(
         'local',
@@ -708,7 +814,7 @@ void main() {
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'GitHub');
+      expect(rows.single.name, 'Forge');
       expect(rows.single.value, 'paused');
       expect(
         rows.single.description,

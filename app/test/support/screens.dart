@@ -121,6 +121,7 @@ import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
@@ -192,8 +193,10 @@ import '../model/support.dart'
         factoryItem,
         factoryRound,
         factoryWorker;
-import '../ui/floor/rack_fixture.dart' show partnerWaitFloor;
-import 'floor_list.dart' show factoryStatusOf, floorGroupsOf;
+import '../ui/floor/rack_fixture.dart'
+    show busyRackFloor, manyParkedRackFloor, partnerWaitFloor;
+import 'floor_list.dart'
+    show factoryStatusOf, floorGroupsOf, floorItemBuilder, floorItemFor;
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -1688,12 +1691,38 @@ Widget _settings({int section = 0, StateKind? state}) {
         ownerID: 'owner-1',
         forge: 'github',
       ),
+      // A Forgejo instance that answers: the report says what it offers.
+      Repo(
+        id: 'acme-gitea-widgets',
+        url: 'https://git.example.com/acme/widgets.git',
+        apiBase: 'https://git.example.com/api/v1',
+        credRef: 'deploy',
+        ownerID: 'owner-1',
+        forge: 'forgejo',
+      ),
+      // A Gitea instance missing an operation the factory needs.
+      Repo(
+        id: 'neararc-app',
+        url: 'https://code.neararc.example/app.git',
+        apiBase: 'https://code.neararc.example/api/v1',
+        credRef: 'deploy',
+        ownerID: 'owner-1',
+        forge: 'gitea',
+      ),
       // One that cannot push yet, so the section draws what needs the person.
       Repo(
         id: 'acme-internal-tools-with-a-long-name',
         url: 'github.com/acme/internal-tools',
         ownerID: 'owner-1',
         forge: 'github',
+      ),
+      // A self-hosted forge with no credential: it cannot be asked at all.
+      Repo(
+        id: 'mirror-only',
+        url: 'https://git.example.com/acme/mirror.git',
+        apiBase: 'https://git.example.com/api/v1',
+        ownerID: 'owner-1',
+        forge: 'gitea',
       ),
     ],
     credentials: const [
@@ -1705,6 +1734,46 @@ Widget _settings({int section = 0, StateKind? state}) {
       ),
     ],
     models: _settingsModels,
+    capabilities: const {
+      'acme-gitea-widgets': ForgeCapabilityReport(
+        forge: 'forgejo',
+        product: 'Forgejo',
+        version: '9.0.1',
+        operations: [
+          ForgeOperation(name: 'observe CI', supported: true, required: true),
+          ForgeOperation(name: 'CI logs', supported: true, required: false),
+          ForgeOperation(name: 'find', supported: true, required: true),
+          ForgeOperation(name: 'read', supported: true, required: true),
+          ForgeOperation(name: 'draft', supported: true, required: true),
+          ForgeOperation(
+            name: 'merge with head guard',
+            supported: true,
+            required: true,
+          ),
+        ],
+      ),
+      'neararc-app': ForgeCapabilityReport(
+        forge: 'gitea',
+        product: 'Gitea',
+        version: '1.26.4',
+        operations: [
+          ForgeOperation(name: 'observe CI', supported: true, required: true),
+          ForgeOperation(name: 'find', supported: true, required: true),
+          ForgeOperation(name: 'read', supported: true, required: true),
+          ForgeOperation(name: 'draft', supported: true, required: true),
+          ForgeOperation(
+            name: 'merge with head guard',
+            supported: false,
+            required: true,
+            reason: 'merge is disabled on this instance',
+          ),
+        ],
+      ),
+      'mirror-only': ForgeCapabilityReport(
+        forge: 'gitea',
+        error: 'gitea credential unavailable',
+      ),
+    },
   );
   final models = ModelsModel.fixture(_settingsModels);
   final environments = EnvironmentsModel.fixture(
@@ -2223,6 +2292,62 @@ final screens = <ScreenCase>[
         kind: () => _floorWith(partnerWaitFloor(now: shellNow), state: kind),
     },
   ),
+  // The worker rack folds (the rack's collapse): one summary line by default,
+  // the running workers and lanes when opened, and the parked sessions in a
+  // group of their own that is closed until it is opened.
+  ScreenCase(
+    name: 'floor · worker rack (collapsed)',
+    ready: () => _floorWith(manyParkedRackFloor(now: shellNow)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(manyParkedRackFloor(now: shellNow), state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · worker rack (expanded)',
+    ready: () => _floorWith(
+      busyRackFloor(now: shellNow),
+      foldOverrides: const {'rack': false},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(
+          busyRackFloor(now: shellNow),
+          state: kind,
+          foldOverrides: const {'rack': false},
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · worker rack (many parked)',
+    ready: () => _floorWith(
+      manyParkedRackFloor(now: shellNow),
+      foldOverrides: const {'rack': false},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(
+          manyParkedRackFloor(now: shellNow),
+          state: kind,
+          foldOverrides: const {'rack': false},
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · worker rack (parked group opened)',
+    ready: () => _floorWith(
+      manyParkedRackFloor(now: shellNow),
+      foldOverrides: const {'rack': false, 'rack:parked': false},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(
+          manyParkedRackFloor(now: shellNow),
+          state: kind,
+          foldOverrides: const {'rack': false, 'rack:parked': false},
+        ),
+    },
+  ),
   // The attention list (floor-attention D3): every item grouped by who has the
   // next move, with one health line, at a desk and at 390.
   ScreenCase(
@@ -2241,6 +2366,82 @@ final screens = <ScreenCase>[
         kind: () => _floorAttention(state: kind),
     },
   ),
+  // The Ready to merge group above Waiting on you, with an item stacked on
+  // another that has to merge first, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · attention list · ready to merge',
+    ready: () => _floorAttention(withReady: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorAttention(withReady: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · attention list · ready to merge (narrow)',
+    ready: () => _floorAttention(withReady: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorAttention(withReady: true, state: kind),
+    },
+  ),
+  // A factory worker parked on a request for the person (the queue's `ask`):
+  // the list's row says what is asked, and the item's panel answers it, for a
+  // tool approval and for a question, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · a reviewer asks for an approval',
+    ready: () => _floorWorkerAsk(question: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: false, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · a worker asks a question',
+    ready: () => _floorWorkerAsk(question: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item panel · a reviewer asks for an approval',
+    ready: () => _workerAskPanel(question: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: false, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item panel · a worker asks a question',
+    ready: () => _workerAskPanel(question: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: true, state: kind),
+    },
+  ),
+  // The one item surface (floor-attention D5, D6, D10): pinned beside the list,
+  // as a wide modal in two columns, and as the phone's one-column sheet.
+  ScreenCase(
+    name: 'floor · an item pinned to the side',
+    ready: () => _floorPinned(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorPinned(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item · a wide modal',
+    ready: () => _floorItemModal(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item · a phone sheet',
+    ready: () => _floorItemSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
   // The factory itself unwell (legibility plan 4): a stopped scheduler and a
   // new build waiting to load, above the assembly line.
   ScreenCase(
@@ -2248,6 +2449,17 @@ final screens = <ScreenCase>[
     ready: () => _floorUnwell(),
     states: {
       for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
+    },
+  ),
+  // One scheduling pass has not returned (factory reliability finding 2): the
+  // scheduler is inside it, so no work is being started, and the Floor says so
+  // past the threshold the bridge warns at.
+  ScreenCase(
+    name: 'floor · a pass is stuck',
+    ready: () => _floorPassStuck(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorPassStuck(state: kind),
     },
   ),
   ScreenCase(
@@ -5539,7 +5751,11 @@ FactoryItem _submittedDraft({
 /// The folded groups are the width's own defaults, resolved by the screen: the
 /// narrow registration is drawn narrower, so it opens what a phone opens.
 /// [state] draws the §7 data state around the list.
-Widget _floorAttention({StateKind? state}) {
+///
+/// [withReady] adds two ready items, one stacked on the other, which make the
+/// *Ready to merge* group: the stacked one has waited longest and sorts after
+/// the base it stands on.
+Widget _floorAttention({StateKind? state, bool withReady = false}) {
   FactoryItem decided(
     String id,
     String title,
@@ -5625,6 +5841,36 @@ Widget _floorAttention({StateKind? state}) {
           needs: const ['wo-answer'],
         ),
       ),
+      if (withReady) ...[
+        (
+          host: 'strix',
+          item: factoryItem(
+            id: 'wo-top',
+            title: 'Show the capture mode',
+            state: 'ready',
+            project: '/home/u/marshal',
+            repo: 'acme/marshal',
+            stack: contract.FactoryStack.fromJson({
+              'baseBranch': 'factory/wo-base',
+              'kind': 'need',
+              'state': 'stacked',
+              'needs': [
+                {'itemId': 'wo-base', 'headSha': 'sha-base', 'merged': false},
+              ],
+            }),
+          ),
+        ),
+        (
+          host: 'strix',
+          item: factoryItem(
+            id: 'wo-base',
+            title: 'Add the capture mode',
+            state: 'ready',
+            project: '/home/u/marshal',
+            repo: 'acme/marshal',
+          ),
+        ),
+      ],
       (
         host: 'strix',
         item: mergedToday('wo-merged-1', 'Capture the shim', 288),
@@ -5660,6 +5906,18 @@ Widget _floorAttention({StateKind? state}) {
       waitingOn: 'need',
       since: shellNow.subtract(const Duration(hours: 4)),
     ),
+    if (withReady) ...{
+      ('strix', 'wo-top'): factoryStatusOf(
+        'wo-top',
+        waitingOn: 'person',
+        since: shellNow.subtract(const Duration(hours: 3)),
+      ),
+      ('strix', 'wo-base'): factoryStatusOf(
+        'wo-base',
+        waitingOn: 'person',
+        since: shellNow.subtract(const Duration(hours: 1)),
+      ),
+    },
     ('strix', 'wo-merged-1'): factoryStatusOf('wo-merged-1', waitingOn: 'none'),
     ('strix', 'wo-merged-2'): factoryStatusOf('wo-merged-2', waitingOn: 'none'),
   };
@@ -5692,21 +5950,236 @@ Widget _floorAttention({StateKind? state}) {
   );
 }
 
+/// "Factory reliability 2" (PR #444) with its reviewer parked on a request for
+/// the person, as the bridge's queue reports it: the attention list's row says
+/// what is asked, and the item's panel draws the request as an ask card with its
+/// actions. [question] makes the request a question rather than a tool approval.
+///
+({FloorModel model, FloorOrderSummary order}) _workerAskFloor({
+  required bool question,
+}) {
+  final item = factoryItem(
+    id: 'wo-rel2',
+    title: 'Factory reliability 2',
+    state: 'reviewing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    workers: [
+      factoryWorker(agentId: 'ag-rev', sessionId: 'sess-rev', role: 'reviewer'),
+    ],
+    prs: [
+      contract.FactoryPR.fromJson({
+        'number': 444,
+        'url': 'https://forge.test/acme/marshal/pull/444',
+        'nodeId': 'node-444',
+        'headRef': 'factory/wo-rel2',
+        'baseRef': 'main',
+        'headSha': 'sha444',
+        'baseSha': 'sha443',
+        'state': 'open',
+        'draft': false,
+      }),
+    ],
+  );
+  final model = buildFloorModel(
+    items: [(host: 'strix', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 1,
+    readyPullCount: 0,
+    lanes: 3,
+    held: 1,
+    queueHost: 'strix',
+    selectedItemId: item.id,
+    now: shellNow,
+    queueRows: [
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': item.id,
+          'rank': 'a0',
+          'lane': true,
+          'waiting': 'person',
+          'ask': {
+            'agentId': 'ag-rev',
+            'role': 'reviewer',
+            'kind': question ? 'question' : 'approval',
+            'requestId': question ? 'q-4' : 'tc-4',
+            'text': question
+                ? 'Should the capture branch keep the old shim?'
+                : 'Subagent will use glm-5.3-flash. Approve?',
+            'since': shellNow
+                .subtract(const Duration(minutes: 38))
+                .toIso8601String(),
+          },
+        }),
+        item: item,
+        on: const [],
+      ),
+    ],
+  );
+  return (model: model, order: model.allOrders.single);
+}
+
+/// The ask the inbox gives that request: the same card, actions and words an
+/// agent's own request has there.
+model.Ask _workerAskCard(FloorOrderSummary order, {required bool question}) {
+  final asked = order.workerAsk!;
+  return model.Ask(
+    host: order.host,
+    id: asked.requestID,
+    kind: question ? model.AskKind.question : model.AskKind.approval,
+    thread: null,
+    title: asked.text ?? '',
+    body: '',
+    actions: question
+        ? const [model.AskAction('Reply', kind: model.AskActionKind.reply)]
+        : const [
+            model.AskAction('Approve once', primary: true),
+            model.AskAction('Deny'),
+          ],
+    questions: question
+        ? [model.AskQuestion(text: asked.text ?? '')]
+        : const [],
+    since: DateTime.parse(asked.since),
+    source: AskSource.fleet,
+    scope: AskScope.everyone,
+  );
+}
+
+FloorItemView _workerAskPanelView(
+  FloorOrderSummary order, {
+  required bool question,
+}) => FloorItemView(
+  order: order,
+  status: FloorWaitGroup.you,
+  now: shellNow,
+  pinned: false,
+  itemView: wmodel.WorkItemView.of(order.host, order.item),
+  workerAsk: _workerAskCard(order, question: question),
+  workerAskRole: 'reviewer',
+  onAnswerWorkerAsk: (ask, action, {reply, answers}) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: () {},
+  onOpenFullPage: () {},
+);
+
+Widget _floorWorkerAsk({required bool question, StateKind? state}) {
+  final (:model, :order) = _workerAskFloor(question: question);
+  final statuses = {
+    ('strix', order.item.id): factoryStatusOf(
+      order.item.id,
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(minutes: 38)),
+    ),
+  };
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      FloorGrouping.waitingOn,
+      shellNow,
+    ),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 1,
+      lanes: 3,
+      lostRecent: Duration.zero,
+    ),
+    itemBuilder: (
+      order, {
+      required status,
+      required pinned,
+      required twoColumns,
+      required scrollToAsk,
+      required showTitle,
+      required onOpenItem,
+      onTogglePin,
+      onClose,
+    }) => _workerAskPanelView(order, question: question),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
+/// The item's panel on its own, as the sheet and the pinned modal draw it. The
+/// panel reads nothing of its own, so its §7 states are the Floor's around it.
+Widget _workerAskPanel({required bool question}) {
+  final (:model, :order) = _workerAskFloor(question: question);
+  return SingleChildScrollView(
+    child: _workerAskPanelView(order, question: question),
+  );
+}
+
 Widget _floorScreen({StateKind? state}) =>
     _floorWith(_floorModel(), state: state);
+
+/// The Floor with an item pinned to the side (floor-attention D5, D6): one
+/// column beside the list, and the list still usable beside it.
+Widget _floorPinned({StateKind? state}) =>
+    _floorWith(_floorModel(), state: state, pinned: true, itemBuilder: true);
+
+/// The item alone, as the wide modal draws it (D5): two columns, the activity
+/// on the right. Below `Layout.medium` the host never opens the item in two
+/// columns — a phone gets the one-column sheet — so the fixture asks the width
+/// the way `FloorScreen` does rather than pinning the flag on.
+Widget _floorItemModal() {
+  final order = _floorModel().selectedOrder!;
+  return SingleChildScrollView(
+    child: Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: Builder(
+        builder: (context) => floorItemFor(
+          order,
+          now: shellNow,
+          twoColumns: MediaQuery.sizeOf(context).width >= Layout.medium,
+        ),
+      ),
+    ),
+  );
+}
+
+/// The item alone, as the phone's sheet draws it (D10): one column, the ask
+/// first.
+Widget _floorItemSheet() {
+  final order = _floorModel().selectedOrder!;
+  return SingleChildScrollView(
+    child: Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: floorItemFor(order, now: shellNow),
+    ),
+  );
+}
 
 /// One Floor over [model], with the callbacks every Floor fixture wires.
 Widget _floorWith(
   FloorModel model, {
   StateKind? state,
   Set<String> openChildren = const {},
+  Map<String, bool>? foldOverrides,
+  bool pinned = false,
+  bool itemBuilder = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
   groups: floorGroupsOf(model, shellNow),
+  foldOverrides: foldOverrides,
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,
   openChildren: openChildren,
+  pinned: pinned,
+  itemBuilder: itemBuilder ? floorItemBuilder(now: shellNow) : null,
+  onPinned: (_) {},
+  onCloseOrder: () {},
   onRetry: () {},
   onNewWorkOrder: () {},
   onSelectOrder: (_, _) {},
@@ -5822,6 +6295,45 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
             'Run `marshal daemon restart` on studio-box to load it now.',
       ),
     ],
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+);
+
+/// The Floor while one scheduling pass has run far past the time a pass takes
+/// (factory reliability finding 2): the scheduler is inside that pass, so no
+/// work is being started.
+///
+/// The row is built by [factoryHealthRows] from a real health answer rather
+/// than written out here, so it cannot drift from what the Floor draws: the
+/// pass began at 01:50 UTC, two hours and twenty-two minutes before
+/// [shellNow], and the sentence and its age are whatever the model makes of
+/// that.
+Widget _floorPassStuck({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: factoryHealthRows(
+      'studio-box',
+      contract.FactoryHealth(
+        scheduler: 'running',
+        lastPassAt: '',
+        passStartedAt: shellNow
+            .subtract(const Duration(hours: 2, minutes: 22))
+            .toIso8601String(),
+        failures: 0,
+        lastErrorAt: '',
+        forgePausedTil: '',
+        failingItems: 0,
+      ),
+      shellNow,
+    ),
   ),
   now: shellNow,
   state: state,

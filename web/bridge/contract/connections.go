@@ -38,7 +38,8 @@ type Repo struct {
 	Branch  string `json:"branch,omitempty"`
 	CredRef string `json:"credRef,omitempty"`
 	OwnerID string `json:"ownerId"`
-	// Forge names the hosting provider's API family: github or gitea.
+	// Forge names the hosting provider's API family: github, gitea or
+	// forgejo. Forgejo shares the Gitea implementation's /api/v1 shape.
 	Forge string `json:"forge,omitempty"`
 	// APIBase overrides the API root for a self-hosted instance.
 	APIBase string `json:"apiBase,omitempty"`

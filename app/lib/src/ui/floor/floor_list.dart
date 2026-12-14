@@ -3,6 +3,7 @@ import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/thread_ref.dart';
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../kit/kit.dart';
+import 'floor_wait.dart';
 
 /// The key the narrow list gives the group that holds the worker rack, so a
 /// folded Workers group stays folded like any other.
@@ -251,6 +252,7 @@ class FloorList extends StatelessWidget {
     return switch (group.rows.first.group) {
       FloorWaitGroup.you => e.warn,
       FloorWaitGroup.working => e.active,
+      FloorWaitGroup.ready ||
       FloorWaitGroup.checks ||
       FloorWaitGroup.queued ||
       FloorWaitGroup.merged => null,
@@ -277,7 +279,7 @@ class FloorList extends StatelessWidget {
               runSpacing: Space.s4,
               children: [
                 for (final party in group.progress)
-                  Dot(_waitStatus(party), tooltip: _waitWord(party)),
+                  Dot(waitStatus(party), tooltip: waitWord(party)),
               ],
             ),
           if (group.mergedLine != null) ...[
@@ -306,7 +308,10 @@ class FloorList extends StatelessWidget {
     final title = order.item.title.trim().isEmpty
         ? order.item.id
         : order.item.title.trim();
-    final you = row.group == FloorWaitGroup.you;
+    // The rows the person acts on: those waiting on them, and those only
+    // waiting for their merge.
+    final you =
+        row.group == FloorWaitGroup.you || row.group == FloorWaitGroup.ready;
     // The line under the title: the programme, and — when the floor shows more
     // than one host — the host this item lives on (F06).
     final secondary = [
@@ -405,7 +410,10 @@ class FloorList extends StatelessWidget {
     final title = order.item.title.trim().isEmpty
         ? order.item.id
         : order.item.title.trim();
-    final you = row.group == FloorWaitGroup.you;
+    // The rows the person acts on: those waiting on them, and those only
+    // waiting for their merge.
+    final you =
+        row.group == FloorWaitGroup.you || row.group == FloorWaitGroup.ready;
     // The line under the title, as the wide row words it.
     final secondary = [
       if (row.programmeLine.isNotEmpty) row.programmeLine,
@@ -604,29 +612,6 @@ Status _statusOf(ThreadStatus status) => switch (status) {
   ThreadStatus.ready => Status.ready,
   ThreadStatus.failed => Status.failed,
   ThreadStatus.idle => Status.idle,
-};
-
-/// A member's waiting party in the kit's status vocabulary, so a programme's
-/// progress dots colour by who has the next move (D4) and not by the thread's
-/// own status — a queued item is not "idle", and an item waiting on checks is
-/// not "running".
-///
-/// Checks and merged share `ready`'s green; the tooltip is what tells them
-/// apart, so a member is never colour alone (§6).
-Status _waitStatus(FloorWaitGroup group) => switch (group) {
-  FloorWaitGroup.you => Status.needsYou,
-  FloorWaitGroup.working => Status.running,
-  FloorWaitGroup.checks || FloorWaitGroup.merged => Status.ready,
-  FloorWaitGroup.queued => Status.idle,
-};
-
-/// The party a member waits on, in words, for its dot's tooltip.
-String _waitWord(FloorWaitGroup group) => switch (group) {
-  FloorWaitGroup.you => 'Waiting on you',
-  FloorWaitGroup.working => 'Agent working',
-  FloorWaitGroup.checks => 'Waiting on checks',
-  FloorWaitGroup.queued => 'Queued',
-  FloorWaitGroup.merged => 'Merged',
 };
 
 /// A duration as the design system words one: "45m", "8h 23m", "2d 3h".

@@ -88,6 +88,12 @@ const (
 	FactoryWaitingForge  = "forge"
 	FactoryWaitingNeed   = "need"
 	FactoryWaitingLane   = "lane"
+	// FactoryWaitingSlot is a step that needs an agent slot and found every one
+	// taken: the lanes were free, but the host's slots were held by this
+	// factory's own workers or by agents it did not start. Nobody has to act —
+	// a slot comes free when a worker finishes — so it is a scheduler wait, not
+	// the person's (factory reliability finding 2).
+	FactoryWaitingSlot = "slot"
 	// FactoryWaitingDisk is a factory spawn the host's free space held back:
 	// the state directory's filesystem is below the host's disk floor, so no
 	// new checkout is made until it is above it again.
@@ -152,6 +158,12 @@ type FactoryHealth struct {
 	// none has. It is the last good pass and not the last attempt, so an
 	// outage does not make a stale pass look current.
 	LastPassAt time.Time `json:"lastPassAt"`
+	// PassStartedAt is when the pass now running began, or absent when no pass
+	// is running. It is what tells a pass that has not returned from a host
+	// that has not finished its first pass: a client compares it against a
+	// threshold and says the scheduler is stuck past it (reliability finding
+	// 2). Absent rather than zero, so an older client ignores it.
+	PassStartedAt *time.Time `json:"passStartedAt,omitempty"`
 	// Failures is the run of consecutive passes that failed, or 0 when the
 	// last pass was good.
 	Failures int `json:"failures"`

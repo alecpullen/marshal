@@ -15,10 +15,10 @@ need them:
 | Plan | Milestone | Needs | State |
 | --- | --- | --- | --- |
 | 1. A forge-neutral factory | The factory asks a forge what it can do instead of requiring GitHub, and a shared behaviour suite says what every factory forge must do. | — | Done |
-| 2. The Gitea factory forge | A Gitea repository runs the whole factory lifecycle: draft, CI with logs, ready, retarget, merge. | 1 | |
+| 2. The Gitea factory forge | A Gitea repository runs the whole factory lifecycle: draft, CI with logs, ready, retarget, merge. | 1 | Implemented; live check (task 6) outstanding |
 | 3. The Forgejo factory forge | Forgejo is its own forge kind, with a capability probe that adapts to the instance in front of it, customized ones included. | 2 | |
 | 4. Live forge conformance | The behaviour suite runs against real Gitea and Forgejo servers in CI, and against a named instance on demand. | 2, 3 | |
-| 5. Gitea and Forgejo in the Studio | A person connects a Gitea or Forgejo repository to the factory from the Studio, and nothing there says GitHub when it means "the forge". | 1 | |
+| 5. Gitea and Forgejo in the Studio | A person connects a Gitea or Forgejo repository to the factory from the Studio, and nothing there says GitHub when it means "the forge". | 1 | Done |
 
 ## Findings
 
@@ -85,7 +85,10 @@ Plan 1 implemented this decision.
   de-duplicates on it, and a journal written before it existed reads its
   `nodeId` as the forge id.
 
-### F2. Commit statuses are the evidence on Gitea and Forgejo
+### F2. Commit statuses are the evidence on Gitea and Forgejo — implemented for Gitea; live check pending
+
+Plan 2 implemented this decision for Gitea
+(`web/bridge/forge_gitea_factory.go`, `ObserveFactoryCI`).
 
 - CI evidence is the head's commit statuses. Each context is a check of kind
   `commit_status`, newest report per context, which the Studio's expected
@@ -98,7 +101,28 @@ Plan 1 implemented this decision.
 - Where it is absent, the check carries the status description and link, and
   the repair prompt says the log was unavailable.
 
-### F3. Drafts are a title prefix
+Gitea has no check runs at all, so a forge's server now says which check kinds
+it can hold (`factoryforgetest.CheckKinds`); the one behaviour suite therefore
+exercises Gitea with commit statuses and GitHub with both. The commit status
+context's exact form is still unconfirmed against a live run (finding 4, plan 2
+task 6), so nothing here assumes one: the forge splits a context on `/`, drops
+a trailing `(event)`, and matches a job whose own name equals a whole part of
+it — never a job whose name is merely contained in the context, and never a job
+that succeeded when the status reports a failure.
+
+The live check (plan 2 task 6) has **not** been run: it needs a URL, a token
+and a scratch repository on a Gitea 1.26 instance, and none was available. It
+also settles two things the fixtures record from the published API description
+rather than from an answer: that `POST …/merge` accepts `do` and
+`head_commit_id`, and that the router matches `GET /pulls/{base}/{head}` with an
+escaped slash. It should confirm the context form, then delete a factory branch
+— a name with a slash — which nothing else exercises against the real router.
+Until it runs, F2–F5 are implemented and tested against the recorded fake, and
+the plan is not marked done.
+
+### F3. Drafts are a title prefix — implemented for Gitea; live check pending
+
+Plan 2 implemented this decision for Gitea (`SetFactoryDraft`).
 
 - On Gitea and Forgejo, setting a draft adds the instance's work-in-progress
   prefix to the title, and marking ready removes it.
@@ -106,7 +130,16 @@ Plan 1 implemented this decision.
   example because the instance uses another prefix, the factory gets a
   refusal it can show, never a silent success.
 
-### F4. Conflicts are confirmed with git
+The refusal names the setting the instance would have to change
+(`repository.pull-request WORK_IN_PROGRESS_PREFIXES`). The read-back prefers
+the server's own `draft` flag, so an instance that configured other prefixes
+cannot read as a silent success; the title heuristic is only the fallback for
+an instance too old to report the flag.
+
+### F4. Conflicts are confirmed with git — implemented for Gitea; live check pending
+
+Plan 2 implemented this decision for Gitea (`giteaMergeability`,
+`factoryGit.ConfirmsConflict`).
 
 - On Gitea and Forgejo, `mergeable` is a boolean that can read `false` while
   the server is still computing it.
@@ -114,7 +147,16 @@ Plan 1 implemented this decision.
   confirms it, by a trial merge of the head into the target. Otherwise it is
   "unknown", and the factory waits, as it does for GitHub's null.
 
-### F5. Merges are guarded by head
+The trial merge is `git merge-tree --write-tree` in the repository's mirror: it
+writes a tree into the object database and touches no working tree. Every way
+it can fail answers "not confirmed", because waiting costs a round while a
+wrong conflict costs a repair of a branch that was fine. The forge is given the
+confirmation through `SetFactoryConflictConfirmation` when the factory builds
+it, so a forge nobody asks keeps answering "unknown" rather than guessing.
+
+### F5. Merges are guarded by head — implemented for Gitea; live check pending
+
+Plan 2 implemented this decision for Gitea (`MergeFactoryPR`).
 
 - A merge names the head it expects (`head_commit_id`), so a pull request
   someone else pushed to is refused, not merged.
@@ -122,6 +164,11 @@ Plan 1 implemented this decision.
 - A merge the server answers ambiguously, such as a timeout or a 5xx, is
   "uncertain", and the forge is reconciled before anything else changes, as
   on GitHub.
+
+At most one merge is sent and it is never retried. A 4xx — the 405 and 409 the
+guard answers with, and a message naming a moved head — is a refusal; a 5xx or
+a dropped connection is settled by reading the pull request's merged state, and
+nothing else counts as proof.
 
 ### F6. Forgejo is its own kind
 
@@ -131,6 +178,14 @@ Plan 1 implemented this decision.
 - An existing `gitea` repository that is actually a Forgejo server keeps
   working for what it did before. The factory's preflight tells the person to
   declare it `forgejo` once it detects that.
+
+The Studio's connection sheet offers GitHub, Gitea and Forgejo, and requires
+the API base for the latter two (pre-filled as `https://<host>/api/v1` from
+the repository URL). Plan 5 added the `forgejo` kind to the bridge's
+`ForgeFor`, `DiscoveryForgeFor` and `PreviewForgeFor` as the shared Gitea
+implementation, so the kind a person chooses registers and is what refusals
+and capability reports name; plan 3 still owns the instance probe that fills
+the report's product and version.
 
 ### F7. Probing the instance
 

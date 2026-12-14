@@ -64,6 +64,7 @@ enum ProjectField {
   expectedChecks,
   reviewerInstructions,
   plannerDelegation,
+  answerRecommendation,
 }
 
 /// One project's settings as a person is editing them.
@@ -93,6 +94,7 @@ class ProjectDraft {
     this.reviewerInstructions = '',
     this.plannerDelegation = false,
     this.designatedClient = '',
+    this.answerRecommendation = true,
   });
 
   /// Reads [settings] as the tab draws it. An absent value stays empty, which
@@ -132,6 +134,7 @@ class ProjectDraft {
       reviewerInstructions: factory?.reviewerInstructions ?? '',
       plannerDelegation: settings.plannerDelegationEnabled ?? false,
       designatedClient: settings.designatedMCPClientID ?? '',
+      answerRecommendation: factory?.autoAnswerRecommendation ?? true,
     );
   }
 
@@ -184,6 +187,11 @@ class ProjectDraft {
   final bool plannerDelegation;
   final String designatedClient;
 
+  /// Whether the factory answers a worker's question with the worker's own
+  /// in-scope recommendation instead of waiting for a person. On is the
+  /// default, so a project that says nothing gets the behaviour.
+  final bool answerRecommendation;
+
   /// This draft with the named fields replaced.
   ///
   /// The checks members take a sentinel rather than `??`, so an empty list,
@@ -207,6 +215,7 @@ class ProjectDraft {
     String? reviewerInstructions,
     bool? plannerDelegation,
     String? designatedClient,
+    bool? answerRecommendation,
   }) => ProjectDraft(
     agentRoute: agentRoute ?? this.agentRoute,
     implementerRoute: implementerRoute ?? this.implementerRoute,
@@ -232,6 +241,7 @@ class ProjectDraft {
     reviewerInstructions: reviewerInstructions ?? this.reviewerInstructions,
     plannerDelegation: plannerDelegation ?? this.plannerDelegation,
     designatedClient: designatedClient ?? this.designatedClient,
+    answerRecommendation: answerRecommendation ?? this.answerRecommendation,
   );
 
   /// What the implementer pass runs on right now: its own route, or the
@@ -295,6 +305,13 @@ class ProjectDraft {
         ];
     }
     _putOrRemove(factory, 'reviewerInstructions', reviewerInstructions.trim());
+    // On is the bridge's own default, so a project that leaves it on stores
+    // nothing; only turning it off is a value worth carrying.
+    if (answerRecommendation) {
+      factory.remove('autoAnswerRecommendation');
+    } else {
+      factory['autoAnswerRecommendation'] = false;
+    }
     if (factory.isEmpty) {
       json.remove('factoryDefaults');
     } else {
@@ -695,6 +712,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     Future<List<WatchInfo>> Function()? readWatches,
     Future<ExternalAgents> Function()? readAgents,
     Future<List<ModelChoice>> Function()? readModels,
+    Future<List<Repo>> Function()? readRepos,
+    Future<CommitStatusContexts> Function(String repoID, String? branch)?
+    readStatusContexts,
     String? Function(String agentID)? projectOfAgent,
     DateTime Function()? now,
   }) : _read = read,
@@ -706,6 +726,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
        _readWatches = readWatches,
        _readAgents = readAgents,
        _readModels = readModels,
+       _readRepos = readRepos,
+       _readStatusContexts = readStatusContexts,
        _projectOfAgent = projectOfAgent,
        _now = now ?? DateTime.now;
 
@@ -748,6 +770,18 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// the sheet's own text field is for.
   final Future<List<ModelChoice>> Function()? _readModels;
 
+  /// The host's registered repositories, read for the Defaults tab's
+  /// expected-checks editor: the project's repository says which forge the
+  /// checks are for, and a Gitea or Forgejo repository offers commit status
+  /// contexts only. Null leaves the editor offering both kinds.
+  final Future<List<Repo>> Function()? _readRepos;
+
+  /// The commit status contexts a branch's recent commits carry, read when the
+  /// checks editor is asked to suggest them. Null leaves the editor asking a
+  /// person to type them.
+  final Future<CommitStatusContexts> Function(String repoID, String? branch)?
+  _readStatusContexts;
+
   final DateTime Function() _now;
 
   ProjectSettings? _stored;
@@ -767,6 +801,16 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   DiscoveryView? _discovery;
   bool _discovering = false;
   String? _discoveryError;
+
+  /// The project's repository and the commit status contexts its branch was
+  /// seen to carry, for the Defaults tab's expected-checks editor. Both are
+  /// read on demand: nothing here changes a setting.
+  Repo? _projectRepo;
+  bool _repoRead = false;
+  List<String> _statusContexts = const [];
+  bool _statusContextsLoading = false;
+  String? _statusContextsError;
+  bool _statusContextsAsked = false;
 
   /// The project's own schedules and the watches its agents started, as the
   /// Automations tab lists them. Empty until a read answers, and after a read
@@ -859,6 +903,88 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// project names none, in which case discovery is not offered.
   String get repoID => _stored?.intake.repoID ?? '';
 
+  /// The repository this project's work targets, once [loadRepo] has read it.
+  /// Null before that read, and after one that found none.
+  Repo? get projectRepo => _projectRepo;
+
+  /// The forge the project's repository declares, or '' before it is read.
+  String get forge => _projectRepo?.forge ?? '';
+
+  /// Whether the forge's CI evidence is commit statuses only: Gitea and
+  /// Forgejo report CI that way, so the expected-checks editor offers no check
+  /// runs and no app id for them (design F2).
+  bool get commitStatusesOnly {
+    final kind = forge;
+    return kind == 'gitea' || kind == 'forgejo';
+  }
+
+  /// Reads the project's repository, so the expected-checks editor knows which
+  /// forge it is writing checks for. A read that fails leaves the forge
+  /// unknown, and the editor then offers both kinds rather than guessing.
+  Future<void> loadRepo() async {
+    final read = _readRepos;
+    final id = repoID;
+    if (read == null || id.isEmpty || _projectRepo != null || _repoRead) return;
+    _repoRead = true;
+    try {
+      for (final repo in await read()) {
+        if (repo.id != id) continue;
+        _projectRepo = repo;
+        notifyListeners();
+        return;
+      }
+    } catch (_) {
+      // The editor's default (both kinds) is the safe answer when the
+      // repository cannot be read: it narrows nothing a person may need.
+    }
+  }
+
+  /// The commit status contexts seen on a branch's recent commits, once
+  /// [loadStatusContexts] has asked.
+  List<String> get observedContexts => _statusContexts;
+
+  bool get contextsLoading => _statusContextsLoading;
+
+  /// Whether the contexts could not be read, or null.
+  String? get contextsError => _statusContextsError;
+
+  /// Whether this host can ask the project's forge for contexts at all: no
+  /// reader, or a project with no repository, has nothing to ask.
+  bool get canDiscoverContexts =>
+      _readStatusContexts != null && repoID.isNotEmpty;
+
+  /// Whether the person has asked for the contexts at all, so the editor can
+  /// say "nothing seen yet" only after asking.
+  bool get contextsAsked => _statusContextsAsked;
+
+  /// Asks the project's forge which commit status contexts its branch's recent
+  /// commits carry. An answer with an error is kept as the error; an empty
+  /// answer is a real one.
+  Future<void> loadStatusContexts(String branch) async {
+    final read = _readStatusContexts;
+    final id = repoID;
+    if (read == null || id.isEmpty) return;
+    _statusContextsAsked = true;
+    _statusContextsLoading = true;
+    _statusContextsError = null;
+    notifyListeners();
+    try {
+      final answer = await read(id, branch.isEmpty ? null : branch);
+      if ((answer.error ?? '').isNotEmpty) {
+        _statusContextsError = answer.error;
+        _statusContexts = const [];
+      } else {
+        _statusContexts = answer.contexts;
+      }
+    } catch (error) {
+      _statusContextsError = describeFailure(error);
+      _statusContexts = const [];
+    } finally {
+      _statusContextsLoading = false;
+      notifyListeners();
+    }
+  }
+
   /// When the settings were last read, for a stale banner's age.
   DateTime get lastRead => _lastRead ?? _now();
   DateTime? _lastRead;
@@ -893,6 +1019,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         draft.reviewerInstructions != base.reviewerInstructions,
       ProjectField.plannerDelegation =>
         draft.plannerDelegation != base.plannerDelegation,
+      ProjectField.answerRecommendation =>
+        draft.answerRecommendation != base.answerRecommendation,
     };
     return overridden ? FieldSource.overridden : FieldSource.inherited;
   }
@@ -1134,6 +1262,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _edit((draft) => draft.copyWith(plannerDelegation: enabled));
   void setDesignatedClient(String client) =>
       _edit((draft) => draft.copyWith(designatedClient: client));
+  void setAnswerRecommendation(bool enabled) =>
+      _edit((draft) => draft.copyWith(answerRecommendation: enabled));
 
   /// Puts one pass back on the project's agent default: its own route is
   /// removed, so it follows the project again.
@@ -1178,6 +1308,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         ProjectField.plannerDelegation => draft.copyWith(
           plannerDelegation: base.plannerDelegation,
           designatedClient: base.designatedClient,
+        ),
+        ProjectField.answerRecommendation => draft.copyWith(
+          answerRecommendation: base.answerRecommendation,
         ),
       },
     );

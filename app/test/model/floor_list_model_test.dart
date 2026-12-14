@@ -3,7 +3,9 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
-import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
+import 'package:marshal_app/src/model/queue_model.dart';
+import 'package:marshal_app/src/model/work_item_model.dart'
+    show Stage, completeLabel;
 
 import 'support.dart';
 
@@ -62,6 +64,7 @@ void main() {
     List<FactoryEffect> effects = const [],
     FactoryCompletion? completion,
     DateTime? updatedAt,
+    FactoryStack? stack,
   }) => (
     host: 'strix',
     item: factoryItem(
@@ -76,6 +79,7 @@ void main() {
       effects: effects,
       completion: completion,
       updatedAt: updatedAt,
+      stack: stack,
     ),
   );
 
@@ -217,7 +221,8 @@ void main() {
           now,
         );
 
-        expect(groups.map((group) => group.key), ['you', 'working', 'queued']);
+        // A ready item with no status is the person's merge, not an idle one.
+        expect(groups.map((group) => group.key), ['ready', 'you', 'working']);
         for (final group in groups) {
           for (final row in group.rows) {
             // Never a guessed time: the bridge said nothing, so there is none.
@@ -225,9 +230,9 @@ void main() {
             expect(row.since, isNull);
           }
         }
-        expect(groups.first.rows.single.order.item.id, 'item-draft');
-        expect(groups[1].rows.single.order.item.id, 'item-running');
-        expect(groups.last.rows.single.order.item.id, 'item-idle');
+        expect(groups.first.rows.single.order.item.id, 'item-idle');
+        expect(groups[1].rows.single.order.item.id, 'item-draft');
+        expect(groups.last.rows.single.order.item.id, 'item-running');
       },
     );
 
@@ -703,6 +708,207 @@ void main() {
     });
   });
 
+  group('ready to merge', () {
+    /// A stack on [needs], each one not yet merged unless named in [merged].
+    FactoryStack stackOn(List<String> needs, {Set<String> merged = const {}}) =>
+        FactoryStack.fromJson({
+          'baseBranch': 'factory/${needs.first}',
+          'kind': 'need',
+          'state': 'stacked',
+          'needs': [
+            for (final need in needs)
+              {
+                'itemId': need,
+                'headSha': 'head-$need',
+                'merged': merged.contains(need),
+              },
+          ],
+        });
+
+    /// The groups of [items] when each waits on the person since its own age.
+    List<FloorListGroup> groupsOf(
+      List<({String host, FactoryItem item})> items,
+      Map<String, Duration> ages,
+    ) {
+      final orders = ordersOf(items);
+      final statuses = {
+        for (final order in orders)
+          (order.host, order.item.id): statusOf(
+            id: order.item.id,
+            waitingOn: 'person',
+            waitingSince: now.subtract(ages[order.item.id]!).toIso8601String(),
+          ),
+      };
+      return floorListGroups(orders, statuses, FloorGrouping.waitingOn, now);
+    }
+
+    test('a ready item the bridge says waits on the person comes first', () {
+      final groups = groupsOf(
+        [
+          itemWaiting(
+            'item-ask',
+            state: 'needs_input',
+            decision: question('Which branch?'),
+          ),
+          itemWaiting('item-ready', state: 'ready'),
+        ],
+        {
+          'item-ask': const Duration(hours: 9),
+          'item-ready': const Duration(hours: 1),
+        },
+      );
+
+      expect(groups.map((group) => group.key), ['ready', 'you']);
+      expect(groups.first.title, 'Ready to merge');
+      final row = groups.first.rows.single;
+      expect(row.order.item.id, 'item-ready');
+      expect(row.group, FloorWaitGroup.ready);
+      expect(row.forLabel, '1h');
+      expect(row.nowLine, 'Ready to merge');
+      // The row's button is the finish ask's own primary action.
+      expect(row.action, completeLabel);
+      expect(row.action, 'Complete');
+    });
+
+    test('a ready item that holds a decision stays in Waiting on you', () {
+      final groups = groupsOf(
+        [
+          itemWaiting(
+            'item-failed',
+            state: 'ready',
+            decision: FactoryDecision.fromJson({
+              'id': 'dec-2',
+              'kind': 'completion_merge_conflict',
+              'question': '',
+              'reason': 'The merge did not go through',
+              'effectId': 'effect-2',
+              'createdAt': '2026-12-12T03:35:00Z',
+            }),
+          ),
+        ],
+        {'item-failed': const Duration(hours: 2)},
+      );
+
+      expect(groups.map((group) => group.key), ['you']);
+      expect(groups.single.rows.single.group, FloorWaitGroup.you);
+    });
+
+    test('a ready item with no status falls back into Ready to merge', () {
+      final groups = floorListGroups(
+        ordersOf([itemWaiting('item-ready', state: 'ready')]),
+        const {},
+        FloorGrouping.waitingOn,
+        now,
+      );
+
+      expect(groups.map((group) => group.key), ['ready']);
+      expect(groups.single.rows.single.since, isNull);
+    });
+
+    test('the oldest ready item comes first', () {
+      final groups = groupsOf(
+        [
+          itemWaiting('item-new', state: 'ready'),
+          itemWaiting('item-old', state: 'ready'),
+          itemWaiting('item-mid', state: 'ready'),
+        ],
+        {
+          'item-new': const Duration(minutes: 30),
+          'item-old': const Duration(hours: 5),
+          'item-mid': const Duration(hours: 2),
+        },
+      );
+
+      expect(groups.single.rows.map((row) => row.order.item.id), [
+        'item-old',
+        'item-mid',
+        'item-new',
+      ]);
+    });
+
+    test('a stacked item sorts after the unmerged need it stands on', () {
+      final groups = groupsOf(
+        [
+          // Ready longest, but its need has not merged: it waits for it.
+          itemWaiting(
+            'item-top',
+            state: 'ready',
+            title: 'The top of the stack',
+            stack: stackOn(['item-base']),
+          ),
+          itemWaiting('item-other', state: 'ready'),
+          itemWaiting('item-base', state: 'ready', title: 'The base'),
+        ],
+        {
+          'item-top': const Duration(hours: 6),
+          'item-other': const Duration(hours: 3),
+          'item-base': const Duration(hours: 1),
+        },
+      );
+
+      final rows = groups.single.rows;
+      expect(rows.map((row) => row.order.item.id), [
+        'item-base',
+        'item-top',
+        'item-other',
+      ]);
+      expect(rows[1].nowLine, 'Ready to merge after the base');
+      expect(rows[0].nowLine, 'Ready to merge');
+    });
+
+    test('a need that has merged does not hold a stacked item back', () {
+      final groups = groupsOf(
+        [
+          itemWaiting(
+            'item-top',
+            state: 'ready',
+            stack: stackOn(['item-base'], merged: {'item-base'}),
+          ),
+          itemWaiting('item-base', state: 'ready'),
+        ],
+        {
+          'item-top': const Duration(hours: 6),
+          'item-base': const Duration(hours: 1),
+        },
+      );
+
+      expect(groups.single.rows.map((row) => row.order.item.id), [
+        'item-top',
+        'item-base',
+      ]);
+      expect(groups.single.rows.first.nowLine, 'Ready to merge');
+    });
+
+    test('Programme and Stage groupings are unchanged', () {
+      final orders = ordersOf([itemWaiting('item-ready', state: 'ready')]);
+      final statuses = {
+        ('strix', 'item-ready'): statusOf(
+          id: 'item-ready',
+          waitingOn: 'person',
+        ),
+      };
+
+      expect(
+        floorListGroups(
+          orders,
+          statuses,
+          FloorGrouping.stage,
+          now,
+        ).map((group) => group.key),
+        ['stage:ready'],
+      );
+      expect(
+        floorListGroups(
+          orders,
+          statuses,
+          FloorGrouping.programme,
+          now,
+        ).map((group) => group.key),
+        ['other'],
+      );
+    });
+  });
+
   group('a queued row says what it waits for', () {
     /// The Now line of the one queued row [statuses] produces.
     String queuedLine(
@@ -768,11 +974,185 @@ void main() {
       );
     });
 
-    test('an item the bridge says nothing about claims no lane', () {
-      // No status: the thread's status puts the row in Queued, and nothing
-      // said why it waits, so it does not invent a free lane.
-      final item = itemWaiting('item-3', state: 'ready');
-      expect(queuedLine(item, const {}), 'Waits for its turn');
+    test('an item waiting on a party the bridge named anew claims no lane', () {
+      // A party a newer bridge named is drawn in Queued, and nothing said why
+      // it waits, so the row does not invent a free lane.
+      final item = itemWaiting('item-3', state: 'implementing');
+      expect(
+        queuedLine(item, {
+          ('strix', 'item-3'): statusOf(id: 'item-3', waitingOn: 'newer'),
+        }),
+        'Waits for its turn',
+      );
+    });
+  });
+  // A worker agent parked on a request only a person answers: the bridge's
+  // queue reports it as `ask`, and the row says what is asked in the words the
+  // queue's own reason uses, never the bare "Waits for you".
+  group('a worker that asks', () {
+    Map<String, Object?> ask({
+      String kind = 'approval',
+      String text = 'Subagent will use glm-5.3-flash. Approve?',
+    }) => {
+      'agentId': 'agent-reviewer',
+      'role': 'reviewer',
+      'kind': kind,
+      'requestId': 'req-1',
+      'text': text,
+      'since': '2026-12-12T09:00:00Z',
+    };
+
+    /// The Floor's orders for one reviewing item the queue says waits on the
+    /// person, joined with [entry]'s ask the way the shell joins the queue.
+    List<FloorOrderSummary> ordersWith({
+      Map<String, Object?>? ask,
+      String state = 'reviewing',
+      FactoryDecision? decision,
+    }) {
+      final item = factoryItem(
+        id: 'item-1',
+        title: 'Factory reliability 2',
+        state: state,
+        decision: decision,
+      );
+      return buildFloorModel(
+        items: [(host: 'strix', item: item)],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        queueHost: 'strix',
+        queueRows: [
+          QueueRow(
+            entry: FactoryQueueEntry.fromJson({
+              'itemId': 'item-1',
+              'lane': true,
+              'waiting': 'person',
+              'ask': ?ask,
+            }),
+            item: item,
+            on: const [],
+          ),
+        ],
+      ).allOrders;
+    }
+
+    FloorListRow rowOf(
+      List<FloorOrderSummary> orders, {
+      String waitingOn = 'person',
+    }) {
+      final statuses = {
+        for (final order in orders)
+          (order.host, order.item.id): statusOf(
+            id: order.item.id,
+            waitingOn: waitingOn,
+            waitingSince: now
+                .subtract(const Duration(hours: 2))
+                .toIso8601String(),
+          ),
+      };
+      return floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      ).expand((group) => group.rows).single;
+    }
+
+    test('the row says what is asked, as the queue\'s reason does', () {
+      final row = rowOf(ordersWith(ask: ask()));
+
+      expect(row.group, FloorWaitGroup.you);
+      expect(
+        row.nowLine,
+        'Waiting for you: Subagent will use glm-5.3-flash. Approve?',
+      );
+      expect(row.action, 'Answer');
+      expect(row.order.workerAsk?.agentID, 'agent-reviewer');
+      expect(row.order.workerAsk?.kind, PendingKind.pendingApproval);
+    });
+
+    test('a question reads the same way', () {
+      final row = rowOf(
+        ordersWith(
+          ask: ask(kind: 'question', text: 'Keep the old shim?'),
+        ),
+      );
+
+      expect(row.nowLine, 'Waiting for you: Keep the old shim?');
+      expect(row.order.workerAsk?.kind, PendingKind.pendingQuestion);
+    });
+
+    test('an ask with no text is still just "Waits for you"', () {
+      final row = rowOf(ordersWith(ask: ask(text: '')));
+
+      expect(row.nowLine, 'Waits for you');
+      expect(row.action, 'Answer');
+    });
+
+    test('a person wait the queue gave no ask for says nothing more', () {
+      final row = rowOf(ordersWith());
+
+      expect(row.order.workerAsk, isNull);
+      expect(row.nowLine, 'Waits for you');
+      expect(row.action, 'Open');
+    });
+
+    test('an item holding a decision shows the decision, not an ask', () {
+      final row = rowOf(
+        ordersWith(
+          ask: ask(),
+          state: 'needs_input',
+          decision: question('Ship it?'),
+        ),
+      );
+
+      expect(row.nowLine, 'Ship it?');
+    });
+
+    test('a ready item whose worker asks is answered, not merged', () {
+      final row = rowOf(ordersWith(ask: ask(), state: 'ready'));
+
+      expect(row.group, FloorWaitGroup.you);
+      expect(row.action, 'Answer');
+    });
+
+    test('an item the queue joined to no ask is never given one', () {
+      final orders = buildFloorModel(
+        items: [(host: 'strix', item: factoryItem(id: 'item-1'))],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+      ).allOrders;
+
+      expect(orders.single.workerAsk, isNull);
+    });
+
+    test('an ask of another host\'s queue is not joined', () {
+      final item = factoryItem(id: 'item-1', state: 'reviewing');
+      final orders = buildFloorModel(
+        items: [(host: 'other', item: item)],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        queueHost: 'strix',
+        queueRows: [
+          QueueRow(
+            entry: FactoryQueueEntry.fromJson({
+              'itemId': 'item-1',
+              'lane': true,
+              'waiting': 'person',
+              'ask': ask(),
+            }),
+            item: item,
+            on: const [],
+          ),
+        ],
+      ).allOrders;
+
+      expect(orders.single.workerAsk, isNull);
     });
   });
 }

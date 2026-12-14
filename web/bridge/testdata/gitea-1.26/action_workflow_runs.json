@@ -1,0 +1,17 @@
+{
+  "total_count": 1,
+  "workflow_runs": [
+    {
+      "id": 3,
+      "index": 3,
+      "name": "Build",
+      "head_sha": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+      "status": "completed",
+      "conclusion": "failure",
+      "event": "push",
+      "html_url": "https://code.example.com/owner/repo/actions/runs/3",
+      "run_number": 3,
+      "workflow_id": "build.yaml"
+    }
+  ]
+}

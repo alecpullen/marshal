@@ -713,7 +713,7 @@ func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRep
 		if effect.Round > 0 && r.Number >= effect.Round {
 			continue
 		}
-		if r.ApprovalRevision != effect.ApprovalRevision {
+		if !factoryRevisionsAlike(item, r.ApprovalRevision, effect.ApprovalRevision) {
 			continue
 		}
 		if r.Review == nil || r.Review.Outcome != "complete" {

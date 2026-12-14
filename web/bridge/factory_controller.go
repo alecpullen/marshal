@@ -60,12 +60,27 @@ func factoryApprovalConfigForRevision(i FactoryItem, rev uint64) (FactoryConfig,
 	}
 	return i.Approvals[len(i.Approvals)-2].Config, true
 }
+
+// factoryImplementerRouteChanged reports whether the implementer the item would
+// continue was started under a route, native setting or workspace the latest
+// approval no longer carries.
+//
+// The comparison is against the approval the implementer worker started under,
+// so a worker that has outlived several route-only revisions is judged against
+// its own, not only against the revision just before the latest. An item with
+// no recorded implementer is judged against the previous revision, which is
+// the comparison a retry's route change has always made.
 func factoryImplementerRouteChanged(i FactoryItem) bool {
 	if len(i.Approvals) < 2 {
 		return false
 	}
 	a := i.Approvals[len(i.Approvals)-1].Config
 	b := i.Approvals[len(i.Approvals)-2].Config
+	if w := factoryWorker(i, "implementer"); w != nil && w.ApprovalRevision > 0 {
+		if conf, ok := factoryApprovalConfigForRevision(i, w.ApprovalRevision); ok {
+			b = conf
+		}
+	}
 	return !bytes.Equal(a.ImplementerRouting, b.ImplementerRouting) || a.Native != b.Native || a.Workspace != b.Workspace
 }
 func factoryReviewerRouteChanged(i FactoryItem, rev uint64) bool {
@@ -1045,7 +1060,7 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 				// wait park, never a post-publish park waiting for CI/review.
 				if len(i.Rounds) > 0 {
 					r := i.Rounds[len(i.Rounds)-1]
-					if r.Review != nil && r.Review.Outcome == "complete" && len(i.Approvals) > 0 && r.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && factoryRoundReviewClears(i, r) && factoryRoundCIState(i, r) == "passed" {
+					if r.Review != nil && r.Review.Outcome == "complete" && factoryRevisionCurrent(i, r.ApprovalRevision) && factoryRoundReviewClears(i, r) && factoryRoundCIState(i, r) == "passed" {
 						kind = "set_ready"
 						role = ""
 						break
@@ -1150,6 +1165,14 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 					return i, nil, nil
 				}
 			} else {
+				// The reviewer parked after reading a published round, and the
+				// checks that ran beside it are what this join is on: the round's
+				// review has reported, and the item continues when the forge has
+				// answered for the same head (design C3, decision 2). The revision
+				// the round ran under is read the way every other surface reads
+				// one: an approval the item has since amended supersedes both the
+				// review and the evidence, while one that only moved a route still
+				// describes the approved work (design C2 of the routing spec).
 				if len(i.Rounds) == 0 {
 					return i, nil, fmt.Errorf("factory: no round after reviewer park")
 				}
@@ -1163,11 +1186,14 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 					r.CI = &c
 				}
 				conf := i.Approvals[len(i.Approvals)-1].Config
-				if r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
+				if !factoryRevisionCurrent(i, r.ApprovalRevision) {
 					// The review and the checks answer the plan this round ran
 					// under, and that plan is no longer the item's: a replacement
 					// or an amendment supersedes both, so the item continues under
-					// the current approval instead of waiting on them.
+					// the current approval instead of waiting on them. A revision
+					// that only moved a route leaves the approved plan and spec
+					// byte-identical (factory-recovery-routing-spec.md D6), so it
+					// supersedes neither and this join goes on.
 					if factoryImplementerRouteChanged(i) {
 						kind = "spawn"
 					} else {
@@ -1256,7 +1282,7 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			kind = "park"
 			role = "reviewer"
 		case "set_ready":
-			if last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" && last.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision {
+			if last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" && factoryRevisionCurrent(i, last.ApprovalRevision) {
 				i.State = "ready"
 				return i, nil, nil
 			}
@@ -1310,7 +1336,7 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			}
 			proposalID, revision := factoryRevisionTransition(i, last.ID)
 			transitioned := revision && last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" && factoryRevisionTransitionConfirmed(i, proposalID)
-			if transitioned && len(i.Approvals) > 0 && last.ApprovalRevision < i.Approvals[len(i.Approvals)-1].Revision {
+			if transitioned && len(i.Approvals) > 0 && last.ApprovalRevision < i.Approvals[len(i.Approvals)-1].Revision && !factoryRevisionCurrent(i, last.ApprovalRevision) {
 				// The ready PR returned to draft and the authorized revision
 				// activated: fresh work starts under the new approval, exactly
 				// as it does after a readiness that could not be confirmed.
@@ -1376,7 +1402,7 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			if factoryRestackRepairPending(i) != nil {
 				repairing = true
 			}
-			if !repairing && prev.Review != nil && prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && prev.Review.Outcome == "complete" && factoryRoundReviewClears(i, prev) && factoryRoundCIState(i, prev) == "passed" {
+			if !repairing && prev.Review != nil && factoryRevisionCurrent(i, prev.ApprovalRevision) && prev.Review.Outcome == "complete" && factoryRoundReviewClears(i, prev) && factoryRoundCIState(i, prev) == "passed" {
 				kind = "set_ready"
 				role = ""
 				round = 0
@@ -1582,9 +1608,8 @@ func factoryNoProgressRepair(i FactoryItem) bool {
 	}
 	prev := i.Rounds[len(i.Rounds)-1]
 	prior := i.Rounds[len(i.Rounds)-2]
-	rev := i.Approvals[len(i.Approvals)-1].Revision
-	return prev.ApprovalRevision == rev &&
-		prior.ApprovalRevision == rev &&
+	return factoryRevisionCurrent(i, prev.ApprovalRevision) &&
+		factoryRevisionCurrent(i, prior.ApprovalRevision) &&
 		factoryRoundCalledForRepair(i, prior) &&
 		prev.TreeSHA != "" &&
 		prev.TreeSHA == prior.TreeSHA &&
@@ -1662,10 +1687,9 @@ func factoryApprovalReviews(i FactoryItem) []factoryReviewed {
 	if len(i.Approvals) == 0 {
 		return nil
 	}
-	revision := i.Approvals[len(i.Approvals)-1].Revision
 	var out []factoryReviewed
 	for _, r := range i.Rounds {
-		if r.ApprovalRevision != revision || r.Review == nil || r.Review.Outcome != "complete" {
+		if !factoryRevisionCurrent(i, r.ApprovalRevision) || r.Review == nil || r.Review.Outcome != "complete" {
 			continue
 		}
 		out = append(out, factoryReviewed{Round: r, Count: factoryReviewBlockingFindings(*r.Review)})
@@ -1804,7 +1828,7 @@ func factoryRoundReviewed(i FactoryItem, r FactoryRound) bool {
 // It says nothing about the findings, which is what lets an acceptance answer
 // them (design C4).
 func factoryRoundReviewCovers(i FactoryItem, r FactoryRound) bool {
-	if len(i.Approvals) == 0 || r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
+	if !factoryRevisionCurrent(i, r.ApprovalRevision) {
 		return false
 	}
 	if r.Review == nil || r.Review.Outcome != "complete" || !r.Review.InputsAccessible || r.Review.Findings == nil {
@@ -1831,9 +1855,13 @@ func factoryRoundReviewOfAnOlderHead(i FactoryItem, r FactoryRound) bool {
 	if rev.HeadSHA == r.HeadSHA || r.CarriedReviewFrom == rev.HeadSHA {
 		return false
 	}
-	if len(i.Approvals) > 0 && r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
-		// A review under an older approval is answered by the step that
-		// continues under the new one, not by reviewing the same head again.
+	if !factoryRevisionCurrent(i, r.ApprovalRevision) {
+		// A review under an approval the item has since superseded is answered
+		// by the step that continues under the new one, not by reviewing the
+		// same head again. A revision that only moved a route leaves the
+		// approved plan and spec byte-identical, so it still describes this
+		// head and the review of an older one is re-reviewed
+		// (factory-recovery-routing-spec.md D6).
 		return false
 	}
 	return true
@@ -1863,7 +1891,7 @@ func factoryRoundReviewClears(i FactoryItem, r FactoryRound) bool {
 // accepted at another.
 func factoryRoundAcceptanceApplies(i FactoryItem, r FactoryRound) bool {
 	a := r.Acceptance
-	if a == nil || a.HeadSHA == "" || len(i.Approvals) == 0 || r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
+	if a == nil || a.HeadSHA == "" || !factoryRevisionCurrent(i, r.ApprovalRevision) {
 		return false
 	}
 	if a.HeadSHA == r.HeadSHA {
@@ -5166,28 +5194,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// over verbatim and only the named route(s) change. The approval
 			// is appended only when a route actually differs, so a retry
 			// that re-states the routes in force behaves as a plain retry.
-			approval, appended, err := factoryRouteOnlyApproval(*i, c, now)
-			if err != nil {
+			if _, err := factoryAppendRouteOnlyApproval(i, c, false, now); err != nil {
 				return err
-			}
-			if appended {
-				previous := i.Approvals[len(i.Approvals)-1]
-				// A route change moves the revision, not the approved work: the
-				// selection rides along with the plan, the specification and the
-				// digest that already binds it, and is never re-derived here.
-				approval.EditSnapshot = factoryCloneSnapshot(previous.EditSnapshot)
-				// Where the approved text came from rides along with it: the
-				// route moved, and the work did not.
-				approval.PlanFrom = factoryCloneSource(previous.PlanFrom)
-				approval.SpecFrom = factoryCloneSource(previous.SpecFrom)
-				// The frozen subagent settings are carried over for the same
-				// reason: moving a route does not re-open what the previous
-				// revision froze, and re-deriving them would let a default
-				// change reach an approval that was already made.
-				approval.ImplementerSubagents = previous.ImplementerSubagents
-				approval.ReviewerSubagents = previous.ReviewerSubagents
-				i.Approvals = append(i.Approvals, approval)
-				i.History = append(i.History, FactoryEvent{At: now, Kind: "route_changed", Message: factoryRouteChangeMessage(previous.Config, approval.Config)})
 			}
 		}
 		attested := factoryLastAttested(*i)
@@ -5211,6 +5219,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			e := factoryNext(i, "resume", role, 0, now)
 			factoryJournalsResumedAfterWaiting(i, e, now)
 		}
+	case "set_route":
+		return factoryApplySetRoute(i, c, p, now)
 	case "complete", "reopen":
 		return factoryApplyCompletion(i, c, p, now)
 	case "merge_pr", "merge_and_complete":
@@ -5388,7 +5398,7 @@ func factoryApplyRevisionPropose(i *FactoryItem, c FactoryCommand, p *factoryPri
 		return fmt.Errorf("%w: candidateHash does not bind the proposed plan/spec", errFactoryInput)
 	}
 	active := i.Approvals[len(i.Approvals)-1]
-	if r.BaseRevision == 0 || r.BaseRevision != active.Revision || r.BaseHash != active.PlanHash {
+	if r.BaseRevision == 0 || !factoryRevisionsAlike(*i, r.BaseRevision, active.Revision) || r.BaseHash != active.PlanHash {
 		return fmt.Errorf("%w: the proposal is not written against the active approved revision %d", ErrFactoryConflict, active.Revision)
 	}
 	for _, existing := range i.Proposals {

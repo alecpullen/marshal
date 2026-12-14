@@ -3180,14 +3180,19 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	oldWatchMgr := rt.WatchManager
 	oldDesktopCloser := rt.DesktopCloser
 
+	// Wire the hook runner onto the rebuilt runner *before* it is adopted or
+	// copied from. Doing it only in the adoption branch meant a reload of a
+	// live session (the common case) carried the old runner's HookRunner over
+	// via CopyFrom — or a nil one — so hooks added, removed or retargeted by a
+	// config reload never took effect until a restart.
+	if rt.State.Trusted() && len(cfg.Hooks.Entries) > 0 {
+		newRunner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
+	}
 	// Copy in-place fields. When the startup provider build failed there is
 	// no live runner to mutate — adopt the rebuilt one wholesale (mirroring
 	// the startRuntime hook wiring) so the session can recover via /connect
 	// or /settings without a restart.
 	if rt.Runner == nil {
-		if rt.State.Trusted() && len(cfg.Hooks.Entries) > 0 {
-			newRunner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
-		}
 		rt.Runner = newRunner
 	} else {
 		rt.Runner.CopyFrom(newRunner)

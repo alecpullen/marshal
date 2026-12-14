@@ -3076,7 +3076,10 @@ class Repo {
   final String? branch;
   final String? credRef;
   final String ownerID;
-  /// Forge names the hosting provider's API family: github or gitea.
+  /// Forge names the hosting provider's API family: github, gitea or
+  /// forgejo. Gitea and Forgejo share one implementation of the API they
+  /// have in common and each is its own kind, because the instances
+  /// diverge (design F6).
   final String? forge;
   /// APIBase overrides the API root for a self-hosted instance.
   final String? apiBase;

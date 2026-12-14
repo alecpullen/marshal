@@ -220,10 +220,9 @@ type Repo struct {
 	Branch  string `json:"branch,omitempty"`
 	CredRef string `json:"credRef,omitempty"`
 	OwnerID string `json:"ownerId"`
-	// Forge names the hosting provider's API family: "github" or
-	// "gitea" (which also serves Forgejo). Declared at registration
-	// rather than sniffed from the hostname, because a self-hosted
-	// instance can live at any domain.
+	// Forge names the hosting provider's API family: "github", "gitea" or
+	// "forgejo". Declared at registration rather than sniffed from the
+	// hostname, because a self-hosted instance can live at any domain.
 	Forge string `json:"forge,omitempty"`
 	// APIBase overrides the API root for a self-hosted instance, e.g.
 	// https://code.example.com/api/v1. Empty uses the family default.

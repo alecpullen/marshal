@@ -942,7 +942,7 @@ func TestDiscoverReportFixTextDistinguishesDeclaredForge(t *testing.T) {
 	if gap.State != DiscoveryCapabilityUnsupported {
 		t.Fatalf("branches gap state = %q, want unsupported", gap.State)
 	}
-	if strings.Contains(gap.Detail, "declare github or gitea") {
+	if strings.Contains(gap.Detail, "declare github, gitea or forgejo") {
 		t.Errorf("declared-forge gap detail = %q, must not tell the operator to declare a forge", gap.Detail)
 	}
 	if !strings.Contains(gap.Detail, "adapter support") {
@@ -958,7 +958,7 @@ func TestDiscoverReportFixTextDistinguishesDeclaredForge(t *testing.T) {
 	}
 	discoveryReportRequireContract(t, gitOnly)
 	gitGap := discoveryReportGap(t, gitOnly, "branches")
-	if !strings.Contains(gitGap.Detail, "declare github or gitea") {
+	if !strings.Contains(gitGap.Detail, "declare github, gitea or forgejo") {
 		t.Errorf("undeclared-forge gap detail = %q, want the declare-a-forge fix", gitGap.Detail)
 	}
 }

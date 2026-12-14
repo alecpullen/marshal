@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
+import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 
 /// One coordinated task, as each fixture names it.
@@ -630,6 +631,89 @@ void main() {
     expect(observed.remote, isFalse);
     expect(observed.recovery, MarshalRecovery.current);
     expect(observed.recoveryWords, isNull);
+  });
+
+  test('a decision entry draws as a factory ask', () async {
+    final routes = _Routes();
+    final model = routes.model(tasks: [task('a')]);
+    final opening = model.open(taskId: 'a');
+    await pumpEventQueue();
+    routes.attentionJobs.single.complete(
+      CoordinatorAttention(
+        taskID: 'a',
+        entries: [
+          CoordinatorAttentionEntry(
+            source: const CoordinatorThreadRef(
+              projectID: '/home/u/alpha',
+              kind: 'item',
+              id: 'item-8',
+            ),
+            kind: CoordinatorAttentionKind.coordinatorAttentionDecision,
+            text: 'Work item thread stopped on a question',
+            ageSeconds: 60,
+            destination: '/thread/local/item-8',
+          ),
+        ],
+        sources: const [],
+        allClear: false,
+        partial: false,
+        observedAt: '2026-11-21T10:00:00Z',
+      ),
+    );
+    await opening;
+
+    final entry = model.read!.entries.single;
+    // It is an ask — the same card, the same link — named for the factory,
+    // because it is answered on the Floor rather than in a thread (D1).
+    expect(entry.kind, MarshalEntryKind.decision);
+    expect(entry.kindLabel, factoryDecisionLabel);
+    expect(entry.kindLabel, 'Factory decision');
+    expect(entry.source.kind, 'item');
+    expect(entry.source.id, 'item-8');
+    expect(
+      entry.place,
+      const Place(PlaceKind.thread, host: 'local', id: 'item-8'),
+    );
+  });
+
+  test('decision entries keep the served order', () async {
+    final routes = _Routes();
+    final model = routes.model(tasks: [task('a')]);
+    final opening = model.open(taskId: 'a');
+    await pumpEventQueue();
+    // Oldest first, as the bridge serves them: the decision waited longest.
+    routes.attentionJobs.single.complete(
+      CoordinatorAttention(
+        taskID: 'a',
+        entries: [
+          for (final (kind, text) in [
+            (CoordinatorAttentionKind.coordinatorAttentionDecision, 'factory'),
+            (CoordinatorAttentionKind.coordinatorAttentionAsk, 'agent'),
+            (CoordinatorAttentionKind.coordinatorAttentionDecision, 'later'),
+          ])
+            CoordinatorAttentionEntry(
+              source: const CoordinatorThreadRef(
+                projectID: '/home/u/alpha',
+                kind: 'item',
+                id: 'item-8',
+              ),
+              kind: kind,
+              text: text,
+              ageSeconds: 60,
+            ),
+        ],
+        sources: const [],
+        allClear: false,
+        partial: false,
+        observedAt: '2026-11-21T10:00:00Z',
+      ),
+    );
+    await opening;
+
+    expect(
+      [for (final entry in model.read!.entries) entry.text],
+      ['factory', 'agent', 'later'],
+    );
   });
 
   test('a remote target is a decision its owner keeps', () async {

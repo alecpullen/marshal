@@ -618,16 +618,18 @@ func TestSubagentModelConsentGate(t *testing.T) {
 			return &Task{Summary: "ok"}, nil
 		}}, nil, nil
 	}
-	// Resolver returns a paid model; parent is free.
+	// Resolver returns a paid model; parent is a known-free local model.
 	resolver := func(req SubagentRequest) (SubagentModelPreview, error) {
 		return SubagentModelPreview{
-			Model:    "gpt-4o",
-			Provider: "openai",
-			Pricing:  pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			Model:        "gpt-4o",
+			Provider:     "openai",
+			Pricing:      pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			PricingKnown: true,
 		}, nil
 	}
 	tool := NewSubagentTool(factory, resolver, registry.New(), state,
 		WithSubagentParentModel("local-model", pricing.ModelPricing{}),
+		WithSubagentParentPricingKnown(true),
 	)
 	// Auto-approve the consent in a goroutine.
 	go func() {
@@ -658,13 +660,15 @@ func TestSubagentModelConsentDenied(t *testing.T) {
 	}
 	resolver := func(req SubagentRequest) (SubagentModelPreview, error) {
 		return SubagentModelPreview{
-			Model:    "gpt-4o",
-			Provider: "openai",
-			Pricing:  pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			Model:        "gpt-4o",
+			Provider:     "openai",
+			Pricing:      pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			PricingKnown: true,
 		}, nil
 	}
 	tool := NewSubagentTool(factory, resolver, registry.New(), state,
 		WithSubagentParentModel("local-model", pricing.ModelPricing{}),
+		WithSubagentParentPricingKnown(true),
 	)
 	go func() {
 		time.Sleep(10 * time.Millisecond)
@@ -777,6 +781,152 @@ func TestSubagentModelConsentProviderSwitch(t *testing.T) {
 	}
 }
 
+// TestModelChangeNeedsConsent pins the consent rules, including the one that
+// fixes a live false positive: a factory reviewer on an unpriced subscription
+// model (ollama-cloud/deepseek-v4.1-flash, no [.pricing] block) spawning a
+// sibling with a stated [.pricing] block (ollama-cloud/glm-5.4) parked on an
+// approval nobody expected, because a zero rate was read as "free". Both run
+// on one flat-fee provider: there is no marginal per-token bill, so an
+// unpriced model states nothing about cost and must not trigger consent.
+func TestModelChangeNeedsConsent(t *testing.T) {
+	const provider = "ollama-cloud"
+	cheap := modelPrice{rates: pricing.ModelPricing{InputPerMTokCents: 100, OutputPerMTokCents: 200}, known: true}
+	pricey := modelPrice{rates: pricing.ModelPricing{InputPerMTokCents: 500, OutputPerMTokCents: 1000}, known: true}
+	within2x := modelPrice{rates: pricing.ModelPricing{InputPerMTokCents: 150, OutputPerMTokCents: 300}, known: true}
+	knownFree := modelPrice{rates: pricing.ModelPricing{}, known: true}
+	unknown := modelPrice{}
+
+	tests := []struct {
+		name          string
+		parentModel   string
+		parentProv    string
+		childModel    string
+		childProv     string
+		parent, child modelPrice
+		want          bool
+	}{
+		{
+			// The live false positive: an unpriced parent is not a free parent.
+			name:        "unknown parent and priced child",
+			parentModel: "deepseek-v4.1-flash",
+			parentProv:  provider,
+			childModel:  "glm-5.4",
+			childProv:   provider,
+			parent:      unknown,
+			child:       pricey,
+			want:        false,
+		},
+		{
+			name:        "known-free parent and priced child",
+			parentModel: "local-model",
+			parentProv:  provider,
+			childModel:  "glm-5.4",
+			childProv:   provider,
+			parent:      knownFree,
+			child:       pricey,
+			want:        true,
+		},
+		{
+			name:        "known-free parent and unknown child",
+			parentModel: "local-model",
+			parentProv:  provider,
+			childModel:  "glm-5.4",
+			childProv:   provider,
+			parent:      knownFree,
+			child:       unknown,
+			want:        false,
+		},
+		{
+			name:        "different providers, both unpriced",
+			parentModel: "deepseek-v4.1-flash",
+			parentProv:  provider,
+			childModel:  "some-model",
+			childProv:   "other-provider",
+			parent:      unknown,
+			child:       unknown,
+			want:        true,
+		},
+		{
+			name:        "same provider, child more than 2x the parent",
+			parentModel: "cheap-model",
+			parentProv:  provider,
+			childModel:  "pricey-model",
+			childProv:   provider,
+			parent:      cheap,
+			child:       pricey,
+			want:        true,
+		},
+		{
+			name:        "same provider, both priced within 2x",
+			parentModel: "cheap-model",
+			parentProv:  provider,
+			childModel:  "slightly-pricier-model",
+			childProv:   provider,
+			parent:      cheap,
+			child:       within2x,
+			want:        false,
+		},
+		{
+			name:        "same model on the same provider",
+			parentModel: "glm-5.4",
+			parentProv:  provider,
+			childModel:  "glm-5.4",
+			childProv:   provider,
+			parent:      pricey,
+			child:       pricey,
+			want:        false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := modelChangeNeedsConsent(tt.parentModel, tt.parentProv, tt.childModel, tt.childProv, tt.parent, tt.child); got != tt.want {
+				t.Fatalf("modelChangeNeedsConsent = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestSubagentModelConsentUnknownParentDoesNotAsk covers the live false
+// positive end to end through agent.run: a subscription provider's unpriced
+// parent model spawning a priced sibling must dispatch without a consent
+// prompt. Before the fix the parent's zero price was read as "free", so this
+// dispatch parked a factory run on an approval nobody was expecting.
+func TestSubagentModelConsentUnknownParentDoesNotAsk(t *testing.T) {
+	state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+	factoryCalled := false
+	factory := func(req SubagentRequest) (*Runner, *session.State, error) {
+		factoryCalled = true
+		return &Runner{RunTaskFunc: func(context.Context, string) (*Task, error) {
+			return &Task{Summary: "ok"}, nil
+		}}, nil, nil
+	}
+	resolver := func(req SubagentRequest) (SubagentModelPreview, error) {
+		return SubagentModelPreview{
+			Model:        "glm-5.4",
+			Provider:     "ollama-cloud",
+			Pricing:      pricing.ModelPricing{InputPerMTokCents: 100, OutputPerMTokCents: 200},
+			PricingKnown: true,
+		}, nil
+	}
+	tool := NewSubagentTool(factory, resolver, registry.New(), state,
+		WithSubagentParentModel("deepseek-v4.1-flash", pricing.ModelPricing{}),
+		WithSubagentParentPricingKnown(false),
+		WithSubagentParentProvider("ollama-cloud"),
+	)
+	_, err := tool.Handler(context.Background(), registry.ToolCall{
+		Args: json.RawMessage(`{"prompt":"do it","description":"d","model":"ollama-cloud/glm-5.4"}`),
+	})
+	if err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if !factoryCalled {
+		t.Fatal("factory should have been called without a consent prompt")
+	}
+	if state.PendingApproval() != nil {
+		t.Fatal("an unpriced parent model must not ask for cost consent")
+	}
+}
+
 // TestSubagentModelConsentSerialized guards the single State.PendingApproval
 // slot against concurrent agent.run calls that both need model-cost consent.
 // Before the fix, two parallel calls would both call SetPendingApproval and
@@ -791,19 +941,20 @@ func TestSubagentModelConsentSerialized(t *testing.T) {
 	}
 	resolver := func(req SubagentRequest) (SubagentModelPreview, error) {
 		return SubagentModelPreview{
-			Model:    "gpt-4o",
-			Provider: "openai",
-			Pricing:  pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			Model:        "gpt-4o",
+			Provider:     "openai",
+			Pricing:      pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			PricingKnown: true,
 		}, nil
 	}
 	tool := NewSubagentTool(factory, resolver, registry.New(), state,
 		WithSubagentParentModel("local-model", pricing.ModelPricing{}),
+		WithSubagentParentPricingKnown(true),
 	)
 
 	// Answer every pending approval as it appears. Dedup by ResponseChan
-	// (unique per approval) rather than ID: the consent gate uses a fixed
-	// ID, so two approvals share the same ID and a stale read of the same
-	// PendingToolCall must not count as a second answer.
+	// (unique per approval): a stale read of the same PendingToolCall must
+	// not count as a second answer.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1305,5 +1456,80 @@ func TestAgentWorkBindingFailurePreservesDelivery(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the durable report message was not appended to the transcript")
+	}
+}
+
+// TestSubagentConsentRequestsGetDistinctIDs: the ID is the permission's
+// toolCallId on the wire, so two agents' consent asks (or one agent's two
+// asks in turn) must not share it. The risk stays the stable thing to match.
+func TestSubagentConsentRequestsGetDistinctIDs(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+		got := make(chan *session.PendingToolCall, 1)
+		go func() {
+			for {
+				if tc := state.PendingApproval(); tc != nil {
+					got <- tc
+					tc.Respond(session.UserApprovalDecision{Approved: true})
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		approved, _, _ := requestSubagentConsent(context.Background(), state, "why")
+		if !approved {
+			t.Fatalf("request %d not approved", i)
+		}
+		tc := <-got
+		if tc.Risk != "model-cost-consent" || tc.Name != "agent.run" {
+			t.Fatalf("request %d: risk %q, name %q", i, tc.Risk, tc.Name)
+		}
+		if !strings.HasPrefix(tc.ID, subagentConsentIDPrefix) || tc.ID == subagentConsentIDPrefix {
+			t.Fatalf("request %d: ID %q lacks a unique suffix", i, tc.ID)
+		}
+		if seen[tc.ID] {
+			t.Fatalf("request %d reused ID %q", i, tc.ID)
+		}
+		seen[tc.ID] = true
+	}
+}
+
+// TestSubagentConsentIsACanonicalPrompt: the ACP layer cancels the permission
+// request it sent the bridge when the prompt settles, but only for a prompt
+// with a key. A consent answered on another screen (the TUI on the same
+// agent) must therefore settle a keyed prompt, or the bridge keeps the ask.
+func TestSubagentConsentIsACanonicalPrompt(t *testing.T) {
+	state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+	type seen struct {
+		key     session.PromptKey
+		settled <-chan struct{}
+	}
+	got := make(chan seen, 1)
+	go func() {
+		for {
+			if tc := state.PendingApproval(); tc != nil {
+				got <- seen{tc.Key, state.PromptSettled(tc.Key)}
+				tc.Respond(session.UserApprovalDecision{Approved: false})
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	approved, denied, _ := requestSubagentConsent(context.Background(), state, "why")
+	if approved || !denied {
+		t.Fatalf("approved=%v denied=%v, want a denial", approved, denied)
+	}
+	s := <-got
+	if s.key.ID == "" || s.settled == nil {
+		t.Fatalf("consent has no prompt key (%+v): nothing tells the bridge it was answered elsewhere", s.key)
+	}
+	select {
+	case <-s.settled:
+	case <-time.After(time.Second):
+		t.Fatal("the prompt did not settle when the consent was answered")
+	}
+	if state.PendingApproval() != nil {
+		t.Fatal("the consent is still the pending approval after it was answered")
 	}
 }

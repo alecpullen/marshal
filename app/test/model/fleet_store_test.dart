@@ -1322,6 +1322,31 @@ void main() {
       'Bad state: the gate is not a list',
     );
   });
+
+  test('a factory item frame leaves the fleet listeners alone', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    // Let the first stream contact finish before counting notifications: that
+    // contact reads the snapshot, which does wake listeners.
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+    await settle();
+
+    var notices = 0;
+    void counted() => notices++;
+    fixture.store.addListener(counted);
+    addTearDown(() => fixture.store.removeListener(counted));
+
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 9,
+      'sessionId': 'a-1',
+    });
+    await settle();
+
+    expect(notices, 0);
+  });
 }
 
 /// The sentence both decode failures become: what a reader can act on, since

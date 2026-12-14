@@ -1,14 +1,78 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
+import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
 import '../../support/kit.dart';
+
+/// The smallest live-store wiring the Floor needs: rebuild its immutable
+/// model from the store whenever the store answers a read. The two counts are
+/// the inbox and pull counts a caller owns; membership changes never reset
+/// them.
+class _LiveFactoryFloor extends StatefulWidget {
+  const _LiveFactoryFloor({
+    required this.store,
+    required this.now,
+    required this.selectedItemId,
+  });
+
+  final FactoryStore store;
+  final DateTime now;
+  final String selectedItemId;
+
+  @override
+  State<_LiveFactoryFloor> createState() => _LiveFactoryFloorState();
+}
+
+class _LiveFactoryFloorState extends State<_LiveFactoryFloor> {
+  @override
+  void initState() {
+    super.initState();
+    widget.store.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final model = buildFloorModel(
+      items: [
+        for (final item in widget.store.items(host: 'local'))
+          (host: 'local', item: item),
+      ],
+      independentAgents: const [],
+      hosts: [
+        HostCapacity(
+          host: 'local',
+          reach: HostReach.live,
+          lastContact: widget.now,
+          threads: 1,
+          needsYou: 0,
+        ),
+      ],
+      needsYouCount: 1,
+      readyPullCount: 1,
+      selectedItemId: widget.selectedItemId,
+      heldItems: widget.store.heldItems,
+    );
+    return FloorScreen(model: model, now: widget.now, onNewWorkOrder: () {});
+  }
+}
 
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
@@ -1157,5 +1221,131 @@ void main() {
     expect(card.summaryStatus, Status.idle);
     expect(card.summaryLabel, 'Waiting for the daemon update');
     expect(find.text('Waiting for the daemon update'), findsWidgets);
+  });
+
+  testWidgets('selected order moves from Implement to Review', (tester) async {
+    final workers = [
+      factoryWorker(
+        agentId: 'ag-impl',
+        sessionId: 's-impl',
+        role: 'implementer',
+      ),
+    ];
+    final implementing = factoryItem(
+      id: 'wo-impl',
+      title: 'Stacked PR DAG & conduits',
+      state: 'implementing',
+      project: '/home/u/marshal',
+      workers: workers,
+    );
+    final reviewing = factoryItem(
+      id: 'wo-impl',
+      title: 'Stacked PR DAG & conduits',
+      state: 'reviewing',
+      project: '/home/u/marshal',
+      version: 2,
+      workers: workers,
+    );
+    late final ModelFixture fixture;
+    late final FactoryStore factory;
+    await tester.runAsync(() async {
+      fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [implementing],
+          factoryStatuses: {
+            'wo-impl': FactoryItemStatus(
+              itemID: 'wo-impl',
+              retryNeedsRounds: false,
+              unpushed: 0,
+              unpushedKnown: false,
+              observedAt: '2026-11-17T09:45:00Z',
+              waitingSince: '2026-11-17T09:45:00Z',
+              held: const FactoryHold(reason: 'daemon_update', step: 'review'),
+            ),
+          },
+        ),
+      ]);
+      factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    });
+    addTearDown(factory.dispose);
+    await tester.runAsync(() => factory.refresh('local'));
+
+    // The fake bridge accepts the SSE connection in the real I/O zone. Once
+    // it is listening, a heartbeat puts the shared stream live; the frame is
+    // written only after that, so it cannot be lost to a buffering reader.
+    await tester.runAsync(() async {
+      await eventually(
+        () => fixture.requests('local').any((r) => r.uri == '/api/events'),
+      );
+      fixture.frames['local']!.write(': hb\n\n');
+      await eventually(() => fixture.store.reach('local') == HostReach.live);
+    });
+    await tester.pump();
+
+    fixture.serve('local', '/api/factory/items/wo-impl', {
+      'item': reviewing.toJson(),
+    });
+    await pumpKit(
+      tester,
+      _LiveFactoryFloor(store: factory, now: now, selectedItemId: 'wo-impl'),
+      width: 1440,
+      height: 900,
+    );
+
+    int bayCount(String label) => tester
+        .widgetList<PipelineBay>(find.byType(PipelineBay))
+        .firstWhere((bay) => bay.label == label)
+        .count;
+
+    expect(find.byType(OrderCard), findsOneWidget);
+    expect(bayCount('Implement'), 1);
+    expect(bayCount('Review'), 0);
+    expect(
+      tester.widget<StageStrip>(find.byType(StageStrip)).current,
+      Stage.implement.index,
+    );
+    expect(factory.isHeld('local', 'wo-impl'), isTrue);
+
+    final detailBefore = fixture
+        .requests('local')
+        .where((request) => request.uri == '/api/factory/items/wo-impl')
+        .length;
+    await tester.runAsync(() async {
+      fixture.delta('local', {
+        'kind': 'factory_item',
+        'itemId': 'wo-impl',
+        'version': 2,
+      });
+      await eventually(
+        () =>
+            fixture
+                .requests('local')
+                .where((request) => request.uri == '/api/factory/items/wo-impl')
+                .length >
+            detailBefore,
+        reason:
+            'the FakeStream frame asked for the one changed item; requests '
+            '${fixture.requests('local').map((request) => request.uri).toList()}, '
+            '${factory.byId('local', 'wo-impl')}, state ${fixture.store.reach('local')}',
+      );
+      await eventually(
+        () => factory.byId('local', 'wo-impl')?.version == 2,
+        reason: 'the detail answered the one changed item',
+      );
+      await settle();
+    });
+    await tester.pump();
+
+    expect(find.byType(OrderCard), findsOneWidget);
+    expect(bayCount('Implement'), 0);
+    expect(bayCount('Review'), 1);
+    expect(
+      tester.widget<StageStrip>(find.byType(StageStrip)).current,
+      Stage.review.index,
+    );
+    // A daemon-update hold makes the order wait, but does not gate its card.
+    expect(factory.isHeld('local', 'wo-impl'), isTrue);
+    expect(find.byType(OrderCard), findsOneWidget);
   });
 }

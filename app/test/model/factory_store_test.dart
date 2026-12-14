@@ -961,6 +961,29 @@ void main() {
       .where((request) => request.uri == '/api/factory/items')
       .length;
 
+  /// How many times one item's detail route has been read for [host].
+  int detailReads(ModelFixture fixture, String host, String id) => fixture
+      .requests(host)
+      .where((request) => request.uri == '/api/factory/items/$id')
+      .length;
+
+  /// Serves one item's detail route, as the drill-in reads it.
+  void serveDetail(
+    ModelFixture fixture,
+    String host,
+    FactoryItem item, {
+    Duration delay = Duration.zero,
+  }) => fixture.bridges[host]!.reply(
+    'GET',
+    '/api/factory/items/${item.id}',
+    FakeReply(
+      200,
+      headers: const {'content-type': 'application/json'},
+      body: jsonEncode({'item': item.toJson()}),
+      delay: delay,
+    ),
+  );
+
   /// A store over one host whose item-list replies wait on [gate]. Both the
   /// read that is in flight and the next one count, so a restart can be held
   /// back until the test has stopped or restarted the store.
@@ -2044,5 +2067,358 @@ void main() {
     expect(factory.byId('local', 'item-1')?.version, 2);
     expect(factory.failure('local'), isNull);
     expect(factory.healthOf('local'), same(before));
+  });
+
+  test('one host receives factory change', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'shared', version: 1)],
+      ),
+      FixtureHost(
+        name: 'studio',
+        kind: HostKind.server,
+        projects: [project('/home/u/beta')],
+        factoryItems: [
+          factoryItem(id: 'shared', version: 1, project: '/home/u/beta'),
+        ],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh();
+    final localReads = itemReads(fixture, 'local');
+    final studioReads = itemReads(fixture, 'studio');
+    final localDetails = detailReads(fixture, 'local', 'shared');
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'shared', version: 2).toJson()],
+    });
+    serveDetail(fixture, 'local', factoryItem(id: 'shared', version: 2));
+    // A malformed frame, an unrelated kind, a missing id and a bad version
+    // are all left with the other stores. None asks either host for items.
+    fixture.frames['local']!.write('data: not json\n\n');
+    fixture.delta('local', {
+      'kind': 'activity',
+      'sessionId': 'a-1',
+      'activity': 'working',
+    });
+    fixture.delta('local', {'kind': 'factory_item', 'version': 9});
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'shared',
+      'version': 0,
+    });
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'shared',
+      'version': 2,
+    });
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'shared',
+      'version': 2,
+    });
+    await eventually(() => factory.byId('local', 'shared')?.version == 2);
+    await settle();
+
+    expect(factory.byId('local', 'shared')?.version, 2);
+    expect(factory.byId('studio', 'shared')?.version, 1);
+    // An ordinary change reads the one changed item; the list is left alone,
+    // as is every other host.
+    expect(detailReads(fixture, 'local', 'shared'), localDetails + 1);
+    expect(itemReads(fixture, 'local'), localReads);
+    expect(itemReads(fixture, 'studio'), studioReads);
+    expect(detailReads(fixture, 'studio', 'shared'), 0);
+  });
+
+  test('factory gap resyncs just once', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh();
+    final before = itemReads(fixture, 'local');
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 2).toJson()],
+    });
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 2));
+
+    // Both gaps and explicit resync frames ask for the same reconciliation;
+    // a burst of them is one host read, not one read per frame.
+    fixture.overflow('local');
+    fixture.overflow('local');
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 2,
+    });
+    fixture.delta('local', {'kind': 'factory_item', 'resync': true});
+    await eventually(() => factory.byId('local', 'item-1')?.version == 2);
+    await settle();
+
+    expect(itemReads(fixture, 'local'), before + 1);
+  });
+
+  test('legacy bridge still polls', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(
+      fixture.registry,
+      now: fixture.clock.now,
+      wait: fixture.clock.wait,
+    );
+    addTearDown(factory.dispose);
+
+    factory.start();
+    fixture.clock.advance(Duration.zero);
+    await settle();
+    expect(itemReads(fixture, 'local'), 1);
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 2).toJson()],
+    });
+    fixture.clock.advance(factory.activePoll);
+    await settle();
+
+    expect(itemReads(fixture, 'local'), 2);
+    expect(factory.byId('local', 'item-1')?.version, 2);
+  });
+
+  test('reconnect and replaced host', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh();
+    final before = itemReads(fixture, 'local');
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 2).toJson()],
+    });
+
+    // The first live handshake belongs to the discovery read, not to a
+    // second reconciliation.
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+    await settle();
+    expect(itemReads(fixture, 'local'), before);
+
+    await fixture.frames['local']!.end();
+    await eventually(
+      () => fixture.store.reach('local') == HostReach.unreachable,
+    );
+    fixture.frames['local']!
+      ..reopen()
+      ..write(': hb\n\n');
+    fixture.clock.advance(const Duration(seconds: 2));
+    await eventually(() => factory.byId('local', 'item-1')?.version == 2);
+    await settle();
+    final afterReconnect = itemReads(fixture, 'local');
+    expect(afterReconnect, before + 1);
+
+    // A forgotten host takes its wiring with it; a host discovered again
+    // under the same name is a new lifetime and is followed afresh.
+    await fixture.frames['local']!.end();
+    fixture.frames['local']!.reopen();
+    final oldHost = fixture.registry.hosts.single;
+    fixture.registry.forget('local');
+    await settle();
+    expect(factory.items(host: 'local'), isEmpty);
+
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factoryItem(id: 'item-1', version: 3).toJson()],
+    });
+    await fixture.registry.discover();
+    expect(fixture.registry.hosts.single, isNot(same(oldHost)));
+    await factory.refresh();
+    expect(factory.byId('local', 'item-1')?.version, 3);
+    final afterReplace = itemReads(fixture, 'local');
+
+    final afterReplaceDetails = detailReads(fixture, 'local', 'item-1');
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 4));
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 4,
+    });
+    await eventually(() => factory.byId('local', 'item-1')?.version == 4);
+    await settle();
+    // The ordinary change reads the item, not the whole list.
+    expect(detailReads(fixture, 'local', 'item-1'), afterReplaceDetails + 1);
+    expect(itemReads(fixture, 'local'), afterReplace);
+  });
+
+  test('single transition reads one detail', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1', version: 8)],
+      ),
+      FixtureHost(
+        name: 'studio',
+        kind: HostKind.server,
+        factoryItems: [
+          factoryItem(id: 'item-1', version: 8, project: '/home/u/beta'),
+        ],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh();
+    final localReads = itemReads(fixture, 'local');
+    final localDetails = detailReads(fixture, 'local', 'item-1');
+    final studioReads = itemReads(fixture, 'studio');
+
+    // Hold the first detail answer at version 9: every replayed 9 and the
+    // reordered 8 must be ignored, and only the newer 10 gets one follow-up.
+    fixture.bridges['local']!.replyOnce(
+      'GET',
+      '/api/factory/items/item-1',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'item': factoryItem(id: 'item-1', version: 9).toJson(),
+        }),
+        delay: const Duration(milliseconds: 80),
+      ),
+    );
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 10));
+    for (final version in [9, 9, 9, 9, 9, 9, 9, 9, 8]) {
+      fixture.delta('local', {
+        'kind': 'factory_item',
+        'itemId': 'item-1',
+        'version': version,
+      });
+    }
+    await eventually(
+      () => detailReads(fixture, 'local', 'item-1') == localDetails + 1,
+    );
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 10,
+    });
+    await eventually(() => factory.byId('local', 'item-1')?.version == 10);
+    await settle();
+
+    expect(factory.byId('local', 'item-1')?.version, 10);
+    expect(
+      detailReads(fixture, 'local', 'item-1'),
+      localDetails + 2,
+      reason: 'one detail for 9 and at most one follow-up for 10',
+    );
+    expect(itemReads(fixture, 'local'), localReads);
+    expect(itemReads(fixture, 'studio'), studioReads);
+    expect(detailReads(fixture, 'studio', 'item-1'), 0);
+  });
+
+  test('newer event during detail wins', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1', version: 8)],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh();
+    final before = itemReads(fixture, 'local');
+    final details = detailReads(fixture, 'local', 'item-1');
+
+    // The first reply is held at 9 while a 10 frame arrives. When it lands it
+    // must not put 9 back; the queued 10 is the one follow-up read.
+    fixture.bridges['local']!.replyOnce(
+      'GET',
+      '/api/factory/items/item-1',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'item': factoryItem(id: 'item-1', version: 9).toJson(),
+        }),
+        delay: const Duration(milliseconds: 100),
+      ),
+    );
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 10));
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 9,
+    });
+    await eventually(
+      () => detailReads(fixture, 'local', 'item-1') == details + 1,
+    );
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 10,
+    });
+    await eventually(() => factory.byId('local', 'item-1')?.version == 10);
+    await settle();
+
+    expect(factory.byId('local', 'item-1')?.version, 10);
+    expect(detailReads(fixture, 'local', 'item-1'), details + 2);
+    expect(itemReads(fixture, 'local'), before);
+  });
+
+  test('discard cannot resurrect', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1', version: 9)],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh();
+    final before = itemReads(fixture, 'local');
+    final details = detailReads(fixture, 'local', 'item-1');
+
+    // The detail answer is held until after the authoritative list has
+    // discarded the item. It must not add the row back when it finally lands.
+    serveDetail(
+      fixture,
+      'local',
+      factoryItem(id: 'item-1', version: 10),
+      delay: const Duration(milliseconds: 120),
+    );
+    fixture.serve('local', '/api/factory/items', {'items': []});
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 10,
+    });
+    await eventually(
+      () => detailReads(fixture, 'local', 'item-1') == details + 1,
+    );
+    await factory.refresh('local');
+    await eventually(() => factory.byId('local', 'item-1') == null);
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+    await settle();
+
+    expect(factory.byId('local', 'item-1'), isNull);
+    expect(factory.items(host: 'local'), isEmpty);
+    expect(detailReads(fixture, 'local', 'item-1'), details + 1);
+    expect(itemReads(fixture, 'local'), greaterThan(before));
   });
 }

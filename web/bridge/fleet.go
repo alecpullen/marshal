@@ -188,6 +188,10 @@ type Fleet struct {
 	// streamer starts long-lived runtime processes (terminals). Nil means
 	// the real starter; tests inject a fake.
 	streamer streamStarter
+	// forgeBuild builds a repository's forge client. Nil means ForgeFor over
+	// the shared HTTP client; tests inject one to serve a forge whose
+	// capability report they choose.
+	forgeBuild func(Repo, *http.Client) (Forge, error)
 
 	// previews holds the live preview tokens, created on first use.
 	previewOnce sync.Once
@@ -1082,15 +1086,23 @@ func socketDirFor(stateDir, agentID string) string {
 }
 
 // runtimeForAgent returns the live runtime for an agent id.
+//
+// The spawn error is read in the same critical section as the lookup: a
+// concurrent start publishes the runtime before it fills in spawnErr, so a read
+// outside the lock is a data race and can report a failed start as healthy.
 func (f *Fleet) runtimeForAgent(id string) (*agentRuntime, error) {
 	f.mu.Lock()
 	rt, ok := f.runtimes[id]
+	var spawnErr error
+	if ok {
+		spawnErr = rt.spawnErr
+	}
 	f.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("%w: agent %s", ErrUnknownAgent, id)
 	}
-	if rt.spawnErr != nil {
-		return nil, rt.spawnErr
+	if spawnErr != nil {
+		return nil, spawnErr
 	}
 	return rt, nil
 }
@@ -1108,15 +1120,16 @@ func (f *Fleet) attachTargetFor(id string) (*projectChild, string, error) {
 	rt, ok := f.runtimes[id]
 	var pc *projectChild
 	var sessionID string
+	var spawnErr error
 	if ok {
-		pc, sessionID = rt.project, rt.sessionID
+		pc, sessionID, spawnErr = rt.project, rt.sessionID, rt.spawnErr
 	}
 	f.mu.Unlock()
 	if !ok {
 		return nil, "", fmt.Errorf("%w: agent %s", ErrUnknownAgent, id)
 	}
-	if rt.spawnErr != nil {
-		return nil, "", rt.spawnErr
+	if spawnErr != nil {
+		return nil, "", spawnErr
 	}
 	return pc, sessionID, nil
 }
@@ -1127,9 +1140,10 @@ func (f *Fleet) attachTargetFor(id string) (*projectChild, string, error) {
 func (f *Fleet) runtimeForRoot(root string) (*agentRuntime, error) {
 	f.mu.Lock()
 	var rt *agentRuntime
+	var spawnErr error
 	for _, candidate := range f.runtimes {
 		if candidate.root == root {
-			rt = candidate
+			rt, spawnErr = candidate, candidate.spawnErr
 			break
 		}
 	}
@@ -1137,8 +1151,8 @@ func (f *Fleet) runtimeForRoot(root string) (*agentRuntime, error) {
 	if rt == nil {
 		return nil, fmt.Errorf("%w: project %s", ErrUnknownProject, root)
 	}
-	if rt.spawnErr != nil {
-		return nil, rt.spawnErr
+	if spawnErr != nil {
+		return nil, spawnErr
 	}
 	return rt, nil
 }
@@ -1365,12 +1379,16 @@ func (f *Fleet) liveRuntimeForSession(sessionID string) (*agentRuntime, error) {
 	f.mu.Lock()
 	agentID, ok := f.sessionAgent[sessionID]
 	rt := f.runtimes[agentID]
+	var spawnErr error
+	if rt != nil {
+		spawnErr = rt.spawnErr
+	}
 	f.mu.Unlock()
 	if !ok || rt == nil {
 		return nil, ErrUnknownSession
 	}
-	if rt.spawnErr != nil {
-		return nil, rt.spawnErr
+	if spawnErr != nil {
+		return nil, spawnErr
 	}
 	return rt, nil
 }
@@ -1387,6 +1405,30 @@ func (f *Fleet) liveSessionRuntime(id string) (*agentRuntime, error) {
 		return nil, err
 	}
 	return f.runtimeForAgent(id)
+}
+
+// lazyStartWait bounds how long a read route's lazy start waits for the agent's
+// coordination entry, a slot, and the start itself. A caller that is only
+// opening a transcript must answer rather than block on a busy agent.
+const lazyStartWait = 30 * time.Second
+
+// lazyStartRefusal is why RuntimeForSession must not start a persisted agent
+// from a read route, or nil when it may.
+//
+// Two owners outrank a read: the operator's persisted pause, and start-up
+// recovery. A paused record has no runtime on purpose, and a record recovery is
+// waiting on, uncertain about, or driving right now belongs to that attempt —
+// starting it here would run a worker behind its own lifecycle, and the start's
+// failure path would then park the record recovery was about to restore.
+func (f *Fleet) lazyStartRefusal(a Agent) error {
+	if a.DesiredLifecycle == DesiredPaused {
+		return fmt.Errorf("%w: agent %s is paused", ErrLifecycleNotApplicable, a.ID)
+	}
+	switch f.Recovery(a.ID) {
+	case RecoveryWaiting, RecoveryRecovering, RecoveryUncertain:
+		return fmt.Errorf("%w: agent %s is in start-up recovery", ErrAgentRecovering, a.ID)
+	}
+	return nil
 }
 
 func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
@@ -1413,11 +1455,39 @@ func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
 	if f.factoryControlsAgent(a) {
 		return nil, fmt.Errorf("%w: factory worker %s is not running; its work item starts it", ErrFactoryConflict, a.ID)
 	}
+	if err := f.lazyStartRefusal(a); err != nil {
+		return nil, err
+	}
+	// The lazy start is an owner of this agent's lifecycle: it serializes with
+	// start-up recovery, an explicit Pause or Resume, and a retirement, so a
+	// read route and one of those never drive one worker at once. The wait is
+	// bounded, because a read must answer rather than block on a busy agent.
+	startCtx, cancelStart := context.WithTimeout(context.Background(), lazyStartWait)
+	defer cancelStart()
+	release, err := f.beginLifecycle(startCtx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// Re-read under the entry: another caller may have started this agent while
+	// this one waited, and it may have been paused or retired since the record
+	// above was read.
+	if rt, err := f.runtimeForAgent(a.ID); err == nil {
+		return rt, nil
+	}
+	cur, curOK := f.ws.Agent(a.ID)
+	if !curOK || cur.Project == "" {
+		return nil, ErrUnknownSession
+	}
+	a = cur
+	if err := f.lazyStartRefusal(a); err != nil {
+		return nil, err
+	}
 	// The agent was persisted but has no live runtime — start one.
-	if err := f.slots.acquire(context.Background()); err != nil {
+	if err := f.slots.acquire(startCtx); err != nil {
 		return nil, fmt.Errorf("wait for an agent slot: %w", err)
 	}
-	rt, err := f.startRuntime(context.Background(), a)
+	rt, err := f.startRuntime(startCtx, a)
 	if err != nil {
 		// A failed restoration is not a retirement: the Factory owns its own
 		// worker lifecycles, and every other agent keeps its record, its

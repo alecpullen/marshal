@@ -142,7 +142,10 @@ class WebTransport implements Transport {
 
   /// Fails a non-2xx answer, with the daemon's own words when it sent some.
   Future<void> _check(web.Response response) async {
-    if (response.ok) return;
+    // A 304 answers a request that named a validator itself: the caller's copy
+    // is current, which is not a failure. (A request that names none is
+    // revalidated by the browser's own cache, and its script never sees one.)
+    if (response.ok || response.status == 304) return;
     // A manual redirect is opaque: its status is 0 and its body cannot be
     // read, so the words are this transport's own. It is the 401 path all the
     // same — nothing a retry does clears it (one-daemon D13).

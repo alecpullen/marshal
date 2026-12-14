@@ -165,6 +165,18 @@ func tailString(s string, n int) string {
 // not an error worth logging — the caller falls back to URL extraction.
 var errNoForge = errors.New("bridge: no forge or no HTTP-capable credential for this repo")
 
+// errForgeCredential marks a forge resolution that failed on the credential
+// rather than on the repository entry: it could not be resolved, or it is not
+// one that can make HTTP API calls. The factory's preflight reserves its
+// "credential unavailable" refusal for this, so a person is not sent looking
+// for a token when the entry itself is what has to change.
+var errForgeCredential = errors.New("bridge: no usable credential for this repo")
+
+// errForgeEntry marks a forge resolution that failed on the repository entry
+// rather than the credential: a forge kind this bridge cannot build, or an
+// entry it cannot build a forge from.
+var errForgeEntry = errors.New("bridge: repository forge entry unusable")
+
 // forgeHTTPClient is the shared HTTP client for all forge API calls.
 // It has a timeout so a hung forge endpoint cannot block the poller or
 // the exit path indefinitely.
@@ -180,7 +192,10 @@ func ForgeFor(r Repo, c *http.Client) (Forge, error) {
 	switch r.Forge {
 	case "github":
 		return newGitHubForge(c), nil
-	case "gitea":
+	case "gitea", "forgejo":
+		// Forgejo forked from Gitea and keeps the /api/v1 shape, so one
+		// implementation serves both kinds. The kind stays on the repository,
+		// so refusals and capability reports name the product the person chose.
 		return newGiteaForge(c), nil
 	default:
 		return nil, errNoForge

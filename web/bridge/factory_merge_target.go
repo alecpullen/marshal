@@ -30,12 +30,18 @@ const (
 // pull request: the branch the factory built, tested and can bring up to date.
 // A linked pull request of somebody else's is merged on the person's review
 // alone, as it always was.
+//
+// The identity compared is the forge's own id, like everywhere else on the
+// merge path: a forge that reports no node id still has to recognise its own
+// delivery pull request, or the target-currency guard would be skipped rather
+// than applied (factoryForgeID, factoryMergeStepID).
 func factoryDeliveryStep(i FactoryItem, step FactoryMergeStep) bool {
 	if len(i.PRs) == 0 {
 		return false
 	}
 	p := i.PRs[len(i.PRs)-1]
-	return p.NodeID != "" && p.NodeID == step.NodeID && p.Number == step.Number
+	id := factoryForgeID(p)
+	return id != "" && id == factoryMergeStepID(step) && p.Number == step.Number
 }
 
 // factoryUpdateOwed reports whether a merge the batch declined because the

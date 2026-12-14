@@ -229,15 +229,16 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
 | `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`) |
 | `Menu` | A popover of choices | Each item is a name and one line of explanation |
+| `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most |
-| `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why |
+| `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
 | `Rail` | A 52px desktop vertical icon navigation rail | `RailItem` icons carry required tooltips, an active accent bar, an optional count badge, and a trailing footer slot |
 | `TelemetryBar` | A 48px Factory Floor header bar | Title, optional subtitle, host status chips, optional spend `Meter`, filter chip slot, and single primary action button |
 | `PipelineBay` | A numbered assembly-line station column | The Floor draws five (Plan, Implement, Checks, Review, Ready); the Checks station's cards say "N of M checks passed" (error tint when one failed) or "Waiting for checks to start". Ordinal, label, count, `SurfaceLevel.surface`, vertical stack of children, and empty placeholder |
 | `OrderCard` | A selectable work-order card | `SurfaceLevel.card`, accent selection border, code/project mono header, status `Dot`, title, `Segments` progress strip, and footer facts (the right-hand fact may take two lines, so a narrow station does not cut "2 of 5 checks passed") |
 | `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Cubic Bezier status conduits and clickable node cards; fits columns on wide/medium and stacks vertically on narrow with no horizontal scroll |
-| `WorkerRack` | A horizontal strip of worker slot tiles | Shows host, role, status `Dot`, task detail, and tap callback across wrapped cards. A slot may also carry the model route it answers on as one faint mono line under its item (left out when none was reported), a one-line summary of what the worker is doing now (cut with an ellipsis, whole in its tooltip) with its age at the right, and one progress row for each thing counted — `RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero. Under those, one children line (`RackSlotData.childrenLine`) discloses the worker's children, one `RackChildData` row each — see §10; below `Layout.narrow` the rack is a list, not tiles: one full-width row for each slot, whose lines wrap (up to two or three, cut with an ellipsis after) instead of one line each. A row opens with its status's word ("Running", "Needs you"; a slot's `stateWord` replaces it, as "Free" for an empty lane) beside the dot, then the role, the detail, the summary, the progress and the same children line, and last the slot code and host and the model route. A row that opens something is a `Surface` with a tap, so it meets the narrow layout's 44 target. Wide and medium keep the tiles |
+| `WorkerRack` | The Factory Floor's workers, folded to one line | Closed it is a `Press` line: a chevron, the label ("Workers") and one summary of facts the caller wrote — "8 of 8 lanes busy · 1 needs you · 5 running · 31 parked" — with a dot beside the label only while a worker needs the person or has failed. Opened, it lists the running workers first, then the lanes as compact chips, then the parked group (see "The worker rack folds" in §10). A worker is a card: the status dot, the role, a word for any state but running, its age, then the item, what it is doing, one progress row for each thing counted (`RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero), the children line (`RackSlotData.childrenLine`, see §10), and one faint mono line for its host and model route. Wide, the cards are tiles up to `Layout.rackSlotMax`; below `Layout.narrow` the rack is a list, one full-width card for each worker, whose lines wrap, and every line that opens something meets the 44 target. The rack is controlled: `open`/`onToggle` and `parkedOpen`/`onToggleParked`, which the Floor keeps with its attention list's folding choices (`rack`, `rack:parked`; closed unless a person opens them). With no `onToggle` it is always open |
 | `TuiAttachBtn` | A standardized `Open in TUI` handoff button | Required tooltip naming the exact `marshal attach …` command |
 
 Added in F2: `NavRow`, the sidebar's row (an icon or a disclosure chevron, a
@@ -589,6 +590,41 @@ What it must not be used for:
 Its one primary: Review stays the card's single primary. The replacement is a
 plain `Btn`, and Merge is not drawn beside it.
 
+### The worker rack folds (added for the Floor's rack collapse)
+
+What it is: the Floor's workers as one summary line that opens into the rack,
+with the parked workers in a group of their own that is closed until it is
+opened.
+
+Anatomy: the line is a chevron, the label in `bodyStrong` and the summary in
+`small` `muted`, on a `Press` with a tooltip that says what it does ("Show the
+workers", "Hide the workers"). Opened, the order is the running workers as
+cards, a `Label` "Lanes" over compact chips (the dot, the lane number in mono,
+and the order or "Free"), then the parked group: a `Press` line, a chevron and
+"31 parked" in `small` `muted`, and under it one line for each parked worker,
+the role in `fg` and the item in `muted`, most relevant first — the ones whose
+item needs the person, then the most recently active. Only a parked worker
+whose item needs the person has a dot and a word beside its line.
+
+Its tokens: `Sizes.iconRow` for the rack's chevron and `Sizes.iconInline` for
+the parked group's, `Space.s4`–`s12` between the parts, `Radii.control` and
+`Ember.hover` for a pressed line, `Sizes.row` for the height of a line and
+`Sizes.touch` below `Layout.narrow`. Nothing in it moves: a running worker is
+its dot, its tint and the summary's count, not a running bar for each card.
+
+Its states: **closed** (the line alone, no taller than a row), **open**,
+**parked group open**, and **focused** (the `Press` ring on each line). A rack
+with no workers, lanes or parked says so in words when open. The Floor does not
+draw the rack at all in its loading, error and unavailable states.
+
+What it must not be used for:
+
+- Hiding the only route to an action. A parked worker's line opens its
+  transcript, as a running worker's card does, and its children line is
+  reachable under it.
+- A count that the model does not hold. The summary's facts come from the
+  rack's own model (`RackSummary`); the kit draws the line and decides nothing.
+
 ### A worker card's children disclosure (added for factory subagents)
 
 What it is: one line under a worker slot's progress rows that says what the
@@ -659,6 +695,51 @@ What it must not be used for:
 - A range the person can pan or zoom. The range belongs to the caller — a
   range control, not a gesture — so a track never scrolls a page sideways and
   never needs a pinch (§4, D10).
+
+### `SuggestionMenu` (added for the composer)
+
+What it is: the list a text field opens at the caret while the person is
+typing — a command after `/`, a file after `@` — with the selected row filled
+in `selected`, a mono title and one muted line under it.
+
+When to use it: a field that offers completions as it is typed, so far only a
+thread's `Composer`. The caller owns the text and the selection, and the
+component reports a move, a choice and a dismissal. It holds one piece of state
+of its own: the scroll that keeps the selected row visible.
+
+Its behaviour: the list holds no keyboard state. It draws the `selected` row it
+is given and reports a move, a choice and a dismissal through `onMove`,
+`onChoose` and `onCancel`, so the field that owns the text owns the selection.
+
+The field keeps the keyboard, and what it forwards is the whole of the
+component's keyboard behaviour: the composer draws the list above the field and
+forwards arrow down, arrow up, Enter and Escape to those three callbacks, so the
+keystroke that opened the list and every one after it still reaches the field.
+The list is wrapped where it cannot take focus (`Focus(canRequestFocus: false,
+descendantsAreFocusable: false)`), which is what makes that forwarding the
+arrangement that runs — and it is the only one that works, because a list that
+took focus would stop the person typing the word it is completing mid-word.
+
+Arrow down and arrow up move the selection and wrap at the ends; when the list
+is taller than eight rows it scrolls the least it can so the selected row stays
+visible, so Enter never chooses a row the person cannot see. Enter chooses the
+selected row; Escape closes it. A pointer may choose any row, so the list is
+never keyboard-only. An empty list is the words `No matches` in `small`
+`muted`, never an empty bordered box; a list still being read says `Loading…`
+instead, because "no matches" is a fact about a list that was read.
+
+The component also listens for those three keys itself, for a caller with no
+field to forward from; the kit's own tests drive it that way. In the `Composer`
+row above — its only use — that path is never taken.
+
+What it must not be used for:
+
+- A menu of actions from a page control, which is `Menu`: that is a button's
+  popover, not something the keyboard opens mid-sentence.
+- A list whose rows are not text completions. A chosen row inserts or runs
+  something in the field it belongs to; anything else is `Rows`.
+- A picker of a value the field already holds. A suggestion list never
+  re-selects what is already written.
 
 ## 11. Enforcement
 

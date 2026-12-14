@@ -36,6 +36,7 @@ class SectionPage<T> extends StatelessWidget {
     this.readOnly = false,
     this.header = const [],
     this.footer = const [],
+    this.claimsRefusal,
   });
 
   /// The page's title.
@@ -97,6 +98,14 @@ class SectionPage<T> extends StatelessWidget {
   /// A detail with nothing to save — a watch, a read-only view: it draws a
   /// Close instead of Save and Cancel.
   final bool readOnly;
+
+  /// Whether the detail draws this refusal itself, beside the field the
+  /// bridge names, instead of the shared block above the edit.
+  ///
+  /// It answers only for the refusals a form can place — a destination's URL
+  /// or its events. Everything it does not claim keeps the shared block, which
+  /// is what says a conflict is stale and offers the reload.
+  final bool Function(String refusal)? claimsRefusal;
 
   /// What the section draws above its rows — a suggestion, an offer — and
   /// below them. Both are the section's own content, never a second list
@@ -274,6 +283,7 @@ class SectionPage<T> extends StatelessWidget {
       item: item,
       title: title,
       readOnly: readOnly,
+      claimsRefusal: claimsRefusal,
     );
   }
 }
@@ -288,12 +298,17 @@ void openSectionDetail<T>(
   required T item,
   required String title,
   bool readOnly = false,
+  bool Function(String refusal)? claimsRefusal,
 }) {
   model.edit(item);
   openDetail(
     context,
     title: title,
-    body: _Detail<T>(model: model, detail: detail),
+    body: _Detail<T>(
+      model: model,
+      detail: detail,
+      claimsRefusal: claimsRefusal,
+    ),
     actions: [_DetailActions<T>(model: model, readOnly: readOnly)],
   );
 }
@@ -301,10 +316,18 @@ void openSectionDetail<T>(
 /// A detail's content: the refusal above, then the edit. Both listen to the
 /// model, so a save's state shows without reopening anything.
 class _Detail<T> extends StatelessWidget {
-  const _Detail({required this.model, required this.detail});
+  const _Detail({
+    required this.model,
+    required this.detail,
+    required this.claimsRefusal,
+  });
 
   final SectionModel<T> model;
   final Widget Function(BuildContext context, T item) detail;
+
+  /// Whether the edit below draws this refusal itself, beside the field the
+  /// bridge names.
+  final bool Function(String refusal)? claimsRefusal;
 
   @override
   Widget build(BuildContext context) {
@@ -313,10 +336,14 @@ class _Detail<T> extends StatelessWidget {
       builder: (context, _) {
         final item = model.editing;
         final refusal = model.saveError;
+        // A refusal the edit places beside its field is not drawn here as
+        // well: twice is worse than once, in the wrong place.
+        final placed =
+            refusal != null && (claimsRefusal?.call(refusal) ?? false);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (refusal != null) ...[
+            if (refusal != null && !placed) ...[
               _Refusal(refusal, stale: model.saveState == SaveState.stale),
               const SizedBox(height: Space.s16),
             ],

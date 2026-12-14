@@ -29,6 +29,13 @@ import (
 // answering, and the surface should say so rather than hang the settings panel.
 const marshalAccessTimeout = 5 * time.Second
 
+// marshalAccessSurface names the screen these writes come from. The bridge
+// records it on a standing merge grant, so a grant made in this frame can be
+// told apart from one made in the Studio (factory-manager design D6,
+// decision 2). The bridge accepts "tui" and "studio" and refuses anything else,
+// so this value is a claim it checks rather than one it trusts.
+const marshalAccessSurface = "tui"
+
 // marshalAccessHooks builds the seam's three access hooks for one session.
 // sessionID is the session those settings describe; the bridge resolves the
 // project from the association it already tracks when a caller names none.
@@ -103,7 +110,11 @@ func marshalAccessSave(ctx context.Context, client *daemon.Client, sessionID str
 			ProjectID string                `json:"projectId"`
 			Access    acpwire.MarshalAccess `json:"access"`
 			Version   string                `json:"version"`
-		}{ProjectID: projectID, Access: params.Access, Version: params.Version})
+			// Surface names the screen that made the change, so a standing
+			// merge grant records the TUI rather than the Studio
+			// (factory-manager design D6, decision 2).
+			Surface string `json:"surface"`
+		}{ProjectID: projectID, Access: params.Access, Version: params.Version, Surface: marshalAccessSurface})
 		if err != nil {
 			return acpwire.MarshalAccessView{}, marshalAccessUnavailable("the project defaults could not be encoded")
 		}
@@ -118,7 +129,10 @@ func marshalAccessSave(ctx context.Context, client *daemon.Client, sessionID str
 			WorkerID  string                `json:"workerId,omitempty"`
 			Access    acpwire.MarshalAccess `json:"access"`
 			Version   string                `json:"version"`
-		}{ProjectID: projectID, SessionID: sessionID, WorkerID: current.WorkerID, Access: params.Access, Version: params.Version})
+			// Surface is the same field the default route takes, so a session
+			// override's standing merge grant names this screen too.
+			Surface string `json:"surface"`
+		}{ProjectID: projectID, SessionID: sessionID, WorkerID: current.WorkerID, Access: params.Access, Version: params.Version, Surface: marshalAccessSurface})
 		if err != nil {
 			return acpwire.MarshalAccessView{}, marshalAccessUnavailable("the session override could not be encoded")
 		}

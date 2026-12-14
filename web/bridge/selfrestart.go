@@ -670,12 +670,36 @@ func (f *Fleet) requestRestart(ctx context.Context, now bool, progress func(Daem
 		}
 		select {
 		case <-ctx.Done():
+			f.withdrawRestartRequest()
 			return ctx.Err()
 		case <-f.done:
 			// The fleet is closing: nothing is left to restart.
+			f.withdrawRestartRequest()
 			return nil
 		case <-time.After(interval):
 		}
+	}
+}
+
+// withdrawRestartRequest clears the daemon's own pending restart when the
+// request that asked for it has gone away.
+//
+// A request is withdrawn by its context alone — nothing else is left behind —
+// so the status entry it published has to be cleared here too. Without this a
+// client that disconnects, or a caller whose context is cancelled, leaves
+// `marshal daemon status` reporting a restart nobody is waiting for. A restart
+// that has already fired, or one published by another owner (a new build rather
+// than a request), is left alone: this only withdraws the request it belongs to.
+func (f *Fleet) withdrawRestartRequest() {
+	f.sweepMu.Lock()
+	defer f.sweepMu.Unlock()
+	if f.selfFired {
+		// The hand-over is already under way: its status is what the next
+		// generation reports, and clearing it would erase a restart in flight.
+		return
+	}
+	if current := f.ownRestart(); current != nil && len(current.Reasons) > 0 && current.Reasons[0] == selfRestartRequested {
+		f.setOwnRestart(nil)
 	}
 }
 

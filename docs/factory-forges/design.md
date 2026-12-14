@@ -1,0 +1,222 @@
+# Factory forges: Gitea and Forgejo
+
+Draft design, 12 December 2026.
+
+The factory delivers through GitHub only. This design adds two forges, Gitea
+and Forgejo, behind the factory's existing optional interfaces. Two rollouts
+need them:
+
+- **Marshal's own development** moves to the self-hosted Gitea, with CI
+  runners on strix and a push mirror to GitHub.
+- **The first outside rollout, NearArc,** runs a customized Forgejo.
+
+## Order
+
+| Plan | Milestone | Needs | State |
+| --- | --- | --- | --- |
+| 1. A forge-neutral factory | The factory asks a forge what it can do instead of requiring GitHub, and a shared behaviour suite says what every factory forge must do. | — | Done |
+| 2. The Gitea factory forge | A Gitea repository runs the whole factory lifecycle: draft, CI with logs, ready, retarget, merge. | 1 | |
+| 3. The Forgejo factory forge | Forgejo is its own forge kind, with a capability probe that adapts to the instance in front of it, customized ones included. | 2 | |
+| 4. Live forge conformance | The behaviour suite runs against real Gitea and Forgejo servers in CI, and against a named instance on demand. | 2, 3 | |
+| 5. Gitea and Forgejo in the Studio | A person connects a Gitea or Forgejo repository to the factory from the Studio, and nothing there says GitHub when it means "the forge". | 1 | Done |
+
+## Findings
+
+1. **The factory's forge interfaces** are in `web/bridge/factory_forge.go`:
+   - required: `FactoryForge` (observe CI, find a pull request, read one, set
+     draft);
+   - optional: description, base retarget, branch delete and merge
+     (`FactoryPRMerger`, `factory_completion_types.go`).
+
+   Only `githubForge` (`forge_github_factory.go`) implements them. A forge
+   without one is refused, never simulated, and that rule stays.
+2. **Places that require GitHub by name:**
+   - the factory preflight, `factory_http.go` around line 719, refuses any
+     repository whose `Forge` is not `github`, with the reasons "GitHub
+     repository required", "GitHub credential unavailable" and "GitHub
+     factory lifecycle unsupported";
+   - the completion batch, `factory_completion_batch.go:123`, requires a
+     GitHub GraphQL `NodeID` on every pull request it merges;
+   - expected checks of kind `check_run` carry a GitHub App id
+     (`factory_defaults.go:518`, `factory_store.go:690`).
+3. **What the bridge already has for Gitea:**
+   - `forge_gitea.go`: one `gitea` kind declared to serve Forgejo too, with
+     pull requests, commit statuses and a `CheckLog` that returns only the
+     status description and its link;
+   - discovery and preview environment adapters (`discovery_forge.go`,
+     `preview_environment_forge.go`).
+4. **Gitea 1.26.4**, the user's instance at `git.home.alecpullen.dev`. Its
+   published API description has:
+   - Actions runs listable by `head_sha`, each run's jobs, and
+     `GET …/actions/jobs/{job_id}/logs`;
+   - commit statuses, single and combined;
+   - pull requests with `draft` and `mergeable` read-only, and an edit that
+     can change `title`, `body`, `state` and `base`;
+   - merge with `do`, `head_commit_id` (a guard against a moved head),
+     `delete_branch_after_merge` and `merge_when_checks_succeed`;
+   - `GET /pulls/{base}/{head}` to find a pull request by its branches.
+
+   There is no draft flag to write. Gitea derives `draft` from a
+   work-in-progress title prefix, `WIP:` by default and configurable per
+   instance.
+5. **Marshal's Gitea repository today** is a public pull mirror of GitHub,
+   synced every 8 hours, with pull requests and Actions turned off.
+6. **Forgejo** forked from Gitea and keeps the `/api/v1` shape. It reports its
+   own version at `/api/forgejo/v1/version`, and its API has diverged since the
+   fork, most of all around Actions. NearArc's instance is customized. Its
+   version, and what its customizations change, are not known yet: plan 3
+   probes for them rather than assuming.
+
+## Decisions
+
+### F1. Capabilities, not forge names — done
+
+Plan 1 implemented this decision.
+
+- The factory decides what a repository can do from the interfaces its forge
+  implements, and from a capability report the forge gives at preflight
+  (`FactoryForgeCapabilities`, `FactoryCapabilities`).
+- A missing required capability is refused with a reason that names the forge
+  and the missing operation ("gitea: merge with head guard unsupported"). The
+  required set is observe CI, find, read, draft, and merge with head guard.
+- Pull request identity is the forge's own stable id: GitHub's node id, or
+  Gitea's and Forgejo's pull request `id`. It is never a GitHub-specific field.
+  `contract.FactoryPR.ForgeID` carries it, the completion batch requires and
+  de-duplicates on it, and a journal written before it existed reads its
+  `nodeId` as the forge id.
+
+### F2. Commit statuses are the evidence on Gitea and Forgejo
+
+- CI evidence is the head's commit statuses. Each context is a check of kind
+  `commit_status`, newest report per context, which the Studio's expected
+  checks already accept.
+- Gitea Actions, Forgejo Actions and an outside CI all report this way.
+- Where the forge's Actions API is present, a failed status is matched to its
+  job, through the runs for that head and each run's jobs, and the job's log
+  tail becomes the check's log. That is the same evidence a GitHub repair
+  gets.
+- Where it is absent, the check carries the status description and link, and
+  the repair prompt says the log was unavailable.
+
+### F3. Drafts are a title prefix
+
+- On Gitea and Forgejo, setting a draft adds the instance's work-in-progress
+  prefix to the title, and marking ready removes it.
+- The forge then reads the pull request back. If `draft` did not change, for
+  example because the instance uses another prefix, the factory gets a
+  refusal it can show, never a silent success.
+
+### F4. Conflicts are confirmed with git
+
+- On Gitea and Forgejo, `mergeable` is a boolean that can read `false` while
+  the server is still computing it.
+- A `false` becomes "conflicting" only when the factory's own checkout
+  confirms it, by a trial merge of the head into the target. Otherwise it is
+  "unknown", and the factory waits, as it does for GitHub's null.
+
+### F5. Merges are guarded by head
+
+- A merge names the head it expects (`head_commit_id`), so a pull request
+  someone else pushed to is refused, not merged.
+- Squash, merge and rebase map to Gitea's `do` values.
+- A merge the server answers ambiguously, such as a timeout or a 5xx, is
+  "uncertain", and the forge is reconciled before anything else changes, as
+  on GitHub.
+
+### F6. Forgejo is its own kind
+
+- Repositories declare `forgejo` or `gitea`.
+- The two share one implementation of the API they have in common, and
+  diverge where they differ.
+- An existing `gitea` repository that is actually a Forgejo server keeps
+  working for what it did before. The factory's preflight tells the person to
+  declare it `forgejo` once it detects that.
+
+The Studio's connection sheet offers GitHub, Gitea and Forgejo, and requires
+the API base for the latter two (pre-filled as `https://<host>/api/v1` from
+the repository URL). Plan 5 added the `forgejo` kind to the bridge's
+`ForgeFor`, `DiscoveryForgeFor` and `PreviewForgeFor` as the shared Gitea
+implementation, so the kind a person chooses registers and is what refusals
+and capability reports name; plan 3 still owns the instance probe that fills
+the report's product and version.
+
+### F7. Probing the instance
+
+- At preflight, and again when a repository is registered or edited, the
+  forge reads the instance's version and API description (`swagger.v1.json`).
+- It records which optional capabilities exist:
+  - Actions job listing;
+  - job logs;
+  - base retarget;
+  - branch delete;
+  - merge with head guard.
+- The factory uses what is there, and refuses what a required capability
+  lacks.
+- This is how a customized instance, NearArc's included, is met: the factory
+  adapts to its API without an allowlist of versions.
+
+### F8. One behaviour suite for every factory forge — done
+
+Plan 1 implemented this decision.
+
+- One suite of behaviours applies to every factory forge: drafts, CI
+  evidence, mergeability, retarget, merge guards, pagination and refusals.
+- It runs:
+  - against each forge's recorded fake in the ordinary Go tests;
+  - against real Gitea and Forgejo containers in a CI job;
+  - against a named live instance when a person asks, with a URL, a token and
+    a scratch repository.
+
+  The suite is `web/bridge/factoryforgetest`. It takes the forge, a way to
+  drive the server behind it, and the repository, so it speaks no forge's wire
+  format. Plan 1 runs it over GitHub's forge against a recorded fake; the
+  container and live-instance runs belong to plan 4.
+
+## Non-goals
+
+- GitLab or Bitbucket.
+- Webhooks instead of polling. The factory keeps reading the forge on its own
+  cadence.
+- Moving Marshal's development. That is the rollout below, done by hand after
+  plans 1, 2 and 5 merge.
+
+## Rollout: Marshal on the home Gitea
+
+This is a runbook for a person, not factory plans. Do it after plans 1, 2 and
+5 merge:
+
+1. **Convert the repository** in Gitea from a pull mirror to a regular
+   repository, and turn on pull requests and Actions.
+2. **Mirror to GitHub.** Add a push mirror to GitHub, synced on every push,
+   with a fine-grained GitHub token that can write only this repository's
+   contents. Protect GitHub's `main` so only that token pushes. A pull
+   request opened on GitHub is then carried over by hand.
+3. **Runners on strix.**
+   - Register `act_runner` on strix, under its own user, with jobs in
+     rootless podman containers.
+   - Size its concurrency for the factory's lanes.
+   - Keep Go's module and build caches and Flutter's cache on the host,
+     mounted into jobs.
+4. **The workflow.**
+   - Gitea Actions reads `.github/workflows`. Check the workflow for actions
+     Gitea does not support.
+   - The artifact upload and download actions at v4 are the likely ones. If
+     needed, give Gitea a workflow of its own under `.gitea/workflows`.
+   - Keep the release workflow on GitHub. A tag mirrored there still
+     triggers it, so releases, Homebrew and `install.sh` do not change.
+5. **The factory.**
+   - Register the Gitea repository with `forge: gitea`, its API base and a
+     Gitea token credential.
+   - Set expected checks to the commit status contexts Gitea Actions reports
+     for the four required jobs.
+   - Point the drafts' configuration at it.
+   - Let items already on GitHub finish there first.
+
+The ci-speed plans (draft PR #357) still apply. Plans 1 and 2 change the
+workflow wherever it runs. Plans 3 and 4 are forge-neutral.
+
+## Open questions
+
+- **NearArc's Forgejo:** its version, its customizations, and whether its
+  Actions API exposes jobs and logs. Plan 4's live run against it answers
+  these before the rollout.

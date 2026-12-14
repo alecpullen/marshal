@@ -50,12 +50,12 @@ func factoryAssessmentInputDigest(i FactoryItem) string {
 		if links[a].RepoID != links[c].RepoID {
 			return links[a].RepoID < links[c].RepoID
 		}
-		return links[a].PR.NodeID < links[c].PR.NodeID
+		return factoryForgeID(links[a].PR) < factoryForgeID(links[c].PR)
 	})
 	for _, l := range links {
 		write("repo", l.RepoID)
 		write("number", strconv.Itoa(l.PR.Number))
-		write("node", l.PR.NodeID)
+		write("forge", factoryForgeID(l.PR))
 		write("head", l.PR.HeadSHA)
 		write("base", l.PR.BaseRef)
 		write("state", l.PR.State)

@@ -29,6 +29,7 @@ class FloorOrderSummary {
     required this.summaryStatus,
     required this.dag,
     this.held = false,
+    this.workerAsk,
   });
 
   final String host;
@@ -50,6 +51,12 @@ class FloorOrderSummary {
   /// Whether a daemon update holds the order's next step: it is waiting for
   /// the update, and nothing is running for it.
   final bool held;
+
+  /// The request the order's worker agent is parked on when the queue says the
+  /// order waits on a person and the order holds no decision: a tool approval
+  /// or a question, as the bridge's queue reported it. Null otherwise — the
+  /// Floor never guesses a worker's ask from anything but that answer.
+  final FactoryWorkerAsk? workerAsk;
 }
 
 /// One lane of the host's queue as the rack draws it (queue spec §8): the
@@ -163,7 +170,7 @@ class FloorQueueEdge {
 class HealthRow {
   const HealthRow(this.name, this.description, {this.value});
 
-  /// Which part of the factory the row is about: "Scheduler", "GitHub" or
+  /// Which part of the factory the row is about: "Scheduler", "Forge" or
   /// "Daemon".
   final String name;
 
@@ -224,8 +231,8 @@ List<HealthRow> factoryHealthRows(
   if (pausedAt != null && pausedAt.isAfter(now)) {
     rows.add(
       HealthRow(
-        'GitHub',
-        'GitHub asked the factory to slow down. '
+        'Forge',
+        'The forge asked the factory to slow down. '
             'Pull requests are read again at ${exactTimeLabel(pausedAt)}',
         value: 'paused',
       ),
@@ -236,8 +243,8 @@ List<HealthRow> factoryHealthRows(
     final n = health.failingItems;
     rows.add(
       HealthRow(
-        'GitHub',
-        '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from GitHub. '
+        'Forge',
+        '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from the forge. '
             'The factory keeps trying',
       ),
     );
@@ -279,6 +286,24 @@ List<HealthRow> factoryHealthRows(
   return List.unmodifiable(rows);
 }
 
+/// Whether [item] merged on [now]'s own day: its delivery pull request merged,
+/// or its receipt says so, and the merge falls on that day. "Today" is midnight
+/// in the clock the screen is drawn against, so a test that pins the clock pins
+/// the window with it.
+bool isMergedToday(FactoryItem item, DateTime now) {
+  final receipt = completionReceiptOf(item);
+  final merged = receipt != null
+      ? receipt.merged
+      : item.pRs.any((pr) => pr.state == 'merged');
+  if (!merged) return false;
+  final at = lastActiveOfItem(item);
+  final zone = now.isUtc ? at.toUtc() : at.toLocal();
+  final midnight = now.isUtc
+      ? DateTime.utc(now.year, now.month, now.day)
+      : DateTime(now.year, now.month, now.day);
+  return !zone.isBefore(midnight);
+}
+
 /// Complete immutable projection for the Factory Floor screen.
 @immutable
 class FloorModel {
@@ -314,6 +339,13 @@ class FloorModel {
   final FloorOrderSummary? selectedOrder;
   final FloorDagNode? selectedNode;
   final List<RackSlot> rack;
+
+  /// The facts the worker rack's one line says when it is closed.
+  RackSummary get rackSummary => summarizeRack(
+    lanes: lanes.length,
+    lanesBusy: lanes.where((lane) => lane.filled).length,
+    slots: rack,
+  );
 
   /// One slot per lane the host runs, filled or empty, in lane order.
   final List<FloorLaneSlot> lanes;
@@ -361,6 +393,12 @@ class FloorModel {
 String departureWords(String code, FactoryItem? item) {
   if (item == null) return '$code is no longer on the floor';
   if (item.state == 'stopped') return '$code stopped and left the floor';
+  // A discarded draft never ran and has no pull request, so it did not "close":
+  // it was thrown away, and saying which it was is the whole point of the
+  // separate state (factory-authoring 1 D1).
+  if (item.state == 'discarded') {
+    return '$code was discarded and left the floor';
+  }
   final complete = item.completion?.status == 'complete';
   return complete
       ? '$code is complete and closed. It left the floor'
@@ -432,10 +470,22 @@ FloorModel buildFloorModel({
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
+  DateTime? now,
 }) {
   final activeItems = [
     for (final entry in items)
       if (!isHistoricalItem(entry.item)) entry,
+  ];
+
+  // Today's merges stay on the Floor (floor-attention D1): the list shows what
+  // finished today as well as what is open, because a merge is how a person
+  // reads an item as done rather than stuck. [now] is the clock "today" is
+  // measured against, and a caller that pins it pins the window with it.
+  final clock = now ?? DateTime.now();
+  final mergedToday = [
+    for (final entry in items)
+      if (isHistoricalItem(entry.item) && isMergedToday(entry.item, clock))
+        entry,
   ];
 
   final projectSet = <String>{
@@ -453,6 +503,15 @@ FloorModel buildFloorModel({
       ? activeItems
       : [
           for (final entry in activeItems)
+            if (projectName(entry.item.projectRoot) == activeFilter ||
+                entry.item.projectRoot == activeFilter)
+              entry,
+        ];
+
+  final mergedTodayForFilter = activeFilter == null
+      ? mergedToday
+      : [
+          for (final entry in mergedToday)
             if (projectName(entry.item.projectRoot) == activeFilter ||
                 entry.item.projectRoot == activeFilter)
               entry,
@@ -478,7 +537,7 @@ FloorModel buildFloorModel({
   }
 
   final allOrders = [
-    for (final entry in filteredItems)
+    for (final entry in [...filteredItems, ...mergedTodayForFilter])
       _summarize(
         entry.host,
         entry.item,
@@ -705,7 +764,7 @@ String _queueReason(QueueRow row, String Function(String) title) {
     'slot' => 'Waiting for an agent slot',
     'provider' => _providerReason(row.entry),
     'ci' => 'Waiting for CI',
-    'person' => _personReason(row.ask),
+    'person' => workerAskReason(row.ask),
     final other when other.isNotEmpty =>
       'Waiting for ${other.replaceAll('_', ' ')}',
     _ => 'Waiting',
@@ -735,7 +794,7 @@ String _providerReason(FactoryQueueEntry entry) {
 
 /// A person wait in words: what the item's worker agent is asking, when it is
 /// the worker that asks, else the plain "Waiting for you".
-String _personReason(FactoryWorkerAsk? ask) {
+String workerAskReason(FactoryWorkerAsk? ask) {
   final text = (ask?.text ?? '').trim();
   return text.isEmpty ? 'Waiting for you' : 'Waiting for you: $text';
 }
@@ -820,6 +879,7 @@ FloorOrderSummary _summarize(
         : status,
     dag: dag,
     held: held,
+    workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
   );
 }
 

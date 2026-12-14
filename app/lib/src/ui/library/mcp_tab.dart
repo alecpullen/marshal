@@ -171,6 +171,7 @@ class _ClientDetailState extends State<_ClientDetail> {
   var _loading = false;
   var _saving = false;
   var _confirmingDelete = false;
+  var _confirmingMergeStanding = false;
   String? _note;
   String? _error;
 
@@ -180,6 +181,10 @@ class _ClientDetailState extends State<_ClientDetail> {
       _loading = true;
       _state = null;
       _grant = null;
+      // The confirmation belongs to the project whose editor it was opened
+      // in: carrying it across would let a person finish a grant they began
+      // on another project, and write standing merge on this one.
+      _confirmingMergeStanding = false;
       _note = null;
       _error = null;
     });
@@ -348,6 +353,7 @@ class _ClientDetailState extends State<_ClientDetail> {
             _project = null;
             _state = null;
             _grant = null;
+            _confirmingMergeStanding = false;
           }),
         ),
       ),
@@ -409,6 +415,12 @@ class _ClientDetailState extends State<_ClientDetail> {
           grant.operate ?? false,
           'operate',
         ),
+        toggle(
+          'Merge and complete',
+          'Merge an item’s reviewed pull requests, complete it and reopen it',
+          grant.merge ?? false,
+          'merge',
+        ),
       ]),
       const SizedBox(height: Space.s16),
       Text(
@@ -457,6 +469,67 @@ class _ClientDetailState extends State<_ClientDetail> {
         ],
       ),
       const SizedBox(height: Space.s16),
+      Text(
+        'Merge and complete authority: '
+        '${_authorityName(grant.mergeAuthority ?? ApprovalAuthority.approvalAuthorityNone, none: 'No authority')}',
+        style: e.body,
+      ),
+      const SizedBox(height: Space.s4),
+      Text(
+        'Merging and completing are their own authority: nothing else grants '
+        'them.',
+        style: e.small.tint(e.muted),
+      ),
+      const SizedBox(height: Space.s8),
+      if (_confirmingMergeStanding)
+        ConfirmAction(
+          question: 'Allow Marshal to merge without asking?',
+          loss:
+              'Marshal may merge and complete work in this project without '
+              'asking you, whenever the factory’s checks allow it.',
+          confirmLabel: 'Allow standing merges',
+          onConfirm: () => setState(() {
+            _confirmingMergeStanding = false;
+            _grant = _withMergeAuthority(
+              grant,
+              ApprovalAuthority.approvalAuthorityStanding,
+            );
+            _note = null;
+          }),
+          onCancel: () => setState(() => _confirmingMergeStanding = false),
+        )
+      else
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            for (final authority in ApprovalAuthority.values)
+              if (authority != ApprovalAuthority.unknown)
+                Btn(
+                  _authorityName(authority),
+                  onTap: () {
+                    // Standing removes the person's confirmation from every
+                    // later merge, so it is asked about before it is chosen
+                    // (decision 7). The other two are stored at once.
+                    if (authority ==
+                        ApprovalAuthority.approvalAuthorityStanding) {
+                      setState(() => _confirmingMergeStanding = true);
+                      return;
+                    }
+                    setState(() {
+                      _grant = _withMergeAuthority(grant, authority);
+                      _note = null;
+                    });
+                  },
+                ),
+          ],
+        ),
+      if (grant.mergeAuthority == ApprovalAuthority.approvalAuthorityStanding)
+        Padding(
+          padding: const EdgeInsets.only(top: Space.s8),
+          child: Text(_standingRecord(grant), style: e.small.tint(e.muted)),
+        ),
+      const SizedBox(height: Space.s16),
       Align(
         alignment: Alignment.centerLeft,
         child: Btn.primary(
@@ -491,6 +564,9 @@ class _ClientDetailState extends State<_ClientDetail> {
     backlog: key == 'backlog' ? !(grant.backlog ?? false) : grant.backlog,
     operate: key == 'operate' ? !(grant.operate ?? false) : grant.operate,
     operateAuthority: grant.operateAuthority,
+    merge: key == 'merge' ? !(grant.merge ?? false) : grant.merge,
+    mergeAuthority: grant.mergeAuthority,
+    mergeStanding: grant.mergeStanding,
   );
 
   static MCPFactoryProjectGrant _withAuthority(
@@ -509,6 +585,39 @@ class _ClientDetailState extends State<_ClientDetail> {
     backlog: grant.backlog,
     operate: grant.operate,
     operateAuthority: grant.operateAuthority,
+    merge: grant.merge,
+    mergeAuthority: grant.mergeAuthority,
+    mergeStanding: grant.mergeStanding,
+  );
+
+  /// The grant with merging and completing at [authority], and every other
+  /// field exactly as it was: the two capabilities are independent, so choosing
+  /// this one never restates the other.
+  ///
+  /// The standing record is dropped here rather than sent: the bridge stamps it
+  /// with its own clock and the surface that made the change, and one this app
+  /// wrote could claim a grant nobody made.
+  static MCPFactoryProjectGrant _withMergeAuthority(
+    MCPFactoryProjectGrant grant,
+    ApprovalAuthority authority,
+  ) => MCPFactoryProjectGrant(
+    projectID: grant.projectID,
+    read: grant.read,
+    createDraft: grant.createDraft,
+    editDraft: grant.editDraft,
+    answerQuestion: grant.answerQuestion,
+    approveAndQueue: grant.approveAndQueue,
+    approvalAuthority: grant.approvalAuthority,
+    assessPlanChanges: grant.assessPlanChanges,
+    approveRoutineRevision: grant.approveRoutineRevision,
+    backlog: grant.backlog,
+    operate: grant.operate,
+    operateAuthority: grant.operateAuthority,
+    merge: grant.merge,
+    mergeAuthority: authority,
+    mergeStanding: authority == ApprovalAuthority.approvalAuthorityStanding
+        ? grant.mergeStanding
+        : null,
   );
 
   /// The run controls' authority, set on its own. Approval's is untouched:
@@ -529,7 +638,29 @@ class _ClientDetailState extends State<_ClientDetail> {
     backlog: grant.backlog,
     operate: grant.operate,
     operateAuthority: authority,
+    merge: grant.merge,
+    mergeAuthority: grant.mergeAuthority,
+    mergeStanding: grant.mergeStanding,
   );
+
+  /// When and from where a standing merge grant was made, in one line. A
+  /// standing value the bridge holds no record for is not a grant at all — it
+  /// is treated as user-directed — and the line says so instead of inventing a
+  /// date.
+  static String _standingRecord(MCPFactoryProjectGrant grant) {
+    final granted = grant.mergeStanding;
+    if (granted == null ||
+        (granted.grantedAt ?? '').isEmpty ||
+        (granted.grantedBy ?? '').isEmpty) {
+      return 'No grant is recorded for this standing value: it acts as '
+          'user-directed until a surface grants it.';
+    }
+    final at = DateTime.tryParse(granted.grantedAt!);
+    final when = at == null
+        ? granted.grantedAt!
+        : '${at.toUtc().toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC';
+    return 'Granted $when via ${granted.grantedBy}.';
+  }
 
   /// The words for one authority. Approval says "No approval" for none, and
   /// the run controls say "No authority": they grant no approval at all.

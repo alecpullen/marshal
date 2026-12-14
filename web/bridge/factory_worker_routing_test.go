@@ -15,13 +15,22 @@ func TestFactoryWorkerRouteNamesTheWorkersRole(t *testing.T) {
 		role  string
 		want  string
 	}{
-		{"implementer", `{"profile":"single","overrides":{"implementer":"p/a"}}`, "implementer", `{"overrides":{"implementer":"p/a"},"profile":"single","role":"implementer"}`},
-		{"reviewer", `{"profile":"single","overrides":{"reviewer":"p/b","implementer":"p/b"}}`, "reviewer", `{"overrides":{"reviewer":"p/b","implementer":"p/b"},"profile":"single","role":"reviewer"}`},
-		{"the role the approval carried is replaced by the worker's", `{"profile":"single","role":"planner"}`, "reviewer", `{"profile":"single","role":"reviewer"}`},
+		{"implementer", `{"profile":"single","overrides":{"implementer":"p/a"}}`, "implementer", `{"model":"p/a","role":"implementer"}`},
+		{"reviewer", `{"profile":"single","overrides":{"reviewer":"p/b","implementer":"p/b"}}`, "reviewer", `{"model":"p/b","role":"reviewer"}`},
+		{"the role the approval carried is replaced by the worker's", `{"profile":"single","role":"planner"}`, "reviewer", `{"role":"reviewer"}`},
 		{"absent", ``, "reviewer", ``},
 		{"null", `null`, "reviewer", ``},
 		{"not an object", `"single"`, "reviewer", `"single"`},
 		{"no worker role", `{"model":"test/single"}`, "", `{"model":"test/single"}`},
+		{"a direct route keeps its model and gains the role", `{"model":"test/single"}`, "reviewer", `{"model":"test/single","role":"reviewer"}`},
+		{"a direct route keeps its thinking level too", `{"model":"test/single","thinking":"low"}`, "implementer", `{"model":"test/single","role":"implementer","thinking":"low"}`},
+		{"a preset-era route's thinking level survives resolution", `{"profile":"p","thinking":"high","overrides":{"reviewer":"a/b"}}`, "reviewer", `{"model":"a/b","thinking":"high","role":"reviewer"}`},
+		{"the overrides name only the other role", `{"profile":"single","overrides":{"implementer":"p/a"}}`, "reviewer", `{"role":"reviewer"}`},
+		{"no overrides at all", `{"profile":"single"}`, "implementer", `{"role":"implementer"}`},
+		{"the override is not a provider/model reference", `{"profile":"single","overrides":{"reviewer":"glm-5.4"}}`, "reviewer", `{"role":"reviewer"}`},
+		{"the override's provider is not a token", `{"profile":"single","overrides":{"reviewer":"bad provider/x"}}`, "reviewer", `{"role":"reviewer"}`},
+		{"the override is empty", `{"profile":"single","overrides":{"reviewer":""}}`, "reviewer", `{"role":"reviewer"}`},
+		{"the override names no model", `{"profile":"single","overrides":{"reviewer":"p/"}}`, "reviewer", `{"role":"reviewer"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -30,6 +39,29 @@ func TestFactoryWorkerRouteNamesTheWorkersRole(t *testing.T) {
 				t.Fatalf("route = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// assertCanonicalWorkerRoute checks the routing a session is sent: it names the
+// worker's role, runs on wantModel (or states no model at all when wantModel is
+// empty, which leaves the engine on models.default), and carries none of the
+// preset era's keys — the engine's routing param decodes only model, thinking
+// and role, so a stale key would be dropped silently all over again.
+func assertCanonicalWorkerRoute(t *testing.T, routing map[string]any, role, wantModel string) {
+	t.Helper()
+	if routing == nil {
+		t.Fatalf("no routing was sent, want the %s route", role)
+	}
+	if routing["role"] != role {
+		t.Fatalf("routing = %v, want the %s role", routing, role)
+	}
+	if model, _ := routing["model"].(string); model != wantModel {
+		t.Fatalf("routing = %v, want model %q", routing, wantModel)
+	}
+	for _, key := range []string{"profile", "overrides"} {
+		if _, ok := routing[key]; ok {
+			t.Fatalf("routing = %v, want the canonical shape: %q is not read by the wire", routing, key)
+		}
 	}
 }
 
@@ -111,13 +143,7 @@ func TestFactoryResumeRestoresTheSessionOnItsApprovedRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	routing := sentRouting(t, tr, "session/load")
-	if routing["role"] != "implementer" {
-		t.Fatalf("session/load routing = %v, want the implementer's route naming its role", routing)
-	}
-	overrides, _ := routing["overrides"].(map[string]any)
-	if routing["profile"] != "single" || overrides["implementer"] != "p/impl" {
-		t.Fatalf("session/load routing = %v, want the approved implementer route", routing)
-	}
+	assertCanonicalWorkerRoute(t, routing, "implementer", "p/impl")
 }
 
 // TestFactoryFreshResumeStartsTheSessionOnItsApprovedRoute: the operator's
@@ -131,10 +157,7 @@ func TestFactoryFreshResumeStartsTheSessionOnItsApprovedRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	routing := sentRouting(t, tr, "session/new")
-	overrides, _ := routing["overrides"].(map[string]any)
-	if routing["role"] != "implementer" || overrides["implementer"] != "p/impl" {
-		t.Fatalf("session/new routing = %v, want the approved implementer route naming its role", routing)
-	}
+	assertCanonicalWorkerRoute(t, routing, "implementer", "p/impl")
 }
 
 // TestFactoryRestoreRouteIsTheWorkersOwnRole: each worker restores on the route
@@ -146,11 +169,11 @@ func TestFactoryRestoreRouteIsTheWorkersOwnRole(t *testing.T) {
 	if !ok {
 		t.Fatal("no agent")
 	}
-	if got := string(f.factoryRestoreRoute(a)); got != `{"overrides":{"implementer":"p/impl"},"profile":"single","role":"implementer"}` {
+	if got := string(f.factoryRestoreRoute(a)); got != `{"model":"p/impl","role":"implementer"}` {
 		t.Fatalf("implementer restore route = %s", got)
 	}
 	a.FactoryRole = "reviewer"
-	if got := string(f.factoryRestoreRoute(a)); got != `{"overrides":{"reviewer":"p/rev"},"profile":"single","role":"reviewer"}` {
+	if got := string(f.factoryRestoreRoute(a)); got != `{"model":"p/rev","role":"reviewer"}` {
 		t.Fatalf("reviewer restore route = %s", got)
 	}
 	a.FactoryItemID = ""
@@ -198,14 +221,11 @@ func TestFactorySpawnNamesEachWorkersRoleInItsRoute(t *testing.T) {
 				t.Fatal(err)
 			}
 			routing := sentRouting(t, tr, "session/new")
-			overrides, _ := routing["overrides"].(map[string]any)
-			wantPreset := "p/impl"
+			wantModel := "p/impl"
 			if role == "reviewer" {
-				wantPreset = "p/rev"
+				wantModel = "p/rev"
 			}
-			if routing["role"] != role || routing["profile"] != "single" || overrides[role] != wantPreset {
-				t.Fatalf("session/new routing = %v, want the %s route naming its role", routing, role)
-			}
+			assertCanonicalWorkerRoute(t, routing, role, wantModel)
 		})
 	}
 }

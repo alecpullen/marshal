@@ -449,7 +449,7 @@ func (f *Fleet) projectHandshake(ctx context.Context, pc *projectChild) error {
 	// child or submits work to it until the coordinator knows which owner is
 	// serving, which is what "a new dependent child inherits the gate before it
 	// exposes its socket" means for a child this fleet starts.
-	f.drainOwners().install(ctx, drainOwnerProject(pc.root), child)
+	f.drainOwners().install(ctx, drainOwnerProject(pc.root), child, pc.reg)
 	pc.ready = true
 	return nil
 }

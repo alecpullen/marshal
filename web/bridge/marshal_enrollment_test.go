@@ -159,7 +159,8 @@ func TestMarshalEnrollmentCanonicalProject(t *testing.T) {
 	}
 
 	// It authenticates as a built-in principal, and the authorizer accepts the
-	// binding it carries: read-only, which is the default with nothing stored.
+	// binding it carries: read and draft creation, which is the default with
+	// nothing stored, and nothing beyond it.
 	principal, ok := fx.principal(first.Token)
 	if !ok || !principal.Builtin {
 		t.Fatalf("the credential did not authenticate as built-in: %+v", principal)
@@ -171,8 +172,11 @@ func TestMarshalEnrollmentCanonicalProject(t *testing.T) {
 	if err := fx.s.factoryAuth.AuthorizeMarshalRead(principal.Binding, "app"); err != nil {
 		t.Fatalf("a read of the bound project was denied: %v", err)
 	}
-	if err := fx.s.factoryAuth.AuthorizeMarshalCapability(principal.Binding, "app", factoryCapabilityCreateDraft); !errors.Is(err, errFactoryDenied) {
-		t.Fatalf("a fresh enrollment proposed work: %v", err)
+	if err := fx.s.factoryAuth.AuthorizeMarshalCapability(principal.Binding, "app", factoryCapabilityCreateDraft); err != nil {
+		t.Fatalf("a fresh enrollment could not draft: %v", err)
+	}
+	if err := fx.s.factoryAuth.AuthorizeMarshalCapability(principal.Binding, "app", factoryCapabilityEditDraft); !errors.Is(err, errFactoryDenied) {
+		t.Fatalf("a fresh enrollment changed a draft: %v", err)
 	}
 
 	// Two sessions in one project are two enrollments with two credentials.

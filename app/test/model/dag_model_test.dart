@@ -102,6 +102,48 @@ void main() {
     expect(dag.defaultSelectedId, 'review');
   });
 
+  test('the strip draws checks as running while the reviewer reads the head', () {
+    final item = factoryItem(
+      state: 'reviewing',
+      rounds: [
+        factoryRound(
+          number: 1,
+          ci: factoryCI(
+            checks: [
+              factoryCheck(
+                name: 'build',
+                status: 'in_progress',
+                conclusion: '',
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    final dag = buildItemDag(item);
+    expect(
+      dag.nodes.firstWhere((n) => n.id == 'checks').status,
+      ThreadStatus.running,
+      reason: 'the checks of the reviewed head are still running',
+    );
+    expect(
+      dag.nodes.firstWhere((n) => n.id == 'review').status,
+      ThreadStatus.running,
+    );
+
+    // Once every check of the head has finished, the strip draws them as done.
+    final finished = factoryItem(
+      state: 'reviewing',
+      rounds: [
+        factoryRound(number: 1, ci: factoryCI(checks: [factoryCheck()])),
+      ],
+    );
+    expect(
+      buildItemDag(finished).nodes.firstWhere((n) => n.id == 'checks').status,
+      ThreadStatus.ready,
+    );
+  });
+
   test('multi-PR stacked item lays out parent at layer 0 and parallel children at layer 1', () {
     final pr1 = _stackedPr(
       number: 101,

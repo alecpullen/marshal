@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -247,5 +248,32 @@ func TestStudioRefusesNoOpen(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "no-open") {
 		t.Errorf("error = %q, want it to name --no-open", err)
+	}
+}
+
+// TestStudioListenerWarningUsesExactInstanceSocket: the probe must dial the
+// socket it was handed. The command used to pass the instance's socket path and
+// the probe treated it as a home directory, resolving PathsFor(socket).Socket —
+// a different daemon entirely — so `marshal studio --instance NAME` reported
+// the default instance's listener state.
+func TestStudioListenerWarningUsesExactInstanceSocket(t *testing.T) {
+	daemonTestEnv(t)
+	studioReplaceApp(t, func(context.Context) error { return errNoStudioApp })
+	studioReplaceURL(t)
+
+	var gotSocket string
+	old := daemonClientFor
+	t.Cleanup(func() { daemonClientFor = old })
+	daemonClientFor = func(socket string) daemonClient {
+		gotSocket = socket
+		return fakeDaemonClient{info: daemon.Info{WebListen: "127.0.0.1:7788"}}
+	}
+
+	socket := filepath.Join(t.TempDir(), "staging.sock")
+	if line := studioListenerWarning(context.Background(), socket); line != "" {
+		t.Fatalf("warning = %q, want none for a listening daemon", line)
+	}
+	if gotSocket != socket {
+		t.Fatalf("probed %q, want the socket it was given (%q)", gotSocket, socket)
 	}
 }

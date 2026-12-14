@@ -156,6 +156,15 @@ func rolloverAndContinue(ctx context.Context, r *Runner, wire []schema.ChatMessa
 		schema.ChatMessage{Role: schema.RoleAssistant, Content: "Progress summary (earlier transcript was compacted to fit the context budget):\n\n" + seedDigest},
 		schema.ChatMessage{Role: schema.RoleUser, Content: continueInstruction(r.hasTool("transcript_read"))},
 	)
+	// The slice above REPLACES the wire the cursor indexes into, so a cursor
+	// carried over from the discarded window would be past the end of the new
+	// one and every message this rebuilt generation produces would go
+	// unarchived. Restart at the beginning: the rebuild is followed by a real
+	// rollover here, so the new generation's archive legitimately begins with
+	// this window.
+	if r.Rollover != nil {
+		r.Rollover.Cursor = 0
+	}
 	return fresh, nil
 }
 

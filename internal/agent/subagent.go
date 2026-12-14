@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"marshal/internal/app/session"
 	"marshal/internal/interaction"
@@ -118,11 +120,14 @@ type SubagentRequest struct {
 
 // SubagentModelPreview describes what model a subagent will use before it
 // runs, so the handler can ask for user consent when the cost differs from
-// the parent's model.
+// the parent's model. PricingKnown says whether Pricing is a stated rate at
+// all: an unpriced model (no override, no built-in entry) must not be read as
+// free, so the resolver reports knownness beside the rates.
 type SubagentModelPreview struct {
-	Model    string
-	Provider string
-	Pricing  pricing.ModelPricing
+	Model        string
+	Provider     string
+	Pricing      pricing.ModelPricing
+	PricingKnown bool
 }
 
 // SubagentModelResolver resolves the model a SubagentRequest would use
@@ -256,6 +261,11 @@ type subagentToolConfig struct {
 	parentModel    string
 	parentProvider string
 	parentPricing  pricing.ModelPricing
+	// parentPricingKnown records whether parentPricing is a stated rate
+	// (pricing.Known). An unpriced parent model must not be read as free:
+	// zero plus unknown says nothing about cost, and the consent gate stays
+	// quiet rather than inventing a paid-model upgrade.
+	parentPricingKnown bool
 
 	// consentMu serializes model-consent approvals. State.PendingApproval
 	// is a single slot; two concurrent agent.run calls that both need
@@ -305,6 +315,16 @@ func WithSubagentParentModel(model string, p pricing.ModelPricing) SubagentOptio
 func WithSubagentParentProvider(provider string) SubagentOption {
 	return func(cfg *subagentToolConfig) {
 		cfg.parentProvider = provider
+	}
+}
+
+// WithSubagentParentPricingKnown records whether the parent model has a
+// stated rate (pricing.Known). Without it the parent's zero rate stays
+// unknown — unpriced, not free — and the cost gate does not claim a paid
+// upgrade the prices cannot support.
+func WithSubagentParentPricingKnown(known bool) SubagentOption {
+	return func(cfg *subagentToolConfig) {
+		cfg.parentPricingKnown = known
 	}
 }
 
@@ -461,7 +481,9 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 				state.ExitSubagentWork(workID)
 				return registry.ToolResult{}, fmt.Errorf("agent.run: resolve model: %w", err)
 			}
-			if modelChangeNeedsConsent(cfg.parentModel, cfg.parentProvider, preview.Model, preview.Provider, cfg.parentPricing, preview.Pricing) {
+			parent := modelPrice{rates: cfg.parentPricing, known: cfg.parentPricingKnown}
+			child := modelPrice{rates: preview.Pricing, known: preview.PricingKnown}
+			if modelChangeNeedsConsent(cfg.parentModel, cfg.parentProvider, preview.Model, preview.Provider, parent, child) {
 				// Serialize consent on the shared config: State.PendingApproval
 				// is a single slot, and two concurrent agent.run calls that
 				// both need consent would otherwise overwrite each other and
@@ -876,47 +898,89 @@ func decodeAgentRunArgs(tool registry.Tool, raw json.RawMessage) (agentRunArgs, 
 	return args, nil
 }
 
+// modelPrice is one side of a model-cost comparison: the rates Lookup
+// returned plus whether anyone actually stated them (a config override or a
+// built-in table entry). A zero rate with known == false is unpriced, not
+// free.
+type modelPrice struct {
+	rates pricing.ModelPricing
+	known bool
+}
+
+// knownFree reports whether this side is a known all-zero-rate model: the
+// local-inference case, where nobody is billed per token and the operator has
+// said so.
+func (p modelPrice) knownFree() bool {
+	return p.known && p.rates.InputPerMTokCents == 0 && p.rates.OutputPerMTokCents == 0
+}
+
+// knownPaid reports whether this side has a stated, non-zero rate.
+func (p modelPrice) knownPaid() bool {
+	return p.known && (p.rates.InputPerMTokCents != 0 || p.rates.OutputPerMTokCents != 0)
+}
+
+// moreThanDouble reports whether either rate is more than twice the other.
+// A zero rate is not a cheap rate, it is an unstated one, so a pair with a
+// zero on that side settles nothing.
+func moreThanDouble(a, b int64) bool {
+	if a == 0 || b == 0 {
+		return false
+	}
+	return b > 2*a || a > 2*b
+}
+
 // modelChangeNeedsConsent reports whether switching from the parent's model
 // to the child's model has cost implications that warrant asking the user.
 //
 // Consent is needed when:
 //   - The provider differs (different billing system). This is checked
 //     first and independently of pricing: two providers may have equal or
-//     unknown (zero) pricing tables, but a provider switch is still a
-//     different billing relationship the user should be asked about.
-//   - The parent's pricing is zero but the child's is non-zero (paid model
-//     spawned from a free/local one).
-//   - The child's rates are more than 2x the parent's in either direction
-//     (materially different cost tier).
+//     unknown pricing tables, but a provider switch is still a different
+//     billing relationship the user should be asked about.
+//   - The parent's price is KNOWN free and the child's is KNOWN paid (a paid
+//     model spawned from a free/local one).
+//   - Both prices are KNOWN and non-zero, and either rate is more than 2x the
+//     other (materially different cost tier on one provider).
 //
 // Same model string on the same provider never needs consent.
-func modelChangeNeedsConsent(parentModel, parentProvider, childModel, childProvider string, parentPricing, childPricing pricing.ModelPricing) bool {
+//
+// Anything involving an unknown price settles nothing: `pricing.Lookup`
+// returns zero both for a genuinely free model and for one nobody priced
+// (every model of a flat-fee subscription provider, ollama-cloud included, is
+// in the second group — it has no marginal per-token bill, so there is no
+// rate to state). Reading that zero as "free" invents a cost claim the
+// operator never made and parks a run on an approval nobody expects, so an
+// unknown price must neither trigger consent nor suppress the provider rule
+// above.
+func modelChangeNeedsConsent(parentModel, parentProvider, childModel, childProvider string, parent, child modelPrice) bool {
 	if parentModel == childModel && parentProvider == childProvider {
 		return false
 	}
 	if parentProvider != "" && childProvider != "" && parentProvider != childProvider {
 		return true
 	}
-	parentFree := parentPricing.InputPerMTokCents == 0 && parentPricing.OutputPerMTokCents == 0
-	childFree := childPricing.InputPerMTokCents == 0 && childPricing.OutputPerMTokCents == 0
-	if parentFree && !childFree {
+	if parent.knownFree() && child.knownPaid() {
 		return true
 	}
-	if !parentFree && !childFree {
-		if parentPricing.InputPerMTokCents > 0 {
-			if childPricing.InputPerMTokCents > 2*parentPricing.InputPerMTokCents ||
-				parentPricing.InputPerMTokCents > 2*childPricing.InputPerMTokCents {
-				return true
-			}
-		}
-		if parentPricing.OutputPerMTokCents > 0 {
-			if childPricing.OutputPerMTokCents > 2*parentPricing.OutputPerMTokCents ||
-				parentPricing.OutputPerMTokCents > 2*childPricing.OutputPerMTokCents {
-				return true
-			}
+	if parent.knownPaid() && child.knownPaid() {
+		if moreThanDouble(parent.rates.InputPerMTokCents, child.rates.InputPerMTokCents) ||
+			moreThanDouble(parent.rates.OutputPerMTokCents, child.rates.OutputPerMTokCents) {
+			return true
 		}
 	}
 	return false
+}
+
+// subagentConsentIDPrefix starts every consent request's tool-call ID. Match a
+// consent by its Risk ("model-cost-consent"), not by this prefix.
+const subagentConsentIDPrefix = "subagent-model-consent-"
+
+// newSubagentConsentID returns a tool-call ID no other consent request shares.
+// The ID travels over ACP as the permission's toolCallId, and the bridge's
+// registry and fleet route an answer by that string alone, so a constant ID
+// made every agent's consent look like one request.
+func newSubagentConsentID() string {
+	return subagentConsentIDPrefix + rand.Text()
 }
 
 // requestSubagentConsent sets a pending approval on the session state and
@@ -934,24 +998,55 @@ func requestSubagentConsent(ctx context.Context, state *session.State, reason st
 	}
 	ch := make(chan session.UserApprovalDecision, 1)
 	tc := &session.PendingToolCall{
-		ID:           "subagent-model-consent",
+		ID:           newSubagentConsentID(),
 		Name:         "agent.run",
 		Args:         "",
 		Risk:         "model-cost-consent",
 		Reason:       reason,
 		ResponseChan: ch,
 	}
-	state.SetPendingApproval(tc)
-	defer state.SetPendingApproval(nil)
+	// Register the consent as a canonical prompt, as an ordinary tool approval
+	// is. An unregistered one has no settle signal, so when another screen (the
+	// TUI on the same agent) answered it, the permission request already sent
+	// to the bridge was never cancelled and stayed parked there.
+	// The slot holds one approval: when an ordinary tool approval occupies it,
+	// wait for it to clear, as the unregistered form used to replace it.
+	var key session.PromptKey
+	for {
+		var err error
+		if key, err = state.RegisterApproval(ctx, tc); err == nil {
+			break
+		}
+		if ctx.Err() != nil || session.SteeringRequested(ctx) {
+			return false, false
+		}
+		select {
+		case <-ctx.Done():
+			return false, false
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	defer state.ClearPrompt(key)
 	for {
 		changed := state.InteractionChanged()
 		if state.InteractionState().Auto {
-			return true, false
+			_, _ = state.ResolveApproval(key, session.UserApprovalDecision{Approved: true}, nil)
 		}
 		select {
 		case d := <-ch:
+			if d.Canceled {
+				return false, false
+			}
 			return d.Approved, !d.Approved
 		case <-ctx.Done():
+			state.CancelPrompt(key, session.SteeringTurnContext(ctx).Err())
+			select {
+			case d := <-ch:
+				if !d.Canceled {
+					return d.Approved, !d.Approved
+				}
+			default:
+			}
 			return false, false
 		case <-changed:
 			continue

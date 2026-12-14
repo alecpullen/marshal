@@ -13,8 +13,8 @@ import (
 // guessed: every kind factoryDecision and factoryQuestionDecision journal —
 // question, recovery, worker_failed, invalid_result, exhausted, no_progress,
 // not_converging, conflict, restack_conflict, need_conflict, need_failed,
-// ci_unavailable, retarget_unavailable and delivery_decision — with the two
-// exceptions noted below.
+// ci_unavailable, retarget_unavailable, repeated_failure and delivery_decision
+// — with the two exceptions noted below.
 //
 // ci_wait is deliberately absent. The same kind journals two different things:
 // the note that the checks of a pushed head are taking longer than the wait
@@ -44,6 +44,7 @@ var factoryTimelineDecisionKinds = map[string]bool{
 	"need_failed":          true,
 	"ci_unavailable":       true,
 	"retarget_unavailable": true,
+	"repeated_failure":     true,
 	"delivery_decision":    true,
 }
 

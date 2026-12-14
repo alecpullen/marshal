@@ -161,7 +161,19 @@ func (f *factoryEffects) forge(ctx context.Context, item FactoryItem) (Repo, For
 		return Repo{}, nil, nil, Credential{}, err
 	}
 	factory, err := FactoryForgeFor(base)
-	return repo, base, factory, cred, err
+	if err != nil {
+		return repo, base, factory, cred, err
+	}
+	// A forge whose server cannot tell a conflict from a value it has not
+	// computed asks the factory's own checkout (design F4). The forge is built
+	// per call, so the answer is bound to this item's repository and to git as
+	// the bridge has it now.
+	if f.git != nil {
+		SetFactoryConflictConfirmation(base, func(ctx context.Context, head, baseSHA string) (bool, error) {
+			return f.git.ConfirmsConflict(ctx, item, head, baseSHA)
+		})
+	}
+	return repo, base, factory, cred, nil
 }
 
 // preview resolves the preview-environment source the description reads,

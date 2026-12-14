@@ -61,6 +61,8 @@ class WorkItemScreen extends StatefulWidget {
     this.pullActionsFor,
     this.onAccept,
     this.onAdoptHead,
+    this.onStopWorker,
+    this.onDeliveryChoice,
   });
 
   final WorkItemView item;
@@ -165,6 +167,18 @@ class WorkItemScreen extends StatefulWidget {
   /// (`web/bridge/factory_adopt_head.go`). The decision it answers is the
   /// item's own, as the acceptance's is.
   final Future<void> Function(String reason)? onAdoptHead;
+
+  /// Stops the runtime of the item's worker and records it stopped: the answer
+  /// to an unknown outcome the attestation cannot settle while a runtime is
+  /// live (`web/bridge/factory_stop_worker.go`). It is thrown to the card, so
+  /// a refusal is shown there in the bridge's words.
+  final Future<void> Function()? onStopWorker;
+
+  /// Says what the continued run does once its delivery pull request merged,
+  /// with the person's brief when the choice takes one
+  /// (`web/bridge/factory_controller.go`). The decision it answers is the
+  /// item's own, as the adoption's is.
+  final Future<void> Function(String choice, String brief)? onDeliveryChoice;
 
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
@@ -281,6 +295,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onDropNeed: widget.onDropNeed,
             onAccept: widget.onAccept,
             onAdoptHead: widget.onAdoptHead,
+            onStopWorker: widget.onStopWorker,
+            onDeliveryChoice: widget.onDeliveryChoice,
             // Stopping from an ask takes the same confirmation the header's
             // menu does: it is destructive either way (§9).
             onStop: widget.onStop == null ? null : () => _confirmStop(context),

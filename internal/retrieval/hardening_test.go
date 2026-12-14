@@ -49,7 +49,10 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
 	// Warm the cache, then add a file while concurrent readers run. A reader
-	// must not fail, and one must not drop the row the cache already holds.
+	// must not fail and must not drop the row the cache already holds: the
+	// generation the cache stamps counts the rows that have a vector
+	// (VectorGeneration), so the state between the two writes is never one a
+	// reader stamps over embeddings it has not loaded.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -76,11 +79,12 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	wg.Wait()
 
 	// The new file is visible to the warm cache, and to a source built after
-	// the write. Both hold now because the generation the cache stamps
+	// the write. Both hold because the generation the cache stamps
 	// (VectorGeneration) counts the joined chunk-and-vector rows, so the state
 	// between the two writes — a chunk row with no vector yet — does not
 	// advance it: a reader that stamps there is not stamped past the file, and
-	// the write that lands the vector moves the generation and loads it.
+	// the write that lands the vector moves the generation and reloads it,
+	// rather than keeping a state it took before that embedding existed.
 	srcRows, err := src.vectors()
 	if err != nil {
 		t.Fatalf("vectors: %v", err)

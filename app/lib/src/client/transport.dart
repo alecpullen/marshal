@@ -13,6 +13,7 @@ class Request {
     this.query = const {},
     this.body,
     this.headers = const {},
+    this.cancelled,
   });
 
   final String method;
@@ -29,6 +30,11 @@ class Request {
   /// conditional write names `If-Match` here. A transport sets them after the
   /// ones it needs itself, so a bearer token is never dropped.
   final Map<String, String> headers;
+
+  /// For streaming requests: completing this future normally stops the
+  /// attempt's pending request or body read. Buffered [Transport.send] calls
+  /// leave it unset.
+  final Future<void>? cancelled;
 }
 
 /// One answer from a bridge.

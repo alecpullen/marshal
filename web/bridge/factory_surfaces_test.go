@@ -361,15 +361,21 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 }
 
 // managerToolListTokens is the budget TestManagerToolListSize holds the manager
-// set to: the size at the time of writing plus ten percent (D8). The manager set
-// measured 6859 tokens (27436 bytes) when this plan landed, so the budget is
-// 7545.
+// set to: the size at the time of writing plus ten percent (D8).
+//
+// It was set at 7545 when the set measured 6859 tokens (27436 bytes). The set
+// now measures 8142 tokens (32567 bytes): 1283 more, all of it from work other
+// than this plan, which adds nothing to the measured set (merge's grant is
+// separate, and factory_merge and factory_complete sit outside it). What grew
+// is factory_act's arguments and their descriptions — the delivery choice's
+// `choice` and `brief` fields and the stop worker's kind. Ten percent over 8142
+// is 8956, so that is the budget.
 //
 // Raising it is a deliberate edit, and the commit that raises it says what grew
 // and why. The design's rule is that a local model must be able to hold this
 // list alongside its work; a budget nobody watches is how a tool list quietly
 // becomes the reason a small context cannot manage the factory.
-const managerToolListTokens = 7545
+const managerToolListTokens = 8956
 
 // TestManagerToolListSize measures the whole manager set in tokens, estimated as
 // bytes over four, and fails when it has grown past the recorded budget.

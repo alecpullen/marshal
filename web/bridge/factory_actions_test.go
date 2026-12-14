@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -97,6 +98,53 @@ func runningItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
 		}}
 		return nil
 	})
+}
+
+// TestActionsOfferDeliveryChoiceForADeliveryDecision proves the one item that
+// admits a delivery choice is one stopped on the delivery decision a continued
+// run raises, and that no other stop — a question, a recovery hold, a conflict,
+// or no decision at all — offers it.
+func TestActionsOfferDeliveryChoiceForADeliveryDecision(t *testing.T) {
+	store := actionStore(t)
+	delivery := statusItem(t, store, "delivery-decision", func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "decision-delivery", Kind: "delivery_decision", Reason: "the completion merged delivery pull request #12; decide what the continued run does next"}
+		return nil
+	})
+	if got := actionsOf(t, store, delivery.ID); !factoryActionOffered(got, "delivery_choice") {
+		t.Fatalf("a delivery decision offers %v, without the delivery choice", got)
+	}
+	for _, kind := range []string{"question", "recovery", "conflict"} {
+		other := statusItem(t, store, "other-"+kind, func(dst *FactoryItem) error {
+			dst.State = "needs_input"
+			dst.Decision = &FactoryDecision{ID: "decision-" + kind, Kind: kind, Reason: "stopped"}
+			return nil
+		})
+		if got := actionsOf(t, store, other.ID); factoryActionOffered(got, "delivery_choice") {
+			t.Fatalf("a %s decision offers the delivery choice: %v", kind, got)
+		}
+	}
+	plain := statusItem(t, store, "no-decision", func(dst *FactoryItem) error { return nil })
+	if got := actionsOf(t, store, plain.ID); factoryActionOffered(got, "delivery_choice") {
+		t.Fatalf("an item with no decision offers the delivery choice: %v", got)
+	}
+}
+
+// TestDeliveryChoiceSummaryNamesTheChoice proves the confirmation a delivery
+// choice asks for says what the person chose, beside the item it is chosen for.
+func TestDeliveryChoiceSummaryNamesTheChoice(t *testing.T) {
+	verb, noun := factoryActionWords("delivery_choice")
+	if verb != "Choose what happens to the delivery for" || noun != "work items" {
+		t.Fatalf("the delivery choice is said %q %q", verb, noun)
+	}
+	one := factoryActSummary("delivery_choice", []FactoryItem{{Title: "Retries"}}, factorySummaryArgs{Choice: "new_pr"})
+	if !strings.Contains(one, "new_pr") || !strings.Contains(one, "*Retries*") {
+		t.Fatalf("one item's summary = %q, want the choice and the item", one)
+	}
+	many := factoryActSummary("delivery_choice", []FactoryItem{{Title: "A"}, {Title: "B"}}, factorySummaryArgs{Choice: "finish"})
+	if !strings.Contains(many, "2 work items") || !strings.Contains(many, "finish") {
+		t.Fatalf("several items' summary = %q, want the count and the choice", many)
+	}
 }
 
 // actionsOf is the list the status serves for one item, read through the
@@ -259,7 +307,7 @@ func TestEveryOfferedActionIsAccepted(t *testing.T) {
 // pass, and an adoption is answered from the forge, which no test reaches.
 func applyOfferedAction(item FactoryItem, action string, items factoryItems, now time.Time) error {
 	switch action {
-	case "reconcile", "recover", "adopt_head":
+	case "reconcile", "recover", "stop_worker", "adopt_head":
 		if action == "adopt_head" {
 			// The adoption is applied for real against evidence carrying a head
 			// the journal has not recorded, which is what the forge reports for

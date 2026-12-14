@@ -32,7 +32,10 @@ def measure(page, url, renderer, reload):
         queue.wait_for()
 
         startup = page.evaluate("""() => ({
+            first_contentful_paint_ms: performance.getEntriesByName(
+                'first-contentful-paint', 'paint')[0]?.startTime ?? null,
             first_frame_ms: window.firstFlutterFrame,
+            startup_visible: !!document.getElementById('startup'),
             cross_origin_isolated: window.crossOriginIsolated,
             resources: [...performance.getEntriesByType('navigation'),
                         ...performance.getEntriesByType('resource')].map(entry => ({
@@ -46,6 +49,8 @@ def measure(page, url, renderer, reload):
                 same_origin: new URL(entry.name).origin === location.origin,
             })),
         })""")
+        if startup["startup_visible"]:
+            raise RuntimeError("Startup view still present after the first frame")
         paths = {entry["path"] for entry in startup["resources"]}
         if renderer == "js":
             expected = {"/main.dart.js"}

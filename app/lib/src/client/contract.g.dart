@@ -12889,6 +12889,7 @@ class FactoryHealth {
   const FactoryHealth({
     required this.scheduler,
     required this.lastPassAt,
+    this.passStartedAt,
     required this.failures,
     this.lastError,
     required this.lastErrorAt,
@@ -12905,6 +12906,12 @@ class FactoryHealth {
   /// none has. It is the last good pass and not the last attempt, so an
   /// outage does not make a stale pass look current.
   final String lastPassAt;
+  /// PassStartedAt is when the pass now running began, or absent when no pass
+  /// is running. It is what tells a pass that has not returned from a host
+  /// that has not finished its first pass: a client compares it against a
+  /// threshold and says the scheduler is stuck past it (reliability finding
+  /// 2). Absent rather than zero, so an older client ignores it.
+  final String? passStartedAt;
   /// Failures is the run of consecutive passes that failed, or 0 when the
   /// last pass was good.
   final int failures;
@@ -12935,6 +12942,7 @@ class FactoryHealth {
     return FactoryHealth(
       scheduler: json['scheduler'] as String,
       lastPassAt: json['lastPassAt'] as String,
+      passStartedAt: json['passStartedAt'] as String?,
       failures: (json['failures'] as num).toInt(),
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
@@ -12955,6 +12963,9 @@ class FactoryHealth {
     final json = <String, dynamic>{};
     json['scheduler'] = scheduler;
     json['lastPassAt'] = lastPassAt;
+    if (passStartedAt != null) {
+      json['passStartedAt'] = passStartedAt;
+    }
     json['failures'] = failures;
     if (lastError != null) {
       json['lastError'] = lastError;

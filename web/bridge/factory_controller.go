@@ -2550,6 +2550,11 @@ type FactoryController struct {
 	wake                 chan struct{}
 	readyWake            chan struct{}
 	after                func(time.Duration) <-chan time.Time
+	// passWatchAfter is how the stuck-pass watchdog waits between looks
+	// (factory_health.go). It is a seam of its own rather than the loop's
+	// after: a test drives the five-minute threshold without sleeping and
+	// the loop's poll delay stays what the loop waits on.
+	passWatchAfter func(time.Duration) <-chan time.Time
 	// obsMu guards obs and tickObs: the scheduler and the ready monitor both
 	// observe items. See factory_forge_errors.go.
 	obsMu sync.Mutex
@@ -2605,7 +2610,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	// that waits, a retarget, a resume after waiting) take theirs from here.
 	clock := now
 	now = func() time.Time { return clock().UTC() }
-	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, diskSpace: defaultDiskSpace()}
+	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace()}
 }
 
 // SetPullRecorder installs the recorder the controller calls when it first
@@ -2867,28 +2872,10 @@ func (c *FactoryController) Run(ctx context.Context) error {
 		var passErr error
 		readyPass := c.isReady()
 		if readyPass {
-			// Assessment intents are served before scheduling: a proposal is
-			// judged while the work it may amend keeps running under the
-			// revision it started under.
-			//
-			// An error from either pass is logged and waited out, never the
-			// end of the scheduler: nothing restarts Run, so returning would
-			// halt every item until the daemon restarted.
-			if err := c.assessPending(runCtx); err != nil {
-				if runCtx.Err() != nil {
-					return runCtx.Err()
-				}
-				failed = true
-				passErr = err
-				c.logItemError("assessment pass", err)
-			}
-			if err := c.tick(runCtx); err != nil {
-				if runCtx.Err() != nil {
-					return runCtx.Err()
-				}
-				failed = true
-				passErr = err
-				c.logItemError("scheduler tick", err)
+			var stopped bool
+			failed, passErr, stopped = c.runOnePass(runCtx)
+			if stopped {
+				return runCtx.Err()
 			}
 		}
 		delay := c.pollDelay()
@@ -2911,6 +2898,40 @@ func (c *FactoryController) Run(ctx context.Context) error {
 		case <-c.after(delay):
 		}
 	}
+}
+
+// runOnePass is one pass: the assessment intents, then the scheduler tick. It
+// records the pass as in progress for as long as it takes, so a pass that does
+// not return is visible from outside (reliability finding 2), and clears that
+// record when it ends whichever way it ended.
+//
+// stopped reports that the run's context ended and Run must return: an error
+// from either half is logged and waited out, never the end of the scheduler,
+// because nothing restarts Run and returning would halt every item until the
+// daemon restarted.
+func (c *FactoryController) runOnePass(ctx context.Context) (failed bool, passErr error, stopped bool) {
+	endPass := c.beginPass()
+	defer endPass()
+	// Assessment intents are served before scheduling: a proposal is judged
+	// while the work it may amend keeps running under the revision it started
+	// under.
+	if err := c.assessPending(ctx); err != nil {
+		if ctx.Err() != nil {
+			return true, err, true
+		}
+		failed = true
+		passErr = err
+		c.logItemError("assessment pass", err)
+	}
+	if err := c.tick(ctx); err != nil {
+		if ctx.Err() != nil {
+			return true, err, true
+		}
+		failed = true
+		passErr = err
+		c.logItemError("scheduler tick", err)
+	}
+	return failed, passErr, false
 }
 
 // factoryTickErrorBackoff is the wait, past the poll delay, after the nth
@@ -3570,6 +3591,10 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// skipped: it is not a reason to stop the items behind it.
 	var itemErrs []error
 	for _, item := range factoryScheduleOrder(items) {
+		// Named for the stuck-pass warning (factory_health.go): a pass held on
+		// one item says which, so a person reading the log knows where it
+		// stopped. No lock is held here.
+		c.notePassWork("item " + item.ID)
 		if err := c.scheduleItem(ctx, item); err != nil {
 			// Losing a write to another observer of the same item — the ready
 			// monitor watching its pull request, a completion, a person's

@@ -1141,6 +1141,34 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, 200, factoryTimeline(item, since, until))
 	})
+	// One item's derived status (fast statuses spec D1): the same answer the
+	// full statuses read carries for that item, computed by the same function,
+	// so the two can never disagree. It is served beside the item's other reads
+	// so a client that holds one item reads one item rather than every status
+	// in the journal.
+	s.mux.HandleFunc("GET /api/factory/items/{id}/status", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		reader, ok := api.(factoryStatusReader)
+		if !ok {
+			// A transport that does not derive statuses says so, rather than
+			// answering a zero status a client would draw as settled. The full
+			// route answers an empty map; one item has no empty form.
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "factory status is not available"})
+			return
+		}
+		st, err := reader.Status(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				// The one refusal a client reads as its own stale list, so it
+				// says what it is in the words the item routes promise.
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		writeJSON(w, 200, st)
+	})
 	// The derived status is served beside the journal record rather than in it
 	// (legibility spec D1): why each item stopped, what it continues into, and
 	// what its worker and retained checkout hold. It is computed on request from

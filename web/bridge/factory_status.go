@@ -237,13 +237,18 @@ func (f *Fleet) factoryWorkerFacts(ctx context.Context, i FactoryItem) (worker *
 	return worker, head, n, true
 }
 
-// factoryStatusReader is what the status route needs of the factory service. It
+// factoryStatusReader is what the status routes need of the factory service. It
 // is asked of the concrete API rather than added to FactoryAPI, so a transport
 // that only serves the journal routes — and every fake that stands in for one —
-// keeps implementing FactoryAPI unchanged, and the route answers empty
-// statuses for it.
+// keeps implementing FactoryAPI unchanged, and the routes answer empty statuses
+// for it.
+//
+// Status is the one item's answer, and the full read is the same function run
+// over the journal: a client that reads one item after its frame cannot be told
+// something the poll would contradict (fast statuses spec D1).
 type factoryStatusReader interface {
 	Statuses(context.Context) FactoryStatuses
+	Status(ctx context.Context, id string) (FactoryItemStatus, error)
 }
 
 // statusNow is the instant a served `next` is derived at.
@@ -282,51 +287,94 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 	all := a.store.List()
 	items := func() []FactoryItem { return all }
 	for _, item := range all {
-		if item.State == "discarded" {
-			// A discarded draft never ran, so there is no step, worker or
-			// checkout to describe. It has no status line (spec 1 D4).
-			continue
+		if st, ok := a.factoryItemStatus(ctx, item, items, now); ok {
+			out.Statuses[item.ID] = st
 		}
-		next := factoryResumeTo(item, now)
-		st := FactoryItemStatus{
-			ItemID:           item.ID,
-			Cause:            factoryStopCause(item),
-			Next:             next,
-			NextRound:        factoryNextRound(item, next),
-			RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
-			Actions:          factoryAdmittedActions(item, nil, items, now),
-		}
-		if continuing, ok := factoryContinuing(item); ok {
-			// The item is working through a hand-back: the status line says how
-			// much of the plan is left rather than showing a finished round.
-			st.Continuing = continuing
-		}
-		live := false
-		if a.fleet != nil {
-			for _, w := range item.Workers {
-				if _, err := a.fleet.runtimeForAgent(w.AgentID); err == nil {
-					live = true
-					break
-				}
-			}
-		}
-		st.Actions = factoryKeepStopWorker(st.Actions, live)
-		if a.fleet != nil {
-			st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
-			st.Held = a.fleet.factoryHold(item)
-		}
-		if a.controller != nil {
-			st.WaitingOn, st.WaitingSince = a.controller.factoryWaitingOn(item, now)
-			if obs, at, ok := a.controller.LastObservation(item.ID); ok {
-				if obs.PR != nil {
-					st.Mergeable = obs.PR.Mergeable
-				}
-				st.ObservedAt = at
-			}
-		}
-		out.Statuses[item.ID] = st
 	}
 	return out
+}
+
+// Status derives one item's status, the same answer the full read carries for
+// it (fast statuses spec D1).
+//
+// It is the same function the full read calls per item, so the two cannot
+// disagree: a client that reads one item after its frame is told exactly what
+// the next poll will say for that item. The item is read with the journal it
+// sits in, because the admitted actions are probed against the queue the other
+// items make.
+//
+// An unknown id, or an item with no status line, is ErrFactoryNotFound: a
+// discarded draft never ran, so it has no step, worker or checkout to describe
+// and the full read omits it (spec 1 D4). Answering a zero status for it would
+// draw a settled line for an item that has none.
+func (a *factoryAPI) Status(ctx context.Context, id string) (FactoryItemStatus, error) {
+	if a == nil || a.store == nil {
+		return FactoryItemStatus{}, ErrFactoryUnavailable
+	}
+	item, all, err := a.store.GetWithJournal(id)
+	if err != nil {
+		return FactoryItemStatus{}, err
+	}
+	items := func() []FactoryItem { return all }
+	st, ok := a.factoryItemStatus(ctx, item, items, a.statusNow())
+	if !ok {
+		return FactoryItemStatus{}, ErrFactoryNotFound
+	}
+	return st, nil
+}
+
+// factoryItemStatus derives one item's status line, and reports whether the
+// item has one at all.
+//
+// It is the body both the full read and the single-item route call, so the two
+// answers are one answer. items is the journal view the admitted actions are
+// probed against, read once by the caller rather than per item: approving or
+// discarding one item reads the queue the others make, and each read must see
+// one journal.
+func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, items factoryItems, now time.Time) (FactoryItemStatus, bool) {
+	if item.State == "discarded" {
+		// A discarded draft never ran, so there is no step, worker or
+		// checkout to describe. It has no status line (spec 1 D4).
+		return FactoryItemStatus{}, false
+	}
+	next := factoryResumeTo(item, now)
+	st := FactoryItemStatus{
+		ItemID:           item.ID,
+		Cause:            factoryStopCause(item),
+		Next:             next,
+		NextRound:        factoryNextRound(item, next),
+		RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
+		Actions:          factoryAdmittedActions(item, nil, items, now),
+	}
+	if continuing, ok := factoryContinuing(item); ok {
+		// The item is working through a hand-back: the status line says how
+		// much of the plan is left rather than showing a finished round.
+		st.Continuing = continuing
+	}
+	live := false
+	if a.fleet != nil {
+		for _, w := range item.Workers {
+			if _, err := a.fleet.runtimeForAgent(w.AgentID); err == nil {
+				live = true
+				break
+			}
+		}
+	}
+	st.Actions = factoryKeepStopWorker(st.Actions, live)
+	if a.fleet != nil {
+		st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
+		st.Held = a.fleet.factoryHold(item)
+	}
+	if a.controller != nil {
+		st.WaitingOn, st.WaitingSince = a.controller.factoryWaitingOn(item, now)
+		if obs, at, ok := a.controller.LastObservation(item.ID); ok {
+			if obs.PR != nil {
+				st.Mergeable = obs.PR.Mergeable
+			}
+			st.ObservedAt = at
+		}
+	}
+	return st, true
 }
 
 // factoryHold reports whether a drain is what keeps the item's next step from

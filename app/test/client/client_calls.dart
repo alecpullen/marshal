@@ -45,6 +45,9 @@ const Map<String, String> clientCalls = {
   'clients': 'live/settings_test.dart',
   'closeTerminal':
       'requests only: terminals are a live PTY the fixture does not start',
+  'commands':
+      'requests only: a session\'s command list needs a live agent session '
+      'the fixture does not open',
   'commitDraft': 'live/inspector_test.dart',
   'confirmPlugin':
       'requests only: a plugin scan needs a staged archive on disk',
@@ -122,6 +125,8 @@ const Map<String, String> clientCalls = {
   'externalAgents':
       'requests only: external agents are user-global configuration the '
       'fixture leaves unset',
+  'factoryClosedItems':
+      'requests only: closed history needs items the fixture has closed',
   'factoryCommand': 'live/factory_test.dart · FactoryStore.approve',
   'factoryDiscard': 'live/factory_test.dart · FactoryStore.discardMany',
   'factoryGrant': 'live/settings_test.dart',
@@ -133,6 +138,9 @@ const Map<String, String> clientCalls = {
       'does not publish',
   'factoryItem': 'live/factory_test.dart',
   'factoryItems': 'live/factory_test.dart',
+  'factoryItemSummaries':
+      'requests only: the summary view needs factory items the fixture does '
+      'not hold',
   'factoryQueue':
       'requests only: the queue reads the scheduler the fixture does not run',
   'factoryRefreshSources':
@@ -158,6 +166,9 @@ const Map<String, String> clientCalls = {
   'fleetEvents':
       'requests only: a fleet event stream needs a turn that emits updates, '
       'and the fixture runs none',
+  'forgeCapabilities':
+      'requests only: a capability report needs a forge the fixture does not '
+      'configure',
   'freezePlan':
       'requests only: the planner was retired by docs/external-agents/',
   'gate': 'live/inspector_test.dart',
@@ -295,6 +306,9 @@ const Map<String, String> clientCalls = {
       'requests only: rollback needs an installed external agent',
   'rotatePushKey':
       'requests only: Web Push needs a VAPID key the fixture does not install',
+  'runCommand':
+      'requests only: running a command needs a live agent session the '
+      'fixture does not open',
   'runRecipe':
       'requests only: running a recipe starts a turn the fixture does not '
       'script',
@@ -356,6 +370,9 @@ const Map<String, String> clientCalls = {
   'startDrain':
       'requests only: draining needs a staged update pair on the daemon',
   'startEnvironmentBuild': 'requests only: a build needs a container runtime',
+  'statusContexts':
+      'requests only: commit status contexts are read from the forge the '
+      'fixture does not configure',
   'statusLinks': 'live/settings_test.dart',
   'steer': 'live/fleet_test.dart',
   'stepDiffs': 'live/inspector_test.dart',

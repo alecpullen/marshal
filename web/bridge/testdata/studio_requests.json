@@ -160,6 +160,13 @@
     "body": []
   },
   {
+    "method": "commands",
+    "http": "GET",
+    "path": "/api/sessions/session-1/commands",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "commitDraft",
     "http": "GET",
     "path": "/api/agents/agent-1/commit-draft",
@@ -564,6 +571,17 @@
     "body": []
   },
   {
+    "method": "factoryClosedItems",
+    "http": "GET",
+    "path": "/api/factory/items",
+    "query": [
+      "limit",
+      "state",
+      "view"
+    ],
+    "body": []
+  },
+  {
     "method": "factoryCommand",
     "http": "POST",
     "path": "/api/factory/items/item-1/commands",
@@ -616,6 +634,15 @@
     "http": "GET",
     "path": "/api/factory/items/item-1",
     "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryItemSummaries",
+    "http": "GET",
+    "path": "/api/factory/items",
+    "query": [
+      "view"
+    ],
     "body": []
   },
   {
@@ -713,6 +740,13 @@
     "query": [
       "stream"
     ],
+    "body": []
+  },
+  {
+    "method": "forgeCapabilities",
+    "http": "GET",
+    "path": "/api/repos/repo-1/factory-capabilities",
+    "query": [],
     "body": []
   },
   {
@@ -1401,6 +1435,13 @@
     "body": []
   },
   {
+    "method": "runCommand",
+    "http": "POST",
+    "path": "/api/sessions/session-1/commands/plan",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "runRecipe",
     "http": "POST",
     "path": "/api/recipes/review/run",
@@ -1735,6 +1776,15 @@
     "http": "POST",
     "path": "/api/workspaces/env-1/builds",
     "query": [],
+    "body": []
+  },
+  {
+    "method": "statusContexts",
+    "http": "GET",
+    "path": "/api/repos/repo-1/status-contexts",
+    "query": [
+      "branch"
+    ],
     "body": []
   },
   {

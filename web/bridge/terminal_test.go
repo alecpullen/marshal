@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -543,6 +544,33 @@ func TestTerminalHoldCallsAreOrdered(t *testing.T) {
 	if tm.held || tm.want {
 		t.Fatalf("terminal still holds: held=%v want=%v", tm.held, tm.want)
 	}
+}
+
+func TestShutdownContextClosesAgentTerminalEventStream(t *testing.T) {
+	e := newTermEnv(t, false)
+	shutdownCtx, stop := context.WithCancel(context.Background())
+	e.srv.SetStreamShutdown(shutdownCtx)
+	tid := e.open(t)
+
+	ts := httptest.NewServer(e.srv)
+	defer ts.Close()
+	defer stop()
+
+	resp, err := ts.Client().Get(ts.URL + "/api/agents/" + e.id + "/terminal/" + tid + "/events")
+	if err != nil {
+		t.Fatalf("open agent terminal stream: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d, want 200", resp.StatusCode)
+	}
+	rd := bufio.NewReader(resp.Body)
+	if got := readSSELineWithDeadline(t, rd); got != ": connected\n" {
+		t.Fatalf("first line = %q, want %q", got, ": connected\n")
+	}
+
+	stop()
+	assertSSEEOF(t, rd)
 }
 
 func TestTerminalUnknownAgentIs404(t *testing.T) {

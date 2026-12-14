@@ -646,9 +646,14 @@ type FactoryItem struct {
 	// item journalled before completion existed replays unchanged, and a nil
 	// record (or one whose status is empty) is open.
 	Completion *FactoryCompletion `json:"completion,omitempty"`
-	CreatedAt  time.Time          `json:"createdAt"`
-	ApprovedAt time.Time          `json:"approvedAt"`
-	UpdatedAt  time.Time          `json:"updatedAt"`
+	// Delivery records the choice the person made once the run's delivery pull
+	// request merged: the run ends, continues in a new pull request, or hands
+	// over to a new item. It is optional, so an item journalled before the
+	// choice existed replays unchanged.
+	Delivery   *FactoryDeliveryRecord `json:"delivery,omitempty"`
+	CreatedAt  time.Time              `json:"createdAt"`
+	ApprovedAt time.Time              `json:"approvedAt"`
+	UpdatedAt  time.Time              `json:"updatedAt"`
 	// Rank places the item in its host's queue: a fractional-index string that
 	// sorts bytewise, so a move rewrites the one item that moved. An item
 	// without one sorts after every ranked item by ApprovedAt and id, which is
@@ -699,6 +704,10 @@ type FactoryCommand struct {
 	// leaves it nil, so a command those kinds do not carry marshals as it
 	// always did.
 	Completion *FactoryCompletionCommand `json:"completion,omitempty"`
+	// Delivery is the structured payload of the `delivery_choice` command: the
+	// choice and the brief. Every other kind leaves it nil, so a command those
+	// kinds do not carry marshals as it always did.
+	Delivery *FactoryDeliveryChoice `json:"delivery,omitempty"`
 	// Queue is the structured payload of the `rank` command: the neighbour the
 	// item is placed beside, or neither for the bottom of the queue. Every
 	// other kind leaves it nil, so a command those kinds do not carry marshals
@@ -728,6 +737,30 @@ type FactoryCommand struct {
 	// are set together, or neither is.
 	ImplementerFreeze *FactorySubagentSettings `json:"-"`
 	ReviewerFreeze    *FactorySubagentSettings `json:"-"`
+}
+
+// FactoryDeliveryChoice is the structured payload of the `delivery_choice`
+// command: what a continued run does once its delivery pull request has merged.
+// Choice is `finish` (the run ends here and its worker is released), `new_pr`
+// (the work continues on a new branch off the target, in a new pull request) or
+// `hand_over` (a new draft item starts from this one's work and this item
+// ends). Brief is the person's words for the round a `new_pr` choice starts or
+// the plan a `hand_over` choice seeds its draft with; it may be empty.
+type FactoryDeliveryChoice struct {
+	Choice string `json:"choice"`
+	Brief  string `json:"brief,omitempty"`
+}
+
+// FactoryDeliveryRecord is the item's durable record of the delivery choice
+// its person made: the choice, when, the brief they gave, and for `new_pr` the
+// new branch the continued work stands on. It is optional, so an item
+// journalled before the choice existed replays unchanged, and a nil record
+// means the run has not been asked, or has not answered, what comes next.
+type FactoryDeliveryRecord struct {
+	Choice string    `json:"choice"`
+	Brief  string    `json:"brief,omitempty"`
+	At     time.Time `json:"at"`
+	Branch string    `json:"branch,omitempty"`
 }
 
 // FactoryQueueCommand is one queue movement's structured payload. Before or
@@ -974,15 +1007,49 @@ type FactoryQueueStatus struct {
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 // by, whether it holds a lane, and why it is waiting when it is not running.
 //
-// Waiting is one of lane, disk, need, not_alongside, ci or person, and empty
-// when the item is not waiting. On names the items a need or a not_alongside
-// wait refers to; every other reason names none.
+// Waiting is one of lane, disk, need, not_alongside, provider, ci or person,
+// and empty when the item is not waiting. On names the items a need or a
+// not_alongside wait refers to; every other reason names none.
+//
+// A provider wait is an item the scheduler holds back because the model
+// provider its next turn runs on is paused after a limit (HTTP 429, usage or
+// quota). It lifts by itself: Provider names the provider and Until is when
+// its pause lifts, and neither is set for any other reason.
+//
+// A person wait is a decision the item holds, or a question or approval the
+// item's worker agent is parked on in the fleet. Only the latter sets Ask: it
+// is what the person is being asked and which agent holds the request, so a
+// client can say it and answer it where the agent's own request is answered.
 type FactoryQueueEntry struct {
-	ItemID  string   `json:"itemId"`
-	Rank    string   `json:"rank,omitempty"`
-	Lane    bool     `json:"lane"`
-	Waiting string   `json:"waiting,omitempty"` // lane | disk | need | not_alongside | ci | person
-	On      []string `json:"on,omitempty"`      // the items a need or not_alongside wait names
+	ItemID   string            `json:"itemId"`
+	Rank     string            `json:"rank,omitempty"`
+	Lane     bool              `json:"lane"`
+	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | provider | ci | person
+	On       []string          `json:"on,omitempty"`       // the items a need or not_alongside wait names
+	Provider string            `json:"provider,omitempty"` // the paused provider a provider wait names
+	Until    *time.Time        `json:"until,omitempty"`    // when that provider's pause lifts
+	Ask      *FactoryWorkerAsk `json:"ask,omitempty"`      // the worker's pending request a person wait carries
+}
+
+// FactoryWorkerAsk is a request a factory worker's agent is parked on and a
+// person must answer: the model-cost consent a subagent asks for, a tool
+// approval, or a question. It is read from the fleet when asked and never
+// journalled, and it is answered where an agent's request is answered
+// (the approvals and answers routes), by the agent and request named here.
+type FactoryWorkerAsk struct {
+	// AgentID is the worker agent holding the request.
+	AgentID string `json:"agentId"`
+	// Role is the worker's role on the item (implementer, reviewer, ...).
+	Role string `json:"role,omitempty"`
+	// Kind is "approval" or "question".
+	Kind PendingKind `json:"kind"`
+	// RequestID is the toolCallId or questionId the answer is posted to.
+	RequestID string `json:"requestId"`
+	// Text is what is being asked, in the agent's own words, clipped to a line.
+	Text string `json:"text,omitempty"`
+	// Since is when the bridge first saw the request parked, or zero when it
+	// did not see it arrive.
+	Since time.Time `json:"since"`
 }
 
 // FactoryRevisionAssessment is a planner's recorded judgement about one

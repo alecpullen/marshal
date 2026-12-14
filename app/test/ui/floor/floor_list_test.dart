@@ -216,6 +216,61 @@ void main() {
     expect(find.text('4h 40m'), findsOneWidget);
   });
 
+  testWidgets('a ready item sits above Waiting on you and opens its ask', (
+    tester,
+  ) async {
+    final ready = factoryItem(
+      id: 'wo-ready',
+      title: 'Add the capture mode',
+      state: 'ready',
+      project: '/home/u/marshal',
+    );
+    final model = floor([answeredQuestion(), ready]);
+    final selected = <String>[];
+    final statuses = {
+      ...decemberStatuses(),
+      ('strix', 'wo-ready'): factoryStatusOf(
+        'wo-ready',
+        waitingOn: 'person',
+        since: DateTime.utc(2026, 12, 12, 8, 35),
+      ),
+    };
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: statuses,
+        onSelectOrder: (host, id) => selected.add(id),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // The heading, and the row's own Now line under it.
+    final list = find.byType(FloorList);
+    final readyText = find.descendant(
+      of: list,
+      matching: find.text('Ready to merge'),
+    );
+    expect(readyText, findsNWidgets(2));
+    expect(
+      tester.getTopLeft(readyText.first).dy,
+      lessThan(tester.getTopLeft(find.text('Waiting on you')).dy),
+    );
+
+    // The row's button is the finish ask's own primary action, and — like
+    // every person row — it only opens the item (D3).
+    final button = find.descendant(
+      of: list,
+      matching: find.widgetWithText(Btn, 'Complete'),
+    );
+    expect(button, findsOneWidget);
+    await tester.tap(button);
+    await tester.pump();
+    expect(selected, ['wo-ready']);
+  });
+
   testWidgets('the action button opens the item and answers nothing', (
     tester,
   ) async {

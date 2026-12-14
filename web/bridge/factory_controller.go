@@ -3280,13 +3280,21 @@ func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string
 // It is the queue's own rule read in the order a person reads the item: an item
 // the factory no longer owns waits on nobody, a decision is the person's, an
 // item the forge cannot be read for waits on the forge, a running effect is the
-// worker's, and only then do the scheduler's queue reasons apply, mapped onto
-// the vocabulary. The rule lives here rather than in the route so the list and
-// the queue can never disagree about why an item waits.
+// worker's, a ready item is the person's, and only then do the scheduler's
+// queue reasons apply, mapped onto the vocabulary. The rule lives here rather
+// than in the route so the list and the queue can never disagree about why an
+// item waits.
+//
+// A ready item, whose pull request is reviewed and green and which only waits
+// to be merged, has no decision and no worker, and the queue names no reason
+// for it either. It is still the person's move: the finish ask (complete, merge
+// and complete, or reopen) is theirs to make, so it is not reported as the
+// worker's.
 //
 // The time is when that party got the next move: the decision's, the failing
-// observation's, the running effect's, or — for a scheduler reason, which has
-// no moment of its own — the last completed effect's. An item that has
+// observation's, the running effect's, the moment a ready item became ready, or
+// — for a scheduler reason, which has no moment of its own — the last completed
+// effect's. An item that has
 // completed nothing yet has been waiting since it was approved.
 func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (string, time.Time) {
 	// A merged delivery pull request is over as far as the factory is
@@ -3336,6 +3344,18 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 		if e.Status == "dispatched" || e.Status == "prepared" && factoryHoldsLane(i) {
 			return contract.FactoryWaitingWorker, e.CreatedAt
 		}
+	}
+	// A ready item has nothing left for a worker to do: the pull request is
+	// reviewed and green and the finish ask is the person's. It has waited
+	// since its newest set_ready completed, which the journal records as the
+	// effect_completed event naming that kind.
+	if i.State == "ready" {
+		for n := len(i.History) - 1; n >= 0; n-- {
+			if h := i.History[n]; h.Kind == "effect_completed" && h.Message == "set_ready" {
+				return contract.FactoryWaitingPerson, h.At
+			}
+		}
+		return contract.FactoryWaitingPerson, since
 	}
 	if c != nil {
 		waiting, _ := c.factoryQueueWaiting(i)

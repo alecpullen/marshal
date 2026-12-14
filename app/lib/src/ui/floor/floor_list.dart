@@ -251,6 +251,7 @@ class FloorList extends StatelessWidget {
     return switch (group.rows.first.group) {
       FloorWaitGroup.you => e.warn,
       FloorWaitGroup.working => e.active,
+      FloorWaitGroup.ready ||
       FloorWaitGroup.checks ||
       FloorWaitGroup.queued ||
       FloorWaitGroup.merged => null,
@@ -306,7 +307,10 @@ class FloorList extends StatelessWidget {
     final title = order.item.title.trim().isEmpty
         ? order.item.id
         : order.item.title.trim();
-    final you = row.group == FloorWaitGroup.you;
+    // The rows the person acts on: those waiting on them, and those only
+    // waiting for their merge.
+    final you =
+        row.group == FloorWaitGroup.you || row.group == FloorWaitGroup.ready;
     // The line under the title: the programme, and — when the floor shows more
     // than one host — the host this item lives on (F06).
     final secondary = [
@@ -405,7 +409,10 @@ class FloorList extends StatelessWidget {
     final title = order.item.title.trim().isEmpty
         ? order.item.id
         : order.item.title.trim();
-    final you = row.group == FloorWaitGroup.you;
+    // The rows the person acts on: those waiting on them, and those only
+    // waiting for their merge.
+    final you =
+        row.group == FloorWaitGroup.you || row.group == FloorWaitGroup.ready;
     // The line under the title, as the wide row words it.
     final secondary = [
       if (row.programmeLine.isNotEmpty) row.programmeLine,
@@ -616,12 +623,15 @@ Status _statusOf(ThreadStatus status) => switch (status) {
 Status _waitStatus(FloorWaitGroup group) => switch (group) {
   FloorWaitGroup.you => Status.needsYou,
   FloorWaitGroup.working => Status.running,
-  FloorWaitGroup.checks || FloorWaitGroup.merged => Status.ready,
+  FloorWaitGroup.ready ||
+  FloorWaitGroup.checks ||
+  FloorWaitGroup.merged => Status.ready,
   FloorWaitGroup.queued => Status.idle,
 };
 
 /// The party a member waits on, in words, for its dot's tooltip.
 String _waitWord(FloorWaitGroup group) => switch (group) {
+  FloorWaitGroup.ready => 'Ready to merge',
   FloorWaitGroup.you => 'Waiting on you',
   FloorWaitGroup.working => 'Agent working',
   FloorWaitGroup.checks => 'Waiting on checks',

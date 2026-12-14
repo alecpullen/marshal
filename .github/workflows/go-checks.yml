@@ -67,6 +67,130 @@ jobs:
       - name: Every case of the helper's update path
         run: sh scripts/dev-daemon-drain_test.sh
 
+  # The one behaviour suite every factory forge must satisfy, run against real
+  # Gitea and Forgejo releases instead of their recorded fakes (design F8, plan
+  # 4). It is deliberately not a required check: it says what the forges do on
+  # servers that behave like the instances people run, and it is the place an
+  # instance-shaped change shows up before a rollout picks it up.
+  #
+  # It runs on every push, and on the pull requests that can move a forge: the
+  # bridge's forge code, this suite, this workflow, or the by-hand script. The
+  # ci-speed selection the design mentions does not exist in this tree yet; when
+  # it does, its own condition joins the scope step below. Until then a pull
+  # request can ask for the job by carrying the `forge-conformance` label.
+  forge-conformance:
+    name: Forge conformance (${{ matrix.product }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - product: gitea
+            image: gitea/gitea:latest
+            admin: gitea
+            envprefix: GITEA
+            port: 3000
+            runner: gitea/act_runner:latest
+          - product: forgejo
+            # Forgejo publishes no moving `latest` tag, so this names its current
+            # major. It is the one line that moves when Forgejo cuts a new one;
+            # Gitea's `latest` needs nothing. The probe in the job's log says
+            # which version actually ran.
+            image: codeberg.org/forgejo/forgejo:13
+            admin: forgejo
+            envprefix: FORGEJO
+            port: 3100
+            runner: code.forgejo.org/forgejo/runner:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The scope step diffs the branch against its base, so it needs the
+          # history the default shallow clone does not carry.
+          fetch-depth: 0
+      - id: scope
+        name: Does this change touch a forge?
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "not a pull request: every forge is held to the suite"
+            exit 0
+          fi
+          if printf '%s\n' '${{ join(github.event.pull_request.labels.*.name, ' ') }}' \
+            | tr ' ' '\n' | grep -qx 'forge-conformance'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "the pull request asks for it by label"
+            exit 0
+          fi
+          base="origin/${{ github.event.pull_request.base.ref }}"
+          git fetch --quiet origin "${{ github.event.pull_request.base.ref }}"
+          changed="$(git diff --name-only "$base...HEAD")"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" \
+            | grep -Eq '^(web/bridge/|docs/factory-forges/|scripts/forge-conformance\.sh$|\.github/workflows/go-checks\.yml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "neither a forge nor the suite changed: the job stands down"
+          fi
+      - uses: actions/setup-go@v5
+        if: steps.scope.outputs.run == 'true'
+        with:
+          go-version-file: go.mod
+      - id: instance
+        name: Start ${{ matrix.product }} and make an admin and a token
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -eu
+          port=${{ matrix.port }}
+          name="forge-conformance-${{ matrix.product }}"
+          prefix=${{ matrix.envprefix }}
+          # Install-free: the instance starts installed, with registration off and
+          # Actions on, which is the shape the rollout's instance has.
+          docker run -d --name "$name" -p "127.0.0.1:$port:3000" \
+            -e "${prefix}__database__DB_TYPE=sqlite3" \
+            -e "${prefix}__security__INSTALL_LOCK=true" \
+            -e "${prefix}__service__DISABLE_REGISTRATION=true" \
+            -e "${prefix}__server__ROOT_URL=http://127.0.0.1:$port/" \
+            -e "${prefix}__server__HTTP_PORT=3000" \
+            -e "${prefix}__actions__ENABLED=true" \
+            -e "${prefix}__log__LEVEL=warn" \
+            "${{ matrix.image }}"
+          for _ in $(seq 1 90); do
+            if curl -fsS -o /dev/null "http://127.0.0.1:$port/api/v1/version"; then
+              break
+            fi
+            sleep 2
+          done
+          echo "instance: $(curl -fsS "http://127.0.0.1:$port/api/v1/version")"
+          # An admin and a token made from inside the container: no web setup,
+          # no sign-up, and the token is never written where it could be read
+          # back after the job.
+          docker exec -u git "$name" ${{ matrix.admin }} admin user create \
+            --username conform --password 'conformance-pw-1' \
+            --email conform@example.invalid --admin --must-change-password=false
+          token="$(docker exec -u git "$name" ${{ matrix.admin }} admin user generate-access-token \
+            --username conform --token-name conformance --scopes all --raw | tail -1)"
+          if [ -z "$token" ]; then
+            echo "the instance made no token: the suite cannot run" >&2
+            exit 1
+          fi
+          {
+            echo "MARSHAL_FORGE_LIVE_URL=http://127.0.0.1:$port"
+            echo "MARSHAL_FORGE_LIVE_PRODUCT=${{ matrix.product }}"
+            echo "MARSHAL_FORGE_LIVE_OWNER=conform"
+            echo "MARSHAL_FORGE_LIVE_TOKEN=$token"
+          } >> "$GITHUB_ENV"
+      - name: The behaviour suite against ${{ matrix.product }}
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          go test -tags forgelive ./web/bridge \
+            -run TestLiveForgeConformance -v -count=1 -timeout 15m
+      - name: Remove the containers
+        if: always()
+        run: |
+          docker rm -f "forge-conformance-${{ matrix.product }}" 2>/dev/null || true
+
   usability:
     name: Scripted usability
     runs-on: ubuntu-latest

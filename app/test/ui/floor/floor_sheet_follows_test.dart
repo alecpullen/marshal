@@ -218,7 +218,13 @@ void main() {
     );
     await openSheet(tester);
 
-    await tester.tap(find.widgetWithText(Btn, 'Complete'));
+    // The list's own Ready to merge row carries a button of the same name, so
+    // the ask pressed is the sheet's.
+    final complete = find.descendant(
+      of: find.byType(Sheet),
+      matching: find.widgetWithText(Btn, 'Complete'),
+    );
+    await tester.tap(complete);
     await tester.pump();
     expect(find.text('Sending…'), findsOneWidget);
 
@@ -235,7 +241,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.widgetWithText(Btn, 'Complete'), findsOneWidget);
+    expect(complete, findsOneWidget);
     finish.complete();
     await tester.pump();
   });

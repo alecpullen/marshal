@@ -546,6 +546,21 @@ func factoryBuiltOnOf(need FactoryItem) factoryBuiltOn {
 	return out
 }
 
+// factorySourcePrompt names where an approved plan or spec was read from, so a
+// worker whose checkout does not carry that file knows why it is missing and
+// that the text above is the approved version (spec 4 D7).
+//
+// It renders nothing at all when the approval records no source, which is what
+// keeps the prompt of every item approved from inline text byte for byte what it
+// always was.
+func factorySourcePrompt(role string, from *FactorySource) string {
+	if from == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s source: %s at commit %s (branch %s). It may not be on your branch; the text above is the approved version.\n",
+		role, from.Path, from.Commit, from.Ref)
+}
+
 // factoryBuiltOnSection renders what a stacked item's reviewer is told it builds
 // on: one paragraph per need, then the bound of the review. An empty list
 // renders nothing at all, so an item with no needs has the prompt it always had.
@@ -698,7 +713,7 @@ func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRep
 		if effect.Round > 0 && r.Number >= effect.Round {
 			continue
 		}
-		if r.ApprovalRevision != effect.ApprovalRevision {
+		if !factoryRevisionsAlike(item, r.ApprovalRevision, effect.ApprovalRevision) {
 			continue
 		}
 		if r.Review == nil || r.Review.Outcome != "complete" {
@@ -797,7 +812,10 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	}
 	a := item.Approvals[len(item.Approvals)-1]
 	var b strings.Builder
-	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\nApproved spec:\n%s\n", effect.ID, item.Title, a.Plan, a.Spec)
+	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\n", effect.ID, item.Title, a.Plan)
+	b.WriteString(factorySourcePrompt("Plan", a.PlanFrom))
+	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
+	b.WriteString(factorySourcePrompt("Spec", a.SpecFrom))
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
@@ -845,6 +863,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		}
 	}
 	b.WriteString(factoryAnsweredQuestionSection(item, effect))
+	b.WriteString(factoryDeliveryBriefSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
 }
@@ -919,6 +938,53 @@ func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) stri
 			}
 		}
 		return ""
+	}
+	return ""
+}
+
+// factoryDeliveryBriefSection tells the implementer of the round a new_pr
+// delivery choice started what the person asked that round to do. The choice
+// journals a "delivery_continued_new_pr" event naming the spawn it prepared,
+// and the first implement after that spawn is the round the choice started:
+// that implement is shown the brief, and no later round is, because a later
+// round is a different piece of work. A second dispatch of the same effect (a
+// retry) is the same step and is shown it again. The section is per-item text
+// at the end of the prompt, after everything the item already carried, so a
+// prompt for an item that made no choice, or whose choice carried no brief, is
+// byte for byte what it was.
+func factoryDeliveryBriefSection(item FactoryItem, effect FactoryEffect) string {
+	if effect.Kind != "implement" || item.Delivery == nil || item.Delivery.Choice != "new_pr" {
+		return ""
+	}
+	brief := strings.TrimSpace(item.Delivery.Brief)
+	if brief == "" {
+		return ""
+	}
+	spawnID := ""
+	for h := len(item.History) - 1; h >= 0; h-- {
+		if ev := item.History[h]; ev.Kind == "delivery_continued_new_pr" && ev.EffectID != "" {
+			spawnID = ev.EffectID
+			break
+		}
+	}
+	if spawnID == "" {
+		return ""
+	}
+	at := -1
+	for n := range item.Effects {
+		if item.Effects[n].ID == spawnID {
+			at = n
+			break
+		}
+	}
+	for n := at + 1; n < len(item.Effects); n++ {
+		if item.Effects[n].Kind != "implement" {
+			continue
+		}
+		if item.Effects[n].ID != effect.ID {
+			return ""
+		}
+		return fmt.Sprintf("The person chose to continue this work in a new pull request after the delivery pull request merged, and asked that this round do the following: %s\n", brief)
 	}
 	return ""
 }

@@ -518,7 +518,7 @@ if [ "$studio" -eq 1 ]; then
 	# where the command runs, and share/marshal/studio is one of the two places
 	# the daemon looks — beside the binaries, which is what this checkout is.
 	echo "building the Studio into share/marshal/studio with ${flutter_cmd[*]}"
-	(cd app && "${flutter_cmd[@]}" build web --base-href / --no-web-resources-cdn --output ../share/marshal/studio)
+	(cd app && "${flutter_cmd[@]}" build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio)
 	sh scripts/compress-studio.sh share/marshal/studio
 fi
 
@@ -766,12 +766,39 @@ if [ "$mode" = staged ]; then
 		exit 0
 	fi
 
-	echo "requesting a drain of $pair"
-	if ! "$client" daemon restart --drain --target "$pair"; then
-		echo "dev-daemon.sh: the daemon did not accept the drain; nothing was restarted" >&2
-		echo "dev-daemon.sh: $pair is staged; request it again with" >&2
-		echo "dev-daemon.sh:   $client daemon restart --drain --target $pair" >&2
-		exit 1
+	# A drain that is already waiting is retargeted at the pair just staged, not
+	# asked for again: merging several fixes in a row then costs one restart, not
+	# one per fix. The daemon cannot tell whether one build descends from
+	# another, so this helper — the operator's stand-in — is the party that
+	# decides (fast-restart R7, docs/daemon/durable-restart-drain.md, "Operator
+	# workflow").
+	drain_id=""
+	drain_phase=""
+	if status_json=$("$client" daemon status --json 2>/dev/null); then
+		drain_id=$(printf '%s' "$status_json" | sed -n 's/.*"operationId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+		drain_phase=$(printf '%s' "$status_json" | sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+	fi
+	case $drain_phase in
+	installing | draining | target_changed) ;;
+	*) drain_id="" ;;
+	esac
+
+	if [ -n "$drain_id" ]; then
+		echo "a drain of an earlier pair is waiting; retargeting drain $drain_id at $pair"
+		if ! "$client" daemon restart --drain --target "$pair" --supersede "$drain_id"; then
+			echo "dev-daemon.sh: the daemon did not accept the retarget; nothing was restarted" >&2
+			echo "dev-daemon.sh: $pair is staged; retarget the waiting drain with" >&2
+			echo "dev-daemon.sh:   $client daemon restart --drain --target $pair --supersede $drain_id" >&2
+			exit 1
+		fi
+	else
+		echo "requesting a drain of $pair"
+		if ! "$client" daemon restart --drain --target "$pair"; then
+			echo "dev-daemon.sh: the daemon did not accept the drain; nothing was restarted" >&2
+			echo "dev-daemon.sh: $pair is staged; request it again with" >&2
+			echo "dev-daemon.sh:   $client daemon restart --drain --target $pair" >&2
+			exit 1
+		fi
 	fi
 	# The request is durable and belongs to the daemon now. It is never
 	# withdrawn here, and ctrl+c does not withdraw it either: --cancel-drain is

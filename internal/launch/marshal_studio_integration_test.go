@@ -75,6 +75,10 @@ const studioSessionID = "sess_studio"
 const (
 	studioToolProjects = "mcp_marshal-studio_factory_projects"
 	studioToolApprove  = "mcp_marshal-studio_factory_approve_and_queue"
+	// studioToolApproveName is the canonical name the session's tool list
+	// carries; the runner's sanitizeToolName maps it to studioToolApprove on
+	// the wire, which is what a scripted model calls.
+	studioToolApproveName = "mcp.marshal-studio.factory_approve_and_queue"
 )
 
 // newStudioBridge builds the bridge and starts serving its owner-only socket
@@ -485,53 +489,59 @@ func TestMarshalStudioRealSessionReadsItsProject(t *testing.T) {
 
 // TestMarshalStudioRealSessionWritesFollowTheAccessSurface proves the write
 // half against a real session: the mutation is refused while the session holds
-// the read-only default, enabling that session's write access through the
-// access surface makes it succeed, and the journal records this session as the
-// actor rather than a client or the bridge.
+// the read-only default, a session granted approval may make it, and the
+// journal records this session as the actor rather than a client or the bridge.
+//
+// The tool list is filtered by the session's access (factory-manager design
+// D8), and the built-in client takes that list once, when it attaches: the
+// refusal is the write tool's absence from the offered surface, and a grant
+// reaches a session built after it, not one already running. So each half is
+// its own session on its own bridge — nothing here re-reads a tool list a
+// running session already took.
 func TestMarshalStudioRealSessionWritesFollowTheAccessSurface(t *testing.T) {
-	home, root := studioProject(t)
-	b := newStudioBridge(t, home, root)
-	draft := b.seedDraft(t, "seeded-draft")
-
-	if got := len(draft.History); got != 0 {
-		t.Fatalf("the seeded draft carries %d journal entries", got)
+	approveArgs := func(t *testing.T, projectID, itemID string) string {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"projectId": projectID, "itemId": itemID, "requestId": "studio-approve",
+			"expectedVersion": 1, "authority": "standing",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
 	}
 
-	approve, err := json.Marshal(map[string]any{
-		"projectId": b.projectID, "itemId": draft.ID, "requestId": "studio-approve",
-		"expectedVersion": 1, "authority": "standing",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	scripted := &studioProvider{script: []studioScript{
-		{marker: "ask to approve", tool: studioToolApprove, args: string(approve)},
-	}}
-	// The second turn reuses the tool call, after the access surface granted it.
-	scripted.script = append(scripted.script, studioScript{
-		marker: "ask again", tool: studioToolApprove, args: string(approve),
-	})
-	modelSrv := httptest.NewServer(http.HandlerFunc(scripted.handler))
-	defer modelSrv.Close()
+	t.Run("the read-only default offers no write tool", func(t *testing.T) {
+		home, root := studioProject(t)
+		b := newStudioBridge(t, home, root)
+		draft := b.seedDraft(t, "seeded-draft")
 
-	served := &studioServed{}
+		if got := len(draft.History); got != 0 {
+			t.Fatalf("the seeded draft carries %d journal entries", got)
+		}
 
-	err = Run(t.Context(), io.Discard,
-		WithApp(app.WithHomeDir(home)),
-		WithApp(app.WithWorkingDir(root)),
-		WithApp(app.WithSessionID(studioSessionID)),
-		WithApp(app.WithNow(func() time.Time { return time.Unix(100, 0) })),
-		WithApp(app.WithConfigLoader(func(config.LoadOptions) (config.Config, error) {
-			return studioConfig(modelSrv.URL), nil
-		})),
-		WithApp(app.WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent})),
-		WithApp(app.WithAuthResolver(studioAuth(t))),
-		served.option(),
-		WithProgramRunner(func(ctx context.Context, _ tea.Model, _ io.Writer) ProgramResult {
-			sess := served.session(t)
+		scripted := &studioProvider{script: []studioScript{{
+			marker: "ask to approve",
+			tool:   studioToolApprove,
+			args:   approveArgs(t, b.projectID, draft.ID),
+		}}}
+		modelSrv := httptest.NewServer(http.HandlerFunc(scripted.handler))
+		defer modelSrv.Close()
+
+		// The read-only default is the whole surface: the write tool is not
+		// offered at all, so the model's call reaches no tool and nothing is
+		// journalled — not even a refusal entry.
+		studioServedPass(t, home, root, modelSrv.URL, func(ctx context.Context, sess *service.Session) {
+			names, _ := sess.Tools()
+			for _, name := range names {
+				if name == studioToolApproveName {
+					t.Errorf("a read-only session was offered %s with %v; the tool list is not filtered by access",
+						name, names)
+				}
+			}
 
 			// The built-in default allows reading and drafting and nothing
-			// more, so the approval is refused and nothing is journalled — not
+			// more, so approval is not offered and nothing is journalled — not
 			// even a refusal entry.
 			if _, err := sess.Prompt(ctx, acpwire.PromptParams{Text: "ask to approve"}); err != nil {
 				t.Errorf("the refused turn: %v", err)
@@ -539,63 +549,86 @@ func TestMarshalStudioRealSessionWritesFollowTheAccessSurface(t *testing.T) {
 			refused, err := b.store.Get(draft.ID)
 			if err != nil {
 				t.Errorf("read the draft after the refusal: %v", err)
-				return ProgramResult{}
+				return
 			}
 			if refused.State != "draft" || len(refused.History) != 0 {
 				t.Errorf("the refused approval left the draft %q with %d entries, want it untouched",
 					refused.State, len(refused.History))
 			}
-			if !scripted.sawToolResult("denied") {
+			if !scripted.sawToolResult("unknown tool") {
 				t.Errorf("the model was shown no refusal; the tool results were:\n%s",
 					strings.Join(scripted.toolResults(), "\n"))
 			}
+		})
+	})
 
-			// Enabling this session's approval authority through the real
-			// access surface is what admits it.
-			b.grant(t, bridge.MarshalFactoryAccess{
-				Read:              studioBool(true),
-				ApproveAndQueue:   studioBool(true),
-				ApprovalAuthority: studioString("standing"),
-			})
+	t.Run("a grant made before the session starts admits the write", func(t *testing.T) {
+		home, root := studioProject(t)
+		b := newStudioBridge(t, home, root)
+		draft := b.seedDraft(t, "seeded-draft")
 
-			if _, err := sess.Prompt(ctx, acpwire.PromptParams{Text: "ask again"}); err != nil {
+		// Enabling this session's approval authority through the real access
+		// surface, before the session is built, is what admits it.
+		b.grant(t, bridge.MarshalFactoryAccess{
+			Read:              studioBool(true),
+			ApproveAndQueue:   studioBool(true),
+			ApprovalAuthority: studioString("standing"),
+		})
+
+		scripted := &studioProvider{script: []studioScript{{
+			marker: "ask to approve",
+			tool:   studioToolApprove,
+			args:   approveArgs(t, b.projectID, draft.ID),
+		}}}
+		modelSrv := httptest.NewServer(http.HandlerFunc(scripted.handler))
+		defer modelSrv.Close()
+
+		studioServedPass(t, home, root, modelSrv.URL, func(ctx context.Context, sess *service.Session) {
+			names, _ := sess.Tools()
+			offered := false
+			for _, name := range names {
+				if name == studioToolApproveName {
+					offered = true
+				}
+			}
+			if !offered {
+				t.Fatalf("the granted session holds %v, want %s", names, studioToolApproveName)
+			}
+
+			if _, err := sess.Prompt(ctx, acpwire.PromptParams{Text: "ask to approve"}); err != nil {
 				t.Errorf("the granted turn: %v", err)
 			}
-			return ProgramResult{}
-		}),
-	)
-	if err != nil {
-		t.Fatalf("Run returned error: %v", err)
-	}
+		})
 
-	approved, err := b.store.Get(draft.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if approved.State != "queued" {
-		t.Fatalf("the draft is %q after the grant, want queued — the real session's approval did not land",
-			approved.State)
-	}
-	if len(approved.History) != 1 {
-		t.Fatalf("the approval journalled %d entries, want one", len(approved.History))
-	}
-	provenance := approved.History[0].Provenance
-	if provenance == nil {
-		t.Fatalf("the approval carries no provenance: %+v", approved.History[0])
-	}
-	if provenance.SessionID != studioSessionID {
-		t.Fatalf("the journal attributed the approval to session %q, want this session %q",
-			provenance.SessionID, studioSessionID)
-	}
-	if provenance.ClientID != "" {
-		t.Fatalf("the approval was attributed to external client %q", provenance.ClientID)
-	}
-	if provenance.InstanceID == "" || provenance.ProjectID != b.projectID {
-		t.Fatalf("the approval's provenance = %+v, want this instance and project", provenance)
-	}
-	if provenance.AuthorityOrigin != "standing" {
-		t.Fatalf("the approval's authority origin = %q, want standing", provenance.AuthorityOrigin)
-	}
+		approved, err := b.store.Get(draft.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if approved.State != "queued" {
+			t.Fatalf("the draft is %q after the grant, want queued — the real session's approval did not land",
+				approved.State)
+		}
+		if len(approved.History) != 1 {
+			t.Fatalf("the approval journalled %d entries, want one", len(approved.History))
+		}
+		provenance := approved.History[0].Provenance
+		if provenance == nil {
+			t.Fatalf("the approval carries no provenance: %+v", approved.History[0])
+		}
+		if provenance.SessionID != studioSessionID {
+			t.Fatalf("the journal attributed the approval to session %q, want this session %q",
+				provenance.SessionID, studioSessionID)
+		}
+		if provenance.ClientID != "" {
+			t.Fatalf("the approval was attributed to external client %q", provenance.ClientID)
+		}
+		if provenance.InstanceID == "" || provenance.ProjectID != b.projectID {
+			t.Fatalf("the approval's provenance = %+v, want this instance and project", provenance)
+		}
+		if provenance.AuthorityOrigin != "standing" {
+			t.Fatalf("the approval's authority origin = %q, want standing", provenance.AuthorityOrigin)
+		}
+	})
 }
 
 // studioServed captures the service pair each pass serves, so the turn these
@@ -622,6 +655,35 @@ func (s *studioServed) session(t *testing.T) *service.Session {
 		t.Fatal("the pass served no session")
 	}
 	return s.sess
+}
+
+// studioServedPass runs one launch.Run pass against the bridge the test already
+// started: a real app, the real built-in client enrolled on the daemon socket,
+// and a scripted model at modelURL. check runs inside the pass, with the
+// session it served, and its assertions belong to the pass that made the tool
+// list, which is why each half of a two-pass test calls it separately.
+func studioServedPass(t *testing.T, home, root, modelURL string, check func(context.Context, *service.Session)) {
+	t.Helper()
+	served := &studioServed{}
+	err := Run(t.Context(), io.Discard,
+		WithApp(app.WithHomeDir(home)),
+		WithApp(app.WithWorkingDir(root)),
+		WithApp(app.WithSessionID(studioSessionID)),
+		WithApp(app.WithNow(func() time.Time { return time.Unix(100, 0) })),
+		WithApp(app.WithConfigLoader(func(config.LoadOptions) (config.Config, error) {
+			return studioConfig(modelURL), nil
+		})),
+		WithApp(app.WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent})),
+		WithApp(app.WithAuthResolver(studioAuth(t))),
+		served.option(),
+		WithProgramRunner(func(ctx context.Context, _ tea.Model, _ io.Writer) ProgramResult {
+			check(ctx, served.session(t))
+			return ProgramResult{}
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
 }
 
 func studioBool(b bool) *bool       { return &b }

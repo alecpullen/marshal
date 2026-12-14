@@ -8,25 +8,9 @@ import (
 	"time"
 )
 
-// A delivery pull request is merged on the strength of the checks that passed
-// on it, and those checks only describe the target branch they ran against.
-// Another pull request that merges after them moves the target, and a merge on
-// the old evidence lands code nobody tested together: PR #338 passed against a
-// main that still had db.ChunkWithVector, merged after #349 removed it, and
-// left main red for six hours.
-//
-// So the factory merges a delivery pull request only while the target branch's
-// head is still a commit its checks ran against. When the target has moved, the
-// merge is not sent: the batch stops saying so, and the factory brings the
-// branch up to date itself — a mechanical merge of the target when git can make
-// one, the implementer's conflict repair when it cannot — and the item comes
-// back to ready only once checks have passed on the updated head. The person
-// asks for the merge again then, and it is checked again against the target as
-// it stands at that moment.
-//
-// Only the item about to merge is updated, and only once per merge asked for: a
-// ready item nobody asked to merge is left alone however often the target
-// moves, so one merge never sets every other ready item rebuilding.
+// Older daemons journalled an automatic branch update when the target
+// advanced. Finish those updates and honor their existing authorizations
+// on replay. New merge requests leave target freshness to the forge.
 const (
 	// factoryEventMergeTargetMoved is what a merge batch journals when it
 	// declines to merge the delivery pull request because the target branch
@@ -42,27 +26,6 @@ const (
 	factoryEventUpdateConflict = "update_conflict"
 )
 
-// factoryMergeTestedOn reports whether target — the target branch's head as the
-// remote has it now — is a commit the item's passing checks ran against: the
-// base the newest round stands on (the head contains it, so the head's checks
-// describe the merge), or the base the delivery pull request recorded when it
-// was opened or last brought up to date (no commit has reached the target since,
-// so every check that ran on it ran against this target). Anything else is a
-// target that moved after the evidence was made.
-func factoryMergeTestedOn(i FactoryItem, target string) bool {
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return false
-	}
-	if n := len(i.Rounds); n > 0 && i.Rounds[n-1].BaseSHA == target {
-		return true
-	}
-	if n := len(i.PRs); n > 0 && i.PRs[n-1].BaseSHA == target {
-		return true
-	}
-	return false
-}
-
 // factoryDeliveryStep reports whether the merge step is the item's own delivery
 // pull request: the branch the factory built, tested and can bring up to date.
 // A linked pull request of somebody else's is merged on the person's review
@@ -73,42 +36,6 @@ func factoryDeliveryStep(i FactoryItem, step FactoryMergeStep) bool {
 	}
 	p := i.PRs[len(i.PRs)-1]
 	return p.NodeID != "" && p.NodeID == step.NodeID && p.Number == step.Number
-}
-
-// factoryMergeTargetReader reads the head of an item's target branch for the
-// merge check. The production effects answer it with the remote's own ref; a
-// controller without it cannot tell what the checks were run against, and a
-// merge batch refuses to merge a delivery pull request rather than guess.
-type factoryMergeTargetReader interface {
-	mergeTargetHead(ctx context.Context, item FactoryItem) (string, error)
-}
-
-// The production effects must answer the merge check, or every delivery merge
-// would be refused for want of it.
-var _ factoryMergeTargetReader = (*factoryEffects)(nil)
-
-// mergeTargetHead reads the item's target branch head from the remote, exactly
-// as a queued item's base is read.
-func (f *factoryEffects) mergeTargetHead(ctx context.Context, item FactoryItem) (string, error) {
-	repo, cred, err := f.repoCred(ctx, item)
-	if err != nil {
-		return "", err
-	}
-	return f.targetHead(ctx, item, repo, cred)
-}
-
-// factoryMergeTargetMovedReason says why the merge was not sent, for the step's
-// result and the journal.
-func factoryMergeTargetMovedReason(i FactoryItem, step FactoryMergeStep, target string) string {
-	tested := ""
-	if n := len(i.Rounds); n > 0 {
-		tested = i.Rounds[n-1].BaseSHA
-	}
-	if tested == "" && len(i.PRs) > 0 {
-		tested = i.PRs[len(i.PRs)-1].BaseSHA
-	}
-	return fmt.Sprintf("%s moved to %s after the checks of pull request #%d ran against %s, so merging it now would land code that was never tested with what is on %s; the factory is bringing the branch up to date and running its checks again, and the merge can be asked for again once the item is ready",
-		step.BaseRef, factorySeedShortSHA(target), step.Number, factorySeedShortSHA(tested), step.BaseRef)
 }
 
 // factoryUpdateOwed reports whether a merge the batch declined because the
@@ -179,67 +106,6 @@ func factoryUpdateConflict(e *FactoryEffect) (string, bool) {
 // target commit a merge could not be made with and the paths that conflicted.
 func factoryUpdateConflictReason(target string, paths []string) string {
 	return fmt.Sprintf("merging %s conflicts in %s", target, strings.Join(paths, ", "))
-}
-
-// stopCompletionStepTargetMoved stops the batch at a delivery pull request
-// whose checks ran against an older target, and journals the detection the
-// update is derived from. Nothing was dispatched, so the step failed rather than
-// became uncertain, and the batch needs a new decision once the item is ready.
-//
-// A merge request that has already taken factoryMergeCarryLimit automatic
-// updates is not updated again: the batch stops with that said, and the person
-// decides when to ask again.
-func (c *FactoryController) stopCompletionStepTargetMoved(itemID string, n int, reason string) error {
-	current, err := c.store.Get(itemID)
-	if err != nil {
-		return nil
-	}
-	now := c.now()
-	_, err = c.internalUpdate(current, "completion_step_failed", func(dst *FactoryItem) error {
-		if updates := factoryMergeUpdatesSince(*dst, factoryMergeRequestStart(*dst)); updates >= factoryMergeCarryLimit {
-			return factoryStopCarryExhausted(dst, n, updates, now)
-		}
-		completion := factoryCompletionOf(*dst)
-		batch := completion.Batch
-		if batch == nil || batch.State != "active" || n >= len(batch.Steps) || !factoryMergeStepOpen(batch.Steps[n].State) {
-			return ErrFactoryConflict
-		}
-		step := batch.Steps[n]
-		step.State = "failed"
-		step.Result = reason
-		batch.Steps[n] = step
-		batch.State = "stopped"
-		completion.Batch = batch
-		dst.Completion = &completion
-		dst.History = append(dst.History,
-			FactoryEvent{At: now, Kind: "completion_batch_stopped", Message: fmt.Sprintf("#%d failed: %s", step.Number, reason)},
-			FactoryEvent{At: now, Kind: factoryEventMergeTargetMoved, Message: reason},
-		)
-		return nil
-	})
-	if errors.Is(err, ErrFactoryConflict) {
-		return nil
-	}
-	return err
-}
-
-// mergeTargetCurrent answers whether the item's delivery pull request may be
-// merged now: the target branch's head is a commit its checks ran against. ok
-// false with a nil error is a target that moved, and target names it. An error
-// is a target that could not be read, which is never permission to merge.
-func (c *FactoryController) mergeTargetCurrent(ctx context.Context, item FactoryItem) (ok bool, target string, err error) {
-	reader, has := c.effects.(factoryMergeTargetReader)
-	if !has {
-		return false, "", fmt.Errorf("%w: the target branch's head cannot be read, so the factory cannot tell what the checks ran against", errFactoryConfig)
-	}
-	target, err = reader.mergeTargetHead(ctx, item)
-	if err != nil {
-		return false, "", err
-	}
-	if strings.TrimSpace(target) == "" {
-		return false, "", fmt.Errorf("the target branch %s has no head", factoryTargetBranch(item))
-	}
-	return factoryMergeTestedOn(item, target), target, nil
 }
 
 // update brings the item's branch up to date with the target that moved: the
@@ -314,7 +180,7 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 // person asked for it, and the factory's own update changed nothing they
 // reviewed. Once the updated head is ready again — its checks passed — the
 // factory authorizes the same merge on that head itself and the batch runs it,
-// checking the target once more at merge time. It carries only when all of
+// checking CI on the new head at merge time. It carries only when all of
 // these hold, and otherwise the person presses Merge again, as before:
 //
 //   - the update was a mechanical merge of the target (or, for a stacked item,
@@ -361,6 +227,9 @@ var factoryMergeCarryKeeps = map[string]bool{
 	"revision_assess_retry":   true,
 	"revision_reject":         true,
 	"revision_supersede":      true,
+	// A route change moves which model a worker starts on and nothing the
+	// person decided about the item's work.
+	"set_route": true,
 }
 
 // factoryMergeRequestStart is the history index of the person's newest merge
@@ -437,7 +306,7 @@ func factoryMergeCarry(i FactoryItem) (FactoryMergeBatch, string, bool) {
 		return FactoryMergeBatch{}, "", false
 	}
 	authorizedAt := i.History[start].At
-	if i.Approvals[len(i.Approvals)-1].ApprovedAt.After(authorizedAt) {
+	if factoryLatestWorkApproval(i).ApprovedAt.After(authorizedAt) {
 		// A new approval revision after the person asked: they asked for a
 		// merge of other work.
 		return FactoryMergeBatch{}, "", false
@@ -491,7 +360,7 @@ func factoryMergeCarry(i FactoryItem) (FactoryMergeBatch, string, bool) {
 	}
 	last := i.Effects[len(i.Effects)-1]
 	head := i.PRs[len(i.PRs)-1].HeadSHA
-	if mechanical == nil || last.Kind != "set_ready" || !last.Outcome.Confirmed || head == "" || head != mechanical.Outcome.HeadSHA || last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
+	if mechanical == nil || last.Kind != "set_ready" || !last.Outcome.Confirmed || head == "" || head != mechanical.Outcome.HeadSHA || !factoryRevisionCurrent(i, last.ApprovalRevision) {
 		return FactoryMergeBatch{}, "", false
 	}
 	old := factoryCompletionOf(i).Batch
@@ -536,8 +405,8 @@ func factoryMergeCarry(i FactoryItem) (FactoryMergeBatch, string, bool) {
 
 // carryMergeRequests authorizes again, on the updated head, every merge the
 // batch declined for a moved target whose carry conditions now hold
-// (factoryMergeCarry). The batch driver runs it like any other, and checks the
-// target again before it sends anything.
+// (factoryMergeCarry). The batch driver runs it like any other, and checks CI
+// again before it sends anything.
 func (c *FactoryController) carryMergeRequests(ctx context.Context) error {
 	if c == nil || c.store == nil {
 		return nil
@@ -562,29 +431,5 @@ func (c *FactoryController) carryMergeRequests(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
-}
-
-// factoryStopCarryExhausted stops the batch at a merge request whose target
-// moved again after its automatic updates ran out. Nothing is owed: the item
-// stays as it is, and the person asks for the merge again when they choose.
-func factoryStopCarryExhausted(dst *FactoryItem, n, updates int, now time.Time) error {
-	completion := factoryCompletionOf(*dst)
-	batch := completion.Batch
-	if batch == nil || batch.State != "active" || n >= len(batch.Steps) || !factoryMergeStepOpen(batch.Steps[n].State) {
-		return ErrFactoryConflict
-	}
-	step := batch.Steps[n]
-	reason := fmt.Sprintf("%s moved again after the factory had brought pull request #%d up to date %d times for this merge request, so the merge was not sent and the factory stops chasing it; ask for the merge again when %s is quieter", step.BaseRef, step.Number, updates, step.BaseRef)
-	step.State = "failed"
-	step.Result = reason
-	batch.Steps[n] = step
-	batch.State = "stopped"
-	completion.Batch = batch
-	dst.Completion = &completion
-	dst.History = append(dst.History,
-		FactoryEvent{At: now, Kind: "completion_batch_stopped", Message: fmt.Sprintf("#%d failed: %s", step.Number, reason)},
-		FactoryEvent{At: now, Kind: factoryEventMergeCarryExhausted, Message: reason},
-	)
 	return nil
 }

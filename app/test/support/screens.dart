@@ -4925,7 +4925,8 @@ ProjectModel _projectModel() => ProjectModel(
 );
 
 /// The bridge's answer for the fixture's backlog, as JSON: two entries the
-/// person and a client added, one started and one finished.
+/// person and a client added, one started, one finished, and one the bridge
+/// filed from a review finding.
 const _backlogEntries =
     '{"entries":['
     '{"id":"entry-1","projectRoot":"/home/u/alpha","title":"Tidy the docs",'
@@ -4942,7 +4943,15 @@ const _backlogEntries =
     '"createdAt":"2026-11-15T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
     '{"id":"entry-4","projectRoot":"/home/u/alpha","title":"Ship the intake",'
     '"rank":"a3","state":"done","source":{"kind":"person"},"version":3,'
-    '"createdAt":"2026-11-14T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"}'
+    '"createdAt":"2026-11-14T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
+    '{"id":"entry-5","projectRoot":"/home/u/alpha","title":"Name it plainly",'
+    '"notes":"call it done\\n\\n- Where: internal/x.go:42\\n- Severity: nit\\n'
+    '- Item: Draft the intake (item-1)\\n- Round: 1, head head-1",'
+    '"tags":["review","nit"],"rank":"a4","state":"open",'
+    '"links":[{"kind":"finding","ref":"item-1/1/0","title":"Name it plainly"},'
+    '{"kind":"item","ref":"item-1","title":"Draft the intake"}],'
+    '"source":{"kind":"factory"},"version":1,'
+    '"createdAt":"2026-11-16T06:00:00Z","updatedAt":"2026-11-16T06:00:00Z"}'
     ']}';
 
 /// A transport that answers the backlog route and nothing else: the fixture's

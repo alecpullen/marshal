@@ -5637,7 +5637,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolBacklogList,
-			"description": "List one project's backlog entries in rank order: work that is not a plan yet. Requires the backlog capability.",
+			"description": "List one project's backlog entries in rank order: work that is not a plan yet. Entries the bridge filed from a review — the nits it did not repair and the findings a person accepted — carry the review tag, a finding link and source kind factory. Requires the backlog capability.",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{"projectId": projectID},

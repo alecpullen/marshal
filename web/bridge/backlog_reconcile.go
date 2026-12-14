@@ -76,6 +76,9 @@ func (r *backlogReconciler) Reconcile() error {
 	var errs []error
 	if r.all != nil {
 		for _, item := range r.all() {
+			if err := r.fileReviews(item); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", item.ID, err))
+			}
 			if err := r.adopt(item); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", item.ID, err))
 			}
@@ -106,6 +109,9 @@ func (r *backlogReconciler) followStarted() error {
 // change that arrived while nothing was watching (decision 1). A failed pass is
 // reported and left for the next one.
 func (r *backlogReconciler) Observe(item FactoryItem) {
+	if err := r.fileReviews(item); err != nil {
+		slog.Default().Warn("webbridge: file the review findings the factory set aside", "item", item.ID, "err", err)
+	}
 	if err := r.adopt(item); err != nil {
 		slog.Default().Warn("webbridge: adopt the backlog entry an item names", "item", item.ID, "err", err)
 	}

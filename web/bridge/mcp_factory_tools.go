@@ -106,6 +106,15 @@ const (
 // it is the only client-supplied value that selects a different check.
 const factoryAuthorityDelegated = "delegated"
 
+// factoryBuiltinInlineLimit is the most inline plan and spec text one built-in
+// session may carry in a submission. A built-in session works in a project's
+// checkout, so its plans are files named by a ref, and a call that carries them
+// inline instead is the failure the authoring flow exists to prevent: a
+// submission this large is truncated, or cut down to placeholders, and nobody
+// sees what was stored until it runs (factory-manager design D7). External
+// clients are unaffected — one may have no checkout to commit from.
+const factoryBuiltinInlineLimit = 64 << 10
+
 // Domain failure codes. The envelope carries no other detail than a code and a
 // fixed message, so no failure names a project, an item, a path or a version.
 const (
@@ -1081,6 +1090,34 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 	writeFactoryToolResult(w, id, factoryToolStored(a.ProjectID, s.factoryToolLink(item.ID), item))
 }
 
+// factorySubmissionIsInline reports whether a submission carries its own text:
+// no plan names a source and the call names no submission-level spec source. A
+// call that names any source is a sourced call, and the built-in inline guard
+// does not apply to it — its text is read from a ref, which is the flow the
+// guard exists to point at.
+func factorySubmissionIsInline(a factoryToolSubmitArgs) bool {
+	if a.SpecSource != nil {
+		return false
+	}
+	for _, plan := range a.Plans {
+		if plan.PlanSource != nil || plan.SpecSource != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// factorySubmissionInlineBytes is how much plan and spec text a submission
+// carries as arguments, in bytes. It is measured on what the call sent, not on
+// what a source would read: the guard is about text the caller wrote.
+func factorySubmissionInlineBytes(a factoryToolSubmitArgs) int {
+	total := len(a.Spec)
+	for _, plan := range a.Plans {
+		total += len(plan.Plan) + len(plan.Spec)
+	}
+	return total
+}
+
 // factoryToolSubmitPlans writes one feature's plans as drafts in a single call.
 // The order is a create's, carried out for the whole set: decode and normalise
 // each plan outside the policy lock, refuse the call whole unless its shape is
@@ -1110,6 +1147,18 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 	if a.ExpectedPlans != nil && *a.ExpectedPlans != len(a.Plans) {
 		writeFactoryToolFailure(w, id, factoryFailureOf(factoryInputRefusal("plans",
 			fmt.Sprintf("the submission names %d plans and expected %d", len(a.Plans), *a.ExpectedPlans))))
+		return
+	}
+	// A built-in session submits by reference, and a call that carries its plans
+	// inline instead is refused once the text is too large to be the text it
+	// meant to send (design D7). The check is an input check, so it comes before
+	// any source is read and before anything is written, and it applies to this
+	// bridge's own sessions only: an external client may have no checkout to
+	// commit from.
+	if s.toolPrincipal(c).Builtin && factorySubmissionIsInline(a) &&
+		factorySubmissionInlineBytes(a) > factoryBuiltinInlineLimit {
+		writeFactoryToolFailure(w, id, factoryFailureOf(factoryInputRefusal("plans",
+			"submit plans by reference (planSource/specSource) from a pushed branch; inline text this large is refused for built-in sessions")))
 		return
 	}
 	authority := ""

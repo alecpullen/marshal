@@ -93,6 +93,11 @@ type Server struct {
 	// listener behind a proxy that authenticates the browser should serve it.
 	// The local socket always serves it.
 	trustOwner bool
+	// webIdentity is how this daemon names the person behind the operator's
+	// proxy ([daemon] web_identity_header and friends, who-did-what D1, D2). It
+	// is set once before serving (SetWebIdentity), it is the web listener's
+	// alone, and it holds the proxy's secret, which is never reported.
+	webIdentity WebIdentity
 	// studioDrainControl is this destination's own opt-in
 	// ([daemon] studio_drain_control) to the Studio's durable-restart actions
 	// (SetStudioDrainControl, drain_studio.go's two routes). It is host-owned
@@ -323,6 +328,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStartupRecovery(w)
 		return
 	}
+	// Who asked, where the listener can be told: the operator's proxy names the
+	// signed-in person in a header, and only a listener the header can be
+	// trusted on reads it (webidentity.go, D1-D3). The headers are stripped
+	// before any route sees them.
+	r = s.withWebActor(r)
 	// The web listener gzips the API's JSON for a client that asks (apigzip.go);
 	// the socket's route below does not.
 	s.route(gzipAPI(s.mux), w, r)
@@ -535,6 +545,10 @@ func studioDrainBody(w http.ResponseWriter, r *http.Request, into any) bool {
 // keeps running, because they are not on the mux (P4 D3, D9).
 func (s *Server) SocketHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The socket's caller is the owner: the kernel's peer check says so,
+		// and nothing on this listener reads the proxy's identity headers
+		// (webidentity.go, D3).
+		r = r.WithContext(WithActor(r.Context(), Actor{Kind: ActorOwner}))
 		// The owner-visible routes are the ones most able to change what
 		// recovery is rebuilding, so the check precedes every direct handler
 		// as well as the shared mux.

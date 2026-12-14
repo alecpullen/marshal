@@ -178,13 +178,17 @@ type fileDaemon struct {
 	Egress             *bool   `toml:"egress"`
 	// StudioAddr, JoinURL, JoinName and JoinCAFile are retired (one-daemon
 	// D10, D6): read only to be named in DaemonConfig.Retired.
-	StudioAddr    *string `toml:"studio_addr"`
-	WebListen     *string `toml:"web_listen"`
-	WebGroup      *string `toml:"web_group"`
-	WebURL        *string `toml:"web_url"`
-	PreviewListen *string `toml:"preview_listen"`
-	PreviewURL    *string `toml:"preview_url"`
-	ProjectsDir   *string `toml:"projects_dir"`
+	StudioAddr *string `toml:"studio_addr"`
+	WebListen  *string `toml:"web_listen"`
+	WebGroup   *string `toml:"web_group"`
+	WebURL     *string `toml:"web_url"`
+	// The proxy's identity headers and its secret (who-did-what D1, D2).
+	WebIdentityHeader     *string `toml:"web_identity_header"`
+	WebIdentityNameHeader *string `toml:"web_identity_name_header"`
+	WebProxySecret        *string `toml:"web_proxy_secret"`
+	PreviewListen         *string `toml:"preview_listen"`
+	PreviewURL            *string `toml:"preview_url"`
+	ProjectsDir           *string `toml:"projects_dir"`
 	// StudioDrainControl is the destination's opt-in to the Studio's durable
 	// restart actions ([daemon] studio_drain_control): read when the daemon is
 	// installed, never at request time.

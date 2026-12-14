@@ -414,6 +414,17 @@ func merge(cfg *Config, file configFile) error {
 		if file.Daemon.WebURL != nil && *file.Daemon.WebURL != "" {
 			cfg.Daemon.WebURL = *file.Daemon.WebURL
 		}
+		// The proxy's identity headers and its secret (who-did-what D1, D2).
+		// They merge by the same rule as the listener they describe.
+		if file.Daemon.WebIdentityHeader != nil && *file.Daemon.WebIdentityHeader != "" {
+			cfg.Daemon.WebIdentityHeader = *file.Daemon.WebIdentityHeader
+		}
+		if file.Daemon.WebIdentityNameHeader != nil && *file.Daemon.WebIdentityNameHeader != "" {
+			cfg.Daemon.WebIdentityNameHeader = *file.Daemon.WebIdentityNameHeader
+		}
+		if file.Daemon.WebProxySecret != nil && *file.Daemon.WebProxySecret != "" {
+			cfg.Daemon.WebProxySecret = *file.Daemon.WebProxySecret
+		}
 		if file.Daemon.PreviewListen != nil && *file.Daemon.PreviewListen != "" {
 			cfg.Daemon.PreviewListen = *file.Daemon.PreviewListen
 		}

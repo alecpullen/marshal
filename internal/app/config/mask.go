@@ -29,6 +29,9 @@ func MaskSecrets(cfg Config) Config {
 	if cfg.Web.SearchKey != "" {
 		out.Web.SearchKey = "***"
 	}
+	if cfg.Daemon.WebProxySecret != "" {
+		out.Daemon.WebProxySecret = "***"
+	}
 	if cfg.Desktop.CDPURL != "" {
 		out.Desktop.CDPURL = maskURLUserinfo(cfg.Desktop.CDPURL)
 	}
@@ -54,6 +57,9 @@ func RedactSecrets(cfg Config) Config {
 	}
 	if cfg.Web.SearchKey != "" {
 		out.Web.SearchKey = strutil.MaskKey(cfg.Web.SearchKey)
+	}
+	if cfg.Daemon.WebProxySecret != "" {
+		out.Daemon.WebProxySecret = strutil.MaskKey(cfg.Daemon.WebProxySecret)
 	}
 	if cfg.Desktop.CDPURL != "" {
 		out.Desktop.CDPURL = maskURLUserinfo(cfg.Desktop.CDPURL)

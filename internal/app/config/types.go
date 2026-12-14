@@ -517,6 +517,22 @@ type DaemonConfig struct {
 	// WebURL is the proxy's public address for the web Studio. marshal studio
 	// opens it, and the unit passes it as --public-url.
 	WebURL string `toml:"web_url"`
+	// WebIdentityHeader names the request header the operator's proxy sets to
+	// the signed-in person, for example X-authentik-username
+	// (docs/who-did-what/design.md D1). The web listener reads it, and only
+	// where it can trust it (D2): a unix socket, or a loopback address whose
+	// proxy also sends WebProxySecret. The socket and /mcp ignore it.
+	WebIdentityHeader string `toml:"web_identity_header"`
+	// WebIdentityNameHeader optionally names a second header carrying the
+	// person's display name or email. It is read only where the identity
+	// header is trusted.
+	WebIdentityNameHeader string `toml:"web_identity_name_header"`
+	// WebProxySecret is the value the proxy adds in the identity secret header
+	// on a loopback web listener: it is what makes the identity header
+	// trustworthy where anyone who can reach the port could set it (D2). It is
+	// a credential, so it is masked wherever a config is rendered and is never
+	// returned on a route.
+	WebProxySecret string `toml:"web_proxy_secret"`
 	// PreviewListen is the preview listener's loopback host:port. Empty is a
 	// free loopback port, and "off" opens none (D11).
 	PreviewListen string `toml:"preview_listen"`

@@ -393,15 +393,18 @@ func writeSections(file *configFile, cfg Config, def Config) {
 	daemon.Retired, defDaemon.Retired = nil, nil
 	if !reflect.DeepEqual(daemon, defDaemon) {
 		file.Daemon = &fileDaemon{
-			IdleSessionTimeout: strutil.Ptr(cfg.Daemon.IdleSessionTimeout.String()),
-			Egress:             strutil.Ptr(cfg.Daemon.Egress),
-			WebListen:          strutil.Ptr(cfg.Daemon.WebListen),
-			WebGroup:           strutil.Ptr(cfg.Daemon.WebGroup),
-			WebURL:             strutil.Ptr(cfg.Daemon.WebURL),
-			PreviewListen:      strutil.Ptr(cfg.Daemon.PreviewListen),
-			PreviewURL:         strutil.Ptr(cfg.Daemon.PreviewURL),
-			ProjectsDir:        strutil.Ptr(cfg.Daemon.ProjectsDir),
-			StudioDrainControl: strutil.Ptr(cfg.Daemon.StudioDrainControl),
+			IdleSessionTimeout:    strutil.Ptr(cfg.Daemon.IdleSessionTimeout.String()),
+			Egress:                strutil.Ptr(cfg.Daemon.Egress),
+			WebListen:             strutil.Ptr(cfg.Daemon.WebListen),
+			WebGroup:              strutil.Ptr(cfg.Daemon.WebGroup),
+			WebURL:                strutil.Ptr(cfg.Daemon.WebURL),
+			WebIdentityHeader:     strutil.Ptr(cfg.Daemon.WebIdentityHeader),
+			WebIdentityNameHeader: strutil.Ptr(cfg.Daemon.WebIdentityNameHeader),
+			WebProxySecret:        strutil.Ptr(cfg.Daemon.WebProxySecret),
+			PreviewListen:         strutil.Ptr(cfg.Daemon.PreviewListen),
+			PreviewURL:            strutil.Ptr(cfg.Daemon.PreviewURL),
+			ProjectsDir:           strutil.Ptr(cfg.Daemon.ProjectsDir),
+			StudioDrainControl:    strutil.Ptr(cfg.Daemon.StudioDrainControl),
 		}
 	}
 	if cfg.Web != def.Web {

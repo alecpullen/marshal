@@ -5227,6 +5227,7 @@ class DaemonInfo {
     this.restart,
     this.drain,
     this.studioDir,
+    this.identity,
     this.recovery,
     this.checks,
     this.serviceArgs,
@@ -5281,6 +5282,11 @@ class DaemonInfo {
   /// StudioDir is the directory the Studio is served from, or "" when the
   /// daemon found none (one-daemon D12).
   final String? studioDir;
+  /// Identity is whether the web listener attributes a request to the person
+  /// the operator's proxy names, whether it trusts the header that carries
+  /// them, and why not when it does not (who-did-what D2). It reports no
+  /// names, so a listener that is not trusted never leaks one.
+  final DaemonIdentity? identity;
   /// Recovery is the fleet's start-up recovery, when this daemon keeps
   /// retained agents: the capacity it admits work with and how much retained
   /// work is in each state. It is absent on a daemon that keeps no fleet, on
@@ -5348,6 +5354,10 @@ class DaemonInfo {
         DrainStatus.fromJson,
       ),
       studioDir: json['studioDir'] as String?,
+      identity: _objectOrNull(
+        json['identity'],
+        DaemonIdentity.fromJson,
+      ),
       recovery: _objectOrNull(
         json['recovery'],
         DaemonRecovery.fromJson,
@@ -5405,6 +5415,9 @@ class DaemonInfo {
     if (studioDir != null) {
       json['studioDir'] = studioDir;
     }
+    if (identity != null) {
+      json['identity'] = identity!.toJson();
+    }
     if (recovery != null) {
       json['recovery'] = recovery!.toJson();
     }
@@ -5415,6 +5428,42 @@ class DaemonInfo {
     }
     if (serviceArgs != null) {
       json['serviceArgs'] = serviceArgs!;
+    }
+    return json;
+  }
+}
+
+/// DaemonIdentity is what a daemon reports about the person behind the proxy
+/// (who-did-what D2): whether an identity header is configured, whether this
+/// listener trusts the header that carries it, and why not when it does not.
+/// It reports no names: a field naming anyone would leak who is signed in, and
+/// the Studio shows who *you* are from your own request, not from a document
+/// anyone can read.
+class DaemonIdentity {
+  const DaemonIdentity({
+    required this.configured,
+    required this.trusted,
+    this.reason,
+  });
+
+  final bool configured;
+  final bool trusted;
+  final String? reason;
+
+  factory DaemonIdentity.fromJson(Map<String, dynamic> json) {
+    return DaemonIdentity(
+      configured: json['configured'] as bool,
+      trusted: json['trusted'] as bool,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['configured'] = configured;
+    json['trusted'] = trusted;
+    if (reason != null) {
+      json['reason'] = reason;
     }
     return json;
   }

@@ -203,7 +203,7 @@ func TestAParkedRequestKeepsItsPayload(t *testing.T) {
 	if params["toolCallId"] != "tc-1" {
 		t.Fatalf("PendingRequest params = %s, want the request's own payload", parked.Params)
 	}
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); err != nil {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); err != nil {
 		t.Fatalf("ResolvePermission: %v", err)
 	}
 	waitFor(t, 5*time.Second, "the resolved permission to be cleared", func() bool {
@@ -226,7 +226,7 @@ func TestAParkedRequestKeepsItsPayload(t *testing.T) {
 	if params["questionId"] != "q-1" {
 		t.Fatalf("PendingRequest params = %s, want the request's own payload", parked.Params)
 	}
-	if err := r.ResolveQuestion("q-1", Answers{Declined: true}); err != nil {
+	if err := r.ResolveQuestion("", "q-1", Answers{Declined: true}); err != nil {
 		t.Fatalf("ResolveQuestion: %v", err)
 	}
 	waitFor(t, 5*time.Second, "the resolved question to be cleared", func() bool {

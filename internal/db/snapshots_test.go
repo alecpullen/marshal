@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -185,4 +186,32 @@ func TestSaveSnapshotRollsBackFilesOnError(t *testing.T) {
 func init() {
 	_ = os.RemoveAll
 	_ = sql.ErrNoRows
+}
+
+// TestPruneSnapshotsOlderThanBatchesOver1000Rows: a project can accumulate far
+// more expired snapshots than one DELETE statement may name, and SQLite refuses
+// a statement with more bound parameters than SQLITE_MAX_VARIABLE_NUMBER — so
+// the prune used to fail wholesale instead of pruning. Batches of 200 keep every
+// statement small and still prune in one transaction.
+func TestPruneSnapshotsOlderThanBatchesOver1000Rows(t *testing.T) {
+	db := testSnapshotDB(t)
+	old := time.Now().AddDate(0, 0, -30)
+	const total = 1200
+	for i := 0; i < total; i++ {
+		if _, err := db.SaveSnapshot("session-1", i, fmt.Sprintf("h%d", i), []string{"a.go"}, old); err != nil {
+			t.Fatalf("SaveSnapshot %d: %v", i, err)
+		}
+	}
+
+	if err := db.PruneSnapshotsOlderThan(7); err != nil {
+		t.Fatalf("PruneSnapshotsOlderThan: %v", err)
+	}
+
+	var remaining int
+	if err := db.sqlDB.QueryRow("SELECT COUNT(*) FROM snapshots").Scan(&remaining); err != nil {
+		t.Fatalf("count snapshots: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("%d of %d snapshots survived the prune, want 0", remaining, total)
+	}
 }

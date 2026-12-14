@@ -598,6 +598,12 @@ type DrainBlocker struct {
 	// is written as zero: a client must not read a missing count as none.
 	Running int `json:"running"`
 	Waiting int `json:"waiting,omitempty"`
+	// NeedsPerson is how many of the Waiting operations are parked on an
+	// approval or question only a person can answer. They are not running and
+	// will not finish by themselves: the drain waits until someone answers
+	// (or stops the work), and Detail names which request and where. Work, when
+	// set for such a blocker, is the session holding the first of them.
+	NeedsPerson int `json:"needsPerson,omitempty"`
 	// Installing is true while the owner has not installed its gate yet: it is
 	// still admitting new work, rather than waiting for the work it has. Status
 	// distinguishes the two because they need different things from the reader.
@@ -658,6 +664,26 @@ type DrainStatus struct {
 	// own order. It is empty when no owner reported one, which is not the same
 	// as every owner being sealed: see DrainBlocker.
 	Blockers []DrainBlocker `json:"blockers,omitempty"`
+	// ActivatedAt is when the operation's activation committed, in Unix
+	// milliseconds, and is zero while it has not. With ObservedAt and the
+	// record's request time it is what makes a deploy's cost measurable.
+	ActivatedAt int64 `json:"activatedAt,omitempty"`
+	// LongestBlocker is the work that held this operation longest, and for how
+	// long. It is display-only, and it survives the process that measured it.
+	LongestBlocker *DrainBlockerHeld `json:"longestBlocker,omitempty"`
+	// SupersededFrom names the earlier targets this operation was retargeted
+	// away from, newest last: one restart that installed three fixes can say
+	// what it replaced.
+	SupersededFrom []string `json:"supersededFrom,omitempty"`
+}
+
+// DrainBlockerHeld is the work that held a drain longest: what kind of hold it
+// was ("owner", or the reservation kind for bridge-admitted work), its name for
+// a reader, and how many seconds it lasted.
+type DrainBlockerHeld struct {
+	Kind    string `json:"kind,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Seconds int64  `json:"seconds,omitempty"`
 }
 
 // DaemonSession is one tracked session as GET /api/daemon reports it.

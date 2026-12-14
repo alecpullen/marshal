@@ -37,6 +37,7 @@ type daemonClient interface {
 	Restart(ctx context.Context, now bool, progress func(daemon.RestartProgress)) error
 	StartDrain(ctx context.Context, instanceID, targetID string, observedRevision uint64) (daemon.DrainStatus, error)
 	WithdrawDrain(ctx context.Context, instanceID, drainID string) (daemon.DrainStatus, error)
+	SupersedeDrain(ctx context.Context, instanceID, drainID, targetID string) (daemon.DrainStatus, error)
 }
 
 // The two seams a test replaces: the service manager and the socket client.
@@ -211,7 +212,7 @@ func runDaemon(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	case "unpin":
 		return runDaemonPin(ctx, inst, home, rest, false, stdout, stderr)
 	case "spawn":
-		return runDaemonSpawn(ctx, rest, stdout, stderr)
+		return runDaemonSpawn(ctx, inst, rest, stdout, stderr)
 	case "refresh":
 		return runDaemonRefresh(ctx, home, rest, stderr)
 	case "tunnels":
@@ -490,6 +491,9 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	var retired []string
 	var adopted *daemon.AdoptResult
 	var studioSettings daemonStudioConfig
+	// studioPending records that a Studio pair is waiting to be written, and
+	// will be written once the collision check accepts the install.
+	var studioPending bool
 	if *adoptGeneration {
 		// The first adoption migrates the unit that is already running. Every
 		// resource it carries forward — its instance, configuration, collision
@@ -523,13 +527,19 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 		if err != nil {
 			return err
 		}
-		if err := daemonWriteStudio(inst, home, studioSettings); err != nil {
-			return err
+		// Render the unit from the config this install is about to write, and
+		// write config.toml only after the collision check below passes: a
+		// refused install must leave the file as it was, not half-configured
+		// with a web listener another instance already claims.
+		var planned *config.Config
+		if studioSettings.changed() {
+			planned = &studioSettings.cfg
 		}
-		spec, retired, err = daemonUnitSpecInstance(inst, *webbridge, home)
+		spec, retired, err = daemonUnitSpecInstanceWithConfig(inst, *webbridge, home, planned)
 		if err != nil {
 			return err
 		}
+		studioPending = true
 		// The launcher is installed once and stays the unit's entry point, so
 		// a reinstall only rewrites the unit it starts.
 		if launcherInstalled {
@@ -554,6 +564,13 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	// machine as it was.
 	if err := m.CheckCollisions(spec); err != nil {
 		return fmt.Errorf("marshal daemon install: %w", err)
+	}
+	// The Studio pair goes to config.toml only now that the install is
+	// accepted, so the collision refusal above changed no file.
+	if studioPending {
+		if err := daemonWriteStudio(inst, home, studioSettings); err != nil {
+			return err
+		}
 	}
 	// Decision 4: the daemon stores its secrets locally, encrypted, with a key
 	// made at install beside the state directory. The key must be on disk
@@ -866,6 +883,16 @@ func daemonUnitSpec(webbridgeOverride, home string) (daemon.UnitSpec, []string, 
 // paths, location environment and default projects directory, read from the
 // instance's config directory the command scoped to.
 func daemonUnitSpecInstance(inst daemon.Instance, webbridgeOverride, home string) (daemon.UnitSpec, []string, error) {
+	return daemonUnitSpecInstanceWithConfig(inst, webbridgeOverride, home, nil)
+}
+
+// daemonUnitSpecInstanceWithConfig is daemonUnitSpecInstance rendering the unit
+// from override instead of the config on disk when override is non-nil.
+//
+// A plain install uses it to check collisions against the config it is about to
+// write, before it writes it: the unit and the [daemon] web pair must describe
+// the same setup, and a refused install must leave config.toml untouched.
+func daemonUnitSpecInstanceWithConfig(inst daemon.Instance, webbridgeOverride, home string, override *config.Config) (daemon.UnitSpec, []string, error) {
 	webbridge, err := daemon.FindWebbridge(webbridgeOverride)
 	if err != nil {
 		return daemon.UnitSpec{}, nil, err
@@ -880,6 +907,9 @@ func daemonUnitSpecInstance(inst daemon.Instance, webbridgeOverride, home string
 	cfg, err := daemonLoadConfig(inst, home)
 	if err != nil {
 		return daemon.UnitSpec{}, nil, fmt.Errorf("read the user config: %w", err)
+	}
+	if override != nil {
+		cfg = *override
 	}
 	webListen, err := daemonWebListen(cfg.Daemon.WebListen, cfg.Daemon.WebGroup)
 	if err != nil {
@@ -1430,13 +1460,14 @@ func runDaemonRestart(ctx context.Context, inst daemon.Instance, home string, ar
 	drain := fs.Bool("drain", false, "request a durable restart of the staged pair")
 	target := fs.String("target", "", "the staged pair a drain must name (with --drain)")
 	cancelDrain := fs.String("cancel-drain", "", "withdraw that drain operation")
+	supersede := fs.String("supersede", "", "retarget that waiting drain at the staged pair (with --drain)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if rest := fs.Args(); len(rest) != 0 {
 		return fmt.Errorf("marshal daemon restart: unexpected argument %q", rest[0])
 	}
-	if err := drainFlagConflict(*now, *drain, *target, *cancelDrain); err != nil {
+	if err := drainFlagConflict(*now, *drain, *target, *cancelDrain, *supersede); err != nil {
 		return err
 	}
 
@@ -1450,7 +1481,7 @@ func runDaemonRestart(ctx context.Context, inst daemon.Instance, home string, ar
 		return runDaemonCancelDrain(ctx, socket, *cancelDrain, stdout)
 	}
 	if *drain {
-		return runDaemonDrain(ctx, socket, *target, stdout)
+		return runDaemonDrain(ctx, socket, *target, *supersede, stdout)
 	}
 
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
@@ -1544,8 +1575,9 @@ func daemonWaitsForRestart(ctx context.Context, socket string, restartedFrom int
 // drainFlagConflict refuses the combinations that would mean two different
 // things at once: a drain never forces the restart it exists to avoid, a
 // withdrawal never restarts anything, and an expected target belongs to the
-// drain that names it.
-func drainFlagConflict(now, drain bool, target, cancelDrain string) error {
+// drain that names it. A supersede retargets the drain that is already waiting,
+// so it is a way of asking for a pair rather than a request of its own.
+func drainFlagConflict(now, drain bool, target, cancelDrain, supersede string) error {
 	const prefix = "marshal daemon restart: "
 	switch {
 	case drain && now:
@@ -1556,21 +1588,29 @@ func drainFlagConflict(now, drain bool, target, cancelDrain string) error {
 		return errors.New(prefix + "--drain and --cancel-drain are different requests")
 	case cancelDrain != "" && target != "":
 		return errors.New(prefix + "--cancel-drain withdraws the operation it names; --target belongs to --drain")
+	case cancelDrain != "" && supersede != "":
+		return errors.New(prefix + "--cancel-drain withdraws the operation it names; --supersede retargets one")
+	case supersede != "" && now:
+		return errors.New(prefix + "--supersede and --now are different requests: a supersede keeps the drain that lets the work finish")
+	case supersede != "" && !drain:
+		return errors.New(prefix + "--supersede belongs to --drain: it retargets the drain that is already waiting")
 	case target != "" && !drain:
 		return errors.New(prefix + "--target belongs to --drain")
 	}
 	return nil
 }
 
-// runDaemonDrain implements `marshal daemon restart --drain [--target PAIR_ID]`:
-// it resolves the daemon's instance and staged pair, checks the target the
-// operator expected, and sends the revision it observed as the compare-and-start
-// the daemon needs. The receipt it prints is the operation the daemon now holds.
+// runDaemonDrain implements `marshal daemon restart --drain [--target PAIR_ID]
+// [--supersede DRAIN_ID]`: it resolves the daemon's instance and staged pair,
+// checks the target the operator expected, and either records a new request with
+// the revision it observed as the compare-and-start the daemon needs, or — with
+// --supersede — retargets the waiting operation it names at that pair. The
+// receipt it prints is the operation the daemon now holds.
 //
 // A daemon that is not answering is an error here, never a service start: a
 // drain exists because the old build is busy, and starting it is the one thing
 // the operator asked not to happen.
-func runDaemonDrain(ctx context.Context, socket, expected string, stdout io.Writer) error {
+func runDaemonDrain(ctx context.Context, socket, expected, supersede string, stdout io.Writer) error {
 	const flag = "--drain"
 	client := daemonClientFor(socket)
 	info, err := daemonDrainInfo(ctx, client, socket, flag)
@@ -1588,6 +1628,9 @@ func runDaemonDrain(ctx context.Context, socket, expected string, stdout io.Writ
 		return fmt.Errorf("marshal daemon restart %s: the staged pair is %s, not %s: stage the build you mean, or drop --target", flag, staged.ID, expected)
 	}
 
+	if supersede != "" {
+		return runDaemonSupersedeDrain(ctx, client, info, socket, staged, supersede, stdout)
+	}
 	status, err := client.StartDrain(ctx, info.InstanceID, staged.ID, info.Drain.Revision)
 	if err != nil {
 		var refusal *daemon.DrainRefusal
@@ -1606,6 +1649,48 @@ func runDaemonDrain(ctx context.Context, socket, expected string, stdout io.Writ
 		// request landed, so a caller whose connection dropped does not send a
 		// second one that would be a new operation.
 		if resolved, ok := daemonResolvedDrain(ctx, client, socket, staged.ID); ok {
+			daemonPrintDrain(stdout, resolved)
+			return nil
+		}
+		return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+	}
+	daemonPrintDrain(stdout, &status)
+	return nil
+}
+
+// runDaemonSupersedeDrain retargets the one waiting operation the operator names
+// at the pair the daemon has staged: the second of three fixes merged in a row
+// costs one wait, not two.
+//
+// It names the operation, never "whatever is waiting": the status is read first,
+// so a supersede aimed at an operation this daemon no longer holds is refused
+// rather than applied to something else. A drain that is already activating or
+// settled has nothing left to retarget, and the daemon's own sentence says so.
+func runDaemonSupersedeDrain(ctx context.Context, client daemonClient, info daemon.Info, socket string, staged *daemon.DrainPair, drainID string, stdout io.Writer) error {
+	const flag = "--supersede"
+	if info.Drain == nil || info.Drain.OperationID == "" {
+		return fmt.Errorf("marshal daemon restart %s: the daemon on %s records no drain operation to retarget: request one with --drain --target PAIR_ID", flag, socket)
+	}
+	if info.Drain.OperationID != drainID {
+		return fmt.Errorf("marshal daemon restart %s: the daemon on %s holds drain %s, not %s: %s retargets the operation it names", flag, socket, info.Drain.OperationID, drainID, flag)
+	}
+
+	status, err := client.SupersedeDrain(ctx, info.InstanceID, drainID, staged.ID)
+	if err != nil {
+		var refusal *daemon.DrainRefusal
+		if errors.As(err, &refusal) {
+			// A refusal carries the operation the daemon authoritatively holds:
+			// a caller that lost a race reads what won.
+			st := refusal.Drain
+			daemonPrintDrain(stdout, &st)
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		if errors.Is(err, daemon.ErrDrainUnsupported) {
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		// A lost answer is settled by the record: the operation now targets this
+		// pair if the retarget landed, and the status says so.
+		if resolved, ok := daemonResolvedDrain(ctx, client, socket, staged.ID); ok && resolved.OperationID == drainID {
 			daemonPrintDrain(stdout, resolved)
 			return nil
 		}
@@ -1827,6 +1912,11 @@ func daemonDrainBlocker(b daemon.DrainBlocker) string {
 		return label + ": installing its drain gate"
 	}
 	line := fmt.Sprintf("%s: %d running, %d waiting", label, b.Running, b.Waiting)
+	if b.NeedsPerson > 0 {
+		// Work parked on an approval or a question ends only when a person
+		// answers; the count says so before the detail names the request.
+		line = fmt.Sprintf("%s: %d running, %d waiting (%d need a person)", label, b.Running, b.Waiting, b.NeedsPerson)
+	}
 	if b.Detail != "" {
 		line += " (" + b.Detail + ")"
 	}

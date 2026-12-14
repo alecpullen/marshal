@@ -40,21 +40,63 @@ func Matches(pattern, subject string) bool {
 	return matchGlob(pattern, subject)
 }
 
+// MatchSubject matches one rule pattern against the subject it is evaluated
+// for, choosing the matcher the permission's subject belongs to. Shell
+// permissions carry command lines; everything else carries paths (or URLs).
+// Keeping the choice here is what lets shell rules keep their whole-command
+// prefix semantics while file rules stay segment-strict.
+func MatchSubject(permission, pattern, subject string) bool {
+	if isShellPermission(permission) {
+		return matchCommand(pattern, subject)
+	}
+	return Matches(pattern, subject)
+}
+
+// isShellPermission reports whether p names the shell tool or one of the two
+// faces the agent exposes for it.
+func isShellPermission(p string) bool {
+	return p == "shell" || p == "shell.run" || p == "test.run" || p == "shell.*"
+}
+
+// matchGlob matches a path-like subject against a pattern. A single '*' matches
+// within one segment and never spans '/'; only '**' crosses separators, which
+// is why a pattern containing '**' is handed to the segment matcher.
+//
+// There is deliberately no "pattern ends with '*'" prefix fallback: it made a
+// bare '*' match every nested path, so a rule naming one file could be
+// satisfied by something it never mentioned.
 func matchGlob(pattern, subject string) bool {
 	if !strings.Contains(pattern, "*") {
 		return pattern == subject
 	}
-	norm := strings.ReplaceAll(pattern, "**", "*")
-	ok, err := path.Match(norm, subject)
+	if strings.Contains(pattern, "**") {
+		return matchPath(pattern, subject)
+	}
+	ok, err := path.Match(pattern, subject)
+	return err == nil && ok
+}
+
+// matchCommand matches a shell command against a rule pattern. A command line
+// is not a path: its arguments routinely contain '/', so a trailing '*' is a
+// prefix over the whole command and an `rm *` deny still governs
+// `rm -rf /tmp/x`. Without that, every shell rule written for a command taking
+// a path argument silently stopped applying.
+func matchCommand(pattern, subject string) bool {
+	if !strings.Contains(pattern, "*") {
+		return pattern == subject
+	}
+	if strings.Contains(pattern, "**") {
+		return matchPath(pattern, subject)
+	}
+	ok, err := path.Match(pattern, subject)
 	if err != nil {
 		return false
 	}
 	if ok {
 		return true
 	}
-	if strings.HasSuffix(norm, "*") {
-		prefix := strings.TrimSuffix(norm, "*")
-		return strings.HasPrefix(subject, prefix)
+	if strings.HasSuffix(pattern, "*") {
+		return strings.HasPrefix(subject, strings.TrimSuffix(pattern, "*"))
 	}
 	return false
 }
@@ -109,7 +151,7 @@ func Evaluate(rules []Rule, permissionName, subject string) (Action, bool) {
 		if !permissionMatches(r.Permission, permissionName) {
 			continue
 		}
-		if Matches(r.Pattern, subject) {
+		if MatchSubject(permissionName, r.Pattern, subject) {
 			matched = r.Action
 			found = true
 		}
@@ -127,12 +169,21 @@ func permissionMatches(rulePermission, toolPermission string) bool {
 	if rulePermission == toolPermission {
 		return true
 	}
-	if rulePermission == "shell" && (toolPermission == "shell.run" || toolPermission == "test.run") {
+	// A rule written for either face of the shell tool governs the normalized
+	// "shell" permission the policy engine evaluates. Without this a
+	// `deny shell.run "rm *"` rule never applied: shell.run and test.run are
+	// evaluated as "shell", so the rule's permission named nothing that was
+	// ever checked.
+	if isShellPermission(rulePermission) && toolPermission == "shell" {
+		return true
+	}
+	if rulePermission == "shell" && isShellPermission(toolPermission) {
 		return true
 	}
 	// Legacy alias: rules written for the retired model-facing
-	// file.write_patch tool keep governing its successor.
-	if rulePermission == "file.write_patch" && toolPermission == "file.edit" {
+	// file.write_patch tool keep governing its successor, in either direction.
+	if (rulePermission == "file.write_patch" && toolPermission == "file.edit") ||
+		(rulePermission == "file.edit" && toolPermission == "file.write_patch") {
 		return true
 	}
 	if strings.HasSuffix(rulePermission, ".*") {

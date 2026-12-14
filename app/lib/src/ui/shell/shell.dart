@@ -519,10 +519,21 @@ class _ShellState extends State<Shell> {
   ///
   /// The screen above hears the change as well: the audit and usage figures it
   /// reads are scoped to the hosts this switcher names (remote-studio F06).
+  ///
+  /// A per-host place that pins a host of its own — the Overview's setup card,
+  /// a composer's "Set up a model" — reads that host ahead of the switcher
+  /// ([_hostPlace]), so choosing another one here moves the place with it.
+  /// Without that the switcher would draw a host the page ignores until the
+  /// person navigated away. A place that pins none keeps reading the scope:
+  /// the switcher narrows what it shows, and does not rewrite the address.
   void _setHost(String? host) {
+    final place = widget.place;
     _leave(() {
       setState(() => _host = host);
       widget.onHostScope?.call(host);
+      if (_perHost.contains(place.kind) && place.host != null) {
+        if (place.host != host) widget.onSelect(place.withHost(host));
+      }
     });
   }
 
@@ -658,7 +669,12 @@ class _ShellState extends State<Shell> {
     // No host is known only while the fleet lists none, and that is a fleet
     // state of its own (§7): the place is drawn as it was before the scope
     // reached it, without a switcher over an empty list.
-    final host = placeHost(widget.hosts, _host);
+    //
+    // A place that names its host reads that host ahead of the switcher: the
+    // Overview's setup card and a composer's "Set up a model" link both name
+    // the host whose provider is missing, and a link into the wrong host's
+    // Connections fixes nothing.
+    final host = placeHost(widget.hosts, widget.place.host ?? _host);
     if (host == null) return null;
     // A builder that answers nothing for this host leaves the place to the
     // content builder, which is what drew it before the scope reached it.
@@ -804,6 +820,66 @@ StateKind? fleetStateKind({
   }
   if (hosts.any((host) => !host.live)) return StateKind.stale;
   return null;
+}
+
+/// The Floor's state and the words that go with it, from what the fleet says
+/// ([fleet], [fleetFailure]) and what the factory's own list read said.
+///
+/// Orders that were read stay on screen: a failed refresh over them is `stale`,
+/// so the data is kept and marked, never wiped. A first read that failed has no
+/// orders to keep, and says so as one `error` with its sentence. It is never
+/// `empty` and never `stale`, because the floor was not found empty: it was not
+/// read, and a stale mark with nothing under it claims data that was never
+/// there.
+///
+/// A [factory] of null is a Floor with no factory list to read, or a fleet not
+/// read yet: the fleet's own answer stands.
+(StateKind?, String?) floorStateKind({
+  required StateKind? fleet,
+  required String? fleetFailure,
+  required FactoryStore? factory,
+  required List<HostView> hosts,
+  required bool hasOrders,
+}) {
+  if (factory == null || hosts.isEmpty) return (fleet, fleetFailure);
+  final refused = hosts.where((host) => host.refused).firstOrNull;
+  if (!hasOrders && fleet == StateKind.unauthorized) {
+    return (fleet, refused?.name);
+  }
+  final failure = hosts
+      .map((host) => factory.failure(host.name))
+      .nonNulls
+      .firstOrNull;
+  if (hasOrders) {
+    // A host can answer the order list before its fleet stream connects.
+    if (failure != null ||
+        hosts.any((host) => !host.live && host.reach.name != 'connecting')) {
+      return (StateKind.stale, failure);
+    }
+    return (null, null);
+  }
+  if (hosts.any(
+    (host) =>
+        !host.refused &&
+        !factory.loaded(host.name) &&
+        factory.failure(host.name) == null,
+  )) {
+    return (StateKind.loading, null);
+  }
+  if (failure != null) {
+    if (hosts.any((host) => factory.loaded(host.name))) {
+      // Read before and empty, and the refresh failed: what was read stands.
+      return (StateKind.stale, failure);
+    }
+    // Nothing was ever read. A host the fleet knows is away says so as such;
+    // anything else is the read's own failure, as an error.
+    final away = fleet == StateKind.unavailable;
+    return (away ? fleet : StateKind.error, failure);
+  }
+  if (hosts.every((host) => host.live || host.reach.name == 'connecting')) {
+    return (null, null);
+  }
+  return (fleet, null);
 }
 
 /// What a queue read that failed before anything was read says, in the design
@@ -1301,6 +1377,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         drafts: draftsNow(),
         approve: queue.approveTogether,
         initialSubmission: submissionID,
+        // A submission that went wrong together is thrown away together
+        // (factory-authoring 1 §4.3): the same all-or-nothing request the item
+        // page's own action sends, and the Floor says how many went. A refusal
+        // is rethrown to the sheet, which keeps the drafts and shows why.
+        onDiscard: (ids, reason) async {
+          final ended = await factory.discardMany(host, ids, reason: reason);
+          if (!mounted || ended.isEmpty) return;
+          setState(() {
+            _notice = ended.length == 1
+                ? 'Discarded 1 draft'
+                : 'Discarded ${ended.length} drafts';
+          });
+        },
         // The edges sheet answers ids; a row shows the titles, so the draft
         // comes back with its edges in the words the list reads.
         onEditEdges: (id) async {
@@ -1697,6 +1786,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           _place.kind != PlaceKind.settings) {
         _beforeSettings = _place;
       }
+      // A place that is built per host reads the host it names, which
+      // `_hostPlace` resolves ahead of the switcher's own choice, so the
+      // Overview's setup card and a "Set up a model" link open the host they
+      // name.
       _place = next;
     });
     _writeAddress(next);
@@ -2077,6 +2170,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               ? null
               : () => unawaited(_editEdges(thread.host, thread.id)),
           backlog: widget.backlogFor,
+          // The item is in no list once it is discarded, so the page gives way
+          // to the Floor and says how many drafts went with it.
+          onDiscarded: (count) {
+            navigation.go(const Place.floor());
+            setState(() {
+              _notice = count == 1
+                  ? 'Discarded 1 draft'
+                  : 'Discarded $count drafts';
+            });
+          },
         );
       }
       if (build != null && thread != null) {
@@ -2571,6 +2674,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     },
     onWorkItem: (host, root, prompt) =>
         _openNewWorkItem(navigation, host, root, prompt),
+    onSetUpModel: (host) => navigation.go(
+      Place(PlaceKind.settings, section: 'connections', host: host),
+    ),
     onOpenDraft: (host, root, draft) => _openNewWorkItem(
       navigation,
       host,
@@ -2758,44 +2864,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       anyAgents: store.agents(host: hostFilter).isNotEmpty,
       hosts: hosts,
     );
-    final factory = widget.factory;
-    if (factory == null || !_read || hosts.isEmpty) return (fleet, _failure);
-    final refused = hosts.where((host) => host.refused).firstOrNull;
-    if (!hasOrders && fleet == StateKind.unauthorized) {
-      return (fleet, refused?.name);
-    }
-    final failure = hosts
-        .map((host) => factory.failure(host.name))
-        .nonNulls
-        .firstOrNull;
-    if (hasOrders) {
-      // A host can answer the order list before its fleet stream connects.
-      if (failure != null ||
-          hosts.any((host) => !host.live && host.reach.name != 'connecting')) {
-        return (StateKind.stale, failure);
-      }
-      return (null, null);
-    }
-    if (hosts.any(
-      (host) =>
-          !host.refused &&
-          !factory.loaded(host.name) &&
-          factory.failure(host.name) == null,
-    )) {
-      return (StateKind.loading, null);
-    }
-    if (failure != null) {
-      return (
-        hosts.any((host) => factory.loaded(host.name))
-            ? StateKind.stale
-            : fleet ?? StateKind.error,
-        failure,
-      );
-    }
-    if (hosts.every((host) => host.live || host.reach.name == 'connecting')) {
-      return (null, null);
-    }
-    return (fleet, null);
+    return floorStateKind(
+      fleet: fleet,
+      fleetFailure: _failure,
+      factory: _read ? widget.factory : null,
+      hosts: hosts,
+      hasOrders: hasOrders,
+    );
   }
 
   Widget _buildFloor(PlaceNavigation navigation) {
@@ -3284,6 +3359,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             project: project,
             host: host,
             inSheet: true,
+            // A host that cannot run a model is one step from being able to:
+            // the link closes this sheet and opens Connections on the host the
+            // order would start on, which is the one whose provider is missing
+            // — Settings' own first section is Hosts, which fixes nothing here.
+            onSetUpModel: () {
+              Navigator.of(context).maybePop();
+              _go(
+                Place(
+                  PlaceKind.settings,
+                  section: 'connections',
+                  host: composerModel.host,
+                ),
+              );
+            },
             onStarted: (agentId) {
               Navigator.of(context).maybePop();
               final targetHost = composerModel.host;
@@ -3358,6 +3447,7 @@ class _ComposerPlace extends StatefulWidget {
     this.onWorkItem,
     this.onOpenDraft,
     this.onOpenProject,
+    this.onSetUpModel,
   });
 
   final String host;
@@ -3388,6 +3478,11 @@ class _ComposerPlace extends StatefulWidget {
   final Future<void> Function(String host, String project, WorkingDraft draft)?
   onOpenDraft;
   final void Function(String host, String project)? onOpenProject;
+
+  /// Opens the place that finishes what the host still needs — Connections,
+  /// for a model — on the host the composer would start on. Null leaves the
+  /// link off.
+  final void Function(String host)? onSetUpModel;
 
   @override
   State<_ComposerPlace> createState() => _ComposerPlaceState();
@@ -3528,6 +3623,10 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
     onStarted: (agentId) =>
         widget.onStarted?.call(_model.host, _project, agentId),
     onWorkItem: (prompt) => unawaited(_openWorkItem(prompt)),
+    // The host the chips name now, which is the one Start would run on.
+    onSetUpModel: widget.onSetUpModel == null
+        ? null
+        : () => widget.onSetUpModel!(_model.host),
   );
 }
 
@@ -4244,6 +4343,7 @@ class _WorkItemPlace extends StatefulWidget {
     this.readModels,
     this.onSetEdges,
     this.backlog,
+    this.onDiscarded,
   });
 
   final model.ThreadRef thread;
@@ -4257,6 +4357,12 @@ class _WorkItemPlace extends StatefulWidget {
   /// Builds the item's project's backlog (queue spec §6.4). Null leaves a
   /// finding as a fact, with no action that could only fail.
   final BacklogModel Function(String host, String root)? backlog;
+
+  /// What a finished discard does next: the shell leaves the item's page for
+  /// the Floor and says how many drafts went (factory-authoring 1 §4.3). The
+  /// item's own widget cannot navigate — the place and the notice are the
+  /// page's — so the count is handed out and the page takes it from there.
+  final void Function(int count)? onDiscarded;
 
   /// Reads PLACEHOLDER, once, when the screen opens:
   /// what a retry may route the implementer to. Null leaves the current
@@ -4438,6 +4544,12 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+      // The files this draft was built from, re-read at the refs it recorded
+      // (factory-authoring 4 D2). Only a draft with a recorded source offers it,
+      // which the tab decides from the item it draws.
+      onRefreshSources: item.state == 'draft'
+          ? () => store.refreshSources(host, item.id)
+          : null,
       // A review finding can be sent to the item's project backlog (queue spec
       // §6.4). Null when the host wired no backlog: the finding stays a fact.
       onAddToBacklog: switch (_backlogFor(host, item.projectRoot)) {
@@ -4490,6 +4602,18 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       // pull request, so its words belong beside the reason the person kept.
       onAdoptHead: (reason) =>
           store.adoptHead(host, item.id, view.decisionID, reason),
+      // A stop's refusal is the bridge's own answer too — the worker is in the
+      // middle of a turn — so it is thrown to the card that sent it.
+      onStopWorker: () => store.stopWorker(host, item.id, view.decisionID),
+      // A delivery choice's refusal is the bridge's own answer too: it is
+      // thrown to the card or the sheet that sent it, which keeps the brief.
+      onDeliveryChoice: (choice, brief) => store.deliveryChoice(
+        host,
+        item.id,
+        view.decisionID,
+        choice,
+        brief: brief,
+      ),
       onRetryWork: (choice) => _command(
         () => store.retry(
           host,
@@ -4511,6 +4635,18 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onMergeAndComplete: () => _merge(host, item.id),
       onReopen: () => _command(() => store.reopen(host, item.id)),
       onStop: () => _command(() => store.stopItem(host, item.id)),
+      // A discard ends the draft and everything that needs it in one request,
+      // then leaves for the Floor: the item is in no list any more, so its own
+      // page is the one place it cannot stay (factory-authoring 1 §4.3).
+      onDiscard: (ids, reason) => _discard(host, item.id, ids, reason),
+      dependents: [
+        for (final each in store.liveDependentsOf(host, {item.id}))
+          (
+            id: each.id,
+            title: each.title.trim().isEmpty ? each.id : each.title.trim(),
+            isDraft: each.state == 'draft',
+          ),
+      ],
       pullActionsFor: widget.pulls == null
           ? null
           : (context, pull) =>
@@ -4561,6 +4697,32 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// store, so nothing the surface assembled can be merged (F6 decision 5).
   Future<void> _merge(String host, String id) async {
     await _command(() => widget.factory.mergeAndComplete(host, id));
+  }
+
+  /// Discards [ids] and reports how many went (factory-authoring 1 §4.3). One
+  /// item is the single-item command; more than one is the all-or-nothing
+  /// request, because a chain that needs each other only goes together.
+  ///
+  /// The page navigates and says how many, through [onDiscarded]: the place
+  /// and the notice belong to the shell, not to the item's own widget.
+  Future<void> _discard(
+    String host,
+    String id,
+    List<String> ids,
+    String reason,
+  ) async {
+    try {
+      if (ids.length == 1) {
+        await widget.factory.discard(host, id, reason: reason);
+      } else {
+        await widget.factory.discardMany(host, ids, reason: reason);
+      }
+      if (!mounted) return;
+      setState(() => _error = null);
+      widget.onDiscarded?.call(ids.length);
+    } catch (error) {
+      if (mounted) setState(() => _error = describeFailure(error));
+    }
   }
 
   /// The item until the store has it: loading while the first read is in
@@ -5114,6 +5276,18 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       onAdoptHead: store == null
           ? null
           : (reason) => store.adoptHead(host, item.id, view.decisionID, reason),
+      onStopWorker: store == null
+          ? null
+          : () => store.stopWorker(host, item.id, view.decisionID),
+      onDeliveryChoice: store == null
+          ? null
+          : (choice, brief) => store.deliveryChoice(
+              host,
+              item.id,
+              view.decisionID,
+              choice,
+              brief: brief,
+            ),
       onRetryWork: store == null
           ? null
           : (choice) => _command(

@@ -25,6 +25,18 @@ func mcpToolDefinitions() []map[string]any {
 	return append(fleetMCPToolDefinitions(), factoryMCPToolDefinitions()...)
 }
 
+// mcpToolDefinitionsFor returns the tools this principal is offered: the fleet
+// tools, unchanged, then the factory tools its capabilities allow on at least
+// one of its projects.
+//
+// Filtering is presentation only (factory-manager design D8, decision 5). Every
+// call is still authorised by the same authorizer, so this changes what a
+// caller is shown and never what it may do: an unlisted tool is refused exactly
+// as it always was.
+func mcpToolDefinitionsFor(p mcpPrincipal, auth *factoryMCPAuthorizer) []map[string]any {
+	return append(fleetMCPToolDefinitions(), factoryToolsFor(p, auth)...)
+}
+
 // fleetMCPToolDefinitions returns the six fleet tools. Their names and result
 // shapes are the ones MCP clients already depend on, so nothing here moves
 // when a tool is added beside them.

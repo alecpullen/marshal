@@ -12,6 +12,45 @@ import '../kit/kit.dart';
 import 'floor_inspector.dart';
 import 'floor_queue.dart';
 
+typedef _CardId = (String host, String itemId);
+typedef _CardView = ({
+  String code,
+  String project,
+  String title,
+  Status status,
+  int doneSteps,
+  int totalSteps,
+  String progressLabel,
+  String summaryLabel,
+  Status? summaryStatus,
+  bool selected,
+  bool openSheet,
+});
+
+typedef _BayVariant = ({
+  bool emptyOnly,
+  bool openSheet,
+  bool isWide,
+  bool isMedium,
+});
+typedef _BayCacheEntry = ({
+  String ordinal,
+  String label,
+  int count,
+  bool emptyOnly,
+  bool openSheet,
+  List<OrderCard> children,
+  PipelineBay bay,
+});
+
+bool _sameCards(List<OrderCard> a, List<OrderCard> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!identical(a[i], b[i])) return false;
+  }
+  return true;
+}
+
 /// The responsive Factory Floor control plane screen (factory-floor.md §3–§4).
 class FloorScreen extends StatefulWidget {
   const FloorScreen({
@@ -117,7 +156,94 @@ class _FloorScreenState extends State<FloorScreen> {
   /// rebuilds a live floor makes, and for as long as the Floor is shown.
   late final _openChildren = <String>{...widget.openChildren};
 
+  /// The card built for each visible order, keyed by host and item id rather
+  /// than by station: an update that leaves a card's view alone keeps the
+  /// instance, while a move between stations carries it to the new bay.
+  final Map<_CardId, ({_CardView view, OrderCard widget})> _cards = {};
+
+  /// One bay per station, cached by its ordered card widgets and header
+  /// inputs: a rebuild of the shell must not replace a station whose work,
+  /// count and layout did not change. Five stations bound the map.
+  final Map<Stage, _BayCacheEntry> _bays = {};
+  _BayVariant? _bayVariant;
+
+  void _syncBayVariant(_BayVariant variant) {
+    if (_bayVariant == variant) return;
+    _bayVariant = variant;
+    _bays.clear();
+  }
+
   static String _openKey(String host, String agentId) => '$host/$agentId';
+
+  _CardId _cardIdOf(FloorOrderSummary order) => (order.host, order.item.id);
+
+  List<_CardId> _visibleCardIds(FloorModel model) => [
+    for (final orders in model.byStage.values)
+      for (final order in orders) _cardIdOf(order),
+  ];
+
+  void _retainCards(Iterable<_CardId> ids) {
+    final visible = ids.toSet();
+    _cards.removeWhere((id, _) => !visible.contains(id));
+  }
+
+  _CardView _cardViewOf(
+    FloorModel model,
+    FloorOrderSummary order, {
+    required bool openSheet,
+  }) {
+    final selected =
+        model.selectedOrder != null &&
+        model.selectedOrder!.host == order.host &&
+        model.selectedOrder!.item.id == order.item.id;
+    return (
+      code: order.code,
+      // The owner is part of the card's identity, not decoration
+      // (remote-studio F06): two daemons can hold work whose project
+      // roots read the same, and a decision card must say which one it
+      // is asking about.
+      project: '${order.projectName} · ${order.host}',
+      title: order.item.title.trim().isEmpty
+          ? order.item.id
+          : order.item.title.trim(),
+      status: _status(order.status),
+      doneSteps: order.doneSteps,
+      totalSteps: order.totalSteps,
+      progressLabel: order.progressLabel,
+      summaryLabel: order.summaryLabel,
+      summaryStatus: _status(order.summaryStatus),
+      selected: selected,
+      openSheet: openSheet,
+    );
+  }
+
+  OrderCard _buildOrderCard(_CardId id, _CardView view) => OrderCard(
+    key: ValueKey<_CardId>(id),
+    code: view.code,
+    project: view.project,
+    title: view.title,
+    status: view.status,
+    doneSteps: view.doneSteps,
+    totalSteps: view.totalSteps,
+    progressLabel: view.progressLabel,
+    summaryLabel: view.summaryLabel,
+    summaryStatus: view.summaryStatus,
+    selected: view.selected,
+    onTap: () => _selectCardById(id, openSheet: view.openSheet),
+  );
+
+  /// A card's tap names the order it showed, but the order itself is read from
+  /// the floor as it is now: an update that left the card looking the same
+  /// must not tap an obsolete summary or open another host's order by mistake.
+  void _selectCardById(_CardId id, {required bool openSheet}) {
+    for (final orders in widget.model.byStage.values) {
+      for (final order in orders) {
+        if (_cardIdOf(order) != id) continue;
+        _selectOrder(order, openSheet: openSheet);
+        return;
+      }
+    }
+  }
 
   /// What the floor draws now, for the sheet an order opens: a sheet lives in
   /// the navigator's overlay, outside this screen's subtree, so it cannot
@@ -132,6 +258,12 @@ class _FloorScreenState extends State<FloorScreen> {
   @override
   void didUpdateWidget(FloorScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      _retainCards([
+        for (final orders in widget.model.byStage.values)
+          for (final order in orders) _cardIdOf(order),
+      ]);
+    }
     if (!identical(oldWidget.model, widget.model) ||
         oldWidget.now != widget.now) {
       _publishView();
@@ -154,6 +286,9 @@ class _FloorScreenState extends State<FloorScreen> {
 
   @override
   void dispose() {
+    _cards.clear();
+    _bays.clear();
+    _bayVariant = null;
     _view.dispose();
     super.dispose();
   }
@@ -162,6 +297,15 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget build(BuildContext context) {
     final model = widget.model;
     final state = widget.state;
+    if (state == StateKind.loading ||
+        state == StateKind.error ||
+        state == StateKind.unavailable ||
+        state == StateKind.unauthorized ||
+        state == StateKind.planned) {
+      _cards.clear();
+      _bays.clear();
+      _bayVariant = null;
+    }
 
     return Surface.flush(
       level: SurfaceLevel.bg,
@@ -177,9 +321,22 @@ class _FloorScreenState extends State<FloorScreen> {
               state == StateKind.empty ||
               (state == null && model.allOrders.isEmpty);
 
+          // A read that gave no orders to count has no attention line to
+          // give: "Nothing on the floor" would claim the floor was read and
+          // found empty, beside a message saying it could not be read.
+          final unread = _isUnread(state);
           final bar = isNarrow
-              ? _narrowStatusStrip(context, model, showPrimaryAction: !isEmpty)
-              : _telemetryBar(model, showPrimaryAction: !isEmpty);
+              ? _narrowStatusStrip(
+                  context,
+                  model,
+                  showPrimaryAction: !isEmpty,
+                  showAttention: !unread,
+                )
+              : _telemetryBar(
+                  model,
+                  showPrimaryAction: !isEmpty,
+                  showAttention: !unread,
+                );
 
           if (state == StateKind.loading ||
               state == StateKind.error ||
@@ -223,10 +380,17 @@ class _FloorScreenState extends State<FloorScreen> {
                 ],
               );
             }
-            final emptyBayLayout = _bayLayout(
-              _pipelineBays(model, emptyOnly: true),
+            final bayVariant = (
+              emptyOnly: true,
+              openSheet: false,
               isWide: isWide,
               isMedium: isMedium,
+            );
+            final emptyBayLayout = _bayLayout(
+              _pipelineBays(model, emptyOnly: true, variant: bayVariant),
+              isWide: isWide,
+              isMedium: isMedium,
+              variant: bayVariant,
             );
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -271,11 +435,22 @@ class _FloorScreenState extends State<FloorScreen> {
             );
           }
 
-          final bays = _pipelineBays(model, openSheet: !isWide);
+          final bayVariant = (
+            emptyOnly: false,
+            openSheet: !isWide,
+            isWide: isWide,
+            isMedium: isMedium,
+          );
+          final bays = _pipelineBays(
+            model,
+            openSheet: !isWide,
+            variant: bayVariant,
+          );
           final bayLayout = _bayLayout(
             bays,
             isWide: isWide,
             isMedium: isMedium,
+            variant: bayVariant,
           );
 
           final rack = _workerRack(model, openSheet: !isWide);
@@ -542,9 +717,20 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
+  /// Whether [state] says the orders were not read: loading, an error, an
+  /// unreachable or refusing host, or a floor not built. The orders in the
+  /// model then say nothing about the floor, so nothing counts them.
+  static bool _isUnread(StateKind? state) =>
+      state == StateKind.loading ||
+      state == StateKind.error ||
+      state == StateKind.unavailable ||
+      state == StateKind.unauthorized ||
+      state == StateKind.planned;
+
   TelemetryBar _telemetryBar(
     FloorModel model, {
     required bool showPrimaryAction,
+    bool showAttention = true,
   }) {
     final spend = model.spend;
     final spendLabel = spend != null
@@ -562,7 +748,7 @@ class _FloorScreenState extends State<FloorScreen> {
 
     return TelemetryBar(
       title: 'Factory floor',
-      subtitle: attentionLine(model.allOrders),
+      subtitle: showAttention ? attentionLine(model.allOrders) : null,
       hosts: [
         for (final h in model.hosts)
           HostChip(
@@ -720,6 +906,7 @@ class _FloorScreenState extends State<FloorScreen> {
     BuildContext context,
     FloorModel model, {
     required bool showPrimaryAction,
+    bool showAttention = true,
   }) {
     final e = Ember.of(context);
     final filterMenu = _filterMenu(model);
@@ -727,17 +914,18 @@ class _FloorScreenState extends State<FloorScreen> {
     final summary = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Flexible(
-          child: Text(
-            attentionLine(model.allOrders),
-            // At 390 the line is four counts wide: it wraps rather than
-            // ellipsizing, because a count cut off ("1 queu…") is exactly the
-            // attention the line exists to give (legibility D10).
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: e.monoSmall.tint(e.muted),
+        if (showAttention)
+          Flexible(
+            child: Text(
+              attentionLine(model.allOrders),
+              // At 390 the line is four counts wide: it wraps rather than
+              // ellipsizing, because a count cut off ("1 queu…") is exactly
+              // the attention the line exists to give (legibility D10).
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: e.monoSmall.tint(e.muted),
+            ),
           ),
-        ),
       ],
     );
     // The controls the wide bar keeps in its row: the host whose orders show
@@ -872,7 +1060,9 @@ class _FloorScreenState extends State<FloorScreen> {
     List<PipelineBay> bays, {
     required bool isWide,
     required bool isMedium,
+    required _BayVariant variant,
   }) {
+    _syncBayVariant(variant);
     if (isWide) {
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -922,7 +1112,9 @@ class _FloorScreenState extends State<FloorScreen> {
     FloorModel model, {
     bool emptyOnly = false,
     bool openSheet = false,
+    required _BayVariant variant,
   }) {
+    _syncBayVariant(variant);
     const stations = [
       (Stage.plan, '01', 'Plan'),
       (Stage.implement, '02', 'Implement'),
@@ -930,6 +1122,11 @@ class _FloorScreenState extends State<FloorScreen> {
       (Stage.review, '04', 'Review'),
       (Stage.ready, '05', 'Ready'),
     ];
+    if (emptyOnly) {
+      _cards.clear();
+    } else {
+      _retainCards(_visibleCardIds(model));
+    }
     return [
       for (final (stage, ordinal, label) in stations)
         _bayFor(
@@ -954,35 +1151,45 @@ class _FloorScreenState extends State<FloorScreen> {
     final orders = emptyOnly
         ? const <FloorOrderSummary>[]
         : (model.byStage[stage] ?? const <FloorOrderSummary>[]);
-    return PipelineBay(
+    final children = <OrderCard>[];
+    for (final order in orders) {
+      final id = _cardIdOf(order);
+      final view = _cardViewOf(model, order, openSheet: openSheet);
+      final cached = _cards[id];
+      final card = cached != null && cached.view == view
+          ? cached.widget
+          : _buildOrderCard(id, view);
+      if (cached == null || cached.view != view) {
+        _cards[id] = (view: view, widget: card);
+      }
+      children.add(card);
+    }
+    final cachedBay = _bays[stage];
+    if (cachedBay != null &&
+        cachedBay.ordinal == ordinal &&
+        cachedBay.label == label &&
+        cachedBay.count == orders.length &&
+        cachedBay.emptyOnly == emptyOnly &&
+        cachedBay.openSheet == openSheet &&
+        _sameCards(cachedBay.children, children)) {
+      return cachedBay.bay;
+    }
+    final bay = PipelineBay(
       ordinal: ordinal,
       label: label,
       count: orders.length,
-      children: [
-        for (final order in orders)
-          OrderCard(
-            code: order.code,
-            // The owner is part of the card's identity, not decoration
-            // (remote-studio F06): two daemons can hold work whose project
-            // roots read the same, and a decision card must say which one it
-            // is asking about.
-            project: '${order.projectName} · ${order.host}',
-            title: order.item.title.trim().isEmpty
-                ? order.item.id
-                : order.item.title.trim(),
-            status: _status(order.status),
-            doneSteps: order.doneSteps,
-            totalSteps: order.totalSteps,
-            progressLabel: order.progressLabel,
-            summaryLabel: order.summaryLabel,
-            summaryStatus: _status(order.summaryStatus),
-            selected:
-                model.selectedOrder?.item.id == order.item.id &&
-                model.selectedOrder?.host == order.host,
-            onTap: () => _selectOrder(order, openSheet: openSheet),
-          ),
-      ],
+      children: children,
     );
+    _bays[stage] = (
+      ordinal: ordinal,
+      label: label,
+      count: orders.length,
+      emptyOnly: emptyOnly,
+      openSheet: openSheet,
+      children: children,
+      bay: bay,
+    );
+    return bay;
   }
 
   /// Selects [order]. Where the inspector is not docked (medium and narrow,

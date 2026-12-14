@@ -46,10 +46,13 @@ All read from `main` at `47c62b8a`. Nothing was run.
    turn is idle, ends the session's work, stops the runtime and releases the
    slot; the saved session survives, and a parked implementer is resumed
    (`resume`) before it works again. The implementer parks after each publish,
-   before CI; the reviewer is spawned only after that and parks after its
-   review. So an item has at most one live worker, and none while its CI runs
-   or once it is ready. The one idle state that keeps a slot is waiting on the
-   person: a question, or a failed worker.
+   and the reviewer is spawned on the head it pushed at once — while that
+   head's checks are still running — and parks after its review. A repair round
+   starts only once both the review and the checks have reported, and carries
+   both. So an item has at most one live worker: the implementer's during its
+   turn, then the reviewer's beside the checks, and none once it is ready. The
+   one idle state that keeps a slot is waiting on the person: a question, or a
+   failed worker.
 6. **Merging is the person's, and batches are ordered.** The completion surface
    merges one PR or an ordered batch, rechecking each PR's head and base before
    each merge, and stops at the first surprise.
@@ -92,7 +95,9 @@ All read from `main` at `47c62b8a`. Nothing was run.
    client with the `backlog` capability may add, edit, drop and reopen entries,
    but not delete them. One that may already create drafts may start an entry by
    creating a draft that names it. A reviewer's `nit` or `should-fix` finding can
-   be sent to the backlog from the item page in one action.
+   be sent to the backlog from the item page in one action, and the bridge files
+   the nits and the findings a person accepted itself
+   (`docs/factory-backlog/design.md`).
 6. **The backlog is ranked by hand**, by dragging, per project. A new entry
    goes to the bottom.
 

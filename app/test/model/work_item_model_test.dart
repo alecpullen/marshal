@@ -24,6 +24,10 @@ void main() {
       'stopping': (Stage.plan, ThreadStatus.running, 'Stopping'),
       'stopped': (Stage.plan, ThreadStatus.idle, 'Stopped'),
       'closed': (Stage.plan, ThreadStatus.idle, 'Closed'),
+      // A draft thrown away before it was approved: terminal, at the end
+      // stage, and idle because nothing will run for it (factory-authoring 1
+      // D1).
+      'discarded': (Stage.plan, ThreadStatus.idle, 'Discarded'),
     };
     for (final MapEntry(key: state, value: want) in table.entries) {
       final item = factoryItem(state: state);
@@ -223,6 +227,33 @@ void main() {
           'previous worker agent-1 stopped: done',
         ).text,
         'You said the worker had stopped',
+      );
+    });
+
+    test('a provider limit says which provider stopped which turn', () {
+      final entry = entryOf(
+        'provider_limited',
+        'provider "ollama-cloud" limited the review turn, so the factory '
+            'paused the provider until 2026-12-14T01:10:00Z and sends the '
+            'turn again then: HTTP 429: weekly usage limit',
+      );
+      expect(
+        entry.text,
+        startsWith(
+          'Ollama Cloud’s limit stopped the review '
+          'turn; the factory sends the turn again at ',
+        ),
+      );
+      expect(entry.text, isNot(contains('provider "')));
+      expect(entry.detail, contains('HTTP 429'));
+      expect(
+        entryOf(
+          'provider_limit_settled',
+          'provider "ollama-cloud" refused the implement turn with a limit, '
+              'so the turn ended without an outcome to confirm',
+        ).text,
+        'Ollama Cloud had refused the implement turn with a limit; it is sent '
+        'again',
       );
     });
 
@@ -518,6 +549,50 @@ void main() {
     ], reason: 'a recovery is read again or attested, never retried');
   });
 
+  test('a live runtime is stopped by the factory, not attested away', () {
+    final item = factoryItem(
+      state: 'recovering',
+      decision: decisionOf('recovery'),
+      workers: [factoryWorker(agentId: 'agent-1')],
+    );
+    final live = asksOf(
+      'local',
+      item,
+      status: FactoryItemStatus(
+        itemID: 'item-1',
+        retryNeedsRounds: false,
+        unpushed: 0,
+        unpushedKnown: false,
+        observedAt: '2026-11-17T09:45:00Z',
+        waitingSince: '2026-11-17T09:45:00Z',
+        actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
+      ),
+    ).single;
+    // The attestation is refused while a runtime is live, so it is not drawn
+    // beside the action that stops the runtime first.
+    expect(live.actions, [
+      const AskAction(checkAgainLabel, primary: true),
+      const AskAction(stopWorkerLabel),
+    ]);
+    final gone = asksOf(
+      'local',
+      item,
+      status: FactoryItemStatus(
+        itemID: 'item-1',
+        retryNeedsRounds: false,
+        unpushed: 0,
+        unpushedKnown: false,
+        observedAt: '2026-11-17T09:45:00Z',
+        waitingSince: '2026-11-17T09:45:00Z',
+        actions: const ['retry', 'stop', 'reconcile', 'recover'],
+      ),
+    ).single;
+    expect(gone.actions, [
+      const AskAction(checkAgainLabel, primary: true),
+      const AskAction(workerStoppedLabel),
+    ], reason: 'with no runtime the attestation stands on its own');
+  });
+
   test('an attestation is offered only where a worker is named', () {
     final ask = asksOf(
       'local',
@@ -528,7 +603,7 @@ void main() {
     ], reason: 'nothing names the worker a person would attest to');
   });
 
-  test('a delivery choice is stated, and the Studio cannot answer it', () {
+  test('a delivery choice offers its three answers, finish first', () {
     final ask = asksOf(
       'local',
       factoryItem(
@@ -538,13 +613,14 @@ void main() {
     ).single;
     expect(ask.kind, AskKind.recovery);
     expect(ask.title, deliveryAskTitle);
-    expect(ask.actions, isEmpty, reason: 'no command answers one yet');
-    expect(
-      ask.body,
-      'the plan names two\n\n$cannotAnswerYet',
-      reason: 'the Studio says its own part in its own paragraph',
-    );
-    expect(ask.body, endsWith(cannotAnswerYet));
+    expect(ask.actions, [
+      const AskAction(finishHereLabel, primary: true),
+      const AskAction(newPullRequestLabel),
+      const AskAction(handOverLabel),
+    ], reason: 'finish is the one primary: it changes nothing on the forge');
+    // The bridge's own sentence is the whole body: the Studio adds nothing.
+    expect(ask.body, 'the plan names two');
+    expect(ask.body, isNot(contains('cannot answer')));
   });
 
   test('a failure is offered a retry, and never an answer', () {
@@ -592,21 +668,25 @@ void main() {
     String cause = '',
     String next = '',
     int nextRound = 0,
+    int continuing = 0,
     bool retryNeedsRounds = false,
     int unpushed = 0,
     bool unpushedKnown = false,
     String mergeable = '',
     FactoryWorkerStatus? worker,
+    List<String>? actions,
   }) => FactoryItemStatus(
     itemID: id,
     cause: cause,
     next: next,
     nextRound: nextRound,
+    continuing: continuing,
     retryNeedsRounds: retryNeedsRounds,
     unpushed: unpushed,
     unpushedKnown: unpushedKnown,
     mergeable: mergeable,
     worker: worker,
+    actions: actions,
     observedAt: '2026-11-17T09:45:00Z',
     waitingSince: '2026-11-17T09:45:00Z',
   );
@@ -692,6 +772,35 @@ void main() {
       );
       expect(rows[3].description, 'The implementer');
       expect(rows[3].value, 'parked');
+    });
+
+    test('a continuation says how much of the plan is left', () {
+      final item = factoryItem(effects: [effectOf(status: 'dispatched')]);
+      final rows = nowOf(
+        item,
+        statusOf(next: 'implement', nextRound: 2, continuing: 2),
+        now,
+      );
+
+      final row = rows.singleWhere((each) => each.name == 'Continuing');
+      expect(
+        row.description,
+        'continuing: 2 items left',
+        reason: 'a hand-back under way says how many pieces of work remain',
+      );
+      expect(
+        rows.singleWhere((each) => each.name == 'Next').description,
+        'Starts implementation round 2',
+      );
+
+      // One item left reads in the singular, and a finished plan says nothing.
+      final single = nowOf(item, statusOf(continuing: 1), now);
+      expect(
+        single.singleWhere((each) => each.name == 'Continuing').description,
+        'continuing: 1 item left',
+      );
+      final finished = nowOf(item, statusOf(), now);
+      expect(finished.any((each) => each.name == 'Continuing'), isFalse);
     });
 
     test('a live worker is said to have its runtime up, not to be running', () {
@@ -894,6 +1003,113 @@ void main() {
       everyElement(isNull),
       reason: 'a recovery command continues nothing, so it has no next step',
     );
+  });
+
+  test('served actions choose the stop card\u2019s buttons', () {
+    // The bridge admits only what the controller would accept (factory-manager
+    // D4): the card offers its list as served, in its order.
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'needs_input',
+        decision: decisionSaying('exhausted', 'no clean review'),
+      ),
+      status: statusOf(
+        cause: 'report_rejected',
+        next: 'publish',
+        actions: ['retry', 'stop'],
+      ),
+    ).single;
+    expect(ask.actions.map((action) => action.label), [
+      retryLabel,
+      changeRetryLabel,
+      stopLabel,
+    ]);
+    expect(
+      ask.actions.first.note,
+      isNotNull,
+      reason: 'a served retry keeps the next step the bridge names',
+    );
+    expect(
+      ask.actions.where((action) => action.primary).single.label,
+      retryLabel,
+      reason: 'the bridge\u2019s first kind is the card\u2019s one primary',
+    );
+  });
+
+  test('adopt head is never primary', () {
+    // The bridge lists the adoption first when both are admitted, but the card
+    // never puts it in the primary slot: the person reads the decision, the
+    // pull request and the head before choosing it
+    // (web/bridge/factory_adopt_head.go).
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'needs_input',
+        decision: decisionSaying('conflict', 'the head was rebased'),
+        prs: [factoryPR()],
+      ),
+      status: statusOf(actions: ['adopt_head', 'retry']),
+    ).single;
+    expect(ask.actions.map((action) => action.label), [
+      adoptHeadLabel,
+      retryLabel,
+    ], reason: 'the served order is kept, and a conflict offers no retry form');
+    expect(
+      ask.actions.where((action) => action.primary).single.label,
+      retryLabel,
+      reason: 'the retry is the primary, though the adoption is served first',
+    );
+  });
+
+  test('without served actions the local choice stays', () {
+    // An older bridge carries no list; the card falls back to reading the
+    // decision's kind, so nothing regresses where the field is absent.
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'needs_input',
+        decision: decisionSaying('exhausted', 'no clean review'),
+      ),
+      status: statusOf(cause: 'report_rejected', next: 'publish'),
+    ).single;
+    expect(ask.actions.map((action) => action.label), [
+      retryLabel,
+      changeRetryLabel,
+    ]);
+    expect(ask.actions.first.primary, isTrue);
+  });
+
+  test('a served action list without retry offers no retry', () {
+    // A need that cannot be met is dropped or the item stopped, and the bridge
+    // admits exactly those: a retry it would refuse is not drawn.
+    final item = FactoryItem.fromJson({
+      ...factoryItem(state: 'needs_input').toJson(),
+      'needs': ['item-2'],
+      'decision': {
+        'id': 'decision-1',
+        'kind': 'need_failed',
+        'question': '',
+        'reason': 'need item-2 (The base) was stopped; drop the need or stop',
+        'effectId': '',
+        'needId': 'item-2',
+        'createdAt': '2026-11-17T09:30:00Z',
+      },
+    });
+    final ask = asksOf(
+      'local',
+      item,
+      status: statusOf(actions: ['drop_need', 'stop']),
+    ).single;
+    expect(ask.actions.map((action) => action.label), [
+      dropNeedLabel,
+      stopLabel,
+    ]);
+    expect(
+      ask.actions.map((action) => action.label),
+      isNot(contains(retryLabel)),
+    );
+    expect(ask.actions.first.primary, isTrue);
   });
 
   test('an item with no decision keeps the stall it already asked about', () {
@@ -1137,6 +1353,77 @@ void main() {
         expect(stageOf(factoryItem(state: 'repairing')), Stage.implement);
       },
     );
+
+    test('a reviewer reading a head whose checks still run says both', () {
+      final running = factoryItem(
+        state: 'reviewing',
+        rounds: [
+          factoryRound(
+            number: 1,
+            ci: factoryCI(
+              checks: [
+                factoryCheck(name: 'test'),
+                factoryCheck(
+                  name: 'build',
+                  status: 'in_progress',
+                  conclusion: '',
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+      expect(stageOf(running), Stage.review);
+      expect(checksRunBesideReview(running), isTrue);
+      expect(
+        WorkItemView.of('local', running).stageWords,
+        'Reviewing · checks running',
+      );
+      expect(
+        threadOfItem('local', running).headline,
+        'Reviewing · checks running',
+      );
+
+      // Every check of the head finished: the item is only reviewing.
+      final finished = factoryItem(
+        state: 'reviewing',
+        rounds: [
+          factoryRound(number: 1, ci: factoryCI(checks: [factoryCheck()])),
+        ],
+      );
+      expect(checksRunBesideReview(finished), isFalse);
+      expect(WorkItemView.of('local', finished).stageWords, 'Reviewing');
+
+      // A round with no CI evidence says nothing about checks, and neither does
+      // a state that is not reviewing.
+      expect(
+        checksRunBesideReview(
+          factoryItem(state: 'reviewing', rounds: [factoryRound()]),
+        ),
+        isFalse,
+      );
+      expect(
+        checksRunBesideReview(
+          factoryItem(
+            state: 'checking',
+            rounds: [
+              factoryRound(
+                ci: factoryCI(
+                  checks: [
+                    factoryCheck(
+                      name: 'build',
+                      status: 'in_progress',
+                      conclusion: '',
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        isFalse,
+      );
+    });
 
     test('an interrupted item keeps the Checks stage when it was recorded', () {
       expect(

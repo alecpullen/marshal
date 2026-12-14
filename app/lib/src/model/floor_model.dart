@@ -6,6 +6,7 @@ import 'dag_model.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'plan_progress.dart' show PlanTaskProgress;
+import 'provider_words.dart';
 import 'queue_model.dart' show QueueRow;
 import 'rack_model.dart';
 import 'thread_ref.dart';
@@ -242,6 +243,23 @@ List<HealthRow> factoryHealthRows(
     );
   }
 
+  // A paused model provider: its limit holds the turns on it, not the items,
+  // so the Floor says which provider, until when and in the provider's words.
+  // Only a pause still in force is drawn, so the row goes when the pause lifts.
+  for (final pause in health.providerPauses ?? const <FactoryProviderPause>[]) {
+    final until = DateTime.tryParse(pause.until);
+    if (until == null || !until.isAfter(now)) continue;
+    final reason = providerLimitWords(pause.reason);
+    rows.add(
+      HealthRow(
+        providerDisplayName(pause.provider),
+        'Paused until ${localClockLabel(until, now)}'
+        '${reason.isEmpty ? '' : ' — $reason'}',
+        value: 'paused',
+      ),
+    );
+  }
+
   final restart = health.restart;
   if (restart != null) {
     final refused = (restart.refused ?? '').trim();
@@ -343,6 +361,12 @@ class FloorModel {
 String departureWords(String code, FactoryItem? item) {
   if (item == null) return '$code is no longer on the floor';
   if (item.state == 'stopped') return '$code stopped and left the floor';
+  // A discarded draft never ran and has no pull request, so it did not "close":
+  // it was thrown away, and saying which it was is the whole point of the
+  // separate state (factory-authoring 1 D1).
+  if (item.state == 'discarded') {
+    return '$code was discarded and left the floor';
+  }
   final complete = item.completion?.status == 'complete';
   return complete
       ? '$code is complete and closed. It left the floor'
@@ -444,7 +468,9 @@ FloorModel buildFloorModel({
   // not-alongside partner holding a lane — by id. The rows are queueHost's.
   final waitOf = <String, QueueRow>{
     for (final row in queueRows)
-      if (waitsOnScheduler(row.waiting)) row.itemID: row,
+      if (waitsOnScheduler(row.waiting) ||
+          waitsOnPerson(row.waiting) && row.ask != null)
+        row.itemID: row,
   };
   final titles = <String, String>{
     for (final entry in items) entry.item.id: entry.item.title.trim(),
@@ -586,7 +612,7 @@ _QueueProjection _projectQueue(
         title: row.title,
         rank: index + 1,
         reason: _queueReason(row, title),
-        status: row.lane ? ThreadStatus.running : ThreadStatus.idle,
+        status: _queueStatus(row),
       ),
   ];
 
@@ -612,7 +638,7 @@ _QueueProjection _projectQueue(
         itemID: row.itemID,
         code: _orderCode(row.itemID),
         title: row.title,
-        status: row.lane ? ThreadStatus.running : ThreadStatus.idle,
+        status: _queueStatus(row),
         layer: layer,
         index: index,
         workerLabel: row.lane ? 'lane ${laneOf[row.itemID]}' : 'waiting',
@@ -682,12 +708,41 @@ String _queueReason(QueueRow row, String Function(String) title) {
           ? 'Waiting for another work item to finish (not run alongside)'
           : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
     'disk' => 'Waiting for disk',
+    'provider' => _providerReason(row.entry),
     'ci' => 'Waiting for CI',
-    'person' => 'Waiting for you',
+    'person' => _personReason(row.ask),
     final other when other.isNotEmpty =>
       'Waiting for ${other.replaceAll('_', ' ')}',
     _ => 'Waiting',
   };
+}
+
+/// What a queue row's dot says: running while it holds a lane, idle while it
+/// waits, and needs you when its worker agent is parked on a request only a
+/// person answers, which it does from its lane.
+ThreadStatus _queueStatus(QueueRow row) {
+  if (waitsOnPerson(row.waiting) && row.ask != null) {
+    return ThreadStatus.needsYou;
+  }
+  return row.lane ? ThreadStatus.running : ThreadStatus.idle;
+}
+
+/// A provider wait in words: "Waiting for Ollama Cloud, paused until 01:10".
+/// A pause lasts an hour at most, so the time is a clock time without a date.
+String _providerReason(FactoryQueueEntry entry) {
+  final name = providerDisplayName(entry.provider ?? '');
+  final until = DateTime.tryParse(entry.until ?? '');
+  final who = name.isEmpty ? 'a paused model provider' : name;
+  return until == null
+      ? 'Waiting for $who'
+      : 'Waiting for $who, paused until ${localClockLabel(until, until)}';
+}
+
+/// A person wait in words: what the item's worker agent is asking, when it is
+/// the worker that asks, else the plain "Waiting for you".
+String _personReason(FactoryWorkerAsk? ask) {
+  final text = (ask?.text ?? '').trim();
+  return text.isEmpty ? 'Waiting for you' : 'Waiting for you: $text';
 }
 
 /// The dependency layer of each order: one past the deepest thing it needs.
@@ -817,6 +872,9 @@ String _summaryLabel(
   // "Reviewing" on an order whose reviewer has finished and whose implementer
   // waits for a partner's lane reads as work in progress.
   if (waitWords != null && status == ThreadStatus.idle) return waitWords;
+  // A worker parked on a request says what it asks: the item is the person's
+  // although it holds no decision, and "Reviewing" would read as progress.
+  if (waitWords != null && status == ThreadStatus.needsYou) return waitWords;
   if (item.state == 'repairing' || status == ThreadStatus.failed) {
     final config = item.approvals.isEmpty
         ? item.draft.config
@@ -830,7 +888,10 @@ String _summaryLabel(
       checksWaitIsLong(item)
           ? checksWaitLongWords
           : ChecksProgress.of(item).words,
-    Stage.review => 'Reviewing',
+    // The reviewer starts when the factory pushes, so the checks of the head it
+    // reads may still be running: the card says both (design C3, decision 5).
+    Stage.review =>
+      checksRunBesideReview(item) ? reviewingWithChecksWords : 'Reviewing',
     Stage.ready => 'Ready',
   };
 }

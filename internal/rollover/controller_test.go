@@ -718,6 +718,118 @@ func TestController_Rollover_ResetsTurnCounters(t *testing.T) {
 	}
 }
 
+func TestController_ArchiveDoesNotInflateTurnsInGen(t *testing.T) {
+	store := &fakeStore{}
+	counter := &fakeCounter{count: 1}
+	c := newTestController(store, &fakeDigestProvider{}, counter, Policy{
+		Mode:      PolicyTurnCount,
+		TurnCount: 40,
+	})
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// A single tool-heavy turn can archive dozens of wire messages. None of
+	// them is a completed turn, so none may advance the turn counter.
+	msgs := make([]schema.ChatMessage, 45)
+	for i := range msgs {
+		msgs[i] = schema.ChatMessage{Role: schema.RoleUser, Content: fmt.Sprintf("m%d", i)}
+	}
+	if err := c.Archive(context.Background(), msgs); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+
+	c.mu.Lock()
+	turns := c.turnsInGen
+	c.mu.Unlock()
+	if turns != 0 {
+		t.Fatalf("turnsInGen after archiving %d wire messages = %d, want 0", len(msgs), turns)
+	}
+	if c.Due(context.Background(), nil, 1_000_000) {
+		t.Fatal("archiving wire messages tripped the turn_count rollover")
+	}
+
+	// Only completed turns count, and they still count once each.
+	c.EndTurn()
+	c.mu.Lock()
+	turns = c.turnsInGen
+	c.mu.Unlock()
+	if turns != 1 {
+		t.Fatalf("turnsInGen after one EndTurn = %d, want 1", turns)
+	}
+}
+
+func TestController_ResumeAdoptsExistingGeneration(t *testing.T) {
+	store := &fakeStore{}
+	counter := &fakeCounter{count: 1}
+	c := newTestController(store, &fakeDigestProvider{}, counter, Policy{
+		Mode:      PolicyTurnCount,
+		TurnCount: 5,
+	})
+
+	// Resume attaches to a row that already exists; it must not insert one.
+	// The generation had already archived seven wire messages, so the next one
+	// takes sequence 7 — not 0, which would renumber it onto a stored turn.
+	c.Resume("existing-gen", 3, "seed-3", 2, 7)
+
+	store.mu.Lock()
+	begun := len(store.begun)
+	store.mu.Unlock()
+	if begun != 0 {
+		t.Fatalf("Resume inserted %d generation rows, want 0", begun)
+	}
+
+	genID, seq, seed := c.Current()
+	if genID != "existing-gen" || seq != 3 || seed != "seed-3" {
+		t.Fatalf("Current() = (%q, %d, %q), want (existing-gen, 3, seed-3)", genID, seq, seed)
+	}
+
+	// It carries the turn count forward rather than restarting it.
+	c.mu.Lock()
+	turns := c.turnsInGen
+	c.mu.Unlock()
+	if turns != 2 {
+		t.Fatalf("turnsInGen after Resume = %d, want 2", turns)
+	}
+
+	// And it is live: archiving works, archiving still does not count a turn,
+	// and the archived turn continues the adopted numbering.
+	if err := c.Archive(context.Background(), []schema.ChatMessage{{Role: schema.RoleUser, Content: "x"}}); err != nil {
+		t.Fatalf("Archive after Resume: %v", err)
+	}
+	store.mu.Lock()
+	if n := len(store.archived); n != 1 || len(store.archived[n-1].turns) != 1 {
+		store.mu.Unlock()
+		t.Fatalf("archived calls = %+v, want one with one turn", store.archived)
+	}
+	if got := store.archived[0].turns[0].TurnSeq; got != 7 {
+		store.mu.Unlock()
+		t.Fatalf("first turn archived on a resumed generation has seq %d, want 7 (the adopted position)", got)
+	}
+	store.mu.Unlock()
+	c.mu.Lock()
+	turns = c.turnsInGen
+	c.mu.Unlock()
+	if turns != 2 {
+		t.Fatalf("turnsInGen after archiving on a resumed generation = %d, want 2", turns)
+	}
+
+	// A resumed controller is not closed or failed: Close ends the row it adopted.
+	if err := c.Close(context.Background()); err != nil {
+		t.Fatalf("Close after Resume: %v", err)
+	}
+	// Progress is what a later rebuild hands back to Resume: the turn count and
+	// the archive position the generation has reached.
+	if turns, next := c.Progress(); turns != 2 || next != 8 {
+		t.Fatalf("Progress() = (%d, %d), want (2, 8) after adopting seq 7 and archiving one turn", turns, next)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.ended) != 1 || store.ended[0].generationID != "existing-gen" {
+		t.Fatalf("Close ended %+v, want the adopted generation", store.ended)
+	}
+}
+
 func TestController_RequestRollover_SetsFlag(t *testing.T) {
 	c := &Controller{}
 	c.RequestRollover()

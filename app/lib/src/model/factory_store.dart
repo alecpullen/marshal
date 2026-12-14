@@ -255,6 +255,16 @@ class FactoryStore extends ChangeNotifier {
   /// a statuses read that failed while the item itself stayed readable.
   FactoryItemStatus? statusOf(String host, String id) => _statuses[host]?[id];
 
+  /// The request one of [id]'s workers is parked on, as [host]'s bridge last
+  /// derived it, or null when none is.
+  ///
+  /// It comes from the status the store already holds for the item, so an item
+  /// page reads it without a second fetch per item, and it disappears on the
+  /// first status read that no longer carries it (factory reliability
+  /// finding 7).
+  FactoryWorkerAsk? workerAskOf(String host, String id) =>
+      statusOf(host, id)?.ask;
+
   /// How [host]'s factory itself is doing, or null when its bridge said nothing
   /// (legibility spec D8): an older bridge, a host that has not answered yet, or
   /// a health read that failed while the host stayed readable. A null health is

@@ -89,11 +89,77 @@ func (f *Fleet) factoryWorkerAsk(agentID string) (FactoryWorkerAsk, bool) {
 			req.At = live.pending.at.UnixMilli()
 		}
 	}
-	ask := FactoryWorkerAsk{Kind: req.Kind, RequestID: req.ID, Text: factoryWorkerAskLine(req)}
+	ask := FactoryWorkerAsk{
+		Kind:      req.Kind,
+		SessionID: sid,
+		RequestID: req.ID,
+		Text:      factoryWorkerAskLine(req),
+		Questions: factoryWorkerAskQuestions(req),
+	}
 	if req.At > 0 {
 		ask.Since = time.UnixMilli(req.At).UTC()
 	}
 	return ask, true
+}
+
+// factoryWorkerAskQuestions reads a question request's own questions, so the
+// card offers the options the agent framed instead of a free-text box for a
+// choice it already named. The payload is the agent's ACP request and nothing
+// here can fail the queue: one it cannot read answers no questions, which a
+// card reads as a question asked in the agent's words.
+func factoryWorkerAskQuestions(req contract.PendingRequest) []FactoryWorkerAskQuestion {
+	if req.Kind != contract.PendingQuestion || len(req.Params) == 0 {
+		return nil
+	}
+	var params struct {
+		Questions []struct {
+			Question string                     `json:"question"`
+			Options  []factoryWorkerAskOptionIn `json:"options"`
+			Multi    bool                       `json:"multi"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		return nil
+	}
+	out := make([]FactoryWorkerAskQuestion, 0, len(params.Questions))
+	for _, q := range params.Questions {
+		question := FactoryWorkerAskQuestion{Text: strings.TrimSpace(q.Question), Multi: q.Multi}
+		for _, option := range q.Options {
+			question.Options = append(question.Options, FactoryWorkerAskOption{
+				Label:       option.Label,
+				Value:       option.Label,
+				Description: option.Description,
+			})
+		}
+		out = append(out, question)
+	}
+	return out
+}
+
+// factoryWorkerAskOptionIn accepts an option as the agent may write it: an
+// object with a label and description, or the bare string the simpler form
+// sends (`internal/app/session`'s QuestionOption decodes both).
+type factoryWorkerAskOptionIn struct {
+	Label       string
+	Description string
+}
+
+func (o *factoryWorkerAskOptionIn) UnmarshalJSON(b []byte) error {
+	var label string
+	if json.Unmarshal(b, &label) == nil {
+		o.Label = strings.TrimSpace(label)
+		return nil
+	}
+	var object struct {
+		Label       string `json:"label"`
+		Description string `json:"description,omitempty"`
+	}
+	if err := json.Unmarshal(b, &object); err != nil {
+		return err
+	}
+	o.Label = strings.TrimSpace(object.Label)
+	o.Description = strings.TrimSpace(object.Description)
+	return nil
 }
 
 // factoryWorkerAskLine is what a pending request asks, in its own words and on

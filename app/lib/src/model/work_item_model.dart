@@ -135,6 +135,7 @@ ThreadStatus statusOfItem(
   FactoryItem item, {
   bool held = false,
   String? waiting,
+  bool workerAsking = false,
 }) {
   final stopped = item.state == 'stopped';
   final paused = held || waitsOnScheduler(waiting);
@@ -143,6 +144,7 @@ ThreadStatus statusOfItem(
   }
   if (item.decision != null ||
       waitsOnPerson(waiting) ||
+      workerAsking ||
       item.state == 'draft' ||
       item.state == 'needs_input') {
     return ThreadStatus.needsYou;
@@ -179,12 +181,22 @@ bool waitsOnPerson(String? waiting) => (waiting ?? '').trim() == 'person';
 
 /// Whether [item] belongs in [filter]. An unknown filter falls back to the
 /// current list rather than emptying it.
-bool matches(FactoryItem item, ItemFilter filter) => switch (filter) {
+///
+/// [workerAsking] says one of the item's workers is parked on a request a
+/// person answers, which the item's own record does not carry: [statusOfItem]
+/// reads the same thing from the status, and a caller filtering a list has
+/// only the item and its status to go on.
+bool matches(
+  FactoryItem item,
+  ItemFilter filter, {
+  bool workerAsking = false,
+}) => switch (filter) {
   ItemFilter.needsYou =>
     !waitsForChecksItself(item) &&
         (item.decision != null ||
             item.state == 'draft' ||
-            item.state == 'needs_input'),
+            item.state == 'needs_input' ||
+            workerAsking),
   ItemFilter.ready => item.state == 'ready',
   ItemFilter.history => isHistoricalItem(item),
   ItemFilter.current => !isHistoricalItem(item),
@@ -192,13 +204,21 @@ bool matches(FactoryItem item, ItemFilter filter) => switch (filter) {
 
 /// The items in [filter], needs-you first, then ready, then newest, with the
 /// id breaking a tie (web/ui/src/lib/studio/model.ts's `filterFactoryItems`).
-List<FactoryItem> filterItems(List<FactoryItem> items, ItemFilter filter) {
+///
+/// [workerAsking] answers whether an item has a worker parked on a request, so
+/// an item waiting on a person that way is listed as needing them.
+List<FactoryItem> filterItems(
+  List<FactoryItem> items,
+  ItemFilter filter, {
+  bool Function(FactoryItem item)? workerAsking,
+}) {
+  bool asking(FactoryItem item) => workerAsking?.call(item) ?? false;
   final kept = [
     for (final item in items)
-      if (matches(item, filter)) item,
+      if (matches(item, filter, workerAsking: asking(item))) item,
   ];
   kept.sort((a, b) {
-    final byRank = _rank(a).compareTo(_rank(b));
+    final byRank = _rank(a, asking: asking).compareTo(_rank(b, asking: asking));
     if (byRank != 0) return byRank;
     final byTime = lastActiveOfItem(b).compareTo(lastActiveOfItem(a));
     return byTime != 0 ? byTime : a.id.compareTo(b.id);
@@ -206,8 +226,8 @@ List<FactoryItem> filterItems(List<FactoryItem> items, ItemFilter filter) {
   return List.unmodifiable(kept);
 }
 
-int _rank(FactoryItem item) {
-  if (matches(item, ItemFilter.needsYou)) return 0;
+int _rank(FactoryItem item, {required bool Function(FactoryItem) asking}) {
+  if (matches(item, ItemFilter.needsYou, workerAsking: asking(item))) return 0;
   return item.state == 'ready' ? 1 : 2;
 }
 
@@ -1582,6 +1602,80 @@ class WorkItemWorker {
   };
 }
 
+/// What a worker's parked request asks of a person (factory reliability
+/// finding 7): an approval or a question, which worker holds it, and the
+/// session and id an answer must name.
+enum WorkerAskKind { approval, question, unknown }
+
+/// The request one of an item's workers is parked on, as the item's page draws
+/// it.
+///
+/// It is read from the item's derived status, which the factory store already
+/// holds for the item ([FactoryStore.statusOf]) and which the bridge derives
+/// from the fleet on every read. Nothing here is journalled, so the card leaves
+/// as soon as a status read stops carrying the ask; nothing removes it ahead of
+/// that.
+@immutable
+class WorkerAsk {
+  const WorkerAsk({
+    required this.agentID,
+    required this.role,
+    required this.kind,
+    required this.text,
+    required this.sessionID,
+    required this.requestID,
+    required this.since,
+    this.questions = const [],
+  });
+
+  factory WorkerAsk.of(FactoryWorkerAsk ask) => WorkerAsk(
+    agentID: ask.agentID,
+    role: (ask.role ?? '').trim(),
+    kind: switch (ask.kind) {
+      PendingKind.pendingApproval => WorkerAskKind.approval,
+      PendingKind.pendingQuestion => WorkerAskKind.question,
+      PendingKind.unknown => WorkerAskKind.unknown,
+    },
+    text: (ask.text ?? '').trim(),
+    sessionID: (ask.sessionID ?? '').trim(),
+    requestID: ask.requestID,
+    since:
+        DateTime.tryParse(ask.since) ??
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+    questions: ask.questions ?? const [],
+  );
+
+  /// The agent holding the request.
+  final String agentID;
+
+  /// The worker's role on the item: implementer, reviewer, ...
+  final String role;
+
+  final WorkerAskKind kind;
+
+  /// What is asked, in the agent's own words.
+  final String text;
+
+  /// The session that issued the request: an answer names it, because an id is
+  /// unique only within its session.
+  final String sessionID;
+
+  /// The tool call or question the answer is posted to.
+  final String requestID;
+
+  /// When the bridge first saw the request parked.
+  final DateTime since;
+
+  /// What a question asks, with the options it named; empty for an approval.
+  final List<FactoryWorkerAskQuestion> questions;
+
+  /// The role in the design system's words: "The reviewer".
+  String get roleInWords => roleWords(role);
+
+  /// Whether this is a question, whose answers are the options it named.
+  bool get isQuestion => kind == WorkerAskKind.question;
+}
+
 /// One CI check as a work item's screen draws it (F6 decision 6).
 enum WorkItemCheckState { passed, failed, running, pending }
 
@@ -2130,6 +2224,7 @@ class WorkItemView {
     required this.activity,
     required this.now,
     required this.asks,
+    this.workerAsk,
     required this.proposals,
     this.convergence,
     this.merge,
@@ -2179,7 +2274,15 @@ class WorkItemView {
       title: item.title.trim().isEmpty ? item.id : item.title.trim(),
       state: item.state,
       stage: stageOf(item),
-      status: statusOfItem(item, held: held),
+      // A worker parked on a request is what a person answers, so the item
+      // reads as needing them even with no decision of its own (factory
+      // reliability finding 7). The status is where that request travels, so
+      // one read of the item carries both.
+      status: statusOfItem(
+        item,
+        held: held,
+        workerAsking: status?.ask != null,
+      ),
       endWord: endStateWord(item, held: held),
       lastActive: lastActiveOfItem(item),
       version: item.version,
@@ -2223,6 +2326,9 @@ class WorkItemView {
       now: nowOf(item, status, now ?? DateTime.now()),
       conflict: conflictOfItem(item),
       asks: asksOf(host, item, held: held, status: status),
+      // The worker's own request, carried beside the item's own asks: it is
+      // read from the status the store already holds, never fetched again.
+      workerAsk: status?.ask == null ? null : WorkerAsk.of(status!.ask!),
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       activeMerge: activeMergeOf(item),
@@ -2346,6 +2452,15 @@ class WorkItemView {
 
   /// What it waits on a person for, pinned above its activity.
   final List<Ask> asks;
+
+  /// The request one of its workers is parked on, or null when none is: what
+  /// a person answers where the item is shown (factory reliability finding 7).
+  ///
+  /// It is a separate ask from [asks]: those are the item's own factory
+  /// decisions, answered by a factory command, while this is the worker's own
+  /// agent request, answered where that agent's requests are answered, by the
+  /// session and id it names.
+  final WorkerAsk? workerAsk;
 
   /// The reviewed pull request its merge names, or null when the item holds
   /// no open one. A merge with no identity is drawn disabled rather than

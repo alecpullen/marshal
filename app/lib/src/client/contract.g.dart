@@ -11702,8 +11702,10 @@ class FactoryWorkerAsk {
     required this.agentID,
     this.role,
     required this.kind,
+    this.sessionID,
     required this.requestID,
     this.text,
+    this.questions,
     required this.since,
     this.rawEnums = const {},
   });
@@ -11714,10 +11716,18 @@ class FactoryWorkerAsk {
   final String? role;
   /// Kind is "approval" or "question".
   final PendingKind kind;
+  /// SessionID is the session that issued the request. An answer must name it:
+  /// a tool call's or a question's id is unique only within its session, so an
+  /// answer sent by id alone can reach another agent's request.
+  final String? sessionID;
   /// RequestID is the toolCallId or questionId the answer is posted to.
   final String requestID;
   /// Text is what is being asked, in the agent's own words, clipped to a line.
   final String? text;
+  /// Questions is what a question request asks, in the agent's order, so a
+  /// card offers the options the agent framed rather than a free-text box for
+  /// a choice it already named. Empty for an approval.
+  final List<FactoryWorkerAskQuestion>? questions;
   /// Since is when the bridge first saw the request parked, or zero when it
   /// did not see it arrive.
   final String since;
@@ -11737,8 +11747,13 @@ class FactoryWorkerAsk {
       agentID: json['agentId'] as String,
       role: json['role'] as String?,
       kind: kind,
+      sessionID: json['sessionId'] as String?,
       requestID: json['requestId'] as String,
       text: json['text'] as String?,
+      questions: _listOrNull(
+        json['questions'],
+        (value) => _object(value, FactoryWorkerAskQuestion.fromJson),
+      ),
       since: json['since'] as String,
       rawEnums: rawEnums,
     );
@@ -11751,11 +11766,96 @@ class FactoryWorkerAsk {
       json['role'] = role;
     }
     json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
     json['requestId'] = requestID;
     if (text != null) {
       json['text'] = text;
     }
+    if (questions != null) {
+      json['questions'] = [
+        for (final value in questions!) value.toJson(),
+      ];
+    }
     json['since'] = since;
+    return json;
+  }
+}
+
+/// FactoryWorkerAskQuestion is one question of a worker's parked question
+/// request, as the agent asked it.
+class FactoryWorkerAskQuestion {
+  const FactoryWorkerAskQuestion({
+    required this.text,
+    this.options,
+    this.multi,
+  });
+
+  /// Text is what is asked.
+  final String text;
+  /// Options are the answers offered, in the agent's order. Empty for a
+  /// question asked in the agent's own words.
+  final List<FactoryWorkerAskOption>? options;
+  /// Multi is true when the answer may name several options.
+  final bool? multi;
+
+  factory FactoryWorkerAskQuestion.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerAskQuestion(
+      text: json['text'] as String,
+      options: _listOrNull(
+        json['options'],
+        (value) => _object(value, FactoryWorkerAskOption.fromJson),
+      ),
+      multi: json['multi'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['text'] = text;
+    if (options != null) {
+      json['options'] = [
+        for (final value in options!) value.toJson(),
+      ];
+    }
+    if (multi != null) {
+      json['multi'] = multi;
+    }
+    return json;
+  }
+}
+
+/// FactoryWorkerAskOption is one answer a question offers.
+class FactoryWorkerAskOption {
+  const FactoryWorkerAskOption({
+    required this.label,
+    required this.value,
+    this.description,
+  });
+
+  /// Label is what a person reads.
+  final String label;
+  /// Value is what the agent reads, and the label when the agent named none.
+  final String value;
+  /// Description is what choosing it means, as the agent wrote it.
+  final String? description;
+
+  factory FactoryWorkerAskOption.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerAskOption(
+      label: json['label'] as String,
+      value: json['value'] as String,
+      description: json['description'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    json['value'] = value;
+    if (description != null) {
+      json['description'] = description;
+    }
     return json;
   }
 }
@@ -12622,6 +12722,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.ask,
     this.actions,
   });
 
@@ -12673,6 +12774,13 @@ class FactoryItemStatus {
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// Ask is the request the item's worker agent is parked on when WaitingOn is
+  /// person and the item holds no decision of its own, else nil: what it asks,
+  /// which worker asks it, and the session and id an answer names. It is read
+  /// from the fleet when the status is derived and never journalled, so a card
+  /// drawing it answers where the agent's own request is answered and leaves
+  /// when the next status read no longer carries it.
+  final FactoryWorkerAsk? ask;
   /// Actions is the command kinds this item admits now, in a fixed order
   /// (factory-manager design D4). It is derived by probing each kind against
   /// the same rules the controller refuses by, so an action offered here is
@@ -12706,6 +12814,10 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      ask: _objectOrNull(
+        json['ask'],
+        FactoryWorkerAsk.fromJson,
+      ),
       actions: _listOrNull(
         json['actions'],
         (value) => value as String,
@@ -12748,6 +12860,9 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (ask != null) {
+      json['ask'] = ask!.toJson();
+    }
     if (actions != null) {
       json['actions'] = actions!;
     }

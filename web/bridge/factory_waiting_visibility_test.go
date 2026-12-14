@@ -254,3 +254,53 @@ func reflectDeepJSONEqual(a, b any) bool {
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
 }
+
+// TestStatusCarriesTheWorkersRequest: the item's derived status is what an item
+// page reads, so the request a worker is parked on travels with it — what it
+// asks, which agent and role hold it, and the session and id an answer names —
+// and it is gone from the next read once the request is answered.
+func TestStatusCarriesTheWorkersRequest(t *testing.T) {
+	s := openVisibilityStore(t)
+	now := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	item := runningReviewer(t, s, "reviewer", "agent-reviewer", now)
+	c.admitAfterRecovery()
+	api := &factoryAPI{store: s, controller: c}
+
+	if got := api.Statuses(t.Context()).Statuses[item.ID].Ask; got != nil {
+		t.Fatalf("nothing is pending and the status carries %+v", got)
+	}
+
+	pending := true
+	c.SetWorkerAsk(func(agentID string) (FactoryWorkerAsk, bool) {
+		if agentID != "agent-reviewer" || !pending {
+			return FactoryWorkerAsk{}, false
+		}
+		return FactoryWorkerAsk{
+			Kind:      contract.PendingApproval,
+			SessionID: "session-reviewer",
+			RequestID: "subagent-model-consent",
+			Text:      "Subagent will use glm-5.3-flash @ ollama-cloud. Approve?",
+			Since:     now.Add(-time.Hour),
+		}, true
+	})
+
+	got := api.Statuses(t.Context()).Statuses[item.ID]
+	if got.WaitingOn != contract.FactoryWaitingPerson || got.Ask == nil {
+		t.Fatalf("an item whose reviewer asks is %+v, want a person wait carrying the ask", got)
+	}
+	ask := got.Ask
+	if ask.AgentID != "agent-reviewer" || ask.Role != "reviewer" ||
+		ask.SessionID != "session-reviewer" || ask.RequestID != "subagent-model-consent" ||
+		ask.Kind != contract.PendingApproval {
+		t.Fatalf("the status's ask does not identify the request: %+v", ask)
+	}
+	if !strings.Contains(ask.Text, "glm-5.3-flash") {
+		t.Fatalf("the ask lost what it asks: %q", ask.Text)
+	}
+
+	pending = false
+	if got := api.Statuses(t.Context()).Statuses[item.ID]; got.Ask != nil {
+		t.Fatalf("the request was answered and the status still carries %+v", got.Ask)
+	}
+}

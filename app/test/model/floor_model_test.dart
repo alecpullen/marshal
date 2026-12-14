@@ -968,6 +968,44 @@ void main() {
       expect(attentionLine(model.allOrders), '1 waiting on checks');
     });
 
+    test('an item whose worker asks counts as needing the person', () {
+      final item = factoryItem(id: 'ask-1', state: 'reviewing');
+      final ask = FactoryWorkerAsk.fromJson({
+        'agentId': 'agent-r',
+        'role': 'reviewer',
+        'kind': 'approval',
+        'sessionId': 'sess-r',
+        'requestId': 'subagent-model-consent',
+        'text': 'Subagent will use glm-5.3-flash. Approve?',
+        'since': '2026-12-14T01:00:00Z',
+      });
+      final model = buildFloorModel(
+        items: [(host: 'local', item: item)],
+        independentAgents: const [],
+        hosts: [_host('local')],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        queueRows: [
+          QueueRow(
+            entry: FactoryQueueEntry.fromJson({
+              'itemId': 'ask-1',
+              'lane': true,
+              'waiting': 'person',
+              'ask': ask.toJson(),
+            }),
+            item: item,
+            on: const [],
+          ),
+        ],
+        queueHost: 'local',
+      );
+
+      // A reviewer parked on a consent holds its lane, so the item is nobody's
+      // running turn: it waits on the person whose answer it needs.
+      expect(model.allOrders.single.status, ThreadStatus.needsYou);
+      expect(attentionLine(model.allOrders), '1 need you');
+    });
+
     test('an empty floor says so', () {
       expect(attentionLine(const []), 'Nothing on the floor');
     });

@@ -317,6 +317,14 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 		}
 		if a.controller != nil {
 			st.WaitingOn, st.WaitingSince = a.controller.factoryWaitingOn(item, now)
+			// The request the worker is parked on travels with the status the
+			// item page already reads, so a person answers it there and the
+			// card leaves on the next read that no longer reports it. An item
+			// holding its own decision asks through that, not through the
+			// worker's request.
+			if st.WaitingOn == contract.FactoryWaitingPerson && item.Decision == nil {
+				st.Ask = a.controller.factoryWorkerAsking(item)
+			}
 			if obs, at, ok := a.controller.LastObservation(item.ID); ok {
 				if obs.PR != nil {
 					st.Mergeable = obs.PR.Mergeable

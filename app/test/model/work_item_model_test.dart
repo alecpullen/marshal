@@ -3,6 +3,9 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
+// `matches` is also a matcher in `flutter_test`, so the model's own filter is
+// named through a prefix where a test means the item filter.
+import 'package:marshal_app/src/model/work_item_model.dart' as work_item;
 
 import 'support.dart';
 
@@ -1593,6 +1596,133 @@ void main() {
         reason: 'a bridge that names no round still says what happens',
       );
       expect(nextStepNote('', 0), isNull);
+    });
+  });
+
+  group('a worker’s own request', () {
+    /// The consent a reviewer parks on, as the bridge serves it on the item's
+    /// status (factory reliability finding 7).
+    FactoryWorkerAsk workerAsk({
+      String agentId = 'agent-r',
+      String role = 'reviewer',
+      PendingKind kind = PendingKind.pendingApproval,
+      String sessionId = 'sess-r',
+      String requestId = 'subagent-model-consent',
+      String text = 'Subagent will use glm-5.3-flash @ ollama-cloud. Approve?',
+      List<FactoryWorkerAskQuestion>? questions,
+    }) => FactoryWorkerAsk(
+      agentID: agentId,
+      role: role,
+      kind: kind,
+      sessionID: sessionId,
+      requestID: requestId,
+      text: text,
+      questions: questions,
+      since: '2026-12-14T01:00:00Z',
+    );
+
+    /// The item's status with [ask] on it: what a person wait carries.
+    FactoryItemStatus statusWithAsk(FactoryWorkerAsk ask) => FactoryItemStatus(
+      itemID: 'item-1',
+      retryNeedsRounds: false,
+      unpushed: 0,
+      unpushedKnown: false,
+      observedAt: '2026-12-14T01:00:00Z',
+      waitingOn: 'person',
+      waitingSince: '2026-12-14T01:00:00Z',
+      ask: ask,
+    );
+
+    test('the item page reads it from the status the store already holds', () {
+      final item = factoryItem(
+        state: 'reviewing',
+        workers: [factoryWorker(agentId: 'agent-r', role: 'reviewer')],
+      );
+      final view = WorkItemView.of(
+        'local',
+        item,
+        status: statusWithAsk(workerAsk()),
+      );
+
+      final ask = view.workerAsk;
+      expect(ask, isNotNull);
+      expect(ask!.agentID, 'agent-r');
+      expect(ask.role, 'reviewer');
+      expect(ask.roleInWords, 'The reviewer', reason: 'it names who asks');
+      expect(ask.kind, WorkerAskKind.approval);
+      expect(ask.sessionID, 'sess-r', reason: 'an answer must name the session');
+      expect(ask.requestID, 'subagent-model-consent');
+      expect(ask.text, contains('glm-5.3-flash'));
+      expect(ask.isQuestion, isFalse);
+      expect(ask.since, DateTime.utc(2026, 12, 14, 1));
+    });
+
+    test('an item whose worker asks needs the person', () {
+      final item = factoryItem(state: 'reviewing');
+      expect(
+        WorkItemView.of('local', item).status,
+        ThreadStatus.running,
+        reason: 'nothing asks until a status says so',
+      );
+      expect(
+        WorkItemView.of(
+          'local',
+          item,
+          status: statusWithAsk(workerAsk()),
+        ).status,
+        ThreadStatus.needsYou,
+      );
+    });
+
+    test('the needs-you filter matches it', () {
+      final item = factoryItem(state: 'reviewing');
+      expect(work_item.matches(item, ItemFilter.needsYou), isFalse);
+      expect(
+        work_item.matches(item, ItemFilter.needsYou, workerAsking: true),
+        isTrue,
+        reason: 'a parked worker is the person’s move, not a running turn',
+      );
+      expect(filterItems([item], ItemFilter.needsYou, workerAsking: (_) => true), [
+        item,
+      ]);
+    });
+
+    test('a question carries the options its agent framed', () {
+      final ask = WorkerAsk.of(
+        workerAsk(
+          kind: PendingKind.pendingQuestion,
+          requestId: 'q-1',
+          questions: const [
+            FactoryWorkerAskQuestion(
+              text: 'Which model should the subagent use?',
+              options: [
+                FactoryWorkerAskOption(
+                  label: 'glm-5.3-flash',
+                  value: 'glm-5.3-flash',
+                  description: 'Cheap and quick',
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      expect(ask.isQuestion, isTrue);
+      expect(ask.questions.single.text, 'Which model should the subagent use?');
+      expect(ask.questions.single.options!.single.label, 'glm-5.3-flash');
+    });
+
+    test('a status with no ask leaves the item with none', () {
+      final item = factoryItem(state: 'reviewing');
+      expect(WorkItemView.of('local', item).workerAsk, isNull);
+      expect(
+        WorkItemView.of(
+          'local',
+          item,
+          status: statusOf(),
+        ).workerAsk,
+        isNull,
+        reason: 'an item that is not asking shows no card',
+      );
     });
   });
 }

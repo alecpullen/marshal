@@ -783,7 +783,15 @@ FloorOrderSummary _summarize(
 }) {
   final stage = stageOf(item);
   final waiting = wait?.waiting;
-  final status = statusOfItem(item, held: held, waiting: waiting);
+  // An item whose worker is parked on a request needs the person even before
+  // the queue's own reason reaches this row, and nothing runs for it meanwhile
+  // (factory reliability finding 7).
+  final status = statusOfItem(
+    item,
+    held: held,
+    waiting: waiting,
+    workerAsking: wait?.ask != null,
+  );
   final dag = buildItemDag(item, held: held, waiting: waiting);
   final doneSteps = dag.nodes
       .where((node) => node.status == ThreadStatus.ready)

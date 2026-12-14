@@ -1712,7 +1712,10 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		// Whichever listener failed, the other one is still up: close
 		// it too, so the socket file is removed and the process does
 		// not linger answering nothing. The same failure path releases
-		// the journal and the fleet.
+		// the journal and the fleet. closeListeners inside failStart
+		// closes the preview listener too: left open it keeps the port
+		// bound and this function returning with the proxy still
+		// answering.
 		return failStart(err)
 	case sr := <-fleet.SelfRestarts():
 		// A replaced build, or a restart asked for over the socket (P6 B5):

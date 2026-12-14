@@ -295,14 +295,19 @@ func TestFactoryLaneWantClearsWhenItStopsBeingTrue(t *testing.T) {
 		}
 	})
 	t.Run("a different step", func(t *testing.T) {
-		// The checks run again: the item is back to waiting for CI, which is
-		// no lane's business, so the queue may use the free lane.
-		r, _, s, q := setup(t)
-		r.observed(s.ID)
-		r.f.observation = FactoryObservation{BaseSHA: "base", CI: &FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: r.clock.at, Checks: []FactoryCheck{{Key: FactoryCheckKey{Name: "ci"}, SHA: "head", Status: "in_progress"}}}}
+		// The reviewer has reported and the checks are still running: the item
+		// waits for them, which is no lane's business, so the want it kept for a
+		// reviewer does not hold the lane back (design C3, decision 2).
+		r := newLaneRig(t, 1)
+		s := scheduleFixture(t, r.c, r.s, "started", r.clock.advance(time.Minute), scheduleReviewWaitingOnCI)
+		q := queueItem(t, r.c, r.s, "q", r.clock.advance(time.Minute))
 		r.c.obsMu.Lock()
+		if r.c.obs.laneWants == nil {
+			r.c.obs.laneWants = map[string]factoryLaneWant{}
+		}
 		r.c.obs.laneWants[s.ID] = factoryLaneWant{state: r.get(s.ID).State, at: r.clock.at}
 		r.c.obsMu.Unlock()
+		r.f.observation = FactoryObservation{BaseSHA: "base", CI: &FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: r.clock.at, Checks: []FactoryCheck{{Key: FactoryCheckKey{Name: "ci"}, SHA: "head", Status: "in_progress"}}}}
 		r.tick()
 		if r.c.factoryLaneWanted(r.get(s.ID)) {
 			t.Fatal("the want was kept although the item no longer needs a lane")

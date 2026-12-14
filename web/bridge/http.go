@@ -875,7 +875,15 @@ func writeErr(w http.ResponseWriter, err error) {
 	var running pullFixRunning
 	var owned ErrSessionOwned
 	var spawnAgent ErrSpawnAgent
+	var sessionRequired ErrSessionRequired
 	switch {
+	case errors.As(err, &sessionRequired):
+		// Two parked requests carry the id, and answering either would be a
+		// guess: the caller names the session (the sessionId query
+		// parameter) it read the request from.
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": err.Error(), "code": "session_required", "sessions": sessionRequired.Sessions,
+		})
 	case errors.As(err, &spawnAgent):
 		// A refusal about the agent, decided before anything was created. The
 		// code is what a client branches on: a missing permission is a
@@ -2197,17 +2205,21 @@ func (s *Server) sessionStepDiffs(w http.ResponseWriter, r *http.Request) {
 }
 
 // resolvePermission delivers the SPA's decision to a pending
-// session/request_permission.
+// session/request_permission. The session that issued it is the sessionId
+// query parameter: it is part of which request the URL names, not of the
+// decision, so the Decision body keeps its shape. A client that omits it (an
+// older one) is answered only when the id is unambiguous.
 func (s *Server) resolvePermission(w http.ResponseWriter, r *http.Request) {
 	var body Decision
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	sessionID := r.URL.Query().Get("sessionId")
 	var err error
 	if s.fleet != nil {
-		err = s.fleet.ResolvePermission(r.PathValue("toolCallId"), body)
+		err = s.fleet.ResolvePermission(sessionID, r.PathValue("toolCallId"), body)
 	} else {
-		err = s.reg.ResolvePermission(r.PathValue("toolCallId"), body)
+		err = s.reg.ResolvePermission(sessionID, r.PathValue("toolCallId"), body)
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -2223,11 +2235,12 @@ func (s *Server) resolveQuestion(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	sessionID := r.URL.Query().Get("sessionId")
 	var err error
 	if s.fleet != nil {
-		err = s.fleet.ResolveQuestion(r.PathValue("questionId"), body)
+		err = s.fleet.ResolveQuestion(sessionID, r.PathValue("questionId"), body)
 	} else {
-		err = s.reg.ResolveQuestion(r.PathValue("questionId"), body)
+		err = s.reg.ResolveQuestion(sessionID, r.PathValue("questionId"), body)
 	}
 	if err != nil {
 		writeErr(w, err)

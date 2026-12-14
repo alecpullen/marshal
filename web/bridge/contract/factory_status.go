@@ -20,6 +20,11 @@ type FactoryItemStatus struct {
 	Next string `json:"next,omitempty"`
 	// NextRound is the round a Next of "implement" would run, else 0.
 	NextRound int `json:"nextRound,omitempty"`
+	// Continuing is how many pieces of plan work the item's newest hand-back
+	// said are still to do, and 0 when the item is not continuing one. It is
+	// derived from the round's recorded report, so a status line that reads
+	// it never parses the bridge's prose to find what is left.
+	Continuing int `json:"continuing,omitempty"`
 	// RetryNeedsRounds is true when a retry must grant rounds: the item's
 	// round allowance is spent.
 	RetryNeedsRounds bool `json:"retryNeedsRounds"`
@@ -59,7 +64,8 @@ type FactoryItemStatus struct {
 	// never refused for the item's state, and an action absent here is one the
 	// item does not take. The vocabulary is closed and shared with the
 	// controller: retry, stop, reconcile, drop_need, adopt_head,
-	// delivery_choice, recover, stop_worker, discard, approve, answer, accept.
+	// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
+	// accept.
 	Actions []string `json:"actions,omitempty"`
 }
 

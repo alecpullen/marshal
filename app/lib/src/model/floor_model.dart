@@ -882,7 +882,10 @@ String _summaryLabel(
       checksWaitIsLong(item)
           ? checksWaitLongWords
           : ChecksProgress.of(item).words,
-    Stage.review => 'Reviewing',
+    // The reviewer starts when the factory pushes, so the checks of the head it
+    // reads may still be running: the card says both (design C3, decision 5).
+    Stage.review =>
+      checksRunBesideReview(item) ? reviewingWithChecksWords : 'Reviewing',
     Stage.ready => 'Ready',
   };
 }

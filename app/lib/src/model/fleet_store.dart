@@ -9,6 +9,25 @@ import '../client/event_stream.dart';
 import '../client/host.dart';
 import '../client/transport.dart';
 import 'age.dart';
+import 'setup_model.dart';
+
+/// Where the fleet store keeps the one small fact it remembers between
+/// launches: which hosts were once ready to start an agent.
+///
+/// It is the Studio's own preference store (browser storage on the web,
+/// `studio.json` on a desktop), passed as a pair of calls so the model layer
+/// names no client type. An omitted memory forgets, which is what a fixture
+/// and a test want.
+@immutable
+class SetupMemory {
+  const SetupMemory({this.read, this.write});
+
+  /// What was written under [key], or null when nothing was.
+  final String? Function(String key)? read;
+
+  /// Keeps [value] under [key].
+  final void Function(String key, String value)? write;
+}
 
 /// The one writer of the fleet's state (F2 decision 6).
 ///
@@ -21,7 +40,7 @@ import 'age.dart';
 /// reach and its last contact beside it, so a view can mark the rows stale
 /// with their age instead of presenting them as current (§7).
 class FleetStore extends ChangeNotifier {
-  FleetStore(this._registry, {DateTime Function()? now})
+  FleetStore(this._registry, {DateTime Function()? now, this.setupMemory})
     : _now = now ?? DateTime.now {
     _registry.addListener(_hostsChanged);
     _hostsChanged();
@@ -29,6 +48,14 @@ class FleetStore extends ChangeNotifier {
 
   final HostRegistry _registry;
   final DateTime Function() _now;
+
+  /// Where the "this host was set up once" memory is kept, when the caller
+  /// holds one: the same preference store the Studio keeps its own settings
+  /// in. Null (a fixture, a test) is a store that forgets.
+  final SetupMemory? setupMemory;
+
+  /// The preference key that remembers [host] was once ready to start work.
+  static String setupDoneKey(String host) => 'setup.done.$host';
   final _states = <String, _HostState>{};
   final _wiring = <String, _HostWiring>{};
   bool _disposed = false;
@@ -71,6 +98,71 @@ class FleetStore extends ChangeNotifier {
 
   /// Today's spend against the caps on [host], or null before it answered.
   BudgetReport? budgets(String host) => _state(host).budgets;
+
+  /// [host]'s providers, model slots and overrides, or null when no read has
+  /// answered: GET /api/models as the host last gave it. It is read with the
+  /// snapshot, once per refresh, and a failed read keeps the last answer.
+  ModelsConfig? models(String host) => _state(host).models;
+
+  /// Whether [host]'s model config was read on the last refresh. False means
+  /// the answer held is the last one that arrived, not what the host says now.
+  bool modelsAnswered(String host) => _state(host).modelsAnswered;
+
+  /// What [host] still needs before its first agent can run, read from the
+  /// reach, the models document and the projects the store already holds.
+  ///
+  /// "Answered" is the last snapshot read coming back, not the fleet stream
+  /// being live: a stream that has not connected yet is about events, while a
+  /// snapshot that answered is the host saying what it holds. The models read
+  /// has to have answered too — a start is decided by it — so a host whose
+  /// model config could not be read is reported as not answering rather than
+  /// sent to Connections to fix something that is not wrong.
+  ///
+  /// [externalAgent] says whether a person's own start on this host runs on a
+  /// configured external agent, which makes the provider and model steps done.
+  /// It is read per refresh (see [_startsOnAnAgent]) and only overridden by a
+  /// caller that knows better — nothing in production does, so the Overview's
+  /// card and the composer's Start cannot disagree about one host.
+  HostSetup setup(String host, {bool? externalAgent}) {
+    final state = _state(host);
+    final answered = state.failure == null && state.modelsAnswered;
+    return HostSetup.of(
+      host: host,
+      reachable: answered,
+      models: answered ? state.models : null,
+      hasProject: state.projects.isNotEmpty,
+      externalAgent: externalAgent ?? state.externalAgent,
+    );
+  }
+
+  /// Whether [host] was ever complete, as the preference store remembered it.
+  ///
+  /// The Overview's "Getting set up" card is for a first run, not for every
+  /// later moment a model slot happens to be empty: a host that was ready once
+  /// has its missing steps said where they occur (Start, Models and routing),
+  /// and this card does not come back for it.
+  bool setupWasDone(String host) =>
+      setupMemory?.read?.call(setupDoneKey(host)) == '1';
+
+  /// The hosts whose setup is neither complete nor remembered, in discovery
+  /// order: what the Overview's card lists.
+  List<HostSetup> get setups {
+    final out = <HostSetup>[];
+    for (final owner in _registry.hosts) {
+      final one = setup(owner.name);
+      if (one.complete || setupWasDone(owner.name)) continue;
+      out.add(one);
+    }
+    return List.unmodifiable(out);
+  }
+
+  /// Remembers that [host] reached a complete setup, so the card does not
+  /// return for it. Called by a refresh that sees it complete; a store with no
+  /// preference store keeps nothing.
+  void _rememberSetupDone(String host) {
+    if (setupWasDone(host)) return;
+    setupMemory?.write?.call(setupDoneKey(host), '1');
+  }
 
   /// The sessions every host's index lists, or one host's: each row with the
   /// host it came from and the root it lives under, as the bridge sorted
@@ -135,21 +227,40 @@ class FleetStore extends ChangeNotifier {
     final budgetRead = ++state.budgetReads;
     final since = state.deltaSeq;
     try {
-      final (agents, projects, inbox, budgets, sessions) = await (
+      final (agents, projects, inbox, budgets, models, sessions) = await (
         owner.client.agents(),
         owner.client.projects(),
         owner.client.inbox(),
         _budgets(owner.client, state),
+        _models(owner.client, state),
         _sessions(owner.client, state),
       ).wait;
       if (_disposed || generation != state.generation) return;
       state
         ..projects = _projectsFrom(projects, state, since)
         ..queue = _queueFrom(inbox.queue, state, since)
+        ..models = models.document
+        ..modelsAnswered = models.answered
         ..failure = null;
       if (budgetRead == state.budgetReads) {
         state.budgets = budgets;
       }
+      // A host that cannot start on Marshal's own may still run a first agent
+      // on an external agent it has configured (first-run Decision 1's second
+      // rule). It is read here, from the projects this snapshot just brought,
+      // and only where it can change the answer: a host with a working
+      // provider and default pays nothing for it.
+      if (!setup(host, externalAgent: false).canStart) {
+        final onAgent = await _startsOnAnAgent(host, state);
+        if (_disposed || generation != state.generation) return;
+        state.externalAgent = onAgent;
+      }
+      // A host that has everything a first start needs is remembered as set
+      // up, so the Overview's "Getting set up" card does not come back for it
+      // the next time a slot is emptied: the memory is written once, here,
+      // where the fact is seen. Only a complete setup counts — a host with a
+      // provider and no default is still being set up.
+      if (setup(host).complete) _rememberSetupDone(host);
       // The rows only while no read of them was asked for after this one: a
       // delta that names an unknown agent re-reads them itself (see
       // [_applyInbox]), and that later answer is the newer list. This
@@ -172,7 +283,14 @@ class FleetStore extends ChangeNotifier {
       Object cause = error;
       if (error case ParallelWaitError<
         Object?,
-        (AsyncError?, AsyncError?, AsyncError?, AsyncError?, AsyncError?)
+        (
+          AsyncError?,
+          AsyncError?,
+          AsyncError?,
+          AsyncError?,
+          AsyncError?,
+          AsyncError?,
+        )
       >(
         :final errors,
       )) {
@@ -230,6 +348,30 @@ class FleetStore extends ChangeNotifier {
     }
   }
 
+  /// The models document, or the one already held: a bridge that does not
+  /// serve the route leaves the held answer (none, first time), so a failed
+  /// read never fails the snapshot and never makes a host look ready.
+  /// The models document, or the one already held, and whether the read
+  /// answered.
+  ///
+  /// A failed read keeps the held answer for display but is *not* an answer:
+  /// [setup] reads [HostSetup] from a read that succeeded, so a host whose
+  /// model config cannot be read any more stops being promised as ready
+  /// instead of being judged on a document that may no longer be true. On a
+  /// first-time failure there is no document at all, and the setup says the
+  /// host did not answer rather than naming a provider it cannot know is
+  /// missing.
+  Future<({ModelsConfig? document, bool answered})> _models(
+    BridgeClient client,
+    _HostState state,
+  ) async {
+    try {
+      return (document: await client.models(), answered: true);
+    } catch (_) {
+      return (document: state.models, answered: false);
+    }
+  }
+
   /// The session index's groups, or what the store already holds: a bridge
   /// that does not serve the route at all — its 404 and 501, an older build
   /// (a server profile behind this one) — leaves the groups empty, and any
@@ -247,6 +389,57 @@ class FleetStore extends ChangeNotifier {
     } catch (_) {
       return state.sessions;
     }
+  }
+
+  /// The name the wire uses for Marshal's own agent, where a project settings
+  /// document means it ([NewWorkModel.marshalWire], repeated here so the model
+  /// layer keeps one dependency direction).
+  static const _marshalWire = 'marshal';
+
+  /// Whether a person's own start on [host] would run on an external agent the
+  /// host has configured: first-run Decision 1's second rule, which lets a
+  /// host with no provider and no model still run a first agent.
+  ///
+  /// It is read the way the composer picks the agent the person starts with —
+  /// a project on the host that may run on one, whose own settings name a
+  /// configured entry, and that entry with no [ExternalAgent.problem] — so
+  /// the Overview's card and the composer's Start cannot disagree.
+  ///
+  /// A host that can already start on Marshal's own never asks: the rule can
+  /// only turn a "no" into a "yes", so the reads are only paid for where they
+  /// can change the answer.
+  Future<bool> _startsOnAnAgent(String host, _HostState state) async {
+    final owner = _ownerOf(host);
+    if (owner == null || state.projects.isEmpty) return false;
+    final ExternalAgents agents;
+    try {
+      agents = await owner.client.externalAgents();
+    } catch (_) {
+      return false;
+    }
+    final runnable = {
+      for (final entry in agents.agents.entries)
+        if ((entry.value.problem ?? '').trim().isEmpty) entry.key,
+    };
+    if (runnable.isEmpty) return false;
+    final permitted = agents.projects.toSet();
+    for (final project in state.projects) {
+      // A project no one permitted to run on an agent is not one a start uses
+      // one in (D5): the permission is the project's, not the host's.
+      if (!permitted.contains(project.root)) continue;
+      final String? named;
+      try {
+        named = (await owner.client.projectSettings(project.root))
+            .settings
+            .agent;
+      } catch (_) {
+        continue;
+      }
+      final name = (named ?? '').trim();
+      if (name.isEmpty || name == _marshalWire) continue;
+      if (runnable.contains(name)) return true;
+    }
+    return false;
   }
 
   /// The host's state, created empty on first use.
@@ -809,6 +1002,24 @@ class _HostState {
   List<ProjectSessions> sessions = const [];
 
   BudgetReport? budgets;
+
+  /// GET /api/models as the host last answered it: the providers and slots a
+  /// start's readiness is read from ([HostSetup]). A failed read keeps the
+  /// last answer, and null means none has answered yet.
+  ModelsConfig? models;
+
+  /// Whether the last models read answered. A failed read leaves the document
+  /// above as it was for display, but a host whose model config could not be
+  /// read is not one a start can be promised on ([HostSetup]).
+  bool modelsAnswered = false;
+
+  /// Whether a person's own start on this host would run on an external agent
+  /// it has configured (first-run Decision 1's second rule), as the last read
+  /// of it answered. False until something asks, and false for a host that can
+  /// start on Marshal's own: the rule only changes an answer that would
+  /// otherwise be "no".
+  bool externalAgent = false;
+
   String? failure;
 
   /// The newest coordinator delta [host] sent: one task's assignments and the

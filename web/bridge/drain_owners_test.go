@@ -548,7 +548,7 @@ func TestDrainOwnerInventory(t *testing.T) {
 	})
 	answered := false
 	waitFor(t, 5*time.Second, "the existing ask to be answerable", func() bool {
-		if err := f.ResolvePermission(askID, Decision{}); err != nil {
+		if err := f.ResolvePermission("s-1", askID, Decision{}); err != nil {
 			return false
 		}
 		answered = true

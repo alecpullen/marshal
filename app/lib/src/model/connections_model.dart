@@ -143,6 +143,63 @@ const providerTypes = <(String, String, String)>[
   ('ollama', 'Ollama', 'Ollama\'s own endpoints'),
 ];
 
+/// One entry of the agent's provider catalog, as Connections offers it: what
+/// the form is filled from. The model layer owns it so a screen imports no
+/// wire type (`ui/` never imports `client/`).
+@immutable
+class ProviderTemplateChoice {
+  const ProviderTemplateChoice({
+    required this.id,
+    required this.label,
+    this.type = '',
+    this.baseURL = '',
+    this.local = false,
+    this.toolCalling = false,
+    this.auth = '',
+    this.keyEnv = '',
+    this.keyHint = '',
+    this.models = const [],
+  });
+
+  /// Reads one wire entry.
+  factory ProviderTemplateChoice.of(ProviderTemplate template) =>
+      ProviderTemplateChoice(
+        id: template.id,
+        label: template.label,
+        type: template.type,
+        baseURL: (template.baseURL ?? '').trim(),
+        local: template.local ?? false,
+        // The wire omits `toolCalling` when it is false, so an absent field is
+        // "this provider has no native tool calling", never "unset": the local
+        // servers the catalog ships without the field stay on the envelope,
+        // exactly as the TUI's connect flow reads them.
+        toolCalling: template.toolCalling ?? false,
+        auth: template.auth ?? '',
+        keyEnv: (template.keyEnv ?? '').trim(),
+        keyHint: (template.keyHint ?? '').trim(),
+        models: template.models ?? const [],
+      );
+
+  /// The template's id, which is also the provider name it suggests.
+  final String id;
+  final String label;
+  final String type;
+  final String baseURL;
+
+  /// Whether this is a server on this machine, listed first.
+  final bool local;
+  final bool toolCalling;
+
+  /// `oauth`, or empty for an API key.
+  final String auth;
+  final String keyEnv;
+  final String keyHint;
+  final List<String> models;
+
+  /// Whether the sign-in for this one is built only in the terminal.
+  bool get terminalSignIn => auth == 'oauth';
+}
+
 /// One row of Connections: a forge, or a model provider.
 enum ConnectionKind { forge, provider }
 
@@ -230,7 +287,14 @@ class ConnectionsModel extends SectionModel<Connection> {
   List<Repo> _repos = const [];
   Map<String, Credential> _credentials = const {};
   ModelsConfig? _config;
+  List<ProviderTemplateChoice> _templates = const [];
   final _probes = <String, ProbeResult>{};
+
+  /// The agent's provider catalog, read with the first load: the local
+  /// servers first, then the hosted ones. Empty when the read failed or the
+  /// agent is too old to hold the method, which leaves the form as it was —
+  /// a blank set of fields.
+  List<ProviderTemplateChoice> get templates => List.unmodifiable(_templates);
 
   /// What [id] answered when it was last probed, or null before it was.
   ProbeAnswer? probeOf(String id) {
@@ -255,6 +319,19 @@ class ConnectionsModel extends SectionModel<Connection> {
     final credentials = await client.credentials();
     _credentials = {for (final one in credentials) one.id: one};
     _config = await client.models();
+    // The catalog is read with each refresh: it is built into the agent, so it
+    // costs one small call, and a host that was restarted with a newer build
+    // offers what that build ships. A failed read leaves the list empty, which
+    // the form reads as "offer the blank fields", exactly as an older bridge
+    // did.
+    try {
+      final templates = await client.providerTemplates();
+      _templates = [
+        for (final template in templates) ProviderTemplateChoice.of(template),
+      ];
+    } catch (_) {
+      _templates = const [];
+    }
     return _connections();
   }
 
@@ -432,6 +509,33 @@ class ConnectionsModel extends SectionModel<Connection> {
     await _bridge().setProviders(ProvidersUpdate(providers: {name: null}));
     _probes.remove(name);
     await _refresh();
+  }
+
+  /// Makes [model] of [provider] the default slot, leaving the other three
+  /// slots alone. It is the one step a person needs after a probe has shown
+  /// them a model that runs: `provider/model`, written through the routing
+  /// update every other slot write uses.
+  Future<void> useAsDefault(String provider, String model) async {
+    await _bridge().setRouting(RoutingUpdate(default_: '$provider/$model'));
+    await _refresh();
+  }
+
+  /// The default slot's `provider/model` reference, or empty when none is
+  /// set.
+  String get defaultModel => (_config?.models.default_ ?? '').trim();
+
+  /// Asks the provider [name] what models it answers with, for a provider the
+  /// form has just saved and has no row object for yet, and keeps the answer
+  /// in its row. A probe that fails is an answer too.
+  Future<ProbeAnswer> probeProviderNamed(String name) async {
+    final client = _client;
+    if (client != null) {
+      final result = await client.probeProvider(name);
+      _probes[name] = result;
+      replaceItems(_connections());
+    }
+    return probeOf(name) ??
+        const ProbeAnswer(models: [], error: 'Nothing to probe');
   }
 
   /// Asks the provider what models it answers with and puts the answer in

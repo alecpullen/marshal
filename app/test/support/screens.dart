@@ -98,6 +98,7 @@ import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
+import 'package:marshal_app/src/model/setup_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/source_state.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
@@ -485,7 +486,10 @@ final List<SourceState> _staleSources = [
 
 /// The Overview's fixture: two asks, one running thread, one project, two
 /// hosts and today's spend.
-OverviewModel _overviewModel({bool stale = false}) => OverviewModel(
+OverviewModel _overviewModel({
+  bool stale = false,
+  List<HostSetup> setups = const [],
+}) => OverviewModel(
   needsYou: [
     _overviewAsk(
       'tc-1',
@@ -542,6 +546,7 @@ OverviewModel _overviewModel({bool stale = false}) => OverviewModel(
     capUSD: 10,
     blocked: false,
   ),
+  setups: setups,
 );
 
 Widget _inbox({StateKind? state}) => Inbox(
@@ -580,45 +585,46 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
-Widget _overview({StateKind? state}) => Overview(
-  overview: _overviewModel(stale: state == StateKind.stale),
-  now: shellNow,
-  hosts: shellHosts,
-  pulls: [
-    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-    _pull(
-      number: 132,
-      title: 'Fix flaky calendar test',
-      group: PullGroup.failing,
-      checkSummary: '1 failing: unit',
-      checks: const [
-        PullCheckView('build', PullCheckState.passed),
-        PullCheckView('unit', PullCheckState.failed),
+Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
+    Overview(
+      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
+      now: shellNow,
+      hosts: shellHosts,
+      pulls: [
+        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
+        _pull(
+          number: 132,
+          title: 'Fix flaky calendar test',
+          group: PullGroup.failing,
+          checkSummary: '1 failing: unit',
+          checks: const [
+            PullCheckView('build', PullCheckState.passed),
+            PullCheckView('unit', PullCheckState.failed),
+          ],
+        ),
       ],
-    ),
-  ],
-  automations: [
-    TrippedWatch(
-      host: 'local',
-      name: 'the gate',
-      agent: 'Agent a-1',
-      action: 'Reroutes default to local/deepseek',
-      age: '4m',
-    ),
-    TrippedWatch(
-      host: 'studio',
-      name: 'the queue',
-      agent: 'studio',
-      action: 'Notifies you',
-      age: '12m',
-    ),
-  ],
-  manyHosts: true,
-  state: state,
-  onRetry: () {},
-  onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
-);
+      automations: [
+        TrippedWatch(
+          host: 'local',
+          name: 'the gate',
+          agent: 'Agent a-1',
+          action: 'Reroutes default to local/deepseek',
+          age: '4m',
+        ),
+        TrippedWatch(
+          host: 'studio',
+          name: 'the queue',
+          agent: 'studio',
+          action: 'Notifies you',
+          age: '12m',
+        ),
+      ],
+      manyHosts: true,
+      state: state,
+      onRetry: () {},
+      onSelect: (_) {},
+      onAnswer: (_, _, {reply, answers}) {},
+    );
 
 /// The schedules the Automations fixture lists: one that ran, one paused.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
@@ -2078,6 +2084,56 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _overview(state: kind),
     },
   ),
+  // A first run (first-run plan, task 3): the "Getting set up" card, on a new
+  // host, on a host with a provider and no default, and on two hosts in
+  // different states.
+  ScreenCase(
+    name: 'overview · getting set up',
+    ready: () =>
+        _overview(setups: const [HostSetup(host: 'laptop', reachable: true)]),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(
+          state: kind,
+          setups: const [HostSetup(host: 'laptop', reachable: true)],
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'overview · a provider and no default',
+    ready: () => _overview(
+      setups: const [
+        HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
+      ],
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(
+          state: kind,
+          setups: const [
+            HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
+          ],
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'overview · two hosts setting up',
+    ready: () => _overview(
+      setups: const [
+        HostSetup(host: 'laptop', reachable: true),
+        HostSetup(
+          host: 'studio',
+          reachable: true,
+          providers: {'local'},
+          defaultModel: 'local/qwen3-8b',
+        ),
+      ],
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(state: kind, setups: const []),
+    },
+  ),
   ScreenCase(
     name: 'factory floor',
     ready: () => _floorScreen(),
@@ -2382,6 +2438,15 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _stoppedScreen(state: kind),
+    },
+  ),
+  // A step that failed the same way three times (journal-size design J3).
+  ScreenCase(
+    name: 'work item · failing repeatedly',
+    ready: () => _stoppedScreen(item: _repeatedFailureItem()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind, item: _repeatedFailureItem()),
     },
   ),
   // The plan a planning thread hands to the factory (external agents plan 5,
@@ -3334,6 +3399,19 @@ MarshalRead _marshalRead({bool clear = false}) => MarshalRead(
             ),
             place: const Place(PlaceKind.pulls),
           ),
+          // A factory item whose next move is the person's (factory-manager
+          // design D1): it draws as an ask and is named for the factory.
+          MarshalEntry(
+            kind: MarshalEntryKind.decision,
+            text: 'Work item thread stopped on a question',
+            age: const Duration(hours: 5),
+            source: const MarshalSourceRef(
+              projectId: 'p-alpha',
+              kind: 'item',
+              id: 'item-8',
+            ),
+            place: const Place(PlaceKind.thread, host: 'local', id: 'item-8'),
+          ),
         ],
   sources: const [
     MarshalSource(freshness: MarshalFreshness.fresh),
@@ -3406,12 +3484,13 @@ contract.FactoryItem _workItem({
   String? decisionKind = 'question',
   bool pull = false,
   bool legible = false,
+  bool reviewingBesideChecks = false,
   contract.FactoryDeliveryRecord? delivery,
 }) => contract.FactoryItem.fromJson({
   'id': 'item-8',
   'title': 'Work item thread',
-  'state': itemState,
-  'stage': 'implement',
+  'state': reviewingBesideChecks ? 'reviewing' : itemState,
+  'stage': reviewingBesideChecks ? 'review' : 'implement',
   'repoId': 'repo-1',
   'projectRoot': '/home/u/alpha',
   'hostId': 'local',
@@ -3464,29 +3543,44 @@ contract.FactoryItem _workItem({
             'logTail': '',
             'observedAt': '2026-11-17T04:00:00Z',
           },
+          // The reviewer starts when the factory pushes, so the checks of the
+          // head it reads can still be running (design C3, decision 5).
+          if (reviewingBesideChecks)
+            {
+              'key': {'kind': 'check_run', 'name': 'build', 'appId': 7},
+              'id': 'check-build',
+              'sha': 'head-1',
+              'status': 'in_progress',
+              'conclusion': '',
+              'url': '',
+              'logTail': '',
+              'observedAt': '2026-11-17T04:00:00Z',
+            },
         ],
         'complete': true,
         'observedAt': '2026-11-17T04:00:00Z',
       },
       'implementation': null,
-      'review': {
-        'operationId': 'effect-reviewer',
-        'outcome': 'approved',
-        'summary': 'One finding.',
-        'question': '',
-        'reason': '',
-        'baseSha': 'base-1',
-        'headSha': 'head-1',
-        'inputsAccessible': true,
-        'findings': <Object?>[
-          {
-            'severity': 'minor',
-            'path': 'app/lib/src/ui/factory/work_item_screen.dart',
-            'line': 42,
-            'title': 'Name the stage in words',
-          },
-        ],
-      },
+      'review': reviewingBesideChecks
+          ? null
+          : {
+              'operationId': 'effect-reviewer',
+              'outcome': 'approved',
+              'summary': 'One finding.',
+              'question': '',
+              'reason': '',
+              'baseSha': 'base-1',
+              'headSha': 'head-1',
+              'inputsAccessible': true,
+              'findings': <Object?>[
+                {
+                  'severity': 'minor',
+                  'path': 'app/lib/src/ui/factory/work_item_screen.dart',
+                  'line': 42,
+                  'title': 'Name the stage in words',
+                },
+              ],
+            },
       'startedAt': '2026-11-17T03:50:00Z',
       'finishedAt': '2026-11-17T04:00:00Z',
     },
@@ -3584,6 +3678,12 @@ contract.FactoryItem _workItem({
   'approvedAt': '2026-11-17T03:45:00Z',
   'updatedAt': '2026-11-17T04:05:00Z',
 });
+
+/// A work order whose reviewer reads the head while the forge still runs that
+/// head's checks (design C3, decision 5): the item says both, because the
+/// factory starts the reviewer when it pushes.
+contract.FactoryItem reviewingBesideChecksItem() =>
+    _workItem(reviewingBesideChecks: true);
 
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep
@@ -4030,6 +4130,26 @@ contract.FactoryItem _exhaustedOnABlocker() => _stoppedItem(
         'The retry keeps the rounds the item already spent',
         'app/lib/src/ui/factory/recovery_form.dart',
         149,
+      ),
+    ]),
+  ],
+);
+
+/// A step that failed the same way three times in a row (journal-size design
+/// J3): the card names the situation and the body is the bridge's own reason —
+/// the step, the count and the error as the worker reported it.
+contract.FactoryItem _repeatedFailureItem() => _stoppedItem(
+  kind: 'repeated_failure',
+  reason:
+      'restack failed 3 times in a row with the same error: rebasing onto '
+      '1f2e3d4 conflicts in app/lib/src/ui/factory/item_asks.dart',
+  rounds: [
+    _stopRound(1, [
+      _stopFinding(
+        'should-fix',
+        'The loop that restacked the same conflict is not interrupted',
+        'web/bridge/factory_controller.go',
+        475,
       ),
     ]),
   ],

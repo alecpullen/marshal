@@ -1006,6 +1006,7 @@ class PendingRequest {
   const PendingRequest({
     required this.kind,
     required this.id,
+    this.sessionID,
     this.params,
     this.at,
     this.rawEnums = const {},
@@ -1015,6 +1016,10 @@ class PendingRequest {
   final PendingKind kind;
   /// ID is the toolCallId or questionId to POST the resolution to.
   final String id;
+  /// SessionID is the session that issued the request. An id is only
+  /// unique within its session (two agents can both park "skillgate-x"), so
+  /// the resolution is POSTed with it as the sessionId query parameter.
+  final String? sessionID;
   /// Params is the original request payload, verbatim.
   final Object? params;
   /// At is when the bridge first saw the request parked, in Unix
@@ -1035,6 +1040,7 @@ class PendingRequest {
     return PendingRequest(
       kind: kind,
       id: json['id'] as String,
+      sessionID: json['sessionId'] as String?,
       params: json['params'],
       at: (json['at'] as num?)?.toInt(),
       rawEnums: rawEnums,
@@ -1045,6 +1051,9 @@ class PendingRequest {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
     json['id'] = id;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
     if (params != null) {
       json['params'] = params;
     }
@@ -2437,6 +2446,8 @@ class MCPFactoryProjectGrant {
     this.assessPlanChanges,
     this.approveRoutineRevision,
     this.backlog,
+    this.operate,
+    this.operateAuthority,
     this.rawEnums = const {},
   });
 
@@ -2456,6 +2467,15 @@ class MCPFactoryProjectGrant {
   /// optional for the same reason: a grant written before it existed round
   /// trips unchanged, and absent grants nothing.
   final bool? backlog;
+  /// Operate admits the run controls — retry, stop, reconcile, drop a need,
+  /// adopt a head, recover and discard — through factory_act
+  /// (factory-manager design D4), and OperateAuthority is its own authority
+  /// choice, separate from approval's on purpose: a grant that may approve
+  /// work may not thereby restart or stop what is already running. Both are
+  /// optional, so a grant written before them round trips unchanged and an
+  /// absent one grants nothing.
+  final bool? operate;
+  final ApprovalAuthority? operateAuthority;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -2468,6 +2488,11 @@ class MCPFactoryProjectGrant {
     if (approvalAuthority == ApprovalAuthority.unknown) {
       rawEnums['approvalAuthority'] = approvalAuthorityWire;
     }
+    final operateAuthorityWire = json['operateAuthority'] as String?;
+    final operateAuthority = _enumOrNull(operateAuthorityWire, ApprovalAuthority.fromWire);
+    if (operateAuthority == ApprovalAuthority.unknown) {
+      rawEnums['operateAuthority'] = operateAuthorityWire!;
+    }
     return MCPFactoryProjectGrant(
       projectID: json['projectId'] as String,
       read: json['read'] as bool,
@@ -2479,6 +2504,8 @@ class MCPFactoryProjectGrant {
       assessPlanChanges: json['assessPlanChanges'] as bool?,
       approveRoutineRevision: json['approveRoutineRevision'] as bool?,
       backlog: json['backlog'] as bool?,
+      operate: json['operate'] as bool?,
+      operateAuthority: operateAuthority,
       rawEnums: rawEnums,
     );
   }
@@ -2500,6 +2527,12 @@ class MCPFactoryProjectGrant {
     }
     if (backlog != null) {
       json['backlog'] = backlog;
+    }
+    if (operate != null) {
+      json['operate'] = operate;
+    }
+    if (operateAuthority != null) {
+      json['operateAuthority'] = rawEnums['operateAuthority'] ?? operateAuthority!.wire;
     }
     return json;
   }
@@ -6174,6 +6207,7 @@ class DrainBlocker {
     this.generation,
     required this.running,
     this.waiting,
+    this.needsPerson,
     this.installing,
     this.detail,
     this.work,
@@ -6195,6 +6229,12 @@ class DrainBlocker {
   /// is written as zero: a client must not read a missing count as none.
   final int running;
   final int? waiting;
+  /// NeedsPerson is how many of the Waiting operations are parked on an
+  /// approval or question only a person can answer. They are not running and
+  /// will not finish by themselves: the drain waits until someone answers
+  /// (or stops the work), and Detail names which request and where. Work, when
+  /// set for such a blocker, is the session holding the first of them.
+  final int? needsPerson;
   /// Installing is true while the owner has not installed its gate yet: it is
   /// still admitting new work, rather than waiting for the work it has. Status
   /// distinguishes the two because they need different things from the reader.
@@ -6212,6 +6252,7 @@ class DrainBlocker {
       generation: (json['generation'] as num?)?.toInt(),
       running: (json['running'] as num).toInt(),
       waiting: (json['waiting'] as num?)?.toInt(),
+      needsPerson: (json['needsPerson'] as num?)?.toInt(),
       installing: json['installing'] as bool?,
       detail: json['detail'] as String?,
       work: _objectOrNull(
@@ -6233,6 +6274,9 @@ class DrainBlocker {
     json['running'] = running;
     if (waiting != null) {
       json['waiting'] = waiting;
+    }
+    if (needsPerson != null) {
+      json['needsPerson'] = needsPerson;
     }
     if (installing != null) {
       json['installing'] = installing;
@@ -8776,6 +8820,7 @@ class FactoryCreate {
     this.planFrom,
     this.specFrom,
     this.refreshSources,
+    this.submissionID,
   });
 
   final String requestID;
@@ -8811,6 +8856,12 @@ class FactoryCreate {
   /// at the ref each recorded, and replace the text where it moved. It is a
   /// request option only, like the two sources above.
   final bool? refreshSources;
+  /// SubmissionID names the submission this draft belongs to. On a create it is
+  /// part of the request, so it is part of the replay identity, and the draft
+  /// joins that submission at its next position. On a replace it is a request
+  /// option that the journal's identity does not hash: the item's own ref moves,
+  /// and an absent field leaves it where it is.
+  final String? submissionID;
 
   factory FactoryCreate.fromJson(Map<String, dynamic> json) {
     return FactoryCreate(
@@ -8852,6 +8903,7 @@ class FactoryCreate {
         FactorySource.fromJson,
       ),
       refreshSources: json['refreshSources'] as bool?,
+      submissionID: json['submissionId'] as String?,
     );
   }
 
@@ -8889,6 +8941,9 @@ class FactoryCreate {
     if (refreshSources != null) {
       json['refreshSources'] = refreshSources;
     }
+    if (submissionID != null) {
+      json['submissionId'] = submissionID;
+    }
     return json;
   }
 }
@@ -8906,6 +8961,7 @@ class FactoryApproval {
     required this.implementerSubagents,
     required this.reviewerSubagents,
     required this.approvedAt,
+    this.routeOnly,
   });
 
   final int revision;
@@ -8932,6 +8988,13 @@ class FactoryApproval {
   final FactorySubagentSettings implementerSubagents;
   final FactorySubagentSettings reviewerSubagents;
   final String approvedAt;
+  /// RouteOnly marks a revision a set_route command appended: it differs from
+  /// the revision before it in its routes alone, so the review, the checks and
+  /// the amendment base written against that earlier revision still describe
+  /// the approved work. A revision a retry or an amendment appended never
+  /// carries it, and an approval written before it existed decodes to false
+  /// and keeps its bytes.
+  final bool? routeOnly;
 
   factory FactoryApproval.fromJson(Map<String, dynamic> json) {
     return FactoryApproval(
@@ -8964,6 +9027,7 @@ class FactoryApproval {
         FactorySubagentSettings.fromJson,
       ),
       approvedAt: json['approvedAt'] as String,
+      routeOnly: json['routeOnly'] as bool?,
     );
   }
 
@@ -8986,6 +9050,9 @@ class FactoryApproval {
     json['implementerSubagents'] = implementerSubagents.toJson();
     json['reviewerSubagents'] = reviewerSubagents.toJson();
     json['approvedAt'] = approvedAt;
+    if (routeOnly != null) {
+      json['routeOnly'] = routeOnly;
+    }
     return json;
   }
 }
@@ -9304,6 +9371,7 @@ class FactoryReport {
     required this.findings,
     this.narration,
     this.choices,
+    this.remaining,
   });
 
   final String operationID;
@@ -9321,6 +9389,13 @@ class FactoryReport {
   /// bridge (design C1, C2). It is omitted when empty and appended last, so a
   /// report journalled before it existed replays unchanged.
   final List<FactoryChoice>? choices;
+  /// Remaining is what a partial implementer turn says is left of the plan:
+  /// one entry per piece of plan work, in the turn's own words. It is present
+  /// only on the `partial` outcome, which is an implementer's deliberate
+  /// hand-back — work committed, the rest named — and never a review. It is
+  /// omitted otherwise, so a report journalled before hand-backs existed
+  /// keeps its bytes.
+  final List<String>? remaining;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -9343,6 +9418,10 @@ class FactoryReport {
       choices: _listOrNull(
         json['choices'],
         (value) => _object(value, FactoryChoice.fromJson),
+      ),
+      remaining: _listOrNull(
+        json['remaining'],
+        (value) => value as String,
       ),
     );
   }
@@ -9367,6 +9446,9 @@ class FactoryReport {
       json['choices'] = [
         for (final value in choices!) value.toJson(),
       ];
+    }
+    if (remaining != null) {
+      json['remaining'] = remaining!;
     }
     return json;
   }
@@ -9900,6 +9982,9 @@ class FactoryOutcome {
 ///   - conflict, need_failed, need_conflict, ci_wait, ci_unavailable and
 ///     retarget_unavailable: the item's pull request, its needs, its checks or
 ///     its delivery target need a person;
+///   - repeated_failure: the step the factory was about to send failed the same
+///     way three times in a row, so a person either sends it again or stops the
+///     item (journal-size design J3);
 ///   - delivery_decision: a continued run's delivery pull request merged and a
 ///     person decides what the run does next.
 ///
@@ -12526,6 +12611,7 @@ class FactoryItemStatus {
     this.cause,
     this.next,
     this.nextRound,
+    this.continuing,
     required this.retryNeedsRounds,
     this.worker,
     this.checkoutHead,
@@ -12549,6 +12635,11 @@ class FactoryItemStatus {
   final String? next;
   /// NextRound is the round a Next of "implement" would run, else 0.
   final int? nextRound;
+  /// Continuing is how many pieces of plan work the item's newest hand-back
+  /// said are still to do, and 0 when the item is not continuing one. It is
+  /// derived from the round's recorded report, so a status line that reads
+  /// it never parses the bridge's prose to find what is left.
+  final int? continuing;
   /// RetryNeedsRounds is true when a retry must grant rounds: the item's
   /// round allowance is spent.
   final bool retryNeedsRounds;
@@ -12588,7 +12679,8 @@ class FactoryItemStatus {
   /// never refused for the item's state, and an action absent here is one the
   /// item does not take. The vocabulary is closed and shared with the
   /// controller: retry, stop, reconcile, drop_need, adopt_head,
-  /// delivery_choice, recover, stop_worker, discard, approve, answer, accept.
+  /// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
+  /// accept.
   final List<String>? actions;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
@@ -12597,6 +12689,7 @@ class FactoryItemStatus {
       cause: json['cause'] as String?,
       next: json['next'] as String?,
       nextRound: (json['nextRound'] as num?)?.toInt(),
+      continuing: (json['continuing'] as num?)?.toInt(),
       retryNeedsRounds: json['retryNeedsRounds'] as bool,
       worker: _objectOrNull(
         json['worker'],
@@ -12631,6 +12724,9 @@ class FactoryItemStatus {
     }
     if (nextRound != null) {
       json['nextRound'] = nextRound;
+    }
+    if (continuing != null) {
+      json['continuing'] = continuing;
     }
     json['retryNeedsRounds'] = retryNeedsRounds;
     if (worker != null) {
@@ -16285,6 +16381,97 @@ class ProviderKey {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['key'] = key;
+    return json;
+  }
+}
+
+/// ProviderTemplate is one entry of the provider catalog a client offers when
+/// someone adds a provider: GET /api/models/templates' answer, one per entry.
+/// The fields and their JSON are the agent's own (acpwire.ProviderTemplate), so
+/// a template the TUI would fill a form from fills the Studio's the same way.
+/// Auth is "" for an API key or "oauth" for a browser sign-in; Local marks a
+/// server on this machine, which is listed first.
+class ProviderTemplate {
+  const ProviderTemplate({
+    required this.id,
+    required this.label,
+    required this.type,
+    this.baseURL,
+    this.local,
+    this.toolCalling,
+    this.structuredOutput,
+    this.temperatureLocked,
+    this.auth,
+    this.keyEnv,
+    this.keyHint,
+    this.models,
+  });
+
+  final String id;
+  final String label;
+  final String type;
+  final String? baseURL;
+  final bool? local;
+  final bool? toolCalling;
+  final bool? structuredOutput;
+  final bool? temperatureLocked;
+  final String? auth;
+  final String? keyEnv;
+  final String? keyHint;
+  final List<String>? models;
+
+  factory ProviderTemplate.fromJson(Map<String, dynamic> json) {
+    return ProviderTemplate(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      type: json['type'] as String,
+      baseURL: json['baseUrl'] as String?,
+      local: json['local'] as bool?,
+      toolCalling: json['toolCalling'] as bool?,
+      structuredOutput: json['structuredOutput'] as bool?,
+      temperatureLocked: json['temperatureLocked'] as bool?,
+      auth: json['auth'] as String?,
+      keyEnv: json['keyEnv'] as String?,
+      keyHint: json['keyHint'] as String?,
+      models: _listOrNull(
+        json['models'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['label'] = label;
+    json['type'] = type;
+    if (baseURL != null) {
+      json['baseUrl'] = baseURL;
+    }
+    if (local != null) {
+      json['local'] = local;
+    }
+    if (toolCalling != null) {
+      json['toolCalling'] = toolCalling;
+    }
+    if (structuredOutput != null) {
+      json['structuredOutput'] = structuredOutput;
+    }
+    if (temperatureLocked != null) {
+      json['temperatureLocked'] = temperatureLocked;
+    }
+    if (auth != null) {
+      json['auth'] = auth;
+    }
+    if (keyEnv != null) {
+      json['keyEnv'] = keyEnv;
+    }
+    if (keyHint != null) {
+      json['keyHint'] = keyHint;
+    }
+    if (models != null) {
+      json['models'] = models!;
+    }
     return json;
   }
 }

@@ -27,7 +27,7 @@ type FactoryAPI interface {
 	// inside it and do no external work.
 	PrepareDraft(FactoryCreate) (FactoryCreate, error)
 	CreateDraftAuthorized(FactoryCreate, FactoryCreate, factoryPrincipal) (FactoryItem, error)
-	ReplaceDraftAuthorized(string, FactoryCreate, FactoryCreate, uint64, factoryPrincipal) (FactoryItem, error)
+	ReplaceDraftAuthorized(string, FactoryCreate, FactoryCreate, uint64, *string, factoryPrincipal) (FactoryItem, error)
 	CommandAuthorized(context.Context, string, FactoryCommand, factoryPrincipal) (FactoryItem, error)
 }
 type factoryAPI struct {
@@ -500,7 +500,19 @@ func (a *factoryAPI) SubmitAuthorized(sub factorySubmission, p factoryPrincipal)
 	}
 	p.RequestID = sub.RequestID
 	sub.RequestID = p.scoped(sub.RequestID)
-	sub.ID = factorySubmissionID(p.ClientID, p.ProjectID, sub.RequestID)
+	if sub.Append {
+		// An append grows a submission that already has an identity, so that
+		// identity is not recomputed: the digest names the call that made the
+		// submission, and this is a different call. Its own request id keys the
+		// replay instead, namespaced by the submission it grows, so one request
+		// id used against two submissions is two calls (spec 4 D5).
+		if strings.TrimSpace(sub.ID) == "" {
+			return nil, fmt.Errorf("%w: an append names the submission it grows", errFactoryInput)
+		}
+		sub.RequestID = factorySubmissionAppendRequest(sub.ID, sub.RequestID)
+	} else {
+		sub.ID = factorySubmissionID(p.ClientID, p.ProjectID, sub.RequestID)
+	}
 	sub.Principal = p
 	return a.store.Submit(sub, time.Now().UTC())
 }
@@ -517,7 +529,10 @@ func (a *factoryAPI) SubmitAuthorized(sub factorySubmission, p factoryPrincipal)
 // passed because the journal's identity is the request and its content is the
 // resolved draft: a retried update that named a source must be answered by what
 // it sent, never by text read on a later attempt (spec 4 D3).
-func (a *factoryAPI) ReplaceDraftAuthorized(id string, req, resolved FactoryCreate, expectedVersion uint64, p factoryPrincipal) (FactoryItem, error) {
+// submission is the submission the replacement moves the draft to: nil leaves
+// the ref where it is, "" takes the draft out of its submission, and an id moves
+// it to that submission's next position (spec 4 D5).
+func (a *factoryAPI) ReplaceDraftAuthorized(id string, req, resolved FactoryCreate, expectedVersion uint64, submission *string, p factoryPrincipal) (FactoryItem, error) {
 	if a.store == nil {
 		return FactoryItem{}, ErrFactoryUnavailable
 	}
@@ -532,7 +547,7 @@ func (a *factoryAPI) ReplaceDraftAuthorized(id string, req, resolved FactoryCrea
 	request := p.scoped(req.RequestID)
 	req.RequestID = request
 	resolved.RequestID = request
-	return a.store.ReplaceDraft(id, request, expectedVersion, req, resolved, p, time.Now().UTC())
+	return a.store.ReplaceDraft(id, request, expectedVersion, req, resolved, submission, p, time.Now().UTC())
 }
 
 // DiscardAuthorized ends a set of drafts on behalf of an authenticated MCP
@@ -725,6 +740,25 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 				return FactoryItem{}, err
 			}
 			cmd.ImplementerFreeze, cmd.ReviewerFreeze = &frozen.implementer, &frozen.reviewer
+		}
+	}
+	if cmd.Kind == "set_route" {
+		// A route change is validated exactly as a route-only retry is: the
+		// route rules alone, over the latest approval's configuration with the
+		// named routes replaced. An item that takes no change is refused with
+		// its own reason before the model configuration is read.
+		if err := factorySetRouteRefusal(item); err != nil {
+			return FactoryItem{}, err
+		}
+		candidate, named, err := factoryRouteCandidate(item, cmd)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		if !named {
+			return FactoryItem{}, fmt.Errorf("%w: set_route names no route; give implementerRouting, reviewerRouting or followUpReviewerRouting", errFactoryInput)
+		}
+		if err := a.factoryValidateRoutes(ctx, candidate); err != nil {
+			return FactoryItem{}, err
 		}
 	}
 	if cmd.Kind == "revision_follow_up_confirm" {

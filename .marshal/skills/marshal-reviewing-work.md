@@ -1,6 +1,6 @@
 ---
 name: marshal-reviewing-work
-description: Use when a substantial change in this repository is ready for review — before marking a pull request ready, after finishing a plan, or when asked to review a branch or completed work. Covers both lanes this repo reviews in — parallel subagent reviewers over disjoint areas, and a visual pass over rendered screenshots of the actual UI. The visual lane exists because subagents cannot see images, so the lead must do it.
+description: Use when a substantial change in this repository is ready for review — before marking a pull request ready, after finishing a plan, or when asked to review a branch or completed work. Covers both lanes this repo reviews in — parallel subagent reviewers over disjoint areas, and a visual pass over rendered screenshots of the actual UI. The visual lane needs a model that sees images: the lead, or a child whose model route carries them.
 risk: workspace_write
 ---
 
@@ -43,7 +43,7 @@ follow-up edits cannot collide:
 
 ## Lane 2: look at the screens
 
-Subagents cannot see images. The lead does this pass, on real pixels.
+This pass needs real pixels and a model that sees them. A child is offered `image.view` only when its model route carries images (Marshal attempts it unless the model is configured text-only or has refused an image), so run it in the lead, or in a child on a vision-capable model.
 
 ```bash
 scripts/ui-shots.sh "work item" handoff           # name filters

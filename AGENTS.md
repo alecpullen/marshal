@@ -467,5 +467,6 @@ When asked to review code or completed work in this repository, dispatch a
 reviewer subagent with `agent.run` instead of reviewing inline, unless the
 change is trivially small. `.marshal/skills/marshal-reviewing-work.md` is the
 procedure for it: one reviewer per area with disjoint paths, then a visual
-pass over the PNGs `scripts/ui-shots.sh` renders. Subagents cannot see images,
-so the lead does that lane.
+pass over the PNGs `scripts/ui-shots.sh` renders. That lane needs a model that
+sees images: the lead, or a child on a vision-capable route (a child on a
+text-only model is not offered `image.view`).

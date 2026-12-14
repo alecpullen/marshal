@@ -540,6 +540,9 @@ func TestMarshalStudioRealSessionWritesFollowTheAccessSurface(t *testing.T) {
 				}
 			}
 
+			// The built-in default allows reading and drafting and nothing
+			// more, so approval is not offered and nothing is journalled — not
+			// even a refusal entry.
 			if _, err := sess.Prompt(ctx, acpwire.PromptParams{Text: "ask to approve"}); err != nil {
 				t.Errorf("the refused turn: %v", err)
 			}

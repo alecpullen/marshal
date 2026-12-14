@@ -133,10 +133,10 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/library/skills/confirm` | confirmSkill |  |
 | POST | `/api/library/skills/discard` | discardSkill |  |
 | POST | `/api/library/skills/preview` | previewSkill |  |
-| GET | `/api/marshal/access?host=…` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
-| PUT | `/api/marshal/access/default` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
-| PUT | `/api/marshal/access/override` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
-| PUT | `/api/marshal/access/selection` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
+| GET | `/api/marshal/access?host=…` | marshalAccess |  |
+| PUT | `/api/marshal/access/default` | putMarshalAccessDefault |  |
+| PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |
+| PUT | `/api/marshal/access/selection` | putMarshalSelection |  |
 | GET | `/api/models` | models |  |
 | PUT | `/api/models/overrides` | setModelOverrides |  |
 | POST | `/api/models/probe` | probeProvider |  |
@@ -213,7 +213,7 @@ issues, and so does a route the client issues that has no row.
 | DELETE | `/api/secrets/X` | deleteSecret |  |
 | PUT | `/api/secrets/X` | putSecret |  |
 | GET | `/api/secrets/status` | secretsStatus |  |
-| GET | `/api/sessions` | — | dropped: the app starts work through spawn; the web client’s own session create and list have no caller |
+| GET | `/api/sessions` | sessions |  |
 | POST | `/api/sessions` | — | dropped: the app starts work through spawn; the web client’s own session create and list have no caller |
 | GET | `/api/sessions/all` | sessionIndex |  |
 | DELETE | `/api/sessions/X` | — | dropped: ending a session is not built; the app cancels a turn |

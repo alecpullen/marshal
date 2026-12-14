@@ -911,6 +911,75 @@ class BridgeClient {
     return FactoryGrantState.fromJson(_object(response));
   }
 
+  /// GET /api/marshal/access: a project's default layer, or with [sessionId]
+  /// (and [workerId]) one session's override and connection state.
+  Future<MarshalAccessView> marshalAccess({
+    String? projectId,
+    String? sessionId,
+    String? workerId,
+  }) => _objectOf(
+    '/api/marshal/access',
+    MarshalAccessView.fromJson,
+    query: {
+      'projectId': ?projectId,
+      'sessionId': ?sessionId,
+      'workerId': ?workerId,
+    },
+  );
+
+  /// PUT /api/marshal/access/default: the whole project-default layer plus
+  /// the version it was edited from. A 409 carries the layer that won.
+  Future<MarshalAccessView> putMarshalAccessDefault(
+    PutMarshalAccessDefaultRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/default',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// PUT /api/marshal/access/override: one session's (or worker's) override
+  /// plus the version it was edited from. A 409 carries the layer that won.
+  Future<MarshalAccessView> putMarshalAccessOverride(
+    PutMarshalAccessOverrideRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/override',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// PUT /api/marshal/access/selection: the project a person chose for an
+  /// ambiguous session. An empty projectId clears the choice.
+  Future<MarshalAccessView> putMarshalSelection(
+    PutMarshalSelectionRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/selection',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// GET /api/sessions with `cwd` set to the project root: one project's
+  /// sessions.
+  Future<List<SessionSummary>> sessions(String cwd) async => (await _objectOf(
+    '/api/sessions',
+    SessionList.fromJson,
+    query: {'cwd': cwd},
+  )).sessions;
+
   /// GET /api/repos: every registered repository, with the forge and the
   /// credential it is reached with.
   Future<List<Repo>> repos() => _listOf('/api/repos', Repo.fromJson);

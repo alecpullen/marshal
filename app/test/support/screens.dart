@@ -100,6 +100,7 @@ import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/setup_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
+import 'package:marshal_app/src/model/session_access_model.dart';
 import 'package:marshal_app/src/model/source_state.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
@@ -126,6 +127,7 @@ import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
 import 'package:marshal_app/src/ui/library/plugins_tab.dart';
+import 'package:marshal_app/src/ui/library/sessions_tab.dart';
 import 'package:marshal_app/src/ui/library/skills_tab.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
@@ -874,12 +876,47 @@ Widget _library({StateKind? state, int tab = 0}) {
       ),
     ],
   );
+  final sessions = SessionAccessModel.fixture(
+    const [
+      contract.ProjectStatus(
+        root: '/home/u/marshal',
+        available: true,
+        trust: contract.TrustState.trustTrusted,
+        isolation: 'available',
+        mcpProjectID: '111986a217d85cb5',
+      ),
+    ],
+    projectView: contract.MarshalAccessView(
+      state: 'connected',
+      projectID: '111986a217d85cb5',
+      default_: contract.MarshalAccessLayer(
+        access: contract.MarshalFactoryAccess(),
+        version: 'v1',
+      ),
+      effective: const contract.MarshalFactoryAccess(
+        read: true,
+        createDraft: true,
+        editDraft: false,
+        answerQuestion: false,
+        approveAndQueue: false,
+        approvalAuthority: 'none',
+        operate: false,
+        operateAuthority: 'none',
+      ),
+      editable: true,
+    ),
+    sessions: const [
+      contract.SessionSummary(sessionID: 'sess_1', title: 'A session'),
+    ],
+  );
   return LibraryPlace(
     skills: (tabs, state) => SkillsTab(model: skills, tabs: tabs, state: state),
     plugins: (tabs, state) =>
         PluginsTab(model: plugins, tabs: tabs, state: state),
     mcp: (tabs, state) => McpTab(model: clients, tabs: tabs, state: state),
     memory: (tabs, state) => MemoryTab(model: memory, tabs: tabs, state: state),
+    sessions: (tabs, state) =>
+        SessionsTab(model: sessions, tabs: tabs, state: state),
     tab: tab,
     state: state,
   );
@@ -2626,6 +2663,14 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _library(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'library · sessions',
+    ready: () => _library(tab: 4),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _library(tab: 4, state: kind),
     },
   ),
   ScreenCase(

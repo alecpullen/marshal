@@ -170,7 +170,9 @@ guard answers with, and a message naming a moved head — is a refusal; a 5xx or
 a dropped connection is settled by reading the pull request's merged state, and
 nothing else counts as proof.
 
-### F6. Forgejo is its own kind
+### F6. Forgejo is its own kind — done
+
+Plan 3 implemented this decision.
 
 - Repositories declare `forgejo` or `gitea`.
 - The two share one implementation of the API they have in common, and
@@ -179,7 +181,23 @@ nothing else counts as proof.
   working for what it did before. The factory's preflight tells the person to
   declare it `forgejo` once it detects that.
 
-### F7. Probing the instance
+What shipped: `forgejo` is accepted wherever `gitea` is — registration,
+`ForgeFor`, the discovery probe and the preview probe. One Gitea-family
+implementation serves both (`web/bridge/forge_gitea.go`), and the endpoints the
+two products shape differently live in the Forgejo part
+(`web/bridge/forge_forgejo.go`): a run names its head `commit_sha` rather than
+`head_sha`, a run's jobs are a bare array rather than a counted wrapper, and a
+job reports `status` rather than `conclusion`. The shared code reads neither of
+those as a guess — each product's own reader normalises into one shape.
+
+The mismatch is a notice, never a refusal: the probe records the product the
+instance reports, and when that disagrees with the declaration the record (and
+the preflight's log line) says which kind to declare. The declaration itself is
+left alone for the person to correct.
+
+### F7. Probing the instance — done
+
+Plan 3 implemented this decision.
 
 - At preflight, and again when a repository is registered or edited, the
   forge reads the instance's version and API description (`swagger.v1.json`).
@@ -193,6 +211,30 @@ nothing else counts as proof.
   lacks.
 - This is how a customized instance, NearArc's included, is met: the factory
   adapts to its API without an allowlist of versions.
+
+What shipped (`web/bridge/forge_probe.go`): the probe reads
+`/api/forgejo/v1/version` to learn the product — Forgejo answers it and Gitea
+answers 404 — and `/swagger.v1.json` for what the instance offers. **The
+description decides, not the version**: an operation it lists is present, an
+operation it does not list is absent with the description's own reason, and a
+version number is reported only because a person wants to see it.
+
+An instance that serves no description is probed by trying the read-only
+endpoints instead: an endpoint that answers is present and a 404 is absent.
+Only reads are tried, so a write — a merge, a branch delete, a retarget —
+cannot be probed without changing something; the probe therefore never reports
+absent what it did not observe absent, and a refusal is never made on a guess.
+
+The answer is cached for ten minutes per repository and recorded on the
+repository as product, version and the operations present, which is read-only on
+the wire. The capability report plan 1 asks for *is* this probe's result, so a
+required operation the instance lacks is refused at preflight naming it, and the
+reason is the instance's own words.
+
+An instance whose description cannot be read at all (unreachable, or a proxy in
+the way) leaves the previous record in place and keeps the family's claimed
+capabilities: the probe refines what a forge may do, and it never turns a
+temporary outage into a refusal.
 
 ### F8. One behaviour suite for every factory forge — done
 

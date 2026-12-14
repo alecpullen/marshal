@@ -194,6 +194,11 @@ Future<void> main() async {
         brightness: preferences.brightness,
         home: Studio(
           density: preferences.density,
+          // The Floor's grouping and its folded groups are this device's own
+          // (floor-attention D4, D10): they go through the same store the
+          // appearance and density do, so a reload opens on the same list.
+          readPreference: preferenceStore?.read,
+          writePreference: preferenceStore?.write,
           store: store,
           inbox: inbox,
           pulls: pulls,

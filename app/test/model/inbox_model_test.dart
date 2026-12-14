@@ -284,6 +284,137 @@ void main() {
     expect(inbox.asks.single.state, AskState.sending);
   });
 
+  group('a factory worker\'s ask', () {
+    FactoryWorkerAsk workerAsk({
+      PendingKind kind = PendingKind.pendingApproval,
+      String requestID = 'tc-1',
+      String agentID = 'a-1',
+      String text = 'git push',
+    }) => FactoryWorkerAsk(
+      agentID: agentID,
+      role: 'reviewer',
+      kind: kind,
+      requestID: requestID,
+      text: text,
+      since: now.subtract(const Duration(minutes: 9)).toIso8601String(),
+    );
+
+    test(
+      'is the ask the fleet already reports, so it is answered as one',
+      () async {
+        final fixture = await ModelFixture.start([
+          FixtureHost(
+            name: 'local',
+            projects: [project('/home/u/alpha')],
+            agents: [
+              agent(
+                id: 'a-1',
+                status: AgentState.agentAwaitingApproval,
+                pending: approval(),
+              ),
+            ],
+          ),
+        ], now: now);
+        final inbox = await inboxFor(fixture);
+        fixture.bridges['local']!.reply(
+          'POST',
+          '/api/permissions/tc-1',
+          const FakeReply(200),
+        );
+
+        final ask = inbox.workerAskFor('local', workerAsk());
+
+        expect(identical(ask, inbox.asks.single), isTrue);
+        await inbox.answer(ask, ask.actions.first);
+        expect(fixture.requests('local').last.uri, '/api/permissions/tc-1');
+        expect(fixture.requests('local').last.body, '{"approved":true}');
+      },
+    );
+
+    test(
+      'is built from the queue\'s words when the fleet has not caught up',
+      () async {
+        final fixture = await ModelFixture.start([
+          FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+        ], now: now);
+        final inbox = await inboxFor(fixture);
+        fixture.bridges['local']!.reply(
+          'POST',
+          '/api/permissions/tc-1',
+          const FakeReply(200),
+        );
+
+        final ask = inbox.workerAskFor('local', workerAsk());
+
+        expect(inbox.asks, isEmpty);
+        expect(ask.kind, AskKind.approval);
+        expect(ask.title, 'git push');
+        expect(ask.since, now.subtract(const Duration(minutes: 9)));
+        expect(
+          [for (final action in ask.actions) action.label],
+          ['Approve once', 'Deny'],
+        );
+        await inbox.answer(ask, ask.actions.last);
+        expect(fixture.requests('local').last.body, '{"approved":false}');
+      },
+    );
+
+    test(
+      'a question is answered with its text and the worker\'s words',
+      () async {
+        final fixture = await ModelFixture.start([
+          FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+        ], now: now);
+        final inbox = await inboxFor(fixture);
+        fixture.bridges['local']!.reply(
+          'POST',
+          '/api/questions/q-7',
+          const FakeReply(200),
+        );
+
+        final ask = inbox.workerAskFor(
+          'local',
+          workerAsk(
+            kind: PendingKind.pendingQuestion,
+            requestID: 'q-7',
+            text: 'Which branch?',
+          ),
+        );
+        expect(ask.kind, AskKind.question);
+        expect(ask.actions.single.kind, AskActionKind.reply);
+
+        await inbox.answer(ask, ask.actions.single, reply: ' release/next ');
+        expect(fixture.requests('local').last.uri, '/api/questions/q-7');
+        expect(
+          fixture.requests('local').last.body,
+          '{"answers":[{"question":"Which branch?","answer":"release/next"}]}',
+        );
+      },
+    );
+
+    test('a request another agent holds is not this worker\'s ask', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          agents: [
+            agent(
+              id: 'a-other',
+              status: AgentState.agentAwaitingApproval,
+              pending: approval(),
+            ),
+          ],
+        ),
+      ], now: now);
+      final inbox = await inboxFor(fixture);
+
+      final ask = inbox.workerAskFor('local', workerAsk(agentID: 'a-1'));
+
+      expect(identical(ask, inbox.asks.single), isFalse);
+      expect(ask.thread, isNull);
+    });
+  });
+
   // A tool call's id is unique only within its session: skill gates park
   // "skillgate-<skill>" and a model's calls start at call_0, so three parallel
   // reviewers can all wait on the same id. Each is its own ask, and its answer

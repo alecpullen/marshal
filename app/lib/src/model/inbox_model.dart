@@ -928,6 +928,48 @@ class InboxModel extends ChangeNotifier {
 
   String _key(Ask ask) => ask.key;
 
+  /// The ask a factory worker's request is, to answer where an agent's own
+  /// request is answered: the inbox's ask for it when the fleet already
+  /// reports the request, else the ask built from what the queue reported.
+  ///
+  /// The queue names the worker agent and the request but not the session, so
+  /// the match is the host, the request's id and the agent; an answer posted on
+  /// a built ask names no session, which the bridge accepts when exactly one
+  /// parked request has the id. Only the queue's own words are used: nothing is
+  /// derived here that the bridge did not say.
+  Ask workerAskFor(String host, FactoryWorkerAsk worker) {
+    for (final ask in _asks) {
+      if (ask.host != host || ask.id != worker.requestID) continue;
+      if (ask.kind != AskKind.approval && ask.kind != AskKind.question) {
+        continue;
+      }
+      final thread = ask.thread;
+      if (thread != null && thread.id != worker.agentID) continue;
+      return ask;
+    }
+    final approval = worker.kind != PendingKind.pendingQuestion;
+    final text = (worker.text ?? '').trim();
+    final parked = DateTime.tryParse(worker.since);
+    final questions = approval
+        ? const <AskQuestion>[]
+        : [AskQuestion(text: text)];
+    return _withOverlay(
+      Ask(
+        host: host,
+        id: worker.requestID,
+        kind: approval ? AskKind.approval : AskKind.question,
+        thread: null,
+        title: text,
+        body: '',
+        actions: approval ? _approvalActions : _questionActions(questions),
+        questions: questions,
+        since: parked == null || parked.year <= 1 ? _store.now : parked,
+        source: AskSource.fleet,
+        scope: AskScope.everyone,
+      ),
+    );
+  }
+
   /// Records one occurrence's dismissal on the daemon that reported the ask.
   ///
   /// An injected recorder wins, which is what a test drives; otherwise the

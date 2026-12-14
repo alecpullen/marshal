@@ -29,6 +29,7 @@ class FloorOrderSummary {
     required this.summaryStatus,
     required this.dag,
     this.held = false,
+    this.workerAsk,
   });
 
   final String host;
@@ -50,6 +51,12 @@ class FloorOrderSummary {
   /// Whether a daemon update holds the order's next step: it is waiting for
   /// the update, and nothing is running for it.
   final bool held;
+
+  /// The request the order's worker agent is parked on when the queue says the
+  /// order waits on a person and the order holds no decision: a tool approval
+  /// or a question, as the bridge's queue reported it. Null otherwise — the
+  /// Floor never guesses a worker's ask from anything but that answer.
+  final FactoryWorkerAsk? workerAsk;
 }
 
 /// One lane of the host's queue as the rack draws it (queue spec §8): the
@@ -756,7 +763,7 @@ String _queueReason(QueueRow row, String Function(String) title) {
     'disk' => 'Waiting for disk',
     'provider' => _providerReason(row.entry),
     'ci' => 'Waiting for CI',
-    'person' => _personReason(row.ask),
+    'person' => workerAskReason(row.ask),
     final other when other.isNotEmpty =>
       'Waiting for ${other.replaceAll('_', ' ')}',
     _ => 'Waiting',
@@ -786,7 +793,7 @@ String _providerReason(FactoryQueueEntry entry) {
 
 /// A person wait in words: what the item's worker agent is asking, when it is
 /// the worker that asks, else the plain "Waiting for you".
-String _personReason(FactoryWorkerAsk? ask) {
+String workerAskReason(FactoryWorkerAsk? ask) {
   final text = (ask?.text ?? '').trim();
   return text.isEmpty ? 'Waiting for you' : 'Waiting for you: $text';
 }
@@ -871,6 +878,7 @@ FloorOrderSummary _summarize(
         : status,
     dag: dag,
     held: held,
+    workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
   );
 }
 

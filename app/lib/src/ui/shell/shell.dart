@@ -3095,6 +3095,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           node: node,
           now: store.now,
           factory: widget.factory,
+          inbox: widget.inbox,
+          // The queue is read again once a worker's request is answered: its
+          // `ask` is the bridge's answer about the fleet, which no stream
+          // carries to it.
+          onWorkerAsked: () => unawaited(queue?.refresh() ?? Future.value()),
           readModels: () => retryModelChoices(widget.inbox.client(order.host)),
           steerWorker: (sessionId, text) =>
               steerWorker(widget.inbox.client(order.host), sessionId, text),
@@ -5237,6 +5242,8 @@ class _FloorInspectorHost extends StatefulWidget {
     required this.node,
     required this.now,
     this.factory,
+    this.inbox,
+    this.onWorkerAsked,
     required this.readModels,
     required this.steerWorker,
     required this.onAttachTui,
@@ -5247,6 +5254,13 @@ class _FloorInspectorHost extends StatefulWidget {
   final FloorDagNode node;
   final DateTime now;
   final FactoryStore? factory;
+
+  /// The inbox a worker's request is answered through, as an agent's is.
+  final InboxModel? inbox;
+
+  /// Called once a worker's request was answered, so the queue that reported it
+  /// is read again.
+  final VoidCallback? onWorkerAsked;
   final Future<List<ModelChoice>> Function() readModels;
   final Future<void> Function(String sessionId, String text) steerWorker;
   final void Function(String command) onAttachTui;
@@ -5357,13 +5371,51 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       status: store?.statusOf(host, item.id),
     );
     final steerId = _steerSessionId(view);
+    final inbox = widget.inbox;
+    final workerAsk = order.workerAsk;
+    // The request's card follows the inbox, which keeps its sending and its
+    // failure: the Floor shows what the answer did, in the bridge's words.
+    if (inbox == null || workerAsk == null) {
+      return _inspector(context, view, steerId, null);
+    }
+    return ListenableBuilder(
+      listenable: inbox,
+      builder: (context, _) => _inspector(
+        context,
+        view,
+        steerId,
+        inbox.workerAskFor(host, workerAsk),
+      ),
+    );
+  }
 
+  Widget _inspector(
+    BuildContext context,
+    WorkItemView view,
+    String? steerId,
+    inbox.Ask? workerAsk,
+  ) {
+    final order = widget.order;
+    final host = order.host;
+    final item = order.item;
+    final store = widget.factory;
+    final inbox = widget.inbox;
     return FloorInspector(
       order: order,
       node: widget.node,
       now: widget.now,
       itemView: view,
       models: _models,
+      workerAsk: workerAsk,
+      onAnswerWorkerAsk: inbox == null
+          ? null
+          : (ask, action, {reply, answers}) {
+              unawaited(
+                inbox
+                    .answer(ask, action, reply: reply, answers: answers)
+                    .whenComplete(() => widget.onWorkerAsked?.call()),
+              );
+            },
       conflict: _error ?? store?.conflictOf(host, item.id),
       outcome: store?.outcomeOf(host, item.id),
       onAttachTui: widget.onAttachTui,

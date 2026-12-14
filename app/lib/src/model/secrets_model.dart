@@ -170,6 +170,33 @@ class SecretsModel extends SectionModel<SecretRow> {
     ];
   }
 
+  /// Re-reads the two sources [usersOf] names — credentials and notification
+  /// destinations — before a delete asks what breaks.
+  ///
+  /// The settings models read once at construction, so a destination saved in
+  /// Notifications earlier in this same session would otherwise be missing
+  /// from the loss words (decision 6), and one deleted there would still be
+  /// named. Only those two sources are refreshed; the references and their
+  /// written state stay as they were. A refused read keeps what the screen
+  /// already had, so the action is never hidden by a backend that will not
+  /// answer.
+  Future<void> refreshUsers() async {
+    final client = _client;
+    if (client == null) return;
+    try {
+      _credentials = await client.credentials();
+    } on BridgeFailure {
+      // Keep the credentials this screen already had.
+    }
+    try {
+      _webhooks = (await client.notifications()).webhooks;
+    } on BridgeFailure {
+      // Keep what this screen already had: a refusal never makes the loss
+      // words claim more than they know.
+    }
+    replaceItems(_rows());
+  }
+
   /// Deletes [row]'s value at the bridge and drops the row.
   Future<void> remove(SecretRow row) async {
     final ref = row.ref.trim();

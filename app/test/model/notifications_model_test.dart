@@ -310,6 +310,44 @@ void main() {
     expect(model.items.single.id, 'w2');
   });
 
+  test(
+    'a new webhook sends no id and adopts the id the bridge assigns',
+    () async {
+      // The bridge owns destination ids: blank() sends an empty id and
+      // notificationsPut fills it with newAgentID (web/bridge/notify.go), the
+      // same authority that names agents and push devices. A client-side
+      // host+counter would collide across clients, so the plan's step 2 id rule
+      // is recorded as void in the plan's Rulings.
+      expect(NotificationsModel.blank().id, isEmpty);
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/secrets': Response(
+          status: 200,
+          body: jsonEncode({'refs': []}),
+        ),
+        'PUT /api/notifications': configReply([
+          hook('bridge-chosen-id', 'https://hooks.example/new'),
+        ]),
+      });
+      final model = NotificationsModel(BridgeClient(transport));
+      addTearDown(model.dispose);
+      await model.load();
+
+      model.edit(NotificationsModel.blank());
+      model.change(
+        NotificationsModel.blank().copyWith(url: 'https://hooks.example/new'),
+      );
+      await model.save();
+
+      final sent =
+          ((bodyOf(transport, 'PUT', '/api/notifications') as Map)['webhooks']
+                  as List)
+              .cast<Map>();
+      expect(sent.single['id'], isEmpty, reason: 'the bridge assigns the id');
+      expect(model.items.single.id, 'bridge-chosen-id');
+    },
+  );
+
   test('a new webhook posts every event by default', () {
     final blank = NotificationsModel.blank();
     // A new destination hears about everything until someone unticks it. The

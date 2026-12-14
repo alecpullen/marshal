@@ -73,6 +73,25 @@ class _SecretDetailState extends State<_SecretDetail> {
     super.dispose();
   }
 
+  /// Asks before deleting, with the dependents read again first.
+  ///
+  /// A webhook saved in Notifications since Settings loaded names this secret
+  /// too (decision 6); without the read, the loss words under-state what
+  /// breaks. A read the bridge refuses keeps what the screen already had and
+  /// still shows the confirmation.
+  Future<void> _askToDelete() async {
+    try {
+      await widget.model.refreshUsers();
+    } catch (_) {
+      // Best effort: the loss falls back to what the screen already read.
+    }
+    if (!mounted) return;
+    setState(() {
+      _confirming = true;
+      _deleteFailure = null;
+    });
+  }
+
   /// Deletes the value and leaves the detail: the row the list holds is gone
   /// once the bridge confirms.
   Future<void> _remove() async {
@@ -146,13 +165,7 @@ class _SecretDetailState extends State<_SecretDetail> {
             else
               Align(
                 alignment: Alignment.centerLeft,
-                child: Btn(
-                  'Delete…',
-                  onTap: () => setState(() {
-                    _confirming = true;
-                    _deleteFailure = null;
-                  }),
-                ),
+                child: Btn('Delete…', onTap: _askToDelete),
               ),
             if (_deleteFailure case final failure?) ...[
               const SizedBox(height: Space.s8),

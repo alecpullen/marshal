@@ -320,3 +320,21 @@ Recorded at execution, against `main` after `b7b238db`.
   conflict, a transport failure — keeps the shared block above the edit, which
   is what words a stale save. Tests: `'a url refusal is drawn beside the
   address'`, `'an event refusal is drawn beside the events'`.
+- **Task 3, step 2's id rule is void: the bridge assigns the id.** The plan
+  said a new webhook's id is its URL host plus a uniqueness counter. At this
+  head `blank()` sends `id: ''` and `notificationsPut` fills an empty id with
+  `newAgentID()` (`web/bridge/notify.go`), the same authority that names agents
+  and push devices. A client-side host+counter would collide across clients
+  and would duplicate what the bridge already guarantees, so the Studio keeps
+  sending the empty id and adopts what the bridge answers. Uniqueness and
+  edit-preserves-id are pinned by tests: `'a new webhook sends no id and adopts
+  the id the bridge assigns'` and `'an edit keeps the destination where the
+  list had it'`.
+- **Task 4, step 1 / decision 6: the delete confirmation refreshes its users.**
+  `SecretsModel.usersOf` reads credentials and webhook references, which the
+  models fetch once at construction; a webhook saved in Notifications later in
+  the same session was otherwise absent from the loss words. The detail calls
+  `SecretsModel.refreshUsers()` before showing the confirmation, so a
+  destination saved or removed since startup is reflected. A refused read
+  keeps what the screen already had rather than hiding the action. Test:
+  `'a destination saved since startup is named before deletion'`.

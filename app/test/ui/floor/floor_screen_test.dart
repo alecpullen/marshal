@@ -159,9 +159,6 @@ void main() {
     // rack keeps its place under the list.
     expect(find.byType(DagCanvas), findsNothing);
     expect(find.byType(WorkerRack), findsOneWidget);
-    // The assembly line's bays and cards are no longer drawn here (D1).
-    expect(find.byType(PipelineBay), findsNothing);
-    expect(find.byType(OrderCard), findsNothing);
   });
 
   testWidgets('the header shows the attention line', (tester) async {
@@ -644,11 +641,9 @@ void main() {
       expect(messages, contains(kind));
       if (kind == StateKind.empty) {
         expect(messages, [StateKind.empty]);
-        // An empty floor draws one empty state: no bays, no list and no rows
+        // An empty floor draws one empty state: no list and no rows
         // (floor-attention D1).
-        expect(find.byType(PipelineBay), findsNothing);
         expect(find.byType(FloorList), findsNothing);
-        expect(find.byType(OrderCard), findsNothing);
         expect(find.text('New work item'), findsOneWidget);
       }
     });
@@ -781,9 +776,7 @@ void main() {
       expect(find.byType(TelemetryBar), findsOneWidget);
       // The bays and their "Nothing in this station" lines are gone: an idle
       // floor is one empty state above its rack (floor-attention D1).
-      expect(find.byType(PipelineBay), findsNothing);
       expect(find.byType(FloorList), findsNothing);
-      expect(find.byType(OrderCard), findsNothing);
 
       final emptyState = tester.widget<StateMessage>(find.byType(StateMessage));
       expect(emptyState.kind, StateKind.empty);
@@ -817,7 +810,6 @@ void main() {
       height: 900,
     );
 
-    expect(find.byType(PipelineBay), findsNothing);
     expect(find.byType(StateMessage), findsOneWidget);
     expect(find.byType(WorkerRack), findsNothing);
   });
@@ -938,7 +930,6 @@ void main() {
       expect(find.byType(TelemetryBar), findsNothing);
       expect(find.text('Factory floor'), findsNothing);
       expect(find.text('Nothing on the floor'), findsOneWidget);
-      expect(find.byType(PipelineBay), findsNothing);
       expect(find.byType(StateMessage), findsOneWidget);
       expect(find.text('New work item'), findsOneWidget);
       expect(find.byType(WorkerRack), findsOneWidget);

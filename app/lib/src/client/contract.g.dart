@@ -2448,6 +2448,9 @@ class MCPFactoryProjectGrant {
     this.backlog,
     this.operate,
     this.operateAuthority,
+    this.merge,
+    this.mergeAuthority,
+    this.mergeStanding,
     this.rawEnums = const {},
   });
 
@@ -2476,6 +2479,13 @@ class MCPFactoryProjectGrant {
   /// absent one grants nothing.
   final bool? operate;
   final ApprovalAuthority? operateAuthority;
+  /// Merge is the business-outcome capability — merging an item's reviewed
+  /// pull requests, completing it and reopening it — with an authority of its
+  /// own (factory-manager design D6). Nothing implies it: not standing
+  /// approval, not standing operate, not Autonomous.
+  final bool? merge;
+  final ApprovalAuthority? mergeAuthority;
+  final MergeStandingGrant? mergeStanding;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -2493,6 +2503,11 @@ class MCPFactoryProjectGrant {
     if (operateAuthority == ApprovalAuthority.unknown) {
       rawEnums['operateAuthority'] = operateAuthorityWire!;
     }
+    final mergeAuthorityWire = json['mergeAuthority'] as String?;
+    final mergeAuthority = _enumOrNull(mergeAuthorityWire, ApprovalAuthority.fromWire);
+    if (mergeAuthority == ApprovalAuthority.unknown) {
+      rawEnums['mergeAuthority'] = mergeAuthorityWire!;
+    }
     return MCPFactoryProjectGrant(
       projectID: json['projectId'] as String,
       read: json['read'] as bool,
@@ -2506,6 +2521,12 @@ class MCPFactoryProjectGrant {
       backlog: json['backlog'] as bool?,
       operate: json['operate'] as bool?,
       operateAuthority: operateAuthority,
+      merge: json['merge'] as bool?,
+      mergeAuthority: mergeAuthority,
+      mergeStanding: _objectOrNull(
+        json['mergeStanding'],
+        MergeStandingGrant.fromJson,
+      ),
       rawEnums: rawEnums,
     );
   }
@@ -2533,6 +2554,47 @@ class MCPFactoryProjectGrant {
     }
     if (operateAuthority != null) {
       json['operateAuthority'] = rawEnums['operateAuthority'] ?? operateAuthority!.wire;
+    }
+    if (merge != null) {
+      json['merge'] = merge;
+    }
+    if (mergeAuthority != null) {
+      json['mergeAuthority'] = rawEnums['mergeAuthority'] ?? mergeAuthority!.wire;
+    }
+    if (mergeStanding != null) {
+      json['mergeStanding'] = mergeStanding!.toJson();
+    }
+    return json;
+  }
+}
+
+/// MergeStandingGrant is the record a standing merge authority is made of: which
+/// surface granted it and when. A stored `standing` with no record is treated as
+/// user-directed, so this record is what makes standing mean standing.
+class MergeStandingGrant {
+  const MergeStandingGrant({
+    this.grantedAt,
+    this.grantedBy,
+  });
+
+  final String? grantedAt;
+  /// studio | tui
+  final String? grantedBy;
+
+  factory MergeStandingGrant.fromJson(Map<String, dynamic> json) {
+    return MergeStandingGrant(
+      grantedAt: json['grantedAt'] as String?,
+      grantedBy: json['grantedBy'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (grantedAt != null) {
+      json['grantedAt'] = grantedAt;
+    }
+    if (grantedBy != null) {
+      json['grantedBy'] = grantedBy;
     }
     return json;
   }
@@ -15948,6 +16010,9 @@ class MarshalFactoryAccess {
     this.approvalAuthority,
     this.operate,
     this.operateAuthority,
+    this.merge,
+    this.mergeAuthority,
+    this.mergeStanding,
   });
 
   final bool? read;
@@ -15960,6 +16025,17 @@ class MarshalFactoryAccess {
   final bool? operate;
   /// none, user_directed, standing
   final String? operateAuthority;
+  /// Merge is the business-outcome capability — merging an item's reviewed
+  /// pull requests, completing it and reopening it — with an authority of its
+  /// own (factory-manager design D6). MergeStanding is the record a standing
+  /// authority is made of: it is read only from a layer that also names
+  /// MergeAuthority, so a layer naming none drops it and takes the one
+  /// beneath, and the zero record is what a layer naming a non-standing
+  /// authority holds.
+  final bool? merge;
+  /// none, user_directed, standing
+  final String? mergeAuthority;
+  final MergeStandingGrant? mergeStanding;
 
   factory MarshalFactoryAccess.fromJson(Map<String, dynamic> json) {
     return MarshalFactoryAccess(
@@ -15971,6 +16047,12 @@ class MarshalFactoryAccess {
       approvalAuthority: json['approvalAuthority'] as String?,
       operate: json['operate'] as bool?,
       operateAuthority: json['operateAuthority'] as String?,
+      merge: json['merge'] as bool?,
+      mergeAuthority: json['mergeAuthority'] as String?,
+      mergeStanding: _objectOrNull(
+        json['mergeStanding'],
+        MergeStandingGrant.fromJson,
+      ),
     );
   }
 
@@ -15999,6 +16081,15 @@ class MarshalFactoryAccess {
     }
     if (operateAuthority != null) {
       json['operateAuthority'] = operateAuthority;
+    }
+    if (merge != null) {
+      json['merge'] = merge;
+    }
+    if (mergeAuthority != null) {
+      json['mergeAuthority'] = mergeAuthority;
+    }
+    if (mergeStanding != null) {
+      json['mergeStanding'] = mergeStanding!.toJson();
     }
     return json;
   }
@@ -16168,11 +16259,17 @@ class PutMarshalAccessDefaultRequest {
     required this.projectID,
     required this.access,
     required this.version,
+    this.surface,
   });
 
   final String projectID;
   final MarshalFactoryAccess access;
   final String version;
+  /// Surface names the screen that made the change: "tui" or "studio". A
+  /// standing merge authority is recorded with it, so a grant can say
+  /// afterwards who enabled it (factory-manager design D6). It is optional:
+  /// a body that omits it is the Studio's.
+  final String? surface;
 
   factory PutMarshalAccessDefaultRequest.fromJson(Map<String, dynamic> json) {
     return PutMarshalAccessDefaultRequest(
@@ -16182,6 +16279,7 @@ class PutMarshalAccessDefaultRequest {
         MarshalFactoryAccess.fromJson,
       ),
       version: json['version'] as String,
+      surface: json['surface'] as String?,
     );
   }
 
@@ -16190,6 +16288,9 @@ class PutMarshalAccessDefaultRequest {
     json['projectId'] = projectID;
     json['access'] = access.toJson();
     json['version'] = version;
+    if (surface != null) {
+      json['surface'] = surface;
+    }
     return json;
   }
 }
@@ -16202,6 +16303,7 @@ class PutMarshalAccessOverrideRequest {
     required this.workerID,
     required this.access,
     required this.version,
+    this.surface,
   });
 
   final String projectID;
@@ -16209,6 +16311,9 @@ class PutMarshalAccessOverrideRequest {
   final String workerID;
   final MarshalFactoryAccess access;
   final String version;
+  /// Surface names the screen that made the change, as in the default
+  /// route: "tui" or "studio".
+  final String? surface;
 
   factory PutMarshalAccessOverrideRequest.fromJson(Map<String, dynamic> json) {
     return PutMarshalAccessOverrideRequest(
@@ -16220,6 +16325,7 @@ class PutMarshalAccessOverrideRequest {
         MarshalFactoryAccess.fromJson,
       ),
       version: json['version'] as String,
+      surface: json['surface'] as String?,
     );
   }
 
@@ -16230,6 +16336,9 @@ class PutMarshalAccessOverrideRequest {
     json['workerId'] = workerID;
     json['access'] = access.toJson();
     json['version'] = version;
+    if (surface != null) {
+      json['surface'] = surface;
+    }
     return json;
   }
 }

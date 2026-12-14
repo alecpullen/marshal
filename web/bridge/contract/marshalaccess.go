@@ -14,6 +14,16 @@ type MarshalFactoryAccess struct {
 	ApprovalAuthority *string `json:"approvalAuthority,omitempty"` // none, user_directed, standing
 	Operate           *bool   `json:"operate,omitempty"`
 	OperateAuthority  *string `json:"operateAuthority,omitempty"` // none, user_directed, standing
+	// Merge is the business-outcome capability — merging an item's reviewed
+	// pull requests, completing it and reopening it — with an authority of its
+	// own (factory-manager design D6). MergeStanding is the record a standing
+	// authority is made of: it is read only from a layer that also names
+	// MergeAuthority, so a layer naming none drops it and takes the one
+	// beneath, and the zero record is what a layer naming a non-standing
+	// authority holds.
+	Merge          *bool               `json:"merge,omitempty"`
+	MergeAuthority *string             `json:"mergeAuthority,omitempty"` // none, user_directed, standing
+	MergeStanding  *MergeStandingGrant `json:"mergeStanding,omitempty"`
 }
 
 // MarshalAccessLayer is one level's stored built-in access and the opaque
@@ -52,6 +62,11 @@ type PutMarshalAccessDefaultRequest struct {
 	ProjectID string               `json:"projectId"`
 	Access    MarshalFactoryAccess `json:"access"`
 	Version   string               `json:"version"`
+	// Surface names the screen that made the change: "tui" or "studio". A
+	// standing merge authority is recorded with it, so a grant can say
+	// afterwards who enabled it (factory-manager design D6). It is optional:
+	// a body that omits it is the Studio's.
+	Surface string `json:"surface,omitempty"`
 }
 
 // PutMarshalAccessOverrideRequest is the body of PUT /api/marshal/access/override.
@@ -61,6 +76,9 @@ type PutMarshalAccessOverrideRequest struct {
 	WorkerID  string               `json:"workerId"`
 	Access    MarshalFactoryAccess `json:"access"`
 	Version   string               `json:"version"`
+	// Surface names the screen that made the change, as in the default
+	// route: "tui" or "studio".
+	Surface string `json:"surface,omitempty"`
 }
 
 // PutMarshalSelectionRequest is the body of PUT /api/marshal/access/selection.

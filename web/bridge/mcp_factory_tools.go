@@ -86,6 +86,13 @@ const (
 	factoryToolActivity   = "factory_activity"
 	factoryToolTranscript = "factory_transcript"
 	factoryToolTimeline   = "factory_timeline"
+	// The business-outcome tools (factory-manager design D6). Merging a
+	// reviewed set and stating the outcome are the person's decisions, so each
+	// keeps a tool of its own and they share one capability, merge, with its
+	// own authority. Both are admitted by the bridge: a receipt for this exact
+	// item and head, or a standing grant recorded for merge itself.
+	factoryToolMerge    = "factory_merge"
+	factoryToolComplete = "factory_complete"
 )
 
 // Bounds on what a manager read answers. A status list is a navigation
@@ -251,7 +258,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		factoryToolRevisionClaim, factoryToolRevisionAssess, factoryToolBacklogList,
 		factoryToolBacklogAdd, factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank,
 		factoryToolSetEdges, factoryToolDiscard, factoryToolAct, factoryToolStatus, factoryToolHealth,
-		factoryToolActivity, factoryToolTranscript, factoryToolTimeline:
+		factoryToolActivity, factoryToolTranscript, factoryToolTimeline,
+		factoryToolMerge, factoryToolComplete:
 	default:
 		return false
 	}
@@ -314,6 +322,10 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolTranscript(w, r, c, id, args)
 	case factoryToolTimeline:
 		s.factoryToolTimeline(w, r, c, id, args)
+	case factoryToolMerge:
+		s.factoryToolMerge(w, r, c, id, args)
+	case factoryToolComplete:
+		s.factoryToolComplete(w, r, c, id, args)
 	}
 	return true
 }
@@ -4910,6 +4922,244 @@ func writeFactoryToolFailure(w http.ResponseWriter, id json.RawMessage, failure 
 	}, nil)
 }
 
+// The business-outcome tools (factory-manager design D6).
+//
+// factory_merge and factory_complete state the person's decision about the
+// work, so they are admitted exactly as approval is: the store's merge
+// authority, read under the policy lock, with a receipt this bridge minted for
+// the exact item and heads under user-directed authority, or a standing grant
+// the bridge recorded for merge itself. The factory's own gates — required
+// checks, review evidence, readiness, order — run unchanged underneath, so a
+// standing merge is refused exactly where the Studio's button is.
+
+// factoryToolMergeArgs is one factory_merge call: the item, the version it was
+// read at, and the reviewed pull requests in the order they merge.
+type factoryToolMergeArgs struct {
+	ProjectID       string                  `json:"projectId"`
+	ItemID          string                  `json:"itemId"`
+	ExpectedVersion uint64                  `json:"expectedVersion"`
+	RequestID       string                  `json:"requestId"`
+	PullRequests    []factoryToolMergePRArg `json:"pullRequests"`
+	Strategy        string                  `json:"strategy"`
+	Complete        bool                    `json:"complete"`
+	RunChoice       string                  `json:"runChoice"`
+	Authority       string                  `json:"authority"`
+}
+
+// factoryToolMergePRArg is one reviewed pull request: the identity the item's
+// link recorded, at the head and base the person reviewed.
+type factoryToolMergePRArg struct {
+	RepoID  string `json:"repoId"`
+	Number  int    `json:"number"`
+	NodeID  string `json:"nodeId"`
+	HeadSHA string `json:"headSha"`
+	BaseRef string `json:"baseRef"`
+}
+
+// factoryToolMerge merges one item's reviewed pull requests, and completes the
+// item when the call asks for it.
+func (s *Server) factoryToolMerge(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolMergeArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.ProjectID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "projectId is required"})
+		return
+	case strings.TrimSpace(a.ItemID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "itemId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case a.ExpectedVersion == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
+		return
+	case len(a.PullRequests) == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "pullRequests is required: name the reviewed pull requests in the order they merge"})
+		return
+	}
+	root, err := s.factoryToolMutationRoot(a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	if err := s.factoryToolOwned(a.ItemID, root); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	item, err := s.factory.Get(a.ItemID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	prs := make([]FactoryCompletionPR, 0, len(a.PullRequests))
+	for at, pr := range a.PullRequests {
+		if pr.Number <= 0 || strings.TrimSpace(pr.NodeID) == "" ||
+			strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
+			writeFactoryToolFailure(w, id, factoryToolFailure{
+				Code:  factoryCodeInvalidInput,
+				Field: fmt.Sprintf("pullRequests[%d]", at),
+				Message: "every reviewed pull request names its number, node, head and base",
+			})
+			return
+		}
+		prs = append(prs, FactoryCompletionPR{
+			RepoID: pr.RepoID, Number: pr.Number, NodeID: pr.NodeID,
+			HeadSHA: pr.HeadSHA, BaseRef: pr.BaseRef,
+		})
+	}
+	kind := "merge_pr"
+	if a.Complete {
+		kind = "merge_and_complete"
+	}
+	// The factory's own gates decide the refusal, and they live in one place:
+	// the journal's apply checks the reviewed set, the heads, the order, the
+	// strategy and the run choice, and answers with the reason the Studio's
+	// button shows. A coarser pre-check here would replace that reason.
+	cmd := FactoryCommand{
+		RequestID: a.RequestID, Kind: kind, ExpectedVersion: a.ExpectedVersion,
+		Completion: &FactoryCompletionCommand{
+			PRs:      prs,
+			Strategy: strings.TrimSpace(a.Strategy),
+			// The kind decides the intent, so the flag must agree with it.
+			CompleteAfter: a.Complete,
+			RunChoice:     strings.TrimSpace(a.RunChoice),
+		},
+	}
+	// The receipt covers the exact heads: a confirmation given for one head is
+	// no evidence for a merge of another (design D6).
+	parts := []string{kind, cmd.Completion.Strategy, strconv.FormatBool(a.Complete), cmd.Completion.RunChoice}
+	for _, pr := range prs {
+		parts = append(parts, pr.NodeID, pr.HeadSHA)
+	}
+	target := marshalUserDirectionListTarget([]string{item.ID}, []uint64{a.ExpectedVersion}, parts...)
+	saved, err := s.factoryBusinessOutcome(r, c, a.ProjectID, item, a.RequestID, a.Authority, target,
+		factoryMergeSummary(item, a.Complete, len(prs)), cmd)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+		return
+	}
+	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: kind,
+		Items: []factoryToolCommandedItem{factoryToolCommandedItemOf(s.factoryToolLink(saved.ID), saved)}}
+	writeFactoryToolResult(w, id, result)
+}
+
+// factoryToolCompleteArgs is one factory_complete call.
+type factoryToolCompleteArgs struct {
+	ProjectID       string `json:"projectId"`
+	ItemID          string `json:"itemId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+	RequestID       string `json:"requestId"`
+	Reopen          bool   `json:"reopen"`
+	Authority       string `json:"authority"`
+}
+
+// factoryToolComplete declares one item's business outcome: complete it, or
+// reopen a completed one.
+func (s *Server) factoryToolComplete(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolCompleteArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.ProjectID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "projectId is required"})
+		return
+	case strings.TrimSpace(a.ItemID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "itemId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case a.ExpectedVersion == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
+		return
+	}
+	root, err := s.factoryToolMutationRoot(a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	if err := s.factoryToolOwned(a.ItemID, root); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	item, err := s.factory.Get(a.ItemID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	kind := "complete"
+	if a.Reopen {
+		kind = "reopen"
+	}
+	// As with a merge, the journal's own check answers "already complete" or
+	// "not complete" in the item's words; a coarser pre-check here would hide it.
+	cmd := FactoryCommand{RequestID: a.RequestID, Kind: kind, ExpectedVersion: a.ExpectedVersion}
+	target := marshalUserDirectionListTarget([]string{item.ID}, []uint64{a.ExpectedVersion}, kind)
+	saved, err := s.factoryBusinessOutcome(r, c, a.ProjectID, item, a.RequestID, a.Authority, target,
+		factoryCompleteSummary(item, a.Reopen), cmd)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+		return
+	}
+	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: kind,
+		Items: []factoryToolCommandedItem{factoryToolCommandedItemOf(s.factoryToolLink(saved.ID), saved)}}
+	writeFactoryToolResult(w, id, result)
+}
+
+// factoryBusinessOutcome admits and runs one business-outcome command — a merge
+// or a completion — under the merge capability.
+//
+// A built-in session is admitted against the store's own merge authority and,
+// for a user-directed one, a receipt this bridge minted for exactly this item,
+// heads and call. An MCP client states the authority it believes it holds and
+// is refused when that is not the configured one, exactly as approval is; the
+// grant is re-read under the policy lock, so a revocation a moment earlier
+// refuses the merge.
+func (s *Server) factoryBusinessOutcome(r *http.Request, c MCPClient, projectID string, item FactoryItem, requestID, authority, target, summary string, cmd FactoryCommand) (FactoryItem, error) {
+	apply := func(p factoryPrincipal) (FactoryItem, error) {
+		return s.factory.CommandAuthorized(r.Context(), item.ID, cmd, p)
+	}
+	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
+		if projectID != principal.Binding.ProjectID {
+			// A session is scoped by the project its binding names; an argument
+			// may not move it to another one.
+			return FactoryItem{}, errFactoryDenied
+		}
+		return s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,
+			factoryCapabilityMerge, marshalUserDirectionReceiptID(r), target, requestID, summary, apply)
+	}
+	claimed := strings.TrimSpace(authority)
+	saved, err := s.factoryAuth.WithAuthorizedListMutation(c.ID, projectID, []string{item.RepoID}, factoryCapabilityMerge,
+		func(stored string) ([]FactoryItem, error) {
+			// The outcome is journalled under the authority that admitted it, so
+			// the client's assertion has to be the configured authority. A
+			// mismatch is a denial, not a silent downgrade.
+			if stored != claimed {
+				return nil, errFactoryToolAuthority
+			}
+			p := factoryToolPrincipal(c.ID, projectID, factoryCapabilityMerge, requestID, stored)
+			p.MergeStanding = s.factoryAuth.mergeStandingLocked(c.ID, projectID)
+			out, err := apply(p)
+			if err != nil {
+				return nil, err
+			}
+			return []FactoryItem{out}, nil
+		})
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	if len(saved) == 0 {
+		return FactoryItem{}, ErrFactoryNotFound
+	}
+	return saved[0], nil
+}
+
 // factoryMCPToolDefinitions returns the ten factory tools. Each accepts only
 // the arguments it is documented with: the schema is what a client validates
 // against, and the decoder refuses anything else.
@@ -5494,6 +5744,80 @@ func factoryMCPToolDefinitions() []map[string]any {
 					},
 				},
 				"required":             []string{"projectId", "requestId", "items"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolMerge,
+			"description": "Merge one item's reviewed pull requests, in the order given, and optionally complete the item afterwards. The pull requests must be the ones the item linked, at exactly the heads and bases reviewed: a head that moved is refused with a conflict and needs a fresh review and a fresh confirmation. The factory's own gates are unchanged — required checks, review evidence, readiness, order and conflicts are all rechecked, so this refuses exactly as the Studio's button does. Requires the merge capability. Under user_directed it needs a confirmation for this exact item and set of heads; under standing merge authority it runs without one.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId":       projectID,
+					"itemId":          itemID,
+					"requestId":       requestID,
+					"expectedVersion": expectedVersion,
+					"pullRequests": map[string]any{
+						"type":        "array",
+						"description": "The reviewed pull requests, in the order they merge",
+						"items": map[string]any{
+							"type":                 "object",
+							"additionalProperties": false,
+							"properties": map[string]any{
+								"repoId":  map[string]any{"type": "string", "description": "The repository id the pull request is in"},
+								"number":  map[string]any{"type": "integer", "minimum": 1},
+								"nodeId":  map[string]any{"type": "string", "description": "The pull request's node id, as the item's link recorded it"},
+								"headSha": map[string]any{"type": "string", "description": "The head that was reviewed"},
+								"baseRef": map[string]any{"type": "string", "description": "The base that was reviewed"},
+							},
+							"required": []string{"repoId", "number", "nodeId", "headSha", "baseRef"},
+						},
+					},
+					"strategy": map[string]any{
+						"type":        "string",
+						"enum":        []string{"merge", "squash", "rebase"},
+						"description": "The reviewed merge strategy; required, and the factory applies nothing else",
+					},
+					"complete": map[string]any{
+						"type":        "boolean",
+						"description": "Complete the item once every reviewed merge confirms",
+					},
+					"runChoice": map[string]any{
+						"type":        "string",
+						"enum":        []string{"continue", "request_stop"},
+						"description": "What happens to the item's own run while the batch merges: required when the item's run is active, refused when it names neither",
+					},
+					"authority": map[string]any{
+						"type":        "string",
+						"enum":        []string{factoryAuthorityUserDirected, factoryAuthorityStanding},
+						"description": "The authority this call believes it holds; ignored for a built-in session, and checked against the configured grant for an MCP client",
+					},
+				},
+				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion", "pullRequests", "strategy"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolComplete,
+			"description": "Declare one item's business outcome: complete it, or reopen a completed item. Completion snapshots the goal, the criteria the latest approval bound it to, and the assessment and pull-request links the item carries, into an append-only record; it neither starts nor stops the item's run. Reopening retires that record without rewriting it. Requires the merge capability, with the same authority as merging: a confirmation for this exact item, or a standing grant recorded for merge itself.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId":       projectID,
+					"itemId":          itemID,
+					"requestId":       requestID,
+					"expectedVersion": expectedVersion,
+					"reopen": map[string]any{
+						"type":        "boolean",
+						"description": "Reopen a completed item instead of completing it",
+					},
+					"authority": map[string]any{
+						"type":        "string",
+						"enum":        []string{factoryAuthorityUserDirected, factoryAuthorityStanding},
+						"description": "The authority this call believes it holds; ignored for a built-in session, and checked against the configured grant for an MCP client",
+					},
+				},
+				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion"},
 				"additionalProperties": false,
 			},
 		},

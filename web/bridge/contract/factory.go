@@ -193,6 +193,12 @@ type FactoryCreate struct {
 	// at the ref each recorded, and replace the text where it moved. It is a
 	// request option only, like the two sources above.
 	RefreshSources bool `json:"refreshSources,omitempty"`
+	// SubmissionID names the submission this draft belongs to. On a create it is
+	// part of the request, so it is part of the replay identity, and the draft
+	// joins that submission at its next position. On a replace it is a request
+	// option that the journal's identity does not hash: the item's own ref moves,
+	// and an absent field leaves it where it is.
+	SubmissionID string `json:"submissionId,omitempty"`
 }
 
 type FactoryApproval struct {

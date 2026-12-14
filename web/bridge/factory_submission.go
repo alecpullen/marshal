@@ -135,6 +135,23 @@ func (s *FactoryStore) submissionMembers(id, root string) []FactoryItem {
 	return members
 }
 
+// factorySubmissionJoin answers the ref a draft takes when it joins an existing
+// submission: the next position after the submission's last member, under the
+// submission's own title, with the size the submission reaches with this write
+// (spec 4 D5, D6). An id this project does not hold is refused as not found, so
+// one project's submission id can never be used to learn what another holds.
+//
+// The caller holds the store's lock, so no other write can land between the
+// position this draft is given and the member it follows.
+func (s *FactoryStore) factorySubmissionJoin(id, root string) (*contract.FactorySubmissionRef, error) {
+	members := s.submissionMembers(id, root)
+	if len(members) == 0 {
+		return nil, fmt.Errorf("%w: submission %s is not in this project", ErrFactoryNotFound, id)
+	}
+	at := factorySubmissionNextPosition(members)
+	return &contract.FactorySubmissionRef{ID: id, Title: members[0].Submission.Title, Position: at, Size: at}, nil
+}
+
 // factorySubmissionNextPosition answers the position a submission's next member
 // takes: one past the highest stored position, so an append continues the order
 // the earlier call wrote.

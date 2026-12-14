@@ -981,6 +981,10 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// A create that names a submission joins it as its last member. On a create
+	// the id is part of the request, so it is part of the replay identity: the
+	// draft a create makes is the one that call described (decision 4).
+	req.SubmissionID = strings.TrimSpace(a.SubmissionID)
 	if err := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID}, req.Needs, req.NotAlongside); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -1850,7 +1854,7 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 				return FactoryItem{}, err
 			}
 			p.RequestID = a.RequestID
-			saved, err := s.factory.ReplaceDraftAuthorized(a.ItemID, sent, resolved, a.ExpectedVersion, p)
+			saved, err := s.factory.ReplaceDraftAuthorized(a.ItemID, sent, resolved, a.ExpectedVersion, a.SubmissionID, p)
 			if err != nil {
 				return FactoryItem{}, err
 			}
@@ -4474,6 +4478,10 @@ type factoryToolCreateArgs struct {
 	// request option, never part of the draft, so it does not reach the replay
 	// identity (factory-authoring 2 D5).
 	DryRun bool `json:"dryRun"`
+	// SubmissionID names an existing submission this draft joins as its last
+	// member (spec 4 D5). It is optional and, unlike an update's, part of the
+	// request: the draft a create makes is the one that call described.
+	SubmissionID string `json:"submissionId,omitempty"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -4505,6 +4513,12 @@ type factoryToolUpdateArgs struct {
 	// a request option, never part of the candidate, so it does not reach the
 	// replay identity (factory-authoring 2 D5).
 	DryRun bool `json:"dryRun"`
+	// SubmissionID moves the draft between submissions: an existing submission's
+	// id joins it as that submission's last member, "" takes the draft out of its
+	// submission, and an absent field leaves the ref where it is (spec 4 D5). It
+	// is a pointer because those three are different requests, and it is a request
+	// option outside the replacement's hashed content (decision 4).
+	SubmissionID *string `json:"submissionId,omitempty"`
 }
 
 type factoryToolRankArgs struct {
@@ -5131,6 +5145,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"needs": draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
+					"submissionId":   map[string]any{"type": "string", "description": "An existing submission's id: this draft joins it as its last member"},
 					"dryRun":         dryRunArg,
 				},
 				"required":             []string{"projectId", "requestId", "title", "config"},
@@ -5199,6 +5214,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"needs":          draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
+					"submissionId":   map[string]any{"type": "string", "description": "An existing submission's id: this draft joins it as its last member, or an empty string takes it out of its submission; omit to leave the draft where it is"},
 					"dryRun":         dryRunArg,
 				},
 				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion", "title", "config"},

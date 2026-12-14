@@ -27,7 +27,7 @@ type FactoryAPI interface {
 	// inside it and do no external work.
 	PrepareDraft(FactoryCreate) (FactoryCreate, error)
 	CreateDraftAuthorized(FactoryCreate, FactoryCreate, factoryPrincipal) (FactoryItem, error)
-	ReplaceDraftAuthorized(string, FactoryCreate, FactoryCreate, uint64, factoryPrincipal) (FactoryItem, error)
+	ReplaceDraftAuthorized(string, FactoryCreate, FactoryCreate, uint64, *string, factoryPrincipal) (FactoryItem, error)
 	CommandAuthorized(context.Context, string, FactoryCommand, factoryPrincipal) (FactoryItem, error)
 }
 type factoryAPI struct {
@@ -529,7 +529,10 @@ func (a *factoryAPI) SubmitAuthorized(sub factorySubmission, p factoryPrincipal)
 // passed because the journal's identity is the request and its content is the
 // resolved draft: a retried update that named a source must be answered by what
 // it sent, never by text read on a later attempt (spec 4 D3).
-func (a *factoryAPI) ReplaceDraftAuthorized(id string, req, resolved FactoryCreate, expectedVersion uint64, p factoryPrincipal) (FactoryItem, error) {
+// submission is the submission the replacement moves the draft to: nil leaves
+// the ref where it is, "" takes the draft out of its submission, and an id moves
+// it to that submission's next position (spec 4 D5).
+func (a *factoryAPI) ReplaceDraftAuthorized(id string, req, resolved FactoryCreate, expectedVersion uint64, submission *string, p factoryPrincipal) (FactoryItem, error) {
 	if a.store == nil {
 		return FactoryItem{}, ErrFactoryUnavailable
 	}
@@ -544,7 +547,7 @@ func (a *factoryAPI) ReplaceDraftAuthorized(id string, req, resolved FactoryCrea
 	request := p.scoped(req.RequestID)
 	req.RequestID = request
 	resolved.RequestID = request
-	return a.store.ReplaceDraft(id, request, expectedVersion, req, resolved, p, time.Now().UTC())
+	return a.store.ReplaceDraft(id, request, expectedVersion, req, resolved, submission, p, time.Now().UTC())
 }
 
 // DiscardAuthorized ends a set of drafts on behalf of an authenticated MCP

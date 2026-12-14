@@ -102,4 +102,43 @@ void main() {
     expect(parsePlace('/floor'), const Place.floor());
     expect(parsePlace('/overview'), const Place.overview());
   });
+
+  test('a floor item link parses', () {
+    // floor-attention D10: a notification points at the item it is about, so a
+    // tap lands on the ask rather than on the list.
+    final place = parsePlace('/floor?item=wo-answer');
+    expect(place.kind, PlaceKind.floor);
+    expect(place.floorItem, (host: floorLocalHost, id: 'wo-answer'));
+
+    // The link a person opens is the one the place writes back.
+    expect(formatPlace(place), '/floor?item=wo-answer');
+    expect(
+      formatPlace(Place.floorWithItem(floorLocalHost, 'wo-answer')),
+      '/floor?item=wo-answer',
+    );
+  });
+
+  test("a remote host's item link keeps the host", () {
+    final place = parsePlace('/floor?item=strix/wo-answer');
+    expect(place.floorItem, (host: 'strix', id: 'wo-answer'));
+    expect(formatPlace(place), '/floor?item=strix%2Fwo-answer');
+    // A host and an id that need encoding stay one host and one id.
+    final encoded = Place.floorWithItem('a b', 'x/y');
+    expect(encoded.floorItem, (host: 'a b', id: 'x/y'));
+    expect(parsePlace(formatPlace(encoded)).floorItem, (host: 'a b', id: 'x/y'));
+  });
+
+  test('an unknown query key is still dropped', () {
+    // The link keys this build honours are kept and no others, so a query a
+    // person adds by hand does not make a link a different place.
+    final place = parsePlace('/floor?item=wo-1&w=docked&t=changes&nope=1');
+    expect(place.query.keys.toSet(), {'item', linkWidthKey, linkTabKey});
+    expect(parsePlace('/floor?nope=1'), const Place.floor());
+    expect(const Place.floor().floorItem, isNull);
+    // A place that is not the Floor names no item, whatever its query says.
+    expect(
+      const Place(PlaceKind.inbox, query: {linkItemKey: 'wo-1'}).floorItem,
+      isNull,
+    );
+  });
 }

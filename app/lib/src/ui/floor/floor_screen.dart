@@ -38,6 +38,7 @@ class FloorScreen extends StatefulWidget {
     this.pinned = false,
     this.onPinned,
     this.onCloseOrder,
+    this.missingItem,
     this.showQueue = false,
     this.groups = const <FloorListGroup>[],
     this.grouping = FloorGrouping.waitingOn,
@@ -102,6 +103,11 @@ class FloorScreen extends StatefulWidget {
 
   /// Clears the Floor's selection: the sheet closed, or the panel's own Close.
   final VoidCallback? onCloseOrder;
+
+  /// A one-line notice about the item a link named, drawn above the list
+  /// (floor-attention D10): "That work item is no longer on this host". Null
+  /// when the link named one that is here, or named none.
+  final String? missingItem;
 
   /// Whether the screen opens on the queue rather than the list.
   final bool showQueue;
@@ -209,6 +215,43 @@ class _FloorScreenState extends State<FloorScreen> {
   bool _sheetOpen = false;
   (String, String)? _sheetTarget;
 
+  /// The width the frame was last laid out at: a selection that arrives from a
+  /// link (not a tap) has to know whether there is a side to pin to before it
+  /// can say where the item opens (D6).
+  double _width = 0;
+  bool _sheetSyncQueued = false;
+
+  /// Whether the item is the pinned panel: pinned, and wide enough that the
+  /// Floor has a side.
+  bool get _panelShows =>
+      widget.pinned &&
+      _width >= Layout.medium &&
+      widget.itemBuilder != null &&
+      // A link that named an item this host does not have opens nothing: the
+      // notice above the list says so (D10).
+      widget.missingItem == null;
+
+  /// Opens the item a link selected, once it has been laid out: a place that
+  /// names `/floor?item=<id>` sets the selection without a tap, and the item
+  /// must open the same as one a row opened (D10).
+  void _scheduleSheetSync() {
+    if (_sheetSyncQueued || _sheetOpen) return;
+    // A link that named an item this host does not have opens nothing: the
+    // notice above the list says so (D10).
+    if (widget.missingItem != null) return;
+    final order = widget.model.selectedOrder;
+    if (order == null || _panelShows || widget.itemBuilder == null) return;
+    _sheetSyncQueued = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _sheetSyncQueued = false;
+      if (!mounted || _sheetOpen) return;
+      final target = widget.model.selectedOrder;
+      if (target == null || _panelShows) return;
+      unawaited(_openItemSheet(target));
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
   @override
   void didUpdateWidget(FloorScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -250,6 +293,10 @@ class _FloorScreenState extends State<FloorScreen> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
+          _width = width;
+          // A selection that arrived from a link, rather than a tap, opens the
+          // item here (D10).
+          _scheduleSheetSync();
           final isNarrow = width < Layout.narrow;
           final isWide = width >= Layout.medium;
           final isEmpty =
@@ -344,6 +391,12 @@ class _FloorScreenState extends State<FloorScreen> {
           // shrink, and at a doubled text scale that overflows instead of
           // scrolling (legibility spec D8).
           final header = <Widget>[
+            // A link that named an item this host does not have says so, in one
+            // line, rather than opening nothing and saying nothing (D10).
+            if (widget.missingItem != null) ...[
+              Notice(text: widget.missingItem!),
+              const SizedBox(height: Space.s8),
+            ],
             if (model.health.isNotEmpty) ...[
               _healthSection(model),
               const SizedBox(height: Space.s16),
@@ -472,7 +525,9 @@ class _FloorScreenState extends State<FloorScreen> {
               !_queue &&
               widget.pinned &&
               selectedOrder != null &&
-              widget.itemBuilder != null;
+              widget.itemBuilder != null &&
+              // A link that named a missing item opens nothing (D10).
+              widget.missingItem == null;
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,

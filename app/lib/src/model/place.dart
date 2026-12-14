@@ -58,6 +58,15 @@ const linkWidthKey = 'w';
 /// The query key a link carries the inspector's tab under.
 const linkTabKey = 't';
 
+/// The query key a Floor link names its open item under (floor-attention D10):
+/// `/floor?item=<id>`, or `/floor?item=<host>/<id>` for another host, so a
+/// notification lands on the ask it is about.
+const linkItemKey = 'item';
+
+/// The host a Floor item link leaves out of its value: the daemon on the
+/// machine the Studio is served from, which is the one a bare item id means.
+const floorLocalHost = 'local';
+
 /// One place, with the target it names: a project's id, or a thread's host
 /// and id.
 ///
@@ -158,6 +167,43 @@ class Place {
   /// the place names the run and lets the shell read it back.
   const Place.run({String? host, required String id})
     : this(PlaceKind.run, host: host, id: id);
+
+  /// The Floor with [host]'s [id] open (floor-attention D10):
+  /// `/floor?item=<host>/<id>`, or `/floor?item=<id>` for the local host.
+  ///
+  /// It is what a notification points at, so a tap on a phone lands on the
+  /// ask, one tap from answering it. Each part is percent-encoded, so an id
+  /// that holds a slash is still one id. Dart cannot give a factory and the
+  /// [floorItem] getter one name, so the factory says what it makes.
+  static Place floorWithItem(String host, String id) => Place(
+    PlaceKind.floor,
+    query: Map<String, String>.unmodifiable({
+      linkItemKey: host.isEmpty || host == floorLocalHost
+          ? Uri.encodeComponent(id)
+          : '${Uri.encodeComponent(host)}/${Uri.encodeComponent(id)}',
+    }),
+  );
+
+  /// The item a Floor link opens, or null when it names none: a link written
+  /// before the Studio had item links, or a Floor a person reached another way.
+  ({String host, String id})? get floorItem {
+    if (kind != PlaceKind.floor) return null;
+    final raw = query[linkItemKey];
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final cut = raw.indexOf('/');
+      if (cut < 0) {
+        return (host: floorLocalHost, id: Uri.decodeComponent(raw));
+      }
+      return (
+        host: Uri.decodeComponent(raw.substring(0, cut)),
+        id: Uri.decodeComponent(raw.substring(cut + 1)),
+      );
+    } on ArgumentError {
+      // A malformed escape names no item this build can open.
+      return null;
+    }
+  }
 
   final PlaceKind kind;
 
@@ -360,7 +406,7 @@ Map<String, String> linkQuery(String path) {
   final out = <String, String>{};
   try {
     final params = Uri.splitQueryString(path.substring(start + 1, end));
-    for (final key in const [linkWidthKey, linkTabKey]) {
+    for (final key in const [linkWidthKey, linkTabKey, linkItemKey]) {
       final value = params[key];
       if (value != null && value.isNotEmpty) out[key] = value;
     }

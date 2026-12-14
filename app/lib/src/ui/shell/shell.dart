@@ -1830,8 +1830,44 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // Overview's setup card and a "Set up a model" link open the host they
       // name.
       _place = next;
+      // A Floor link names the item it opens (floor-attention D10), and the
+      // item it opens is the one the address names: a reload, Back and a
+      // notification all land on the same ask.
+      _floorItemId = next.floorItem?.id;
     });
     _writeAddress(next);
+  }
+
+  /// Opens [id] on [host] in the Floor's item surface, and names it in the
+  /// address (floor-attention D10). Closing it clears both.
+  ///
+  /// It writes with a replace rather than a push, so Back leaves the Floor
+  /// rather than closing the item the person just opened.
+  void _showFloorItem(String? host, String? id) {
+    setState(() => _floorItemId = id);
+    if (_place.kind != PlaceKind.floor) return;
+    final query = {..._place.query};
+    if (id == null || id.isEmpty) {
+      query.remove(linkItemKey);
+    } else {
+      final link = Place.floorWithItem(host ?? floorLocalHost, id);
+      query[linkItemKey] = link.query[linkItemKey]!;
+    }
+    final next = _place.withQuery(Map<String, String>.unmodifiable(query));
+    setState(() => _place = next);
+    _writeAddress(next, replace: true);
+  }
+
+  /// What the Floor says about an item a link named that this host does not
+  /// hold, or null when the link named one it does, or named none at all
+  /// (floor-attention D10).
+  String? _missingFloorItem(FloorModel model) {
+    final wanted = _place.floorItem;
+    if (wanted == null) return null;
+    for (final order in model.allOrders) {
+      if (order.host == wanted.host && order.item.id == wanted.id) return null;
+    }
+    return 'That work item is no longer on this host';
   }
 
   /// Remembers the thread a thread place shows, and its project, so selecting
@@ -3072,7 +3108,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onNewWorkOrder: (widget.newWorkFor != null || widget.handoffFor != null)
             ? () => unawaited(_openFloorNewWorkOrder(navigation, floorModel))
             : null,
-        onSelectOrder: (_, id) => setState(() => _floorItemId = id),
+        onSelectOrder: (host, id) => _showFloorItem(host, id),
         onSelectProject: (project) =>
             setState(() => _floorProjectFilter = project),
         onSelectHost: (host) => setState(() {
@@ -3166,7 +3202,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             pinned ? 'true' : 'false',
           );
         },
-        onCloseOrder: () => setState(() => _floorItemId = null),
+        onCloseOrder: () => _showFloorItem(null, null),
+        // The item a link named is not on this floor: say so once, rather than
+        // opening nothing (floor-attention D10).
+        missingItem: _missingFloorItem(floorModel),
       );
     }
 

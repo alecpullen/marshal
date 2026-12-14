@@ -30,6 +30,7 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/route_translation.dart' show StartPlace;
 import 'package:marshal_app/src/model/overview_model.dart'
     show FleetAudit, FleetUsage, HostReading;
 import 'package:marshal_app/src/model/selection.dart'
@@ -165,8 +166,9 @@ Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
 
 /// A Studio over a five-station factory floor, with one order in each bay.
 Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
-  WidgetTester tester,
-) async {
+  WidgetTester tester, {
+  StartPlace? startPage,
+}) async {
   tester.view.physicalSize = const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -200,6 +202,7 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
     store: fixture.store,
     inbox: asks,
     factory: factory,
+    startPage: startPage,
     // Pinned, so the item is the docked panel these tests follow
     // (floor-attention D6).
     readPreference: (key) => switch (key) {
@@ -2537,6 +2540,59 @@ void main() {
       expect(asked, 0);
       expect(sessionReads, isNotEmpty);
     });
+  });
+
+  testWidgets('opening an item writes the link without pushing history', (
+    tester,
+  ) async {
+    final calls = <({String method, Object? arguments})>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.navigation, (call) async {
+      calls.add((method: call.method, arguments: call.arguments));
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.navigation, null),
+    );
+
+    await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+    );
+    calls.clear();
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Plan order'),
+      ),
+    );
+    await tester.pump();
+
+    // floor-attention D10: the open item is in the address, and it replaces the
+    // Floor's entry rather than stacking on it.
+    final written = calls
+        .where((call) => call.method == 'routeInformationUpdated')
+        .toList();
+    expect(written, hasLength(1), reason: '$calls');
+    final arguments = written.single.arguments! as Map<Object?, Object?>;
+    expect(arguments['uri'], '/floor?item=wo-plan');
+    expect(
+      arguments['replace'],
+      isTrue,
+      reason: 'Back leaves the Floor rather than closing the item',
+    );
+  });
+
+  testWidgets('a link to a missing item says so', (tester) async {
+    await _pumpQuietStudio(
+      tester,
+      startPage: StartPlace(Place.floorWithItem('local', 'wo-gone')),
+    );
+    // The item a notification named is not on this host any more: one line
+    // says so, and the Floor opens with nothing selected (D10).
+    expect(find.text('That work item is no longer on this host'), findsOneWidget);
+    expect(find.byType(FloorItemView), findsNothing);
   });
 
   testWidgets('shell notification keeps the quiet rows', (tester) async {

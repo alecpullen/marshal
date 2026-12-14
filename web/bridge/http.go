@@ -730,6 +730,11 @@ func (s *Server) routes() {
 	s.newProjectRoutes()
 	s.mux.HandleFunc("GET /api/agents", s.listAgents)
 	s.mux.HandleFunc("GET /api/inbox", s.inbox)
+	// Who is asking, and whether this listener can believe the answer
+	// (who-did-what D1, D2). It is caller-scoped: the name it reports is the
+	// caller's own, which is what lets the Studio say who you are signed in as
+	// while the shared daemon document names nobody.
+	s.mux.HandleFunc("GET /api/identity", s.identity)
 	s.mux.HandleFunc("POST /api/agents", s.spawnAgent)
 	s.mux.HandleFunc("GET /api/agents/{id}/diff", s.agentDiff)
 	s.mux.HandleFunc("GET /api/agents/{id}/files", s.agentFiles)

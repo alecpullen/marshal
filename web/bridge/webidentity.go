@@ -29,6 +29,9 @@ type ActorKind = string
 // values, named here because this package decides them.
 type Actor = contract.Actor
 
+// CallerIdentity is contract.CallerIdentity; see that declaration.
+type CallerIdentity = contract.CallerIdentity
+
 const (
 	// ActorOwner is the daemon's own socket: the kernel says the caller is
 	// the owner.
@@ -192,6 +195,23 @@ func (s *Server) identityState() *IdentityState {
 		Trusted:    trusted,
 		Reason:     reason,
 	}
+}
+
+// identity answers who this daemon attributes the asking request to, with the
+// listener's trust state (who-did-what D1, D2).
+//
+// It is caller-scoped: the name it reports is the caller's own, which is what
+// lets the Studio say who you are signed in as while the shared daemon document
+// names nobody.
+func (s *Server) identity(w http.ResponseWriter, r *http.Request) {
+	actor, _ := ActorFrom(r.Context())
+	trusted, reason := s.webIdentity.Trusted()
+	writeJSON(w, http.StatusOK, CallerIdentity{
+		Actor:      actor,
+		Configured: s.webIdentity.Configured(),
+		Trusted:    trusted,
+		Reason:     reason,
+	})
 }
 
 // requestActor is the actor a request was attributed to, in the shape a record

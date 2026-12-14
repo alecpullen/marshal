@@ -14582,6 +14582,53 @@ class Actor {
   }
 }
 
+/// CallerIdentity is what GET /api/identity answers: who this daemon attributes
+/// the asking request to, and whether the proxy's identity header is trusted on
+/// the listener it came through (who-did-what D1, D2).
+///
+/// It is caller-scoped by construction — the name in it is the caller's own —
+/// which is why it may report one where the shared daemon document reports
+/// none. The Studio's Access section reads it to say who you are signed in as.
+class CallerIdentity {
+  const CallerIdentity({
+    required this.actor,
+    required this.configured,
+    required this.trusted,
+    this.reason,
+  });
+
+  final Actor actor;
+  /// Configured reports whether the operator named an identity header at all.
+  final bool configured;
+  /// Trusted reports whether this listener believes the header it names.
+  final bool trusted;
+  /// Reason says why not, when a header is configured and not trusted.
+  final String? reason;
+
+  factory CallerIdentity.fromJson(Map<String, dynamic> json) {
+    return CallerIdentity(
+      actor: _object(
+        json['actor'],
+        Actor.fromJson,
+      ),
+      configured: json['configured'] as bool,
+      trusted: json['trusted'] as bool,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['actor'] = actor.toJson();
+    json['configured'] = configured;
+    json['trusted'] = trusted;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 class PromptImage {
   const PromptImage({
     required this.hash,

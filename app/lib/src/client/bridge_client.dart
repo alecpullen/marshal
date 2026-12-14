@@ -327,6 +327,15 @@ class BridgeClient {
   Future<List<StatusLink>> statusLinks() =>
       _listOf('/api/status-links', StatusLink.fromJson);
 
+  /// GET /api/identity: who this daemon attributes *this* caller to, and
+  /// whether the proxy's identity header is trusted on the listener the request
+  /// came through (who-did-what D1, D2).
+  ///
+  /// It is caller-scoped on purpose: `/api/daemon` reports the trust state and
+  /// names nobody, so this is the only place the Studio can read who *you* are.
+  Future<CallerIdentity> identity() =>
+      _objectOf('/api/identity', CallerIdentity.fromJson);
+
   /// POST /api/status-links: makes one, and answers the only copy of its URL.
   Future<StatusLinkCreated> createStatusLink(
     String agentId, {

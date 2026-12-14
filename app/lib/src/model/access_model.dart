@@ -101,10 +101,12 @@ class AccessModel extends SectionModel<AccessRow> {
   AccessModel.fixture({
     this.viaWebListener = true,
     List<StatusLink> links = const [],
+    CallerIdentity? identity,
     DateTime Function()? now,
   }) : _client = null,
        _now = now ?? DateTime.now {
     _links = links;
+    _identity = identity;
     replaceItems(_rows());
   }
 
@@ -119,6 +121,38 @@ class AccessModel extends SectionModel<AccessRow> {
 
   List<StatusLink> _links = const [];
 
+  /// Who this daemon attributes *this* caller to, and whether the proxy's
+  /// identity header is trusted where the request came through (who-did-what
+  /// D1, D2). Null until it is read, and on a daemon older than the route.
+  CallerIdentity? _identity;
+
+  /// Who you are signed in as, as the bridge reports it.
+  CallerIdentity? get identity => _identity;
+
+  /// What Access says about who you are (who-did-what D2): the person the proxy
+  /// named, that the proxy does not say, or why the name it gives is not
+  /// believed.
+  String? get identityWords {
+    final id = _identity;
+    if (id == null) return null;
+    if (!id.configured) {
+      return 'The proxy does not say who you are';
+    }
+    if (!id.trusted) {
+      final reason = (id.reason ?? '').trim();
+      return reason.isEmpty
+          ? 'This daemon cannot see who you are'
+          : 'This daemon cannot see who you are: $reason';
+    }
+    final name = (id.actor.name ?? '').trim();
+    if (name.isEmpty) {
+      // Trusted, but this request carried no name: the proxy let a request
+      // through without saying who it was for, and nothing is refused for it.
+      return 'Signed in, but the proxy named nobody';
+    }
+    return 'Signed in as $name';
+  }
+
   /// The URL of the link made in this window, which is the only time any route
   /// gives it out.
   StatusLinkCreated? _made;
@@ -131,6 +165,7 @@ class AccessModel extends SectionModel<AccessRow> {
     final client = _client;
     if (client == null) return _rows();
     _links = await client.statusLinks();
+    _identity = await client.identity();
     return _rows();
   }
 

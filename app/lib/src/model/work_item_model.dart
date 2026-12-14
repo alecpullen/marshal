@@ -559,7 +559,13 @@ String exactTimeLabel(DateTime at) {
 }
 
 /// Who a history entry is attributed to, in words (F6 decision 4).
+///
+/// An entry that names who did it — the person the operator's proxy named, or
+/// an MCP client — says so; one that does not is read from its effect or its
+/// kind, as it always was (who-did-what D3).
 String whoActed(FactoryItem item, FactoryEvent event) {
+  final named = actorWords(event.provenance?.actor);
+  if (named != null) return named;
   for (final effect in item.effects) {
     if (effect.id == event.effectID && effect.workerRole.isNotEmpty) {
       return roleWords(effect.workerRole);
@@ -575,6 +581,28 @@ String whoActed(FactoryItem item, FactoryEvent event) {
     return 'The implementer';
   }
   return 'You';
+}
+
+/// The actor an entry names, in words, or null when it names nobody worth
+/// saying (who-did-what D3).
+///
+/// A person is named as the proxy wrote it. A client is named as the client it
+/// is. The owner and an unidentified caller are not named: the owner is the
+/// person reading, and "unidentified" is what an entry with no attribution
+/// already reads as, so saying it would only add a word to every row.
+String? actorWords(Actor? actor) {
+  if (actor == null) return null;
+  final name = (actor.name ?? '').trim();
+  if (name.isEmpty) return null;
+  switch (actor.kind) {
+    case 'person':
+      return name;
+    case 'client':
+      return 'The client $name';
+    case 'agent':
+      return 'The agent $name';
+  }
+  return null;
 }
 
 /// One worker role in the words the design system uses.

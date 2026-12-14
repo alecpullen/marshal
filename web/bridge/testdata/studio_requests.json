@@ -796,6 +796,13 @@
     "body": []
   },
   {
+    "method": "identity",
+    "http": "GET",
+    "path": "/api/identity",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "inbox",
     "http": "GET",
     "path": "/api/inbox",

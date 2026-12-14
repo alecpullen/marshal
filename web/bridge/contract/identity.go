@@ -33,3 +33,20 @@ type Actor struct {
 	Kind string `json:"kind"`
 	Name string `json:"name,omitempty"`
 }
+
+// CallerIdentity is what GET /api/identity answers: who this daemon attributes
+// the asking request to, and whether the proxy's identity header is trusted on
+// the listener it came through (who-did-what D1, D2).
+//
+// It is caller-scoped by construction — the name in it is the caller's own —
+// which is why it may report one where the shared daemon document reports
+// none. The Studio's Access section reads it to say who you are signed in as.
+type CallerIdentity struct {
+	Actor Actor `json:"actor"`
+	// Configured reports whether the operator named an identity header at all.
+	Configured bool `json:"configured"`
+	// Trusted reports whether this listener believes the header it names.
+	Trusted bool `json:"trusted"`
+	// Reason says why not, when a header is configured and not trusted.
+	Reason string `json:"reason,omitempty"`
+}

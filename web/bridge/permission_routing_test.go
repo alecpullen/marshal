@@ -34,8 +34,7 @@ func TestFleetRoutesAnAnswerToTheAgentThatAsked(t *testing.T) {
 		}
 		ch := make(chan Decision, 1)
 		rt.reg.permMu.Lock()
-		rt.reg.permissions[callID] = ch
-		rt.reg.permSession[callID] = rt.sessionID
+		rt.reg.permissions[requestKey{Session: rt.sessionID, ID: callID}] = ch
 		rt.reg.permMu.Unlock()
 		asks = append(asks, parked{callID, ch})
 	}
@@ -44,7 +43,7 @@ func TestFleetRoutesAnAnswerToTheAgentThatAsked(t *testing.T) {
 	// misroute shows as a wrong decision or a channel that stayed empty.
 	for i := len(asks) - 1; i >= 0; i-- {
 		d := Decision{Approved: i%2 == 0}
-		if err := f.ResolvePermission(asks[i].callID, d); err != nil {
+		if err := f.ResolvePermission("", asks[i].callID, d); err != nil {
 			t.Fatalf("resolve %s: %v", asks[i].callID, err)
 		}
 		select {
@@ -66,7 +65,7 @@ func TestFleetRoutesAnAnswerToTheAgentThatAsked(t *testing.T) {
 		}
 	}
 	for _, a := range asks {
-		if err := f.ResolvePermission(a.callID, Decision{}); !errors.Is(err, ErrGone) {
+		if err := f.ResolvePermission("", a.callID, Decision{}); !errors.Is(err, ErrGone) {
 			t.Fatalf("a second answer to %s = %v, want ErrGone", a.callID, err)
 		}
 	}

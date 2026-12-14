@@ -257,13 +257,24 @@ const floorStageMergedGroupKey = 'stage:merged';
 /// [statuses] is what each host's bridge derived, keyed by host and item id; an
 /// item it does not name falls back to the thread's own status and carries no
 /// age. [now] is what an age is measured against.
+///
+/// [includeEarlierMerges] gives a row to an item that merged before today. The
+/// attention list leaves those out — it says who has the next move, and a
+/// finished item has none (D1) — but the Timeline's axis reaches back three
+/// days, so its rows are built with this on (D8).
 List<FloorListGroup> floorListGroups(
   List<FloorOrderSummary> orders,
   Map<(String, String), FactoryItemStatus> statuses,
   FloorGrouping grouping,
-  DateTime now,
-) {
-  final rows = _rows(orders, statuses, now);
+  DateTime now, {
+  bool includeEarlierMerges = false,
+}) {
+  final rows = _rows(
+    orders,
+    statuses,
+    now,
+    includeEarlierMerges: includeEarlierMerges,
+  );
   return switch (grouping) {
     FloorGrouping.waitingOn => _byWaitingOn(rows),
     FloorGrouping.programme => _byProgramme(rows),
@@ -316,8 +327,9 @@ bool _isLostNow(FloorOrderSummary order) {
 List<FloorListRow> _rows(
   List<FloorOrderSummary> orders,
   Map<(String, String), FactoryItemStatus> statuses,
-  DateTime now,
-) {
+  DateTime now, {
+  bool includeEarlierMerges = false,
+}) {
   final titles = <String, String>{
     for (final order in orders) order.item.id: _titleOf(order),
   };
@@ -332,6 +344,7 @@ List<FloorListRow> _rows(
       status,
       merged: merged,
       mergedToday: today,
+      includeEarlierMerges: includeEarlierMerges,
     );
     // An item the bridge has nothing to say about, that is not merged today,
     // is left out: the list says who has the next move, and it does not know.
@@ -386,17 +399,22 @@ FloorWaitGroup? floorWaitGroupOf(
 
 /// Who has [order]'s next move, as a group, or null when the list leaves it
 /// out.
+///
+/// [includeEarlierMerges] keeps an item that merged before today in the merged
+/// group instead of dropping it, for the Timeline's rows (D8).
 FloorWaitGroup? _waitGroupOf(
   FloorOrderSummary order,
   FactoryItemStatus? status, {
   required bool merged,
   required bool mergedToday,
+  bool includeEarlierMerges = false,
 }) {
+  bool finishedRow() => mergedToday || includeEarlierMerges;
   final waiting = (status?.waitingOn ?? '').trim();
   if (waiting.isEmpty) {
     // No status: the thread's own status says who has the move, and the row
     // carries no time — the bridge never said when it started.
-    if (merged) return mergedToday ? FloorWaitGroup.merged : null;
+    if (merged) return finishedRow() ? FloorWaitGroup.merged : null;
     return switch (order.status) {
       ThreadStatus.needsYou => FloorWaitGroup.you,
       ThreadStatus.running => FloorWaitGroup.working,
@@ -406,7 +424,7 @@ FloorWaitGroup? _waitGroupOf(
   }
   if (waiting == 'none') {
     // Merged, closed or draft: the list shows today's merges and nothing else.
-    return merged && mergedToday ? FloorWaitGroup.merged : null;
+    return merged && finishedRow() ? FloorWaitGroup.merged : null;
   }
   return switch (waiting) {
     // A ready item the bridge says waits on the person has no decision to
@@ -427,7 +445,8 @@ FloorWaitGroup? _waitGroupOf(
     'need' || 'lane' => FloorWaitGroup.queued,
     // A party a newer bridge named is shown as waiting on the scheduler rather
     // than dropped: an item that vanished would be work nobody can see.
-    _ => merged && mergedToday ? FloorWaitGroup.merged : FloorWaitGroup.queued,
+    _ =>
+      merged && finishedRow() ? FloorWaitGroup.merged : FloorWaitGroup.queued,
   };
 }
 

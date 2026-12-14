@@ -348,7 +348,21 @@ class FactoryStore extends ChangeNotifier {
           owner,
           id,
         ), () => _now().subtract(_openTimelineWindow).toUtc());
-        unawaited(_queueTimelines(owner, {id: since}));
+        // A Timeline view that also shows this item keeps its own window: the
+        // item's view clips its twelve hours out of whatever the read holds, so
+        // reading from the hold's start would evict the spans older than this
+        // instant from the axis behind the panel (D6, D8).
+        final shown = _timelineShown[owner];
+        final shownSince = shown != null && shown.ids.contains(id)
+            ? shown.since
+            : null;
+        unawaited(
+          _queueTimelines(owner, {
+            id: shownSince != null && shownSince.isBefore(since)
+                ? shownSince
+                : since,
+          }),
+        );
       }
     }
     unawaited(_readOpened(host, id));
@@ -980,7 +994,14 @@ class FactoryStore extends ChangeNotifier {
     for (final entry in _openTimelineSince.entries) {
       if (!identical(entry.key.$1, owner)) continue;
       final id = entry.key.$2;
-      requests[id] = _timelineSinceFor(owner, id, entry.value);
+      // An item the Timeline view also shows keeps whichever window starts
+      // earlier. The open view clips its own twelve hours out of what the read
+      // holds (`floorTimelineTotals`), while the view's axis needs the whole
+      // range: taking the later window here would narrow a held 3 d timeline to
+      // twelve hours and evict the spans the axis is drawing (D6, D8).
+      final shownSince = requests[id];
+      if (shownSince != null && !entry.value.isBefore(shownSince)) continue;
+      requests[id] = entry.value;
     }
     return _queueTimelines(owner, requests);
   }

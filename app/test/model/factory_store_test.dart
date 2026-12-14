@@ -2386,6 +2386,77 @@ void main() {
         hasLength(2),
       );
     });
+
+    test('an open item beside the Timeline keeps the view’s window', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      const path = '/api/factory/items/item-1/timeline';
+      // An answer covering three days, with work from the first of them: the
+      // span is what the axis draws and what a narrowing read would evict.
+      fixture.serve(
+        'local',
+        path,
+        fixtureTimeline(
+          'item-1',
+          '2026-11-14T05:00:00Z',
+          '2026-11-16T17:00:00Z',
+          [
+            timelineSpan(
+              'working',
+              '2026-11-14T06:00:00Z',
+              '2026-11-14T07:00:00Z',
+            ),
+          ],
+        ).toJson(),
+      );
+
+      // The Timeline view opens on three days …
+      await factory.readTimelines('local', [
+        'item-1',
+      ], DateTime.parse('2026-11-14T05:00:00Z'));
+      expect(
+        factory.timelineOf('local', 'item-1')?.since,
+        '2026-11-14T05:00:00Z',
+      );
+
+      // … and an item panel (pinned or modal) opens over it, holding its own
+      // twelve hours. Its read must not narrow what the axis is drawing.
+      factory.open('local', 'item-1');
+      fixture.serve(
+        'local',
+        path,
+        fixtureTimeline(
+          'item-1',
+          '2026-11-16T16:00:00Z',
+          '2026-11-17T04:00:00Z',
+          const [],
+        ).toJson(),
+      );
+      await factory.refresh('local');
+      await eventually(
+        () =>
+            factory.timelineOf('local', 'item-1')?.until ==
+            '2026-11-17T04:00:00Z',
+      );
+
+      final held = factory.timelineOf('local', 'item-1')!;
+      expect(
+        held.since,
+        '2026-11-14T05:00:00Z',
+        reason: 'the view’s three-day window survived the panel',
+      );
+      expect(
+        held.spans.map((span) => span.start),
+        contains('2026-11-14T06:00:00Z'),
+        reason: 'the older span was merged over, not evicted',
+      );
+    });
   });
 
   test('healthOf returns what the bridge served', () async {

@@ -286,17 +286,43 @@ List<HealthRow> factoryHealthRows(
   return List.unmodifiable(rows);
 }
 
+/// How far back the Floor's Timeline view can look: its widest range (3 d,
+/// floor-attention D8).
+///
+/// The attention list shows today's merges and nothing older (D1), so an item
+/// merged on an earlier day is on the Timeline's axis while being absent from
+/// the list. The model keeps one row per item inside this window for the
+/// Timeline to draw, and the view narrows it to the range in force.
+const floorMergedWindow = Duration(days: 3);
+
+/// When [item] merged, or null when it has not: its delivery pull request
+/// merged, or its receipt says so.
+///
+/// The instant is the latest completion record the item carries, falling back
+/// to its last activity, so the Timeline's marker and the list's "merged
+/// today" window are the same moment rather than two readings of it.
+DateTime? mergedAtOf(FactoryItem item) {
+  final receipt = completionReceiptOf(item);
+  final merged = receipt != null
+      ? receipt.merged
+      : item.pRs.any((pr) => pr.state == 'merged');
+  if (!merged) return null;
+  DateTime? latest;
+  for (final record in item.completion?.records ?? const []) {
+    final at = DateTime.tryParse(record.at);
+    if (at == null) continue;
+    if (latest == null || at.isAfter(latest)) latest = at;
+  }
+  return latest ?? lastActiveOfItem(item);
+}
+
 /// Whether [item] merged on [now]'s own day: its delivery pull request merged,
 /// or its receipt says so, and the merge falls on that day. "Today" is midnight
 /// in the clock the screen is drawn against, so a test that pins the clock pins
 /// the window with it.
 bool isMergedToday(FactoryItem item, DateTime now) {
-  final receipt = completionReceiptOf(item);
-  final merged = receipt != null
-      ? receipt.merged
-      : item.pRs.any((pr) => pr.state == 'merged');
-  if (!merged) return false;
-  final at = lastActiveOfItem(item);
+  final at = mergedAtOf(item);
+  if (at == null) return false;
   final zone = now.isUtc ? at.toUtc() : at.toLocal();
   final midnight = now.isUtc
       ? DateTime.utc(now.year, now.month, now.day)
@@ -310,6 +336,7 @@ class FloorModel {
   const FloorModel({
     required this.byStage,
     required this.allOrders,
+    required this.timelineOrders,
     required this.selectedOrder,
     required this.selectedNode,
     required this.rack,
@@ -331,6 +358,12 @@ class FloorModel {
 
   final Map<Stage, List<FloorOrderSummary>> byStage;
   final List<FloorOrderSummary> allOrders;
+
+  /// The rows the Timeline view can draw (D8): every open item, and every item
+  /// merged inside [floorMergedWindow] — which reaches further back than
+  /// [allOrders], whose merges are today's only. The view narrows this to its
+  /// range, so a 2 h axis shows no row it cannot cover.
+  final List<FloorOrderSummary> timelineOrders;
 
   /// How many orders the assembly line's stations draw: [allOrders] without
   /// the ones waiting in the queue.
@@ -537,17 +570,48 @@ FloorModel buildFloorModel({
     return id.trim().isEmpty ? 'a work item' : _orderCode(id);
   }
 
-  final allOrders = [
-    for (final entry in [...filteredItems, ...mergedTodayForFilter])
+  // The Timeline's axis reaches back [floorMergedWindow] (D8), so its rows
+  // include items merged on earlier days — which the list, showing today's
+  // merges only (D1), does not carry. Without them a 3 d axis would omit an
+  // item that merged yesterday afternoon, and the view's reads would never ask
+  // for its timeline.
+  final mergedRecently = [
+    for (final entry in items)
+      if (isHistoricalItem(entry.item) &&
+          !(mergedAtOf(entry.item)
+                  ?.isBefore(clock.subtract(floorMergedWindow)) ??
+              true))
+        entry,
+  ];
+
+  final mergedRecentlyForFilter = activeFilter == null
+      ? mergedRecently
+      : [
+          for (final entry in mergedRecently)
+            if (projectName(entry.item.projectRoot) == activeFilter ||
+                entry.item.projectRoot == activeFilter)
+              entry,
+        ];
+
+  FloorOrderSummary summarize(({String host, FactoryItem item}) entry) =>
       _summarize(
         entry.host,
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
-        wait: queueHost == null || entry.host == queueHost
-            ? waitOf[entry.item.id]
-            : null,
+        wait: queueHost == null || entry.host != queueHost
+            ? null
+            : waitOf[entry.item.id],
         title: orderTitle,
-      ),
+      );
+
+  final allOrders = [
+    for (final entry in [...filteredItems, ...mergedTodayForFilter])
+      summarize(entry),
+  ]..sort(_compareOrders);
+
+  final timelineOrders = [
+    for (final entry in [...filteredItems, ...mergedRecentlyForFilter])
+      summarize(entry),
   ]..sort(_compareOrders);
 
   final grouped = <Stage, List<FloorOrderSummary>>{
@@ -581,6 +645,7 @@ FloorModel buildFloorModel({
   return FloorModel(
     byStage: byStage,
     allOrders: List.unmodifiable(allOrders),
+    timelineOrders: List.unmodifiable(timelineOrders),
     selectedOrder: selectedOrder,
     selectedNode: selectedNode,
     rack: buildWorkerRack(

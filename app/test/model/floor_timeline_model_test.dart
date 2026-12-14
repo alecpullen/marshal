@@ -340,4 +340,70 @@ void main() {
     row.onTap();
     expect(opened, [('strix', 'item-unread')]);
   });
+
+  test('a merge inside the range draws a row, one outside it does not', () {
+    ({String host, FactoryItem item}) merged(String id, Duration ago) => (
+      host: 'strix',
+      item: factoryItem(
+        id: id,
+        title: 'Work item $id',
+        state: 'closed',
+        prs: [factoryPR(number: 288, state: 'merged')],
+        updatedAt: now.subtract(ago),
+      ),
+    );
+    final model = buildFloorModel(
+      items: [
+        item('wo-open'),
+        merged('wo-recent', const Duration(hours: 1)),
+        merged('wo-yesterday', const Duration(hours: 30)),
+      ],
+      independentAgents: const [],
+      hosts: const <HostCapacity>[],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      now: now,
+    );
+
+    // The model keeps every merge the widest axis can reach (D8), which is
+    // what gives a 3 d view the item merged yesterday afternoon.
+    List<String> rowsAt(FloorRange range) => [
+      for (final group in floorTimelineRows(
+        model.timelineOrders,
+        (host, id) => null,
+        range,
+        now,
+        (host, id) {},
+      ))
+        for (final row in group.$2) row.order.item.id,
+    ];
+
+    expect(
+      floorTimelineOrders(
+        model.timelineOrders,
+        FloorRange.twelveHours,
+        now,
+      ).map((order) => order.item.id),
+      unorderedEquals(['wo-open', 'wo-recent']),
+    );
+    expect(
+      floorTimelineOrders(
+        model.timelineOrders,
+        FloorRange.threeDays,
+        now,
+      ).map((order) => order.item.id),
+      unorderedEquals(['wo-open', 'wo-recent', 'wo-yesterday']),
+    );
+
+    // The rows agree: an item merged before the range started has no track on
+    // that axis, and the open item always has one.
+    expect(
+      rowsAt(FloorRange.twelveHours),
+      unorderedEquals(['wo-open', 'wo-recent']),
+    );
+    expect(
+      rowsAt(FloorRange.threeDays),
+      unorderedEquals(['wo-open', 'wo-recent', 'wo-yesterday']),
+    );
+  });
 }

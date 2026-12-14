@@ -11,8 +11,7 @@ import '../client/contract.g.dart';
 import '../ui/kit/time_track.dart';
 import 'age.dart';
 import 'floor_list_model.dart';
-import 'floor_model.dart' show FloorOrderSummary;
-import 'work_item_model.dart' show completionReceiptOf, lastActiveOfItem;
+import 'floor_model.dart' show FloorOrderSummary, mergedAtOf;
 
 /// The shared time windows, so the range control and every track agree on the
 /// part of an item's journal being shown.
@@ -72,11 +71,15 @@ List<(String programme, List<FloorTimelineRow> rows)> floorTimelineRows(
   void Function(String host, String id) open, {
   Map<(String, String), FactoryItemStatus> statuses = const {},
 }) {
+  // Only the rows this range can cover: an item merged before it started is
+  // not on this axis (D8), however wide the model's own set is.
+  final shown = floorTimelineOrders(orders, range, now);
   final waitingRows = floorListGroups(
-    orders,
+    shown,
     statuses,
     FloorGrouping.waitingOn,
     now,
+    includeEarlierMerges: true,
   ).expand((group) => group.rows).toList();
   final waitingOrder = <(String, String), int>{
     for (final (index, row) in waitingRows.indexed)
@@ -86,10 +89,11 @@ List<(String programme, List<FloorTimelineRow> rows)> floorTimelineRows(
 
   return [
     for (final group in floorListGroups(
-      orders,
+      shown,
       statuses,
       FloorGrouping.programme,
       now,
+      includeEarlierMerges: true,
     ))
       (
         group.title,
@@ -109,6 +113,31 @@ DateTime floorRangeSince(FloorRange range, DateTime now) => switch (range) {
   FloorRange.twelveHours => now.subtract(const Duration(hours: 12)),
   FloorRange.threeDays => now.subtract(const Duration(days: 3)),
 };
+
+/// The orders [range] can draw rows for at [now]: every open item, and the
+/// items that merged inside the range (D8).
+///
+/// [orders] may reach back further — the model keeps every item merged inside
+/// its widest window so a change of range needs no rebuild — so this narrows
+/// it. An open item has merged nowhere and is always drawn, however its clock
+/// reads, which is also why a read asks for its timeline whatever the range.
+List<FloorOrderSummary> floorTimelineOrders(
+  List<FloorOrderSummary> orders,
+  FloorRange range,
+  DateTime now,
+) {
+  final since = floorRangeSince(range, now);
+  return [
+    for (final order in orders)
+      if (!_mergedBefore(order, since)) order,
+  ];
+}
+
+/// Whether [order] merged before [since], and so cannot be on its axis.
+bool _mergedBefore(FloorOrderSummary order, DateTime since) {
+  final merged = mergedAtOf(order.item);
+  return merged != null && merged.isBefore(since);
+}
 
 /// A span as one sentence, e.g. "Waiting on you, 04:42 to now, 8h 23m".
 ///
@@ -292,16 +321,9 @@ FloorTimelineRow _timelineRow(
   DateTime now,
   void Function(String host, String id) open,
 ) {
-  final spans = <TimeSpanData>[];
-  for (final span
-      in timelineOf(order.host, order.item.id)?.spans ??
-          const <FactoryTimelineSpan>[]) {
-    final data = _spanData(span, now);
-    // An unreadable timestamp is not evidence for a span at the epoch.
-    if (data != null) spans.add(data);
-  }
+  final spans = floorTimelineSpans(timelineOf(order.host, order.item.id), now);
 
-  final mergedAt = _mergedAt(order.item);
+  final mergedAt = mergedAtOf(order.item);
   if (mergedAt != null && !mergedAt.isBefore(since) && !mergedAt.isAfter(now)) {
     final at = mergedAt.toLocal();
     spans.add(
@@ -389,22 +411,4 @@ String _spanDuration(DateTime start, DateTime end) {
 String _clockLabel(DateTime at) {
   String two(int value) => value.toString().padLeft(2, '0');
   return '${two(at.hour)}:${two(at.minute)}';
-}
-
-/// The merge moment only when the item's own record says it merged; an open
-/// item with an old update time never acquires a marker by accident.
-DateTime? _mergedAt(FactoryItem item) {
-  final receipt = completionReceiptOf(item);
-  final merged = receipt == null
-      ? item.pRs.any((pr) => pr.state == 'merged')
-      : receipt.merged;
-  if (!merged) return null;
-
-  DateTime? latest;
-  for (final record in item.completion?.records ?? const []) {
-    final at = DateTime.tryParse(record.at);
-    if (at == null) continue;
-    if (latest == null || at.isAfter(latest)) latest = at;
-  }
-  return latest ?? lastActiveOfItem(item);
 }

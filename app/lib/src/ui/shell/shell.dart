@@ -1888,8 +1888,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final factory = widget.factory;
     if (factory == null || _floorView != FloorView.timeline) return;
     final since = floorRangeSince(_floorRange, now);
+    // Every row the axis can draw, whatever the model's own set reaches back
+    // to: a merge older than the range is off the axis and is not read.
     final byHost = <String, List<String>>{};
-    for (final order in model.allOrders) {
+    for (final order in floorTimelineOrders(
+      model.timelineOrders,
+      _floorRange,
+      now,
+    )) {
       byHost.putIfAbsent(order.host, () => []).add(order.item.id);
     }
     for (final entry in byHost.entries) {
@@ -1899,10 +1905,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   /// Stops the Timeline view's reads when the person leaves it. Each host's
   /// cached timelines stay, so returning to the view draws at once.
-  void _hideFloorTimelines(FloorModel model) {
+  void _hideFloorTimelines(FloorModel model, DateTime now) {
     final factory = widget.factory;
     if (factory == null) return;
-    for (final host in {for (final order in model.allOrders) order.host}) {
+    for (final host in {
+      for (final order in floorTimelineOrders(
+        model.timelineOrders,
+        _floorRange,
+        now,
+      ))
+        order.host,
+    }) {
       factory.hideTimelines(host);
     }
   }
@@ -1911,14 +1924,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// the first answer, empty when there is nothing to trace, stale when a
   /// refresh failed over an older answer, unavailable when the host serves no
   /// timeline route at all, and error when the first read failed.
-  StateKind? _floorTimelineState(FloorModel model) {
+  StateKind? _floorTimelineState(FloorModel model, DateTime now) {
     final factory = widget.factory;
-    if (factory == null || model.allOrders.isEmpty) return null;
+    final orders = floorTimelineOrders(model.timelineOrders, _floorRange, now);
+    if (factory == null || orders.isEmpty) return null;
     var read = 0;
     var failed = 0;
     var stale = 0;
     var unavailable = 0;
-    for (final order in model.allOrders) {
+    for (final order in orders) {
       final id = order.item.id;
       final timeline = factory.timelineOf(order.host, id);
       if (timeline != null) {
@@ -1935,17 +1949,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       if (failed > 0) return StateKind.error;
       return _floorView == FloorView.timeline ? StateKind.loading : null;
     }
-    if (unavailable == model.allOrders.length) return StateKind.unavailable;
+    if (unavailable == orders.length) return StateKind.unavailable;
     if (stale > 0) return StateKind.stale;
     return null;
   }
 
   /// The Timeline view's words: the first read that failed, in the bridge's
   /// own words, or null when nothing failed.
-  String? _floorTimelineDetail(FloorModel model) {
+  String? _floorTimelineDetail(FloorModel model, DateTime now) {
     final factory = widget.factory;
     if (factory == null) return null;
-    for (final order in model.allOrders) {
+    for (final order in floorTimelineOrders(
+      model.timelineOrders,
+      _floorRange,
+      now,
+    )) {
       final why = factory.timelineFailure(order.host, order.item.id);
       if (why != null) return 'The item timeline could not be read: $why';
     }
@@ -3170,7 +3188,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // both read from the timelines the store already holds. Nothing is
       // fetched here: the view's own opening is what asks for them.
       final timelineGroups = floorTimelineRows(
-        floorModel.allOrders,
+        floorModel.timelineOrders,
         (host, id) => widget.factory?.timelineOf(host, id),
         _floorRange,
         store.now,
@@ -3230,8 +3248,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           widget.writePreference?.call(floorRangePreference, range.name);
           unawaited(_readFloorTimelines(floorModel, store.now));
         },
-        timelineState: _floorTimelineState(floorModel),
-        timelineDetail: _floorTimelineDetail(floorModel),
+        timelineState: _floorTimelineState(floorModel, store.now),
+        timelineDetail: _floorTimelineDetail(floorModel, store.now),
         timelineStaleAge: _floorStaleAge(store),
         onRetryTimeline: () =>
             unawaited(_readFloorTimelines(floorModel, store.now)),
@@ -3240,7 +3258,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           if (view == FloorView.timeline) {
             unawaited(_readFloorTimelines(floorModel, store.now));
           } else {
-            _hideFloorTimelines(floorModel);
+            _hideFloorTimelines(floorModel, store.now);
           }
         },
         onRetry: () {

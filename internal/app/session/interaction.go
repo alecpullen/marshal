@@ -140,7 +140,7 @@ func (s *State) InteractionForConfig(cfg config.Config) (interaction.State, erro
 	if s.exitAnalysisAccess != nil {
 		return interaction.State{}, ErrConversationEnding
 	}
-	st := interaction.State{Mode: d.Mode, Auto: d.Auto, System: s.access.System, Revision: s.access.Revision}
+	st := interaction.State{Mode: d.Mode, Auto: d.Auto, System: s.access.System, Verify: s.access.Verify, Revision: s.access.Revision}
 	if d == s.configuredAccess && s.accessOverride != nil {
 		st.Mode = s.accessOverride.Mode
 		st.Auto = s.accessOverride.Auto
@@ -167,7 +167,7 @@ func (s *State) RebaseInteractionConfig(cfg config.Config) (interaction.State, e
 		s.accessOverride = nil
 	}
 	s.configuredAccess = d
-	next := interaction.State{Mode: d.Mode, Auto: d.Auto, System: s.access.System, Revision: s.access.Revision + 1}
+	next := interaction.State{Mode: d.Mode, Auto: d.Auto, System: s.access.System, Verify: s.access.Verify, Revision: s.access.Revision + 1}
 	if s.accessOverride != nil {
 		next.Mode = s.accessOverride.Mode
 		next.Auto = s.accessOverride.Auto

@@ -23000,6 +23000,7 @@ class SpawnRequest {
     this.name,
     this.mode,
     this.auto,
+    this.verify,
     this.prompt,
     this.plan,
     this.isolated,
@@ -23024,6 +23025,11 @@ class SpawnRequest {
   /// Auto accompanies Mode as a starting default. It is a pointer so an
   /// absent value stays distinguishable from an explicit false.
   final bool? auto;
+  /// Verify asks for the build-and-test grant beside the starting tuple: an
+  /// Ask session may then run build and test commands that write nothing in
+  /// the workspace, and still cannot edit. Nil leaves the grant off, which is
+  /// what every caller got before the field existed.
+  final bool? verify;
   final String? prompt;
   /// Plan starts a planning thread: the agent plans Prompt and changes
   /// nothing until the person says so. It needs a prompt.
@@ -23047,6 +23053,7 @@ class SpawnRequest {
       name: json['name'] as String?,
       mode: json['mode'] as String?,
       auto: json['auto'] as bool?,
+      verify: json['verify'] as bool?,
       prompt: json['prompt'] as String?,
       plan: json['plan'] as bool?,
       isolated: json['isolated'] as bool?,
@@ -23072,6 +23079,9 @@ class SpawnRequest {
     }
     if (auto != null) {
       json['auto'] = auto;
+    }
+    if (verify != null) {
+      json['verify'] = verify;
     }
     if (prompt != null) {
       json['prompt'] = prompt;

@@ -19,6 +19,11 @@ type PolicyParams struct {
 	Mode  string   `json:"mode,omitempty"`
 	Auto  *bool    `json:"auto,omitempty"`
 	Allow []string `json:"allow,omitempty"`
+	// Verify asks for the verify grant beside the starting tuple, exactly as
+	// Auto does: nil inherits, an explicit false is preserved as a real patch
+	// value. It widens Ask's shell ceiling to build and test commands; it is
+	// not a third mode and never changes the mode.
+	Verify *bool `json:"verify,omitempty"`
 }
 
 // validate checks the policy before any runtime is started and returns the one
@@ -42,6 +47,10 @@ func (pp *PolicyParams) validate() (interaction.Patch, error) {
 	if pp.Auto != nil {
 		on := *pp.Auto
 		patch.Auto = &on
+	}
+	if pp.Verify != nil {
+		on := *pp.Verify
+		patch.Verify = &on
 	}
 	if patch.Mode != nil && *patch.Mode == interaction.ModeAsk && patch.Auto != nil && *patch.Auto {
 		return interaction.Patch{}, invalidParamsError("policy.mode ask cannot enable auto")

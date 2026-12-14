@@ -16,6 +16,13 @@ import (
 // cancellation. Windows bypasses the grace and kills immediately.
 const terminationGrace = 2 * time.Second
 
+// commandWaitDelay bounds how long cmd.Wait may keep waiting for the captured
+// stdout/stderr pipes after the process itself has exited. A grandchild that
+// escaped the process group (setsid, a daemonizing program) inherits those
+// write ends and can hold them open indefinitely, which used to hang Wait —
+// and therefore the tool call — even though the command was long gone.
+const commandWaitDelay = 2 * time.Second
+
 // executeCommand owns the full execution lifecycle for a prepared
 // *exec.Cmd:
 //
@@ -40,6 +47,7 @@ func executeCommand(ctx context.Context, cmd *exec.Cmd, req native.CommandReques
 	cmd.Stderr = stderr
 
 	configureProcessGroup(cmd)
+	cmd.WaitDelay = commandWaitDelay
 
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
@@ -73,8 +81,20 @@ func executeCommand(ctx context.Context, cmd *exec.Cmd, req native.CommandReques
 			meta.KilledReason = "cancelled"
 		}
 	}
+	// exec.ErrWaitDelay means the process itself had already exited with status
+	// 0 and only a grandchild that escaped the process group still held the
+	// captured pipes, so WaitDelay closed them. That is a cleanup detail on
+	// both paths — a cancelled tree, and a command that succeeded but left a
+	// daemon behind — and never a command failure: surfacing it made
+	// `sh -c "npm start &"` come back as an error with exit code 0.
+	pipeClosed := errors.Is(waitErr, exec.ErrWaitDelay)
+	if pipeClosed {
+		waitErr = nil
+	}
 	meta.DurationMS = time.Since(start).Milliseconds()
-	meta.OutputTruncated = stdout.Truncated() || stderr.Truncated()
+	// The close can cut the captured output short; the truncation flag already
+	// tells the caller that, so nothing is lost by dropping the error.
+	meta.OutputTruncated = stdout.Truncated() || stderr.Truncated() || pipeClosed
 	result := native.CommandResult{
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),

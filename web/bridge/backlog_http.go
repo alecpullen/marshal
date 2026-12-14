@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -73,7 +74,13 @@ func (s *Server) backlogSetup(f *Fleet, drafts *WorkingDraftStore) {
 	// the next item change or the next start, which is what reconciling means.
 	follow := newBacklogReconciler(store, drafts, f.backlogItem, f.backlogItems, nil)
 	f.setBacklog(store, follow)
-	_ = follow.Reconcile()
+	if err := follow.Reconcile(); err != nil {
+		// The pass has three jobs now — adopt, follow and file — and a filing
+		// refusal is the one a person cannot otherwise see: it leaves no entry
+		// to notice the absence of, so it is logged rather than dropped
+		// (design §5). The next item change or the next start retries it.
+		slog.Default().Warn("webbridge: reconcile the backlog at start-up", "err", err)
+	}
 }
 
 // backlogRoutes registers spec §7.1's backlog routes. store is nil when it could

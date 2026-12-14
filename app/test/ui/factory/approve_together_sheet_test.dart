@@ -725,4 +725,66 @@ void main() {
       );
     });
   });
+
+  testWidgets('discarding a submission ends its own drafts, not every one', (
+    tester,
+  ) async {
+    final discarded = <List<String>>[];
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [
+          draft('wo-1', submission: submitted('sub-1', 0)),
+          draft('wo-2', submission: submitted('sub-1', 1)),
+          // A different submission, and a draft made alone: neither is what
+          // "these drafts" names when the sheet was opened on sub-1. The
+          // second submission is written out because the helper names one.
+          draft(
+            'wo-3',
+            submission: const ApproveSubmission(
+              id: 'sub-2',
+              title: 'Another feature',
+              position: 0,
+              size: 2,
+            ),
+          ),
+          draft('wo-4'),
+        ],
+        approve: (ids) => allApproved(ids, []),
+        initialSubmission: 'sub-1',
+        onDiscard: (ids, reason) async => discarded.add(ids),
+      ),
+      height: 900,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, discardTogetherLabel));
+    await tester.pumpAndSettle();
+
+    // The confirmation names exactly the open group's drafts: reaching across
+    // the other groups would end work the person was not looking at
+    // (factory-authoring 1 §4.3). Four drafts are listed; two are sub-1's.
+    expect(find.text('Discard 2 drafts?'), findsOneWidget);
+    expect(find.text('Discard 4 drafts?'), findsNothing);
+  });
+
+  testWidgets('a sheet opened on no group discards only a selection', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1'), draft('wo-2')],
+        approve: (ids) => allApproved(ids, []),
+        onDiscard: (ids, reason) async {},
+      ),
+      height: 900,
+    );
+
+    // With nothing selected and no group open, "these drafts" names nothing,
+    // so the action is drawn disabled rather than guessing.
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, discardTogetherLabel)).onTap,
+      isNull,
+    );
+  });
 }

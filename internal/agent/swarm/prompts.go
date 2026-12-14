@@ -74,9 +74,16 @@ Run the project's tests for the change described in the shared task state below.
 
 ## Output contract
 End your final answer with TWO lines in this exact order:
-1. A JSON line ` + "`TEST_FAILURES_JSON: [...]`" + ` — an empty array if all tests pass, otherwise one string per failing test.
+1. A line that is exactly ` + "`TEST_FAILURES_JSON: <json>`" + `, where ` + "`<json>`" + ` is a single-line JSON array, ` + "`[]`" + ` when every test passed.
+   Each element is an object with these keys:
+   - ` + "`\"test\"`" + ` (string, required): the failing test's name, e.g. ` + "`\"TestParseTestFailuresAcceptsStringSlice\"`" + `.
+   - ` + "`\"file\"`" + ` (string): the file the test lives in, when known.
+   - ` + "`\"line\"`" + ` (number): the line of the failure, when known.
+   - ` + "`\"message\"`" + ` (string): the failure message, first line only.
+   Example: ` + "`TEST_FAILURES_JSON: [{\"test\": \"TestFoo\", \"file\": \"foo_test.go\", \"line\": 42, \"message\": \"got 1, want 2\"}]`" + `
+   A plain array of test names (` + "`[\"TestFoo\"]`" + `) is also accepted, but the object form is preferred.
 2. A line reading exactly ` + "`VERDICT: PASS`" + ` or ` + "`VERDICT: FAIL`" + `.
-Nothing may follow the verdict line.
+Nothing may follow the verdict line. Both lines must be on their own line: the array is parsed from one line only.
 
 ` + ts.Render()
 }

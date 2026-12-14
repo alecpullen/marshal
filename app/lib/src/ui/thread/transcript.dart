@@ -638,7 +638,7 @@ class _PinnedAsk extends StatelessWidget {
         // action — belongs to this ask, not to this position: an ask answered
         // and dropped must not hand its open field to the one that takes its
         // place (F9 decision 9, the same key the Inbox and the Overview use).
-        key: ValueKey('${ask.host}|${ask.id}'),
+        key: ValueKey(ask.key),
         ask: ask,
         placement: AskPlacement.thread,
         now: now ?? DateTime.now(),

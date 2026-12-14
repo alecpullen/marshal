@@ -38,11 +38,23 @@ func runHistory(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("resolve working directory: %w", err)
 	}
-	database, err := db.Open(db.Path(workingDir))
+	dbPath := db.Path(workingDir)
+	// This command only reads. With no project database it must say so rather
+	// than create an empty one and migrate it, which would leave a database
+	// behind in a directory that had none.
+	if _, err := os.Stat(dbPath); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("no project database at %s: this directory has no session history", dbPath)
+		}
+		return fmt.Errorf("stat project database: %w", err)
+	}
+	database, err := db.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("open project database: %w", err)
 	}
 	defer database.Close()
+	// The database exists, so bring it up to the current schema as every other
+	// command does; only a missing database is left alone (above).
 	if err := database.Migrate(); err != nil {
 		return fmt.Errorf("migrate project database: %w", err)
 	}

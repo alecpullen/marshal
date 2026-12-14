@@ -28,6 +28,11 @@ import (
 // their per-document limits.
 const maxBodyBytes = 2 << 20
 
+// StartupBarrier holds requests and background work that could interfere with
+// a daemon's recovery until its channel closes. Pass it as a NewServer option;
+// without one, startup is immediate as it always was.
+type StartupBarrier <-chan struct{}
+
 // maxAuditTail caps how many audit records a single feed request may
 // return. The UI polls every few seconds; a bounded tail keeps the
 // response small and the log readable.
@@ -46,6 +51,14 @@ type Server struct {
 	// absolute links (e.g. the operator-approval URL an MCP spawn
 	// returns). Empty falls back to the listen address.
 	publicURLBase string
+	// startupBarrier, when set, holds requests and supervisor passes that could
+	// interfere with recovery until it closes. A nil barrier means immediate
+	// startup, as every caller before Factory recovery had.
+	startupBarrier StartupBarrier
+	// streamShutdown, when set, ends event streams when it is canceled. It is
+	// configured once before serving; nil leaves streams on their request
+	// context alone.
+	streamShutdown context.Context
 	// previewPort is the port of the separate preview listener, 0 until
 	// the host has started one (see SetPreviewPort).
 	previewPort atomic.Int32
@@ -203,16 +216,24 @@ func NewServer(target any, args ...any) *Server {
 	if fleet != nil && publicURLBase != "" {
 		fleet.SetPublicURLBase(publicURLBase)
 	}
+	var startup StartupBarrier
+	for _, arg := range args {
+		if barrier, ok := arg.(StartupBarrier); ok {
+			startup = barrier
+			break
+		}
+	}
 	var ws *Workspace
 	if fleet != nil {
 		ws = fleet.ws
 	}
 	s := &Server{fleet: fleet, reg: reg, log: log, publicURLBase: publicURLBase, mux: http.NewServeMux(),
-		factoryAuth:   newFactoryMCPAuthorizer(ws),
-		marshalEnroll: newMarshalEnrollments(),
-		creations:     newProjectCreations(),
-		relaysByToken: make(map[string]previewRelay),
-		relaysByAgent: make(map[string]previewRelay),
+		startupBarrier: startup,
+		factoryAuth:    newFactoryMCPAuthorizer(ws),
+		marshalEnroll:  newMarshalEnrollments(),
+		creations:      newProjectCreations(),
+		relaysByToken:  make(map[string]previewRelay),
+		relaysByAgent:  make(map[string]previewRelay),
 		// Ordinary sends are recorded beside the fleet's other private state
 		// (receipts.go). A bridge with no state directory keeps them in memory
 		// for its own lifetime and advertises no receipt capability, because it
@@ -257,6 +278,13 @@ func NewServer(target any, args ...any) *Server {
 	return s
 }
 
+// SetStreamShutdown installs the context whose cancellation ends local and
+// forwarded event streams. Call it once before serving; a nil context leaves
+// streams governed by their requests alone.
+func (s *Server) SetStreamShutdown(ctx context.Context) {
+	s.streamShutdown = ctx
+}
+
 // publicURL builds an absolute URL from the configured public URL or
 // falls back to the listen address.
 func (s *Server) publicURL(path string) string {
@@ -283,7 +311,73 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]string{"error": reason})
 		return
 	}
-	s.route(s.mux, w, r)
+	if !s.startupAdmits(r, false) {
+		writeStartupRecovery(w)
+		return
+	}
+	// The web listener gzips the API's JSON for a client that asks (apigzip.go);
+	// the socket's route below does not.
+	s.route(gzipAPI(s.mux), w, r)
+}
+
+// startupRecoveryBody is the one answer a gated operation gets. The bridge
+// owns neither the retry nor the phrase: both are the startup contract the
+// Studio and the daemon use to tell a recovery hold from a failed request.
+const startupRecoveryBody = `{"code":"daemon_recovering","error":"the daemon is recovering Factory work; try again shortly"}`
+
+// recovering reports whether a startup barrier is still holding work. The read
+// is nonblocking: a closed barrier is always open, and no request waits on a
+// channel that will only close once recovery has finished.
+func (s *Server) recovering() bool {
+	if s.startupBarrier == nil {
+		return false
+	}
+	select {
+	case <-s.startupBarrier:
+		return false
+	default:
+		return true
+	}
+}
+
+// writeStartupRecovery answers a held operation with the startup 503. Retry is
+// one second because recovery is a bounded phase, not a backoff a caller
+// should stretch.
+func writeStartupRecovery(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", "1")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = io.WriteString(w, startupRecoveryBody)
+}
+
+// startupAdmits reports whether r may reach a handler while startup recovery
+// holds the bridge. Only local reads that cannot change or dispatch Factory
+// work are admitted: the Studio itself, its assets and its old /next links,
+// and the small status set a browser needs while it waits. The tunnel helper's
+// report is the one socket write admitted so its status can be published.
+func (s *Server) startupAdmits(r *http.Request, socket bool) bool {
+	if !s.recovering() {
+		return true
+	}
+	path := r.URL.Path
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if read {
+		switch path {
+		case "/api/daemon", "/api/agents", "/api/projects", "/api/inbox", hostsPath,
+			"/api/factory/items", "/api/factory/health":
+			return true
+		}
+		// Everything outside /api/ is the Studio's own surface: assets,
+		// the SPA fallback and the retired /next redirect. These prefixes
+		// carry their own credentials and are not Studio files; /mcp is its
+		// own authenticated surface. None may take the fallback while held.
+		if path != "/api" && path != "/mcp" && !strings.HasPrefix(path, "/api/") &&
+			!strings.HasPrefix(path, statusPrefix) && !strings.HasPrefix(path, hooksPrefix) &&
+			!strings.HasPrefix(path, previewPrefix) {
+			return true
+		}
+	}
+	return socket && r.Method == http.MethodPut && path == daemonHostsPath
 }
 
 // socketOnly reports whether path is a route only the socket serves: the
@@ -299,10 +393,11 @@ func socketOnly(path string) bool {
 	}
 	switch path {
 	case attachPath, pinPath, daemonRestartPath, daemonHostsPath, marshalEnrollPath,
-		// The durable restart's two mutations: a drain is the daemon owner's
+		// The durable restart's mutations: a drain is the daemon owner's
 		// decision, so a request forwarded from the network never carries one
-		// (plan 5 task 1).
-		daemonDrainStartPath, daemonDrainWithdrawPath:
+		// (plan 5 task 1). A supersede retargets a waiting drain, which is the
+		// same decision (R7).
+		daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath:
 		return true
 	}
 	_, ok := agentAttachID(path)
@@ -432,6 +527,13 @@ func studioDrainBody(w http.ResponseWriter, r *http.Request, into any) bool {
 // keeps running, because they are not on the mux (P4 D3, D9).
 func (s *Server) SocketHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The owner-visible routes are the ones most able to change what
+		// recovery is rebuilding, so the check precedes every direct handler
+		// as well as the shared mux.
+		if !s.startupAdmits(r, true) {
+			writeStartupRecovery(w)
+			return
+		}
 		if r.URL.Path == attachPath {
 			s.attachProject(w, r)
 			return
@@ -460,6 +562,12 @@ func (s *Server) SocketHandler() http.Handler {
 		}
 		if r.URL.Path == daemonDrainWithdrawPath {
 			s.withdrawDrain(w, r)
+			return
+		}
+		if r.URL.Path == daemonDrainSupersedePath {
+			// Retargeting a waiting drain is the third mutation of the same
+			// decision, and the socket serves it for the same reason (R7).
+			s.supersedeDrain(w, r)
 			return
 		}
 		if r.URL.Path == daemonHostsPath {
@@ -731,9 +839,17 @@ func (s *Server) routes() {
 	s.discoveryRoutes()
 	s.previewRoutes()
 	if s.fleet != nil {
-		s.mux.HandleFunc("GET /api/events", s.serveEvents)
+		s.mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+			r, cleanup := s.streamRequest(r)
+			defer cleanup()
+			s.serveEvents(w, r)
+		})
 	} else {
-		s.mux.HandleFunc("GET /api/events", s.log.ServeSSE)
+		s.mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+			r, cleanup := s.streamRequest(r)
+			defer cleanup()
+			s.log.ServeSSE(w, r)
+		})
 	}
 
 	// Deliberately NOT under /api/: this endpoint authenticates per
@@ -763,7 +879,15 @@ func writeErr(w http.ResponseWriter, err error) {
 	var running pullFixRunning
 	var owned ErrSessionOwned
 	var spawnAgent ErrSpawnAgent
+	var sessionRequired ErrSessionRequired
 	switch {
+	case errors.As(err, &sessionRequired):
+		// Two parked requests carry the id, and answering either would be a
+		// guess: the caller names the session (the sessionId query
+		// parameter) it read the request from.
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": err.Error(), "code": "session_required", "sessions": sessionRequired.Sessions,
+		})
 	case errors.As(err, &spawnAgent):
 		// A refusal about the agent, decided before anything was created. The
 		// code is what a client branches on: a missing permission is a
@@ -2115,17 +2239,21 @@ func (s *Server) sessionStepDiffs(w http.ResponseWriter, r *http.Request) {
 }
 
 // resolvePermission delivers the SPA's decision to a pending
-// session/request_permission.
+// session/request_permission. The session that issued it is the sessionId
+// query parameter: it is part of which request the URL names, not of the
+// decision, so the Decision body keeps its shape. A client that omits it (an
+// older one) is answered only when the id is unambiguous.
 func (s *Server) resolvePermission(w http.ResponseWriter, r *http.Request) {
 	var body Decision
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	sessionID := r.URL.Query().Get("sessionId")
 	var err error
 	if s.fleet != nil {
-		err = s.fleet.ResolvePermission(r.PathValue("toolCallId"), body)
+		err = s.fleet.ResolvePermission(sessionID, r.PathValue("toolCallId"), body)
 	} else {
-		err = s.reg.ResolvePermission(r.PathValue("toolCallId"), body)
+		err = s.reg.ResolvePermission(sessionID, r.PathValue("toolCallId"), body)
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -2141,11 +2269,12 @@ func (s *Server) resolveQuestion(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	sessionID := r.URL.Query().Get("sessionId")
 	var err error
 	if s.fleet != nil {
-		err = s.fleet.ResolveQuestion(r.PathValue("questionId"), body)
+		err = s.fleet.ResolveQuestion(sessionID, r.PathValue("questionId"), body)
 	} else {
-		err = s.reg.ResolveQuestion(r.PathValue("questionId"), body)
+		err = s.reg.ResolveQuestion(sessionID, r.PathValue("questionId"), body)
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -2364,60 +2493,20 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 // which IDs exist.
 const marshalStateUnauthorized = "unauthorized"
 
-// MarshalAccessLayer is one level's stored built-in access and the opaque
-// version a write to it must name. A level is the project's defaults when it
-// carries no session, and one session's (or worker's) override when it does.
-// Unset fields inherit the level beneath; an explicit false is a denial that
-// stays one until it is reset.
-type MarshalAccessLayer struct {
-	Access  MarshalFactoryAccess `json:"access"`
-	Version string               `json:"version"`
-}
+// MarshalAccessLayer is contract.MarshalAccessLayer: one level's stored access
+// and the version a write to it must name.
+type MarshalAccessLayer = contract.MarshalAccessLayer
 
-// MarshalAccessView is one session's Studio connection and effective built-in
-// access, as the user-side surface reads it and as every write answers.
-//
-// State is the connection the surface reports: connected, ambiguous,
-// unavailable, unsupported or unauthorized. The layers, the effective access
-// and its Source are the policy, which is stored whether or not a connection
-// is up: an offline state never implies an unreadable or unwritable policy.
-type MarshalAccessView struct {
-	State      string   `json:"state"`
-	InstanceID string   `json:"instanceId,omitempty"`
-	Generation string   `json:"generation,omitempty"`
-	ProjectID  string   `json:"projectId,omitempty"`
-	SessionID  string   `json:"sessionId,omitempty"`
-	WorkerID   string   `json:"workerId,omitempty"`
-	Candidates []string `json:"candidates,omitempty"`
-	// SelectedProjectID is the project a person chose for a session whose
-	// enrollment named more than one. SelectionVersion is the opaque version
-	// a selection write must name.
-	SelectedProjectID string              `json:"selectedProjectId,omitempty"`
-	SelectionVersion  string              `json:"selectionVersion,omitempty"`
-	Default           MarshalAccessLayer  `json:"default"`
-	Override          *MarshalAccessLayer `json:"override,omitempty"`
-	// OverrideVersion is the version a session-layer write must name. It is
-	// present even when no override is stored: that level reports the stable
-	// version of the absent value, so the first write from an editor that has
-	// read it is conditional on exactly what it was shown.
-	OverrideVersion string               `json:"overrideVersion,omitempty"`
-	Effective       MarshalFactoryAccess `json:"effective"`
-	Source          map[string]string    `json:"source,omitempty"`
-	// Editable says the surface may write both layers. It follows the policy
-	// the server will actually store, not the connection state.
-	Editable bool `json:"editable"`
-	// CredentialIssuedAt and CredentialPresentedAt are the enrollment's
-	// timestamps, RFC 3339. Present is the distinction the state cannot draw:
-	// a connected session with no CredentialPresentedAt has enrolled, and its
-	// runtime has not presented the credential — no built-in tools.
-	CredentialIssuedAt    string `json:"credentialIssuedAt,omitempty"`
-	CredentialPresentedAt string `json:"credentialPresentedAt,omitempty"`
-}
+// MarshalAccessView is contract.MarshalAccessView: one session's Studio
+// connection and effective access, as the user-side surface reads it and as
+// every write answers.
+type MarshalAccessView = contract.MarshalAccessView
 
-// price recomputes the effective access from the layers the view carries, in
-// the order the authorizer resolves them. A write that replaces one layer calls
-// it so the answer describes exactly the value that write left behind.
-func (v *MarshalAccessView) price() {
+// priceMarshalAccessView recomputes the effective access from the layers the
+// view carries, in the order the authorizer resolves them. A write that
+// replaces one layer calls it so the answer describes exactly the value that
+// write left behind.
+func priceMarshalAccessView(v *MarshalAccessView) {
 	layers := []MarshalFactoryAccess{v.Default.Access}
 	if v.Override != nil {
 		layers = append(layers, v.Override.Access)
@@ -2453,11 +2542,7 @@ func (s *Server) getMarshalAccess(w http.ResponseWriter, r *http.Request) {
 // putMarshalAccessDefaultRoute answers PUT /api/marshal/access/default: the
 // whole project-default layer plus the version it was edited from.
 func (s *Server) putMarshalAccessDefaultRoute(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProjectID string               `json:"projectId"`
-		Access    MarshalFactoryAccess `json:"access"`
-		Version   string               `json:"version"`
-	}
+	var body contract.PutMarshalAccessDefaultRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -2465,11 +2550,16 @@ func (s *Server) putMarshalAccessDefaultRoute(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	surface, err := factoryMergeSurfaceOrStudio(body.Surface)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	if strings.TrimSpace(body.Version) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "version is required"})
 		return
 	}
-	wrote, state, err := s.factoryAuth.putMarshalAccessDefault(body.ProjectID, body.Access, body.Version)
+	wrote, state, err := s.factoryAuth.putMarshalAccessDefault(body.ProjectID, body.Access, body.Version, surface)
 	if err != nil {
 		factoryAuthError(w, err)
 		return
@@ -2482,7 +2572,7 @@ func (s *Server) putMarshalAccessDefaultRoute(w http.ResponseWriter, r *http.Req
 	// The layer this write left behind is the one the store reported, not a
 	// second read: a racing writer must not make the answer describe its value.
 	view.Default = MarshalAccessLayer{Access: state.Access, Version: state.Version}
-	view.price()
+	priceMarshalAccessView(&view)
 	status := http.StatusOK
 	if !wrote {
 		// The layer moved since the caller read it. The answer carries the
@@ -2498,17 +2588,16 @@ func (s *Server) putMarshalAccessDefaultRoute(w http.ResponseWriter, r *http.Req
 // access with every field unset is the reset: it stores a level that inherits
 // everything, which is what a revoke means.
 func (s *Server) putMarshalAccessOverrideRoute(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProjectID string               `json:"projectId"`
-		SessionID string               `json:"sessionId"`
-		WorkerID  string               `json:"workerId"`
-		Access    MarshalFactoryAccess `json:"access"`
-		Version   string               `json:"version"`
-	}
+	var body contract.PutMarshalAccessOverrideRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
 	if err := validateMarshalAccessLayer(body.Access); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	surface, err := factoryMergeSurfaceOrStudio(body.Surface)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -2520,7 +2609,7 @@ func (s *Server) putMarshalAccessOverrideRoute(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "version is required"})
 		return
 	}
-	wrote, state, err := s.factoryAuth.putMarshalAccessOverride(body.ProjectID, body.SessionID, body.WorkerID, body.Access, body.Version)
+	wrote, state, err := s.factoryAuth.putMarshalAccessOverride(body.ProjectID, body.SessionID, body.WorkerID, body.Access, body.Version, surface)
 	if err != nil {
 		factoryAuthError(w, err)
 		return
@@ -2531,7 +2620,7 @@ func (s *Server) putMarshalAccessOverrideRoute(w http.ResponseWriter, r *http.Re
 		return
 	}
 	view.Override = &MarshalAccessLayer{Access: state.Access, Version: state.Version}
-	view.price()
+	priceMarshalAccessView(&view)
 	status := http.StatusOK
 	if !wrote {
 		status = http.StatusConflict
@@ -2544,11 +2633,7 @@ func (s *Server) putMarshalAccessOverrideRoute(w http.ResponseWriter, r *http.Re
 // empty projectId clears the choice, which is the reset: the session is
 // ambiguous again and the surface says so.
 func (s *Server) putMarshalSelectionRoute(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-		ProjectID string `json:"projectId"`
-		Version   string `json:"version"`
-	}
+	var body contract.PutMarshalSelectionRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -2638,6 +2723,20 @@ func validateMarshalAccessLayer(a MarshalFactoryAccess) error {
 	}
 	if a.Operate != nil && *a.Operate && a.OperateAuthority != nil && *a.OperateAuthority == factoryAuthorityNone {
 		return fmt.Errorf("%w: operate requires user_directed or standing authority", errFactoryGrantInvalid)
+	}
+	// Merging has its own authority, validated exactly as operate's is: a layer
+	// written before it existed still validates, an authority a value names
+	// must be a known one, and an explicit `none` beside the flag is the one
+	// contradiction worth refusing (factory-manager design D6).
+	if a.MergeAuthority != nil {
+		switch *a.MergeAuthority {
+		case factoryAuthorityNone, factoryAuthorityUserDirected, factoryAuthorityStanding:
+		default:
+			return fmt.Errorf("%w: mergeAuthority must be none, user_directed or standing", errFactoryGrantInvalid)
+		}
+	}
+	if a.Merge != nil && *a.Merge && a.MergeAuthority != nil && *a.MergeAuthority == factoryAuthorityNone {
+		return fmt.Errorf("%w: merge requires user_directed or standing authority", errFactoryGrantInvalid)
 	}
 	return nil
 }
@@ -2806,7 +2905,7 @@ func (s *Server) fillMarshalAccessLayers(view *MarshalAccessView, projectID stri
 		}
 	}
 	view.Source = source
-	view.price()
+	priceMarshalAccessView(view)
 }
 
 // marshalLayerApplies reports whether a stored override is the one this view's

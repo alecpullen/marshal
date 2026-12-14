@@ -34,7 +34,9 @@ const _projectID = '111986a217d85cb5';
 /// that an absent grant reads as off.
 void main() {
   Future<void> pump(WidgetTester tester, Widget screen) async {
-    tester.view.physicalSize = const Size(1000, 1000);
+    // Tall enough for a grant editor with every capability, both authorities
+    // and Save on screen, so a tap is a real tap.
+    tester.view.physicalSize = const Size(1000, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -102,6 +104,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('On'), findsNWidgets(2));
 
+    // The editor scrolls: the merge and complete section sits below these
+    // capabilities now, so save is reached the way a person reaches it.
+    await tester.ensureVisible(find.text('Save the grant'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save the grant'));
     await tester.pumpAndSettle();
 
@@ -166,6 +172,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('On'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Save the grant'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save the grant'));
     await tester.pumpAndSettle();
 

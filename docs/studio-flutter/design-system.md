@@ -196,6 +196,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Btn` | A text button | Primary or plain. **At most one primary in any group of actions**; it is first. Destructive actions are plain and confirm |
 | `IconBtn` | An icon-only button | Tooltip is required by its constructor |
 | `Pill` | A small outlined chip | A fact or a setting, never an action that leaves the screen |
+| `ChoiceRow` | A setting that inherits, is on or is off | Its name, what it does, the value in force and where that value comes from, then Inherit / On / Off as plain buttons. The current choice is the one the value names; choosing it again changes nothing. Never a two-state toggle for a value that can inherit |
 | `Dot` | A status dot | The five statuses only; tooltip names the status |
 | `RunningBar` | A 2px (`Space.s2`) sweeping activity bar (`kit/running_bar.dart`) | Drawn in `active` exclusively on `Status.running` cards/nodes/rows; stops on reduced motion |
 | `Label` | An uppercase section label | Optional count and one trailing link |
@@ -531,6 +532,22 @@ What it must not be used for:
 - A general reorderable container. Dragging is never the only path: every row
   carries Move up and Move down, and a row at an end has the arrow it cannot
   take disabled.
+
+### `ChoiceRow` (added for the Library's Sessions tab)
+
+What it is: one row for a setting with three states — inherit, on and off —
+with its name, what it does, the value in force and where that value comes
+from, and the three choices as plain buttons.
+
+When to use it: a setting a layer can leave unset, so that it inherits the
+value beneath it. So far only a session's Studio access, where a project
+default and a session's own override each replace only the fields they set.
+
+What it must not be used for:
+
+- A setting with two states, which is a `RowItem` whose value is On or Off.
+- A choice among more than three, or a choice that is navigation, which is
+  `Tabs`.
 
 ### `Chart` (added for F7's Usage section)
 

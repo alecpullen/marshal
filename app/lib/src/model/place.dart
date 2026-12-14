@@ -238,6 +238,23 @@ class Place {
     draft: draft,
   );
 
+  /// This place on [host] instead of the one it names: what a host switcher
+  /// asks when the place pins a host of its own.
+  ///
+  /// A per-host place that names its host — the Overview's setup card, a
+  /// composer's "Set up a model" — reads that host ahead of the switcher, so
+  /// choosing another one there has to move the place as well, or the
+  /// switcher would draw a host the page ignores.
+  Place withHost(String? host) => Place(
+    kind,
+    host: host,
+    id: id,
+    section: section,
+    query: query,
+    conversation: conversation,
+    draft: draft,
+  );
+
   @override
   bool operator ==(Object other) =>
       other is Place &&

@@ -69,6 +69,43 @@ func TestLookupNilOverrideFallsBackToTheTable(t *testing.T) {
 	}
 }
 
+// TestKnownBuiltInModel pins that a table entry is a known price.
+func TestKnownBuiltInModel(t *testing.T) {
+	if !Known("openai", "gpt-4o", nil) {
+		t.Fatal("gpt-4o is in the built-in table, so its price is known")
+	}
+}
+
+// TestKnownOverride covers the three override cases: a priced override, and an
+// all-zero override — an operator stating zero is a known zero, not an unknown
+// model — and an override for a model the table has never heard of.
+func TestKnownOverride(t *testing.T) {
+	override := &ModelPricing{InputPerMTokCents: 999, OutputPerMTokCents: 999}
+	if !Known("ollama-cloud", "ollama-cloud/whatever", override) {
+		t.Fatal("a stated override is a known price")
+	}
+	zero := &ModelPricing{}
+	if !Known("ollama-cloud", "ollama-cloud/whatever", zero) {
+		t.Fatal("an all-zero override is a known zero, not an unknown price")
+	}
+	if !Known("openai", "gpt-4o", zero) {
+		t.Fatal("an explicit override wins over the table and is still known")
+	}
+}
+
+// TestKnownUnknownModelIsNotFree pins the bug this helper exists for: a model
+// absent from the table with no override is unpriced, so a caller must not read
+// Lookup's zero as "free" — a subscription provider (ollama-cloud, any flat-fee
+// endpoint) has no marginal per-token bill and therefore no rate to state.
+func TestKnownUnknownModelIsNotFree(t *testing.T) {
+	if Known("ollama-cloud", "deepseek-v4.1-flash", nil) {
+		t.Fatal("an unpriced model has no known rate; zero must not read as free")
+	}
+	if p := Lookup("ollama-cloud", "deepseek-v4.1-flash", nil, nil); p != (ModelPricing{}) {
+		t.Fatalf("Lookup = %+v, want the zero rate that Known reports as unknown", p)
+	}
+}
+
 func TestEstimateCostCents(t *testing.T) {
 	p := ModelPricing{
 		InputPerMTokCents:      250,  // $2.50/M

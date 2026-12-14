@@ -63,8 +63,15 @@ func EnsureWorktree(git GitOps, repoRoot, worktreesDir, branch, startRef string,
 		if err != nil {
 			return Worktree{}, fmt.Errorf("worktree: list: %w", err)
 		}
+		// Compare canonically, not lexically: git and the caller can spell the
+		// same worktree two ways when the root path has a symlinked prefix
+		// (macOS /var vs /private/var, a symlinked checkout or run dir). A
+		// lexical mismatch would report "branch exists but has no worktree" and
+		// send the caller looking for a worktree that is right there — or, on a
+		// resume that trusted the branch check, attempt a nested WorktreeAdd.
+		want := CanonicalPath(path)
 		for _, p := range existing {
-			if p == path {
+			if CanonicalPath(p) == want {
 				base, err := git.RevParse(repoRoot, branch)
 				if err != nil {
 					return Worktree{}, fmt.Errorf("worktree: rev-parse %s: %w", branch, err)

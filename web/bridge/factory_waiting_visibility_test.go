@@ -1,0 +1,256 @@
+package bridge
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// Two waits the queue used to leave unnamed: an item the scheduler holds back
+// for a paused model provider, and an item whose worker agent is parked on a
+// request only a person answers. Both looked like running work.
+
+func openVisibilityStore(t *testing.T) *FactoryStore {
+	t.Helper()
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1}, ""); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func queueEntryOfItem(t *testing.T, c *FactoryController, id string) FactoryQueueEntry {
+	t.Helper()
+	for _, entry := range c.Queue().Items {
+		if entry.ItemID == id {
+			return entry
+		}
+	}
+	t.Fatalf("item %s is not in the queue", id)
+	return FactoryQueueEntry{}
+}
+
+// runningReviewer is an item whose reviewer turn is dispatched on a live
+// worker: it holds the lane and, unless something says otherwise, is running.
+func runningReviewer(t *testing.T, s *FactoryStore, request, agentID string, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID, req.Title = request, request
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := FactoryWorker{AgentID: agentID, SessionID: "session-" + request, Role: "reviewer", SpawnEffectID: created.ID + "-1"}
+	item, err := s.Update(created.ID, "shape", created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "reviewing"
+		dst.ApprovedAt = now
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.Workers = []FactoryWorker{w}
+		dst.Effects = []FactoryEffect{
+			{ID: created.ID + "-1", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1, CreatedAt: now, Outcome: &FactoryOutcome{EffectID: created.ID + "-1", Confirmed: true, Worker: &w}},
+			{ID: created.ID + "-2", Kind: "review", Status: "dispatched", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1, Worker: &w, CreatedAt: now},
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// TestQueueNamesAProviderWait: an item held back for a paused provider says
+// `provider`, which provider and until when — not lane, and not nothing — and
+// it says nothing once the pause has lifted.
+func TestQueueNamesAProviderWait(t *testing.T) {
+	s := openVisibilityStore(t)
+	clock := &safeClock{at: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(s, nil, clock.now)
+	limited := limitedItem(t, s, "limited", clock.now())
+	c.admitAfterRecovery()
+
+	if got := queueEntryOfItem(t, c, limited.ID); got.Waiting == "provider" || got.Provider != "" || got.Until != nil {
+		t.Fatalf("an item whose provider is not paused is reported as waiting on it: %+v", got)
+	}
+
+	until := c.pauseProvider(limited.ID, factoryProviderLimitOf(&childError{Code: -32000, Message: strixLimitMessage}))
+	got := queueEntryOfItem(t, c, limited.ID)
+	if got.Waiting != contract.FactoryWaitingProvider || got.Provider != "ollama-cloud" {
+		t.Fatalf("a paused provider's item is %+v, want waiting provider on ollama-cloud", got)
+	}
+	if got.Until == nil || !got.Until.Equal(until) {
+		t.Fatalf("until = %v, want the pause's %s", got.Until, until)
+	}
+	if got.Ask != nil || len(got.On) != 0 {
+		t.Fatalf("a provider wait carries a person's ask or items: %+v", got)
+	}
+
+	item := getItem(t, s, limited.ID)
+	if on, _ := c.factoryWaitingOn(item, clock.now()); on != contract.FactoryWaitingProvider {
+		t.Fatalf("waitingOn = %q, want provider", on)
+	}
+
+	clock.advance(factoryProviderPauseMin + time.Second)
+	if got := queueEntryOfItem(t, c, limited.ID); got.Waiting == "provider" || got.Provider != "" || got.Until != nil {
+		t.Fatalf("the pause lifted and the queue still says %+v", got)
+	}
+}
+
+// TestQueueDoesNotCallAParkProviderWait: a prepared park runs whatever the
+// provider's state, so the item is not waiting on the provider yet.
+func TestQueueDoesNotCallAParkProviderWait(t *testing.T) {
+	s := openVisibilityStore(t)
+	clock := &safeClock{at: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(s, nil, clock.now)
+	limited := limitedItem(t, s, "parking", clock.now())
+	c.pauseProvider(limited.ID, factoryProviderLimitOf(&childError{Code: -32000, Message: strixLimitMessage}))
+	if _, err := s.Update(limited.ID, "park", limited.Version, json.RawMessage(`{"park":true}`), func(dst *FactoryItem) error {
+		dst.Effects[len(dst.Effects)-1].Kind = "park"
+		return nil
+	}, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	c.admitAfterRecovery()
+	if got := queueEntryOfItem(t, c, limited.ID); got.Waiting == "provider" {
+		t.Fatalf("a prepared park is reported as waiting on the provider: %+v", got)
+	}
+}
+
+// TestQueueNamesAWorkerAskedForAPerson: a reviewer parked on the subagent
+// model-cost consent holds its lane and its effect stays dispatched, and the
+// queue used to say nothing. It now says `person`, what is asked and which
+// agent holds the request; and it stops saying so once the request is answered.
+func TestQueueNamesAWorkerAskedForAPerson(t *testing.T) {
+	s := openVisibilityStore(t)
+	now := time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	item := runningReviewer(t, s, "reviewer", "agent-reviewer", now)
+	c.admitAfterRecovery()
+
+	if got := queueEntryOfItem(t, c, item.ID); got.Waiting != "" || got.Ask != nil || !got.Lane {
+		t.Fatalf("a running reviewer with nothing pending is %+v, want a lane and no wait", got)
+	}
+
+	asked := now.Add(-10 * time.Hour)
+	pending := true
+	c.SetWorkerAsk(func(agentID string) (FactoryWorkerAsk, bool) {
+		if agentID != "agent-reviewer" || !pending {
+			return FactoryWorkerAsk{}, false
+		}
+		return FactoryWorkerAsk{Kind: contract.PendingApproval, RequestID: "subagent-model-consent", Text: "Subagent will use glm-5.3-flash @ ollama-cloud. Approve?", Since: asked}, true
+	})
+
+	got := queueEntryOfItem(t, c, item.ID)
+	if got.Waiting != "person" || !got.Lane {
+		t.Fatalf("an item whose reviewer asks for a person is %+v, want person, still on its lane", got)
+	}
+	if got.Ask == nil || got.Ask.AgentID != "agent-reviewer" || got.Ask.Role != "reviewer" ||
+		got.Ask.RequestID != "subagent-model-consent" || !strings.Contains(got.Ask.Text, "glm-5.3-flash") {
+		t.Fatalf("the ask does not say what is asked and who holds it: %+v", got.Ask)
+	}
+	on, since := c.factoryWaitingOn(getItem(t, s, item.ID), now)
+	if on != contract.FactoryWaitingPerson || !since.Equal(asked) {
+		t.Fatalf("waitingOn = %q since %s, want person since %s", on, since, asked)
+	}
+
+	pending = false
+	if got := queueEntryOfItem(t, c, item.ID); got.Waiting != "" || got.Ask != nil {
+		t.Fatalf("the request was answered and the queue still says %+v", got)
+	}
+}
+
+// TestFleetReadsAWorkerAgentsPendingRequest drives the real read: an agent in
+// the fleet parked on an approval, as the registry holds it, is what the
+// factory's queue reports for the item whose worker it is.
+func TestFleetReadsAWorkerAgentsPendingRequest(t *testing.T) {
+	f := testFleet(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	id, err := f.Spawn(ctx, "/home/u/a", SpawnOptions{Name: "reviewer", Mode: "edit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := f.runtimeForAgent(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := openVisibilityStore(t)
+	now := time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	f.SetFactoryController(c)
+	item := runningReviewer(t, s, "fleet-reviewer", id, now)
+	c.admitAfterRecovery()
+
+	if got := queueEntryOfItem(t, c, item.ID); got.Waiting != "" {
+		t.Fatalf("nothing is pending and the queue says %+v", got)
+	}
+
+	rt.reg.permMu.Lock()
+	rt.reg.permissions[requestKey{rt.sessionID, "subagent-model-consent"}] = make(chan Decision, 1)
+	rt.reg.permMu.Unlock()
+	rt.reg.emitEvent(rt.sessionID, map[string]any{
+		"type":       "permission_request",
+		"toolCallId": "subagent-model-consent",
+		"params": json.RawMessage(`{"sessionId":"` + rt.sessionID + `","toolCallId":"subagent-model-consent","toolName":"agent.run",` +
+			`"risk":"model-cost-consent","reason":"Subagent will use glm-5.3-flash @ ollama-cloud (different model/provider/cost than parent glm-5.4 @ ollama-cloud). Approve?"}`),
+	})
+
+	got := queueEntryOfItem(t, c, item.ID)
+	if got.Waiting != "person" || got.Ask == nil {
+		t.Fatalf("a worker parked on an approval is %+v, want a person wait with the ask", got)
+	}
+	if got.Ask.AgentID != id || got.Ask.Kind != contract.PendingApproval || got.Ask.RequestID != "subagent-model-consent" {
+		t.Fatalf("the ask names the wrong request: %+v", got.Ask)
+	}
+	if !strings.HasPrefix(got.Ask.Text, "Subagent will use glm-5.3-flash") || got.Ask.Since.IsZero() {
+		t.Fatalf("the ask lost its words or its time: %+v", got.Ask)
+	}
+}
+
+// TestMCPQueueCarriesWhatTheQueueSays: factory_queue is the served queue read
+// again, so the provider and the person's ask a wait carries reach an MCP
+// client as the HTTP queue serves them.
+func TestMCPQueueCarriesWhatTheQueueSays(t *testing.T) {
+	until := time.Date(2026, 12, 14, 1, 10, 0, 0, time.UTC)
+	ask := &FactoryWorkerAsk{AgentID: "agent-r", Role: "reviewer", Kind: contract.PendingApproval, RequestID: "subagent-model-consent", Text: "Approve?", Since: until.Add(-time.Hour)}
+	s := &Server{}
+	for name, entry := range map[string]FactoryQueueEntry{
+		"provider": {ItemID: "a", Waiting: "provider", Provider: "ollama-cloud", Until: &until},
+		"person":   {ItemID: "b", Waiting: "person", Lane: true, Ask: ask},
+	} {
+		served, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewed, err := json.Marshal(s.factoryToolQueueItem(entry, FactoryItem{ID: entry.ItemID}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want, got map[string]any
+		_ = json.Unmarshal(served, &want)
+		_ = json.Unmarshal(viewed, &got)
+		for key, value := range want {
+			if key == "itemId" {
+				continue
+			}
+			if gotValue, ok := got[key]; !ok || !reflectDeepJSONEqual(gotValue, value) {
+				t.Fatalf("%s: factory_queue reports %s = %v, the served queue says %v", name, key, gotValue, value)
+			}
+		}
+	}
+}
+
+func reflectDeepJSONEqual(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}

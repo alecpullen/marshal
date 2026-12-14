@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -168,7 +169,7 @@ func serveFrom(w http.ResponseWriter, r *http.Request, root fs.FS, urlPath, miss
 		// so the index answers below.
 		info, statErr := f.Stat()
 		if statErr == nil && info.Mode().IsRegular() {
-			serveFile(w, r, p, f)
+			serveFile(w, r, root, p, f)
 			return
 		}
 		f.Close()
@@ -178,13 +179,13 @@ func serveFrom(w http.ResponseWriter, r *http.Request, root fs.FS, urlPath, miss
 		http.Error(w, missing, http.StatusInternalServerError)
 		return
 	}
-	serveFile(w, r, "index.html", f)
+	serveFile(w, r, root, "index.html", f)
 }
 
 // serveFile writes a single file with a sensible content type and cache
 // policy. index.html is never cached; hashed asset filenames are cached
 // immutably.
-func serveFile(w http.ResponseWriter, r *http.Request, name string, f fs.File) {
+func serveFile(w http.ResponseWriter, r *http.Request, root fs.FS, name string, f fs.File) {
 	defer f.Close()
 
 	info, err := f.Stat()
@@ -214,6 +215,20 @@ func serveFile(w http.ResponseWriter, r *http.Request, name string, f fs.File) {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
 
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && studioCompressible(name) {
+		w.Header().Add("Vary", "Accept-Encoding")
+		gzipQuality, identityQuality := studioEncodingQuality(r.Header.Values("Accept-Encoding"))
+		if gzipQuality > 0 && gzipQuality >= identityQuality && serveStudioGzip(w, r, root, name, info) {
+			return
+		}
+		if identityQuality == 0 {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Del("Expires")
+			http.Error(w, "no acceptable Studio asset encoding", http.StatusNotAcceptable)
+			return
+		}
+	}
+
 	// A file opened from a directory is an *os.File, which seeks and is
 	// served in place. An embedded file need not support that, so it is read
 	// whole into memory. Static assets are small enough for that too.
@@ -227,6 +242,81 @@ func serveFile(w http.ResponseWriter, r *http.Request, name string, f fs.File) {
 		return
 	}
 	http.ServeContent(w, r, name, info.ModTime(), bytes.NewReader(data))
+}
+
+func studioCompressible(name string) bool {
+	ext := path.Ext(name)
+	return ext == ".js" || ext == ".wasm"
+}
+
+// A sidecar is useful only alongside the matching build asset. An older
+// sidecar can remain on disk while a local Flutter rebuild replaces its source.
+func serveStudioGzip(w http.ResponseWriter, r *http.Request, root fs.FS, name string, source fs.FileInfo) bool {
+	f, err := root.Open(name + ".gz")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 20 || info.Size() >= source.Size() || info.ModTime().Before(source.ModTime()) {
+		return false
+	}
+	rs, ok := f.(io.ReadSeeker)
+	if !ok {
+		return false
+	}
+
+	// ServeContent would label the whole multipart body as gzip, including
+	// its uncompressed boundary and part headers. Return the full encoding
+	// for a multi-range request.
+	if strings.Contains(r.Header.Get("Range"), ",") {
+		r = r.Clone(r.Context())
+		r.Header.Del("Range")
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	http.ServeContent(w, r, name, info.ModTime(), rs)
+	return true
+}
+
+// An implicit identity coding is the fallback. An explicit identity quality
+// can outrank gzip, and an explicit gzip quality overrides the wildcard.
+func studioEncodingQuality(values []string) (gzipQuality, identityQuality float64) {
+	explicit := make(map[string]float64, 3)
+	for _, value := range values {
+		for item := range strings.SplitSeq(value, ",") {
+			name, parameter, weighted := strings.Cut(item, ";")
+			name = strings.ToLower(strings.TrimSpace(name))
+			if name != "gzip" && name != "identity" && name != "*" {
+				continue
+			}
+			quality := 1.0
+			if weighted {
+				key, weight, ok := strings.Cut(strings.TrimSpace(parameter), "=")
+				q, err := strconv.ParseFloat(strings.TrimSpace(weight), 64)
+				if !ok || !strings.EqualFold(strings.TrimSpace(key), "q") || err != nil || !(q >= 0 && q <= 1) {
+					continue
+				}
+				quality = q
+			}
+			explicit[name] = quality
+		}
+	}
+
+	gzipQuality, ok := explicit["gzip"]
+	if !ok {
+		gzipQuality = explicit["*"]
+	}
+	identityQuality, ok = explicit["identity"]
+	if !ok {
+		if wildcard, ok := explicit["*"]; !ok || wildcard != 0 {
+			// Keep identity available if the gzip sidecar cannot be served.
+			identityQuality = gzipQuality
+			if identityQuality == 0 {
+				identityQuality = 1
+			}
+		}
+	}
+	return gzipQuality, identityQuality
 }
 
 // looksHashed reports whether a filename appears to contain a content hash

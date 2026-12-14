@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
+import 'package:marshal_app/src/model/setup_model.dart';
 
 import '../support/fake_bridge.dart';
 import 'support.dart';
@@ -10,6 +11,33 @@ import 'support.dart';
 /// each host's snapshot said, applies the stream's deltas to it, and keeps a
 /// host's rows when it stops answering.
 void main() {
+  /// One provider, as GET /api/models reports it.
+  const provider = ProviderView(
+    type: 'ollama',
+    baseURL: 'http://127.0.0.1:11434',
+    toolCalling: true,
+    hasKey: false,
+    keySource: 'none',
+  );
+
+  /// A host's models, as GET /api/models answers them.
+  ModelsConfig models({
+    Map<String, ProviderView> providers = const {'local': provider},
+    String defaultSlot = '',
+  }) => ModelsConfig(
+    providers: providers,
+    models: ModelSlots(default_: defaultSlot),
+    overrides: const {},
+    discovered: const {},
+    customAgents: const [],
+    budgets: const Budgets(
+      dailyUSD: 0,
+      perAgentUSD: 0,
+      onDailyCap: 'pause',
+      onAgentCap: 'pause',
+    ),
+  );
+
   BudgetReport report({double spent = 1.5}) => BudgetReport(
     budgets: const Budgets(
       dailyUSD: 10,
@@ -87,6 +115,274 @@ void main() {
         '/api/inbox',
         '/api/budgets',
       ]),
+    );
+  });
+
+  test('a refresh reads the models beside the snapshot', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        models: models(defaultSlot: 'local/qwen3-8b'),
+      ),
+    ]);
+    await fixture.refresh();
+
+    expect(fixture.store.modelsAnswered('local'), isTrue);
+    expect(fixture.store.models('local')?.models.default_, 'local/qwen3-8b');
+    expect([
+      for (final request in fixture.requests('local'))
+        if (request.uri == '/api/models') request.uri,
+    ], isNotEmpty);
+    // Everything a first agent needs is there, so no step is missing.
+    final setup = fixture.store.setup('local');
+    expect(setup.missing, isEmpty);
+    expect(setup.canStart, isTrue);
+  });
+
+  test('a failed models read leaves the host unreached', () async {
+    // The route answers 404 on a bridge that does not serve it.
+    final fixture = await ModelFixture.start([
+      FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+    ]);
+    await fixture.refresh();
+
+    final setup = fixture.store.setup('local');
+    // Not "connect a provider": the host did not answer the question, and
+    // sending a person to Connections would be sending them to fix nothing.
+    expect(setup.missing, [SetupStep.reachable]);
+    expect(setup.wordsFor(SetupStep.reachable), 'local did not answer.');
+    expect(setup.canStart, isFalse);
+  });
+
+  test('a later failed read does not keep a host ready', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        models: models(defaultSlot: 'local/qwen3-8b'),
+      ),
+    ]);
+    await fixture.refresh();
+    expect(fixture.store.setup('local').canStart, isTrue);
+
+    // The held document is still the last answer, but it is not an answer
+    // now: a start is not promised on it.
+    fixture.fail('local', '/api/models');
+    await fixture.refresh();
+    expect(fixture.store.models('local'), isNotNull);
+    expect(fixture.store.setup('local').canStart, isFalse);
+    expect(fixture.store.setup('local').missing, [SetupStep.reachable]);
+  });
+
+  test('an unfinished host is listed until it is ready', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        models: models(),
+      ),
+    ]);
+    await fixture.refresh();
+
+    expect([for (final setup in fixture.store.setups) setup.host], ['local']);
+    expect(fixture.store.setups.single.missing, [SetupStep.model]);
+  });
+
+  test('a host that was ready does not bring the card back', () async {
+    final written = <String, String>{};
+    final fixture = await ModelFixture.start(
+      [
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          models: models(defaultSlot: 'local/qwen3-8b'),
+        ),
+      ],
+      setupMemory: SetupMemory(
+        read: (key) => written[key],
+        write: (key, value) => written[key] = value,
+      ),
+    );
+    await fixture.refresh();
+
+    // Everything was done once, so it is remembered and nothing is listed.
+    expect(written[FleetStore.setupDoneKey('local')], '1');
+    expect(fixture.store.setupWasDone('local'), isTrue);
+    expect(fixture.store.setups, isEmpty);
+
+    // The provider goes away afterwards: the step is said where it occurs
+    // (Start, Models and routing), not by a first-run card.
+    fixture.serve('local', '/api/models', models(providers: const {}).toJson());
+    await fixture.refresh();
+    expect(fixture.store.setup('local').missing, contains(SetupStep.provider));
+    expect(fixture.store.setups, isEmpty);
+  });
+
+  /// The host's external agents, as GET /api/external-agents answers them: one
+  /// entry, and the projects permitted to run it.
+  ExternalAgents agents({
+    String problem = '',
+    List<String> projects = const ['/home/u/alpha'],
+  }) => ExternalAgents(
+    agents: {
+      'goose': ExternalAgent(
+        command: 'goose',
+        title: 'Goose',
+        problem: problem.isEmpty ? null : problem,
+      ),
+    },
+    detected: const [],
+    projects: projects,
+    keyStore: 'keychain',
+  );
+
+  /// The project's settings document, naming the agent a person's own start
+  /// uses there.
+  Map<String, Object?> settings(String agent) =>
+      ProjectSettings(agent: agent, intake: const ProjectIntake()).toJson();
+
+  test('a host whose start runs on an external agent can start', () async {
+    final written = <String, String>{};
+    final fixture = await ModelFixture.start(
+      [
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          // No provider and no default: on Marshal's own nothing could run.
+          models: models(providers: const {}),
+        ),
+      ],
+      setupMemory: SetupMemory(
+        read: (key) => written[key],
+        write: (key, value) => written[key] = value,
+      ),
+    );
+    // But the project may run on a configured agent, and names it as its own
+    // start's — so a start there needs neither a provider nor a model slot.
+    fixture
+      ..serve('local', '/api/external-agents', agents().toJson())
+      ..serve('local', '/api/projects/settings', settings('goose'));
+    await fixture.refresh();
+
+    final setup = fixture.store.setup('local');
+    expect(setup.externalAgent, isTrue);
+    expect(setup.canStart, isTrue);
+    // The card and Start agree: the steps a working agent makes unnecessary
+    // are not listed, and — the host already listing a project — nothing is
+    // left, so it is remembered as set up and the card leaves.
+    expect(setup.missing, isEmpty);
+    expect(fixture.store.setups, isEmpty);
+    expect(written[FleetStore.setupDoneKey('local')], '1');
+  });
+
+  test('an agent with a problem does not make a host ready', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        models: models(providers: const {}),
+      ),
+    ]);
+    fixture
+      ..serve(
+        'local',
+        '/api/external-agents',
+        agents(problem: 'the program is not installed').toJson(),
+      )
+      ..serve('local', '/api/projects/settings', settings('goose'));
+    await fixture.refresh();
+
+    final setup = fixture.store.setup('local');
+    expect(setup.externalAgent, isFalse);
+    expect(setup.missing, contains(SetupStep.provider));
+  });
+
+  test(
+    'a project no one permitted is not one a start uses an agent in',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          models: models(providers: const {}),
+        ),
+      ]);
+      // The entry is configured, and the project names it, but the project is
+      // not among those permitted to run one (D5).
+      fixture
+        ..serve(
+          'local',
+          '/api/external-agents',
+          agents(projects: const []).toJson(),
+        )
+        ..serve('local', '/api/projects/settings', settings('goose'));
+      await fixture.refresh();
+
+      expect(fixture.store.setup('local').externalAgent, isFalse);
+    },
+  );
+
+  test(
+    'a host with a provider and a default does not read its agents',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          models: models(defaultSlot: 'local/qwen3-8b'),
+        ),
+      ]);
+      await fixture.refresh();
+
+      expect(fixture.store.setup('local').canStart, isTrue);
+      // The rule can only turn a "no" into a "yes", so a host that can already
+      // start on Marshal's own pays nothing for it.
+      expect([
+        for (final request in fixture.requests('local'))
+          if (request.uri == '/api/external-agents') request.uri,
+      ], isEmpty);
+    },
+  );
+
+  test('the first stream line starts one concurrent snapshot', () async {
+    final fixture = await fixtureWith();
+    fixture.serve('local', '/api/agents', [
+      agent().toJson(),
+    ], delay: const Duration(milliseconds: 400));
+    fixture.frames['local']!.write(': connected\n\n');
+
+    const routes = {
+      '/api/agents',
+      '/api/projects',
+      '/api/inbox',
+      '/api/budgets',
+      '/api/sessions/all',
+    };
+    List<String> snapshotRoutes() => [
+      for (final request in fixture.requests('local'))
+        if (routes.contains(request.uri)) request.uri,
+    ];
+    await eventually(() => snapshotRoutes().toSet().containsAll(routes));
+    expect(
+      fixture.store.agents(),
+      isEmpty,
+      reason: 'agents are still in flight',
+    );
+
+    await eventually(() => fixture.store.agents().isNotEmpty);
+    expect(snapshotRoutes(), unorderedEquals(routes));
+  });
+
+  test('a silent stream does not block the HTTP snapshot', () async {
+    final fixture = await fixtureWith();
+    await eventually(() => fixture.store.agents().isNotEmpty);
+    expect(fixture.store.reach('local'), HostReach.connecting);
+    expect(
+      fixture
+          .requests('local')
+          .where((request) => request.uri == '/api/agents'),
+      hasLength(1),
     );
   });
 
@@ -548,6 +844,39 @@ void main() {
     );
   });
 
+  test('a slow snapshot does not replace a newer budget report', () async {
+    final fixture = await fixtureWith();
+    fixture.frames['local']!.write(': connected\n\n');
+    await eventually(() => fixture.store.budgets('local') != null);
+
+    fixture.serve(
+      'local',
+      '/api/budgets',
+      report().toJson(),
+      delay: const Duration(milliseconds: 300),
+    );
+    int budgetReads() => fixture
+        .requests('local')
+        .where((request) => request.uri == '/api/budgets')
+        .length;
+    final before = budgetReads();
+    final snapshot = fixture.store.refresh('local');
+    await eventually(() => budgetReads() > before);
+
+    fixture.serve('local', '/api/budgets', report(spent: 7).toJson());
+    fixture.delta('local', {
+      'kind': 'budget',
+      'sessionId': 'a-1',
+      'scope': 'daily',
+      'spentUsd': 7.0,
+      'capUsd': 10.0,
+      'action': 'warn',
+    });
+    await eventually(() => fixture.store.budgets('local')?.daily.spentUSD == 7);
+    await snapshot;
+    expect(fixture.store.budgets('local')?.daily.spentUSD, 7);
+  });
+
   test('an inbox delta replaces the queue', () async {
     final fixture = await fixtureWith();
     await fixture.refresh();
@@ -767,8 +1096,11 @@ void main() {
     // Then the connection went: unreachable, and still nothing is dropped.
     // The fake bridge ends the body rather than cutting the socket mid-frame
     // (`cut()` never reaches the client), which the stream reads the same
-    // way: the connection is gone.
+    // way: the connection is gone. Silence has already canceled the old
+    // attempt; the stale state survives its backoff, and the next attempt
+    // announces the host as unreachable.
     await fixture.frames['local']!.end();
+    fixture.clock.advance(const Duration(milliseconds: 500));
     await eventually(
       () => fixture.store.reach('local') == HostReach.unreachable,
       reason: 'the connection died',
@@ -1290,6 +1622,31 @@ void main() {
       ['a-1'],
     );
     expect(fixture.store.agentCap('local'), 2);
+  });
+
+  test('a factory item frame leaves the fleet listeners alone', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    // Let the first stream contact finish before counting notifications: that
+    // contact reads the snapshot, which does wake listeners.
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+    await settle();
+
+    var notices = 0;
+    void counted() => notices++;
+    fixture.store.addListener(counted);
+    addTearDown(() => fixture.store.removeListener(counted));
+
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 9,
+      'sessionId': 'a-1',
+    });
+    await settle();
+
+    expect(notices, 0);
   });
 }
 

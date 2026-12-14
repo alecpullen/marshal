@@ -1,6 +1,8 @@
 package db
 
 import (
+	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -170,5 +172,54 @@ func TestMigrations(t *testing.T) {
 	// Idempotency: running Migrate again should succeed and be a no-op.
 	if err := db.Migrate(); err != nil {
 		t.Fatalf("second Migrate failed: %v", err)
+	}
+}
+
+// TestMigrateConcurrentOpenNoRace opens and migrates one database file from
+// several goroutines at once, the way two marshal processes opening the same
+// project do. Before Migrate held a BEGIN IMMEDIATE transaction, both read the
+// pre-migration column set and then collided on the write — "duplicate column
+// name", a duplicate schema_migrations row, or a UNIQUE violation.
+func TestMigrateConcurrentOpenNoRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "marshal.db")
+
+	const workers = 4
+	var wg sync.WaitGroup
+	errs := make([]error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			database, err := Open(path)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			defer database.Close()
+			errs[i] = database.Migrate()
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d: %v", i, err)
+		}
+	}
+
+	// The schema is complete and each migration was recorded exactly once.
+	database, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open after: %v", err)
+	}
+	defer database.Close()
+	if err := database.Migrate(); err != nil {
+		t.Fatalf("Migrate after: %v", err)
+	}
+	var recorded int
+	if err := database.sqlDB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&recorded); err != nil {
+		t.Fatalf("count migrations: %v", err)
+	}
+	if want := len(migrations); recorded != want {
+		t.Fatalf("recorded %d migrations, want %d", recorded, want)
 	}
 }

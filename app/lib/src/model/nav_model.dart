@@ -301,19 +301,22 @@ NavModel buildNavModel(
       for (final hosted in store.sessions(host: name))
         threadOfSession(hosted.host, hosted.root, hosted.row),
     ];
-    final threads = [
+    final threadsByProject = <String, List<ThreadRef>>{};
+    for (final thread in [
       for (final agent in store.agents(host: name))
         if (!workerIds.contains(agent.id)) threadFor(name, agent),
       ...items,
       ...sessions,
-    ];
+    ]) {
+      (threadsByProject[thread.project] ??= []).add(thread);
+    }
     final grouped = <String>{};
     for (final project in store.projects(host: name)) {
       grouped.add(project.root);
       rowFor(
         name,
         project.root,
-      ).add(threads.where((thread) => thread.project == project.root), name);
+      ).add(threadsByProject[project.root] ?? const [], name);
     }
     // A work item or a session whose project the host has not listed still
     // belongs to it: a thread nothing shows is work nobody can find.

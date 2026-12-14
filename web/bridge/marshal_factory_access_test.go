@@ -102,10 +102,11 @@ func (fx *marshalAccessFixture) createDraft(binding MarshalSessionBinding, reque
 		})
 }
 
-// TestMarshalFactoryAccessDefaultRead proves that a verified built-in session
-// with nothing stored is read-only, and that a binding the server has not
-// established gets nothing rather than the default.
-func TestMarshalFactoryAccessDefaultRead(t *testing.T) {
+// TestMarshalFactoryAccessDefaultSubmits proves that a verified built-in
+// session with nothing stored may read and create drafts and nothing more, and
+// that a binding the server has not established gets nothing rather than the
+// default.
+func TestMarshalFactoryAccessDefaultSubmits(t *testing.T) {
 	fx := newMarshalAccessFixture(t)
 	a := fx.s.factoryAuth
 	binding := fx.binding("s1")
@@ -113,8 +114,11 @@ func TestMarshalFactoryAccessDefaultRead(t *testing.T) {
 	if err := a.AuthorizeMarshalRead(binding, "app"); err != nil {
 		t.Fatalf("a verified session could not read: %v", err)
 	}
+	if err := a.AuthorizeMarshalCapability(binding, "app", factoryCapabilityCreateDraft); err != nil {
+		t.Fatalf("a verified session could not create a draft: %v", err)
+	}
 	for _, capability := range []string{
-		factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
+		factoryCapabilityEditDraft,
 		factoryCapabilityAnswerQuestion, factoryCapabilityApproveAndQueue,
 		factoryCapabilityDelegatedAnswer, factoryCapabilityAssessPlanChanges,
 		factoryCapabilityApproveRoutineRevision,
@@ -123,13 +127,22 @@ func TestMarshalFactoryAccessDefaultRead(t *testing.T) {
 			t.Fatalf("%s with nothing stored: err = %v, want denial", capability, err)
 		}
 	}
-	// The denial is the one opaque value: it names no identity and no field.
-	denied := a.AuthorizeMarshalCapability(binding, "app", factoryCapabilityCreateDraft)
-	if denied.Error() != errFactoryDenied.Error() {
-		t.Fatalf("the denial body = %q", denied.Error())
+	// A session lacking a capability is told which one, in the bridge's own
+	// words, and where a person changes it; the error is still a denial.
+	denied := a.AuthorizeMarshalCapability(binding, "app", factoryCapabilityEditDraft)
+	if !errors.Is(denied, errFactoryDenied) || !errors.Is(denied, errMarshalCapabilityDenied) {
+		t.Fatalf("the denial = %v, want a capability denial that is still a denial", denied)
+	}
+	if got := marshalDeniedCapability(denied); got != factoryCapabilityEditDraft {
+		t.Fatalf("the denied capability = %q, want %q", got, factoryCapabilityEditDraft)
+	}
+	failure := factoryFailureOf(denied)
+	if failure.Code != factoryCodeDenied || failure.Message !=
+		"this session's Studio access does not allow editing a draft in its project; a person can change it in the Studio's Library under Sessions" {
+		t.Fatalf("the tool failure = %+v", failure)
 	}
 
-	// The reported access has every pointer resolved to the read-only default.
+	// The reported access has every pointer resolved to the built-in default.
 	status, err := a.marshalStatus(binding)
 	if err != nil {
 		t.Fatalf("status: %v", err)
@@ -153,8 +166,8 @@ func TestMarshalFactoryAccessDefaultRead(t *testing.T) {
 			t.Fatalf("%s was reported unset: the control plane must resolve every pointer", field.name)
 		}
 	}
-	if !*access.Read || *access.CreateDraft || *access.EditDraft || *access.AnswerQuestion || *access.ApproveAndQueue {
-		t.Fatalf("the effective default is not read-only: %+v", access)
+	if !*access.Read || !*access.CreateDraft || *access.EditDraft || *access.AnswerQuestion || *access.ApproveAndQueue {
+		t.Fatalf("the effective default is not read plus draft creation: %+v", access)
 	}
 	if access.ApprovalAuthority == nil || *access.ApprovalAuthority != factoryAuthorityNone {
 		t.Fatalf("the effective default carries authority %v", access.ApprovalAuthority)
@@ -250,9 +263,9 @@ func TestMarshalFactoryAccessOverridesAndReset(t *testing.T) {
 		t.Fatalf("a standing authority with the switch on: %v", err)
 	}
 
-	// A worker override names one worker: its sibling inherits the default, and
-	// the role and item it carries widen nothing.
-	fx.setDefault(t, MarshalFactoryAccess{})
+	// A worker override names one worker: its sibling keeps the project
+	// default's explicit off, and the role and item it carries widen nothing.
+	fx.setDefault(t, MarshalFactoryAccess{CreateDraft: boolPtr(false)})
 	worker := fx.binding("s1")
 	worker.WorkerID, worker.Role, worker.ItemID = "w1", "implementer", "item-1"
 	fx.setOverride(t, "s1", "w1", MarshalFactoryAccess{CreateDraft: boolPtr(true)})
@@ -378,6 +391,9 @@ func TestMarshalFactoryAccessRevocationRace(t *testing.T) {
 	fx := newMarshalAccessFixture(t)
 	a := fx.s.factoryAuth
 	binding := fx.binding("s1")
+	// The project default denies drafting, so the override below is the only
+	// thing granting it and its reset is what revokes it.
+	fx.setDefault(t, MarshalFactoryAccess{CreateDraft: boolPtr(false)})
 	override := fx.setOverride(t, "s1", "", MarshalFactoryAccess{CreateDraft: boolPtr(true)})
 	if err := a.AuthorizeMarshalCapability(binding, "app", factoryCapabilityCreateDraft); err != nil {
 		t.Fatalf("the stored override was not in force: %v", err)

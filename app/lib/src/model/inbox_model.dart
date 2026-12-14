@@ -190,6 +190,7 @@ class Ask {
   const Ask({
     required this.host,
     required this.id,
+    this.sessionId = '',
     required this.kind,
     required this.thread,
     required this.title,
@@ -213,6 +214,17 @@ class Ask {
   /// The id an answer is posted to: the tool call, the question, or the
   /// submission.
   final String id;
+
+  /// The session that issued an approval or question; empty for every other
+  /// kind, and for a request an older daemon reported without one.
+  ///
+  /// A tool call's id is unique only within its session, so the answer names
+  /// both, and two agents parked on the same id are two asks.
+  final String sessionId;
+
+  /// What tells this ask from every other on the same feed: the host, the
+  /// session and the id.
+  String get key => '$host|$sessionId|$id';
 
   final AskKind kind;
 
@@ -325,6 +337,7 @@ class Ask {
   Ask withState(AskState state, {String? error}) => Ask(
     host: host,
     id: id,
+    sessionId: sessionId,
     kind: kind,
     thread: thread,
     title: title,
@@ -376,7 +389,7 @@ class AskLink {
   }
 
   /// The request kind: the part before the ID ("approval", "question",
-  /// "intake", "pull").
+  /// "intake", "pull", "factory").
   String get kind {
     final last = occurrence.lastIndexOf(':');
     if (last <= 0) return '';
@@ -656,6 +669,8 @@ class InboxModel extends ChangeNotifier {
   /// A blocked request is not fleet state the store's stream carries in the
   /// queue yet, so the section hands it over as the drafts are handed over.
   void showPendingBlocks(String host, List<NetPending> blocks) {
+    final previous = _blocks[host] ?? const [];
+    if (_sameRows(previous, blocks, _blockFields)) return;
     _blocks[host] = List.unmodifiable(blocks);
     _rebuild();
   }
@@ -667,6 +682,8 @@ class InboxModel extends ChangeNotifier {
   /// A draft is not fleet state — it lives in the bridge's own store — so the
   /// caller hands it over rather than the store reporting it.
   void showHeldDrafts(String host, List<ReviewDraft> drafts) {
+    final previous = _drafts[host] ?? const [];
+    if (_sameRows(previous, drafts, _draftFields)) return;
     _drafts[host] = List.unmodifiable(drafts);
     _rebuild();
   }
@@ -862,9 +879,10 @@ class InboxModel extends ChangeNotifier {
         await client.answerPermission(
           ask.id,
           Decision(approved: action.label != _deny),
+          sessionId: ask.sessionId,
         );
       case AskKind.question:
-        await client.answerQuestion(ask.id, body!);
+        await client.answerQuestion(ask.id, body!, sessionId: ask.sessionId);
       case AskKind.intake:
         if (action.label == _decline) {
           await client.denyIntake(ask.id);
@@ -943,7 +961,7 @@ class InboxModel extends ChangeNotifier {
     return null;
   }
 
-  String _key(Ask ask) => '${ask.host}|${ask.id}';
+  String _key(Ask ask) => ask.key;
 
   /// Records one occurrence's dismissal on the daemon that reported the ask.
   ///
@@ -1088,11 +1106,86 @@ class InboxModel extends ChangeNotifier {
     }
     asks.sort((a, b) {
       final byTime = a.since.compareTo(b.since);
-      return byTime != 0 ? byTime : a.id.compareTo(b.id);
+      return byTime != 0 ? byTime : a.key.compareTo(b.key);
     });
-    _asks = List.unmodifiable(asks);
     _overlays.removeWhere((key, _) => !seen.contains(key));
+    if (_sameRows(_asks, asks, _askFields) && _sameAskDetails(_asks, asks)) {
+      return;
+    }
+    _asks = List.unmodifiable(asks);
     notifyListeners();
+  }
+
+  static bool _sameRows<T>(
+    List<T> previous,
+    List<T> next,
+    Object Function(T) fields,
+  ) {
+    if (previous.length != next.length) return false;
+    for (var i = 0; i < previous.length; i++) {
+      if (fields(previous[i]) != fields(next[i])) return false;
+    }
+    return true;
+  }
+
+  // Compare the fields used to build the ask and post its answer.
+  static Object _blockFields(NetPending block) =>
+      (block.agentID, block.host, block.workspace, block.at);
+
+  static Object _draftFields(ReviewDraft draft) => (
+    draft.id,
+    draft.repoID,
+    draft.number,
+    draft.title,
+    draft.createdAt,
+    draft.findings.length,
+  );
+
+  static Object _askFields(Ask ask) => (
+    ask.host,
+    ask.id,
+    ask.sessionId,
+    ask.kind,
+    ask.thread,
+    ask.title,
+    ask.body,
+    ask.since,
+    ask.source,
+    ask.project,
+    ask.scope,
+    ask.step,
+    ask.state,
+    ask.error,
+    (ask.network?.agentID, ask.network?.host, ask.network?.workspace),
+  );
+
+  static bool _sameAskDetails(List<Ask> previous, List<Ask> next) {
+    for (var i = 0; i < previous.length; i++) {
+      final a = previous[i];
+      final b = next[i];
+      if (!listEquals(a.actions, b.actions) ||
+          !mapEquals(a.pull?.toJson(), b.pull?.toJson()) ||
+          !_sameQuestions(a.questions, b.questions)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _sameQuestions(List<AskQuestion> a, List<AskQuestion> b) {
+    if (!_sameRows(a, b, (question) => (question.text, question.multi))) {
+      return false;
+    }
+    for (var i = 0; i < a.length; i++) {
+      if (!_sameRows(
+        a[i].options,
+        b[i].options,
+        (option) => (option.label, option.value, option.description),
+      )) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// One work item's asks as the list shows them.
@@ -1128,6 +1221,7 @@ class InboxModel extends ChangeNotifier {
     return Ask(
       host: ask.host,
       id: ask.id,
+      sessionId: ask.sessionId,
       kind: ask.kind,
       thread: ask.thread,
       title: headline.isEmpty ? ask.title : headline,
@@ -1269,6 +1363,7 @@ class InboxModel extends ChangeNotifier {
     return Ask(
       host: host,
       id: pending.id,
+      sessionId: pending.sessionID ?? '',
       kind: approval ? AskKind.approval : AskKind.question,
       thread: thread,
       title: describePending(pending),

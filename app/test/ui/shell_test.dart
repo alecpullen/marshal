@@ -1531,6 +1531,117 @@ void main() {
     });
   });
 
+  group('the Floor state (§7)', () {
+    HostView host(HostReach reach) => HostView(
+      name: 'local',
+      kind: HostKind.local,
+      reach: reach,
+      lastContact: shellNow,
+    );
+
+    Future<(FactoryStore, List<HostView>)> factoryOver({
+      required bool loadFirst,
+      required bool failNow,
+    }) async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      if (loadFirst) await factory.refresh('local');
+      if (failNow) {
+        fixture.bridges['local']!.reply(
+          'GET',
+          '/api/factory/items',
+          const FakeReply(
+            502,
+            headers: {'content-type': 'application/json'},
+            body: '{"error":"the daemon is not answering"}',
+          ),
+        );
+        await factory.refresh('local');
+      }
+      return (factory, [host(HostReach.live)]);
+    }
+
+    test(
+      'a first read that failed is one error, never empty or stale',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: false,
+          failNow: true,
+        );
+        final (state, detail) = floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: false,
+        );
+        expect(state, StateKind.error);
+        expect(detail, 'the daemon is not answering');
+      },
+    );
+
+    test(
+      'even a fleet that reads as stale gives a first failure as an error',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: false,
+          failNow: true,
+        );
+        final (state, _) = floorStateKind(
+          fleet: StateKind.stale,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: false,
+        );
+        expect(state, StateKind.error);
+      },
+    );
+
+    test(
+      'a refresh that failed over orders keeps them, marked stale',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: true,
+          failNow: true,
+        );
+        expect(factory.byId('local', 'item-1'), isNotNull);
+        final (state, detail) = floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: true,
+        );
+        expect(state, StateKind.stale);
+        expect(detail, 'the daemon is not answering');
+      },
+    );
+
+    test('a read that worked draws the floor as it is', () async {
+      final (factory, hosts) = await factoryOver(
+        loadFirst: true,
+        failNow: false,
+      );
+      expect(
+        floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: true,
+        ),
+        (null, null),
+      );
+    });
+  });
+
   testWidgets('a session\'s thread place opens the session thread', (
     tester,
   ) async {

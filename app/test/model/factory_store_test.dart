@@ -6,7 +6,13 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/client/transport.dart'
-    show BridgeFailure, Request, Response, Transport, unixTransport;
+    show
+        BridgeFailure,
+        BridgeUnreachable,
+        Request,
+        Response,
+        Transport,
+        unixTransport;
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
@@ -82,6 +88,26 @@ class HeldItemsTransport implements Transport {
     if (request.method == 'GET' && request.path == '/api/factory/items') {
       itemRequests++;
       await _gate;
+    }
+    return _inner.send(request);
+  }
+
+  @override
+  Stream<String> lines(Request request) => _inner.lines(request);
+}
+
+/// Drops item-list requests while [dropping] is set, as a browser does when the
+/// connection goes: no answer at all, the platform's own error.
+class DroppedItemsTransport implements Transport {
+  DroppedItemsTransport(this._inner);
+
+  final Transport _inner;
+  bool dropping = false;
+
+  @override
+  Future<Response> send(Request request) {
+    if (dropping && request.path == '/api/factory/items') {
+      throw const BridgeUnreachable('TypeError: Failed to fetch');
     }
     return _inner.send(request);
   }
@@ -1693,6 +1719,76 @@ void main() {
     expect(factory.lastReadAt('local'), read);
     expect(factory.failure('local'), 'offline');
     expect(factory.byId('local', 'item-1'), isNotNull);
+  });
+
+  group('an item list that cannot be reached', () {
+    Future<(ModelFixture, DroppedItemsTransport, FactoryStore)>
+    dropped() async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+      ]);
+      final drop = DroppedItemsTransport(
+        unixTransport(fixture.bridges['local']!.socketPath!),
+      );
+      final registry = HostRegistry(
+        discovery: () async => [
+          HostSpec(
+            name: 'local',
+            kind: HostKind.local,
+            client: BridgeClient(drop),
+          ),
+        ],
+        fleetFor: (_) => fixture.registry.hosts.single.fleet,
+      );
+      addTearDown(registry.dispose);
+      await registry.discover();
+      final factory = FactoryStore(registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      return (fixture, drop, factory);
+    }
+
+    test(
+      'a first read that fails says so in plain words and loads nothing',
+      () async {
+        final (_, drop, factory) = await dropped();
+        drop.dropping = true;
+        await factory.refresh('local');
+
+        // Nothing was read, so the floor is not known to be empty: the host
+        // reads as failed and not loaded, which is what lets the screen draw
+        // one error rather than an empty floor.
+        expect(factory.loaded('local'), isFalse);
+        expect(factory.items(host: 'local'), isEmpty);
+        expect(
+          factory.failure('local'),
+          'The Studio could not reach the daemon to load the factory.',
+          reason: 'the browser\'s own "Failed to fetch" is not for a reader',
+        );
+        expect(factory.failure('local'), isNot(contains('TypeError')));
+      },
+    );
+
+    test('a refresh that fails keeps what was read and says why', () async {
+      final (fixture, drop, factory) = await dropped();
+      await factory.refresh('local');
+      expect(factory.loaded('local'), isTrue);
+      expect(factory.failure('local'), isNull);
+
+      drop.dropping = true;
+      fixture.clock.advance(const Duration(minutes: 3));
+      await factory.refresh('local');
+
+      expect(factory.byId('local', 'item-1'), isNotNull);
+      expect(factory.loaded('local'), isTrue);
+      expect(factory.failure('local'), contains('could not reach'));
+
+      drop.dropping = false;
+      await factory.refresh('local');
+      expect(factory.failure('local'), isNull, reason: 'a good read clears it');
+    });
   });
 
   test('a host that has not answered has no read time', () async {

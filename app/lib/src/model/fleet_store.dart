@@ -1143,6 +1143,9 @@ class _HostWiring {
 /// this Studio read the bridge's answer as a shape it does not have. They
 /// become one sentence saying so.
 String describeFailure(Object error) {
+  if (error is BridgeUnreachable) {
+    return 'The Studio could not reach the daemon.';
+  }
   if (error is TypeError || error is FormatException) {
     return 'The bridge sent an answer this Studio cannot read. The bridge '
         'and the Studio may be different versions.';

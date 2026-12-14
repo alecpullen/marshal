@@ -112,6 +112,18 @@ void main() {
     expect(calls[1].signal, isNull);
   });
 
+  test('a fetch the browser rejects is an unreachable bridge', () async {
+    pending = PendingMode.rejected;
+    await expectLater(
+      WebTransport(base: base).send(const Request(path: '/api/factory/items')),
+      throwsA(isA<BridgeUnreachable>()),
+    );
+    await expectLater(
+      WebTransport(base: base).lines(const Request(path: '/api/events')),
+      emitsError(isA<BridgeUnreachable>()),
+    );
+  });
+
   test('cancellation aborts a fetch before a response starts', () async {
     // The fetch promise stays pending until the controller aborts it: this is
     // the silent-connect case, where no headers ever arrive.
@@ -253,7 +265,7 @@ PendingMode pending = PendingMode.none;
 /// How many times a fake pending reader was asked for bytes.
 int bodyReads = 0;
 
-enum PendingMode { none, headers, body }
+enum PendingMode { none, headers, body, rejected }
 
 JSAny? _originalFetch;
 
@@ -293,6 +305,11 @@ JSPromise<JSAny> _fakeFetch(JSString input, [JSAny? init]) {
   );
   if (pending == PendingMode.headers && signal != null) {
     return _pendingFetch(signal);
+  }
+  if (pending == PendingMode.rejected) {
+    // What a browser does when the connection drops or is refused: the promise
+    // rejects with a bare TypeError and no response ever exists.
+    return Future<JSAny>.error('TypeError: Failed to fetch').toJS;
   }
   // A redirect answered to `redirect: 'manual'` is an opaque redirect in the
   // browser: status 0, type `opaqueredirect`, and no body to read. The fake

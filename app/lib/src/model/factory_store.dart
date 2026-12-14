@@ -653,7 +653,12 @@ class FactoryStore extends ChangeNotifier {
       // claim its work items went away. Work waiting for details is dropped
       // too; recovery is the next poll, not an immediate retry loop.
       _dropWanted(owner);
-      _failure[name] = describeFailure(error);
+      // An answer that never came is said in plain words naming the daemon,
+      // not as the platform's own message ("TypeError: Failed to fetch").
+      _failure[name] = error is BridgeUnreachable
+          ? 'The Studio could not reach ${name == 'local' ? 'the daemon' : 'the daemon on $name'} '
+                'to load the factory.'
+          : describeFailure(error);
     }
     // The list is what the screens draw. Publish what answered before the
     // derived routes are done; a failure says why without claiming the items

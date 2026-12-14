@@ -25,8 +25,10 @@
 #     changed file is Go-relevant when walking up from it reaches a directory
 #     that holds a tracked `*.go` file. Nothing here guesses at suffixes.
 #   - A file a package's *tests read* is Go-relevant even though no package
-#     owns it: `docs/tools/*.md` is read by `internal/app`'s drift test and
-#     `.marshal/skills/*.md` by `internal/skills`'s. No walk-up from those
+#     owns it: `docs/tools/*.md` is read by `internal/app`'s drift test,
+#     `.marshal/skills/*.md` by `internal/skills`'s, and the generated Dart
+#     module `app/lib/src/client/contract.g.dart` by
+#     `web/bridge/contract/dartgen`'s currency test. No walk-up from those
 #     reaches a `.go` file, so they are named here and mapped to their package
 #     in `scripts/test.sh`'s `packages_for_files` — one rule, both ends. This
 #     is not covered by the suffix rule or the walk-up, and a change to one of
@@ -117,6 +119,10 @@ awk -v gofiles="$scratch/go-files" '
 		# maps the same paths to the packages whose tests read them.
 		if (path == "docs/tools" || path ~ /^docs\/tools\//) g = 1
 		if (path == ".marshal/skills" || path ~ /^\.marshal\/skills\//) g = 1
+		# The generated Dart module: `dartgen_test.go` regenerates it and fails
+		# when the committed copy is stale. It sits under app/, which is app
+		# work only, and no Go package owns it.
+		if (path == "app/lib/src/client/contract.g.dart") g = 1
 
 		# A Go package owns its directory and everything below it.
 		if (path ~ /\.go$/) g = 1

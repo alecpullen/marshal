@@ -54,12 +54,14 @@ test is `scripts/ci/changes_test.sh`.
   covers `testdata/`, `//go:embed` sources, cgo files and the package's own
   non-Go fixtures, and it does not classify by suffix alone. It also covers the
   files a package's *tests read without owning* — `docs/tools/*.md`, read by
-  `internal/app`'s `TestToolsDocumentationDrift`, and `.marshal/skills/*.md`,
-  read by `internal/skills`'s project-skill tests. No walk-up reaches those, so
+  `internal/app`'s `TestToolsDocumentationDrift`, `.marshal/skills/*.md`, read
+  by `internal/skills`'s project-skill tests, and the generated
+  `app/lib/src/client/contract.g.dart`, read by
+  `web/bridge/contract/dartgen`'s currency test. No walk-up reaches those, so
   `scripts/ci/changes.sh` names them and `scripts/test.sh`'s
   `packages_for_files` maps them back to the package whose test reads them; a
-  change to either otherwise passes the Go job without running the test that
-  can fail on it. The Go job then
+  change to any of them otherwise passes the Go job without running the test
+  that can fail on it. The Go job then
   runs `scripts/test.sh changed --base <the pull request's merge base>`, so the
   packages tested are the ones the mode already selects — changed packages
   plus every package that imports them, test variants included.
@@ -77,7 +79,7 @@ test is `scripts/ci/changes_test.sh`.
 The selector is a shell script over `git`, with no marketplace action and no
 toolchain: it reads paths on stdin and prints three `$GITHUB_OUTPUT` lines. It
 takes well under a second here (five runs, `git diff | changes.sh`, each
-reported 0.00s), and its 20-case test takes 0.15s, so the decision costs less
+reported 0.00s), and its 21-case test takes 0.20s, so the decision costs less
 than starting a runner step. The `changes` job needs `fetch-depth: 0` — a
 pull request is diffed against its base, and `git merge-base` needs the history
 that joins the two — and so does the Go job, which hands that base to
@@ -87,9 +89,9 @@ contract.
 
 What this does **not** yet record is the effect measured on real pull requests.
 The design's expectations — a Go-only pull request down from about 22
-runner-minutes to a few, each job's own time — are unverified on CI; the branch
-that made the change was not pushed. Until three pull requests (docs-only,
-Go-only, app) are observed, treat those numbers as the target, not the result.
+runner-minutes to a few, each job's own time — are unverified on CI. Until
+three pull requests (docs-only, Go-only, app) are observed, treat those
+numbers as the target, not the result.
 
 ## Suite size and local feedback
 

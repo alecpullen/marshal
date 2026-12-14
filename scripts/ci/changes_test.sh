@@ -92,7 +92,11 @@ check 'an embedded file' "$(expect true false false)" \
 check 'the tools documentation' "$(expect true false false)" \
 	docs/tools/git.md
 check 'a project skill' "$(expect true false false)" \
-	.marshal/skills/brainstorming.md
+	.marshal/skills/marshal-reviewing-work.md
+# The generated Dart module `dartgen_test.go` regenerates and compares. It is
+# tracked, and it is app work too, so both jobs run.
+check 'the generated Dart contract' "$(expect true true false)" \
+	app/lib/src/client/contract.g.dart
 
 # A script the app job and the acceptance job run.
 check 'the Studio smoke script' "$(expect false true false)" scripts/studio-smoke.sh

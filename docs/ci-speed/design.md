@@ -75,13 +75,23 @@ The factory adds its own serial waits on top:
 - The **app work** rule is the design's list plus the scripts the app and
   acceptance jobs execute (`scripts/studio-smoke.sh`, `scripts/e2e/`): a change
   to one of those must run the job that runs it.
+- A third rule covers **a file a test reads that no package owns**. Walking up
+  from `docs/tools/*.md`, `.marshal/skills/*.md` or the generated
+  `app/lib/src/client/contract.g.dart` reaches no `.go` file, yet
+  `internal/app`'s drift test, `internal/skills`'s project-skill tests and
+  `web/bridge/contract/dartgen`'s currency test read them. The selector names
+  those paths as Go work and `scripts/test.sh`'s `packages_for_files` maps the
+  same paths onto the owning package, so the dependency cone is tested and the
+  "nothing to test" pass cannot hide a real failure. Both halves are required:
+  naming the path alone would select no package.
 - `scripts/ci/changes_test.sh` is the selector's test — a Go-only change, an
   app-only change, a contract change, `go.mod`, `go.sum`, the workflow, the
-  test runner, a docs-only change, an embedded file, the app's scripts, the
-  built Studio, a mixed change, an empty diff, `--all`, and an unknown
-  argument. The `changes` job runs it before the selector decides anything, so
-  a selector that has stopped selecting fails the pull request instead of
-  quietly running less than it must.
+  test runner, the selector itself, a docs-only change, an embedded file, the
+  tools documentation, a project skill, the generated Dart contract, the app's
+  scripts, the built Studio, a mixed change, an empty diff, `--all`, and an
+  unknown argument. The `changes` job runs it before the selector decides
+  anything, so a selector that has stopped selecting fails the pull request
+  instead of quietly running less than it must.
 - The job outputs are `needs.changes.outputs.{go,app,all,base}`; `base` is the
   merge base of the pull request's base branch and its head, which the Go job
   hands to `scripts/test.sh changed --base`.
@@ -89,9 +99,10 @@ The factory adds its own serial waits on top:
   `all`, the selected packages otherwise, and `go vet ./...` either way; the
   app job and the remote operator job run their steps only for `app`, and each
   otherwise runs one step that says why and passes.
-- `docs/testing-ci-audit.md` records the selection rules. The measured effect
-  on three real pull requests is **not** recorded yet: the branch that made
-  this change was not pushed, so task 5 of the plan is outstanding.
+- `docs/testing-ci-audit.md` records the selection rules. The effect measured
+  on three real pull requests — a docs-only change, a Go-only change and an app
+  change, with each job's time and all four required checks reported — is
+  **pending**: task 5 of the plan is outstanding.
 
 ### C2. Go packages in parallel — not started
 

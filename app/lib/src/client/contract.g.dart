@@ -3054,6 +3054,75 @@ class CredentialInput {
   }
 }
 
+/// ForgeProbe is what a probe of a repository's forge instance recorded, in the
+/// instance's own terms: the product it reports itself as (gitea or forgejo), its
+/// version, and which of the factory's operations its API offers (design F7).
+/// Notice says what a person should change when the declaration and the instance
+/// disagree. It is written by the bridge and read-only on the wire: a repository
+/// registers a forge, never a probe result.
+class ForgeProbe {
+  const ForgeProbe({
+    this.product,
+    this.version,
+    this.operations,
+    this.source,
+    this.notice,
+    this.probedAt,
+  });
+
+  final String? product;
+  final String? version;
+  /// Operations names the factory operations the instance's API offers, in
+  /// the factory's own words, so a refusal can repeat them.
+  final List<String>? operations;
+  /// Source says how the answer was reached: "description" when the instance's
+  /// published API description decided it, "endpoints" when it serves none and
+  /// the read-only endpoints answered instead.
+  final String? source;
+  /// Notice is what a person should change, such as declaring the kind the
+  /// instance actually reports. Empty when the declaration agrees.
+  final String? notice;
+  /// ProbedAt is when the answer was read.
+  final String? probedAt;
+
+  factory ForgeProbe.fromJson(Map<String, dynamic> json) {
+    return ForgeProbe(
+      product: json['product'] as String?,
+      version: json['version'] as String?,
+      operations: _listOrNull(
+        json['operations'],
+        (value) => value as String,
+      ),
+      source: json['source'] as String?,
+      notice: json['notice'] as String?,
+      probedAt: json['probedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (product != null) {
+      json['product'] = product;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    if (operations != null) {
+      json['operations'] = operations!;
+    }
+    if (source != null) {
+      json['source'] = source;
+    }
+    if (notice != null) {
+      json['notice'] = notice;
+    }
+    if (probedAt != null) {
+      json['probedAt'] = probedAt;
+    }
+    return json;
+  }
+}
+
 /// Repo is one registered repository: GET /api/repos' row and POST /api/repos'
 /// body (web/bridge/workspace.go).
 class Repo {
@@ -3069,6 +3138,7 @@ class Repo {
     this.watchLabel,
     this.lastPolled,
     this.lastPollErr,
+    this.probe,
   });
 
   final String id;
@@ -3076,7 +3146,10 @@ class Repo {
   final String? branch;
   final String? credRef;
   final String ownerID;
-  /// Forge names the hosting provider's API family: github or gitea.
+  /// Forge names the hosting provider's API family: github, gitea or
+  /// forgejo. Gitea and Forgejo share one implementation of the API they
+  /// have in common and each is its own kind, because the instances
+  /// diverge (design F6).
   final String? forge;
   /// APIBase overrides the API root for a self-hosted instance.
   final String? apiBase;
@@ -3087,6 +3160,10 @@ class Repo {
   /// LastPolled and LastPollErr are what the poller last did.
   final String? lastPolled;
   final String? lastPollErr;
+  /// Probe is what the last probe of the instance recorded: the product it
+  /// reports, its version and which operations its API offers (design F7).
+  /// It is read-only on the wire.
+  final ForgeProbe? probe;
 
   factory Repo.fromJson(Map<String, dynamic> json) {
     return Repo(
@@ -3101,6 +3178,10 @@ class Repo {
       watchLabel: json['watchLabel'] as String?,
       lastPolled: json['lastPolled'] as String?,
       lastPollErr: json['lastPollErr'] as String?,
+      probe: _objectOrNull(
+        json['probe'],
+        ForgeProbe.fromJson,
+      ),
     );
   }
 
@@ -3132,6 +3213,9 @@ class Repo {
     }
     if (lastPollErr != null) {
       json['lastPollErr'] = lastPollErr;
+    }
+    if (probe != null) {
+      json['probe'] = probe!.toJson();
     }
     return json;
   }

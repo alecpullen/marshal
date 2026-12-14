@@ -16,7 +16,7 @@ need them:
 | --- | --- | --- | --- |
 | 1. A forge-neutral factory | The factory asks a forge what it can do instead of requiring GitHub, and a shared behaviour suite says what every factory forge must do. | — | Done |
 | 2. The Gitea factory forge | A Gitea repository runs the whole factory lifecycle: draft, CI with logs, ready, retarget, merge. | 1 | Implemented; live check (task 6) outstanding |
-| 3. The Forgejo factory forge | Forgejo is its own forge kind, with a capability probe that adapts to the instance in front of it, customized ones included. | 2 | |
+| 3. The Forgejo factory forge | Forgejo is its own forge kind, with a capability probe that adapts to the instance in front of it, customized ones included. | 2 | Done |
 | 4. Live forge conformance | The behaviour suite runs against real Gitea and Forgejo servers in CI, and against a named instance on demand. | 2, 3 | |
 | 5. Gitea and Forgejo in the Studio | A person connects a Gitea or Forgejo repository to the factory from the Studio, and nothing there says GitHub when it means "the forge". | 1 | |
 
@@ -170,7 +170,9 @@ guard answers with, and a message naming a moved head — is a refusal; a 5xx or
 a dropped connection is settled by reading the pull request's merged state, and
 nothing else counts as proof.
 
-### F6. Forgejo is its own kind
+### F6. Forgejo is its own kind — done
+
+Plan 3 implemented this decision.
 
 - Repositories declare `forgejo` or `gitea`.
 - The two share one implementation of the API they have in common, and
@@ -179,7 +181,23 @@ nothing else counts as proof.
   working for what it did before. The factory's preflight tells the person to
   declare it `forgejo` once it detects that.
 
-### F7. Probing the instance
+What shipped: `forgejo` is accepted wherever `gitea` is — registration,
+`ForgeFor`, the discovery probe and the preview probe. One Gitea-family
+implementation serves both (`web/bridge/forge_gitea.go`), and the endpoints the
+two products shape differently live in the Forgejo part
+(`web/bridge/forge_forgejo.go`): a run names its head `commit_sha` rather than
+`head_sha`, a run's jobs are a bare array rather than a counted wrapper, and a
+job reports `status` rather than `conclusion`. The shared code reads neither of
+those as a guess — each product's own reader normalises into one shape.
+
+The mismatch is a notice, never a refusal: the probe records the product the
+instance reports, and when that disagrees with the declaration the record (and
+the preflight's log line) says which kind to declare. The declaration itself is
+left alone for the person to correct.
+
+### F7. Probing the instance — done
+
+Plan 3 implemented this decision.
 
 - At preflight, and again when a repository is registered or edited, the
   forge reads the instance's version and API description (`swagger.v1.json`).
@@ -193,6 +211,46 @@ nothing else counts as proof.
   lacks.
 - This is how a customized instance, NearArc's included, is met: the factory
   adapts to its API without an allowlist of versions.
+
+What shipped (`web/bridge/forge_probe.go`): the probe reads
+`/api/forgejo/v1/version` to learn the product — Forgejo answers it and Gitea
+answers 404 — and `/swagger.v1.json` for what the instance offers. **The
+description decides, not the version**: an operation it lists is present, an
+operation it does not list is absent with the description's own reason, and a
+version number is reported only because a person wants to see it.
+
+Only that 404 names a product. Any other answer on the version endpoint — a
+401, a 500, a proxy's page, a body with no version in it — leaves the product
+unrecorded rather than calling the instance Gitea, and the declared kind decides
+which shapes to read. That keeps a Forgejo whose version endpoint is briefly
+broken from being read with Gitea's Actions shapes or told to declare itself
+`gitea`.
+
+An instance that serves no description is probed by trying the read-only
+endpoints instead: an endpoint that answers is present and a 404 is absent.
+Only reads are tried, so a write — a merge, a branch delete, a retarget —
+cannot be probed without changing something; the probe therefore never reports
+absent what it did not observe absent, and a refusal is never made on a guess.
+That rule covers a read the instance refused as well: a 401 or a 403 on the
+Actions endpoints leaves CI logs claimed and records no reason, so an expired
+token degrades one check at use instead of stripping a capability from the
+record.
+
+The answer is cached for ten minutes per repository, credential and api base,
+and recorded on the repository as product, version and the operations present,
+which is read-only on the wire. The capability report plan 1 asks for *is* this
+probe's result, so a required operation the instance lacks is refused at
+preflight naming it, and the reason is the instance's own words. The record is
+written on its own (`Workspace.PutRepoProbe`), so a probe that answers long
+after its caller read the repository cannot revert the poller's bookkeeping on
+the same record.
+
+A probe whose reads all failed is an error, not an answer: it is not cached, the
+repository keeps the previous record in place, and the family's capabilities
+stay claimed. An instance whose description cannot be read keeps the same
+behaviour: the probe refines what a forge may do, and it never turns a temporary
+outage into a refusal — or into a repository whose recorded forge changed under
+it because a proxy was in the way.
 
 ### F8. One behaviour suite for every factory forge — done
 

@@ -194,6 +194,13 @@ func ForgeFor(r Repo, c *http.Client) (Forge, error) {
 		return newGitHubForge(c), nil
 	case "gitea":
 		return newGiteaForge(c), nil
+	case "forgejo":
+		// Forgejo forked from Gitea and keeps the /api/v1 shape, so the two
+		// share one implementation of what they have in common. The kinds are
+		// still separate, because the instances diverge — most of all in
+		// Actions — and the probe of the instance is what decides which of
+		// those operations exist here (design F6, F7).
+		return newForgejoForge(c), nil
 	default:
 		return nil, errNoForge
 	}

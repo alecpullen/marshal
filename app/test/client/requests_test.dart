@@ -52,7 +52,8 @@ void main() {
       encoded,
       reason:
           'the client\'s requests moved. Regenerate the record with '
-          'UPDATE_STUDIO_REQUESTS=1 flutter test test/client/requests_test.dart '
+          'UPDATE_STUDIO_REQUESTS=1 flutter test '
+          'test/client/requests_test.dart '
           'and read the diff: every changed line is a route the bridge must '
           'still accept.',
     );
@@ -121,19 +122,26 @@ void main() {
     for (final claim in clientCalls.entries.where(
       (entry) => entry.value.startsWith('live/'),
     )) {
-      final file = File('test/${claim.value}');
+      // `live/factory_test.dart`, or `live/factory_test.dart ·
+      // FactoryStore.approve` for a method no live file names: the app's own
+      // store builds that request, so the file builds the store and the store
+      // calls the method.
+      final parts = claim.value.split(' · ');
+      final path = parts.first;
+      final via = parts.length > 1 ? parts[1] : null;
+      final file = File('test/$path');
       if (!file.existsSync()) {
-        broken.add('${claim.key}: test/${claim.value} does not exist');
+        broken.add('${claim.key}: test/$path does not exist');
         continue;
       }
+      final source = file.readAsStringSync();
       // A method named in a call, or handed to the app's own model as the
       // function it calls through (`create: live.client.createWorkingDraft`).
       // Both make the request: routing a write through DraftsModel is how the
       // app sends it, so a file that does that has not stopped covering it.
-      if (!RegExp('\\.${claim.key}\\s*[,(]')
-          .hasMatch(file.readAsStringSync())) {
-        broken.add('${claim.key}: test/${claim.value} never calls it');
-      }
+      if (RegExp('\\.${claim.key}\\s*[,(]').hasMatch(source)) continue;
+      if (via != null && _sendsThrough(source, via, claim.key)) continue;
+      broken.add('${claim.key}: test/$path never calls it');
     }
     expect(
       broken,
@@ -174,6 +182,34 @@ void main() {
 
 /// The record's path, relative to the app directory `flutter test` runs in.
 const requestsFile = '../web/bridge/testdata/studio_requests.json';
+
+/// Whether [source] sends [method] through [api] — `FactoryStore.approve` —
+/// which is how the app sends a factory command: no screen names the client
+/// method, because the store builds the request. The file has to build the
+/// API, and the API has to declare the member and call the method, so a claim
+/// written this way still names code the app runs.
+bool _sendsThrough(String source, String api, String method) {
+  final parts = api.split('.');
+  if (parts.length != 2) return false;
+  final owner = parts[0];
+  final member = parts[1];
+  if (!source.contains('$owner(')) return false;
+  final declaration = _sourceOfClass(owner);
+  if (declaration == null) return false;
+  if (!RegExp('\\b$member\\(').hasMatch(declaration)) return false;
+  return RegExp('\\.$method\\s*[,(]').hasMatch(declaration);
+}
+
+/// The `lib/src` source that declares `class [name]`, or null.
+String? _sourceOfClass(String name) {
+  final declared = RegExp('class $name\\b');
+  for (final entity in Directory('lib/src').listSync(recursive: true)) {
+    if (entity is! File || !entity.path.endsWith('.dart')) continue;
+    final text = entity.readAsStringSync();
+    if (declared.hasMatch(text)) return text;
+  }
+  return null;
+}
 
 /// A transport that keeps every request and answers a status no route uses,
 /// so a call stops before it decodes and the record is all the test needs.

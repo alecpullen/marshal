@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/drafts_model.dart';
+import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
@@ -10,16 +11,23 @@ import 'live_bridge.dart';
 /// The factory, its working drafts and the runs list, against the bridge
 /// `TestStudioAgainstTheBridge` serves.
 ///
-/// The create request is built by the Studio's own [HandoffModel], never by
-/// hand: a hand-written body tests what this file believes the wire is, which
-/// is the mistake the factory-ready fix was about (`{"model"}` sent where the
-/// bridge reads a profile, and a JSON null where a route was expected).
+/// Every request is built by the Studio's own model, never by hand: a
+/// hand-written body tests what this file believes the wire is, which is the
+/// mistake the factory-ready fix was about (`{"model"}` sent where the bridge
+/// reads a profile, and a JSON null where a route was expected). The review is
+/// [HandoffModel]'s, the drafts are [DraftsModel]'s, and a command is
+/// [FactoryStore]'s — which is the only place in the app a `FactoryCommand` is
+/// built.
 void main() {
   final live = liveBridge();
   final skip = live == null
       ? 'the live bridge is not running: run '
-            'MARSHAL_STUDIO_LIVE=1 go test ./web/bridge -run TestStudioAgainstTheBridge'
+            'MARSHAL_STUDIO_LIVE=1 go test ./web/bridge -run '
+            'TestStudioAgainstTheBridge'
       : null;
+
+  /// The host the Studio's fleet gives the daemon it is talking to.
+  const host = 'studio';
 
   /// The host's choices for the seeded project: its repository, and the model
   /// the fixture's configuration names.
@@ -67,6 +75,45 @@ void main() {
     return model;
   }
 
+  /// The factory list the Studio's screens run (F6 decision 14), over the live
+  /// bridge: a command sent through it names what a person decided, and the
+  /// store builds the wire payload — its own request id, and the version the
+  /// list gave the item. Sending one from here is how the studio's own request
+  /// is what reaches the bridge.
+  ///
+  /// It is the app's only `FactoryCommand` builder: the generated type is
+  /// constructed nowhere in `lib/` but inside the store, so a command written
+  /// out here would be a payload the Studio never sends.
+  Future<FactoryStore> studio(LiveBridge live, String itemID) async {
+    final registry = HostRegistry(
+      discovery: () async => [
+        HostSpec(name: host, kind: HostKind.local, client: live.client),
+      ],
+    );
+    final store = FactoryStore(registry);
+    addTearDown(() {
+      store.dispose();
+      registry.dispose();
+    });
+    await registry.discover();
+    // A screen starts the store and lets it poll; here one read is asked for,
+    // so each command below sends the version the list held when it was read,
+    // not one a poll refreshed in between. It is asked rather than waited for
+    // because a store nobody started schedules no reads at all.
+    for (var i = 0; i < 250 && store.byId(host, itemID) == null; i++) {
+      await store.refresh();
+      if (store.byId(host, itemID) != null) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(
+      store.byId(host, itemID),
+      isNotNull,
+      reason: 'the factory list never offered the item the bridge holds',
+    );
+    store.stop();
+    return store;
+  }
+
   group('factory', () {
     test('createFactoryItem posts the review and reads it back', () async {
       final model = review(live!.project);
@@ -90,34 +137,6 @@ void main() {
       expect(read.draft.config.repoID, 'alpha');
     }, skip: skip);
 
-    test('factoryCommand discards the item it names', () async {
-      final model = review(live!.project);
-      final item = await live.client.createFactoryItem(model.draft);
-      final discarded = await live.client.factoryCommand(
-        item.id,
-        FactoryCommand(
-          requestID: 'live-discard',
-          kind: 'discard',
-          decisionID: '',
-          answer: '',
-          reason: 'the live suite discards this draft',
-          expectedVersion: item.version,
-          additionalRounds: 0,
-          implementerRouting: null,
-          reviewerRouting: null,
-          confirmPreviousWorkerStopped: false,
-        ),
-      );
-      expect(
-        discarded.state,
-        'discarded',
-        reason: 'a discard left the item in ${discarded.state}',
-      );
-      final read = await live.client.factoryItem(item.id);
-      expect(read.state, 'discarded');
-      expect(read.version, greaterThan(item.version));
-    }, skip: skip);
-
     test('factoryItem reads the draft the fixture stored', () async {
       final read = await live!.client.factoryItem(live.factoryItem);
       expect(read.id, live.factoryItem);
@@ -136,26 +155,9 @@ void main() {
     test('factoryCommand approves the item, freezing its settings', () async {
       final model = review(live!.project);
       final item = await live.client.createFactoryItem(model.draft);
-      final approved = await live.client.factoryCommand(
-        item.id,
-        FactoryCommand(
-          requestID: 'live-approve',
-          kind: 'approve',
-          decisionID: '',
-          answer: '',
-          reason: '',
-          expectedVersion: item.version,
-          additionalRounds: 0,
-          implementerRouting: null,
-          reviewerRouting: null,
-          confirmPreviousWorkerStopped: false,
-          // The version the review displayed, which an approval echoes back: a
-          // settings change between review and approval is a conflict.
-          settingsVersion: await live.client.factorySettingsVersion(
-            live.project,
-          ),
-        ),
-      );
+      // The card approves what the list shows, through the store that sent it.
+      final store = await studio(live, item.id);
+      final approved = await store.approve(host, item.id);
       expect(
         approved.state,
         isNot('draft'),
@@ -183,6 +185,31 @@ void main() {
         reason: 'an approval that froze no reviewer settings',
       );
       expect(read.approvedAt, isNotNull);
+    }, skip: skip);
+
+    test('a command the item moved past is refused, and reads it', () async {
+      final model = review(live!.project);
+      final item = await live.client.createFactoryItem(model.draft);
+      // Two screens on one item: the first read the list before the second
+      // approved it, so its version is one behind when it sends its own
+      // approval. That is the 409 the store turns into words on the card, and
+      // the item it then shows is the one the bridge has.
+      final stale = await studio(live, item.id);
+      final fresh = await studio(live, item.id);
+      await fresh.approve(host, item.id);
+
+      final answered = await stale.approve(host, item.id);
+      expect(
+        answered.version,
+        greaterThan(item.version),
+        reason: 'a refused command did not leave the item as the bridge has it',
+      );
+      expect(
+        stale.conflictOf(host, item.id),
+        isNotNull,
+        reason:
+            'a stale command recorded no conflict, so the card says nothing',
+      );
     }, skip: skip);
 
     // The drafts editor the composer runs, over the live bridge: every request

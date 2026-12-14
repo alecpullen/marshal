@@ -1683,14 +1683,90 @@ List<PlanReading> _planReadings() => [
 PlanUsageModel _plans() =>
     PlanUsageModel.fixture(readings: _planReadings(), now: () => shellNow);
 
-/// The windows at or above 90%, as the Overview warns about them (decision 4):
-/// Codex's five-hour window, and the legacy plan's session window once it is
-/// spent. Two warnings, because two different providers are close to a limit.
+/// The windows at or above 90%, as the Overview warns about them (decision 4).
+/// One, out of the fixture's three readers: Codex's five-hour window at 94% —
+/// the legacy plan's session window sits at 72 and reports no warning.
 List<PlanWarning> _planWarnings() => [
   for (final reading in _plans().readings)
     for (final window in reading.nearLimit)
       PlanWarning(reading: reading, window: window),
 ];
+
+/// The readings at the edges decision 2 names, for the screen cases that draw
+/// them: one old enough to be stale, one whose last attempt failed while its
+/// numbers stand, a provider that reports nothing at all (which draws nothing),
+/// and a plan name long enough to test the header's pill where it is narrowest.
+///
+/// [stale] is false for the state cases: a stale marker is a `StateMessage` of
+/// its own, and states_test allows a case to show only the state it is
+/// registered for. The stale rendering is drawn by the `ready` case, which is
+/// the one every gauntlet pumps first.
+PlanUsageModel _edgePlans({bool stale = true}) => PlanUsageModel.fixture(
+  readings: [
+    PlanReading(
+      host: 'local',
+      provider: 'ollama-cloud',
+      windows: [
+        PlanWindow(
+          label: '5 hours',
+          used: .72,
+          resetAt: shellNow.add(const Duration(hours: 2)),
+        ),
+      ],
+      // Twelve minutes: past the ten the design marks a reading stale at.
+      observedAt: shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
+      source: 'poll',
+    ),
+    PlanReading(
+      host: 'local',
+      provider: 'chatgpt',
+      plan: 'plus',
+      windows: [
+        PlanWindow(
+          label: '5 hours',
+          used: .94,
+          resetAt: shellNow.add(const Duration(minutes: 41)),
+        ),
+      ],
+      observedAt: shellNow.subtract(const Duration(minutes: 2)),
+      source: 'response',
+      error:
+          'the balance endpoint answered 429: you have reached your session '
+          'usage limit',
+    ),
+    // A provider the bridge names and reports nothing about, and which the
+    // local host has a row for: it must draw no meter at all.
+    PlanReading(
+      host: 'local',
+      provider: 'local',
+      observedAt: shellNow.subtract(const Duration(minutes: 1)),
+      source: 'poll',
+    ),
+    PlanReading(
+      host: 'local',
+      provider: 'ollama-cloud-pro',
+      plan: 'a plan name long enough that it has to be cut where it is drawn',
+      windows: [
+        PlanWindow(
+          label: 'month',
+          used: .34,
+          resetAt: shellNow.add(const Duration(days: 19)),
+        ),
+      ],
+      balances: [
+        PlanBalance(
+          label: 'included',
+          remaining: 66,
+          allowance: 100,
+          currency: 'USD',
+        ),
+      ],
+      observedAt: shellNow.subtract(const Duration(minutes: 3)),
+      source: 'poll',
+    ),
+  ],
+  now: () => shellNow,
+);
 
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
@@ -1698,11 +1774,7 @@ List<PlanWarning> _planWarnings() => [
 /// [plans] is the subscription-plan readings the Connections and Usage
 /// sections draw (subscription usage design U5): null is a build with no plan
 /// reader, which must draw no meter at all.
-Widget _settings({
-  int section = 0,
-  StateKind? state,
-  PlanUsageModel? plans,
-}) {
+Widget _settings({int section = 0, StateKind? state, PlanUsageModel? plans}) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
     [
@@ -2016,12 +2088,8 @@ Widget _settings({
           SecretsSection(model: secrets, state: state),
       SettingsSectionKind.network: (state) =>
           NetworkSection(model: network, state: state),
-      SettingsSectionKind.usage: (state) => UsageSection(
-        model: usage,
-        state: state,
-        host: 'local',
-        plans: plans,
-      ),
+      SettingsSectionKind.usage: (state) =>
+          UsageSection(model: usage, state: state, host: 'local', plans: plans),
       SettingsSectionKind.notifications: (state) =>
           NotificationsSection(model: notifications, state: state),
       SettingsSectionKind.access: (state) =>
@@ -2750,6 +2818,22 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 2, state: kind, plans: _plans()),
+    },
+  ),
+  // The same readers at the three edges decision 2 names (plan task 2): a
+  // reading old enough to be stale, one whose last attempt failed while its
+  // numbers stand, a provider that reports nothing, and a plan name long enough
+  // to test the pillar the header draws it in where the window is narrowest.
+  ScreenCase(
+    name: 'settings · connections · plans · stale and failed',
+    ready: () => _settings(section: 2, plans: _edgePlans()),
+    states: {
+      // The state cases carry the same readings but no stale one: a stale
+      // marker is its own `StateMessage`, and a state case may show only the
+      // state it is registered for.
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 2, state: kind, plans: _edgePlans(stale: false)),
     },
   ),
   ScreenCase(

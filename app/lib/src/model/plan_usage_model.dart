@@ -266,14 +266,22 @@ class PlanUsageModel extends ChangeNotifier {
   /// Every reading held, host by host, provider by provider.
   List<PlanReading> get readings => [
     for (final host in hosts)
-      for (final reading in _holdings[host]!) reading.withError(_failures[host]),
+      for (final reading in _holdings[host]!) _asDrawn(host, reading),
   ];
 
   /// What is held for [host], in the bridge's provider order.
   List<PlanReading> on(String host) => [
     for (final reading in _holdings[host] ?? const <PlanReading>[])
-      reading.withError(_failures[host]),
+      _asDrawn(host, reading),
   ];
+
+  /// [reading] as a screen draws it: with the failure that stops this host
+  /// being read when there is one, and otherwise with the bridge's own sentence
+  /// beside it — the last attempt at that one provider failing while its last
+  /// good numbers stand (decision 2). A host that answered keeps each
+  /// provider's error; a host that did not answer speaks for all of them.
+  PlanReading _asDrawn(String host, PlanReading reading) =>
+      reading.withError(_failures[host] ?? reading.error);
 
   /// One provider's reading on one host, or null when nothing reports for it.
   PlanReading? forProvider(String host, String provider) {
@@ -323,7 +331,11 @@ class PlanUsageModel extends ChangeNotifier {
     if (clientFor == null || !scope.any((host) => clientFor(host) != null)) {
       return;
     }
-    _poll = Timer.periodic(pollEvery, (_) => unawaited(refresh()));
+    // A read that is still outstanding is the answer this tick would ask for:
+    // a host slower than a minute is read once, not twice over.
+    _poll = Timer.periodic(pollEvery, (_) {
+      if (!_loading) unawaited(refresh());
+    });
     unawaited(refresh());
   }
 
@@ -334,7 +346,13 @@ class PlanUsageModel extends ChangeNotifier {
     final clientFor = _clientFor;
     if (_disposed || hosts.isEmpty || clientFor == null) return;
     _loading = true;
-    notifyListeners();
+    // Announcing the read must not land inside the frame that mounted the view
+    // asking for it: the shell rebuilds on this model as well, and a rebuild
+    // asked for while widgets are being built is refused. One microtask later
+    // the frame is over.
+    scheduleMicrotask(() {
+      if (!_disposed) notifyListeners();
+    });
     final answers = await Future.wait([
       for (final host in hosts) _read(clientFor(host), host),
     ]);
@@ -368,8 +386,7 @@ class PlanUsageModel extends ChangeNotifier {
   /// to draw is left out: the Studio draws no meter it did not read.
   List<PlanReading> _readingsOf(String host, ProviderUsageList answer) => [
     for (final provider in answer.providers)
-      if (_readingOf(host, provider) case final reading
-          when reading.reports)
+      if (_readingOf(host, provider) case final reading when reading.reports)
         reading,
   ];
 

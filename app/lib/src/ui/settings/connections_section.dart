@@ -78,7 +78,14 @@ class ConnectionsSection extends StatelessWidget {
         if (attention > 0) _AttentionNote(attention),
         if (plans != null && host != null) ...[
           if (attention > 0) const SizedBox(height: Space.s16),
-          _Plans(plans: plans!, host: host!),
+          _Plans(
+            plans: plans!,
+            host: host!,
+            providers: [
+              for (final connection in model.items)
+                if (connection.isProvider) connection,
+            ],
+          ),
         ],
       ],
       row: (connection, onTap) => RowItem(
@@ -129,21 +136,36 @@ class ConnectionsSection extends StatelessWidget {
 /// design decision 2): one card per provider that reports usage, with a meter
 /// per window and a line per balance, above the connections they belong to.
 ///
+/// The cards follow the section's own provider order, so scanning the group is
+/// scanning the rows below it. A reading whose provider has no row here — the
+/// config could not be read, or the provider has since been renamed — is still
+/// what this host reports, so it is drawn after them rather than dropped.
+///
 /// A provider that reports nothing draws nothing, so a host with no plan reader
 /// shows no group at all rather than an empty meter.
 class _Plans extends StatelessWidget {
-  const _Plans({required this.plans, required this.host});
+  const _Plans({
+    required this.plans,
+    required this.host,
+    required this.providers,
+  });
 
   final PlanUsageModel plans;
   final String host;
 
+  /// The providers the section lists, in the order its rows read them.
+  final List<Connection> providers;
+
   @override
   Widget build(BuildContext context) {
-    return PlanUsagePlans(
-      readings: plans.on(host),
-      now: plans.now,
-      title: 'Plans',
-    );
+    final held = {
+      for (final reading in plans.on(host)) reading.provider: reading,
+    };
+    final ordered = <PlanReading>[
+      for (final provider in providers) ?held.remove(provider.id),
+      ...held.values,
+    ];
+    return PlanUsagePlans(readings: ordered, now: plans.now, title: 'Plans');
   }
 }
 

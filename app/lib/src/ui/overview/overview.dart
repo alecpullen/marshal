@@ -251,11 +251,7 @@ class Overview extends StatelessWidget {
         onOpen: select == null
             ? null
             : (host) => select(
-                Place(
-                  PlaceKind.settings,
-                  host: host,
-                  section: 'connections',
-                ),
+                Place(PlaceKind.settings, host: host, section: 'connections'),
               ),
       ),
       const SizedBox(height: Space.s24),

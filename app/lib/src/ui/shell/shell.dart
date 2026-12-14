@@ -1572,6 +1572,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         if (widget.pulls != null) widget.pulls!,
         if (_place.kind == PlaceKind.overview && widget.signals != null)
           widget.signals!,
+        // The Overview's warnings are read out of the plan readings, and the
+        // readings arrive after the first build: without this the place would
+        // draw the list it was built with and never see a warning appear or
+        // clear (subscription usage design decision 4).
+        if (_place.kind == PlaceKind.overview && widget.plans != null)
+          widget.plans!,
       ]),
       builder: (context, _) {
         final store = widget.store;

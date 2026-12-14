@@ -86,28 +86,24 @@ class PlanUsageCard extends StatelessWidget {
     final stale = reading.staleAt(now);
     final age = stale ? null : planAgeWords(reading, now);
     final observed = reading.observedAt;
-    final lines = [
-      for (final balance in reading.balances) balance.words,
-    ];
+    final lines = [for (final balance in reading.balances) balance.words];
     return Box(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  reading.provider,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.bodyStrong,
-                ),
-              ),
-              const SizedBox(width: Space.s8),
-              if (reading.plan case final plan? when plan.isNotEmpty)
-                Pill(plan),
-            ],
+          Text(
+            reading.provider,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.bodyStrong,
           ),
+          // The plan a provider names for itself may be any length: it takes a
+          // line of its own, so a long one is cut where the card is narrow
+          // instead of squeezing the provider out of the header.
+          if (reading.plan case final plan? when plan.isNotEmpty) ...[
+            const SizedBox(height: Space.s4),
+            Align(alignment: Alignment.centerLeft, child: Pill(plan)),
+          ],
           if (showHost) ...[
             const SizedBox(height: Space.s2),
             Text(reading.host, style: e.small.tint(e.muted)),
@@ -134,10 +130,7 @@ class PlanUsageCard extends StatelessWidget {
           ],
           if (reading.error case final sentence? when sentence.isNotEmpty) ...[
             const SizedBox(height: Space.s8),
-            Text(
-              'The last read failed: $sentence',
-              style: e.small.tint(e.err),
-            ),
+            Text('The last read failed: $sentence', style: e.small.tint(e.err)),
           ],
         ],
       ),
@@ -176,17 +169,10 @@ class PlanUsagePlans extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (title != null) ...[
-          Label(title),
-          const SizedBox(height: Space.s8),
-        ],
+        if (title != null) ...[Label(title), const SizedBox(height: Space.s8)],
         for (var i = 0; i < shown.length; i++) ...[
           if (i > 0) const SizedBox(height: Space.s8),
-          PlanUsageCard(
-            reading: shown[i],
-            now: now,
-            showHost: showHost,
-          ),
+          PlanUsageCard(reading: shown[i], now: now, showHost: showHost),
         ],
       ],
     );

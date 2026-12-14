@@ -4,6 +4,7 @@ import 'package:flutter/services.dart'
     show LogicalKeyboardKey, SystemChannels, TextInputAction;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/host.dart'
     show HostKind, HostReach, HostRegistry;
 import 'package:marshal_app/src/model/fleet_store.dart'
@@ -26,6 +27,7 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/plan_usage_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart'
     show FleetAudit, FleetUsage, HostReading;
 import 'package:marshal_app/src/model/selection.dart'
@@ -122,6 +124,25 @@ class _DeadTransport implements Transport {
   @override
   Stream<String> lines(Request request) =>
       throw StateError('the shell test does not open streams');
+}
+
+/// The plan readings as a transport: `GET /api/models/usage` answers with one
+/// provider's week window, inside the plan until [hot] is set and at 94% after.
+class _UsageTransport implements Transport {
+  bool hot = false;
+
+  @override
+  Future<Response> send(Request request) async => Response(
+    status: 200,
+    body:
+        '{"providers":[{"provider":"chatgpt","plan":"plus",'
+        '"windows":[{"label":"week","used":${hot ? 0.94 : 0.4}}],'
+        '"observedAt":"2026-12-13T08:00:00Z","source":"response",'
+        '"ageSeconds":30}]}',
+  );
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
 }
 
 /// Lets the Studio's real round trips run: a pump advances the widget-side
@@ -1143,6 +1164,72 @@ void main() {
       matching: find.byIcon(Glyphs.plus),
     );
     expect(right(plus('New')), right(plus('Add a project')));
+  });
+
+  testWidgets('the Overview draws a plan warning when its reading arrives', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final started = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+        ),
+      ], now: DateTime.utc(2026, 11, 17, 12)),
+    );
+    final fixture = started!;
+    await tester.runAsync(() => fixture.refresh());
+    final asks = InboxModel(fixture.store, client: fixture.clientFor);
+    addTearDown(asks.dispose);
+
+    // The readings the fake bridge does not serve: one provider's week window,
+    // inside the plan at first and at 94% after.
+    final usage = _UsageTransport();
+    final plans = PlanUsageModel(
+      (_) => BridgeClient(usage),
+      now: () => DateTime.utc(2026, 12, 13, 8),
+    );
+    addTearDown(plans.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: asks,
+          plans: plans,
+          initialPlace: const Place.overview(),
+        ),
+      ),
+    );
+    await settle(tester);
+
+    expect(
+      tester.widget<Overview>(find.byType(Overview)).planWarnings,
+      isEmpty,
+      reason: 'a window well inside the plan warns about nothing',
+    );
+
+    // The reading the Overview warned about arrives after the place is drawn:
+    // no navigation and no other store's event may be needed to see it.
+    usage.hot = true;
+    await tester.runAsync(() => plans.refresh());
+    await tester.pump();
+
+    final warnings = tester
+        .widget<Overview>(find.byType(Overview))
+        .planWarnings;
+    expect(warnings, hasLength(1));
+    expect(warnings.single.window.label, 'week');
+    expect(
+      find.text('chatgpt is at 94% of its week window on local'),
+      findsOneWidget,
+    );
   });
 
   testWidgets(

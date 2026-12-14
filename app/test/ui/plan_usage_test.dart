@@ -169,6 +169,9 @@ void main() {
       expect(find.text('ollama-cloud'), findsOneWidget);
       expect(find.text('no-reader'), findsNothing);
       expect(find.byType(Meter), findsOneWidget);
+      // The group is labelled for what it is: a host with no reader draws no
+      // label at all, so the label's presence is worth pinning too.
+      expect(find.text('PLANS'), findsOneWidget);
     });
 
     testWidgets('it is absent when nothing reports', (tester) async {
@@ -208,7 +211,9 @@ void main() {
   });
 
   group('the Overview warning', () {
-    testWidgets('it names the provider, the host and the reset', (tester) async {
+    testWidgets('it names the provider, the host and the reset', (
+      tester,
+    ) async {
       await pump(
         tester,
         PlanUsageWarnings(
@@ -255,11 +260,10 @@ void main() {
       expect(opened, 'studio');
     });
 
-    testWidgets('it says nothing when no window is near a limit', (tester) async {
-      await pump(
-        tester,
-        PlanUsageWarnings(warnings: const [], now: now),
-      );
+    testWidgets('it says nothing when no window is near a limit', (
+      tester,
+    ) async {
+      await pump(tester, PlanUsageWarnings(warnings: const [], now: now));
 
       expect(find.text('Open Connections'), findsNothing);
     });

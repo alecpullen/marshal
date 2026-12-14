@@ -45,8 +45,7 @@ class UsageSection extends StatelessWidget {
       readOnly: true,
       emptyMessage: 'No spend has been recorded yet.',
       header: [
-        if (plans != null && host != null)
-          _Plans(plans: plans, host: host),
+        if (plans != null && host != null) _Plans(plans: plans, host: host),
         _SeriesChart(model: model),
       ],
       row: (row, onTap) => RowItem(

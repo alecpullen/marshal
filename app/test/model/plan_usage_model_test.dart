@@ -60,7 +60,7 @@ void main() {
   PlanUsageModel modelOn(
     _Scripted transport, {
     DateTime Function()? now,
-    Duration every = const Duration(minutes: 1),
+    Duration every = planUsageRefreshEvery,
   }) => PlanUsageModel(
     (_) => BridgeClient(transport),
     now: now ?? () => at,
@@ -130,6 +130,38 @@ void main() {
     expect(held.windows.single.used, .4, reason: 'the last good numbers stay');
     expect(held.error, 'the host did not answer');
   });
+
+  test(
+    'a provider\'s own error stays beside the numbers its host answers',
+    () async {
+      final transport = _Scripted(
+        usageBody([
+          providerBody(
+            windows: [
+              {'label': '5 hours', 'used': 0.99},
+            ],
+            // The bridge's sentence for the newest attempt at this provider
+            // failing, with the last reading that succeeded beside it.
+            error: 'the balance endpoint answered 429',
+          ),
+        ]),
+      );
+      final model = modelOn(transport);
+      addTearDown(model.dispose);
+
+      model.watch({'local'});
+      await pumpEventQueue();
+
+      // The host answered, so there is no host-level failure to speak for the
+      // reading: the provider's own sentence has to survive the read.
+      expect(
+        model.on('local').single.error,
+        'the balance endpoint answered 429',
+      );
+      expect(model.readings.single.error, 'the balance endpoint answered 429');
+      expect(model.on('local').single.windows.single.used, .99);
+    },
+  );
 
   test('windows at or above 90% are the warnings', () async {
     final transport = _Scripted(
@@ -207,8 +239,12 @@ void main() {
       usageBody([
         providerBody(
           balances: [
-            {'label': 'included', 'remaining': 72.5, 'allowance': 100,
-              'currency': 'USD'},
+            {
+              'label': 'included',
+              'remaining': 72.5,
+              'allowance': 100,
+              'currency': 'USD',
+            },
             {'label': 'purchased', 'remaining': 25, 'currency': 'USD'},
           ],
         ),
@@ -271,5 +307,45 @@ void main() {
       window.meterLabel(DateTime(2026, 12, 12, 9)),
       '5 hours · resets 13 Dec 14:00',
     );
+  });
+
+  test('an open view reads again on its own clock, and not twice at once', () async {
+    // The numbers decision 1 fixes: a minute between reads, ten before a
+    // reading is stale (U5).
+    expect(planUsageRefreshEvery, const Duration(minutes: 1));
+    expect(planUsageStaleAfter, const Duration(minutes: 10));
+
+    final transport = _Scripted(
+      usageBody([
+        providerBody(
+          windows: [
+            {'label': 'week', 'used': 0.3},
+          ],
+        ),
+      ]),
+    );
+    // A clock short enough to watch in a test: the same tick that reads once a
+    // minute in the Studio.
+    final model = modelOn(transport, every: const Duration(milliseconds: 20));
+    addTearDown(model.dispose);
+
+    model.watch({'local'});
+    await pumpEventQueue();
+    final first = transport.requests.length;
+    expect(first, 1);
+
+    await Future<void>.delayed(const Duration(milliseconds: 90));
+    expect(
+      transport.requests.length,
+      greaterThan(first + 1),
+      reason: 'an open view reads again each minute without being asked',
+    );
+
+    // Closing the view is what stops it.
+    model.stop();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    final stopped = transport.requests.length;
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(transport.requests.length, stopped);
   });
 }

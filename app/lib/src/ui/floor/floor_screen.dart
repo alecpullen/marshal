@@ -1034,18 +1034,12 @@ class _FloorScreenState extends State<FloorScreen> {
       groups: groups,
       grouping: widget.grouping,
       folded: folded,
-      onOpen: (row) => _selectOrder(
-        row.order,
-        openSheet: openSheet,
-        scrollToAsk: true,
-      ),
+      onOpen: (row) =>
+          _selectOrder(row.order, openSheet: openSheet, scrollToAsk: true),
       // The row's one action opens the item at its ask; it never answers from
       // the row (D3: the AskCard stays the only way an ask is shown).
-      onAct: (row) => _selectOrder(
-        row.order,
-        openSheet: openSheet,
-        scrollToAsk: true,
-      ),
+      onAct: (row) =>
+          _selectOrder(row.order, openSheet: openSheet, scrollToAsk: true),
       onGrouping: widget.onGrouping ?? (_) {},
       onToggleGroup: (key) => _toggleGroup(key, folded),
       // A floor showing more than one host names each row's, so two daemons
@@ -1332,11 +1326,11 @@ class _FloorScreenState extends State<FloorScreen> {
         child: Padding(
           padding: const EdgeInsets.all(Space.s16),
           child: StateMessage.empty(
-            message: departureWords(
-              code,
-              view.model.departed[target],
+            message: departureWords(code, view.model.departed[target]),
+            action: StateAction(
+              'Close',
+              onTap: () => Navigator.of(context).pop(),
             ),
-            action: StateAction('Close', onTap: () => Navigator.of(context).pop()),
           ),
         ),
       );

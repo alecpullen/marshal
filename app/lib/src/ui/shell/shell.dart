@@ -3163,7 +3163,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               // carries to it.
               onWorkerAsked: () =>
                   unawaited(queue?.refresh() ?? Future.value()),
-              readModels: () => retryModelChoices(widget.inbox.client(order.host)),
+              readModels: () =>
+                  retryModelChoices(widget.inbox.client(order.host)),
               steerWorker: (sessionId, text) =>
                   steerWorker(widget.inbox.client(order.host), sessionId, text),
               onAttachTui: _copyTuiCommand,

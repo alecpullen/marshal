@@ -2555,10 +2555,7 @@ void main() {
       () => messenger.setMockMethodCallHandler(SystemChannels.navigation, null),
     );
 
-    await _pumpQuietStudio(
-      tester,
-      startPage: const StartPlace(Place.floor()),
-    );
+    await _pumpQuietStudio(tester, startPage: const StartPlace(Place.floor()));
     calls.clear();
 
     await tester.tap(
@@ -2591,7 +2588,10 @@ void main() {
     );
     // The item a notification named is not on this host any more: one line
     // says so, and the Floor opens with nothing selected (D10).
-    expect(find.text('That work item is no longer on this host'), findsOneWidget);
+    expect(
+      find.text('That work item is no longer on this host'),
+      findsOneWidget,
+    );
     expect(find.byType(FloorItemView), findsNothing);
   });
 

@@ -119,7 +119,10 @@ class _GalleryState extends State<Gallery> {
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
         ..._section('SuggestionMenu', _suggestions()),
-        ..._section('Sheet', [Box(child: _sheet(context)), _fullHeightSheet(context)]),
+        ..._section('Sheet', [
+          Box(child: _sheet(context)),
+          _fullHeightSheet(context),
+        ]),
         ..._section('Tip', [_tip(e)]),
         ..._section('Factory Floor', _factoryFloor(e)),
         ..._section('SectionPage', [_sectionPage()]),
@@ -1749,9 +1752,8 @@ class _GalleryState extends State<Gallery> {
   /// phone's own height and tells the sheet that width through `MediaQuery`,
   /// which is what the sheet reads to decide it is narrow.
   Widget _fullHeightSheet(BuildContext context) => MediaQuery(
-    data: MediaQuery.of(
-      context,
-    ).copyWith(size: const Size(Layout.phone, Layout.narrow)),
+    data: MediaQuery.of(context)
+        .copyWith(size: const Size(Layout.phone, Layout.narrow)),
     child: const SizedBox(
       width: Layout.phone,
       height: Layout.narrow,

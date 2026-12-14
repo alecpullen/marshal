@@ -125,7 +125,10 @@ void main() {
     // A host and an id that need encoding stay one host and one id.
     final encoded = Place.floorWithItem('a b', 'x/y');
     expect(encoded.floorItem, (host: 'a b', id: 'x/y'));
-    expect(parsePlace(formatPlace(encoded)).floorItem, (host: 'a b', id: 'x/y'));
+    expect(parsePlace(formatPlace(encoded)).floorItem, (
+      host: 'a b',
+      id: 'x/y',
+    ));
   });
 
   test('an unknown query key is still dropped', () {

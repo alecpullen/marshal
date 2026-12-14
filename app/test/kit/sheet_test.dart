@@ -240,10 +240,7 @@ void main() {
         children: [for (var i = 0; i < 60; i++) Text('Ask line $i')],
       );
       await openFull(tester, body: body);
-      expect(
-        tester.widget<IconBtn>(find.byType(IconBtn)).tooltip,
-        'Close',
-      );
+      expect(tester.widget<IconBtn>(find.byType(IconBtn)).tooltip, 'Close');
       await tester.drag(find.text('Ask line 1'), const Offset(0, -400));
       await tester.pump();
       expect(tester.widget<IconBtn>(find.byType(IconBtn)).tooltip, 'Close');

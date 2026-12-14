@@ -91,12 +91,7 @@ void main() {
       pinned: false,
       twoColumns: twoColumns,
       timeline: timeline,
-      itemView: WorkItemView.of(
-        'strix',
-        target,
-        items: all,
-        now: now,
-      ),
+      itemView: WorkItemView.of('strix', target, items: all, now: now),
       onAnswer: onAnswer,
       onOpenItem: onOpenItem,
       onOpenFullPage: () {},
@@ -154,10 +149,9 @@ void main() {
     String? answered;
     await pumpKit(
       tester,
-      view(
-        [item(decision: question())],
-        onAnswer: (answer) async => answered = answer,
-      ),
+      view([
+        item(decision: question()),
+      ], onAnswer: (answer) async => answered = answer),
       width: 1000,
       height: 2000,
     );
@@ -173,12 +167,7 @@ void main() {
   testWidgets('the timeline section is absent until a timeline is read', (
     tester,
   ) async {
-    await pumpKit(
-      tester,
-      view([item()]),
-      width: 1000,
-      height: 2000,
-    );
+    await pumpKit(tester, view([item()]), width: 1000, height: 2000);
     // Nothing is drawn, not a placeholder: the read that fills it is plan 5's.
     expect(find.text('LAST 12 HOURS'), findsNothing);
     expect(find.byType(TimeTrack), findsNothing);

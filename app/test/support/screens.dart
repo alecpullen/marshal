@@ -6079,18 +6079,17 @@ Widget _floorWorkerAsk({required bool question, StateKind? state}) {
       lanes: 3,
       lostRecent: Duration.zero,
     ),
-    itemBuilder:
-        (
-          order, {
-          required status,
-          required pinned,
-          required twoColumns,
-          required scrollToAsk,
-          required showTitle,
-          required onOpenItem,
-          onTogglePin,
-          onClose,
-        }) => _workerAskPanelView(order, question: question),
+    itemBuilder: (
+      order, {
+      required status,
+      required pinned,
+      required twoColumns,
+      required scrollToAsk,
+      required showTitle,
+      required onOpenItem,
+      onTogglePin,
+      onClose,
+    }) => _workerAskPanelView(order, question: question),
     onRetry: () {},
     onNewWorkOrder: () {},
     onSelectOrder: (_, _) {},

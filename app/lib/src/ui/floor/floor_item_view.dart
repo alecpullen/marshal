@@ -58,18 +58,17 @@ const _stageLabels = ['Plan', 'Implement', 'Checks', 'Review', 'Ready'];
 /// The screen decides *where* an item opens — a modal, a pinned panel or the
 /// phone's sheet — and the host supplies the store and the commands, so the
 /// view itself takes no width decision and reaches for no model.
-typedef FloorItemWidgetBuilder =
-    Widget Function(
-      FloorOrderSummary order, {
-      required FloorWaitGroup status,
-      required bool pinned,
-      required bool twoColumns,
-      required bool scrollToAsk,
-      required bool showTitle,
-      required void Function(String host, String id)? onOpenItem,
-      VoidCallback? onTogglePin,
-      VoidCallback? onClose,
-    });
+typedef FloorItemWidgetBuilder = Widget Function(
+  FloorOrderSummary order, {
+  required FloorWaitGroup status,
+  required bool pinned,
+  required bool twoColumns,
+  required bool scrollToAsk,
+  required bool showTitle,
+  required void Function(String host, String id)? onOpenItem,
+  VoidCallback? onTogglePin,
+  VoidCallback? onClose,
+});
 
 /// One work item, drawn in the order floor-attention D5 sets: the ask first,
 /// then the stage, Now, the actions, the timeline, its needs and the latest
@@ -514,7 +513,9 @@ class _FloorItemViewState extends State<FloorItemView> {
               children: [
                 Dot(Status.needsYou, tooltip: 'Held'),
                 const SizedBox(width: Space.s8),
-                Expanded(child: Text('Held for an update', style: e.bodyStrong)),
+                Expanded(
+                  child: Text('Held for an update', style: e.bodyStrong),
+                ),
               ],
             ),
             const SizedBox(height: Space.s8),
@@ -546,9 +547,7 @@ class _FloorItemViewState extends State<FloorItemView> {
       if (widget.onOpenTranscript != null)
         sized(Btn('Open transcript', onTap: widget.onOpenTranscript)),
       if (widget.onOpenParkedTranscript != null)
-        sized(
-          Btn('Open transcript', onTap: widget.onOpenParkedTranscript),
-        ),
+        sized(Btn('Open transcript', onTap: widget.onOpenParkedTranscript)),
       if (widget.attachCommand != null && widget.onAttachTui != null)
         sized(
           TuiAttachBtn(
@@ -643,10 +642,7 @@ class _FloorItemViewState extends State<FloorItemView> {
         const SizedBox(height: Space.s4),
         Rows([
           for (final title in neededBy)
-            RowItem(
-              name: title,
-              description: 'It builds on this work item',
-            ),
+            RowItem(name: title, description: 'It builds on this work item'),
         ]),
         const SizedBox(height: Space.s16),
       ],
@@ -684,9 +680,7 @@ class _FloorItemViewState extends State<FloorItemView> {
                     age: entry.at == null
                         ? 'Unknown'
                         : relativeAge(entry.at!, widget.now),
-                    ageTip: entry.at == null
-                        ? null
-                        : exactTimeLabel(entry.at!),
+                    ageTip: entry.at == null ? null : exactTimeLabel(entry.at!),
                     detail: entry.detail,
                   ),
                 ),

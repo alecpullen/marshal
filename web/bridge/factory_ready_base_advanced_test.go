@@ -141,3 +141,83 @@ func TestFactoryReadyReadsTheBaseThePRRecordedForAnItemStackedOnTheTarget(t *tes
 		t.Fatalf("rounds = %d, want the one that was reviewed", len(n.Rounds))
 	}
 }
+
+// TestFactoryBaseTheBridgeCannotProveYetWaits is the other way a moved target
+// stopped an item: the forge reports a newer tip, the pull request is exactly as
+// the factory left it, and the bridge's git could not say whether the tip
+// descends from the recorded base (its refresh of the mirror failed, or the
+// commit had not reached it yet). That is no proof either way, so the item waits
+// for a later pass instead of stopping for a person; a base git proved does not
+// descend still conflicts, and so does one that stays unproven past the patience.
+func TestFactoryBaseTheBridgeCannotProveYetWaits(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	for stackName, stack := range map[string]*FactoryStack{"unstacked": nil, "stacked on the target": targetStack()} {
+		t.Run(stackName, func(t *testing.T) {
+			i, obs := reviewedItemOnAdvancedBase()
+			i.Stack = stack
+			obs.BaseAdvance, obs.BaseUnproven = nil, true
+
+			n, e, err := advance(i, obs, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n.Decision != nil || e != nil {
+				t.Fatalf("an unproven base stopped or moved the item: decision=%+v effect=%+v", n.Decision, e)
+			}
+			if !factoryHistoryHas(n, "pr_base_unproven") || n.PRs[0].BaseSHA != "opened-tip" {
+				t.Fatalf("the wait was not journalled, or the base was recorded: %+v", n.History)
+			}
+
+			// The next pass waits again and journals nothing more.
+			again, e, err := advance(n, obs, now.Add(time.Minute))
+			if err != nil || again.Decision != nil || e != nil {
+				t.Fatalf("second pass: decision=%+v effect=%+v err=%v", again.Decision, e, err)
+			}
+			count := 0
+			for _, ev := range again.History {
+				if ev.Kind == "pr_base_unproven" {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("pr_base_unproven journalled %d times, want once", count)
+			}
+
+			// A later pass that gets its proof goes on to ready.
+			obs.BaseAdvance, obs.BaseUnproven = &FactoryBaseAdvance{From: "opened-tip", To: "main-tip"}, false
+			ready, e, err := advance(again, obs, now.Add(2*time.Minute))
+			if err != nil || ready.Decision != nil || e == nil || e.Kind != "set_ready" {
+				t.Fatalf("proof arrived: decision=%+v effect=%+v err=%v", ready.Decision, e, err)
+			}
+
+			// Unproven for longer than the patience is a question for a person.
+			obs.BaseAdvance, obs.BaseUnproven = nil, true
+			late, e, err := advance(again, obs, now.Add(factoryBaseProofPatience+time.Minute))
+			if err != nil || e != nil || late.Decision == nil || late.Decision.Kind != "conflict" {
+				t.Fatalf("a base unproven past the patience: decision=%+v effect=%+v err=%v", late.Decision, e, err)
+			}
+		})
+	}
+}
+
+// TestFactoryBaseUnprovenNeverExcusesAForeignChange keeps the guard: an
+// unproven base is a wait only while the pull request is otherwise exactly as
+// the factory left it.
+func TestFactoryBaseUnprovenNeverExcusesAForeignChange(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	for name, mutate := range map[string]func(*FactoryObservation){
+		"a foreign head push": func(o *FactoryObservation) { o.PR.HeadSHA, o.RemoteHead = "someone-elses-head", "someone-elses-head" },
+		"a retarget":          func(o *FactoryObservation) { o.PR.BaseRef = "release" },
+		"another PR":          func(o *FactoryObservation) { o.PR.Number = 311 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			i, obs := reviewedItemOnAdvancedBase()
+			obs.BaseAdvance, obs.BaseUnproven = nil, true
+			mutate(&obs)
+			n, _, err := AdvanceFactory(i, obs, now)
+			if err != nil || n.Decision == nil || n.Decision.Kind != "conflict" {
+				t.Fatalf("decision = %+v err=%v, want a conflict", n.Decision, err)
+			}
+		})
+	}
+}

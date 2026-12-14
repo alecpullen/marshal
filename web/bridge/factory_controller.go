@@ -547,6 +547,31 @@ func factoryRoundPRBase(i FactoryItem, r FactoryRound) string {
 	return r.BaseSHA
 }
 
+// factoryBaseProofPatience is how long an item waits for the bridge's git to
+// answer whether a base the forge reports descends from the recorded one. The
+// answer is asked on every pass, so a refresh that failed once, or a commit the
+// remote had not served yet, is over long before this; past it the base is
+// treated as git not proving it, which stops the item for a person.
+const factoryBaseProofPatience = 30 * time.Minute
+
+// factoryBaseUnprovenSince answers when the item began waiting for a base git
+// could not prove, and whether it is waiting at all. A wait ends when the base
+// is recorded (pr_base_advanced) or the item stops on a conflict, so an older
+// wait never counts against a newer.
+func factoryBaseUnprovenSince(i FactoryItem) (time.Time, bool) {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		switch i.History[n].Kind {
+		case "pr_base_advanced", "conflict":
+			// The base was recorded, or the item stopped (and a retry starts it
+			// afresh): either ends the wait.
+			return time.Time{}, false
+		case "pr_base_unproven":
+			return i.History[n].At, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // factoryStandsOnTarget reports whether the item's pull request is made against
 // the target branch itself: an item with no stack, and an item whose stack is
 // the target because every need it was built on has merged. Both are in the same
@@ -947,6 +972,24 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			i.PRs[len(i.PRs)-1].BaseSHA = observed.PR.BaseSHA
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_base_advanced", Message: fmt.Sprintf("delivery PR #%d reports base %s, which descends from the recorded base %s: the target branch moved forward; recorded as the PR's base", p.Number, factorySeedShortSHA(observed.PR.BaseSHA), factorySeedShortSHA(p.BaseSHA))})
 			p = i.PRs[len(i.PRs)-1]
+		}
+		// The same difference, with the bridge's git unable to say whether the
+		// new base descends (the refresh of its mirror failed, or the commit has
+		// not reached it): that is no disproof, so the item waits for a later
+		// pass instead of stopping for a person. Only git's own "no" conflicts,
+		// and so does a base that stays unproven past the patience, so a bridge
+		// whose git is broken for good does not hold the item silently.
+		if observed.BaseUnproven && !factoryPRBaseAdvanced(i, observed) {
+			if _, ok := factoryBaseAdvanceCandidate(i, *observed.PR, observed.RemoteHead); ok {
+				if since, waiting := factoryBaseUnprovenSince(i); !waiting {
+					i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_base_unproven", Message: fmt.Sprintf("delivery PR #%d reports base %s, which is not the recorded base %s; git could not yet say whether it descends from it, so the item waits and asks again", p.Number, factorySeedShortSHA(observed.PR.BaseSHA), factorySeedShortSHA(p.BaseSHA))})
+					return i, nil, nil
+				} else if now.Sub(since) <= factoryBaseProofPatience {
+					return i, nil, nil
+				}
+				// Past the patience the base falls to the check below, as a
+				// base git did not prove always has.
+			}
 		}
 		// A stacked item's base is a branch its needs move, and the forge never
 		// moves the base it reported, so a difference the stack itself explains

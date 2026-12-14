@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -408,8 +409,15 @@ func TestFactoryObserveProvesABaseThatAdvanced(t *testing.T) {
 	}
 
 	h.base = unrelated
-	if o, err = h.effects.Observe(context.Background(), i); err != nil || o.BaseAdvance != nil {
-		t.Fatalf("a base on another line: advance=%+v err=%v", o.BaseAdvance, err)
+	if o, err = h.effects.Observe(context.Background(), i); err != nil || o.BaseAdvance != nil || o.BaseUnproven {
+		t.Fatalf("a base on another line: advance=%+v unproven=%v err=%v", o.BaseAdvance, o.BaseUnproven, err)
+	}
+
+	// A base the mirror does not have even after a refresh is not disproved:
+	// the observation says it could not tell, and the controller waits.
+	h.base = "0123456789abcdef0123456789abcdef01234567"
+	if o, err = h.effects.Observe(context.Background(), i); err != nil || o.BaseAdvance != nil || !o.BaseUnproven {
+		t.Fatalf("a base the mirror lacks: advance=%+v unproven=%v err=%v", o.BaseAdvance, o.BaseUnproven, err)
 	}
 
 	h.base = moved
@@ -417,5 +425,61 @@ func TestFactoryObserveProvesABaseThatAdvanced(t *testing.T) {
 	factoryDecision(&stopped, "conflict", "stopped", time.Now())
 	if o, err = h.effects.Observe(context.Background(), stopped); err != nil || o.BaseAdvance != nil {
 		t.Fatalf("a stopped item: advance=%+v err=%v", o.BaseAdvance, err)
+	}
+}
+
+// TestFactoryGitBaseDescentSeparatesDisprovedFromUnknown is what keeps a
+// momentary failure from stopping an item: git answers "diverged" only when it
+// had both commits and the older one is not an ancestor. A refresh of the mirror
+// that failed, or a commit the mirror does not have even after a refresh, is
+// "unknown", and the controller waits on it.
+func TestFactoryGitBaseDescentSeparatesDisprovedFromUnknown(t *testing.T) {
+	bare := newBareRepoFixture(t)
+	work := filepath.Join(t.TempDir(), "work")
+	gitText(t, "", "clone", bare, work)
+	gitText(t, work, "config", "user.email", "fixture@example.com")
+	gitText(t, work, "config", "user.name", "Fixture")
+	old := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "commit", "--allow-empty", "-m", "main moves")
+	gitText(t, work, "push", "origin", "HEAD:main")
+	moved := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "checkout", "--orphan", "other")
+	gitText(t, work, "commit", "--allow-empty", "-m", "an unrelated line")
+	gitText(t, work, "push", "origin", "HEAD:refs/heads/other")
+	unrelated := gitText(t, work, "rev-parse", "HEAD")
+
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if err := ws.PutRepo(Repo{ID: "repo", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	fleet := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(func() { fleet.Close() })
+	g := newFactoryGit(fleet)
+	item := FactoryItem{ID: "item", RepoID: "repo", Branch: "marshal/factory/item"}
+	ctx := context.Background()
+
+	for name, tc := range map[string]struct {
+		old, new string
+		want     factoryBaseProof
+	}{
+		"descends":                 {old, moved, factoryBaseDescends},
+		"another line":             {old, unrelated, factoryBaseDiverged},
+		"the reverse order":        {moved, old, factoryBaseDiverged},
+		"the same commit":          {old, old, factoryBaseDiverged},
+		"a name, not a commit":     {old, "main", factoryBaseDiverged},
+		"a commit nobody has":      {old, "0123456789abcdef0123456789abcdef01234567", factoryBaseUnknown},
+		"an older base nobody has": {"0123456789abcdef0123456789abcdef01234567", moved, factoryBaseUnknown},
+	} {
+		if got := g.BaseDescent(ctx, item, tc.old, tc.new); got != tc.want {
+			t.Fatalf("%s: proof = %d, want %d", name, got, tc.want)
+		}
+	}
+
+	// The remote goes away: the mirror cannot be refreshed, which proves nothing.
+	if err := os.RemoveAll(bare); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.BaseDescent(ctx, item, old, moved); got != factoryBaseUnknown {
+		t.Fatalf("a mirror that could not be refreshed: proof = %d, want unknown", got)
 	}
 }

@@ -22,9 +22,10 @@ import (
 // factoryRunControls are the command kinds factory_act runs: the run controls
 // a stop card offers (design D4). The three beside them — approve, answer and
 // accept — are the person's decisions, and each keeps its own tool and its own
-// capability.
+// capability. delivery_choice answers the delivery decision a continued run
+// raises, and is offered for that decision alone.
 var factoryRunControls = []string{
-	"retry", "stop", "reconcile", "drop_need", "adopt_head", "recover", "discard",
+	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "stop_worker", "discard",
 }
 
 // factoryActionKinds is every kind a status may offer, in the fixed order it
@@ -32,7 +33,7 @@ var factoryRunControls = []string{
 // kinds that keep a tool of their own. A client renders them in this order
 // rather than rediscovering one.
 var factoryActionKinds = []string{
-	"retry", "stop", "reconcile", "drop_need", "adopt_head", "recover", "discard",
+	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "stop_worker", "discard",
 	"approve", "answer", "accept",
 }
 
@@ -89,8 +90,8 @@ func factoryAdmittedActions(i FactoryItem, view factoryItemView, items factoryIt
 // factoryAdmitsAction reports whether one kind is admitted by this item now.
 func factoryAdmitsAction(kind string, i FactoryItem, view factoryItemView, items factoryItems, now time.Time) bool {
 	switch kind {
-	case "reconcile", "recover", "adopt_head":
-		// These three are settled before the journal's apply — the first two by
+	case "reconcile", "recover", "stop_worker", "adopt_head":
+		// These four are settled before the journal's apply — the first two by
 		// the controller's recovery pass, the third from a head only the forge
 		// can report — so factoryApplyCommandFrom cannot probe them. Their
 		// admission is the rule the controller applies before it gets there.
@@ -148,6 +149,12 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		// that takes one, so the placeholder never reaches a journal.
 		cmd.Answer = factoryActionProbeText
 		cmd.Reason = factoryActionProbeText
+	case "delivery_choice":
+		// The choice is the person's, and the default one is probed: it is the
+		// one that asks the forge for nothing, and a status makes no forge call
+		// (legibility D1). The apply refuses the probe for any decision but a
+		// delivery one, so the list offers the choice for that decision alone.
+		cmd.Delivery = &FactoryDeliveryChoice{Choice: "finish"}
 	}
 	return cmd, true
 }
@@ -162,6 +169,14 @@ func factoryActionOutsideApply(kind string, i FactoryItem) bool {
 		// is nothing for the person to re-read on an item that is running, and
 		// the Studio never offered one (a running item's card offers stop).
 		return i.Decision != nil
+	case "stop_worker":
+		// Stopping the worker's runtime answers the same recovery decision the
+		// attestation does, when the attestation is refused for a runtime that
+		// is still live. Whether one is live is the fleet's to say, which this
+		// pure list cannot read: the served status drops the kind for an item
+		// whose workers have no runtime (factoryKeepStopWorker), and the
+		// controller refuses it for one that is busy.
+		return i.Decision != nil && i.Decision.Kind == "recovery" && len(i.Workers) > 0
 	case "recover":
 		// The attestation is a person's word that the item's last worker
 		// stopped, and it settles only what the recovery pass asks about: an
@@ -228,6 +243,9 @@ type factorySummaryArgs struct {
 	Rounds int
 	// Head is the head an adoption names, when the caller named one.
 	Head string
+	// Choice is the delivery choice a delivery_choice makes, when the caller
+	// named one.
+	Choice string
 }
 
 // factoryActSummary words one operation for the person who confirms it
@@ -243,10 +261,19 @@ func factoryActSummary(action string, items []FactoryItem, args factorySummaryAr
 		return ""
 	}
 	verb, noun := factoryActionWords(action)
+	// A delivery choice is said with the choice the person made, because the
+	// verb alone does not say whether the run ends, continues or hands over.
+	choice := ""
+	if action == "delivery_choice" {
+		choice = strings.TrimSpace(args.Choice)
+	}
 	if len(items) > 1 {
 		names := make([]string, 0, len(items))
 		for _, item := range items {
 			names = append(names, "*"+item.Title+"*")
+		}
+		if choice != "" {
+			return fmt.Sprintf("%s %d %s (%s): %s", verb, len(items), noun, choice, strings.Join(names, ", "))
 		}
 		return fmt.Sprintf("%s %d %s: %s", verb, len(items), noun, strings.Join(names, ", "))
 	}
@@ -266,6 +293,10 @@ func factoryActSummary(action string, items []FactoryItem, args factorySummaryAr
 			return fmt.Sprintf("Adopt head %s for %s", factorySeedShortSHA(head), title)
 		}
 		return "Adopt the pull request's head for " + title
+	case "delivery_choice":
+		if choice != "" {
+			return fmt.Sprintf("%s %s: %s", verb, title, choice)
+		}
 	}
 	return verb + " " + title
 }
@@ -284,8 +315,12 @@ func factoryActionWords(action string) (verb, noun string) {
 		return "Drop a need from", "work items"
 	case "adopt_head":
 		return "Adopt the head for", "work items"
+	case "delivery_choice":
+		return "Choose what happens to the delivery for", "work items"
 	case "recover":
 		return "Record the worker stopped for", "work items"
+	case "stop_worker":
+		return "Stop the worker's runtime and record it stopped for", "work items"
 	case "discard":
 		return "Discard", "drafts"
 	case "approve":
@@ -296,4 +331,21 @@ func factoryActionWords(action string) (verb, noun string) {
 		return "Accept the known findings on", "items"
 	}
 	return "Act on", "items"
+}
+
+// factoryKeepStopWorker drops stop_worker from a served action list unless one
+// of the item's workers has a runtime the fleet holds now. The kind exists for
+// the attestation that is refused because a runtime is live; for an item whose
+// runtimes are gone the attestation stands on its own and the Studio offers it.
+func factoryKeepStopWorker(actions []string, live bool) []string {
+	if live {
+		return actions
+	}
+	out := make([]string, 0, len(actions))
+	for _, kind := range actions {
+		if kind != "stop_worker" {
+			out = append(out, kind)
+		}
+	}
+	return out
 }

@@ -2197,13 +2197,11 @@ final screens = <ScreenCase>[
     },
   ),
   // What a work item waits for, one case per decision kind (factory decision
-  // 7): a failure it retries, an outcome nobody knows that it reconciles, and
-  // a delivery choice it cannot answer. The question it answers is the case
-  // above.
+  // 7): a failure it retries, and an outcome nobody knows that it reconciles.
+  // The question it answers is the case above.
   for (final (name, kind) in const [
     ('a failure', 'worker_failed'),
     ('an unknown outcome', 'recovery'),
-    ('a delivery choice', 'delivery_decision'),
   ])
     ScreenCase(
       name: 'work item · $name',
@@ -2213,6 +2211,74 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // An unknown outcome whose worker's runtime is still live: the attestation
+  // would be refused, so the card offers to stop the worker and record it
+  // stopped instead (web/bridge/factory_stop_worker.go).
+  ScreenCase(
+    name: 'work item · a live worker to stop',
+    ready: () => _workItemScreen(
+      decisionKind: 'recovery',
+      stopWorker: true,
+      status: _liveWorkerStatus(),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'recovery',
+          stopWorker: true,
+          status: _liveWorkerStatus(),
+        ),
+    },
+  ),
+  // A delivery choice: the completion merged the delivery pull request, and
+  // the person says what the continued run does next — finish here, keep going
+  // in a new pull request, or hand over to a new item, the last two with a
+  // brief. A host that cannot send one draws none of the three; this one can.
+  ScreenCase(
+    name: 'work item · a delivery choice',
+    ready: () => _workItemScreen(
+      decisionKind: 'delivery_decision',
+      deliveryChoice: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'delivery_decision',
+          deliveryChoice: true,
+        ),
+    },
+  ),
+  // The run kept going in a new pull request after its delivery merged: the
+  // item holds the record of that choice and waits on nothing.
+  ScreenCase(
+    name: 'work item · a delivery chosen',
+    ready: () => _workItemScreen(
+      itemState: 'implementing',
+      decisionKind: null,
+      delivery: const contract.FactoryDeliveryRecord(
+        choice: 'new_pr',
+        brief: 'Add the docs the review asked for',
+        at: '2026-11-17T04:10:00Z',
+        branch: 'marshal/factory/item-8-r2',
+      ),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'implementing',
+          decisionKind: null,
+          delivery: const contract.FactoryDeliveryRecord(
+            choice: 'new_pr',
+            brief: 'Add the docs the review asked for',
+            at: '2026-11-17T04:10:00Z',
+            branch: 'marshal/factory/item-8-r2',
+          ),
+        ),
+    },
+  ),
   // An ownership conflict: the pull request's head moved outside the factory's
   // journal, so the card offers adopting the head the forge reports beside its
   // retry (web/bridge/factory_adopt_head.go).
@@ -3344,19 +3410,27 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 ///
 /// [decisionKind] is the kind of decision it waits on, which decides what its
 /// ask offers (factory decision 7): a question is answered, a failure retried,
-/// an unknown outcome reconciled, and a delivery choice stated.
+/// an unknown outcome reconciled, and a delivery choice answered one of three
+/// ways. Null leaves it with no decision, as a run that went on after its
+/// delivery choice is.
 ///
 /// [pull] gives it one open pull request, which is what an adoption needs: the
 /// bridge refuses a head adoption for an item with no pull request whose head it
 /// could adopt (web/bridge/factory_adopt_head.go).
+///
+/// [delivery] is the record of the choice the person made once the delivery
+/// pull request merged: the choice, when, the brief they gave, and for a new
+/// pull request the branch the work continues on.
 contract.FactoryItem _workItem({
-  String decisionKind = 'question',
+  String itemState = 'needs_input',
+  String? decisionKind = 'question',
   bool pull = false,
   bool legible = false,
+  contract.FactoryDeliveryRecord? delivery,
 }) => contract.FactoryItem.fromJson({
   'id': 'item-8',
   'title': 'Work item thread',
-  'state': 'needs_input',
+  'state': itemState,
   'stage': 'implement',
   'repoId': 'repo-1',
   'projectRoot': '/home/u/alpha',
@@ -3478,27 +3552,38 @@ contract.FactoryItem _workItem({
           },
         ]
       : <Object?>[],
-  'decision': {
-    'id': 'decision-1',
-    'kind': decisionKind,
-    'question': 'Which inspection does the inspector show?',
-    'reason': 'the plan names both',
-    'effectId': 'effect-implementer',
-    'createdAt': '2026-11-17T04:05:00Z',
-    // A question's choices are drawn as option buttons before the free reply
-    // (factory-question-choices C6), which the narrow-width check covers.
-    if (decisionKind == 'question')
-      'choices': <Object?>[
-        {'label': 'The tree', 'detail': 'shows where the work sits'},
-        {
-          'label': 'The activity',
-          'detail': 'shows what happened',
-          'recommended': true,
+  'decision': decisionKind == null
+      ? null
+      : {
+          'id': 'decision-1',
+          'kind': decisionKind,
+          // A delivery decision is journalled with no question, only the
+          // sentence naming the pull request that merged (factory_delivery.go).
+          'question': decisionKind == 'delivery_decision'
+              ? ''
+              : 'Which inspection does the inspector show?',
+          'reason': decisionKind == 'delivery_decision'
+              ? 'the completion merged delivery pull request #412; decide '
+                    'what the continued run does next'
+              : 'the plan names both',
+          'effectId': 'effect-implementer',
+          'createdAt': '2026-11-17T04:05:00Z',
+          // A question's choices are drawn as option buttons before the free
+          // reply (factory-question-choices C6), which the narrow-width check
+          // covers.
+          if (decisionKind == 'question')
+            'choices': <Object?>[
+              {'label': 'The tree', 'detail': 'shows where the work sits'},
+              {
+                'label': 'The activity',
+                'detail': 'shows what happened',
+                'recommended': true,
+              },
+            ],
         },
-      ],
-  },
+  if (delivery != null) 'delivery': delivery.toJson(),
   'history': legible
-      ? _legibilityHistory(decisionKind)
+      ? _legibilityHistory(decisionKind ?? '')
       : <Object?>[
           {
             'sequence': 1,
@@ -3592,16 +3677,29 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
 /// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
 /// the ownership-conflict case offers one and its item holds a pull request
 /// whose head could be adopted (web/bridge/factory_adopt_head.go).
+///
+/// [deliveryChoice] is the host's answer to a delivery choice, which a host
+/// that cannot send one draws none of, as it draws no adoption.
 Widget _workItemScreen({
   StateKind? state,
-  String decisionKind = 'question',
+  String itemState = 'needs_input',
+  String? decisionKind = 'question',
   contract.FactoryItemStatus? status,
   bool adoptHead = false,
+  bool deliveryChoice = false,
+  bool stopWorker = false,
   bool legible = false,
+  contract.FactoryDeliveryRecord? delivery,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
-    _workItem(decisionKind: decisionKind, pull: adoptHead, legible: legible),
+    _workItem(
+      itemState: itemState,
+      decisionKind: decisionKind,
+      pull: adoptHead,
+      legible: legible,
+      delivery: delivery,
+    ),
     status: status,
   ),
   state: state,
@@ -3613,6 +3711,8 @@ Widget _workItemScreen({
     ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
   ],
   onAdoptHead: adoptHead ? (_) async {} : null,
+  onStopWorker: stopWorker ? () async {} : null,
+  onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
 );
 
 /// What the bridge derived about [_workItem], as a card reads it
@@ -3627,8 +3727,10 @@ contract.FactoryItemStatus _workItemStatus({
   bool unpushedKnown = false,
   String mergeable = '',
   contract.FactoryWorkerStatus? worker,
+  List<String>? actions,
 }) => contract.FactoryItemStatus(
   itemID: 'item-8',
+  actions: actions,
   cause: cause,
   next: next,
   nextRound: nextRound,
@@ -3639,6 +3741,17 @@ contract.FactoryItemStatus _workItemStatus({
   worker: worker,
   observedAt: '2026-11-17T04:05:00Z',
   waitingSince: '2026-11-17T04:05:00Z',
+);
+
+/// The status of an item whose worker has a runtime the bridge cannot let the
+/// person attest away: it names stop_worker among the actions it admits.
+contract.FactoryItemStatus _liveWorkerStatus() => _workItemStatus(
+  worker: const contract.FactoryWorkerStatus(
+    agentID: 'agent-imp',
+    role: 'implementer',
+    state: 'live',
+  ),
+  actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
 );
 
 /// One finding a review recorded (design C5): the severity the bridge kept, the

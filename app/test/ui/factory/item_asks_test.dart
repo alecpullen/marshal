@@ -11,6 +11,7 @@ import 'package:marshal_app/src/model/revision_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/factory/adopt_head_sheet.dart';
+import 'package:marshal_app/src/ui/factory/delivery_choice_sheet.dart';
 import 'package:marshal_app/src/ui/factory/item_asks.dart';
 import 'package:marshal_app/src/ui/factory/pulls_tab.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart';
@@ -273,6 +274,21 @@ void main() {
       isFalse,
       reason: 'nothing was attested about the worker',
     );
+  });
+
+  test('stopping the worker names the decision it answers', () async {
+    final subject = item(
+      state: 'recovering',
+      workers: [factoryWorker(agentId: 'agent-1')],
+    );
+    final started = await start(subject);
+
+    await started.store.stopWorker('local', subject.id, 'decision-3');
+
+    final body = lastCommand(started.fixture);
+    expect(body['kind'], 'stop_worker');
+    expect(body['decisionId'], 'decision-3');
+    expect(body['reason'], isNotEmpty);
   });
 
   test('an attestation names the worker', () async {
@@ -882,6 +898,141 @@ void main() {
     expect(reconciles, [false, true]);
   });
 
+  FactoryItemStatus liveWorkerStatus() => FactoryItemStatus(
+    itemID: 'item-1',
+    retryNeedsRounds: false,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '2026-11-17T09:45:00Z',
+    waitingSince: '2026-11-17T09:45:00Z',
+    actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
+  );
+
+  testWidgets('a live worker is stopped after the confirmation', (
+    tester,
+  ) async {
+    var stops = 0;
+    var reconciles = 0;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+        onReconcile: ({bool stopped = false}) async => reconciles++,
+        onStopWorker: () async => stops++,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    // The attestation the bridge would refuse is not on the card.
+    expect(find.text(workerStoppedLabel), findsNothing);
+
+    await tester.tap(find.text(stopWorkerLabel));
+    await tester.pump();
+    // What ends and what is kept is said before anything is sent.
+    expect(find.text(stopWorkerLoss), findsOneWidget);
+    expect(stops, 0, reason: 'nothing is sent before the person says');
+
+    await tester.tap(find.widgetWithText(Btn, stopWorkerLabel).last);
+    await tester.pump();
+    expect(stops, 1);
+    expect(reconciles, 0, reason: 'the stop is its own command');
+  });
+
+  testWidgets('keeping the worker running sends nothing', (tester) async {
+    var stops = 0;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+        onStopWorker: () async => stops++,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(stopWorkerLabel));
+    await tester.pump();
+    await tester.tap(find.text('Keep it'));
+    await tester.pump();
+    expect(find.text(stopWorkerLoss), findsNothing);
+    expect(stops, 0);
+  });
+
+  testWidgets('a worker the bridge would not stop says why', (tester) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+        onStopWorker: () async =>
+            throw StateError('the worker is in the middle of a turn'),
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(stopWorkerLabel));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, stopWorkerLabel).last);
+    await tester.pumpAndSettle();
+    // The bridge's refusal is shown in its own words, with the choice offered
+    // again, and nothing claims the worker stopped.
+    expect(find.textContaining('in the middle of a turn'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+  });
+
+  testWidgets('a host that cannot stop a worker draws no such action', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+          status: liveWorkerStatus(),
+        ),
+        now: now,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    expect(find.text(stopWorkerLabel), findsNothing);
+    expect(find.text(checkAgainLabel), findsOneWidget);
+  });
+
   testWidgets('a failure is never offered an answer', (tester) async {
     await pumpKit(
       tester,
@@ -1196,6 +1347,205 @@ void main() {
       tester.widget<EditableText>(sheetReason()).controller.text,
       'I rebased it by hand',
     );
+  });
+
+  /// A delivery decision: the completion merged the delivery pull request,
+  /// and the person says what the continued run does next
+  /// (web/bridge/factory_controller.go).
+  FactoryDecision deliveryDecision() => FactoryDecision.fromJson({
+    'id': 'decision-10',
+    'kind': 'delivery_decision',
+    'question': '',
+    'reason': 'the completion merged delivery pull request #412',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T11:00:00Z',
+  });
+
+  test(
+    'a delivery choice posts its decision, its choice and its brief',
+    () async {
+      final subject = item(state: 'needs_input', pending: deliveryDecision());
+      final started = await start(subject);
+
+      await started.store.deliveryChoice(
+        'local',
+        subject.id,
+        'decision-10',
+        'new_pr',
+        brief: 'Add the docs',
+      );
+      var body = lastCommand(started.fixture);
+      expect(body['kind'], 'delivery_choice');
+      expect(
+        body['decisionId'],
+        'decision-10',
+        reason: 'the choice answers the decision the item is stopped on',
+      );
+      expect(body['delivery'], {'choice': 'new_pr', 'brief': 'Add the docs'});
+      expect(
+        body['expectedVersion'],
+        subject.version,
+        reason: 'the command names the version the person decided against',
+      );
+
+      // A choice with no brief sends no brief field: the wire's brief is optional.
+      await started.store.deliveryChoice(
+        'local',
+        subject.id,
+        'decision-10',
+        'finish',
+      );
+      body = lastCommand(started.fixture);
+      expect(body['delivery'], {'choice': 'finish'});
+    },
+  );
+
+  testWidgets(
+    'a delivery choice is finished at once, and the other two ask for a brief',
+    (tester) async {
+      final sent = <(String, String)>[];
+      await pumpKit(
+        tester,
+        ItemAsks(
+          item: WorkItemView.of(
+            'local',
+            item(state: 'needs_input', pending: deliveryDecision()),
+          ),
+          now: now,
+          onDeliveryChoice: (choice, brief) async => sent.add((choice, brief)),
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      // Finish is the card's one primary: it changes nothing on the forge, so
+      // it is sent at once with no brief.
+      expect(find.text(finishHereLabel), findsOneWidget);
+      expect(
+        tester.widget<Btn>(find.widgetWithText(Btn, finishHereLabel)).primary,
+        isTrue,
+      );
+      await tester.tap(find.text(finishHereLabel));
+      await tester.pumpAndSettle();
+      expect(sent, [('finish', '')]);
+
+      // The other two choices open the sheet for their brief, and send
+      // nothing until it does.
+      await tester.tap(find.text(newPullRequestLabel));
+      await tester.pumpAndSettle();
+      expect(find.byType(DeliveryChoiceSheet), findsOneWidget);
+      expect(
+        find.text(deliverySheetTitle(newPullRequestLabel)),
+        findsOneWidget,
+      );
+      expect(sent, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'a host that cannot answer a delivery choice draws none of them',
+    (tester) async {
+      await pumpKit(
+        tester,
+        ItemAsks(
+          item: WorkItemView.of(
+            'local',
+            item(state: 'needs_input', pending: deliveryDecision()),
+          ),
+          now: now,
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      expect(find.text(finishHereLabel), findsNothing);
+      expect(find.text(newPullRequestLabel), findsNothing);
+      expect(find.text(handOverLabel), findsNothing);
+      expect(
+        find.text('the completion merged delivery pull request #412'),
+        findsOneWidget,
+        reason: 'the bridge\u2019s own sentence is still the card\u2019s body',
+      );
+    },
+  );
+
+  testWidgets(
+    'a refused finish says the bridge\u2019s reason and is offered again',
+    (tester) async {
+      const refusal = 'the delivery pull request is still open';
+      await pumpKit(
+        tester,
+        ItemAsks(
+          item: WorkItemView.of(
+            'local',
+            item(state: 'needs_input', pending: deliveryDecision()),
+          ),
+          now: now,
+          onDeliveryChoice: (choice, brief) async => throw BridgeFailure(
+            409,
+            jsonEncode({'error': refusal, 'code': 'conflict'}),
+          ),
+        ),
+        width: 900,
+        height: 1800,
+      );
+
+      await tester.tap(find.text(finishHereLabel));
+      await tester.pumpAndSettle();
+
+      // The bridge's own words beneath the card, and the choice still there
+      // to take again (§7), as a refused adoption is.
+      expect(find.text(refusal), findsOneWidget);
+      expect(find.text(finishHereLabel), findsOneWidget);
+    },
+  );
+
+  testWidgets('a refusal that lands after the sheet closed is still said', (
+    tester,
+  ) async {
+    const refusal = 'the target branch\u2019s head could not be read';
+    final answer = Completer<void>();
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: deliveryDecision()),
+        ),
+        now: now,
+        onDeliveryChoice: (choice, brief) => answer.future,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(newPullRequestLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(DeliveryChoiceSheet),
+        matching: find.text(newPullRequestLabel),
+      ),
+    );
+    await tester.pump();
+    // The card or the sheet, or both, says the choice is in flight.
+    expect(find.text('Sending\u2026'), findsWidgets);
+
+    // The person closes the sheet while the bridge is still thinking.
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(find.byType(DeliveryChoiceSheet), findsNothing);
+
+    answer.completeError(
+      BridgeFailure(409, jsonEncode({'error': refusal, 'code': 'conflict'})),
+    );
+    await tester.pumpAndSettle();
+
+    // Said on the card, in the bridge's words, with the choice offered
+    // again (§7): a refusal that shows nowhere reads as a choice taken.
+    expect(find.text(refusal), findsOneWidget);
+    expect(find.text(newPullRequestLabel), findsOneWidget);
+    expect(find.text('Sending\u2026'), findsNothing);
   });
 
   /// The thread of [subject] — the fixture item unless one is named — with

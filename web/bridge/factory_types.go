@@ -55,6 +55,12 @@ type (
 	FactoryOutcome = contract.FactoryOutcome
 	// FactoryDecision is contract.FactoryDecision.
 	FactoryDecision = contract.FactoryDecision
+	// FactoryDeliveryChoice is contract.FactoryDeliveryChoice: the payload of
+	// the `delivery_choice` command.
+	FactoryDeliveryChoice = contract.FactoryDeliveryChoice
+	// FactoryDeliveryRecord is contract.FactoryDeliveryRecord: the item's
+	// durable record of the choice its person made.
+	FactoryDeliveryRecord = contract.FactoryDeliveryRecord
 	// FactoryItemStatus is contract.FactoryItemStatus: the status a client is
 	// served beside the journal record. It is derived on request and never
 	// stored, so it has no place in the journal.
@@ -85,6 +91,8 @@ type (
 	FactoryQueueStatus = contract.FactoryQueueStatus
 	// FactoryQueueEntry is contract.FactoryQueueEntry.
 	FactoryQueueEntry = contract.FactoryQueueEntry
+	// FactoryWorkerAsk is contract.FactoryWorkerAsk.
+	FactoryWorkerAsk = contract.FactoryWorkerAsk
 	// FactoryQueueCommand is contract.FactoryQueueCommand.
 	FactoryQueueCommand = contract.FactoryQueueCommand
 	// FactoryDiscardItem is contract.FactoryDiscardItem: one draft a discard

@@ -20,6 +20,7 @@ import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
 import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
+import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
@@ -135,6 +136,76 @@ Future<void> settle(WidgetTester tester) async {
     );
   }
   await tester.pump();
+}
+
+typedef _ShellRowId = (String host, String itemId);
+
+/// The attention list's rows, by host and item: the Floor shows who has each
+/// item's next move now that the assembly line's bays and cards have left it
+/// (floor-attention D1).
+List<_ShellRowId> _shellRows(WidgetTester tester) {
+  final list = tester.widget<FloorList>(find.byType(FloorList));
+  return [
+    for (final group in list.groups)
+      for (final row in group.rows) (row.order.host, row.order.item.id),
+  ];
+}
+
+Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
+  fixture.delta('local', {
+    'kind': 'activity',
+    'sessionId': 'not-a-worker',
+    'activity': 'unrelated',
+  });
+  await settle(tester);
+}
+
+/// A Studio over a five-station factory floor, with one order in each bay.
+Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
+  WidgetTester tester,
+) async {
+  tester.view.physicalSize = const Size(1440, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+
+  final fixture = (await tester.runAsync(
+    () => ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        agents: [agent(id: 'a-1')],
+        factoryItems: [
+          factoryItem(id: 'wo-plan', title: 'Plan order', state: 'draft'),
+          factoryItem(
+            id: 'wo-impl',
+            title: 'Implement order',
+            state: 'implementing',
+          ),
+          factoryItem(id: 'wo-check', title: 'Checks order', state: 'checking'),
+          factoryItem(id: 'wo-rev', title: 'Review order', state: 'reviewing'),
+          factoryItem(id: 'wo-ready', title: 'Ready order', state: 'ready'),
+        ],
+      ),
+    ], now: DateTime.utc(2026, 11, 17, 12)),
+  ))!;
+  await tester.runAsync(() => fixture.refresh());
+  final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+  addTearDown(factory.dispose);
+  await tester.runAsync(() => factory.refresh('local'));
+  final asks = inbox.InboxModel(fixture.store, client: fixture.clientFor);
+  addTearDown(asks.dispose);
+  final studio = Studio(store: fixture.store, inbox: asks, factory: factory);
+
+  await tester.pumpWidget(EmberApp(brightness: Brightness.light, home: studio));
+  await settle(tester);
+  await tester.runAsync(() async {
+    await eventually(
+      () => fixture.requests('local').any((r) => r.uri == '/api/events'),
+    );
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+  });
+  await tester.pump();
+  return (fixture: fixture, studio: studio);
 }
 
 /// The session thread's place, pumped through the Studio: the only widget that
@@ -2286,5 +2357,98 @@ void main() {
       expect(asked, 0);
       expect(sessionReads, isNotEmpty);
     });
+  });
+
+  testWidgets('shell notification keeps the quiet rows', (tester) async {
+    final wired = await _pumpQuietStudio(tester);
+    final fixture = wired.fixture;
+    final studio = wired.studio;
+
+    Future<void> repump(Brightness brightness) async {
+      await tester.pumpWidget(EmberApp(brightness: brightness, home: studio));
+      await tester.pump();
+    }
+
+    Tabs viewTabs() => tester.widget<Tabs>(
+      find.descendant(
+        of: find.byType(FloorScreen),
+        matching: find.byType(Tabs),
+      ),
+    );
+
+    TelemetryBar inspectorTelemetry() =>
+        tester.widget<TelemetryBar>(find.byType(TelemetryBar));
+    FloorInspector inspector() =>
+        tester.widget<FloorInspector>(find.byType(FloorInspector));
+
+    /// The list holds one row per work item, and no item twice: two daemons can
+    /// hold work whose ids read the same, so the host is part of the identity.
+    void expectOneRowPerItem() {
+      final ids = _shellRows(tester);
+      expect(ids, hasLength(5));
+      expect(ids.toSet(), hasLength(5));
+    }
+
+    void expectHolds(Set<_ShellRowId> before) =>
+        expect(_shellRows(tester).toSet(), before);
+
+    void expectCurrentSelection({bool docked = true}) {
+      final floor = tester.widget<FloorScreen>(find.byType(FloorScreen));
+      final selected = floor.model.selectedOrder?.item.id;
+      expect(selected, isNotNull);
+      expect(
+        _shellRows(tester).where((row) => row.$2 == selected),
+        hasLength(1),
+      );
+      if (docked) {
+        expect(inspector().order.item.id, selected);
+      }
+    }
+
+    expectOneRowPerItem();
+    expectCurrentSelection();
+    final beforeNotice = _shellRows(tester).toSet();
+    final beforeTelemetry = inspectorTelemetry();
+    final beforeInspector = inspector();
+
+    await _sendQuietDelta(tester, fixture);
+
+    // The frame said nothing about this floor: its rows are the ones it had,
+    // and the chrome that does follow the read took it.
+    expectHolds(beforeNotice);
+    expect(inspectorTelemetry(), isNot(same(beforeTelemetry)));
+    expect(inspector(), isNot(same(beforeInspector)));
+    expectOneRowPerItem();
+    expectCurrentSelection();
+
+    final beforeQueue = _shellRows(tester).toSet();
+    final beforeQueueTelemetry = inspectorTelemetry();
+    final beforeQueueInspector = inspector();
+    // List, Timeline, Queue (floor-attention D1).
+    viewTabs().onChanged(2);
+    await tester.pump();
+    expect(find.byType(FloorList), findsNothing);
+    viewTabs().onChanged(0);
+    await tester.pump();
+
+    expectHolds(beforeQueue);
+    expect(inspectorTelemetry(), isNot(same(beforeQueueTelemetry)));
+    expect(inspector(), isNot(same(beforeQueueInspector)));
+    expectOneRowPerItem();
+    expectCurrentSelection();
+
+    final beforeTheme = _shellRows(tester).toSet();
+    await repump(Brightness.dark);
+    expectHolds(beforeTheme);
+    expectOneRowPerItem();
+    expectCurrentSelection();
+
+    tester.view.physicalSize = const Size(600, 900);
+    await repump(Brightness.dark);
+    expectHolds(beforeTheme);
+    expect(find.byType(TelemetryBar), findsNothing);
+    expect(find.byType(FloorInspector), findsNothing);
+    expectOneRowPerItem();
+    expectCurrentSelection(docked: false);
   });
 }

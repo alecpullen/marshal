@@ -723,7 +723,8 @@ func promptBlocks(cwd AgentPath, req contract.PromptRequest) ([]map[string]any, 
 			// agent is given a path inside the filesystem it can see. The URL
 			// is built rather than concatenated: an ordinary file name may hold
 			// a space, a "#", a "?" or a "%", and each would otherwise change
-			// the URI's meaning (registry_test.go's reserved-name case).
+			// the URI's meaning (commands_test.go's
+			// TestPromptEscapesReservedNamesInALink).
 			"uri": fileURI(string(cwd), rel),
 		})
 	}
@@ -813,6 +814,59 @@ func (r *Registry) Commands(ctx context.Context, id string) (contract.CommandLis
 // everything under web/ is standard-library only and so may not import it.
 const commandKindTUIOnly = "tui_only"
 
+// rpcCommandRefused is the code a session answers when it will not run a
+// command through session/command (internal/acp's commandRefused), repeated for
+// the same reason. It is deliberately not -32601: an agent with no
+// session/command at all and a command that cannot run over ACP are different
+// answers, and the first is what ErrUnsupported means.
+const rpcCommandRefused = -32004
+
+// Why a command was refused, as the session puts it in the refusal's data
+// (internal/acp's CommandRefused* constants).
+const (
+	commandRefusedUnknown = "unknown"
+	commandRefusedPrompt  = "prompt"
+	commandRefusedTUIOnly = "tui_only"
+)
+
+// ErrCommandRefused reports a command the session will not run through
+// session/command: one its registry does not hold, a prompt command whose body
+// is the turn, or a command whose only implementation is the terminal's. The
+// session's own sentence travels with it, so the caller reads why instead of
+// being told the bridge lacks the feature.
+type ErrCommandRefused struct {
+	// Message is the session's sentence, safe to show as it stands.
+	Message string
+	// Reason is "unknown", "prompt" or "tui_only"; empty when the session named
+	// none, which a caller treats as a plain refusal.
+	Reason string
+}
+
+func (e ErrCommandRefused) Error() string { return e.Message }
+
+// commandRefusalOf reads a session/command refusal out of err, if that is what
+// it is. The reason rides in the error's data, so the HTTP layer picks a status
+// without reading the sentence.
+func commandRefusalOf(err error) (ErrCommandRefused, bool) {
+	var rpc *rpcError
+	if !errors.As(err, &rpc) || rpc.Code != rpcCommandRefused {
+		return ErrCommandRefused{}, false
+	}
+	refused := ErrCommandRefused{Message: rpc.Message}
+	// Only a frame the real child decoded carries data; an rpcError on its own
+	// still names the refusal, with no reason for the caller to read.
+	var coded *childError
+	if errors.As(err, &coded) && coded.Code == rpcCommandRefused {
+		var data struct {
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(coded.Data, &data) == nil {
+			refused.Reason = data.Reason
+		}
+	}
+	return refused, true
+}
+
 // ErrCommandBusy reports a command sent while the session already has a turn
 // in flight. The HTTP layer answers 409 with commandBusyMessage.
 var ErrCommandBusy = errors.New("bridge: the session already has an active turn")
@@ -833,14 +887,25 @@ func (r *Registry) RunCommand(ctx context.Context, id, name string, args []strin
 	}
 	raw, err := r.child.Request(ctx, "session/command", params)
 	if err != nil {
+		// A refusal of the command itself — a name the session does not hold, a
+		// prompt command, a terminal-only one — is the session's answer about
+		// the command, not about the bridge, so its own sentence is what the
+		// caller reads. A genuine method-not-found is the other thing: an agent
+		// with no session/command at all, which is the feature being absent.
+		if refused, ok := commandRefusalOf(err); ok {
+			return contract.CommandResult{}, refused
+		}
 		if isMethodNotFound(err) {
 			return contract.CommandResult{}, ErrUnsupported{Feature: "commands"}
 		}
 		// The agent refuses a command while a turn runs with a server error
 		// whose sentence says so; the caller is told to wait rather than that
-		// the bridge failed.
+		// the bridge failed. The phrase is the one the agent writes
+		// (internal/acp's session/command), and it is qualified by "already":
+		// "has no active turn" is a different session's answer about a steer,
+		// and matching it here would call an idle session busy.
 		var rpc *rpcError
-		if errors.As(err, &rpc) && rpc.Code == rpcServerError && strings.Contains(rpc.Message, "active turn") {
+		if errors.As(err, &rpc) && rpc.Code == rpcServerError && strings.Contains(rpc.Message, "already has an active turn") {
 			return contract.CommandResult{}, ErrCommandBusy
 		}
 		return contract.CommandResult{}, err

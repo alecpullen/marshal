@@ -122,8 +122,96 @@ func TestCommandDuringATurnIsAConflict(t *testing.T) {
 	}
 	var body map[string]string
 	decodeBody(t, rec, &body)
-	if body["error"] != commandBusyMessage {
+	// The literal, not only the constant the handler writes: a reworded
+	// instruction is a change to what the caller reads, and it should fail
+	// here rather than pass because both sides moved.
+	if body["error"] != "Wait for the turn to finish." {
 		t.Fatalf("error = %q, want %q", body["error"], commandBusyMessage)
+	}
+}
+
+// TestCommandRefusalCarriesTheSessionsWords pins that a command the session
+// lists but will not run through session/command — here a prompt command — is
+// answered with the session's own sentence and a 400. It used to be a 501
+// "commands_unsupported", which said the bridge lacked the feature and left the
+// caller with nothing to do about it.
+func TestCommandRefusalCarriesTheSessionsWords(t *testing.T) {
+	const sentence = "that command is a prompt: send its body with session/prompt instead"
+	tr := &captureTransport{rawErrs: map[string]json.RawMessage{
+		"session/command": json.RawMessage(`{"code":-32004,"message":"` + sentence + `","data":{"reason":"prompt"}}`),
+	}}
+	s := newCommandsTestServer(t, tr)
+
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/commands/review", contract.CommandRun{}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	decodeBody(t, rec, &body)
+	if body["error"] != sentence {
+		t.Fatalf("error = %q, want the session's sentence %q", body["error"], sentence)
+	}
+	if body["code"] != "command_refused" || body["reason"] != "prompt" {
+		t.Fatalf("code/reason = %q/%q, want command_refused/prompt", body["code"], body["reason"])
+	}
+}
+
+// TestCommandUnknownNameIsNotFound pins that a name the session's registry does
+// not hold is a 404: the thing the caller named is not there, and the session
+// says so in its own words.
+func TestCommandUnknownNameIsNotFound(t *testing.T) {
+	const sentence = "no command of that name"
+	tr := &captureTransport{rawErrs: map[string]json.RawMessage{
+		"session/command": json.RawMessage(`{"code":-32004,"message":"` + sentence + `","data":{"reason":"unknown"}}`),
+	}}
+	s := newCommandsTestServer(t, tr)
+
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/commands/nope", contract.CommandRun{}, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404: %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	decodeBody(t, rec, &body)
+	if body["error"] != sentence || body["reason"] != "unknown" {
+		t.Fatalf("body = %v, want %q with reason unknown", body, sentence)
+	}
+}
+
+// TestCommandWithoutTheMethodIsUnsupported keeps the two answers apart: an agent
+// with no session/command at all is the feature being absent (501), which is the
+// one case "commands_unsupported" is right about.
+func TestCommandWithoutTheMethodIsUnsupported(t *testing.T) {
+	tr := &captureTransport{errs: map[string]*rpcError{
+		"session/command": {Code: -32601, Message: "method not found"},
+	}}
+	s := newCommandsTestServer(t, tr)
+
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/commands/help", contract.CommandRun{}, nil)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want 501: %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	decodeBody(t, rec, &body)
+	if body["error"] != "commands_unsupported" {
+		t.Fatalf("error = %q, want commands_unsupported", body["error"])
+	}
+}
+
+// TestCommandIdleSessionIsNotBusy pins the busy phrase apart from its neighbours:
+// a session answering "has no active turn" (a steer's refusal) is idle, so a
+// command must not be reported as needing to wait for a turn to finish.
+func TestCommandIdleSessionIsNotBusy(t *testing.T) {
+	tr := &captureTransport{errs: map[string]*rpcError{
+		"session/command": {Code: rpcServerError, Message: "session s-1 has no active turn; send session/prompt instead"},
+	}}
+	s := newCommandsTestServer(t, tr)
+
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/commands/help", contract.CommandRun{}, nil)
+	if rec.Code == http.StatusConflict {
+		t.Fatalf("status = 409 for an idle session: %s", rec.Body.String())
+	}
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 (the child's own failure): %s", rec.Code, rec.Body.String())
 	}
 }
 

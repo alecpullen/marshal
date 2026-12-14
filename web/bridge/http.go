@@ -876,7 +876,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // writeErr maps bridge errors onto status codes: unknown session →
 // 404, stale permission/question resolve → 410, unsupported stack →
-// 501, a write to an agent whose recovery is still running → 503 with
+// 501, a command the session will not run → 404 or 400 with its own words,
+// a write to an agent whose recovery is still running → 503 with
 // Retry-After, a start the drain refused → 503 with Retry-After and the
 // daemon_draining code, anything else from the child → 502.
 func writeErr(w http.ResponseWriter, err error) {
@@ -889,6 +890,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	var owned ErrSessionOwned
 	var spawnAgent ErrSpawnAgent
 	var sessionRequired ErrSessionRequired
+	var refused ErrCommandRefused
 	switch {
 	case errors.As(err, &sessionRequired):
 		// Two parked requests carry the id, and answering either would be a
@@ -1012,6 +1014,23 @@ func writeErr(w http.ResponseWriter, err error) {
 		// own path was wrong, so it is told what a link must be rather than
 		// that the agent failed.
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.As(err, &refused):
+		// A command the session will not run through session/command: a name it
+		// does not hold, a prompt command whose body is the turn, or one only
+		// the terminal runs. The session's own sentence says which and what to
+		// do instead, so the caller reads that rather than
+		// "commands_unsupported", which would say the bridge lacks the feature.
+		// An unknown name is a 404 — the thing it named is not there — and the
+		// rest are the caller's own call to correct, so a 400.
+		body := map[string]string{"error": refused.Message, "code": "command_refused"}
+		if refused.Reason != "" {
+			body["reason"] = refused.Reason
+		}
+		status := http.StatusBadRequest
+		if refused.Reason == commandRefusedUnknown {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, body)
 	case errors.Is(err, ErrWorkspaceNeedsRuntime):
 		// The bridge has no container runtime: a limitation of how it
 		// was started (a host-only daemon), not a gateway fault.

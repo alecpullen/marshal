@@ -47,12 +47,28 @@ const (
 	// job for the status", and a repair should not be told the first when the
 	// second is what happened.
 	giteaLogReadFailed = "the job log was unavailable: reading it from this instance's Actions API failed (%s)"
+	// giteaLogNotServed is what a failed status carries when the job behind it
+	// was found but the instance serves no log for a job: the check names the
+	// job's own page, which is the evidence the instance does offer (design
+	// F7, decision 4).
+	giteaLogNotServed = "the job log was unavailable: this instance's API serves the job's page but not its log"
 )
 
 // errGiteaNoStatusJob marks the ordinary absence behind a failed status: no
 // Actions job reports the context. A read that failed for another reason is
 // not this, and says so instead (giteaLogReason).
 var errGiteaNoStatusJob = errors.New("gitea: no Actions job reports the status")
+
+// errGiteaNoActions marks a failed status whose instance serves no Actions reads
+// at all, or not the ones that lead to a job: there is nothing to look the log
+// up in, which is the degradation design F2 asks for rather than a failure of
+// the observation.
+var errGiteaNoActions = errors.New("gitea: this instance's API offers no Actions read behind the status")
+
+// errGiteaLogNotServed marks a failed status whose job was found on an instance
+// that serves the job's page but no log for it: the check carries the link and
+// says plainly that the log itself is absent (design F7, decision 4).
+var errGiteaLogNotServed = errors.New("gitea: this instance's API serves no job log")
 
 // giteaWorkInProgressPrefixes are the title prefixes that make a pull request a
 // draft, in the order they are removed. Gitea's own default is WIP: and [WIP];
@@ -115,17 +131,36 @@ func giteaDraft(p giteaPR) bool {
 	return giteaTitleIsDraft(p.Title)
 }
 
-// FactoryCapabilities reports every operation the factory can ask for. Gitea
-// performs them all: the Actions API is what a failed status's log comes from,
-// and where an instance has none the check says the log was unavailable rather
-// than refusing the repository (design F2). Plan 3's probe refines this per
-// instance; nothing here assumes a version.
-func (g *giteaForge) FactoryCapabilities(context.Context, Repo, Credential) ([]FactoryForgeCapability, error) {
+// FactoryCapabilities reports what this instance's API offers, as the probe
+// read it (design F7, decision 2). The report is the probe's result: Gitea and
+// Forgejo are not one API, and a customized instance — NearArc's is — is met by
+// what its description says it serves rather than by a version allowlist.
+//
+// An operation the probe found is supported. One it did not carries the reason
+// the instance itself gave, so a refusal can say which operation is missing and
+// why, in words that name the instance's own API.
+func (g *giteaForge) FactoryCapabilities(ctx context.Context, repo Repo, cred Credential) ([]FactoryForgeCapability, error) {
+	result, err := probeForge(ctx, g.client, repo, cred)
+	if err != nil {
+		return nil, err
+	}
 	report := make([]FactoryForgeCapability, 0, len(FactoryForgeOperations))
 	for _, op := range FactoryForgeOperations {
+		if reason, missing := result.reasons[op]; missing {
+			report = append(report, FactoryForgeCapability{Operation: op, Supported: false, Reason: reason})
+			continue
+		}
 		report = append(report, FactoryForgeCapability{Operation: op, Supported: true})
 	}
 	return report, nil
+}
+
+// ProbeInstance answers what a probe of this instance recorded: its product, its
+// version and which operations its API offers (design F7). The factory records
+// it on the repository so a person can read what the instance said about itself,
+// and how it was asked.
+func (g *giteaForge) ProbeInstance(ctx context.Context, repo Repo, cred Credential) (ForgeProbe, error) {
+	return ProbeForge(ctx, g.client, repo, cred)
 }
 
 // SetFactoryConflictConfirmation gives the forge the factory's own checkout to
@@ -258,9 +293,26 @@ type giteaCommitStatus struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// giteaActionRun and giteaActionJob are the Actions records a failed status's
-// log is found through (design finding 2): runs for a head, and the jobs of one
-// run.
+// forgeActionRun and forgeActionJob are the Actions records a failed status's
+// log is found through (design finding 2), normalised across the two products.
+// They are not Gitea's shapes: Gitea names a run's head head_sha and a job's
+// outcome conclusion, and Forgejo names them commit_sha and status, so each
+// product's own reader fills these and nothing downstream guesses at a field.
+type forgeActionRun struct {
+	ID      int64
+	HeadSHA string
+	HTMLURL string
+}
+
+type forgeActionJob struct {
+	ID      int64
+	Name    string
+	Failed  bool
+	HTMLURL string
+}
+
+// giteaActionRun and giteaActionJob are Gitea's own shapes, as its published
+// description documents them.
 type giteaActionRun struct {
 	ID         int64  `json:"id"`
 	HeadSHA    string `json:"head_sha"`
@@ -393,8 +445,11 @@ func giteaStatusFallbackLog(s giteaCommitStatus, cause error) string {
 // read that failed is not that, and a repair should not be told the instance
 // never reported the job when what happened is that it did not answer.
 func giteaLogReason(cause error) string {
-	if cause == nil || errors.Is(cause, errGiteaNoStatusJob) || isForgeNotFound(cause) {
+	switch {
+	case cause == nil || errors.Is(cause, errGiteaNoStatusJob) || errors.Is(cause, errGiteaNoActions) || isForgeNotFound(cause):
 		return giteaLogUnavailable
+	case errors.Is(cause, errGiteaLogNotServed):
+		return giteaLogNotServed
 	}
 	return fmt.Sprintf(giteaLogReadFailed, cause.Error())
 }
@@ -404,6 +459,11 @@ func giteaLogReason(cause error) string {
 // job's log (design F2). It answers the job's URL as well, so a check whose
 // status carries no target_url still has somewhere to read.
 //
+// Which of those three reads this instance serves, and which product's shapes
+// they are, comes from the probe (design F7, decision 4). Where runs or jobs
+// are absent there is nothing to find, and where only the log is absent the
+// check still names the job's page — "use what is there".
+//
 // A failure here is not a failure of the observation: the caller degrades the
 // check and says the log was unavailable.
 func (g *giteaForge) giteaFailedStatusLog(ctx context.Context, repo Repo, sha string, status giteaCommitStatus, cred Credential) (string, string, error) {
@@ -411,21 +471,35 @@ func (g *giteaForge) giteaFailedStatusLog(ctx context.Context, repo Repo, sha st
 	if err != nil {
 		return "", "", err
 	}
-	var runs []giteaActionRun
-	if err := g.giteaGet(ctx, repo, root+"/actions/runs?head_sha="+url.QueryEscape(sha), cred, &runsPage{Runs: &runs}); err != nil {
+	reads, product := g.forgeActionsReadsFor(ctx, repo, cred)
+	if !reads.Runs {
+		return "", "", fmt.Errorf("%w: this instance's API serves no Actions runs listing", errGiteaNoActions)
+	}
+	runs, err := g.forgeActionRuns(ctx, repo, root, sha, cred, product)
+	if err != nil {
 		return "", "", err
 	}
 	for _, run := range runs {
 		if run.HeadSHA != "" && run.HeadSHA != sha {
 			continue
 		}
-		var jobs []giteaActionJob
-		if err := g.giteaGet(ctx, repo, root+"/actions/runs/"+strconv.FormatInt(run.ID, 10)+"/jobs", cred, &jobsPage{Jobs: &jobs}); err != nil {
+		if !reads.Jobs {
+			// The run is all there is to point at: its page carries whatever
+			// the instance says about the head.
+			return "", run.HTMLURL, fmt.Errorf("%w: this instance's API lists Actions runs but not their jobs", errGiteaNoActions)
+		}
+		jobs, err := g.forgeActionJobs(ctx, repo, root, run.ID, cred, product)
+		if err != nil {
 			return "", "", err
 		}
-		job, ok := giteaJobForStatus(status, jobs)
+		job, ok := forgeJobForStatus(status, jobs)
 		if !ok {
 			continue
+		}
+		if !reads.Logs {
+			// "Use what is there": the job's page is the evidence a person
+			// gets, and the check says the log itself is not served.
+			return "", job.HTMLURL, fmt.Errorf("%w: this instance's API serves the job's page but not its log", errGiteaLogNotServed)
 		}
 		req, err := g.newRequest(repo, "GET", root+"/actions/jobs/"+strconv.FormatInt(job.ID, 10)+"/logs", nil, cred)
 		if err != nil {
@@ -446,6 +520,25 @@ func (g *giteaForge) giteaFailedStatusLog(ctx context.Context, repo Repo, sha st
 	return "", "", fmt.Errorf("%w: no Actions job reports %q", errGiteaNoStatusJob, status.Context)
 }
 
+// forgeActionsReadsFor answers which of the three Actions reads this instance
+// serves, and which product's shapes to read them with (decision 4).
+//
+// A probe that cannot answer falls back to the declared product and to trying
+// all three reads, so an instance whose description could not be read keeps the
+// behaviour the Gitea forge had before the probe existed: a failed read degrades
+// that one check, and the observation stands.
+func (g *giteaForge) forgeActionsReadsFor(ctx context.Context, repo Repo, cred Credential) (forgeActionsReads, string) {
+	result, err := probeForge(ctx, g.client, repo, cred)
+	if err != nil {
+		return forgeActionsReads{Runs: true, Jobs: true, Logs: true}, g.product
+	}
+	product := result.probe.Product
+	if product == "" {
+		product = g.product
+	}
+	return result.actions, product
+}
+
 // runsPage and jobsPage are the two Actions listings, which Gitea wraps in a
 // count beside the records.
 type runsPage struct {
@@ -458,7 +551,7 @@ type jobsPage struct {
 	Jobs  *[]giteaActionJob `json:"jobs"`
 }
 
-// giteaJobForStatus matches the job a status context reports. Gitea Actions
+// forgeJobForStatus matches the job a status context reports. Gitea Actions
 // names a status after its workflow, its job and the event — the plan's
 // "workflow / job (event)" form — so the job's own name is compared with a
 // whole part of the context, never with any substring of it: a job called "go"
@@ -469,14 +562,14 @@ type jobsPage struct {
 // that succeeded as the evidence of a failure would be worse than saying the
 // log was unavailable, which is the degradation design F2 asks for (decision
 // 2).
-func giteaJobForStatus(status giteaCommitStatus, jobs []giteaActionJob) (giteaActionJob, bool) {
+func forgeJobForStatus(status giteaCommitStatus, jobs []forgeActionJob) (forgeActionJob, bool) {
 	parts := giteaContextParts(status.Context)
 	if len(parts) == 0 {
-		return giteaActionJob{}, false
+		return forgeActionJob{}, false
 	}
 	for _, job := range jobs {
 		name := strings.ToLower(strings.TrimSpace(job.Name))
-		if name == "" || !giteaJobFailed(job.Conclusion) {
+		if name == "" || !job.Failed {
 			continue
 		}
 		for _, part := range parts {
@@ -485,7 +578,7 @@ func giteaJobForStatus(status giteaCommitStatus, jobs []giteaActionJob) (giteaAc
 			}
 		}
 	}
-	return giteaActionJob{}, false
+	return forgeActionJob{}, false
 }
 
 // giteaContextParts splits a commit status context into the parts Gitea builds

@@ -433,7 +433,11 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 			return nil, e
 		}
 		id := hex.EncodeToString(idBytes)
-		draft := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: resolved, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now, Submission: &contract.FactorySubmissionRef{ID: sub.ID, Title: sub.Title, Position: at + 1, Size: size}}
+		// The journal keeps the request-only source fields out of the draft: what
+		// a draft holds is the text they named and the record of where it came
+		// from, never the ref the submission named.
+		draftCreate := factoryStoredDraft(resolved)
+		draft := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draftCreate, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now, Submission: &contract.FactorySubmissionRef{ID: sub.ID, Title: sub.Title, Position: at + 1, Size: size}}
 		draft.Needs, draft.NotAlongside = factoryEdges(resolved.Needs), factoryEdges(resolved.NotAlongside)
 		draft.BacklogEntryID = resolved.BacklogEntryID
 		// The attribution rides the append that creates the draft, as a create's

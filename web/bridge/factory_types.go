@@ -111,6 +111,15 @@ type (
 	FactoryDiscardRequest = contract.FactoryDiscardRequest
 	// FactoryDiscardResult is contract.FactoryDiscardResult.
 	FactoryDiscardResult = contract.FactoryDiscardResult
+	// FactorySetPriorityItem is contract.FactorySetPriorityItem: one item a
+	// budgeted priority request moves, and the version the caller read it at.
+	FactorySetPriorityItem = contract.FactorySetPriorityItem
+	// FactorySetPriorityRequest is contract.FactorySetPriorityRequest:
+	// POST /api/factory/priority's body.
+	FactorySetPriorityRequest = contract.FactorySetPriorityRequest
+	// FactorySetPriorityResult is contract.FactorySetPriorityResult: the items
+	// it moved, in the request's order.
+	FactorySetPriorityResult = contract.FactorySetPriorityResult
 	// FactoryContentDigest is contract.FactoryContentDigest: the size and
 	// digest of one item's plan and specification. A real create, replacement
 	// or submission answers it beside each item and a dry run answers it

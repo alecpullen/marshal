@@ -181,6 +181,10 @@ class _ClientDetailState extends State<_ClientDetail> {
       _loading = true;
       _state = null;
       _grant = null;
+      // The confirmation belongs to the project whose editor it was opened
+      // in: carrying it across would let a person finish a grant they began
+      // on another project, and write standing merge on this one.
+      _confirmingMergeStanding = false;
       _note = null;
       _error = null;
     });
@@ -349,6 +353,7 @@ class _ClientDetailState extends State<_ClientDetail> {
             _project = null;
             _state = null;
             _grant = null;
+            _confirmingMergeStanding = false;
           }),
         ),
       ),
@@ -436,7 +441,7 @@ class _ClientDetailState extends State<_ClientDetail> {
       const SizedBox(height: Space.s4),
       Text(
         'Merging and completing are their own authority: nothing else grants '
-        'them (factory-manager design D6).',
+        'them.',
         style: e.small.tint(e.muted),
       ),
       const SizedBox(height: Space.s8),

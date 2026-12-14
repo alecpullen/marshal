@@ -161,7 +161,7 @@ func studioMergeStandingField(s *state, scope string) *field {
 // date and the screen. A nil record — or one the bridge would not honour — reads
 // as none, because that is what it grants.
 func studioMergeStanding(g *acpwire.MarshalStandingGrant) string {
-	if g == nil || g.GrantedAt == "" || g.GrantedBy == "" {
+	if !studioMergeRecordHonoured(g) {
 		return "none"
 	}
 	at, err := time.Parse(time.RFC3339, g.GrantedAt)
@@ -169,6 +169,17 @@ func studioMergeStanding(g *acpwire.MarshalStandingGrant) string {
 		return g.GrantedAt + " via " + g.GrantedBy
 	}
 	return at.UTC().Format("2 Jan 2006 15:04 UTC") + " via " + g.GrantedBy
+}
+
+// studioMergeRecordHonoured reports whether the bridge would act on this
+// record: a date and a surface that can make the grant. It is the same check
+// factoryMergeAuthority makes, so the row never shows a grant the bridge treats
+// as a hand-written value (decision 2).
+func studioMergeRecordHonoured(g *acpwire.MarshalStandingGrant) bool {
+	if g == nil || g.GrantedAt == "" {
+		return false
+	}
+	return g.GrantedBy == "tui" || g.GrantedBy == "studio"
 }
 
 // studioCapability is one capability row: how to read it from a layer and how
@@ -241,8 +252,34 @@ type studioAuthority struct {
 	// so the surface says what it allows and asks again. Empty means standing
 	// needs no confirmation of its own.
 	confirmStanding string
-	get             func(acpwire.MarshalAccess) *string
-	set             func(*acpwire.MarshalAccess, *string)
+	// clearRecord drops the record this authority is made of, if it has one.
+	// Only merge has one: approval and the run controls record their choice
+	// alone. A choice other than standing keeps no record, and a layer that
+	// inherits keeps none either — the record belongs to the authority that
+	// made it, and a stale one left in the layer would override the layer
+	// beneath (decision 2).
+	clearRecord func(*acpwire.MarshalAccess)
+	get         func(acpwire.MarshalAccess) *string
+	set         func(*acpwire.MarshalAccess, *string)
+	// settle maps the value a layer holds to the authority the bridge would act
+	// on for it, for the badge. Only merge has one: a standing value with no
+	// record the bridge honours is user_directed.
+	settle func(acpwire.MarshalAccess, string) string
+}
+
+// clear is clearRecord, for an authority that has no record to drop.
+func (a studioAuthority) clear(access *acpwire.MarshalAccess) {
+	if a.clearRecord != nil {
+		a.clearRecord(access)
+	}
+}
+
+// settled is the authority the bridge would act on for one access's value.
+func (a studioAuthority) settled(access acpwire.MarshalAccess, value string) string {
+	if a.settle == nil {
+		return value
+	}
+	return a.settle(access, value)
 }
 
 // studioStandingConfirmLabel marks a standing authority as armed: the row is
@@ -268,10 +305,24 @@ var studioAuthorities = []studioAuthority{
 		// grant nothing implies, and once stored Marshal merges this project's
 		// work without asking again (factory-manager design D6, decision 7).
 		id: "merge_authority", title: "Merge and complete authority",
-		desc:            "none, user_directed (each merge or completion confirmed by a person) or standing (a grant made for merge itself)",
-		confirmStanding: "Marshal may merge and complete work in this project without asking you, whenever the factory's checks allow it.",
+		desc: "none, user_directed (each merge or completion confirmed by a person) or standing (a grant made for merge itself)",
+		// The sentence says what the grant allows and how it is made: this row
+		// has no label cell to show "again to confirm" in, so the first choice
+		// arms it and this line is the only place that says a second one writes.
+		confirmStanding: "Marshal may merge and complete work in this project without asking you, whenever the factory's checks allow it. Choose standing again to grant it.",
+		clearRecord:     func(a *acpwire.MarshalAccess) { a.MergeStanding = nil },
 		get:             func(a acpwire.MarshalAccess) *string { return a.MergeAuthority },
 		set:             func(a *acpwire.MarshalAccess, v *string) { a.MergeAuthority = v },
+		settle: func(a acpwire.MarshalAccess, value string) string {
+			// The bridge honours standing only with a record, so a stored
+			// standing with none is the authority it acts on: the badge says
+			// user_directed rather than reporting a grant nobody made
+			// (decision 2).
+			if value == "standing" && !studioMergeRecordHonoured(a.MergeStanding) {
+				return "user_directed"
+			}
+			return value
+		},
 	},
 }
 
@@ -345,7 +396,10 @@ func studioAuthorityField(s *state, scope string, authority studioAuthority) *fi
 			if a := authority.get(s.access.Effective); a != nil {
 				effective = *a
 			}
-			return value, "→ " + effective
+			// The badge is the authority the bridge acts on, so a merge row
+			// whose effective standing has no record says user_directed rather
+			// than showing a grant nobody made (decision 2).
+			return value, "→ " + authority.settled(s.access.Effective, effective)
 		},
 		SetStr: func(v string) error {
 			if !s.access.Editable {
@@ -375,6 +429,11 @@ func studioAuthorityField(s *state, scope string, authority studioAuthority) *fi
 			default:
 				return fmt.Errorf("unknown authority %q", v)
 			}
+			// The record is the bridge's to stamp, so this layer never claims
+			// one: inheriting would otherwise carry the record of the choice it
+			// replaces, and a layer that stops naming an authority must stop
+			// lending its record to the one beneath (decision 2).
+			authority.clear(&next)
 			s.queueCmd(s.studioSaveCmd(scope, next, id))
 			return nil
 		},

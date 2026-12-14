@@ -182,12 +182,16 @@ func stampMergeStanding(grant, current MCPFactoryProjectGrant, surface string, n
 // An explicit clear is stored as the zero record rather than as nil, so the
 // layer says "no record" instead of inheriting the one beneath it.
 func stampMarshalMergeStanding(incoming, current MarshalFactoryAccess, surface string, now time.Time) MarshalFactoryAccess {
-	if incoming.MergeAuthority == nil {
-		// The layer leaves the choice to the one beneath it, so it leaves the
-		// record there too.
-		return incoming
-	}
 	out := incoming
+	if out.MergeAuthority == nil {
+		// The layer leaves the choice to the one beneath it, and the record
+		// with it: a record kept here — the zero one an earlier explicit denial
+		// stored, or a grant the layer once made — would override the record of
+		// the layer it now inherits (decision 2). What a client echoes back from
+		// its own read is not a statement about this layer.
+		out.MergeStanding = nil
+		return out
+	}
 	if *incoming.MergeAuthority != factoryAuthorityStanding {
 		out.MergeStanding = &MergeStandingGrant{}
 		return out
@@ -405,8 +409,10 @@ func resolveMarshalFactoryAccess(layers ...MarshalFactoryAccess) MarshalFactoryA
 		if layer.MergeAuthority != nil {
 			authority := *layer.MergeAuthority
 			effective.MergeAuthority = &authority
-		}
-		if layer.MergeStanding != nil {
+			// The record travels with the authority that is made of it: a layer
+			// that names no standing clears it rather than lending the one
+			// beneath a record it did not grant (decision 2). So a `standing`
+			// beneath a layer that reset to inherit is user_directed again.
 			effective.MergeStanding = copyMergeStanding(layer.MergeStanding)
 		}
 	}

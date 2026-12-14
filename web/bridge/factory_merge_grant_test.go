@@ -268,3 +268,90 @@ func TestOldGrantsRoundTripWithMerge(t *testing.T) {
 		t.Fatalf("a stored standing grant did not round trip: %+v", read)
 	}
 }
+
+// TestInheritRestoresTheStandingRecordBeneath is decision 2's inheritance rule
+// in the case a person actually hits: the project default holds a standing
+// grant, the session override was explicitly user_directed (which stores the
+// zero "no record" marker), and choosing *inherit* must return the session to
+// the grant beneath it. A record the layer no longer means must not travel.
+func TestInheritRestoresTheStandingRecordBeneath(t *testing.T) {
+	fx := newMarshalAccessFixture(t)
+	standing, userDirected := factoryAuthorityStanding, factoryAuthorityUserDirected
+	yes := true
+
+	defaults := fx.setDefaultOn(t, MarshalFactoryAccess{Merge: &yes, MergeAuthority: &standing}, "tui")
+	if defaults.Access.MergeStanding == nil {
+		t.Fatal("the project default stored no record")
+	}
+	record := defaults.Access.MergeStanding
+
+	// The session explicitly turns merging to user_directed, which stores the
+	// zero record: this layer holds no grant of its own.
+	override := fx.setOverride(t, "s1", "", MarshalFactoryAccess{Merge: &yes, MergeAuthority: &userDirected})
+	if override.Access.MergeStanding == nil {
+		t.Fatal("an explicit non-standing choice stored no marker")
+	}
+
+	// Choosing *inherit* saves the layer it read, so that marker comes back
+	// with a write that names no authority. The layer must end up holding
+	// neither, or its record overrides the grant beneath it.
+	echoed := override.Access
+	echoed.MergeAuthority = nil
+	inherited := fx.setOverride(t, "s1", "", echoed)
+	if inherited.Access.MergeAuthority != nil {
+		t.Fatalf("inherit kept an authority: %+v", inherited.Access.MergeAuthority)
+	}
+	if inherited.Access.MergeStanding != nil {
+		t.Fatalf("inherit kept a record that would override the grant beneath: %+v", inherited.Access.MergeStanding)
+	}
+
+	effective := resolveMarshalFactoryAccess(defaults.Access, inherited.Access)
+	if effective.MergeAuthority == nil {
+		t.Fatal("inheriting left no authority at all")
+	}
+	if got := factoryMergeAuthority(*effective.MergeAuthority, effective.MergeStanding); got != factoryAuthorityStanding {
+		t.Fatalf("inheriting resolved to %q, want standing", got)
+	}
+	if effective.MergeStanding == nil || !effective.MergeStanding.GrantedAt.Equal(record.GrantedAt) {
+		t.Fatalf("inheriting did not restore the grant beneath: %+v", effective.MergeStanding)
+	}
+}
+
+// TestARecordDoesNotTravelWithoutItsAuthority is the other half: a record is
+// only ever a statement about the authority beside it. A layer reset to inherit
+// that kept one must not lend it to a recordless `standing` beneath, which
+// decision 2 says stays user_directed.
+func TestARecordDoesNotTravelWithoutItsAuthority(t *testing.T) {
+	standing := factoryAuthorityStanding
+	record := &MergeStandingGrant{GrantedAt: time.Unix(1_800_000_000, 0).UTC(), GrantedBy: "studio"}
+
+	// The project default is a hand-written standing with no record; the
+	// session layer reset to inherit but still carries one.
+	project := MarshalFactoryAccess{MergeAuthority: &standing}
+	override := MarshalFactoryAccess{MergeStanding: record}
+	effective := resolveMarshalFactoryAccess(project, override)
+	if effective.MergeStanding != nil {
+		t.Fatalf("a layer naming no authority lent its record: %+v", effective.MergeStanding)
+	}
+	if effective.MergeAuthority == nil {
+		t.Fatal("the layer beneath lost its authority")
+	}
+	if got := factoryMergeAuthority(*effective.MergeAuthority, effective.MergeStanding); got != factoryAuthorityUserDirected {
+		t.Fatalf("a recordless standing resolved to %q, want user_directed", got)
+	}
+
+	// And the write path drops it, so a stored layer never holds that shape.
+	fx := newMarshalAccessFixture(t)
+	yes := true
+	if wrote, _, err := fx.s.fleet.ws.putMarshalAccessDefaultIfMatch(
+		fx.projectID,
+		MarshalFactoryAccess{Merge: &yes, MergeAuthority: &standing, MergeStanding: record},
+		fx.projectState(t).Version,
+	); err != nil || !wrote {
+		t.Fatalf("hand write: wrote %v, err %v", wrote, err)
+	}
+	reset := fx.setDefaultOn(t, MarshalFactoryAccess{MergeStanding: record}, "tui")
+	if reset.Access.MergeStanding != nil {
+		t.Fatalf("a reset layer stored a record it no longer means: %+v", reset.Access.MergeStanding)
+	}
+}

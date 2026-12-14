@@ -198,4 +198,69 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('the standing confirmation does not follow the tab to another '
+      'project', (tester) async {
+    const otherID = 'abababababababab';
+    final transport = _Scripted({
+      'GET /api/clients': Response(status: 200, body: jsonEncode([clients])),
+      'GET /api/clients/c-1/factory-grants/$_projectID': Response(
+        status: 200,
+        body: jsonEncode(grantJson()),
+      ),
+      'GET /api/clients/c-1/factory-grants/$otherID': Response(
+        status: 200,
+        body: jsonEncode({
+          'clientId': 'c-1',
+          'projectId': otherID,
+          'grant': {
+            'projectId': otherID,
+            'read': true,
+            'approvalAuthority': 'user_directed',
+          },
+          'version': 'v1',
+        }),
+      ),
+    });
+
+    final model = ClientsModel(
+      BridgeClient(transport),
+      projects: const [
+        (root: '/home/u/marshal', id: _projectID),
+        (root: '/home/u/other', id: otherID),
+      ],
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    await pump(tester, McpTab(model: model));
+    await tester.tap(find.text('editor'));
+    await tester.pumpAndSettle();
+
+    // Ask for standing merge on the first project, then leave without
+    // answering.
+    await tester.tap(find.text('/home/u/marshal'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Standing').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Standing').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Allow Marshal to merge without asking?'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Back to the client'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Back to the client'));
+    await tester.pumpAndSettle();
+
+    // The other project's editor asks nothing: the confirmation belonged to
+    // the project it was opened in, and answering it here would have granted
+    // standing merge on work the person never saw.
+    await tester.tap(find.text('/home/u/other'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Allow Marshal to merge without asking?'),
+      findsNothing,
+      reason: 'the confirmation carried over to another project',
+    );
+    expect(find.text('Allow standing merges'), findsNothing);
+  });
 }

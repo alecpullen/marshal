@@ -101,16 +101,27 @@ begin() {
 # write_status is the daemon's own answer: answering, whether the unit is
 # installed, whether it runs, and the capability list. The two optional
 # arguments name the running and staged pairs, so a case can show a managed
-# daemon serving the pair its launcher runs.
+# daemon serving the pair its launcher runs, and a third names the Studio
+# directory it serves — `daemon.studioDir`, which is what the unit's
+# --studio-dir reaches the process as.
 write_status() {
 	running=${5:-pair-running}
 	staged=${6:-pair-staged}
+	studio=${7:-}
+	studio_field=""
+	args_field=""
+	if [ -n "$studio" ]; then
+		studio_field=", \"studioDir\": \"$studio\""
+		# The unit's own arguments, which is where --studio-dir reaches the
+		# process: the helper reads the served directory from either.
+		args_field=", \"serviceArgs\": [\"--socket\", \"$daemon_dir/marshal.sock\", \"--studio-dir\", \"$studio\"]"
+	fi
 	cat >"$work/state/status.json" <<JSON
 {
   "schemaVersion": 1,
   "answering": $1,
   "service": {"installed": $2, "running": $3, "pid": 4242},
-  "daemon": {"version": "dev+pair-running", "capabilities": $4},
+  "daemon": {"version": "dev+pair-running", "capabilities": $4$studio_field$args_field},
   "drain": {
     "instanceId": "fixture",
     "revision": 1,
@@ -1183,11 +1194,78 @@ case_supersede() {
 	finish_case
 }
 
+# case_studio_published is a deploy from a worktree: the running daemon's unit
+# names the main checkout's Studio, so a build made in the worktree has to reach
+# that directory, and the copy it replaces has to be kept beside it.
+case_studio_published() {
+	begin studio-published
+	install_unit
+	served=$work/served-studio
+	mkdir -p "$served/assets"
+	printf 'old served studio\n' >"$served/index.html"
+	printf 'old asset\n' >"$served/assets/app.js"
+	write_status true true true '["durableRestartDrain"]' pair-running pair-staged "$served"
+	live_before
+	run_helper --studio --no-build --no-restart
+	expect_rc_zero
+	expect_log "$work/log/studio.log" 'build web --wasm'
+	expect_no_log "$work/log/marshal.log" 'stage from='
+	expect_no_log "$work/log/marshal.log" 'drain target='
+	expect_no_service_mutation
+	expect_binaries_untouched
+	if ! grep -q 'new studio' "$work/repo/share/marshal/studio/index.html"; then
+		fail 'the Studio was not built in the checkout'
+	fi
+	if ! grep -q 'new studio' "$served/index.html"; then
+		fail "the served Studio was not replaced: $(cat "$served/index.html" 2>/dev/null)"
+	fi
+	# The copy the new build replaced is kept beside the served directory under
+	# a dated name, so putting the old Studio back is one mv.
+	previous=$(ls -d "$served".previous-* 2>/dev/null | head -n 1)
+	if [ -z "$previous" ]; then
+		fail "no copy of the replaced Studio beside $served: $(ls -A "${served%/*}" | tr '\n' ' ')"
+	elif ! grep -q 'old served studio' "$previous/index.html"; then
+		fail "the kept copy at $previous is not the Studio that was replaced"
+	fi
+	# Both paths are printed, and so is the build's own directory.
+	expect_out "published: $served"
+	expect_out 'previous:'
+	expect_out "built in:  $work/repo/share/marshal/studio"
+
+	# A daemon serving the checkout's own Studio directory needs no copy: the
+	# build is already where it reads.
+	write_status true true true '["durableRestartDrain"]' pair-running pair-staged "$work/repo/share/marshal/studio"
+	run_helper --studio --no-build --no-restart
+	expect_rc_zero
+	expect_out "published: $work/repo/share/marshal/studio is the directory the daemon serves"
+	finish_case
+}
+
+# case_studio_served_unknown is a Studio refresh with nothing to publish to: no
+# daemon answering, or one that names no Studio directory. Today's behaviour is
+# kept — the build stays in the checkout — and the helper says where it went.
+case_studio_served_unknown() {
+	begin studio-served-unknown
+	install_unit
+	write_status false true true '["durableRestartDrain"]'
+	live_before
+	run_helper --studio --no-build --no-restart
+	expect_empty "$work/log/go.log"
+	expect_log "$work/log/studio.log" 'build web --wasm'
+	if ! grep -q 'new studio' "$work/repo/share/marshal/studio/index.html"; then
+		fail 'the Studio was not built in the checkout'
+	fi
+	expect_out 'no running daemon named a Studio directory; the build is in'
+	expect_binaries_untouched
+	finish_case
+}
+
 # all_cases lists every case in the order a bare run uses. A case named on the
 # command line runs alone, plus any supporting case it names in needs_<case>.
 all_cases='offline-installed offline-install-options unsupported failed-build
 replaced-target scratch-removed no-build no-restart install-live dev-image studio-only
-studio-only-offline busy supersede bootstrap named-instance legacy-adoption'
+studio-only-offline studio-published studio-served-unknown busy supersede bootstrap
+named-instance legacy-adoption'
 
 # needs_of prints the cases a scenario builds on: `legacy-adoption` needs
 # nothing, and the variable exists so a scenario that does can say so.

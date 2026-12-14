@@ -29,11 +29,11 @@
 #   scripts/dev-daemon.sh --dev-image     # also refresh the agent image from the staged marshal
 #   scripts/dev-daemon.sh --agent-image   # also rebuild the container agent image (slow)
 #
-#   --studio         build the Studio. The daemon reads those files on each
-#                    request, so a Studio-only change needs
-#                    `--studio --no-build --no-restart`: no relink, no stage,
-#                    no restart, and that one invocation is safe even while the
-#                    daemon is silent
+#   --studio         build the Studio, then publish it where the running daemon
+#                    serves it. The daemon reads those files on each request, so
+#                    a Studio-only change needs `--studio --no-build
+#                    --no-restart`: no relink, no stage, no restart, and that one
+#                    invocation is safe even while the daemon is silent
 #   --timeout SECS   how long to wait for the daemon to answer (default 20)
 #   --force          install even though a location variable points outside $HOME
 #   -h, --help       this text
@@ -59,6 +59,15 @@
 # toolchain as `flutter` on PATH, or through fvm — `fvm flutter`, which is how
 # a version-managed machine installs Flutter without putting it on PATH — and
 # FLUTTER names the command outright for anything else.
+#
+# A daemon started from another checkout — the main checkout, when this deploy
+# runs from a worktree — serves that checkout's Studio, not this one's, so the
+# build would land where nothing reads it. --studio asks the running daemon
+# which directory it serves (the unit's --studio-dir) and, when that is a
+# different path, replaces its contents with this build and keeps the copy it
+# replaced beside it under a dated name. Both paths are printed. A daemon that
+# does not answer, or one that names no directory, leaves the build where it
+# was made and says so.
 #
 # The agent image is a third: an agent inside a container runs the marshal
 # baked into the image, not this checkout's, so a host rebuild does not reach
@@ -509,6 +518,99 @@ flutter_ready() {
 	exit 1
 }
 
+# ---------------------------------------------------------------- studio ---
+
+# served_studio_dir prints the Studio directory the running daemon serves, as the
+# daemon itself reports it. `daemon.studioDir` is the directory it read the
+# Studio from (one-daemon D12), and the unit's own arguments carry
+# `--studio-dir` when it names one, so either spelling of the same answer is
+# read. Nothing prints when no daemon answers, which is the case a Studio-only
+# refresh (`--studio --no-build --no-restart`) is allowed to run in.
+served_studio_dir() {
+	local doc dir
+	[ -x "$repo_root/marshal" ] || return 0
+	doc=$("$repo_root/marshal" daemon status --json 2>/dev/null) || return 0
+	[ -n "$doc" ] || return 0
+	dir=$(printf '%s' "$doc" | sed -n 's/.*"studioDir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+	if [ -z "$dir" ]; then
+		dir=$(printf '%s' "$doc" | sed -n 's/.*"--studio-dir"[[:space:]]*,[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+	fi
+	if [ -z "$dir" ]; then
+		dir=$(printf '%s' "$doc" | sed -n 's/.*"--studio-dir=\([^"]*\)".*/\1/p' | head -n 1)
+	fi
+	printf '%s\n' "$dir"
+}
+
+# physical_path resolves $1 as far as it exists, so the daemon's spelling of a
+# directory and this checkout's can be compared. A path that does not exist yet
+# is resolved through its parent.
+physical_path() {
+	local parent
+	if [ -d "$1" ]; then
+		(cd -P "$1" && pwd -P)
+		return 0
+	fi
+	parent=$(dirname "$1")
+	if [ -d "$parent" ]; then
+		printf '%s/%s\n' "$(cd -P "$parent" && pwd -P)" "$(basename "$1")"
+		return 0
+	fi
+	printf '%s\n' "$1"
+}
+
+# publish_studio puts the Studio this run just built in front of the daemon that
+# serves it. The build always lands in this checkout's share/marshal/studio,
+# which is what the daemon beside these binaries reads; a daemon started from
+# another checkout — the main checkout, when this deploy runs from a worktree —
+# serves its own directory, so the build would otherwise land where nothing
+# reads it.
+#
+# That directory's contents are replaced with this build, and the copy they
+# replace is kept beside it under a dated name, so a bad Studio is one `mv`
+# away. The build is copied to a sibling of the served directory first and
+# moved into place, so a request during the copy reads the old files rather than
+# half of the new ones.
+publish_studio() {
+	local built=$repo_root/share/marshal/studio served previous staging stamp
+	[ -d "$built" ] || return 0
+	served=$(served_studio_dir)
+	if [ -z "$served" ]; then
+		printf 'note:    no running daemon named a Studio directory; the build is in %s\n' "$built"
+		return 0
+	fi
+	served=$(physical_path "$served")
+	if [ "$served" = "$(physical_path "$built")" ]; then
+		printf 'published: %s is the directory the daemon serves\n' "$built"
+		return 0
+	fi
+	stamp=$(date +%Y%m%dT%H%M%S)
+	previous="$served.previous-$stamp"
+	if [ -e "$previous" ]; then
+		previous="$previous-$$"
+	fi
+	staging="$served.new-$stamp-$$"
+	rm -rf "$staging"
+	if ! mkdir -p "$staging" || ! cp -R "$built"/. "$staging"/; then
+		rm -rf "$staging"
+		printf 'dev-daemon.sh: could not copy %s beside %s; the daemon keeps the Studio it has\n' "$built" "$served" >&2
+		exit 1
+	fi
+	if [ -e "$served" ] && ! mv "$served" "$previous"; then
+		rm -rf "$staging"
+		printf 'dev-daemon.sh: could not move %s aside to %s; the daemon keeps the Studio it has\n' "$served" "$previous" >&2
+		exit 1
+	fi
+	if ! mv "$staging" "$served"; then
+		printf 'dev-daemon.sh: could not move %s into %s; the previous Studio is in %s\n' "$staging" "$served" "$previous" >&2
+		exit 1
+	fi
+	printf 'published: %s (the directory the daemon serves)\n' "$served"
+	if [ -e "$previous" ]; then
+		printf 'previous:  %s\n' "$previous"
+	fi
+	printf 'built in:  %s\n' "$built"
+}
+
 if [ "$studio" -eq 1 ]; then
 	flutter_ready
 	# --base-href / is where the daemon serves the Studio, and
@@ -520,6 +622,7 @@ if [ "$studio" -eq 1 ]; then
 	echo "building the Studio into share/marshal/studio with ${flutter_cmd[*]}"
 	(cd app && "${flutter_cmd[@]}" build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio)
 	sh scripts/compress-studio.sh share/marshal/studio
+	publish_studio
 fi
 
 # sign_development_build signs the two binaries just built with this machine's

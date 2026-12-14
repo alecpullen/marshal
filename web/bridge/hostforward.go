@@ -161,7 +161,72 @@ func (s *Server) hostForward(w http.ResponseWriter, r *http.Request) {
 		// run, chained here.
 		proxy.ModifyResponse = s.recordForwardedPreview(name)
 	}
-	proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), hopPathKey{}, rest)))
+	forwardReq := r.WithContext(context.WithValue(r.Context(), hopPathKey{}, rest))
+	if forwardedEventRoute(r.Method, rest) {
+		streamReq, cleanup := s.streamRequest(forwardReq)
+		defer cleanup()
+		forwardReq = streamReq
+	}
+	proxy.ServeHTTP(w, forwardReq)
+}
+
+// forwardedEventRoute reports whether the destination path is one of the
+// event streams the local listener wraps with the shutdown context. It uses
+// the escaped path so an escaped slash stays within one ID segment, and it
+// matches whole segment layouts so a suffix never borrows a stream's stop.
+func forwardedEventRoute(method string, dest hopPath) bool {
+	if method != http.MethodGet {
+		return false
+	}
+	parts := strings.Split(dest.raw, "/")
+	unescape := func(i int) (string, bool) {
+		part, err := url.PathUnescape(parts[i])
+		return part, err == nil
+	}
+	switch len(parts) {
+	case 2:
+		first, ok := unescape(0)
+		if !ok || first != "api" {
+			return false
+		}
+		last, ok := unescape(1)
+		return ok && last == "events"
+	case 6:
+		first, ok := unescape(0)
+		if !ok || first != "api" {
+			return false
+		}
+		second, ok := unescape(1)
+		if !ok || (second != "workspaces" && second != "agents") {
+			return false
+		}
+		mid, ok := unescape(3)
+		if !ok {
+			return false
+		}
+		switch second {
+		case "workspaces":
+			if mid != "shell" && mid != "builds" {
+				return false
+			}
+		case "agents":
+			if mid != "terminal" {
+				return false
+			}
+		}
+		last, ok := unescape(5)
+		if !ok || last != "events" {
+			return false
+		}
+		name, ok := unescape(2)
+		if !ok || name == "" {
+			return false
+		}
+		id, ok := unescape(4)
+		return ok && id != ""
+	default:
+		return false
+	}
 }
 
 // hostTransport is the HTTP transport that dials socket, built once per path:

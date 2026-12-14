@@ -27,6 +27,8 @@ class FloorInspector extends StatefulWidget {
     this.onAnswer,
     this.onAccept,
     this.onAdoptHead,
+    this.onStopWorker,
+    this.onDeliveryChoice,
     this.onRetryWork,
     this.onReconcile,
     this.onComplete,
@@ -59,6 +61,15 @@ class FloorInspector extends StatefulWidget {
   /// reason. It is thrown to the card, as the acceptance is, so a refusal is
   /// shown there with the reason kept.
   final Future<void> Function(String reason)? onAdoptHead;
+
+  /// Stops the runtime of the item's worker and records it stopped. It is
+  /// thrown to the card, as the adoption is, so a refusal is shown there.
+  final Future<void> Function()? onStopWorker;
+
+  /// Says what the continued run does once its delivery pull request merged,
+  /// with the person's brief when the choice takes one. It is thrown to the
+  /// card or the sheet, as the adoption is, so a refusal is shown there.
+  final Future<void> Function(String choice, String brief)? onDeliveryChoice;
   final Future<void> Function(RecoveryChoice choice)? onRetryWork;
   final Future<void> Function({bool stopped})? onReconcile;
   final Future<void> Function()? onComplete;
@@ -162,6 +173,8 @@ class _FloorInspectorState extends State<FloorInspector> {
                   onAnswer: widget.onAnswer,
                   onAccept: widget.onAccept,
                   onAdoptHead: widget.onAdoptHead,
+                  onStopWorker: widget.onStopWorker,
+                  onDeliveryChoice: widget.onDeliveryChoice,
                   onRetryWork: widget.onRetryWork,
                   onReconcile: widget.onReconcile,
                   onComplete: widget.onComplete,
@@ -218,7 +231,7 @@ class _FloorInspectorState extends State<FloorInspector> {
               Rows([
                 RowItem(
                   name: 'Host',
-                  description: 'Where this work order runs',
+                  description: 'Where this work item runs',
                   value: order.host,
                   mono: true,
                 ),
@@ -236,7 +249,7 @@ class _FloorInspectorState extends State<FloorInspector> {
                 ),
                 RowItem(
                   name: 'Active workers',
-                  description: 'Unparked workers assigned to this order',
+                  description: 'Unparked workers assigned to this work item',
                   value: '$activeWorkers',
                 ),
               ]),

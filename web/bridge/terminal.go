@@ -797,7 +797,10 @@ func (s *Server) terminalOpen(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) terminalEvents(w http.ResponseWriter, r *http.Request) {
-	s.serveTerminalEvents(w, r, r.PathValue("id"))
+	owner := r.PathValue("id")
+	r, cleanup := s.streamRequest(r)
+	defer cleanup()
+	s.serveTerminalEvents(w, r, owner)
 }
 
 func (s *Server) serveTerminalEvents(w http.ResponseWriter, r *http.Request, owner string) {
@@ -1031,7 +1034,10 @@ func (s *Server) workspaceShellOpen(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) workspaceShellEvents(w http.ResponseWriter, r *http.Request) {
-	s.serveTerminalEvents(w, r, workspaceOwner(r.PathValue("name")))
+	owner := workspaceOwner(r.PathValue("name"))
+	r, cleanup := s.streamRequest(r)
+	defer cleanup()
+	s.serveTerminalEvents(w, r, owner)
 }
 
 func (s *Server) workspaceShellInput(w http.ResponseWriter, r *http.Request) {

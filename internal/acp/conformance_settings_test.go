@@ -809,6 +809,11 @@ func modelCacheIgnoresWhatPersistIgnored(t *testing.T, open openSettings) {
 	if err := host.SaveModels(ctx, "absent", []schema.ModelInfo{{ID: "m"}}); err != nil {
 		t.Fatalf("SaveModels for a name the config lacks: %v", err)
 	}
+	// A provider's static fallback is not a discovery: caching it would stamp a
+	// guess with the current time and present it as a fresh catalog.
+	if err := host.SaveModels(ctx, "local", []schema.ModelInfo{{ID: "guessed", Fallback: true}}); err != nil {
+		t.Fatalf("SaveModels with a static fallback: %v", err)
+	}
 	if _, err := os.Stat(modelcache.Path(dir)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a write persisted for nothing: %v", err)
 	}

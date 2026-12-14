@@ -43,10 +43,21 @@ type Client struct {
 	stdout io.ReadCloser
 	wg     sync.WaitGroup
 
+	// waitDone is closed once the child has been reaped by cmd.Wait. Nothing
+	// called Wait before, so every MCP child that exited stayed a zombie for
+	// the life of the process holding the daemon's PID entry.
+	waitDone chan struct{}
+
 	mu      sync.Mutex
 	nextID  int64
 	pending map[json.Number]chan<- Response
 	err     error
+
+	// writeMu serializes writes to stdin. It is deliberately separate from mu:
+	// a child that stops reading blocks the write, and Close must still be
+	// able to take mu, install ErrClientClosed and close stdin — the very
+	// thing that unblocks the write.
+	writeMu sync.Mutex
 }
 
 func NewClient(name, command string, args, env []string, opts ...ClientOption) *Client {
@@ -110,6 +121,9 @@ func (c *Client) Start(ctx context.Context) error {
 	}
 	stdout, err := c.cmd.StdoutPipe()
 	if err != nil {
+		// The stdin pipe's write end is ours now; leaking it keeps the child
+		// (had it started) waiting on input forever.
+		_ = stdin.Close()
 		return err
 	}
 
@@ -117,10 +131,26 @@ func (c *Client) Start(ctx context.Context) error {
 	c.stdout = stdout
 
 	if err := c.cmd.Start(); err != nil {
+		// No process owns the pipes on a failed start, so close both.
+		_ = stdout.Close()
+		_ = stdin.Close()
 		return err
 	}
 
+	// Reap the child. Nothing else may call Wait (StdoutPipe's contract is
+	// that Wait runs after the pipe has been read to EOF), so the reader
+	// drains first: EOF arrives when the child exits or Close closes the
+	// pipe, and only then does Wait collect the exit status.
+	//
+	// The readLoop's wg.Add must happen before the waiter starts: WaitGroup
+	// forbids Add running concurrently with Wait.
+	c.waitDone = make(chan struct{})
 	c.wg.Add(1)
+	go func() {
+		c.wg.Wait()
+		_ = c.cmd.Wait()
+		close(c.waitDone)
+	}()
 	go c.readLoop()
 
 	// Initialize Handshake
@@ -149,16 +179,23 @@ func (c *Client) Close() error {
 	if c.err == nil {
 		c.err = ErrClientClosed
 	}
+	stdin := c.stdin
+	stdout := c.stdout
+	cmd := c.cmd
+	waitDone := c.waitDone
 	c.mu.Unlock()
 
-	if c.stdin != nil {
-		_ = c.stdin.Close()
+	// Everything below happens outside c.mu, so a write blocked on stdin
+	// (holding only writeMu) cannot hold Close off. Closing stdin is what
+	// unblocks that write.
+	if stdin != nil {
+		_ = stdin.Close()
 	}
-	if c.stdout != nil {
-		_ = c.stdout.Close()
+	if stdout != nil {
+		_ = stdout.Close()
 	}
-	if c.cmd != nil && c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
 	}
 	done := make(chan struct{})
 	go func() {
@@ -169,6 +206,14 @@ func (c *Client) Close() error {
 	case <-done:
 	case <-time.After(mcpShutdownTimeout):
 		c.log().Warn("mcp readLoop did not drain, abandoning")
+	}
+	// Reap the child. Without this the killed child stays a zombie.
+	if waitDone != nil {
+		select {
+		case <-waitDone:
+		case <-time.After(mcpShutdownTimeout):
+			c.log().Warn("mcp child did not exit, abandoning")
+		}
 	}
 	c.log().Info("mcp client closed")
 	return nil
@@ -226,12 +271,23 @@ func (c *Client) write(v interface{}) error {
 	if err != nil {
 		return err
 	}
+	// Snapshot the pipe and the terminal error, then write without holding
+	// c.mu. Holding it across a blocking write is what deadlocked Close: the
+	// child stopped reading, the write never returned, and Close could never
+	// take the mutex to close the pipe that would release it.
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.err != nil {
-		return c.err
+	stdin := c.stdin
+	werr := c.err
+	c.mu.Unlock()
+	if werr != nil {
+		return werr
 	}
-	_, err = fmt.Fprintf(c.stdin, "%s\n", data)
+	if stdin == nil {
+		return ErrClientClosed
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_, err = fmt.Fprintf(stdin, "%s\n", data)
 	return err
 }
 
@@ -252,12 +308,21 @@ func (c *Client) readLoop() {
 		}
 		c.log().Debug("mcp response", "id", res.ID)
 		// ID is now json.Number — use it directly as the pending key.
+		// Remove the entry under the lock before delivering it: a server that
+		// answers the same ID twice must not leave the loop blocked on a
+		// full per-id channel, and the second answer has no waiter anyway.
 		c.mu.Lock()
 		ch, ok := c.pending[res.ID]
+		if ok {
+			delete(c.pending, res.ID)
+		}
 		c.mu.Unlock()
 
 		if ok {
-			ch <- res
+			select {
+			case ch <- res:
+			default:
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {

@@ -753,8 +753,9 @@ func (s *Server) restartDaemon(w http.ResponseWriter, r *http.Request) {
 // owner's decision, so the network listener answers both 404 and a host forward
 // refuses them (http.go's socketOnly).
 const (
-	daemonDrainStartPath    = "/api/daemon/drain/start"
-	daemonDrainWithdrawPath = "/api/daemon/drain/withdraw"
+	daemonDrainStartPath     = "/api/daemon/drain/start"
+	daemonDrainWithdrawPath  = "/api/daemon/drain/withdraw"
+	daemonDrainSupersedePath = "/api/daemon/drain/supersede"
 )
 
 // daemonDrainStartRequest is POST /api/daemon/drain/start's body: the instance
@@ -772,6 +773,16 @@ type daemonDrainStartRequest struct {
 type daemonDrainWithdrawRequest struct {
 	InstanceID string `json:"instanceId"`
 	DrainID    string `json:"drainId"`
+}
+
+// daemonDrainSupersedeRequest is POST /api/daemon/drain/supersede's body: the
+// instance, the one waiting operation the caller retargets, and the pair it
+// retargets it to. The pair's bytes come from the instance's own catalog, so a
+// caller names an identity and never a path.
+type daemonDrainSupersedeRequest struct {
+	InstanceID string `json:"instanceId"`
+	DrainID    string `json:"drainId"`
+	TargetID   string `json:"targetId"`
 }
 
 // drainAnswer is what both routes answer: the operation the daemon
@@ -903,6 +914,74 @@ func (s *Server) withdrawDrain(w http.ResponseWriter, r *http.Request) {
 	// The withdrawal is committed; a reachable owner is asked to thaw, and one
 	// that does not answer stays visible and retryable.
 	s.fleet.ThawDrainGates(r.Context())
+	writeJSON(w, http.StatusOK, drainAnswer{Drain: s.drainStatusOf(d)})
+}
+
+// supersedeDrain serves POST /api/daemon/drain/supersede: it retargets the one
+// waiting operation the caller names at the pair this instance has staged, in one
+// durable commit (R7).
+//
+// It is the third of the socket's drain mutations, and socket-only like the other
+// two: which build a daemon installs is its owner's decision. A caller that lost
+// the answer reads the status route, which reports the operation and its target
+// either way. The pair's bytes come from the catalog, so a caller cannot name a
+// path or a build this daemon did not stage.
+func (s *Server) supersedeDrain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, drainAnswer{Error: "a drain supersede is a POST"})
+		return
+	}
+	d := s.drainAccount()
+	if d == nil {
+		writeJSON(w, http.StatusNotImplemented, drainAnswer{Error: "this daemon does not serve durable restarts"})
+		return
+	}
+
+	var req daemonDrainSupersedeRequest
+	if !s.decodeDrainBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.TargetID) == "" || strings.TrimSpace(req.DrainID) == "" || strings.TrimSpace(req.InstanceID) == "" {
+		writeJSON(w, http.StatusBadRequest, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "a drain supersede needs the instance, the operation it retargets and the staged pair",
+		})
+		return
+	}
+
+	catalog, err := drainstate.LoadCatalog(s.fleet.stateDir)
+	switch {
+	case errors.Is(err, drainstate.ErrNoCatalog):
+		writeJSON(w, http.StatusConflict, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "nothing is staged: run `marshal daemon stage --from DIR` first",
+		})
+		return
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "read the staged pair: " + headerLine(err.Error()),
+		})
+		return
+	}
+	if catalog.Selected.ID != req.TargetID {
+		// The identity is what names a pair: a retarget to a build this instance
+		// did not stage is a conflict the caller resolves by reading the status.
+		writeJSON(w, http.StatusConflict, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "the staged pair is " + catalog.Selected.ID + ", not " + req.TargetID,
+		})
+		return
+	}
+
+	st, err := d.c.Supersede(req.InstanceID, req.DrainID, catalog.Selected.Pair)
+	if err != nil {
+		s.writeDrainRefusal(w, d, st, err)
+		return
+	}
+	// Nothing is asked of an owner: every gate that was closed stays closed, and
+	// every acknowledgement its owner gave stays current.
 	writeJSON(w, http.StatusOK, drainAnswer{Drain: s.drainStatusOf(d)})
 }
 

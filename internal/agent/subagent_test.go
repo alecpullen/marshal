@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +20,9 @@ import (
 	"marshal/internal/db"
 	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/schema"
+	"marshal/internal/subagentwork"
 	"marshal/internal/tools/registry"
+	"marshal/internal/worktree"
 )
 
 // TestSubagentDepthLimit verifies that a session whose own nesting depth
@@ -618,16 +623,18 @@ func TestSubagentModelConsentGate(t *testing.T) {
 			return &Task{Summary: "ok"}, nil
 		}}, nil, nil
 	}
-	// Resolver returns a paid model; parent is free.
+	// Resolver returns a paid model; parent is a known-free local model.
 	resolver := func(req SubagentRequest) (SubagentModelPreview, error) {
 		return SubagentModelPreview{
-			Model:    "gpt-4o",
-			Provider: "openai",
-			Pricing:  pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			Model:        "gpt-4o",
+			Provider:     "openai",
+			Pricing:      pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			PricingKnown: true,
 		}, nil
 	}
 	tool := NewSubagentTool(factory, resolver, registry.New(), state,
 		WithSubagentParentModel("local-model", pricing.ModelPricing{}),
+		WithSubagentParentPricingKnown(true),
 	)
 	// Auto-approve the consent in a goroutine.
 	go func() {
@@ -658,13 +665,15 @@ func TestSubagentModelConsentDenied(t *testing.T) {
 	}
 	resolver := func(req SubagentRequest) (SubagentModelPreview, error) {
 		return SubagentModelPreview{
-			Model:    "gpt-4o",
-			Provider: "openai",
-			Pricing:  pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			Model:        "gpt-4o",
+			Provider:     "openai",
+			Pricing:      pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			PricingKnown: true,
 		}, nil
 	}
 	tool := NewSubagentTool(factory, resolver, registry.New(), state,
 		WithSubagentParentModel("local-model", pricing.ModelPricing{}),
+		WithSubagentParentPricingKnown(true),
 	)
 	go func() {
 		time.Sleep(10 * time.Millisecond)
@@ -777,6 +786,152 @@ func TestSubagentModelConsentProviderSwitch(t *testing.T) {
 	}
 }
 
+// TestModelChangeNeedsConsent pins the consent rules, including the one that
+// fixes a live false positive: a factory reviewer on an unpriced subscription
+// model (ollama-cloud/deepseek-v4.1-flash, no [.pricing] block) spawning a
+// sibling with a stated [.pricing] block (ollama-cloud/glm-5.4) parked on an
+// approval nobody expected, because a zero rate was read as "free". Both run
+// on one flat-fee provider: there is no marginal per-token bill, so an
+// unpriced model states nothing about cost and must not trigger consent.
+func TestModelChangeNeedsConsent(t *testing.T) {
+	const provider = "ollama-cloud"
+	cheap := modelPrice{rates: pricing.ModelPricing{InputPerMTokCents: 100, OutputPerMTokCents: 200}, known: true}
+	pricey := modelPrice{rates: pricing.ModelPricing{InputPerMTokCents: 500, OutputPerMTokCents: 1000}, known: true}
+	within2x := modelPrice{rates: pricing.ModelPricing{InputPerMTokCents: 150, OutputPerMTokCents: 300}, known: true}
+	knownFree := modelPrice{rates: pricing.ModelPricing{}, known: true}
+	unknown := modelPrice{}
+
+	tests := []struct {
+		name          string
+		parentModel   string
+		parentProv    string
+		childModel    string
+		childProv     string
+		parent, child modelPrice
+		want          bool
+	}{
+		{
+			// The live false positive: an unpriced parent is not a free parent.
+			name:        "unknown parent and priced child",
+			parentModel: "deepseek-v4.1-flash",
+			parentProv:  provider,
+			childModel:  "glm-5.4",
+			childProv:   provider,
+			parent:      unknown,
+			child:       pricey,
+			want:        false,
+		},
+		{
+			name:        "known-free parent and priced child",
+			parentModel: "local-model",
+			parentProv:  provider,
+			childModel:  "glm-5.4",
+			childProv:   provider,
+			parent:      knownFree,
+			child:       pricey,
+			want:        true,
+		},
+		{
+			name:        "known-free parent and unknown child",
+			parentModel: "local-model",
+			parentProv:  provider,
+			childModel:  "glm-5.4",
+			childProv:   provider,
+			parent:      knownFree,
+			child:       unknown,
+			want:        false,
+		},
+		{
+			name:        "different providers, both unpriced",
+			parentModel: "deepseek-v4.1-flash",
+			parentProv:  provider,
+			childModel:  "some-model",
+			childProv:   "other-provider",
+			parent:      unknown,
+			child:       unknown,
+			want:        true,
+		},
+		{
+			name:        "same provider, child more than 2x the parent",
+			parentModel: "cheap-model",
+			parentProv:  provider,
+			childModel:  "pricey-model",
+			childProv:   provider,
+			parent:      cheap,
+			child:       pricey,
+			want:        true,
+		},
+		{
+			name:        "same provider, both priced within 2x",
+			parentModel: "cheap-model",
+			parentProv:  provider,
+			childModel:  "slightly-pricier-model",
+			childProv:   provider,
+			parent:      cheap,
+			child:       within2x,
+			want:        false,
+		},
+		{
+			name:        "same model on the same provider",
+			parentModel: "glm-5.4",
+			parentProv:  provider,
+			childModel:  "glm-5.4",
+			childProv:   provider,
+			parent:      pricey,
+			child:       pricey,
+			want:        false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := modelChangeNeedsConsent(tt.parentModel, tt.parentProv, tt.childModel, tt.childProv, tt.parent, tt.child); got != tt.want {
+				t.Fatalf("modelChangeNeedsConsent = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestSubagentModelConsentUnknownParentDoesNotAsk covers the live false
+// positive end to end through agent.run: a subscription provider's unpriced
+// parent model spawning a priced sibling must dispatch without a consent
+// prompt. Before the fix the parent's zero price was read as "free", so this
+// dispatch parked a factory run on an approval nobody was expecting.
+func TestSubagentModelConsentUnknownParentDoesNotAsk(t *testing.T) {
+	state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+	factoryCalled := false
+	factory := func(req SubagentRequest) (*Runner, *session.State, error) {
+		factoryCalled = true
+		return &Runner{RunTaskFunc: func(context.Context, string) (*Task, error) {
+			return &Task{Summary: "ok"}, nil
+		}}, nil, nil
+	}
+	resolver := func(req SubagentRequest) (SubagentModelPreview, error) {
+		return SubagentModelPreview{
+			Model:        "glm-5.4",
+			Provider:     "ollama-cloud",
+			Pricing:      pricing.ModelPricing{InputPerMTokCents: 100, OutputPerMTokCents: 200},
+			PricingKnown: true,
+		}, nil
+	}
+	tool := NewSubagentTool(factory, resolver, registry.New(), state,
+		WithSubagentParentModel("deepseek-v4.1-flash", pricing.ModelPricing{}),
+		WithSubagentParentPricingKnown(false),
+		WithSubagentParentProvider("ollama-cloud"),
+	)
+	_, err := tool.Handler(context.Background(), registry.ToolCall{
+		Args: json.RawMessage(`{"prompt":"do it","description":"d","model":"ollama-cloud/glm-5.4"}`),
+	})
+	if err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if !factoryCalled {
+		t.Fatal("factory should have been called without a consent prompt")
+	}
+	if state.PendingApproval() != nil {
+		t.Fatal("an unpriced parent model must not ask for cost consent")
+	}
+}
+
 // TestSubagentModelConsentSerialized guards the single State.PendingApproval
 // slot against concurrent agent.run calls that both need model-cost consent.
 // Before the fix, two parallel calls would both call SetPendingApproval and
@@ -791,19 +946,20 @@ func TestSubagentModelConsentSerialized(t *testing.T) {
 	}
 	resolver := func(req SubagentRequest) (SubagentModelPreview, error) {
 		return SubagentModelPreview{
-			Model:    "gpt-4o",
-			Provider: "openai",
-			Pricing:  pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			Model:        "gpt-4o",
+			Provider:     "openai",
+			Pricing:      pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000},
+			PricingKnown: true,
 		}, nil
 	}
 	tool := NewSubagentTool(factory, resolver, registry.New(), state,
 		WithSubagentParentModel("local-model", pricing.ModelPricing{}),
+		WithSubagentParentPricingKnown(true),
 	)
 
 	// Answer every pending approval as it appears. Dedup by ResponseChan
-	// (unique per approval) rather than ID: the consent gate uses a fixed
-	// ID, so two approvals share the same ID and a stale read of the same
-	// PendingToolCall must not count as a second answer.
+	// (unique per approval): a stale read of the same PendingToolCall must
+	// not count as a second answer.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1305,5 +1461,253 @@ func TestAgentWorkBindingFailurePreservesDelivery(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the durable report message was not appended to the transcript")
+	}
+}
+
+// parkedTransferrer holds a finishing child's goroutine in its post-completion
+// watch transfer, which runs after the child is announced finished and before
+// the goroutine returns. That is exactly the window a following
+// agent.integrate/agent.discard races: it takes the exclusive target lock the
+// child's shared workspace lease refuses.
+type parkedTransferrer struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newParkedTransferrer() *parkedTransferrer {
+	return &parkedTransferrer{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (p *parkedTransferrer) TransferFromSubagent(string) {
+	p.once.Do(func() { close(p.entered) })
+	<-p.release
+}
+
+// TestSubagentAwaitThenImmediateIntegrateDoesNotHitTargetBusy pins the lease
+// ordering: the child's shared workspace lease must be released BEFORE the
+// child is announced finished. Otherwise an agent.await that returns and
+// immediately runs agent.integrate/agent.discard (the exclusive target lock)
+// can be refused with ErrTargetBusy for a child that is already done.
+//
+// The regression is made deterministic rather than racy by parking the child's
+// goroutine after its announcement (a blocking WatchTransferrer): with the
+// lease released last, the lock is still held here and the acquisition fails.
+func TestSubagentAwaitThenImmediateIntegrateDoesNotHitTargetBusy(t *testing.T) {
+	repo := newDispatchRepo(t)
+	cfg := config.Default()
+	state := session.New(cfg, repo, time.Now(), session.Persistence{SessionID: "lease-order"})
+	store := subagentwork.NewMemoryStore()
+	svc := subagentwork.NewService(store, worktree.CLIGitOps{})
+
+	transferred := newParkedTransferrer()
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(transferred.release) }) })
+
+	run := NewSubagentTool(
+		// The child runner blocks in its watch transfer, after FinishSubagent
+		// closed the done channel the awaiter is waiting on.
+		func(req SubagentRequest) (*Runner, *session.State, error) {
+			child := session.New(cfg, req.Binding.Root, time.Now(), session.Persistence{SessionID: "child-" + req.TaskKey})
+			child.BindIsolatedWorkspace(req.Binding.Root)
+			return &Runner{State: child, WatchTransferrer: transferred}, child, nil
+		},
+		nil, registry.New(), state,
+		WithSubagentExec(func(context.Context, *Runner, string) (string, string, error) {
+			return "done", "", nil
+		}),
+		WithSubagentWorkspaceService(svc),
+		WithIsolatedWorktreeSupport(true),
+	)
+
+	res, err := run.Handler(dispatchOrigin("t1", "s1", "c1"), registry.ToolCall{
+		ID: "call", Name: "agent.run", Args: json.RawMessage(`{"prompt":"x","description":"lease order"}`),
+	})
+	if err != nil {
+		t.Fatalf("agent.run: %v", err)
+	}
+	ref := workReference(t, res)
+
+	// agent.await: returns as soon as the child's done channel closes.
+	waitCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := state.WaitSubagent(waitCtx, ref.AgentID); err != nil {
+		t.Fatalf("agent.await: %v", err)
+	}
+	// The child has announced completion and is now parked in the window a
+	// following integrate would run in.
+	select {
+	case <-transferred.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the child never reached its post-completion watch transfer")
+	}
+
+	rec, err := svc.Inspect(context.Background(), state.SessionID(), ref.TaskKey)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	unlock, err := worktree.AcquireTargetLock(context.Background(), rec.Binding.Repository, rec.Binding.Root)
+	if err != nil {
+		t.Fatalf("agent.integrate right after agent.await: %v (the child's workspace lease must be released before its completion is announced)", err)
+	}
+	unlock()
+
+	releaseOnce.Do(func() { close(transferred.release) })
+}
+
+// TestSubagentLeaseFailureDoesNotLeakRunningView pins the refusal path of the
+// child's workspace lease: agent.run registers the card before it takes the
+// lease, so a failed acquisition must settle that card (status + done channel +
+// stop group) instead of leaving a zombie SubagentRunning view that agent.await
+// would block on until the session ends.
+func TestSubagentLeaseFailureDoesNotLeakRunningView(t *testing.T) {
+	repo := newDispatchRepo(t)
+	cfg := config.Default()
+	state := session.New(cfg, repo, time.Now(), session.Persistence{SessionID: "lease-failure"})
+	store := subagentwork.NewMemoryStore()
+	svc := subagentwork.NewService(store, worktree.CLIGitOps{})
+
+	// Occupy the target-lock directory's own path with a regular file: every
+	// lease on this repository then fails in the "prepare the lock dir" step,
+	// deterministically and without waiting on a live holder.
+	identity, err := worktree.CaptureCheckoutIdentity(worktree.CLIGitOps{}, repo)
+	if err != nil {
+		t.Fatalf("CaptureCheckoutIdentity: %v", err)
+	}
+	poison := filepath.Join(identity.Repository, worktree.TargetLocksDirName)
+	if err := os.WriteFile(poison, []byte("not a directory\n"), 0o644); err != nil {
+		t.Fatalf("occupy the target lock dir: %v", err)
+	}
+
+	var execCalls atomic.Int32
+	run := NewSubagentTool(
+		func(req SubagentRequest) (*Runner, *session.State, error) {
+			child := session.New(cfg, req.Binding.Root, time.Now(), session.Persistence{SessionID: "child-" + req.TaskKey})
+			child.BindIsolatedWorkspace(req.Binding.Root)
+			return &Runner{State: child}, child, nil
+		},
+		nil, registry.New(), state,
+		WithSubagentExec(func(context.Context, *Runner, string) (string, string, error) {
+			execCalls.Add(1)
+			return "done", "", nil
+		}),
+		WithSubagentWorkspaceService(svc),
+		WithIsolatedWorktreeSupport(true),
+	)
+
+	// A shared child binds the parent checkout, whose lease is the one that
+	// fails here; no worktree is created, so nothing else can mask the refusal.
+	if _, err := run.Handler(dispatchOrigin("t1", "s1", "c1"), registry.ToolCall{
+		ID: "call", Name: "agent.run", Args: json.RawMessage(`{"prompt":"x","description":"lease failure","workspace":"shared"}`),
+	}); err == nil {
+		t.Fatal("agent.run succeeded, want the workspace lease refusal")
+	} else if !strings.Contains(err.Error(), "lease the child workspace") {
+		t.Fatalf("agent.run error = %v, want the lease refusal", err)
+	}
+	if got := execCalls.Load(); got != 0 {
+		t.Fatalf("child model calls = %d, want 0 for a refused dispatch", got)
+	}
+
+	views := state.Subagents()
+	if len(views) != 1 {
+		t.Fatalf("registered cards = %d, want the one card the dispatch registered", len(views))
+	}
+	if views[0].Status == session.SubagentRunning {
+		t.Fatal("the refused dispatch left a zombie running view")
+	}
+	if views[0].Status != session.SubagentFailed {
+		t.Fatalf("card status = %v, want SubagentFailed", views[0].Status)
+	}
+	if !strings.Contains(views[0].Error, "lease the child workspace") {
+		t.Fatalf("card error = %q, want the lease refusal", views[0].Error)
+	}
+	// The done channel was closed with the card, so agent.await returns at once
+	// instead of blocking until the session ends.
+	waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	view, err := state.WaitSubagent(waitCtx, views[0].ID)
+	if err != nil {
+		t.Fatalf("agent.await after a refused lease: %v (the done channel must close with the card)", err)
+	}
+	if view.Status != session.SubagentFailed {
+		t.Fatalf("awaited status = %v, want SubagentFailed", view.Status)
+	}
+	if got := state.SubagentConcurrency(); got != 0 {
+		t.Fatalf("concurrency after the refusal = %d, want 0", got)
+	}
+}
+
+// TestSubagentConsentRequestsGetDistinctIDs: the ID is the permission's
+// toolCallId on the wire, so two agents' consent asks (or one agent's two
+// asks in turn) must not share it. The risk stays the stable thing to match.
+func TestSubagentConsentRequestsGetDistinctIDs(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+		got := make(chan *session.PendingToolCall, 1)
+		go func() {
+			for {
+				if tc := state.PendingApproval(); tc != nil {
+					got <- tc
+					tc.Respond(session.UserApprovalDecision{Approved: true})
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		approved, _ := requestSubagentConsent(context.Background(), state, "why")
+		if !approved {
+			t.Fatalf("request %d not approved", i)
+		}
+		tc := <-got
+		if tc.Risk != "model-cost-consent" || tc.Name != "agent.run" {
+			t.Fatalf("request %d: risk %q, name %q", i, tc.Risk, tc.Name)
+		}
+		if !strings.HasPrefix(tc.ID, subagentConsentIDPrefix) || tc.ID == subagentConsentIDPrefix {
+			t.Fatalf("request %d: ID %q lacks a unique suffix", i, tc.ID)
+		}
+		if seen[tc.ID] {
+			t.Fatalf("request %d reused ID %q", i, tc.ID)
+		}
+		seen[tc.ID] = true
+	}
+}
+
+// TestSubagentConsentIsACanonicalPrompt: the ACP layer cancels the permission
+// request it sent the bridge when the prompt settles, but only for a prompt
+// with a key. A consent answered on another screen (the TUI on the same
+// agent) must therefore settle a keyed prompt, or the bridge keeps the ask.
+func TestSubagentConsentIsACanonicalPrompt(t *testing.T) {
+	state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+	type seen struct {
+		key     session.PromptKey
+		settled <-chan struct{}
+	}
+	got := make(chan seen, 1)
+	go func() {
+		for {
+			if tc := state.PendingApproval(); tc != nil {
+				got <- seen{tc.Key, state.PromptSettled(tc.Key)}
+				tc.Respond(session.UserApprovalDecision{Approved: false})
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	approved, denied := requestSubagentConsent(context.Background(), state, "why")
+	if approved || !denied {
+		t.Fatalf("approved=%v denied=%v, want a denial", approved, denied)
+	}
+	s := <-got
+	if s.key.ID == "" || s.settled == nil {
+		t.Fatalf("consent has no prompt key (%+v): nothing tells the bridge it was answered elsewhere", s.key)
+	}
+	select {
+	case <-s.settled:
+	case <-time.After(time.Second):
+		t.Fatal("the prompt did not settle when the consent was answered")
+	}
+	if state.PendingApproval() != nil {
+		t.Fatal("the consent is still the pending approval after it was answered")
 	}
 }

@@ -755,6 +755,353 @@ func TestService_RestoreLeavesExtraFilesAndRefusesSymlinkDestination(t *testing.
 	}
 }
 
+// TestRestoreSnapshotPreValidatesBeforeMutatingWorktree pins that a restore
+// validates the whole tree before writing anything. The symlink sits at the last
+// path the tree restores, so a loop that validated as it went would already have
+// rewritten a.txt before discovering it.
+func TestRestoreSnapshotPreValidatesBeforeMutatingWorktree(t *testing.T) {
+	requireServiceGit(t)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a-snapshot"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b-snapshot"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(t.TempDir(), dir, 2_000_000, nil, testLogger())
+	hash, err := svc.Track(context.Background())
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+
+	// Diverge both files, then replace the second with a symlink out of the
+	// workspace.
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a-live"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "victim.txt")
+	if err := os.WriteFile(outside, []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "b.txt")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	err = svc.Restore(context.Background(), hash)
+	if !errors.Is(err, ErrSymlinkEscape) {
+		t.Fatalf("Restore = %v, want ErrSymlinkEscape", err)
+	}
+	// The refusal came before any write: a.txt still holds its live bytes.
+	if data, _ := os.ReadFile(filepath.Join(dir, "a.txt")); string(data) != "a-live" {
+		t.Fatalf("a.txt = %q, want the pre-restore bytes; the restore mutated the worktree before validating", data)
+	}
+	if data, _ := os.ReadFile(outside); string(data) != "untouched" {
+		t.Fatalf("restore wrote through a symlink: victim is %q", data)
+	}
+}
+
+// failingBlobGit returns a git wrapper that fails the failAt'th `cat-file blob`
+// call once an armed marker file exists, plus the path to create to arm it. A
+// test captures first and arms afterwards, so only the restore hits the fault.
+//
+// This is what makes a restore die partway through ONE file — after the
+// destination has already been opened with O_TRUNC — rather than only between
+// files, which is the case an undo recorded after a successful write cannot
+// repair.
+func failingBlobGit(t *testing.T, failAt int) (script, armed string) {
+	t.Helper()
+	requireUnixShell(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not available")
+	}
+	work := t.TempDir()
+	armed = filepath.Join(work, "armed")
+	count := filepath.Join(work, "count")
+	script = filepath.Join(work, "git")
+	body := "#!/bin/sh\n" +
+		"if [ -f " + shellQuote(armed) + " ]; then\n" +
+		"  iscat=0\n" +
+		"  isblob=0\n" +
+		"  for a in \"$@\"; do\n" +
+		"    if [ \"$a\" = \"cat-file\" ]; then iscat=1; fi\n" +
+		"    if [ \"$a\" = \"blob\" ]; then isblob=1; fi\n" +
+		"  done\n" +
+		"  if [ \"$iscat\" = 1 ] && [ \"$isblob\" = 1 ]; then\n" +
+		"    n=0\n" +
+		"    if [ -f " + shellQuote(count) + " ]; then n=$(cat " + shellQuote(count) + "); fi\n" +
+		"    n=$((n + 1))\n" +
+		"    printf '%s' \"$n\" > " + shellQuote(count) + "\n" +
+		"    if [ \"$n\" -ge " + fmt.Sprintf("%d", failAt) + " ]; then\n" +
+		"      printf 'injected cat-file failure\\n' >&2\n" +
+		"      exit 1\n" +
+		"    fi\n" +
+		"  fi\n" +
+		"fi\n" +
+		"exec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatalf("write failing git: %v", err)
+	}
+	return script, armed
+}
+
+// TestRestoreUndoRestoresTheFileBeingWritten pins the rollback of the file the
+// restore was writing when it failed. restoreTreeEntry opens the destination with
+// O_TRUNC and then streams the blob into it, so a failure there leaves that very
+// file truncated — and recording its previous bytes only after a successful write
+// threw away exactly the record the undo needed, reporting a clean failure over a
+// damaged workspace.
+func TestRestoreUndoRestoresTheFileBeingWritten(t *testing.T) {
+	requireServiceGit(t)
+
+	dir := t.TempDir()
+	writeWorkspaceFile(t, dir, "a.txt", "a-snapshot")
+	writeWorkspaceFile(t, dir, "b.txt", "b-snapshot")
+
+	// Entries restore in path order, so a.txt succeeds and b.txt fails after its
+	// destination has already been truncated by the open.
+	script, armed := failingBlobGit(t, 2)
+
+	svc := New(t.TempDir(), dir, 2_000_000, nil, testLogger(), WithServiceGitBinary(script))
+	hash, err := svc.Track(context.Background())
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+
+	// Diverge both files, then arm the fault so the restore dies mid-write.
+	writeWorkspaceFile(t, dir, "a.txt", "a-live")
+	writeWorkspaceFile(t, dir, "b.txt", "b-live")
+	if err := os.WriteFile(armed, nil, 0o644); err != nil {
+		t.Fatalf("arm: %v", err)
+	}
+
+	err = svc.Restore(context.Background(), hash)
+	if err == nil {
+		t.Fatal("Restore succeeded despite an injected cat-file failure")
+	}
+	if strings.Contains(err.Error(), "could not be undone") {
+		t.Fatalf("Restore reported an incomplete rollback for a recoverable tree: %v", err)
+	}
+
+	// Every destination, including the one being written when the blob read
+	// failed, holds its pre-restore bytes again.
+	for path, want := range map[string]string{"a.txt": "a-live", "b.txt": "b-live"} {
+		data, rerr := os.ReadFile(filepath.Join(dir, path))
+		if rerr != nil {
+			t.Fatalf("read %s after the failed restore: %v", path, rerr)
+		}
+		if string(data) != want {
+			t.Fatalf("%s = %q after the failed restore, want %q: the undo did not cover the file being written", path, data, want)
+		}
+	}
+}
+
+// TestRestoreUndoRemovesAFileTheRestoreCreated pins the other half of the same
+// rollback: a destination that did not exist before the restore is put back by
+// REMOVING what the restore created. The record carried no saved bytes for such
+// a path, so the old undo took the "nothing to put back" branch and left the
+// half-written file behind.
+func TestRestoreUndoRemovesAFileTheRestoreCreated(t *testing.T) {
+	requireServiceGit(t)
+
+	dir := t.TempDir()
+	writeWorkspaceFile(t, dir, "a.txt", "a-snapshot")
+	writeWorkspaceFile(t, dir, "b.txt", "b-snapshot")
+
+	// Fails the second blob read: a.txt is restored, then b.txt is created and
+	// opened with O_TRUNC before the read for it fails.
+	script, armed := failingBlobGit(t, 2)
+
+	svc := New(t.TempDir(), dir, 2_000_000, nil, testLogger(), WithServiceGitBinary(script))
+	hash, err := svc.Track(context.Background())
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+
+	// b.txt is absent at restore time, so the restore CREATES it; a.txt diverges.
+	writeWorkspaceFile(t, dir, "a.txt", "a-live")
+	if err := os.Remove(filepath.Join(dir, "b.txt")); err != nil {
+		t.Fatalf("remove b.txt: %v", err)
+	}
+	if err := os.WriteFile(armed, nil, 0o644); err != nil {
+		t.Fatalf("arm: %v", err)
+	}
+
+	if err := svc.Restore(context.Background(), hash); err == nil {
+		t.Fatal("Restore succeeded despite an injected cat-file failure")
+	}
+
+	if _, err := os.Lstat(filepath.Join(dir, "b.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("b.txt should be gone again after the rollback: Lstat = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+	if err != nil {
+		t.Fatalf("read a.txt: %v", err)
+	}
+	if string(data) != "a-live" {
+		t.Fatalf("a.txt = %q, want the pre-restore bytes", data)
+	}
+}
+
+// TestRestoreUndoRemovesDirectoriesTheRestoreCreated pins the other half of
+// taking a created file back: the restore makes the file's missing parents with
+// MkdirAll, so removing only the file left the workspace holding directories it
+// did not have before. Git does not track empty directories, so this is
+// cosmetic — but a rollback should leave the tree as it found it.
+func TestRestoreUndoRemovesDirectoriesTheRestoreCreated(t *testing.T) {
+	requireServiceGit(t)
+
+	dir := t.TempDir()
+	writeWorkspaceFile(t, dir, "a.txt", "a-snapshot")
+	writeWorkspaceFile(t, dir, "sub/dir/b.txt", "b-snapshot")
+
+	// Fails the second blob read: a.txt is restored, then sub/dir/b.txt is
+	// created — making sub and sub/dir on the way — before its read fails.
+	script, armed := failingBlobGit(t, 2)
+
+	svc := New(t.TempDir(), dir, 2_000_000, nil, testLogger(), WithServiceGitBinary(script))
+	hash, err := svc.Track(context.Background())
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+
+	writeWorkspaceFile(t, dir, "a.txt", "a-live")
+	// The whole subtree is absent at restore time, so the restore creates it.
+	if err := os.RemoveAll(filepath.Join(dir, "sub")); err != nil {
+		t.Fatalf("remove sub: %v", err)
+	}
+	if err := os.WriteFile(armed, nil, 0o644); err != nil {
+		t.Fatalf("arm: %v", err)
+	}
+
+	if err := svc.Restore(context.Background(), hash); err == nil {
+		t.Fatal("Restore succeeded despite an injected cat-file failure")
+	}
+
+	if _, err := os.Lstat(filepath.Join(dir, "sub")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("sub/ should be gone again after the rollback: Lstat = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+	if err != nil {
+		t.Fatalf("read a.txt: %v", err)
+	}
+	if string(data) != "a-live" {
+		t.Fatalf("a.txt = %q, want the pre-restore bytes", data)
+	}
+}
+
+// TestValidateRestoreEntriesBatchesLargeObjectListings pins the object pre-check
+// against the command-output bound. One `cat-file --batch-check` reply for the
+// whole tree used to be refused once it exceeded the manager's output bound, which
+// took restore away from any large monorepo rather than merely costing a call.
+func TestValidateRestoreEntriesBatchesLargeObjectListings(t *testing.T) {
+	requireServiceGit(t)
+
+	ctx := context.Background()
+	m, cat, workspace, genDir := testCaptureEnv(t)
+	for i := 0; i < 12; i++ {
+		writeWorkspaceFile(t, workspace, fmt.Sprintf("f%02d.txt", i), strings.Repeat("x", i+1))
+	}
+	result, _ := runCapture(t, m, cat, workspace, captureRequest(workspace))
+
+	entries, err := m.snapshotTreeEntries(ctx, genDir, result.Hash)
+	if err != nil {
+		t.Fatalf("snapshotTreeEntries: %v", err)
+	}
+	if len(entries) != 12 {
+		t.Fatalf("entry count = %d, want 12", len(entries))
+	}
+
+	// A manager with a small reply bound: a single listing for the whole tree
+	// provably exceeds it, which is the shape that used to be refused.
+	const bound = 256
+	tight := newTestManager(t, WithMaxCommandOutput(bound))
+
+	var joined []byte
+	for _, e := range entries {
+		joined = append(joined, e.hash...)
+		joined = append(joined, '\n')
+	}
+	if _, truncated, err := tight.gitOutputStdin(ctx, genDir, joined, "cat-file", "--batch-check"); err != nil {
+		t.Fatalf("baseline cat-file --batch-check: %v", err)
+	} else if !truncated {
+		t.Fatalf("one reply for %d objects does not exceed the %d-byte bound, so this test would not exercise batching", len(entries), bound)
+	}
+
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer root.Close()
+	loc := &SnapshotLocation{Hash: result.Hash, GitDir: genDir}
+
+	if err := tight.validateRestoreEntries(ctx, loc, root, entries); err != nil {
+		t.Fatalf("validateRestoreEntries refused a tree larger than one reply: %v", err)
+	}
+
+	// Batching must not weaken the check: an object the repository does not have
+	// is still reported wherever it sits in the tree — here between two real
+	// entries, so it lands in a later batch than the first.
+	missing := make([]indexEntry, 0, len(entries)+1)
+	missing = append(missing, entries[:len(entries)/2]...)
+	missing = append(missing, indexEntry{
+		mode: 0o100644,
+		hash: strings.Repeat("ab", 20),
+		path: "not-in-the-repository.txt",
+	})
+	missing = append(missing, entries[len(entries)/2:]...)
+	if err := tight.validateRestoreEntries(ctx, loc, root, missing); err == nil {
+		t.Fatal("validateRestoreEntries accepted a tree naming an absent object")
+	} else if !strings.Contains(err.Error(), "no longer has") {
+		t.Fatalf("validateRestoreEntries = %v, want the missing-object error", err)
+	}
+}
+
+// TestRestoreSnapshotRecreatesSymlinkInANewDirectory pins the link branch of
+// restoreTreeEntry. A tree that adds sub/link has no sub/ in the workspace yet,
+// and os.Root's Symlink fails with ENOENT rather than creating the parents. The
+// regular-file branch below it has always made them with MkdirAll; the link
+// branch did not, so restoring such a snapshot failed outright.
+func TestRestoreSnapshotRecreatesSymlinkInANewDirectory(t *testing.T) {
+	requireServiceGit(t)
+
+	dir := t.TempDir()
+	writeWorkspaceFile(t, dir, "a.txt", "a-snapshot")
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir sub: %v", err)
+	}
+	if err := os.Symlink("../a.txt", filepath.Join(dir, "sub", "link")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	svc := New(t.TempDir(), dir, 2_000_000, nil, testLogger())
+	hash, err := svc.Track(context.Background())
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+
+	// The whole directory is gone at restore time, so the restore has to create
+	// sub/ before it can create the link inside it.
+	if err := os.RemoveAll(filepath.Join(dir, "sub")); err != nil {
+		t.Fatalf("remove sub: %v", err)
+	}
+	if err := svc.Restore(context.Background(), hash); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	target, err := os.Readlink(filepath.Join(dir, "sub", "link"))
+	if err != nil {
+		t.Fatalf("the restore did not recreate the symlink in a new directory: %v", err)
+	}
+	if target != "../a.txt" {
+		t.Fatalf("link target = %q, want %q", target, "../a.txt")
+	}
+}
+
 // Rooted must keep working: it is what the runtime actually wires up, and it
 // resolves a service per active root.
 func TestRootedTrackDiffRestoreThroughNewPath(t *testing.T) {

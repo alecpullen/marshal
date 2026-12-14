@@ -277,6 +277,11 @@ class _FloorScreenState extends State<FloorScreen> {
             groups,
             narrow: isNarrow,
             overrides: _foldOverrides,
+            // Below `Layout.narrow` the rack is the list's last group (D10),
+            // and its key belongs to the list rather than to these groups: it
+            // is named here so a tap on its heading folds it, and stays
+            // folded.
+            extraKeys: const {floorWorkersGroupKey},
           );
           final list = _floorList(
             model,

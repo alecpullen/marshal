@@ -173,15 +173,21 @@ Map<String, bool> floorFoldedOf(String? value) {
 /// This is why the defaults outlive a tap: folding one group changes that
 /// group's answer alone, and a grouping or a width that brings a new group
 /// into view still opens or folds it by its own rule (D10).
+///
+/// [extraKeys] names the groups a list draws that these [groups] do not hold —
+/// the narrow list's Workers group, whose key belongs to the list rather than
+/// to the model — so a tap on their headings is read back like any other.
+/// They fold by no default: a list that opens them opens them.
 Set<String> resolvedFloorFolded(
   List<FloorListGroup> groups, {
   required bool narrow,
   Map<String, bool> overrides = const {},
+  Iterable<String> extraKeys = const [],
 }) {
   final defaults = defaultFloorFolded(groups, narrow: narrow);
   return {
-    for (final group in groups)
-      if (overrides[group.key] ?? defaults.contains(group.key)) group.key,
+    for (final key in [...groups.map((group) => group.key), ...extraKeys])
+      if (overrides[key] ?? defaults.contains(key)) key,
   };
 }
 

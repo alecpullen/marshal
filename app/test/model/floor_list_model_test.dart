@@ -664,6 +664,35 @@ void main() {
       expect(folded, containsAll(['merged', 'stage:queued']));
     });
 
+    test('a group the model does not hold is resolved by its own key', () {
+      // The narrow list draws one group the model never builds: the Workers
+      // rack, whose key belongs to the list. Resolving only the model's groups
+      // used to drop it, so tapping that heading did nothing at all.
+      const groups = [
+        FloorListGroup(key: 'you', title: 'Waiting on you', rows: []),
+        FloorListGroup(key: 'merged', title: 'Merged today', rows: []),
+      ];
+
+      final open = resolvedFloorFolded(
+        groups,
+        narrow: true,
+        overrides: const {},
+        extraKeys: const ['workers'],
+      );
+      // It folds by no default: a list that opens it opens it.
+      expect(open, isNot(contains('workers')));
+
+      final folded = resolvedFloorFolded(
+        groups,
+        narrow: true,
+        overrides: floorFoldedOf(floorFoldedValue({'workers': true})),
+        extraKeys: const ['workers'],
+      );
+      expect(folded, contains('workers'));
+      // The model's own groups still take their defaults beside it.
+      expect(folded, contains('merged'));
+    });
+
     test('a key of its own may carry a colon', () {
       // "stage:queued" and "programme:<id>" both do, so the flag is read from
       // the last colon rather than the first.

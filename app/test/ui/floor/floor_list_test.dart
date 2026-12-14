@@ -419,6 +419,62 @@ void main() {
     expect(find.text('Merged overnight'), findsNothing);
   });
 
+  testWidgets('the narrow Workers group folds on its heading, and stays '
+      'folded', (tester) async {
+    // The rack is the narrow list's last group (D10), and its key belongs to
+    // the list rather than to the model's groups. Resolving only the model's
+    // groups stored the tap and never read it back, so the heading was a
+    // 44-tall target that did nothing.
+    final model = floor([answeredQuestion()], lanes: 2, held: 1);
+    final reported = <Map<String, bool>>[];
+    final store = _MemoryPreferences();
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: decemberStatuses(),
+        onFolded: (overrides) {
+          reported.add(overrides);
+          // What the shell does with it, under the same key.
+          store.write(floorFoldedPreference, floorFoldedValue(overrides));
+        },
+      ),
+      width: 390,
+      height: 900,
+    );
+
+    // Below `Layout.narrow` the rack is a group of the list, and it starts
+    // open: it folds by no default.
+    expect(find.byType(WorkerRack), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Workers'));
+    await tester.pump();
+    await tester.tap(find.text('Workers'));
+    await tester.pump();
+
+    expect(find.byType(WorkerRack), findsNothing);
+    expect(reported.last, {'workers': true});
+
+    // The choice reads back, so a reload keeps the rack folded.
+    final overrides = floorFoldedOf(store.read(floorFoldedPreference));
+    expect(overrides, {'workers': true});
+    expect(
+      resolvedFloorFolded(
+        floorListGroups(
+          model.allOrders,
+          decemberStatuses(),
+          FloorGrouping.waitingOn,
+          now,
+        ),
+        narrow: true,
+        overrides: overrides,
+        extraKeys: const {floorWorkersGroupKey},
+      ),
+      contains(floorWorkersGroupKey),
+    );
+  });
+
   testWidgets('narrow rows are cards with a 44-tall action', (tester) async {
     final model = floor([answeredQuestion(), mergedAt('wo-merged', 'Merged')]);
 

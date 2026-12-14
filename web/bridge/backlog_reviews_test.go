@@ -258,12 +258,18 @@ func TestBacklogReviewsSkipsAnItemThatEnded(t *testing.T) {
 	exhausted := reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"})
 	exhausted.State = "needs_input"
 	exhausted.Decision = &FactoryDecision{ID: "decision-1", Kind: "exhausted", Reason: "implementation round allowance exhausted"}
+	// A person's stop is two-phase: the action sets "stopping" and clears the
+	// decision, and only the next advance settles the item. Filing in that
+	// window would leave the stopped item's findings in the backlog for good.
+	stopping := reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"})
+	stopping.State = "stopping"
 
 	for _, tc := range []struct {
 		name string
 		item FactoryItem
 	}{
 		{"stopped", stopped},
+		{"stopping", stopping},
 		{"discarded", discarded},
 		{"exhausted on its round allowance", exhausted},
 	} {

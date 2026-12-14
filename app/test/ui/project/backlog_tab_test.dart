@@ -487,6 +487,7 @@ void main() {
               'ref': 'item-1/1/0',
               'title': 'Name it plainly',
             },
+            {'kind': 'item', 'ref': 'item-1', 'title': 'Draft the intake'},
           ],
         ),
         entry(id: 'entry-2', title: 'Tidy the note'),
@@ -495,8 +496,8 @@ void main() {
     final model = _model(bridge);
     addTearDown(model.dispose);
 
-    // A tab with nowhere to open an item draws no button, whatever the entry
-    // links.
+    // A tab with nowhere to open an item draws no button, even for an entry
+    // that names one.
     await _pump(tester, model);
     await tester.tap(find.text('Name it plainly'));
     await tester.pumpAndSettle();

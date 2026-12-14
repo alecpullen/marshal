@@ -357,7 +357,7 @@ func backlogReviewNotes(item FactoryItem, c backlogReviewCandidate) string {
 // notes, the review tag and nit or accepted, the two links that say which
 // finding on which item it came from, and the bridge as its source.
 func backlogReviewCreate(item FactoryItem, c backlogReviewCandidate) BacklogEntryCreate {
-	title := truncateRunes(strings.TrimSpace(c.Finding.Title), backlogTitleRunes)
+	title := backlogCutRunes(strings.TrimSpace(c.Finding.Title), backlogTitleRunes)
 	tag := backlogTagNit
 	if c.Accepted {
 		tag = backlogTagAccepted
@@ -424,6 +424,12 @@ func (r *backlogReconciler) fileReviews(item FactoryItem) error {
 	return errors.Join(errs...)
 }
 ```
+
+   *Amended in execution:* the title is cut with `backlogCutRunes`, an exact
+   rune-boundary cut added beside `backlogCutBytes`, not `truncateRunes` as
+   written above. `truncateRunes` (`web/bridge/runs.go`) appends an ellipsis,
+   which would make a 201-rune title that the store refuses at its 200-rune
+   limit, so a long title would have been skipped silently instead of filed.
 
 2. In `web/bridge/backlog_reconcile.go`, `Observe` gains the filing as its
    first step. Replace:

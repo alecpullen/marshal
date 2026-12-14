@@ -53,14 +53,18 @@ should-fix findings the person accepted. The nits in that copy were filed when
 the review was recorded and are not filed again.
 
 Nothing else is filed: not a review's blocking and should-fix findings, which a
-repair answers, and not the findings of an item that ended without delivering
-its work. That exclusion is `backlogReviewFiles`: an item whose state is
+repair answers, and not the findings of an item a person stopped or discarded.
+That exclusion is `backlogReviewFiles`: an item whose state is `stopping`,
 `stopped` or `discarded` files nothing, and neither does one parked on an
 unanswered `exhausted` decision — "exhausted on a blocker" is that decision
-kind, not a state. An item that ended `closed` did deliver, so its findings are
-filed; and a parked item files as soon as a person answers its decision, with a
-retry that continues it or with an acceptance, which files the findings it
-accepted.
+kind, not a state. `stopping` is named because a stop is two-phase: the action
+sets it and clears the decision, and only the next advance settles the item to
+`stopped` (or to `closed`), so filing in that window would leave the stopped
+item's findings in the backlog for good, entries being unretractable. An item
+that settles to `closed` files at that update whether its pull request merged
+or was closed unmerged — such an item's findings are otherwise lost with it;
+and a parked item files as soon as a person answers its decision, with a retry
+that continues it or with an acceptance, which files the findings it accepted.
 
 ### 3. The entry
 

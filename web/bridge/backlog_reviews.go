@@ -169,12 +169,18 @@ func backlogReviewCreate(item FactoryItem, c backlogReviewCandidate) BacklogEntr
 // item, and so do those of one parked on an exhausted round allowance until a
 // person answers that decision — with a retry that continues the work, or with
 // an acceptance, which files the findings it accepted when it lands
-// (docs/factory-backlog/design.md §2). An item that ended because its pull
-// request was closed or merged is filed: the findings of delivered work are
-// exactly the ones that would otherwise be lost.
+// (docs/factory-backlog/design.md §2).
+//
+// "stopping" is excluded as well as "stopped", because a stop is two-phase: the
+// action sets "stopping" and clears the decision, and only the next advance
+// settles the item to "stopped" (or to "closed"). Filing between the two would
+// put the findings of the item a stop ends in the backlog for good, since
+// entries are never retracted. An item that settles to "closed" files at that
+// update — its pull request merged, or closed unmerged — so nothing delivered
+// is lost to the exclusion.
 func backlogReviewFiles(item FactoryItem) bool {
 	switch item.State {
-	case "stopped", "discarded":
+	case "stopping", "stopped", "discarded":
 		return false
 	}
 	return item.Decision == nil || item.Decision.Kind != "exhausted"

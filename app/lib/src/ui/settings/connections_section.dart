@@ -501,10 +501,7 @@ class _ProbeAnswerState extends State<_ProbeAnswer> {
                 if ('${widget.provider}/$id' == widget.defaultModel)
                   Text('Default', style: e.small.tint(e.muted))
                 else
-                  Btn(
-                    'Use as default',
-                    onTap: () => unawaited(_use(id)),
-                  ),
+                  Btn('Use as default', onTap: () => unawaited(_use(id))),
               ],
             ),
           ),

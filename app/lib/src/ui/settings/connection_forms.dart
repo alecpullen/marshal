@@ -426,6 +426,10 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
   final _name = TextEditingController();
   final _url = TextEditingController(text: 'http://127.0.0.1:1234/v1');
   final _key = TextEditingController();
+
+  /// The environment variable a key is read from instead of the stored one:
+  /// the chosen template's, still editable. Empty is "the stored key only".
+  final _keyEnv = TextEditingController();
   var _type = providerTypes.first.$1;
 
   /// The URL follows the type until someone edits it themselves.
@@ -450,6 +454,7 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
     _name.dispose();
     _url.dispose();
     _key.dispose();
+    _keyEnv.dispose();
     super.dispose();
   }
 
@@ -477,6 +482,8 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
         _urlEdited = true;
       }
       _toolCalling = template.toolCalling;
+      final env = template.keyEnv.trim();
+      if (env.isNotEmpty) _keyEnv.text = env;
       final hint = template.keyHint.trim();
       _keyHint = hint.isEmpty ? null : hint;
     });
@@ -486,12 +493,17 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
     final name = _name.text.trim();
     final baseURL = _url.text.trim();
     final local = _template?.local ?? false;
+    final keyEnv = _keyEnv.text.trim();
     setState(() => failure = null);
     final done = await submit(
       () => widget.model.saveProvider(
         name: name,
         type: _type,
         baseURL: baseURL,
+        // The variable a key is read from, when the provider has one: without
+        // it a hosted template saved with the key field blank would store a
+        // provider with neither a key nor a way to find one.
+        apiKeyEnv: keyEnv.isEmpty ? null : keyEnv,
         key: _optional(_key.text),
         toolCalling: _toolCalling,
       ),
@@ -560,17 +572,19 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
           heading('Sign in from the terminal'),
           for (final one in oauth)
             Tip(
-              message:
-                  'Sign in from the terminal: run marshal, then /connect',
+              message: 'Sign in from the terminal: run marshal, then /connect',
               child: _TemplateRow(template: one, onChoose: null),
             ),
         ],
         heading('Something else'),
         Align(
           alignment: Alignment.centerLeft,
-          child: Btn('Set the fields myself', onTap: () {
-            setState(() => _chosen = true);
-          }),
+          child: Btn(
+            'Set the fields myself',
+            onTap: () {
+              setState(() => _chosen = true);
+            },
+          ),
         ),
       ],
     );
@@ -600,10 +614,7 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    template.label,
-                    style: e.small.tint(e.muted),
-                  ),
+                  child: Text(template.label, style: e.small.tint(e.muted)),
                 ),
                 Btn(
                   'Choose another',
@@ -665,11 +676,21 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
           onChanged: typed,
           onSubmitted: (_) => unawaited(_save()),
         ),
+        const SizedBox(height: Space.s16),
+        Field(
+          label: 'Key variable',
+          hint: 'optional: a variable the daemon reads the key from',
+          controller: _keyEnv,
+          mono: true,
+          enabled: !busy,
+          onChanged: typed,
+        ),
         const SizedBox(height: Space.s12),
         Text(
           'Saved to your global config, so every project can use it. A key is '
-          'written and never read back. Probe the provider afterwards to '
-          'check it answers.',
+          'written and never read back; a key variable names the environment '
+          'variable the daemon reads one from instead. Probe the provider '
+          'afterwards to check it answers.',
           style: e.small.tint(e.muted),
         ),
         if (failure case final message?) _Refusal(message),

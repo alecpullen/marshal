@@ -34,9 +34,7 @@ String _modelsJson({String defaultSlot = ''}) => jsonEncode({
 
 /// A connections model over a fake bridge that answers the reads `load`
 /// makes.
-Future<(ConnectionsModel, FakeBridge)> _model({
-  String defaultSlot = '',
-}) async {
+Future<(ConnectionsModel, FakeBridge)> _model({String defaultSlot = ''}) async {
   final box = await socketBridge();
   final bridge = box.bridge;
   bridge

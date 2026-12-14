@@ -143,7 +143,7 @@ issues, and so does a route the client issues that has no row.
 | PUT | `/api/models/providers` | setProviders |  |
 | PUT | `/api/models/providers/X/key` | setProviderKey |  |
 | PUT | `/api/models/routing` | setRouting |  |
-| GET | `/api/models/templates` | providerTemplates | the agent's provider catalog; empty on an agent without the method |
+| GET | `/api/models/templates` | providerTemplates | the agent's provider catalog, read on the control session; a method-not-found answers an empty list |
 | GET | `/api/network` | networkHosts |  |
 | POST | `/api/network/decisions` | networkDecision |  |
 | GET | `/api/network/pending` | networkPending |  |

@@ -160,7 +160,9 @@ func TestModelsUnsupportedAgentIs501(t *testing.T) {
 }
 
 // TestModelsTemplatesRelaysTheCatalog pins the catalog relay: every field of
-// every entry crosses unchanged, and the read names no session.
+// every entry crosses unchanged, and the read names the control session —
+// config/provider_templates is a settings method on the agent, and one with no
+// sessionId is refused with invalid params rather than answering.
 func TestModelsTemplatesRelaysTheCatalog(t *testing.T) {
 	s, _, agent := libraryServer(t)
 	agent.results["config/provider_templates"] = []map[string]any{
@@ -188,8 +190,8 @@ func TestModelsTemplatesRelaysTheCatalog(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("config/provider_templates sent %d times", len(calls))
 	}
-	if strings.Contains(calls[0], "sessionId") {
-		t.Errorf("the catalog takes no session: %s", calls[0])
+	if !strings.Contains(calls[0], `"sessionId"`) {
+		t.Errorf("the catalog is read on the control session: %s", calls[0])
 	}
 }
 

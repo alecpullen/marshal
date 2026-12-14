@@ -4,6 +4,7 @@ import '../../model/nav_model.dart' show projectName;
 import '../../model/overview_model.dart';
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
+import '../../model/setup_model.dart';
 import '../../model/source_state.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/watches_model.dart' show TrippedWatch;
@@ -102,6 +103,7 @@ class Overview extends StatelessWidget {
       width: PageWidth.full,
       actions: _actions(),
       children: [
+        ..._gettingSetUp(context),
         if (freshness.isNotEmpty) ...[
           ...freshness,
           const SizedBox(height: Space.s16),
@@ -707,6 +709,92 @@ class Overview extends StatelessWidget {
       : () => onSelect!(
           Place(PlaceKind.thread, host: thread.host, id: thread.id),
         );
+
+  /// "Getting set up" (first-run plan, task 3): what each host still needs
+  /// before its first agent can run, and the place that fixes each step.
+  ///
+  /// It heads the Overview while a host is listed — a first run, not every
+  /// later empty slot, because the store remembers a host that was ready once
+  /// and leaves it out — and it goes by itself once the last step is done.
+  List<Widget> _gettingSetUp(BuildContext context) {
+    final setups = overview.setups;
+    if (setups.isEmpty) return const [];
+    final e = Ember.of(context);
+    return [
+      Label('Getting set up', count: setups.length),
+      const SizedBox(height: Space.s12),
+      Surface(
+        level: SurfaceLevel.card,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (index, setup) in setups.indexed) ...[
+              if (index > 0) const SizedBox(height: Space.s16),
+              // With several hosts, which one is short of what comes first.
+              if (setups.length > 1) ...[
+                Text(setup.host, style: e.monoSmall.tint(e.muted)),
+                const SizedBox(height: Space.s4),
+              ],
+              for (final step in setup.missing)
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s4),
+                  child: _setupStep(context, setup, step),
+                ),
+            ],
+          ],
+        ),
+      ),
+      const SizedBox(height: Space.s24),
+    ];
+  }
+
+  /// One missing step: what it waits for, and the one action that fixes it.
+  Widget _setupStep(BuildContext context, HostSetup setup, SetupStep step) {
+    final e = Ember.of(context);
+    final action = _setupAction(setup, step);
+    // A wrap, not a row: at twice the text size "Open Models and routing"
+    // beside its words is wider than a phone, and a step that overflowed
+    // would clip the action it offers.
+    return Wrap(
+      spacing: Space.s8,
+      runSpacing: Space.s4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(setup.wordsFor(step), style: e.body),
+        if (action case (final label, final onTap)) Btn(label, onTap: onTap),
+      ],
+    );
+  }
+
+  /// What settles [step], as a label and what it opens. A host that did not
+  /// answer offers a read of the fleet; the other steps open the surface that
+  /// owns them, on that host.
+  (String, VoidCallback)? _setupAction(HostSetup setup, SetupStep step) =>
+      switch (step) {
+        SetupStep.reachable => switch (onRetry) {
+          null => null,
+          final retry => ('Read again', retry),
+        },
+        SetupStep.provider => switch (_open(
+          Place(PlaceKind.settings, section: 'connections', host: setup.host),
+        )) {
+          null => null,
+          final open => ('Open Connections', open),
+        },
+        SetupStep.model => switch (_open(
+          Place(PlaceKind.settings, section: 'models', host: setup.host),
+        )) {
+          null => null,
+          final open => ('Open Models and routing', open),
+        },
+        // The conversation entry is the sheet that offers Add a project when
+        // the host lists none, and it is where a first agent would start.
+        SetupStep.project => switch (onNewWork) {
+          null => null,
+          final add => ('Add a project', add),
+        },
+      };
 
   VoidCallback? _open(Place place) =>
       onSelect == null ? null : () => onSelect!(place);

@@ -57,7 +57,10 @@ void main() {
     );
 
     expect(setup.missing, [SetupStep.model]);
-    expect(setup.wordsFor(setup.missing.single), 'Choose the model agents run.');
+    expect(
+      setup.wordsFor(setup.missing.single),
+      'Choose the model agents run.',
+    );
     expect(setup.canStart, isFalse);
   });
 

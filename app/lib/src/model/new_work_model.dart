@@ -262,8 +262,9 @@ class NewWorkModel extends ChangeNotifier {
     Future<void> Function(String project)? allowAgents,
     Future<String?> Function(String project)? projectAgent,
     HostSetup? setup,
+    Map<String, HostSetup> setups = const {},
   }) : _host = defaults.host,
-       _setup = setup,
+       _setups = {...setups, defaults.host: ?setup},
        _routes = {
          defaults.host: NewWorkRoutes(
            project: defaults.project,
@@ -301,10 +302,12 @@ class NewWorkModel extends ChangeNotifier {
     ProjectStatus project,
     BridgeClient client, {
     String host = 'local',
+    HostSetup? setup,
   }) => NewWorkModel.forHosts(
     host: host,
     routes: {host: NewWorkRoutes.forProject(project, client)},
     project: project,
+    setups: {host: ?setup},
   );
 
   /// The dialog over every host it may start on (spec D10, P8 plan 2 decision
@@ -316,6 +319,7 @@ class NewWorkModel extends ChangeNotifier {
     required String host,
     required Map<String, NewWorkRoutes> routes,
     required ProjectStatus project,
+    Map<String, HostSetup> setups = const {},
   }) {
     // A host the routes do not name opens the first that they do: the dialog
     // never starts on a bridge it holds no routes for.
@@ -331,6 +335,9 @@ class NewWorkModel extends ChangeNotifier {
       agents: routes[opens]!.agents,
       allowAgents: routes[opens]!.allowAgents,
       projectAgent: routes[opens]!.projectAgent,
+      // What each host still needs before its first agent can run, as the
+      // caller read it: the Host chip reads the new host's steps from here.
+      setups: setups,
       // What a menu can offer this phase, from data that exists: the two
       // permission modes the session's mode route takes, the two workspaces
       // the project's isolation answer allows, and every host that answers
@@ -403,20 +410,41 @@ class NewWorkModel extends ChangeNotifier {
   Map<String, NewWorkRoutes> _routes;
   String _host;
 
-  /// What the host a start would run on still needs, when the caller knows:
-  /// with it, an agent start is blocked while the host cannot run one, and
+  /// What each host a start could run on still needs, when the caller knows:
+  /// with it, an agent start is blocked while that host cannot run one, and
   /// the dialog names the step instead of offering a start that would sit
-  /// idle. Null is "not read", as a fixture and the planner hold it.
-  final HostSetup? _setup;
+  /// idle. Keyed by host, so the Host chip reads the new host's steps rather
+  /// than the ones the dialog opened on. Absent is "not read", as a fixture
+  /// and the planner hold it.
+  final Map<String, HostSetup> _setups;
 
   /// What still stops an agent start on this host, or null when it can run.
   /// A work item and a planned run are not blocked: the factory and the
   /// planner check their own routes.
   String? get startBlocker {
     if (_kind != NewWorkKind.agent) return null;
-    final setup = _setup;
+    // An external agent brings its own model, so a host whose start runs on
+    // one needs neither a provider nor a default slot (first-run Decision 1's
+    // second rule). What the chip holds is the live answer to that, not a
+    // guess read once at construction.
+    if (_startsOnExternalAgent) return null;
+    final setup = _setups[_host];
     if (setup == null || setup.canStart) return null;
     return setup.startBlocker;
+  }
+
+  /// Whether a press of Start would run on an external agent this host offers
+  /// and can run: the chip's own entry, or the project's default while the
+  /// person has not chosen one.
+  bool get _startsOnExternalAgent {
+    final name = _agentChoice;
+    if (name == null) return false;
+    final entry = _agentList[name];
+    if (entry == null) return false;
+    // An external agent runs on this machine, so a start that would join a
+    // workspace is refused for that reason instead (D4) and is not a start
+    // this host is set up for.
+    return _problemOf(entry) == null && !_inWorkspace;
   }
 
   /// Whether an agent start is refused because the host is not set up yet.
@@ -993,6 +1021,16 @@ class NewWorkModel extends ChangeNotifier {
       // and before the prompt check: the agent is the more fundamental fact.
       _promptMissing = false;
       _failure = refusal;
+      _outcomeUnknown = false;
+      notifyListeners();
+      return;
+    }
+    if (startBlocked) {
+      // The host cannot run an agent yet: nothing is sent, and the words for
+      // it are the missing step's — drawn beside Start — not the prompt's,
+      // because a filled prompt is not what is missing.
+      _promptMissing = false;
+      _failure = null;
       _outcomeUnknown = false;
       notifyListeners();
       return;

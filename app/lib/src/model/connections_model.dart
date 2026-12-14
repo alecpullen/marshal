@@ -154,7 +154,7 @@ class ProviderTemplateChoice {
     this.type = '',
     this.baseURL = '',
     this.local = false,
-    this.toolCalling = true,
+    this.toolCalling = false,
     this.auth = '',
     this.keyEnv = '',
     this.keyHint = '',
@@ -169,7 +169,11 @@ class ProviderTemplateChoice {
         type: template.type,
         baseURL: (template.baseURL ?? '').trim(),
         local: template.local ?? false,
-        toolCalling: template.toolCalling ?? true,
+        // The wire omits `toolCalling` when it is false, so an absent field is
+        // "this provider has no native tool calling", never "unset": the local
+        // servers the catalog ships without the field stay on the envelope,
+        // exactly as the TUI's connect flow reads them.
+        toolCalling: template.toolCalling ?? false,
         auth: template.auth ?? '',
         keyEnv: (template.keyEnv ?? '').trim(),
         keyHint: (template.keyHint ?? '').trim(),
@@ -290,8 +294,7 @@ class ConnectionsModel extends SectionModel<Connection> {
   /// servers first, then the hosted ones. Empty when the read failed or the
   /// agent is too old to hold the method, which leaves the form as it was —
   /// a blank set of fields.
-  List<ProviderTemplateChoice> get templates =>
-      List.unmodifiable(_templates);
+  List<ProviderTemplateChoice> get templates => List.unmodifiable(_templates);
 
   /// What [id] answered when it was last probed, or null before it was.
   ProbeAnswer? probeOf(String id) {
@@ -316,9 +319,11 @@ class ConnectionsModel extends SectionModel<Connection> {
     final credentials = await client.credentials();
     _credentials = {for (final one in credentials) one.id: one};
     _config = await client.models();
-    // The catalog is a first-load read, not a per-refresh one: it is built
-    // into the agent. A failed read leaves the list empty, which the form
-    // reads as "offer the blank fields", exactly as an older bridge did.
+    // The catalog is read with each refresh: it is built into the agent, so it
+    // costs one small call, and a host that was restarted with a newer build
+    // offers what that build ships. A failed read leaves the list empty, which
+    // the form reads as "offer the blank fields", exactly as an older bridge
+    // did.
     try {
       final templates = await client.providerTemplates();
       _templates = [
@@ -511,9 +516,7 @@ class ConnectionsModel extends SectionModel<Connection> {
   /// them a model that runs: `provider/model`, written through the routing
   /// update every other slot write uses.
   Future<void> useAsDefault(String provider, String model) async {
-    await _bridge().setRouting(
-      RoutingUpdate(default_: '$provider/$model'),
-    );
+    await _bridge().setRouting(RoutingUpdate(default_: '$provider/$model'));
     await _refresh();
   }
 

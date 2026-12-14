@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
+import 'package:marshal_app/src/client/contract.g.dart' show ProvidersUpdate;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -157,9 +158,7 @@ void main() {
   group('using a probed model', () {
     Map<String, dynamic> bodyWith({String defaultSlot = ''}) {
       final body = modelsBody();
-      body['models'] = {
-        if (defaultSlot.isNotEmpty) 'default': defaultSlot,
-      };
+      body['models'] = {if (defaultSlot.isNotEmpty) 'default': defaultSlot};
       return body;
     }
 
@@ -210,14 +209,14 @@ void main() {
       final writes = used.requests
           .where(
             (request) =>
-                request.method == 'PUT' && request.path == '/api/models/routing',
+                request.method == 'PUT' &&
+                request.path == '/api/models/routing',
           )
           .toList();
       expect(writes, hasLength(1));
-      expect(
-        jsonDecode(jsonEncode(writes.single.body)),
-        {'default': 'local/qwen3-coder'},
-      );
+      expect(jsonDecode(jsonEncode(writes.single.body)), {
+        'default': 'local/qwen3-coder',
+      });
     });
 
     testWidgets('the default model says Default, and is not offered', (
@@ -231,20 +230,14 @@ void main() {
     });
 
     testWidgets('replacing a default asks and names it', (tester) async {
-      final (_, used) = await openProbe(
-        tester,
-        defaultSlot: 'local/llama3.3',
-      );
+      final (_, used) = await openProbe(tester, defaultSlot: 'local/llama3.3');
 
       await tester.tap(find.text('Use as default'));
       await tester.pumpAndSettle();
 
       // Nothing is written until the replacement is confirmed, and the
       // question names the model it replaces.
-      expect(
-        find.textContaining('instead of local/llama3.3'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('instead of local/llama3.3'), findsOneWidget);
       expect(
         used.requests.where(
           (request) =>
@@ -261,10 +254,9 @@ void main() {
             request.method == 'PUT' && request.path == '/api/models/routing',
       );
       expect(writes.single.body, isNotNull);
-      expect(
-        jsonDecode(jsonEncode(writes.single.body)),
-        {'default': 'local/qwen3-coder'},
-      );
+      expect(jsonDecode(jsonEncode(writes.single.body)), {
+        'default': 'local/qwen3-coder',
+      });
     });
   });
 
@@ -291,6 +283,7 @@ void main() {
           'id': 'openai',
           'label': 'OpenAI',
           'type': 'openai_compatible',
+          'toolCalling': true,
           'keyEnv': 'OPENAI_API_KEY',
           'keyHint': 'sk-...',
         },
@@ -339,10 +332,7 @@ void main() {
         tester.getTopLeft(find.text('On this machine')).dy,
         lessThan(tester.getTopLeft(find.text('Hosted')).dy),
       );
-      expect(
-        find.text('LM Studio'),
-        findsOneWidget,
-      );
+      expect(find.text('LM Studio'), findsOneWidget);
     });
 
     testWidgets('a template fills the form', (tester) async {
@@ -353,7 +343,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        tester.widget<Field>(find.widgetWithText(Field, 'Name')).controller!.text,
+        tester
+            .widget<Field>(find.widgetWithText(Field, 'Name'))
+            .controller!
+            .text,
         'lmstudio',
       );
       expect(
@@ -363,6 +356,62 @@ void main() {
             .text,
         'http://127.0.0.1:1234/v1',
       );
+      // The protocol, the tool-calling answer and the key variable come from
+      // the template too: the form is filled, and stays editable.
+      expect(find.text('OpenAI-compatible'), findsOneWidget);
+      expect(
+        tester
+            .widget<Field>(find.widgetWithText(Field, 'Key variable'))
+            .controller!
+            .text,
+        // LM Studio needs no key, so the template names no variable.
+        '',
+      );
+    });
+
+    testWidgets('a template with no tool calling is saved as none', (
+      tester,
+    ) async {
+      final (_, transport) = await openCatalog(tester);
+
+      // Ollama's catalog entry omits toolCalling, which the wire reads as
+      // false: the local server stays on the envelope, as the TUI reads it.
+      await tester.tap(find.text('Use').at(1));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add the provider'));
+      await tester.pumpAndSettle();
+
+      final put = transport.requests.firstWhere(
+        (request) =>
+            request.method == 'PUT' && request.path == '/api/models/providers',
+      );
+      // The transport carries the typed write the client built.
+      final ollama = (put.body! as ProvidersUpdate).providers['ollama']!;
+      expect(ollama.type, 'ollama');
+      expect(ollama.toolCalling, isFalse);
+      expect(ollama.apiKeyEnv, isNull);
+    });
+
+    testWidgets('a hosted template saves its key variable', (tester) async {
+      final (_, transport) = await openCatalog(tester);
+
+      // The third "Use" is OpenAI's: a hosted template whose key is read from
+      // a variable, which choosing it fills in.
+      await tester.tap(find.text('Use').at(2));
+      await tester.pumpAndSettle();
+      expect(find.text('sk-...'), findsWidgets);
+      await tester.tap(find.text('Add the provider'));
+      await tester.pumpAndSettle();
+
+      final put = transport.requests.firstWhere(
+        (request) =>
+            request.method == 'PUT' && request.path == '/api/models/providers',
+      );
+      final openai = (put.body! as ProvidersUpdate).providers['openai']!;
+      // Saved with the key field blank, the provider still knows where its key
+      // comes from: the template's variable, not nothing.
+      expect(openai.apiKeyEnv, 'OPENAI_API_KEY');
+      expect(openai.toolCalling, isTrue);
     });
 
     testWidgets('a local provider is probed when added', (tester) async {

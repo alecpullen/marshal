@@ -82,8 +82,13 @@ func (s *Server) modelsProviderKey(w http.ResponseWriter, r *http.Request) {
 // into the agent, so it is read on every request rather than cached here; an
 // agent too old to hold the method answers an empty list, which a client
 // reads as "offer the blank form", not as broken.
+//
+// The read addresses the control session (`session = true`): on the agent,
+// config/provider_templates is a settings method like the rest, and one that
+// carries no sessionId is refused with invalid params (-32602), which would
+// turn every catalog read into a 400 rather than the list.
 func (s *Server) modelsTemplates(w http.ResponseWriter, r *http.Request) {
-	raw, err := s.fleet.controlCall(r.Context(), "config/provider_templates", nil, false)
+	raw, err := s.fleet.controlCall(r.Context(), "config/provider_templates", nil, true)
 	if err != nil {
 		var unsupported ErrUnsupported
 		if errors.As(err, &unsupported) {

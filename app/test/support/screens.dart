@@ -98,6 +98,7 @@ import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
+import 'package:marshal_app/src/model/setup_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/source_state.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
@@ -484,7 +485,10 @@ final List<SourceState> _staleSources = [
 
 /// The Overview's fixture: two asks, one running thread, one project, two
 /// hosts and today's spend.
-OverviewModel _overviewModel({bool stale = false}) => OverviewModel(
+OverviewModel _overviewModel({
+  bool stale = false,
+  List<HostSetup> setups = const [],
+}) => OverviewModel(
   needsYou: [
     _overviewAsk(
       'tc-1',
@@ -541,6 +545,7 @@ OverviewModel _overviewModel({bool stale = false}) => OverviewModel(
     capUSD: 10,
     blocked: false,
   ),
+  setups: setups,
 );
 
 Widget _inbox({StateKind? state}) => Inbox(
@@ -579,45 +584,46 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
-Widget _overview({StateKind? state}) => Overview(
-  overview: _overviewModel(stale: state == StateKind.stale),
-  now: shellNow,
-  hosts: shellHosts,
-  pulls: [
-    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-    _pull(
-      number: 132,
-      title: 'Fix flaky calendar test',
-      group: PullGroup.failing,
-      checkSummary: '1 failing: unit',
-      checks: const [
-        PullCheckView('build', PullCheckState.passed),
-        PullCheckView('unit', PullCheckState.failed),
+Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
+    Overview(
+      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
+      now: shellNow,
+      hosts: shellHosts,
+      pulls: [
+        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
+        _pull(
+          number: 132,
+          title: 'Fix flaky calendar test',
+          group: PullGroup.failing,
+          checkSummary: '1 failing: unit',
+          checks: const [
+            PullCheckView('build', PullCheckState.passed),
+            PullCheckView('unit', PullCheckState.failed),
+          ],
+        ),
       ],
-    ),
-  ],
-  automations: [
-    TrippedWatch(
-      host: 'local',
-      name: 'the gate',
-      agent: 'Agent a-1',
-      action: 'Reroutes default to local/deepseek',
-      age: '4m',
-    ),
-    TrippedWatch(
-      host: 'studio',
-      name: 'the queue',
-      agent: 'studio',
-      action: 'Notifies you',
-      age: '12m',
-    ),
-  ],
-  manyHosts: true,
-  state: state,
-  onRetry: () {},
-  onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
-);
+      automations: [
+        TrippedWatch(
+          host: 'local',
+          name: 'the gate',
+          agent: 'Agent a-1',
+          action: 'Reroutes default to local/deepseek',
+          age: '4m',
+        ),
+        TrippedWatch(
+          host: 'studio',
+          name: 'the queue',
+          agent: 'studio',
+          action: 'Notifies you',
+          age: '12m',
+        ),
+      ],
+      manyHosts: true,
+      state: state,
+      onRetry: () {},
+      onSelect: (_) {},
+      onAnswer: (_, _, {reply, answers}) {},
+    );
 
 /// The schedules the Automations fixture lists: one that ran, one paused.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
@@ -2070,6 +2076,56 @@ final screens = <ScreenCase>[
     ready: () => _overview(),
     states: {
       for (final kind in requiredStates) kind: () => _overview(state: kind),
+    },
+  ),
+  // A first run (first-run plan, task 3): the "Getting set up" card, on a new
+  // host, on a host with a provider and no default, and on two hosts in
+  // different states.
+  ScreenCase(
+    name: 'overview · getting set up',
+    ready: () =>
+        _overview(setups: const [HostSetup(host: 'laptop', reachable: true)]),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(
+          state: kind,
+          setups: const [HostSetup(host: 'laptop', reachable: true)],
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'overview · a provider and no default',
+    ready: () => _overview(
+      setups: const [
+        HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
+      ],
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(
+          state: kind,
+          setups: const [
+            HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
+          ],
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'overview · two hosts setting up',
+    ready: () => _overview(
+      setups: const [
+        HostSetup(host: 'laptop', reachable: true),
+        HostSetup(
+          host: 'studio',
+          reachable: true,
+          providers: {'local'},
+          defaultModel: 'local/qwen3-8b',
+        ),
+      ],
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(state: kind, setups: const []),
     },
   ),
   ScreenCase(

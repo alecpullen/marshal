@@ -11,15 +11,19 @@ enum _RefusalField { url, events }
 ///
 /// The bridge validates a destination's URL before its events and says which
 /// in prose (`web/bridge/notify.go`, `NotifyConfig.Validate`): "url must be an
-/// http or https URL", and `unknown event %q`. Those two are the mistakes this
-/// form can make, so each is drawn beside its field. Everything else — a
-/// conflict, a transport failure, a generated id the bridge refuses — keeps
-/// the shared block above the edit, which is what words a stale save.
+/// http or https URL", and `unknown event %q`. Those are the mistakes this
+/// form makes in those two fields, so each is drawn beside its field. The same
+/// validator also refuses a signing secret that names the bridge's own CA
+/// material (`secretRef %q: the bridge's own CA material is not a webhook
+/// secret`); that names the secret menu rather than a field this classifier
+/// places, so it keeps the shared block. Everything else — a conflict, a
+/// transport failure, a generated id the bridge refuses — keeps the shared
+/// block above the edit, which is what words a stale save.
 ///
 /// This reads the bridge's words, because the wire carries no field name: a
 /// rewording in `NotifyConfig.Validate` moves a refusal back to the shared
 /// block, still shown and still in the bridge's words, and nothing here can
-/// detect that. Keep the two in step.
+/// detect that. Keep the classifier in step with those words.
 _RefusalField? _refusalFieldOf(String refusal) {
   if (refusal.contains('url must be')) return _RefusalField.url;
   if (refusal.contains('unknown event')) return _RefusalField.events;
@@ -535,9 +539,7 @@ class _DestinationDetailState extends State<_DestinationDetail> {
           if (_confirming)
             ConfirmAction(
               question: 'Remove this destination?',
-              loss:
-                  'Marshal stops posting to ${row.url} at once. The signing '
-                  'secret stays in the bridge.',
+              loss: 'Marshal stops posting to ${row.url}.',
               confirmLabel: 'Remove it',
               onConfirm: () => _remove(),
               onCancel: () => setState(() => _confirming = false),

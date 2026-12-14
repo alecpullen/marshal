@@ -139,8 +139,9 @@ class NotifyRow {
   final String id;
   final String url;
 
-  /// The event filters the destination is subscribed to, as wire text. Empty
-  /// subscribes to every event.
+  /// The event filters the destination is subscribed to, as wire text. An
+  /// empty list subscribes to nothing: the bridge posts only the kinds a
+  /// destination names, which [eventsLabel] says in words.
   final List<String> events;
 
   /// The `vault:` reference a signing secret is read from, if any.

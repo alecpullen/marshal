@@ -167,6 +167,13 @@
     "body": []
   },
   {
+    "method": "commands",
+    "http": "GET",
+    "path": "/api/sessions/session-1/commands",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "commitDraft",
     "http": "GET",
     "path": "/api/agents/agent-1/commit-draft",
@@ -575,6 +582,7 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
+      "before",
       "limit",
       "state",
       "view"
@@ -1440,6 +1448,15 @@
     "path": "/api/sessions/session-1/commands/plan",
     "query": [],
     "body": []
+  },
+  {
+    "method": "runCommand",
+    "http": "POST",
+    "path": "/api/sessions/session-1/commands/review",
+    "query": [],
+    "body": [
+      "args"
+    ]
   },
   {
     "method": "runRecipe",

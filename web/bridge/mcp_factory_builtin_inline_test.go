@@ -1,53 +1,9 @@
 package bridge
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
-
-// callBuiltinTool calls one factory tool as a built-in session enrolled on srv
-// with binding. It is callBuiltin's transport, for a fixture that is not a
-// marshalUserDirectionFixture: the identity is the verified principal, never a
-// tool argument, so the guard under test sees exactly what a live session sees.
-func callBuiltinTool(t *testing.T, srv *Server, binding MarshalSessionBinding, tool string, args any) (factoryToolReply, map[string]any) {
-	t.Helper()
-	raw, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := MCPClient{ID: marshalEnrollmentClientID(binding)}
-	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	req = withMCPPrincipal(req, mcpPrincipal{Client: client, Binding: binding, Builtin: true})
-	rec := httptest.NewRecorder()
-	srv.factoryToolCall(rec, req, client, json.RawMessage(`1`), tool, raw)
-
-	var out rpcResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("%s: decode rpc response: %v (%s)", tool, err, rec.Body)
-	}
-	if out.Error != nil {
-		t.Fatalf("%s: rpc error %d: %s", tool, out.Error.Code, out.Error.Message)
-	}
-	result, err := json.Marshal(out.Result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reply factoryToolReply
-	if err := json.Unmarshal(result, &reply); err != nil {
-		t.Fatalf("%s: decode tool result: %v (%s)", tool, err, result)
-	}
-	if len(reply.Content) != 1 || reply.Content[0].Type != "text" {
-		t.Fatalf("%s: tool result has %d content blocks, want one text block: %s", tool, len(reply.Content), result)
-	}
-	var value map[string]any
-	if err := json.Unmarshal([]byte(reply.Content[0].Text), &value); err != nil {
-		t.Fatalf("%s: decode tool value: %v (%s)", tool, err, reply.Content[0].Text)
-	}
-	return reply, value
-}
 
 // TestBuiltinLargeInlineSubmissionIsRefused: a built-in session that carries a
 // submission's text inline instead of by reference is refused as input once the
@@ -79,6 +35,43 @@ func TestBuiltinLargeInlineSubmissionIsRefused(t *testing.T) {
 	}
 	if n := len(fx.api.List()); n != 0 {
 		t.Fatalf("the refused call wrote %d items, want none", n)
+	}
+}
+
+// TestBuiltinInlineSubmissionAtLimitIsAccepted pins which side of the limit is
+// refused. The guard is "more than the limit", not "at least the limit": a
+// built-in call whose plan and spec text together come to exactly the limit is
+// stored, so a later change of > to >= fails here instead of silently shrinking
+// what a session may send.
+func TestBuiltinInlineSubmissionAtLimitIsAccepted(t *testing.T) {
+	fx := newMarshalUserDirectionFixture(t, directionAccess(factoryAuthorityStanding))
+	enrollBuiltin(t, fx)
+
+	args := builtinSubmitArgs(fx, "limit-inline", "", "api")
+	plan := args["plans"].([]map[string]any)[0]
+	// The measured total is the plan's text plus its spec's, which
+	// builtinSubmitArgs already filled in: pad the plan so the two together
+	// come to the limit exactly.
+	padding := factoryBuiltinInlineLimit - len(plan["spec"].(string))
+	if padding < 0 {
+		t.Fatalf("the fixture's spec text is longer than the whole limit")
+	}
+	plan["plan"] = strings.Repeat("p", padding)
+
+	reply, value := fx.callBuiltin(t, "", factoryToolSubmitPlans, args)
+	if reply.IsError {
+		t.Fatalf("a submission of exactly %d inline bytes was refused: %v", factoryBuiltinInlineLimit, value)
+	}
+	plans := submittedPlans(t, value)
+	if len(plans) != 1 {
+		t.Fatalf("the call answered %d plans, want 1", len(plans))
+	}
+	item, err := fx.api.Get(plans[0]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(item.Draft.Plan); got != padding {
+		t.Fatalf("the stored plan is %d bytes, want the %d the call sent", got, padding)
 	}
 }
 

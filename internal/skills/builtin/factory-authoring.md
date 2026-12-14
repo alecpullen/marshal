@@ -1,6 +1,6 @@
 ---
 name: factory-authoring
-description: Submit plans and a spec to the factory by reference — write them as files, commit them on a pushed branch, dry-run the submission, show the person the dry run, and submit only after they confirm. Load it when submitting plans to the factory, or when growing a submission that already exists.
+description: Submit plans and a spec to the factory by reference from a pushed branch, dry-running the call, showing the person, then submitting on their yes. Load it when submitting plans to the factory.
 risk: workspace_write
 ---
 
@@ -79,9 +79,12 @@ they are the wrong tool, and a large inline submission is refused.
 
 Submitting writes drafts. Nothing runs until the drafts are approved:
 
-- Do not call `factory_approve_and_queue` in the same step as the submission
-  unless the person asked for both in one instruction. Authoring and approving
-  are two decisions, and approval carries its own confirmation.
+- Do not approve as part of the submission. That is two things: a separate
+  `factory_approve_and_queue` call, and `factory_submit_plans`' own
+  `approve: {authority}` argument, which approves and queues every plan of the
+  submission in the same call. Neither runs unless the person asked for the
+  submission and the approval in one instruction. Authoring and approving are
+  two decisions, and approval carries its own confirmation.
 - A draft is reversible — it can be discarded — so the person's yes to
   authoring is enough for the draft, and it is not enough for the approval.
 

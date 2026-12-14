@@ -22,7 +22,7 @@ import 'package:marshal_app/src/client/event_stream.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
-import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
@@ -30,6 +30,7 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/route_translation.dart' show StartPlace;
 import 'package:marshal_app/src/model/overview_model.dart'
     show FleetAudit, FleetUsage, HostReading;
 import 'package:marshal_app/src/model/selection.dart'
@@ -165,8 +166,9 @@ Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
 
 /// A Studio over a five-station factory floor, with one order in each bay.
 Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
-  WidgetTester tester,
-) async {
+  WidgetTester tester, {
+  StartPlace? startPage,
+}) async {
   tester.view.physicalSize = const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -196,7 +198,22 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
   await tester.runAsync(() => factory.refresh('local'));
   final asks = inbox.InboxModel(fixture.store, client: fixture.clientFor);
   addTearDown(asks.dispose);
-  final studio = Studio(store: fixture.store, inbox: asks, factory: factory);
+  final studio = Studio(
+    store: fixture.store,
+    inbox: asks,
+    factory: factory,
+    startPage: startPage,
+    // Pinned, so the item is the docked panel these tests follow
+    // (floor-attention D6).
+    readPreference: (key) => switch (key) {
+      floorPinnedPreference => 'true',
+      floorFoldedPreference => floorFoldedValue(const {
+        'rack': false,
+        'rack:parked': false,
+      }),
+      _ => null,
+    },
+  );
 
   await tester.pumpWidget(EmberApp(brightness: Brightness.light, home: studio));
   await settle(tester);
@@ -2327,9 +2344,16 @@ void main() {
             store: fixture.store,
             inbox: inboxModel,
             factory: factoryStore,
-            readPreference: (key) => key == floorFoldedPreference
-                ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
-                : null,
+            readPreference: (key) => switch (key) {
+              floorFoldedPreference => floorFoldedValue(const {
+                'rack': false,
+                'rack:parked': false,
+              }),
+              // Pinned, so the item is the docked panel these tests are about
+              // (floor-attention D6).
+              floorPinnedPreference => 'true',
+              _ => null,
+            },
             threadStore: (thread) {
               sessionReads?.add(thread.id);
               return _emptyStore(thread.id);
@@ -2350,13 +2374,13 @@ void main() {
     }
 
     testWidgets(
-      'Open transcript in FloorInspector opens Sheet modal without leaving FloorScreen and Copy TUI cmd copies command',
+      'Open transcript in the item opens Sheet modal without leaving FloorScreen and Copy TUI cmd copies command',
       (tester) async {
         final clipboard = <String>[];
         await pumpFloorStudio(tester, clipboard: clipboard);
 
         expect(find.byType(FloorScreen), findsOneWidget);
-        expect(find.byType(FloorInspector), findsOneWidget);
+        expect(find.byType(FloorItemView), findsOneWidget);
 
         await tester.tap(find.text('Open transcript'));
         await tester.pump();
@@ -2518,6 +2542,59 @@ void main() {
     });
   });
 
+  testWidgets('opening an item writes the link without pushing history', (
+    tester,
+  ) async {
+    final calls = <({String method, Object? arguments})>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.navigation, (call) async {
+      calls.add((method: call.method, arguments: call.arguments));
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.navigation, null),
+    );
+
+    await _pumpQuietStudio(tester, startPage: const StartPlace(Place.floor()));
+    calls.clear();
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Plan order'),
+      ),
+    );
+    await tester.pump();
+
+    // floor-attention D10: the open item is in the address, and it replaces the
+    // Floor's entry rather than stacking on it.
+    final written = calls
+        .where((call) => call.method == 'routeInformationUpdated')
+        .toList();
+    expect(written, hasLength(1), reason: '$calls');
+    final arguments = written.single.arguments! as Map<Object?, Object?>;
+    expect(arguments['uri'], '/floor?item=wo-plan');
+    expect(
+      arguments['replace'],
+      isTrue,
+      reason: 'Back leaves the Floor rather than closing the item',
+    );
+  });
+
+  testWidgets('a link to a missing item says so', (tester) async {
+    await _pumpQuietStudio(
+      tester,
+      startPage: StartPlace(Place.floorWithItem('local', 'wo-gone')),
+    );
+    // The item a notification named is not on this host any more: one line
+    // says so, and the Floor opens with nothing selected (D10).
+    expect(
+      find.text('That work item is no longer on this host'),
+      findsOneWidget,
+    );
+    expect(find.byType(FloorItemView), findsNothing);
+  });
+
   testWidgets('shell notification keeps the quiet rows', (tester) async {
     final wired = await _pumpQuietStudio(tester);
     final fixture = wired.fixture;
@@ -2537,8 +2614,8 @@ void main() {
 
     TelemetryBar inspectorTelemetry() =>
         tester.widget<TelemetryBar>(find.byType(TelemetryBar));
-    FloorInspector inspector() =>
-        tester.widget<FloorInspector>(find.byType(FloorInspector));
+    FloorItemView inspector() =>
+        tester.widget<FloorItemView>(find.byType(FloorItemView));
 
     /// The list holds one row per work item, and no item twice: two daemons can
     /// hold work whose ids read the same, so the host is part of the identity.
@@ -2606,7 +2683,7 @@ void main() {
     await repump(Brightness.dark);
     expectHolds(beforeTheme);
     expect(find.byType(TelemetryBar), findsNothing);
-    expect(find.byType(FloorInspector), findsNothing);
+    expect(find.byType(FloorItemView), findsNothing);
     expectOneRowPerItem();
     expectCurrentSelection(docked: false);
   });

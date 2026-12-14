@@ -1,6 +1,93 @@
+import 'package:flutter/widgets.dart';
+
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/work_item_model.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
+
+/// The item view for [order] with the display choices a fixture leaves at their
+/// defaults: one column, not pinned, not scrolled to its ask, showing its own
+/// title, and opening nothing.
+///
+/// The Floor itself always passes all of them; this is for a fixture that draws
+/// the item on its own, as the sheet or the modal does.
+Widget floorItemFor(
+  FloorOrderSummary order, {
+  required DateTime now,
+  List<FactoryItem> items = const [],
+  bool twoColumns = false,
+  bool pinned = false,
+  String? conflict,
+  String? outcome,
+  Future<void> Function()? onComplete,
+  void Function(String host, String id)? onOpenItem,
+  VoidCallback? onTogglePin,
+  VoidCallback? onClose,
+}) => FloorItemView(
+  order: order,
+  status: floorWaitGroupOf(order, now: now) ?? FloorWaitGroup.queued,
+  now: now,
+  pinned: pinned,
+  twoColumns: twoColumns,
+  itemView: WorkItemView.of(
+    order.host,
+    order.item,
+    items: items,
+    held: order.held,
+  ),
+  conflict: conflict,
+  outcome: outcome,
+  onOpenItem: onOpenItem,
+  onTogglePin: onTogglePin,
+  onClose: onClose,
+  onComplete: onComplete,
+  onOpenFullPage: () {},
+);
+
+/// The builder a Floor fixture passes as `itemBuilder`: the real item view over
+/// the order (floor-attention D5), with whatever the test wires and nothing
+/// else. It is what the shell supplies, so a fixture exercises the same widget
+/// the app draws rather than a stand-in.
+FloorItemWidgetBuilder floorItemBuilder({
+  required DateTime now,
+  List<FactoryItem> items = const [],
+  String? conflict,
+  String? outcome,
+  Future<void> Function()? onComplete,
+}) =>
+    (
+      order, {
+      required status,
+      required pinned,
+      required twoColumns,
+      required scrollToAsk,
+      required showTitle,
+      required onOpenItem,
+      onTogglePin,
+      onClose,
+    }) => FloorItemView(
+      order: order,
+      status: status,
+      now: now,
+      pinned: pinned,
+      twoColumns: twoColumns,
+      scrollToAsk: scrollToAsk,
+      showTitle: showTitle,
+      itemView: WorkItemView.of(
+        order.host,
+        order.item,
+        items: items,
+        held: order.held,
+      ),
+      conflict: conflict,
+      outcome: outcome,
+      onOpenItem: onOpenItem,
+      onTogglePin: onTogglePin,
+      onClose: onClose,
+      onComplete: onComplete,
+      onOpenFullPage: () {},
+    );
 
 /// The attention list's groups for one Floor fixture: what the shell passes the
 /// screen, worked out by the same model function.

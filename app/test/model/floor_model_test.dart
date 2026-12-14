@@ -225,6 +225,43 @@ void main() {
     expect(fallback.selectedNode?.id, 'review');
   });
 
+  test('a selection that names its host never docks another host\'s twin', () {
+    // Two daemons hold an item with the same reading id: a link names one of
+    // them, and the floor lists both.
+    final local = factoryItem(
+      id: 'wo-1',
+      title: 'The local one',
+      state: 'implementing',
+    );
+    final remote = factoryItem(
+      id: 'wo-1',
+      title: 'The remote one',
+      state: 'implementing',
+    );
+
+    FloorModel floor({String? host, String? id = 'wo-1'}) => buildFloorModel(
+      items: [(host: 'local', item: local), (host: 'strix', item: remote)],
+      independentAgents: const [],
+      hosts: [_host('local'), _host('strix')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      selectedItemId: id,
+      selectedItemHost: host,
+    );
+
+    // The pair decides, whichever host it names.
+    expect(floor(host: 'strix').selectedOrder?.host, 'strix');
+    expect(floor(host: 'local').selectedOrder?.host, 'local');
+
+    // A host the floor is not showing selects nothing: the twin on another host
+    // is not what the address named, so it is not docked in its place.
+    expect(floor(host: 'gone').selectedOrder, isNull);
+
+    // A selection with no host — what the Floor had before links carried one —
+    // still matches by id.
+    expect(floor(host: null).selectedOrder?.item.id, 'wo-1');
+  });
+
   group('the queue', () {
     /// One item with the queue's edges on it: needs and not-alongside travel
     /// as the item carries them.

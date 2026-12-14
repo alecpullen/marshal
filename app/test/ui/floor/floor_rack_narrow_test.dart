@@ -4,6 +4,7 @@ import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/kit/press.dart';
 
+import '../../support/floor_list.dart';
 import 'rack_fixture.dart';
 
 /// The Floor's "Lanes & workers" section on a phone (factory-floor.md §3.2):
@@ -38,6 +39,7 @@ void main() {
           onSelectHost: (_) {},
           onAttachTui: (_) {},
           onOpenTranscript: onOpenTranscript ?? (_, _) {},
+          itemBuilder: floorItemBuilder(now: now),
         ),
       ),
     );

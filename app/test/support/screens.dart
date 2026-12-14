@@ -74,7 +74,6 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
-import 'package:marshal_app/src/model/dag_model.dart' show FloorDagNode;
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
@@ -122,7 +121,7 @@ import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
-import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
@@ -196,7 +195,8 @@ import '../model/support.dart'
         factoryWorker;
 import '../ui/floor/rack_fixture.dart'
     show busyRackFloor, manyParkedRackFloor, partnerWaitFloor;
-import 'floor_list.dart' show factoryStatusOf, floorGroupsOf;
+import 'floor_list.dart'
+    show factoryStatusOf, floorGroupsOf, floorItemBuilder, floorItemFor;
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -2417,6 +2417,29 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorWorkerAsk(question: true, state: kind),
+    },
+  ),
+  // The one item surface (floor-attention D5, D6, D10): pinned beside the list,
+  // as a wide modal in two columns, and as the phone's one-column sheet.
+  ScreenCase(
+    name: 'floor · an item pinned to the side',
+    ready: () => _floorPinned(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorPinned(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item · a wide modal',
+    ready: () => _floorItemModal(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item · a phone sheet',
+    ready: () => _floorItemSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
     },
   ),
   // The factory itself unwell (legibility plan 4): a stopped scheduler and a
@@ -6012,19 +6035,21 @@ model.Ask _workerAskCard(FloorOrderSummary order, {required bool question}) {
   );
 }
 
-FloorInspector _workerAskInspector(
-  FloorOrderSummary order,
-  FloorDagNode node, {
+FloorItemView _workerAskPanelView(
+  FloorOrderSummary order, {
   required bool question,
-}) => FloorInspector(
+}) => FloorItemView(
   order: order,
-  node: node,
+  status: FloorWaitGroup.you,
   now: shellNow,
+  pinned: false,
   itemView: wmodel.WorkItemView.of(order.host, order.item),
   workerAsk: _workerAskCard(order, question: question),
+  workerAskRole: 'reviewer',
   onAnswerWorkerAsk: (ask, action, {reply, answers}) {},
   onAttachTui: (_) {},
   onOpenTranscript: () {},
+  onOpenFullPage: () {},
 );
 
 Widget _floorWorkerAsk({required bool question, StateKind? state}) {
@@ -6054,8 +6079,17 @@ Widget _floorWorkerAsk({required bool question, StateKind? state}) {
       lanes: 3,
       lostRecent: Duration.zero,
     ),
-    inspectorBuilder: (order, node) =>
-        _workerAskInspector(order, node, question: question),
+    itemBuilder: (
+      order, {
+      required status,
+      required pinned,
+      required twoColumns,
+      required scrollToAsk,
+      required showTitle,
+      required onOpenItem,
+      onTogglePin,
+      onClose,
+    }) => _workerAskPanelView(order, question: question),
     onRetry: () {},
     onNewWorkOrder: () {},
     onSelectOrder: (_, _) {},
@@ -6071,12 +6105,49 @@ Widget _floorWorkerAsk({required bool question, StateKind? state}) {
 Widget _workerAskPanel({required bool question}) {
   final (:model, :order) = _workerAskFloor(question: question);
   return SingleChildScrollView(
-    child: _workerAskInspector(order, model.selectedNode!, question: question),
+    child: _workerAskPanelView(order, question: question),
   );
 }
 
 Widget _floorScreen({StateKind? state}) =>
     _floorWith(_floorModel(), state: state);
+
+/// The Floor with an item pinned to the side (floor-attention D5, D6): one
+/// column beside the list, and the list still usable beside it.
+Widget _floorPinned({StateKind? state}) =>
+    _floorWith(_floorModel(), state: state, pinned: true, itemBuilder: true);
+
+/// The item alone, as the wide modal draws it (D5): two columns, the activity
+/// on the right. Below `Layout.medium` the host never opens the item in two
+/// columns — a phone gets the one-column sheet — so the fixture asks the width
+/// the way `FloorScreen` does rather than pinning the flag on.
+Widget _floorItemModal() {
+  final order = _floorModel().selectedOrder!;
+  return SingleChildScrollView(
+    child: Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: Builder(
+        builder: (context) => floorItemFor(
+          order,
+          now: shellNow,
+          twoColumns: MediaQuery.sizeOf(context).width >= Layout.medium,
+        ),
+      ),
+    ),
+  );
+}
+
+/// The item alone, as the phone's sheet draws it (D10): one column, the ask
+/// first.
+Widget _floorItemSheet() {
+  final order = _floorModel().selectedOrder!;
+  return SingleChildScrollView(
+    child: Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: floorItemFor(order, now: shellNow),
+    ),
+  );
+}
 
 /// One Floor over [model], with the callbacks every Floor fixture wires.
 Widget _floorWith(
@@ -6084,6 +6155,8 @@ Widget _floorWith(
   StateKind? state,
   Set<String> openChildren = const {},
   Map<String, bool>? foldOverrides,
+  bool pinned = false,
+  bool itemBuilder = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
@@ -6092,6 +6165,10 @@ Widget _floorWith(
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,
   openChildren: openChildren,
+  pinned: pinned,
+  itemBuilder: itemBuilder ? floorItemBuilder(now: shellNow) : null,
+  onPinned: (_) {},
+  onCloseOrder: () {},
   onRetry: () {},
   onNewWorkOrder: () {},
   onSelectOrder: (_, _) {},

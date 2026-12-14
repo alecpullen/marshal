@@ -17,7 +17,25 @@
   },
   "PromptRequest": {
     "text": "fix the login bug",
-    "requestId": "send-1"
+    "requestId": "send-1",
+    "links": [
+      {
+        "path": "internal/app/session/state.go"
+      }
+    ],
+    "attachments": [
+      {
+        "name": "notes.txt",
+        "text": "the login bug only happens on a cold start"
+      }
+    ]
+  },
+  "PromptLink": {
+    "path": "internal/app/session/state.go"
+  },
+  "PromptFile": {
+    "name": "notes.txt",
+    "text": "the login bug only happens on a cold start"
   },
   "SteerRequest": {
     "text": "use the existing session store",

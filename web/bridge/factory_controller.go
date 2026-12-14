@@ -668,7 +668,7 @@ func factoryPRMatches(i FactoryItem, p FactoryPR) bool {
 	// for a legacy one, so a stacked pull request is recognised as the item's
 	// own by the base the factory made it against (spec §4.2, decision 7).
 	base := factoryPRBase(i)
-	return p.Number == saved.Number && p.NodeID == saved.NodeID && p.HeadRef == i.Branch && p.BaseRef == base && saved.HeadRef == i.Branch && saved.BaseRef == base
+	return p.Number == saved.Number && factoryForgeID(p) == factoryForgeID(saved) && p.HeadRef == i.Branch && p.BaseRef == base && saved.HeadRef == i.Branch && saved.BaseRef == base
 }
 
 // factoryDeliveryMergeContinued reports whether the run was explicitly
@@ -681,11 +681,11 @@ func factoryDeliveryMergeContinued(i FactoryItem, p FactoryPR) bool {
 		return false
 	}
 	b := i.Completion.Batch
-	if b.RunChoice != "continue" || !b.CompleteAfter || strings.TrimSpace(p.NodeID) == "" {
+	if b.RunChoice != "continue" || !b.CompleteAfter || factoryForgeID(p) == "" {
 		return false
 	}
 	for _, s := range b.Steps {
-		if s.State == "confirmed" && s.NodeID == p.NodeID {
+		if s.State == "confirmed" && factoryMergeStepID(s) == factoryForgeID(p) {
 			return true
 		}
 	}
@@ -873,6 +873,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// between — the draft of a ready pull request, the resume of a parked
 	// implementer — carry the state.
 	restack := factoryRestackDue(view, i, observed)
+	// needPending is a restack that is owed but waits for a need to be ready
+	// again. The base the forge reports moved because that need moved it, so a
+	// moved base below is that wait, not a change outside factory ownership.
+	needPending := false
 	if restack && i.Stack.State != factoryStackRestacking {
 		plan, _, err := factoryStackPlan(view, i)
 		switch {
@@ -883,6 +887,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// there is nothing for a person to answer; the ready pull request
 			// steps back to draft below, as it does for a need that left ready.
 			restack = false
+			needPending = true
 		case err != nil:
 			// The needs no longer share a base: that is the person's question,
 			// raised the way the first stack raises it.
@@ -1007,7 +1012,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				i.State = "checking"
 				return i, e, nil
 			}
-			if !(moved && restack) {
+			if !(moved && (restack || needPending)) {
 				factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
 				return i, nil, nil
 			}

@@ -2,281 +2,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
-import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
+import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
+import '../../support/floor_list.dart';
 import '../../support/kit.dart';
-
-typedef _CardKey = (String host, String itemId);
-
-_CardKey _cardKey(OrderCard card) => (card.key! as ValueKey).value as _CardKey;
-
-Map<String, PipelineBay> _baysByLabel(WidgetTester tester) => {
-  for (final bay in tester.widgetList<PipelineBay>(find.byType(PipelineBay)))
-    bay.label: bay,
-};
-
-List<_CardKey> _orderIds(PipelineBay bay) => [
-  for (final child in bay.children) _cardKey(child as OrderCard),
-];
-
-int _replacedBayCount(
-  Map<String, PipelineBay> before,
-  Map<String, PipelineBay> after,
-) => after.entries
-    .where((entry) => !identical(before[entry.key], entry.value))
-    .length;
-
-Future<Map<String, PipelineBay>> _pumpBays(
-  WidgetTester tester,
-  FloorModel model,
-) async {
-  await pumpKit(
-    tester,
-    FloorScreen(
-      model: model,
-      now: DateTime.utc(2026, 11, 17, 12),
-      onSelectOrder: (_, _) {},
-      onAttachTui: (_) {},
-    ),
-    width: 1440,
-    height: 900,
-  );
-  return _baysByLabel(tester);
-}
-
-FloorModel fiveStageFloor({
-  String implementState = 'implementing',
-  bool holdChecks = false,
-}) {
-  const host = 'studio-box';
-  const project = '/home/u/marshal';
-  final now = DateTime.utc(2026, 11, 17, 12);
-  FactoryItem item(String id, String title, String state, DateTime updatedAt) =>
-      factoryItem(
-        id: id,
-        title: title,
-        state: state,
-        project: project,
-        updatedAt: updatedAt,
-      );
-  return buildFloorModel(
-    items: [
-      (
-        host: host,
-        item: item(
-          'wo-plan',
-          'Plan item',
-          'draft',
-          now.subtract(const Duration(minutes: 40)),
-        ),
-      ),
-      (
-        host: host,
-        item: item(
-          'wo-impl',
-          'Implement item',
-          implementState,
-          now.subtract(const Duration(minutes: 30)),
-        ),
-      ),
-      (
-        host: host,
-        item: item(
-          'wo-check',
-          'Checks item',
-          'checking',
-          now.subtract(const Duration(minutes: 20)),
-        ),
-      ),
-      (
-        host: host,
-        item: item(
-          'wo-rev',
-          'Review item',
-          'reviewing',
-          now.subtract(const Duration(minutes: 10)),
-        ),
-      ),
-      (host: host, item: item('wo-ready', 'Ready item', 'ready', now)),
-    ],
-    independentAgents: const [],
-    hosts: [
-      HostCapacity(
-        host: host,
-        reach: HostReach.live,
-        lastContact: now,
-        threads: 1,
-        needsYou: 0,
-      ),
-    ],
-    needsYouCount: 0,
-    readyPullCount: 0,
-    selectedItemId: 'wo-impl',
-    heldItems: holdChecks
-        ? const {(host, 'wo-check')}
-        : const <(String, String)>{},
-  );
-}
-
-Future<Map<_CardKey, OrderCard>> _pumpCards(
-  WidgetTester tester,
-  FloorModel model, {
-  void Function(String host, String itemId)? onSelectOrder,
-}) async {
-  await pumpKit(
-    tester,
-    FloorScreen(
-      model: model,
-      now: DateTime.utc(2026, 11, 17, 12),
-      onSelectOrder: onSelectOrder,
-      onAttachTui: (_) {},
-    ),
-    width: 1440,
-    height: 900,
-  );
-  return {
-    for (final card in tester.widgetList<OrderCard>(find.byType(OrderCard)))
-      _cardKey(card): card,
-  };
-}
-
-FloorModel twoOrderFloor(String firstAsk) => buildFloorModel(
-  items: [
-    (
-      host: 'host-a',
-      item: factoryItem(
-        id: 'wo-a',
-        title: 'Alpha',
-        state: 'needs_input',
-        project: '/home/u/a',
-        decision: FactoryDecision.fromJson({
-          'id': 'dec-a',
-          'kind': 'recovery',
-          'question': firstAsk,
-          'reason': '',
-          'effectId': 'effect-a',
-          'createdAt': '2026-11-17T11:30:00Z',
-        }),
-      ),
-    ),
-    (
-      host: 'host-b',
-      item: factoryItem(
-        id: 'wo-b',
-        title: 'Neighbour',
-        state: 'ready',
-        project: '/home/u/b',
-      ),
-    ),
-  ],
-  independentAgents: const [],
-  hosts: const [],
-  needsYouCount: 0,
-  readyPullCount: 2,
-  selectedItemId: 'wo-b',
-);
-
-FloorModel duplicateIdFloor({required String newerHost}) => buildFloorModel(
-  items: [
-    (
-      host: 'host-a',
-      item: factoryItem(
-        id: 'wo-shared',
-        title: 'Shared item',
-        state: 'ready',
-        project: '/home/u/shared',
-        updatedAt: newerHost == 'host-a'
-            ? DateTime.utc(2026, 11, 17, 12)
-            : DateTime.utc(2026, 11, 17, 11),
-      ),
-    ),
-    (
-      host: 'host-b',
-      item: factoryItem(
-        id: 'wo-shared',
-        title: 'Shared item',
-        state: 'ready',
-        project: '/home/u/shared',
-        updatedAt: newerHost == 'host-b'
-            ? DateTime.utc(2026, 11, 17, 12)
-            : DateTime.utc(2026, 11, 17, 11),
-      ),
-    ),
-  ],
-  independentAgents: const [],
-  hosts: const [],
-  needsYouCount: 0,
-  readyPullCount: 2,
-  selectedItemId: 'wo-shared',
-);
-
-/// The smallest live-store wiring the Floor needs: rebuild its immutable
-/// model from the store whenever the store answers a read. The two counts are
-/// the inbox and pull counts a caller owns; membership changes never reset
-/// them.
-class _LiveFactoryFloor extends StatefulWidget {
-  const _LiveFactoryFloor({
-    required this.store,
-    required this.now,
-    required this.selectedItemId,
-  });
-
-  final FactoryStore store;
-  final DateTime now;
-  final String selectedItemId;
-
-  @override
-  State<_LiveFactoryFloor> createState() => _LiveFactoryFloorState();
-}
-
-class _LiveFactoryFloorState extends State<_LiveFactoryFloor> {
-  @override
-  void initState() {
-    super.initState();
-    widget.store.addListener(_changed);
-  }
-
-  @override
-  void dispose() {
-    widget.store.removeListener(_changed);
-    super.dispose();
-  }
-
-  void _changed() {
-    if (mounted) setState(() {});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final model = buildFloorModel(
-      items: [
-        for (final item in widget.store.items(host: 'local'))
-          (host: 'local', item: item),
-      ],
-      independentAgents: const [],
-      hosts: [
-        HostCapacity(
-          host: 'local',
-          reach: HostReach.live,
-          lastContact: widget.now,
-          threads: 1,
-          needsYou: 0,
-        ),
-      ],
-      needsYouCount: 1,
-      readyPullCount: 1,
-      selectedItemId: widget.selectedItemId,
-      heldItems: widget.store.heldItems,
-    );
-    return FloorScreen(model: model, now: widget.now, onNewWorkOrder: () {});
-  }
-}
 
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
@@ -371,125 +107,7 @@ void main() {
     );
   }
 
-  testWidgets('one update keeps neighbouring cards', (tester) async {
-    final floor = twoOrderFloor('First ask');
-    final first = await _pumpCards(tester, floor);
-    final repeated = await _pumpCards(tester, floor);
-
-    expect(repeated.length, 2);
-    for (final entry in first.entries) {
-      expect(repeated[entry.key], same(entry.value));
-    }
-
-    final changed = await _pumpCards(tester, twoOrderFloor('Second ask'));
-    final changedKey = ('host-a', 'wo-a');
-    final neighbourKey = ('host-b', 'wo-b');
-    expect(changed[changedKey], isNot(same(first[changedKey])));
-    expect(changed[neighbourKey], same(first[neighbourKey]));
-  });
-
-  testWidgets('move reuses untouched bays', (tester) async {
-    final baseline = await _pumpBays(tester, fiveStageFloor());
-    expect(baseline.keys, ['Plan', 'Implement', 'Checks', 'Review', 'Ready']);
-    expect(baseline['Implement']!.count, 1);
-    expect(baseline['Review']!.count, 1);
-
-    final moved = await _pumpBays(
-      tester,
-      fiveStageFloor(implementState: 'reviewing'),
-    );
-    expect(_replacedBayCount(baseline, moved), 2);
-    for (final label in ['Plan', 'Checks', 'Ready']) {
-      expect(moved[label], same(baseline[label]), reason: label);
-    }
-    for (final label in ['Implement', 'Review']) {
-      expect(moved[label], isNot(same(baseline[label])), reason: label);
-    }
-    expect(moved['Implement']!.count, 0);
-    expect(moved['Implement']!.children, isEmpty);
-    expect(moved['Review']!.count, 2);
-    expect(_orderIds(moved['Review']!), [
-      const ('studio-box', 'wo-rev'),
-      const ('studio-box', 'wo-impl'),
-    ]);
-
-    final statusChanged = await _pumpBays(
-      tester,
-      fiveStageFloor(implementState: 'reviewing', holdChecks: true),
-    );
-    expect(_replacedBayCount(moved, statusChanged), 1);
-    expect(statusChanged['Checks'], isNot(same(moved['Checks'])));
-    for (final label in ['Plan', 'Implement', 'Review', 'Ready']) {
-      expect(statusChanged[label], same(moved[label]), reason: label);
-    }
-    expect(statusChanged['Checks']!.count, 1);
-    expect(_orderIds(statusChanged['Checks']!), [
-      const ('studio-box', 'wo-check'),
-    ]);
-    expect(statusChanged['Review']!.count, 2);
-    expect(_orderIds(statusChanged['Review']!), [
-      const ('studio-box', 'wo-rev'),
-      const ('studio-box', 'wo-impl'),
-    ]);
-
-    final identical = await _pumpBays(
-      tester,
-      fiveStageFloor(implementState: 'reviewing', holdChecks: true),
-    );
-    expect(_replacedBayCount(statusChanged, identical), 0);
-    for (final label in ['Plan', 'Implement', 'Checks', 'Review', 'Ready']) {
-      expect(identical[label], same(statusChanged[label]), reason: label);
-    }
-    expect(identical['Implement']!.count, 0);
-    expect(identical['Review']!.count, 2);
-    expect(_orderIds(identical['Review']!), [
-      const ('studio-box', 'wo-rev'),
-      const ('studio-box', 'wo-impl'),
-    ]);
-  });
-
-  testWidgets('same ID on two hosts', (tester) async {
-    (String, String)? tapped;
-    final cards = await _pumpCards(
-      tester,
-      duplicateIdFloor(newerHost: 'host-a'),
-      onSelectOrder: (host, id) => tapped = (host, id),
-    );
-    final hostAKey = ('host-a', 'wo-shared');
-    final hostBKey = ('host-b', 'wo-shared');
-
-    expect(cards.length, 2);
-    expect(cards[hostAKey]!.selected, isTrue);
-    expect(cards[hostBKey]!.selected, isFalse);
-
-    final hostBCard = find.byWidgetPredicate(
-      (widget) => widget is OrderCard && _cardKey(widget) == hostBKey,
-    );
-    await tester.ensureVisible(hostBCard);
-    await tester.tap(hostBCard);
-    await tester.pump();
-    expect(tapped, ('host-b', 'wo-shared'));
-  });
-
-  testWidgets('selection invalidates both cards', (tester) async {
-    final first = await _pumpCards(
-      tester,
-      duplicateIdFloor(newerHost: 'host-a'),
-    );
-    final second = await _pumpCards(
-      tester,
-      duplicateIdFloor(newerHost: 'host-b'),
-    );
-    final hostAKey = ('host-a', 'wo-shared');
-    final hostBKey = ('host-b', 'wo-shared');
-
-    expect(second[hostAKey], isNot(same(first[hostAKey])));
-    expect(second[hostBKey], isNot(same(first[hostBKey])));
-    expect(second[hostAKey]!.selected, isFalse);
-    expect(second[hostBKey]!.selected, isTrue);
-  });
-
-  testWidgets('renders all 5 pipeline bays, worker rack and inspector', (
+  testWidgets('renders the attention list, worker rack and the three views', (
     tester,
   ) async {
     final floor = sampleFloor();
@@ -498,6 +116,9 @@ void main() {
       FloorScreen(
         model: floor,
         now: now,
+        // Every group open: this test is about what a row draws, and Queued
+        // folds by default (D10).
+        foldOverrides: const {'queued': false, 'merged': false},
         onNewWorkOrder: () {},
         onSelectProject: (_) {},
         onAttachTui: (_) {},
@@ -507,16 +128,36 @@ void main() {
     );
 
     expect(find.text('Factory floor'), findsOneWidget);
-    expect(find.text('PLAN'), findsOneWidget);
-    expect(find.text('IMPLEMENT'), findsOneWidget);
-    expect(find.text('CHECKS'), findsOneWidget);
-    expect(find.text('REVIEW'), findsOneWidget);
-    expect(find.text('READY'), findsOneWidget);
+    // The Floor opens on the attention list (floor-attention D1): the three
+    // views, the grouping control and a row per item.
+    expect(find.text('List'), findsOneWidget);
+    expect(find.text('Timeline'), findsOneWidget);
+    expect(find.text('Queue'), findsOneWidget);
+    expect(find.byType(FloorList), findsOneWidget);
+    expect(find.text('Group by'), findsOneWidget);
+    expect(find.text('Waiting on'), findsOneWidget);
+    expect(find.text('Programme'), findsOneWidget);
+    expect(find.text('Stage'), findsOneWidget);
+    for (final title in const [
+      'Draft intake workflow',
+      'Stacked PR DAG & conduits',
+      'Verify telemetry host chips',
+      'Ship worker rack slots',
+    ]) {
+      expect(
+        find.descendant(of: find.byType(FloorList), matching: find.text(title)),
+        findsOneWidget,
+        reason: title,
+      );
+    }
 
-    expect(find.byType(OrderCard), findsNWidgets(4));
-    // The order graph is gone from the assembly line (factory-floor.md §7).
+    // The order graph is gone from the floor (factory-floor.md §7), and the
+    // rack keeps its place under the list.
     expect(find.byType(DagCanvas), findsNothing);
     expect(find.byType(WorkerRack), findsOneWidget);
+    // The assembly line's bays and cards are no longer drawn here (D1).
+    expect(find.byType(PipelineBay), findsNothing);
+    expect(find.byType(OrderCard), findsNothing);
   });
 
   testWidgets('the header shows the attention line', (tester) async {
@@ -604,34 +245,36 @@ void main() {
         height: 900,
       );
 
-      final bays = tester.widgetList<PipelineBay>(find.byType(PipelineBay));
-      expect(bays.map((b) => b.label), [
-        'Plan',
-        'Implement',
-        'Checks',
-        'Review',
-        'Ready',
-      ]);
-      expect(bays.map((b) => b.ordinal), ['01', '02', '03', '04', '05']);
-      expect(bays.map((b) => b.count), [0, 0, 3, 1, 0]);
+      // Who has each item's next move: the three checking items wait on CI and
+      // the reviewing one on its worker (floor-attention D2, D3).
+      final statuses = {
+        ('local', 'wo-ok'): factoryStatusOf('wo-ok', waitingOn: 'checks'),
+        ('local', 'wo-bad'): factoryStatusOf('wo-bad', waitingOn: 'checks'),
+        ('local', 'wo-new'): factoryStatusOf('wo-new', waitingOn: 'checks'),
+        ('local', 'wo-rev'): factoryStatusOf('wo-rev', waitingOn: 'worker'),
+      };
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          groups: floorGroupsOf(model, now, statuses: statuses),
+          onNewWorkOrder: () {},
+        ),
+        width: 1440,
+        height: 900,
+      );
 
+      // Grouped by who has the next move, the three that wait on CI sit in one
+      // group and say what the checks are doing; the reviewer is working.
+      expect(find.text('Waiting on checks'), findsOneWidget);
+      expect(find.text('Agents working'), findsOneWidget);
       expect(find.text('1 of 2 checks passed'), findsOneWidget);
       expect(find.text('Waiting for checks to start'), findsOneWidget);
       expect(find.text('Reviewing'), findsOneWidget);
 
-      // The failed check reads in the error colour; the others do not.
-      final e = tokens();
-      Color? colourOf(String text) => tester
-          .widget<Text>(
-            find.descendant(
-              of: find.byType(OrderCard),
-              matching: find.text(text),
-            ),
-          )
-          .style
-          ?.color;
-      expect(colourOf('1 of 2 checks passed · 1 failed'), e.err);
-      expect(colourOf('1 of 2 checks passed'), isNot(e.err));
+      // The stage is a fact about the item, so every row still shows it.
+      expect(find.byType(StageStrip), findsWidgets);
     },
   );
 
@@ -656,7 +299,7 @@ void main() {
 
       await tester.tap(
         find.descendant(
-          of: find.byType(OrderCard),
+          of: find.byType(FloorList),
           matching: find.text('Verify telemetry host chips'),
         ),
       );
@@ -694,7 +337,7 @@ void main() {
 
       await tester.tap(
         find.descendant(
-          of: find.byType(OrderCard),
+          of: find.byType(FloorList),
           matching: find.text('Draft intake workflow'),
         ),
       );
@@ -716,6 +359,8 @@ void main() {
         FloorScreen(
           model: floor,
           now: now,
+          // Queued folds by default, and the item tapped here is queued.
+          foldOverrides: const {'queued': false, 'merged': false},
           onSelectOrder: (_, _) {},
           onAttachTui: (_) {},
         ),
@@ -724,7 +369,7 @@ void main() {
       );
 
       final card = find.descendant(
-        of: find.byType(OrderCard),
+        of: find.byType(FloorList),
         matching: find.text('Ship worker rack slots'),
       );
       await tester.scrollUntilVisible(card, 200);
@@ -733,7 +378,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
 
       expect(find.byType(Sheet), findsOneWidget);
-      expect(find.byType(StageStrip), findsOneWidget);
+      expect(find.byType(StageStrip), findsWidgets);
     },
   );
 
@@ -757,7 +402,7 @@ void main() {
 
     await tester.tap(
       find.descendant(
-        of: find.byType(OrderCard),
+        of: find.byType(FloorList),
         matching: find.text('Draft intake workflow'),
       ),
     );
@@ -768,7 +413,7 @@ void main() {
     expect(find.byType(Sheet), findsNothing);
   });
 
-  testWidgets('the assembly line is not capped at half the floor at 1440x900', (
+  testWidgets('the list is not capped at half the floor at 1440x900', (
     tester,
   ) async {
     final items = [
@@ -804,12 +449,12 @@ void main() {
       height: 900,
     );
 
-    // The assembly line's scroll area runs down to the rack: more than the
-    // half of the floor the order graph used to leave it.
+    // The list's scroll area runs down to the rack: more than the half of the
+    // floor the order graph used to leave it.
     final line = tester.getRect(
       find
           .ancestor(
-            of: find.byType(PipelineBay).first,
+            of: find.byType(FloorList),
             matching: find.byType(Scrollable),
           )
           .first,
@@ -850,7 +495,10 @@ void main() {
       expect(messages, contains(kind));
       if (kind == StateKind.empty) {
         expect(messages, [StateKind.empty]);
-        expect(find.byType(PipelineBay), findsNWidgets(5));
+        // An empty floor draws one empty state: no bays, no list and no rows
+        // (floor-attention D1).
+        expect(find.byType(PipelineBay), findsNothing);
+        expect(find.byType(FloorList), findsNothing);
         expect(find.byType(OrderCard), findsNothing);
         expect(find.text('New work item'), findsOneWidget);
       }
@@ -921,7 +569,10 @@ void main() {
       height: 900,
     );
 
-    expect(find.byType(OrderCard), findsWidgets);
+    // The orders are still the list's rows while the mark is stale: the rows
+    // say what the last read held, and the mark says it may have moved on.
+    expect(find.byType(FloorList), findsOneWidget);
+    expect(find.text('Stacked PR DAG & conduits'), findsWidgets);
     final messages = tester
         .widgetList<StateMessage>(find.byType(StateMessage))
         .map((m) => m.kind)
@@ -960,7 +611,7 @@ void main() {
   );
 
   testWidgets(
-    'idle floor on desktop keeps 5 empty bays, empty state, active rack, and one CTA',
+    'idle floor on desktop keeps one empty state, active rack, and one CTA',
     (tester) async {
       String? attached;
       var newWorkOrderTaps = 0;
@@ -978,13 +629,10 @@ void main() {
       );
 
       expect(find.byType(TelemetryBar), findsOneWidget);
-      expect(find.byType(PipelineBay), findsNWidgets(5));
-      expect(find.text('PLAN'), findsOneWidget);
-      expect(find.text('IMPLEMENT'), findsOneWidget);
-      expect(find.text('CHECKS'), findsOneWidget);
-      expect(find.text('REVIEW'), findsOneWidget);
-      expect(find.text('READY'), findsOneWidget);
-      expect(find.text('Nothing in this station'), findsNWidgets(5));
+      // The bays and their "Nothing in this station" lines are gone: an idle
+      // floor is one empty state above its rack (floor-attention D1).
+      expect(find.byType(PipelineBay), findsNothing);
+      expect(find.byType(FloorList), findsNothing);
       expect(find.byType(OrderCard), findsNothing);
 
       final emptyState = tester.widget<StateMessage>(find.byType(StateMessage));
@@ -1019,7 +667,7 @@ void main() {
       height: 900,
     );
 
-    expect(find.byType(PipelineBay), findsNWidgets(5));
+    expect(find.byType(PipelineBay), findsNothing);
     expect(find.byType(StateMessage), findsOneWidget);
     expect(find.byType(WorkerRack), findsNothing);
   });
@@ -1078,6 +726,8 @@ void main() {
         FloorScreen(
           model: floor,
           now: now,
+          // Every group open, so every host has a row to be named in (D10).
+          foldOverrides: const {'queued': false, 'merged': false},
           onNewWorkOrder: () {},
           onSelectProject: (_) {},
           onSelectHost: (_) {},
@@ -1087,15 +737,24 @@ void main() {
         height: 900,
       );
 
-      // Two daemons can hold work whose project roots read the same, so the
-      // card says which host it is about at either width (F06, F13).
-      final cards = tester
-          .widgetList<OrderCard>(find.byType(OrderCard))
-          .map((card) => card.project)
-          .toSet();
-      expect(cards, contains('marshal · studio-box'), reason: 'at $width');
-      expect(cards, contains('widgets · mac-mini'), reason: 'at $width');
-      expect(cards, contains('widgets · local'), reason: 'at $width');
+      // Two daemons can hold work whose project roots read the same, so every
+      // row says which host it is about at either width (F06, F13).
+      final rowTexts = tester
+          .widgetList<Text>(
+            find.descendant(
+              of: find.byType(FloorList),
+              matching: find.byType(Text),
+            ),
+          )
+          .map((t) => t.data ?? '')
+          .toList();
+      for (final host in const ['studio-box', 'mac-mini', 'local']) {
+        expect(
+          rowTexts.any((t) => t.contains(host)),
+          isTrue,
+          reason: 'a row names $host at $width',
+        );
+      }
 
       // A wide floor keeps the host chips in the bar and the 390 strip keeps
       // the switcher: either way the operator can pick the host. The wide bar
@@ -1577,11 +1236,11 @@ void main() {
       ),
       findsOneWidget,
     );
-    // The block sits above the line it is about: its label is above the first
-    // stage column, not beside or below it.
+    // The block sits above the list it is about: its label is above the rows,
+    // not beside or below them.
     final healthTop = tester.getTopLeft(find.text('FACTORY HEALTH')).dy;
-    final firstStageTop = tester.getTopLeft(find.text('PLAN')).dy;
-    expect(healthTop, lessThan(firstStageTop));
+    final listTop = tester.getTopLeft(find.byType(FloorList)).dy;
+    expect(healthTop, lessThan(listTop));
   });
 
   testWidgets('an order a daemon update holds shows waiting, not running', (
@@ -1611,10 +1270,8 @@ void main() {
       height: 900,
     );
 
-    final card = tester.widget<OrderCard>(find.byType(OrderCard));
-    expect(card.status, Status.idle);
-    expect(card.summaryStatus, Status.idle);
-    expect(card.summaryLabel, 'Waiting for the daemon update');
+    // The row says it waits for the daemon update, in words, rather than
+    // reading as a running item: the step is journalled and not started.
     expect(find.text('Waiting for the daemon update'), findsWidgets);
   });
 
@@ -1694,18 +1351,15 @@ void main() {
       height: 900,
     );
 
-    int bayCount(String label) => tester
-        .widgetList<PipelineBay>(find.byType(PipelineBay))
-        .firstWhere((bay) => bay.label == label)
-        .count;
+    FloorListRow rowOf() => tester
+        .widget<FloorList>(find.byType(FloorList))
+        .groups
+        .expand((group) => group.rows)
+        .singleWhere((row) => row.order.item.id == 'wo-impl');
 
-    expect(find.byType(OrderCard), findsOneWidget);
-    expect(bayCount('Implement'), 1);
-    expect(bayCount('Review'), 0);
-    expect(
-      tester.widget<StageStrip>(find.byType(StageStrip)).current,
-      Stage.implement.index,
-    );
+    // One row, in Implement, and the daemon-update hold does not hide it: the
+    // list says who has the next move, so a held item still has a row.
+    expect(rowOf().order.stage.name, 'implement');
     expect(factory.isHeld('local', 'wo-impl'), isTrue);
 
     final listBefore = fixture
@@ -1741,15 +1395,97 @@ void main() {
     });
     await tester.pump();
 
-    expect(find.byType(OrderCard), findsOneWidget);
-    expect(bayCount('Implement'), 0);
-    expect(bayCount('Review'), 1);
-    expect(
-      tester.widget<StageStrip>(find.byType(StageStrip)).current,
-      Stage.review.index,
-    );
-    // A daemon-update hold makes the order wait, but does not gate its card.
+    // The store answered the item that moved, so the one row is now in Review.
+    expect(rowOf().order.stage.name, 'review');
+    // A daemon-update hold makes the item wait, but does not gate its row.
     expect(factory.isHeld('local', 'wo-impl'), isTrue);
-    expect(find.byType(OrderCard), findsOneWidget);
+    expect(
+      tester
+          .widget<FloorList>(find.byType(FloorList))
+          .groups
+          .expand((group) => group.rows)
+          .where((row) => row.order.item.id == 'wo-impl'),
+      hasLength(1),
+    );
   });
+}
+
+/// A Floor over a live [FactoryStore]: the screen rebuilds as the store does,
+/// so a bridge update is what moves a row from one stage to the next.
+class _LiveFactoryFloor extends StatefulWidget {
+  const _LiveFactoryFloor({
+    required this.store,
+    required this.now,
+    required this.selectedItemId,
+  });
+
+  final FactoryStore store;
+  final DateTime now;
+  final String selectedItemId;
+
+  @override
+  State<_LiveFactoryFloor> createState() => _LiveFactoryFloorState();
+}
+
+class _LiveFactoryFloorState extends State<_LiveFactoryFloor> {
+  @override
+  void initState() {
+    super.initState();
+    widget.store.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = [
+      for (final item in widget.store.items(host: 'local'))
+        (host: 'local', item: item),
+    ];
+    final model = buildFloorModel(
+      items: items,
+      independentAgents: const [],
+      hosts: [
+        HostCapacity(
+          host: 'local',
+          reach: HostReach.live,
+          lastContact: widget.now,
+          threads: 1,
+          needsYou: 0,
+        ),
+      ],
+      needsYouCount: 1,
+      readyPullCount: 1,
+      selectedItemId: widget.selectedItemId,
+      heldItems: widget.store.heldItems,
+      now: widget.now,
+    );
+    // Who has each item's next move, exactly as the shell reads it.
+    final statuses = {
+      for (final entry in items)
+        ('local', entry.item.id): ?widget.store.statusOf(
+          'local',
+          entry.item.id,
+        ),
+    };
+    return FloorScreen(
+      model: model,
+      now: widget.now,
+      groups: floorListGroups(
+        model.allOrders,
+        statuses,
+        FloorGrouping.waitingOn,
+        widget.now,
+      ),
+      onNewWorkOrder: () {},
+    );
+  }
 }

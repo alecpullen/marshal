@@ -279,6 +279,24 @@ List<HealthRow> factoryHealthRows(
   return List.unmodifiable(rows);
 }
 
+/// Whether [item] merged on [now]'s own day: its delivery pull request merged,
+/// or its receipt says so, and the merge falls on that day. "Today" is midnight
+/// in the clock the screen is drawn against, so a test that pins the clock pins
+/// the window with it.
+bool isMergedToday(FactoryItem item, DateTime now) {
+  final receipt = completionReceiptOf(item);
+  final merged = receipt != null
+      ? receipt.merged
+      : item.pRs.any((pr) => pr.state == 'merged');
+  if (!merged) return false;
+  final at = lastActiveOfItem(item);
+  final zone = now.isUtc ? at.toUtc() : at.toLocal();
+  final midnight = now.isUtc
+      ? DateTime.utc(now.year, now.month, now.day)
+      : DateTime(now.year, now.month, now.day);
+  return !zone.isBefore(midnight);
+}
+
 /// Complete immutable projection for the Factory Floor screen.
 @immutable
 class FloorModel {
@@ -438,10 +456,22 @@ FloorModel buildFloorModel({
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
+  DateTime? now,
 }) {
   final activeItems = [
     for (final entry in items)
       if (!isHistoricalItem(entry.item)) entry,
+  ];
+
+  // Today's merges stay on the Floor (floor-attention D1): the list shows what
+  // finished today as well as what is open, because a merge is how a person
+  // reads an item as done rather than stuck. [now] is the clock "today" is
+  // measured against, and a caller that pins it pins the window with it.
+  final clock = now ?? DateTime.now();
+  final mergedToday = [
+    for (final entry in items)
+      if (isHistoricalItem(entry.item) && isMergedToday(entry.item, clock))
+        entry,
   ];
 
   final projectSet = <String>{
@@ -459,6 +489,15 @@ FloorModel buildFloorModel({
       ? activeItems
       : [
           for (final entry in activeItems)
+            if (projectName(entry.item.projectRoot) == activeFilter ||
+                entry.item.projectRoot == activeFilter)
+              entry,
+        ];
+
+  final mergedTodayForFilter = activeFilter == null
+      ? mergedToday
+      : [
+          for (final entry in mergedToday)
             if (projectName(entry.item.projectRoot) == activeFilter ||
                 entry.item.projectRoot == activeFilter)
               entry,
@@ -484,7 +523,7 @@ FloorModel buildFloorModel({
   }
 
   final allOrders = [
-    for (final entry in filteredItems)
+    for (final entry in [...filteredItems, ...mergedTodayForFilter])
       _summarize(
         entry.host,
         entry.item,

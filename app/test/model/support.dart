@@ -127,6 +127,8 @@ FactoryItem factoryItem({
   FactoryDecision? decision,
   FactoryCompletion? completion,
   DateTime? updatedAt,
+  String? rank,
+  FactorySubmissionRef? submission,
 }) => FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -176,6 +178,8 @@ FactoryItem factoryItem({
   if (needs.isNotEmpty) 'needs': needs,
   if (notAlongside.isNotEmpty) 'notAlongside': notAlongside,
   if (completion != null) 'completion': completion.toJson(),
+  'rank': ?rank,
+  'submission': ?submission?.toJson(),
   'createdAt': '2026-11-17T09:00:00Z',
   'approvedAt': '2026-11-17T09:05:00Z',
   'updatedAt': (updatedAt ?? DateTime.utc(2026, 11, 17, 10)).toIso8601String(),

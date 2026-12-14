@@ -178,6 +178,10 @@ type Fleet struct {
 	// streamer starts long-lived runtime processes (terminals). Nil means
 	// the real starter; tests inject a fake.
 	streamer streamStarter
+	// forgeBuild builds a repository's forge client. Nil means ForgeFor over
+	// the shared HTTP client; tests inject one to serve a forge whose
+	// capability report they choose.
+	forgeBuild func(Repo, *http.Client) (Forge, error)
 
 	// previews holds the live preview tokens, created on first use.
 	previewOnce sync.Once

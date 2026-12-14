@@ -140,13 +140,17 @@ func factoryMergeSteps(i FactoryItem, completion FactoryCompletion, cmd *Factory
 	seen := make(map[string]bool, len(cmd.PRs))
 	steps := make([]FactoryMergeStep, 0, len(cmd.PRs))
 	for _, pr := range cmd.PRs {
-		if pr.Number <= 0 || strings.TrimSpace(pr.NodeID) == "" || strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
-			return nil, fmt.Errorf("%w: every reviewed pull request names its number, node, head and base", errFactoryInput)
+		// The reviewed identity is the forge's own id, never a field only one
+		// forge has. A command from a client built before ForgeID existed names
+		// the node id, which is the same identity on the forge that gave it.
+		id := factoryCompletionPRID(pr)
+		if pr.Number <= 0 || id == "" || strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
+			return nil, fmt.Errorf("%w: every reviewed pull request names its number, identity, head and base", errFactoryInput)
 		}
-		if seen[pr.NodeID] {
-			return nil, fmt.Errorf("%w: pull request %s is reviewed twice", errFactoryInput, pr.NodeID)
+		if seen[id] {
+			return nil, fmt.Errorf("%w: pull request %s is reviewed twice", errFactoryInput, id)
 		}
-		seen[pr.NodeID] = true
+		seen[id] = true
 		// The review has to describe a linked pull request of the configured
 		// repository, at exactly the head and base the user reviewed. A
 		// mismatch is the evidence having moved on, not bad input: the surface
@@ -154,7 +158,7 @@ func factoryMergeSteps(i FactoryItem, completion FactoryCompletion, cmd *Factory
 		if pr.RepoID != repoID {
 			return nil, fmt.Errorf("%w: pull request #%d is not the configured repository's; refresh the review", ErrFactoryConflict, pr.Number)
 		}
-		n, ok := factoryLinkIndex(completion.Links, pr.RepoID, pr.NodeID)
+		n, ok := factoryLinkIndex(completion.Links, pr.RepoID, id)
 		if !ok {
 			return nil, fmt.Errorf("%w: pull request #%d is not linked with its reviewed identity; refresh the review", ErrFactoryConflict, pr.Number)
 		}
@@ -171,6 +175,7 @@ func factoryMergeSteps(i FactoryItem, completion FactoryCompletion, cmd *Factory
 			RepoID:   pr.RepoID,
 			Number:   pr.Number,
 			NodeID:   pr.NodeID,
+			ForgeID:  id,
 			HeadSHA:  pr.HeadSHA,
 			BaseRef:  pr.BaseRef,
 			Strategy: cmd.Strategy,
@@ -242,9 +247,10 @@ func factoryBatchNextStep(b *FactoryMergeBatch) (int, bool) {
 
 // factoryMergeStepMerged reports whether pr proves the step's reviewed pull
 // request merged at exactly the reviewed identity. A closed or re-headed pull
-// request proves nothing of the kind.
+// request proves nothing of the kind. The identity is the forge's own id, so a
+// step written before ForgeID existed is compared the same way.
 func factoryMergeStepMerged(pr FactoryPR, step FactoryMergeStep) bool {
-	return pr.NodeID == step.NodeID && pr.HeadSHA == step.HeadSHA && pr.BaseRef == step.BaseRef && pr.State == "merged"
+	return factoryForgeID(pr) == factoryMergeStepID(step) && pr.HeadSHA == step.HeadSHA && pr.BaseRef == step.BaseRef && pr.State == "merged"
 }
 
 // factoryCompletionMergeForge opens the item's forge for a merge batch: the
@@ -408,7 +414,7 @@ func (c *FactoryController) retargetDependent(ctx context.Context, r factoryReta
 // and never blocks the dependent's work.
 func (c *FactoryController) deleteRetiredBaseBranch(ctx context.Context, item FactoryItem, forge Forge, repo Repo, cred Credential, branch string) error {
 	event := FactoryEvent{At: c.now(), Kind: "integration_branch_deleted", Message: branch}
-	deleter, ok := forge.(factoryBranchDeleter)
+	deleter, ok := forge.(FactoryBranchDeleter)
 	switch {
 	case !ok:
 		event.Kind, event.Message = "integration_branch_kept", branch+": the forge cannot delete a branch"
@@ -545,7 +551,7 @@ func (c *FactoryController) reconcileCompletionStep(ctx context.Context, item Fa
 		reason = "the merge could not be observed: " + readErr.Error()
 	case pr.State == "closed":
 		reason = "pull request #" + fmt.Sprint(step.Number) + " is closed without merging"
-	case pr.NodeID != step.NodeID || pr.HeadSHA != step.HeadSHA || pr.BaseRef != step.BaseRef:
+	case factoryForgeID(pr) != factoryMergeStepID(step) || pr.HeadSHA != step.HeadSHA || pr.BaseRef != step.BaseRef:
 		reason = "pull request #" + fmt.Sprint(step.Number) + " no longer matches its reviewed identity"
 	}
 	return c.stopCompletionStep(item.ID, n, "uncertain", reason)
@@ -575,7 +581,7 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 		// exactly as it is until the forge answers again.
 		return nil
 	}
-	if pr.NodeID != step.NodeID || pr.HeadSHA != step.HeadSHA || pr.BaseRef != step.BaseRef {
+	if factoryForgeID(pr) != factoryMergeStepID(step) || pr.HeadSHA != step.HeadSHA || pr.BaseRef != step.BaseRef {
 		return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("pull request #%d no longer matches its reviewed identity", step.Number))
 	}
 	if pr.State == "closed" {
@@ -611,6 +617,7 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 	mergeErr := merger.MergeFactoryPR(ctx, repo, FactoryPRMergeRequest{
 		Number:   step.Number,
 		NodeID:   step.NodeID,
+		ForgeID:  factoryMergeStepID(step),
 		HeadSHA:  step.HeadSHA,
 		BaseRef:  step.BaseRef,
 		Strategy: step.Strategy,
@@ -704,7 +711,7 @@ func (c *FactoryController) confirmCompletionStep(itemID string, n int, pr Facto
 		step.Result = result
 		batch.Steps[n] = step
 		completion.Batch = batch
-		if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, step.NodeID); ok {
+		if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, factoryMergeStepID(step)); ok {
 			completion.Links[idx].PR = pr
 			completion.Links[idx].ObservedAt = now
 			completion.Links[idx].Fresh = true
@@ -758,7 +765,7 @@ func (c *FactoryController) stopCompletionStepWith(itemID string, n int, state, 
 		dst.Completion = &completion
 		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "completion_batch_stopped", Message: fmt.Sprintf("#%d %s: %s", step.Number, state, reason)})
 		if conflict {
-			if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, step.NodeID); ok {
+			if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, factoryMergeStepID(step)); ok {
 				completion.Links[idx].PR.Mergeable = "conflicting"
 				completion.Links[idx].ObservedAt = now
 				completion.Links[idx].Fresh = true

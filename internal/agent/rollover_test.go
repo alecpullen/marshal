@@ -393,7 +393,7 @@ func TestRolloverAndContinueFallsBackToSummarize(t *testing.T) {
 		{Role: schema.RoleUser, Content: "fix the bug"},
 		{Role: schema.RoleUser, Content: "some large output"},
 	}
-	fresh, err := rolloverAndContinue(context.Background(), runner, wire, "fix the bug", runner.MaxTurnContextTokens)
+	fresh, err := rolloverAndContinue(context.Background(), runner, runner.Provider, runner.Model, wire, "fix the bug", runner.MaxTurnContextTokens, runner.ResponseFormat)
 	if err != nil {
 		t.Fatalf("rolloverAndContinue: %v", err)
 	}
@@ -439,7 +439,7 @@ func TestRolloverAndContinueWithRolloverEnabled(t *testing.T) {
 	wire := []schema.ChatMessage{
 		{Role: schema.RoleUser, Content: "hello"},
 	}
-	fresh, err := rolloverAndContinue(context.Background(), runner, wire, "test goal", runner.MaxTurnContextTokens)
+	fresh, err := rolloverAndContinue(context.Background(), runner, runner.Provider, runner.Model, wire, "test goal", runner.MaxTurnContextTokens, runner.ResponseFormat)
 	if err != nil {
 		t.Fatalf("rolloverAndContinue: %v", err)
 	}
@@ -485,7 +485,7 @@ func TestRolloverAndContinueGoalFollowsAnchor(t *testing.T) {
 	}
 	runner.SetRollover(&Rollover{Controller: ctrl, State: state})
 
-	fresh, err := rolloverAndContinue(context.Background(), runner, []schema.ChatMessage{{Role: schema.RoleUser, Content: "hello"}}, "test goal", runner.MaxTurnContextTokens)
+	fresh, err := rolloverAndContinue(context.Background(), runner, runner.Provider, runner.Model, []schema.ChatMessage{{Role: schema.RoleUser, Content: "hello"}}, "test goal", runner.MaxTurnContextTokens, runner.ResponseFormat)
 	if err != nil {
 		t.Fatalf("rolloverAndContinue: %v", err)
 	}
@@ -508,7 +508,7 @@ func TestRolloverAndContinueNilRollover(t *testing.T) {
 	wire := []schema.ChatMessage{
 		{Role: schema.RoleUser, Content: "goal"},
 	}
-	fresh, err := rolloverAndContinue(context.Background(), runner, wire, "goal", runner.MaxTurnContextTokens)
+	fresh, err := rolloverAndContinue(context.Background(), runner, runner.Provider, runner.Model, wire, "goal", runner.MaxTurnContextTokens, runner.ResponseFormat)
 	if err != nil {
 		t.Fatalf("rolloverAndContinue: %v", err)
 	}
@@ -736,7 +736,7 @@ func TestRolloverAndContinueResetsArchiveCursor(t *testing.T) {
 	// A cursor left over from the larger wire that is about to be replaced.
 	runner.SetRollover(&Rollover{Controller: ctrl, State: state, Cursor: 7})
 
-	fresh, err := rolloverAndContinue(context.Background(), runner, []schema.ChatMessage{{Role: schema.RoleUser, Content: "hello"}}, "test goal", runner.MaxTurnContextTokens)
+	fresh, err := rolloverAndContinue(context.Background(), runner, runner.Provider, runner.Model, []schema.ChatMessage{{Role: schema.RoleUser, Content: "hello"}}, "test goal", runner.MaxTurnContextTokens, runner.ResponseFormat)
 	if err != nil {
 		t.Fatalf("rolloverAndContinue: %v", err)
 	}

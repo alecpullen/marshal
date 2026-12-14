@@ -10,6 +10,7 @@ import '../../model/composer_model.dart';
 import '../../model/dag_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_store.dart';
+import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/marshal_access_model.dart';
@@ -145,11 +146,18 @@ class ThreadInspector {
     required this.state,
     required this.body,
     required this.start,
+    this.files,
     this.dispose,
   });
 
   final InspectorState state;
   final Widget Function(InspectorTab tab) body;
+
+  /// The file paths this thread's Files tab already knows, for the composer's
+  /// "@" menu: the mention list reads the same model the tab draws, so a file
+  /// a person can see in the inspector is one they can mention. Null on a
+  /// build with no file model, which offers no mentions.
+  final List<String> Function()? files;
 
   /// Starts the reads the tab models own. Called once, when the thread place
   /// opens: a tab that draws what its model holds has nothing to draw until
@@ -947,6 +955,8 @@ class Studio extends StatefulWidget {
     this.density = Density.comfortable,
     this.initialPlace = const Place.floor(),
     this.startPage,
+    this.readPreference,
+    this.writePreference,
   });
 
   final FleetStore store;
@@ -1150,6 +1160,14 @@ class Studio extends StatefulWidget {
   /// The place a deep link names.
   final Place initialPlace;
 
+  /// Reads this device's own preferences, or null where the build keeps none
+  /// (a test, and a desktop without its config dir). The Floor keeps its
+  /// grouping and its folded groups here (floor-attention D4, D10).
+  final String? Function(String key)? readPreference;
+
+  /// Keeps one of this device's preferences.
+  final void Function(String key, String value)? writePreference;
+
   /// The place the page's own address names, when the app was started by
   /// opening a link (F8 decision 2). Null leaves [initialPlace] in charge: a
   /// test, and a window the tray opened, name their place.
@@ -1181,6 +1199,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _floorItemId;
   String? _floorProjectFilter;
   String? _floorHostFilter;
+
+  /// How the Floor's attention list groups its rows (floor-attention D4) and
+  /// which groups a person has folded (D10). Both are this device's, read from
+  /// and kept in the preference store, so a reload opens on the same list.
+  late FloorGrouping _floorGrouping = floorGroupingOf(
+    widget.readPreference?.call(floorGroupingPreference),
+  );
+
+  /// The folding choices this device kept, by group key. Empty when it kept
+  /// none, which leaves every group to the default its width and grouping give
+  /// it — only the screen knows the width, so it resolves them.
+  late Map<String, bool> _floorFoldOverrides = _readFloorFolded();
+
+  Map<String, bool> _readFloorFolded() =>
+      floorFoldedOf(widget.readPreference?.call(floorFoldedPreference));
 
   /// The host scope the shell's switcher names, or null for every host: what
   /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
@@ -2978,12 +3011,51 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         hostFilter: hostFilter,
         hasOrders: floorModel.allOrders.isNotEmpty,
       );
+      // Who has each item's next move, as the bridge derived it (floor-attention
+      // D2): the list never infers a party, or a time, from history prose.
+      final statuses = {
+        for (final entry in items)
+          (entry.host, entry.item.id): ?widget.factory?.statusOf(
+            entry.host,
+            entry.item.id,
+          ),
+      };
       return FloorScreen(
         model: floorModel,
         now: store.now,
         state: state,
         stateDetail: detail,
         staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
+        // The attention list's three groupings, its folded groups and its one
+        // health line (D3, D4, D9).
+        groups: floorListGroups(
+          floorModel.allOrders,
+          statuses,
+          _floorGrouping,
+          store.now,
+        ),
+        grouping: _floorGrouping,
+        foldOverrides: _floorFoldOverrides,
+        health: floorHealthLine(
+          scheduler: queueHost == null
+              ? null
+              : widget.factory?.healthOf(queueHost)?.scheduler,
+          orders: floorModel.allOrders,
+          statuses: statuses,
+          lanes: queue?.lanes ?? 0,
+          held: queue?.held ?? 0,
+        ),
+        onGrouping: (grouping) {
+          setState(() => _floorGrouping = grouping);
+          widget.writePreference?.call(floorGroupingPreference, grouping.name);
+        },
+        onFolded: (overrides) {
+          setState(() => _floorFoldOverrides = overrides);
+          widget.writePreference?.call(
+            floorFoldedPreference,
+            floorFoldedValue(overrides),
+          );
+        },
         onRetry: () {
           unawaited(_reread());
           if (detail != null) unawaited(widget.factory?.refresh(hostFilter));
@@ -3913,6 +3985,9 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
     // else would, and Changes would draw loading forever.
     _inspector?.start();
     _composer = widget.composerFor?.call(widget.thread, _view);
+    // The composer's "@" menu searches the same files this thread's inspector
+    // draws, so a mention is a path the person can see and the agent can open.
+    _composer?.setFiles(_inspector?.files);
     _share = widget.shareFor?.call(widget.thread.host, widget.thread.id);
     // The handoff this thread is the source of: read once here, and its answer
     // is what the transcript's band draws. A thread nothing was handed off from

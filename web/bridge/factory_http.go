@@ -1074,7 +1074,7 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			writeJSON(w, http.StatusOK, FactorySourcesRefreshResult{Item: item, Refreshed: []FactorySourceRefresh{}})
 			return
 		}
-		saved, err := concrete.store.RefreshDraftSources(id, body.RequestID, body.ExpectedVersion, fresh, nil, time.Now().UTC())
+		saved, err := concrete.store.RefreshDraftSources(id, body.RequestID, body.ExpectedVersion, fresh, studioPrincipal(r.Context()), time.Now().UTC())
 		if err != nil {
 			factoryWriteError(w, err, id, item.Version)
 			return

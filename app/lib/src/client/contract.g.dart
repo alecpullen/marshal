@@ -2437,6 +2437,8 @@ class MCPFactoryProjectGrant {
     this.assessPlanChanges,
     this.approveRoutineRevision,
     this.backlog,
+    this.operate,
+    this.operateAuthority,
     this.rawEnums = const {},
   });
 
@@ -2456,6 +2458,15 @@ class MCPFactoryProjectGrant {
   /// optional for the same reason: a grant written before it existed round
   /// trips unchanged, and absent grants nothing.
   final bool? backlog;
+  /// Operate admits the run controls — retry, stop, reconcile, drop a need,
+  /// adopt a head, recover and discard — through factory_act
+  /// (factory-manager design D4), and OperateAuthority is its own authority
+  /// choice, separate from approval's on purpose: a grant that may approve
+  /// work may not thereby restart or stop what is already running. Both are
+  /// optional, so a grant written before them round trips unchanged and an
+  /// absent one grants nothing.
+  final bool? operate;
+  final ApprovalAuthority? operateAuthority;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -2468,6 +2479,11 @@ class MCPFactoryProjectGrant {
     if (approvalAuthority == ApprovalAuthority.unknown) {
       rawEnums['approvalAuthority'] = approvalAuthorityWire;
     }
+    final operateAuthorityWire = json['operateAuthority'] as String?;
+    final operateAuthority = _enumOrNull(operateAuthorityWire, ApprovalAuthority.fromWire);
+    if (operateAuthority == ApprovalAuthority.unknown) {
+      rawEnums['operateAuthority'] = operateAuthorityWire!;
+    }
     return MCPFactoryProjectGrant(
       projectID: json['projectId'] as String,
       read: json['read'] as bool,
@@ -2479,6 +2495,8 @@ class MCPFactoryProjectGrant {
       assessPlanChanges: json['assessPlanChanges'] as bool?,
       approveRoutineRevision: json['approveRoutineRevision'] as bool?,
       backlog: json['backlog'] as bool?,
+      operate: json['operate'] as bool?,
+      operateAuthority: operateAuthority,
       rawEnums: rawEnums,
     );
   }
@@ -2500,6 +2518,12 @@ class MCPFactoryProjectGrant {
     }
     if (backlog != null) {
       json['backlog'] = backlog;
+    }
+    if (operate != null) {
+      json['operate'] = operate;
+    }
+    if (operateAuthority != null) {
+      json['operateAuthority'] = rawEnums['operateAuthority'] ?? operateAuthority!.wire;
     }
     return json;
   }

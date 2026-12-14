@@ -52,6 +52,46 @@ func (c *Controller) Start(ctx context.Context) error {
 	return c.begin(0, "", "")
 }
 
+// Resume attaches the controller to an existing generation row loaded from
+// SQLite instead of inserting a duplicate seq=0 row. A resumed controller is
+// live for archival and rollover purposes from the moment it is attached: the
+// caller (session resume, config reload) has already established that the
+// generation exists, so Resume never consults the store and never fails.
+//
+// Neither counter is derivable from the row — the archived rows are wire
+// messages, not user turns — so the caller carries them from the controller or
+// the stored turns it is taking over. turnsInGen is the number of completed
+// turns the generation had accrued (0 when unknown, which only delays a
+// turn_count rollover), and nextTurnSeq is the archive sequence the next
+// archived message takes. nextTurnSeq must not restart at 0: generation_turns
+// records no uniqueness on (generation_id, turn_seq) and TurnsForGeneration
+// orders by turn_seq alone, so a generation whose numbering restarted would
+// interleave its new turns with the ones it already stored and read them back
+// out of order.
+func (c *Controller) Resume(genID string, seq int, seedDigest string, turnsInGen, nextTurnSeq int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.genID = genID
+	c.genSeq = seq
+	c.seedDigest = seedDigest
+	c.turnsInGen = turnsInGen
+	c.turnSeq = nextTurnSeq
+	c.requested = false
+	c.closed = false
+	c.failed = false
+}
+
+// Progress reports where the live generation has got to: the completed user
+// turns it has accrued and the archive sequence its next archived message
+// takes. A config reload rebuilds the controller and hands these to Resume, so
+// the rebuilt one continues the live generation's counting and numbering
+// instead of restarting both.
+func (c *Controller) Progress() (turnsInGen, nextTurnSeq int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.turnsInGen, c.turnSeq
+}
+
 // Current returns the current generation ID, sequence number, and seed digest.
 func (c *Controller) Current() (generationID string, seq int, seedDigest string) {
 	c.mu.Lock()
@@ -85,7 +125,11 @@ func (c *Controller) Archive(ctx context.Context, msgs []schema.ChatMessage) err
 	genID := c.genID
 	startSeq := c.turnSeq
 	c.turnSeq += len(msgs)
-	c.turnsInGen += len(msgs)
+	// Archiving wire messages is not completing a user turn: one turn can
+	// archive the system prompt, several assistant steps and a dozen tool
+	// results. turnsInGen advances only through EndTurn, which RunTask calls
+	// once per finished turn, so a single long tool-heavy turn cannot look
+	// like dozens of turns to the turn_count policy.
 	c.mu.Unlock()
 
 	turns := make([]db.ArchivedTurn, len(msgs))
@@ -107,6 +151,16 @@ func (c *Controller) EndTurn() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.turnsInGen++
+}
+
+// TurnsInGeneration reports how many completed user turns the current
+// generation has accrued. It is the signal the turn-count policy reads, and it
+// is exposed so callers and tests can observe the accounting without reaching
+// into the controller's lock.
+func (c *Controller) TurnsInGeneration() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.turnsInGen
 }
 
 // Due reports whether a rollover is due based on policy and current state.

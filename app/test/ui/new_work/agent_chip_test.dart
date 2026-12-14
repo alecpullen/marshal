@@ -16,8 +16,10 @@ const _project = ProjectStatus(
 );
 
 /// The bridge's refusal for D5's permission, as it writes one: the words, and
-/// the code a client reads instead of the prose.
-final _notAllowed = BridgeFailure(
+/// the code a client reads instead of the prose. It goes through
+/// `bridgeFailure`, the one lane that reads a body, so the typed `code` is what
+/// the model matches on (factory-authoring 2 D2).
+final _notAllowed = bridgeFailure(
   409,
   '{"error":"Claude Agent may not run in /home/u/marshal yet.",'
   '"code":"agent_not_allowed"}',

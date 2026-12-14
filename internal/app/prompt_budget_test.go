@@ -34,8 +34,22 @@ import (
 // grew by. They are registered only when the conversation has a durable
 // workspace service, so a session without one never pays for them. The
 // system-prompt ceiling is unchanged.
+// Design note — raised for the factory authoring skill
+// (docs/factory-manager/plans/2026-12-12-factory-manager-5-author-plan.md).
+// The system-prompt ceiling moves; the tool-schema ceiling does not. Every
+// built-in skill costs its roster line in the fixed prefix, and the roster is
+// the only way a skill is found by name — the index has no hidden or unlisted
+// state, so a skill that can be loaded at all is listed. factory-authoring's
+// description is the one place that says when to load it, so the line cannot
+// be dropped to save the bytes. The prompt had 60 bytes left under the old
+// ceiling, which no description that says anything fits inside, so the ceiling
+// moves rather than the roster. The description is kept to a length that costs
+// the roster 218 bytes: about using-skills', and shorter than the plans
+// skills', because this line is paid on every turn of every session that has
+// no factory work in it. Lower this ceiling again by the same reasoning as
+// soon as a later tier pays for the line.
 const (
-	maxSystemPromptBytes = 9000
+	maxSystemPromptBytes = 9200
 	maxToolSchemaBytes   = 19500
 )
 

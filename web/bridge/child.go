@@ -35,6 +35,19 @@ var stopGrace = 2 * time.Second
 // deterministically.
 var restartBackoff = 100 * time.Millisecond
 
+// reapGrace is how long supervise waits for a generation's stdout to reach
+// EOF before reaping it anyway. It is a var so tests can shrink it.
+//
+// The wait is there because exec's Wait closes the parent end of the pipes
+// as soon as the process exits, so reaping before the reads finish discards
+// a reply written just before exit. It must be bounded, though: a child
+// that leaves a grandchild holding its stdout open never closes that pipe,
+// and a supervisor that waits for EOF before Wait therefore never reaps the
+// child. The child stays a zombie for the daemon's whole lifetime, and a
+// re-exec — which keeps the process id — inherits it with no *Child left
+// that could reap it.
+var reapGrace = 2 * time.Second
+
 // stderrCap bounds the retained tail of the child's stderr stream.
 const stderrCap = 64 << 10
 
@@ -103,6 +116,13 @@ func (e *childError) refusal() (code, message string, ok bool) {
 type requestResult struct {
 	result json.RawMessage
 	err    error
+}
+
+// inboundRequest is one child request registered in Child.inbound: the cancel
+// func that ends it, behind a pointer whose identity tells a superseded
+// registration from its successor when the child reuses an id.
+type inboundRequest struct {
+	cancel context.CancelFunc
 }
 
 // Child supervises one `marshal acp` process. It owns the stdio pipes,
@@ -184,9 +204,13 @@ type Child struct {
 	pending map[int]chan requestResult
 
 	// inbound is each child request in flight, by its id's compact JSON, so a
-	// $/cancel_request can end the one it names. Guarded by inboundMu.
+	// $/cancel_request can end the one it names. Guarded by inboundMu. The
+	// value is a registration, not a bare cancel func, because a child may
+	// reuse an id while an earlier request is still in flight: the pointer
+	// says which registration an entry belongs to, so a superseded request's
+	// cleanup leaves its successor's entry alone.
 	inboundMu sync.Mutex
-	inbound   map[string]context.CancelFunc
+	inbound   map[string]*inboundRequest
 
 	stderrMu sync.Mutex
 	stderr   bytes.Buffer // bounded tail of the child's stderr
@@ -235,7 +259,7 @@ func (c *Child) Start() error {
 	c.pending = make(map[int]chan requestResult)
 	c.pendMu.Unlock()
 	c.inboundMu.Lock()
-	c.inbound = make(map[string]context.CancelFunc)
+	c.inbound = make(map[string]*inboundRequest)
 	c.inboundMu.Unlock()
 	c.mu.Unlock()
 	if err := c.spawn(); err != nil {
@@ -337,7 +361,11 @@ func (c *Child) stopConfirmed() error {
 		_ = stdin.Close()
 	}
 	err := c.signalCurrentResult(syscall.SIGTERM)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		// A missing transport, or one that refuses the signal, is not
+		// confirmable. A process that has already exited is: the signal raced
+		// the exit, and c.done closes on its own, so fall through and wait for
+		// it rather than reporting a stop this runtime cannot confirm.
 		return err
 	}
 	kill := time.AfterFunc(stopGrace, c.killCurrent)
@@ -552,11 +580,33 @@ func (c *Child) supervise() {
 
 		// Drain stdout before reaping. exec's Wait closes the pipes as
 		// soon as the process exits, and calling it before all reads
-		// have completed discards a reply written just before exit.
+		// have completed discards a reply written just before exit. The
+		// drain is bounded, though: a pipe that outlives its process is
+		// held open by a grandchild and may never reach EOF, and
+		// blocking on it would mean never reaping the child at all. Give
+		// it reapGrace, then reap regardless.
+		if readDone != nil {
+			select {
+			case <-readDone:
+			case <-time.After(reapGrace):
+			}
+		}
+		// Reap unconditionally: every iteration of this loop owns one
+		// generation's process, and only Wait releases it. Skipping this
+		// — on a timeout, an error, or a stop — leaves the child a zombie
+		// for the daemon's lifetime, unreachable by any later generation.
+		_ = tr.Wait()
+
+		// The generation is not over until its output has closed too:
+		// Wait closed the read end when it reaped a local process (so the
+		// reader is ending), but a transport that owns its streams — a
+		// container's socket, or a fake whose Wait is a no-op — may still
+		// be delivering frames this generation's callbacks belong to.
+		// Joining here also keeps this generation's readLoop from running
+		// against the replacement spawned below.
 		if readDone != nil {
 			<-readDone
 		}
-		_ = tr.Wait()
 
 		c.mu.Lock()
 		stopping := c.stopping
@@ -638,10 +688,10 @@ func (c *Child) handleCancelRequest(params json.RawMessage) {
 	}
 	key := compactID(p.ID)
 	c.inboundMu.Lock()
-	cancel, ok := c.inbound[key]
+	req, ok := c.inbound[key]
 	c.inboundMu.Unlock()
 	if ok {
-		cancel()
+		req.cancel()
 	}
 }
 
@@ -707,10 +757,18 @@ func (c *Child) readLoop(r io.Reader) {
 				// raw id is answered back unchanged.
 				key := compactID(idRaw)
 				ctx, cancel := context.WithCancel(c.generationContext())
+				req := &inboundRequest{cancel: cancel}
 				c.inboundMu.Lock()
-				c.inbound[key] = cancel
+				prior := c.inbound[key]
+				c.inbound[key] = req
 				c.inboundMu.Unlock()
-				go c.answerRequest(ctx, key, idRaw, method, probe["params"])
+				if prior != nil {
+					// The child reused an id while the earlier request was
+					// still in flight: end the one being superseded rather
+					// than leave it running until the generation does.
+					prior.cancel()
+				}
+				go c.answerRequest(ctx, req, key, idRaw, method, probe["params"])
 				continue
 			}
 			if c.OnNotification == nil {
@@ -757,7 +815,15 @@ func (c *Child) readLoop(r io.Reader) {
 	// supervise reaps it and respawns, as it does for any exit. On a
 	// shutdown Stop and Detach close the pipe themselves and hand their
 	// pending requests errStopped.
+	//
+	// A closed pipe is not a fault: exec's Wait closes the read end when it
+	// reaps a generation whose stdout outlived it (a grandchild holds it),
+	// and supervise has already reaped this one. Report nothing and kill
+	// nothing — the supervisor's own exit path fails the pending requests.
 	if err := sc.Err(); err != nil {
+		if errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+			return
+		}
 		c.mu.Lock()
 		stopping := c.stopping
 		c.mu.Unlock()
@@ -771,11 +837,22 @@ func (c *Child) readLoop(r io.Reader) {
 // answerRequest invokes OnRequest for one child-initiated request and writes
 // the JSON-RPC response back under the request's own raw id, byte for byte.
 // Runs on its own goroutine. It removes its own inbound entry when the
-// handler returns, so a later cancel for this id names nothing.
-func (c *Child) answerRequest(ctx context.Context, key string, id json.RawMessage, method string, params json.RawMessage) {
+// handler returns, so a later cancel for this id names nothing — but only
+// the entry it registered: a child that reused the id while this request was
+// superseded must keep its successor's registration, or a later
+// $/cancel_request would miss a live request.
+//
+// The request's own cancel func is deferred here for the same reason: readLoop
+// registers it for a later $/cancel_request, and nothing else ever releases it,
+// so without this every answered request leaks its context until the child
+// stops.
+func (c *Child) answerRequest(ctx context.Context, req *inboundRequest, key string, id json.RawMessage, method string, params json.RawMessage) {
+	defer req.cancel()
 	defer func() {
 		c.inboundMu.Lock()
-		delete(c.inbound, key)
+		if c.inbound[key] == req {
+			delete(c.inbound, key)
+		}
 		c.inboundMu.Unlock()
 	}()
 	result, err := c.OnRequest(ctx, method, params)

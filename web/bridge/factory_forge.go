@@ -183,7 +183,7 @@ func FactoryCapabilitiesFrom(f Forge) FactoryCapabilitySet {
 	if _, ok := f.(FactoryPRBaseSetter); ok {
 		set[FactoryOperationRetarget] = ""
 	}
-	if _, ok := f.(factoryBranchDeleter); ok {
+	if _, ok := f.(FactoryBranchDeleter); ok {
 		set[FactoryOperationDeleteBranch] = ""
 	}
 	if _, ok := f.(FactoryPRMerger); ok {
@@ -241,12 +241,28 @@ func FactoryPRBaseFor(f Forge) (FactoryPRBaseSetter, error) {
 	return v, nil
 }
 
-// factoryBranchDeleter is the optional capability that removes a branch from
-// the repository. The integration branch a stack was made on is deleted once its
-// last need merges (spec §4.5); a forge without the capability leaves it behind,
-// which costs a stale branch and nothing else.
-type factoryBranchDeleter interface {
+// FactoryBranchDeleter is the optional capability that removes a branch from
+// the repository. The integration branch a stack was made on is deleted once
+// its last need merges (spec §4.5); a forge without the capability leaves it
+// behind, which costs a stale branch and nothing else.
+type FactoryBranchDeleter interface {
 	DeleteFactoryBranch(ctx context.Context, repo Repo, branch string, cred Credential) error
+}
+
+// ErrFactoryBranchDeleteUnsupported reports a forge that cannot delete a
+// branch. It is never simulated as success: a forge without the capability
+// says so, and the integration branch stays behind.
+var ErrFactoryBranchDeleteUnsupported = errors.New("forge does not support deleting a factory branch")
+
+// FactoryBranchDeleterFor answers the forge's branch-delete capability, or the
+// typed unsupported error, so a caller never has to assert the interface and a
+// forge is asked rather than assumed.
+func FactoryBranchDeleterFor(f Forge) (FactoryBranchDeleter, error) {
+	v, ok := f.(FactoryBranchDeleter)
+	if !ok {
+		return nil, ErrFactoryBranchDeleteUnsupported
+	}
+	return v, nil
 }
 
 // ErrFactoryMergeUnsupported reports a forge with no pull request merge
@@ -285,6 +301,7 @@ func EvaluateFactoryCI(ci FactoryCI, expected []FactoryCheckKey, acknowledged bo
 	seen := map[FactoryCheckKey]bool{}
 	state := "passed"
 	var actionable []FactoryCheck
+	var skippedRequired []FactoryCheck
 	rank := map[string]int{"passed": 0, "waiting": 1, "failed": 2, "blocked": 3, "unavailable": 4}
 	mark := func(s string, c FactoryCheck) {
 		if rank[s] > rank[state] {
@@ -308,11 +325,28 @@ func EvaluateFactoryCI(ci FactoryCI, expected []FactoryCheckKey, acknowledged bo
 			mark("failed", c)
 		case "skipped", "neutral":
 			if required[c.Key] {
-				mark("blocked", c)
+				skippedRequired = append(skippedRequired, c)
 			}
 		case "cancelled", "timed_out", "action_required", "stale", "startup_failure":
 			mark("blocked", c)
 		default:
+			mark("blocked", c)
+		}
+	}
+	// A required check that was skipped while another check on this head
+	// failed is that failure's consequence, not a block of its own: a job that
+	// needs a failed job is skipped by the forge. The failure is what a repair
+	// round fixes, and the skipped job runs again on the next head. Only a
+	// required check skipped with nothing failed blocks the item.
+	failed := false
+	for _, c := range actionable {
+		if c.SHA == ci.HeadSHA && (c.Conclusion == "failure" || c.Conclusion == "error") {
+			failed = true
+			break
+		}
+	}
+	if !failed {
+		for _, c := range skippedRequired {
 			mark("blocked", c)
 		}
 	}

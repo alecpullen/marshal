@@ -94,6 +94,8 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/factory/items` | createFactoryItem |  |
 | GET | `/api/factory/items/X` | factoryItem |  |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
+| POST | `/api/factory/discard` | factoryDiscard | several drafts ended in one all-or-nothing request |
+| POST | `/api/factory/items/X/sources/refresh` | factoryRefreshSources | a draft's recorded sources re-read at the refs it recorded; the Studio's Plan tab is the only caller |
 | GET | `/api/factory/items/X/progress` | factoryWorkerProgress | which plan tasks the implementer's commits name; read-only git |
 | GET | `/api/factory/workers/X/transcript` | factoryWorkerTranscript | a worker with no running agent: its stored transcript, read without a runtime |
 | GET | `/api/factory/backlog?project=X` | backlog | one project's entries, in rank order |
@@ -133,16 +135,17 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/library/skills/confirm` | confirmSkill |  |
 | POST | `/api/library/skills/discard` | discardSkill |  |
 | POST | `/api/library/skills/preview` | previewSkill |  |
-| GET | `/api/marshal/access?host=…` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
-| PUT | `/api/marshal/access/default` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
-| PUT | `/api/marshal/access/override` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
-| PUT | `/api/marshal/access/selection` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
+| GET | `/api/marshal/access?host=…` | marshalAccess |  |
+| PUT | `/api/marshal/access/default` | putMarshalAccessDefault |  |
+| PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |
+| PUT | `/api/marshal/access/selection` | putMarshalSelection |  |
 | GET | `/api/models` | models |  |
 | PUT | `/api/models/overrides` | setModelOverrides |  |
 | POST | `/api/models/probe` | probeProvider |  |
 | PUT | `/api/models/providers` | setProviders |  |
 | PUT | `/api/models/providers/X/key` | setProviderKey |  |
 | PUT | `/api/models/routing` | setRouting |  |
+| GET | `/api/models/templates` | providerTemplates | the agent's provider catalog, read on the control session; a method-not-found answers an empty list |
 | GET | `/api/network` | networkHosts |  |
 | POST | `/api/network/decisions` | networkDecision |  |
 | GET | `/api/network/pending` | networkPending |  |
@@ -214,7 +217,7 @@ issues, and so does a route the client issues that has no row.
 | DELETE | `/api/secrets/X` | deleteSecret |  |
 | PUT | `/api/secrets/X` | putSecret |  |
 | GET | `/api/secrets/status` | secretsStatus |  |
-| GET | `/api/sessions` | — | dropped: the app starts work through spawn; the web client’s own session create and list have no caller |
+| GET | `/api/sessions` | sessions |  |
 | POST | `/api/sessions` | — | dropped: the app starts work through spawn; the web client’s own session create and list have no caller |
 | GET | `/api/sessions/all` | sessionIndex |  |
 | DELETE | `/api/sessions/X` | — | dropped: ending a session is not built; the app cancels a turn |
@@ -226,6 +229,8 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/sessions/X/mode` | setMode |  |
 | GET | `/api/sessions/X/nodes/X` | node |  |
 | POST | `/api/sessions/X/prompt` | prompt |  |
+| GET | `/api/sessions/X/commands` | commands |  |
+| POST | `/api/sessions/X/commands/X` | runCommand |  |
 | GET | `/api/sessions/X/roster` | sessionRoster |  |
 | GET | `/api/sessions/X/stack` | stack |  |
 | POST | `/api/sessions/X/steer` | steer |  |

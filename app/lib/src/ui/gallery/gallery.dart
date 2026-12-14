@@ -90,6 +90,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Label', _labels()),
         ..._section('Tabs', _tabs()),
         ..._section('Segments', _segments()),
+        ..._section('ChoiceRow', _choiceRow()),
         ..._section('Activity', _activity()),
         ..._section('Lanes', _lanes()),
         ..._section('TaskGraph', _graphs()),
@@ -117,6 +118,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('StateMessage', _states()),
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
+        ..._section('SuggestionMenu', _suggestions()),
         ..._section('Sheet', [Box(child: _sheet(context))]),
         ..._section('Tip', [_tip(e)]),
         ..._section('Factory Floor', _factoryFloor(e)),
@@ -323,7 +325,7 @@ class _GalleryState extends State<Gallery> {
         tooltip: 'Projects and threads',
         onTap: () {},
       ),
-      const IconBtn(Glyphs.mic, tooltip: 'Talking it through is planned'),
+      const IconBtn(Glyphs.paperclip, tooltip: 'Attach a text file'),
     ]),
   ];
 
@@ -413,6 +415,27 @@ class _GalleryState extends State<Gallery> {
       current: 4,
       status: Status.idle,
       endWord: 'Closed',
+    ),
+  ];
+
+  List<Widget> _choiceRow() => const [
+    ChoiceRow(
+      name: 'Create a draft',
+      description: 'Draft a change for a person to review',
+      value: 'On, from the built-in default',
+      choice: Choice.inherit,
+    ),
+    ChoiceRow(
+      name: 'Edit a draft',
+      description: 'Change a draft before it is reviewed',
+      value: 'Off, set here',
+      choice: Choice.off,
+    ),
+    ChoiceRow(
+      name: 'Answer a question',
+      description: 'Answer an agent’s question',
+      value: 'On, set here',
+      choice: Choice.on,
     ),
   ];
 
@@ -1157,6 +1180,27 @@ class _GalleryState extends State<Gallery> {
             Btn('All hosts', icon: Glyphs.chevron_down, onTap: toggle),
       ),
     ]),
+  ];
+
+  /// The suggestion list a composer opens at the caret: some items, an empty
+  /// list, and one too long to show at once.
+  List<Widget> _suggestions() => [
+    _narrow(
+      Layout.sidebar,
+      SuggestionMenu(
+        items: const [
+          Suggestion(title: '/help', detail: 'Show the commands'),
+          Suggestion(title: '/review', detail: 'Review the working diff'),
+          Suggestion(title: '/model', detail: 'Change the model'),
+        ],
+        selected: 0,
+        onChoose: (_) {},
+      ),
+    ),
+    _narrow(
+      Layout.sidebar,
+      SuggestionMenu(items: const [], selected: 0, onChoose: (_) {}),
+    ),
   ];
 
   /// The transcript rows (F3): what the user said, a step's header, its calls,

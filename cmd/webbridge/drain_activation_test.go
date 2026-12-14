@@ -32,6 +32,12 @@ import (
 // can hit reliably.
 const activationHoldEnv = "WEBBRIDGE_TEST_ACTIVATION_HOLD"
 
+// activationServingTimeout is how long a generation started as a real
+// subprocess is given to answer on its socket. It is deliberately far longer
+// than a bind takes on an idle machine: the number that matters is the slowest
+// start a loaded CI runner produces, not the typical one.
+const activationServingTimeout = 30 * time.Second
+
 // init installs the hold seam in the copy a subtest starts. The variable is set
 // only for that copy, so this process's own tests are unaffected.
 func init() {
@@ -682,9 +688,20 @@ func (inst *activationInstance) start(bin string, args []string, env map[string]
 
 // awaitServing waits until the instance's socket answers, which is the readiness
 // evidence an activation is committed on.
+//
+// A generation runs as a real subprocess, so the wait is sized for a loaded CI
+// runner rather than a quiet laptop, and a start that never answers carries the
+// subprocess's own output: the five-second wait that timed out on a busy runner
+// said only "connection refused", which names the symptom and hides the cause.
 func (inst *activationInstance) awaitServing() bridge.DaemonInfo {
 	inst.t.Helper()
-	return waitForDaemon(inst.t, inst.client())
+	detail := func() string {
+		if inst.logs == nil {
+			return ""
+		}
+		return inst.logs.String()
+	}
+	return waitForDaemonWithin(inst.t, inst.client(), "daemon", activationServingTimeout, detail)
 }
 
 // awaitPhase waits until the instance's private record reports want.

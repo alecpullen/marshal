@@ -144,6 +144,44 @@ void main() {
     expect(inbox.asks.first.since, now.subtract(const Duration(minutes: 40)));
   });
 
+  test('an equivalent fleet refresh keeps asks and an updated answer value notifies', () async {
+    AgentStatus waitingAgent(String value) => agent(
+      id: 'a-1',
+      status: AgentState.agentAwaitingQuestion,
+      lastActive: now,
+      pending: PendingRequest(
+        kind: PendingKind.pendingQuestion,
+        id: 'q-1',
+        params: {
+          'questions': [
+            {
+              'question': 'Which branch?',
+              'options': [
+                {'label': 'Stable', 'value': value},
+              ],
+            },
+          ],
+        },
+      ),
+    );
+    final fixture = await ModelFixture.start([
+      FixtureHost(name: 'local', agents: [waitingAgent('main')]),
+    ], now: now);
+    final inbox = await inboxFor(fixture);
+    final initial = inbox.asks;
+    var changes = 0;
+    inbox.addListener(() => changes++);
+
+    await fixture.refresh();
+    expect(inbox.asks, same(initial));
+    expect(changes, 0);
+
+    fixture.serve('local', '/api/agents', [waitingAgent('release').toJson()]);
+    await fixture.refresh();
+    expect(inbox.asks.single.questions.single.options.single.value, 'release');
+    expect(changes, 1);
+  });
+
   test('a parked request waits from when it was parked', () async {
     // A thread's own update moves on every delta and every access report, so
     // an ask measured from it can keep reading "waiting now"; the bridge's
@@ -245,6 +283,168 @@ void main() {
     // Posted, and still shown: the stream has not confirmed it yet.
     expect(inbox.asks.single.state, AskState.sending);
   });
+
+  // A tool call's id is unique only within its session: skill gates park
+  // "skillgate-<skill>" and a model's calls start at call_0, so three parallel
+  // reviewers can all wait on the same id. Each is its own ask, and its answer
+  // names the session it came from.
+  test(
+    'two agents parked on the same id are two asks, answered by session',
+    () async {
+      PendingRequest parked(String session) => PendingRequest(
+        kind: PendingKind.pendingApproval,
+        id: 'skillgate-review',
+        sessionID: session,
+        params: const {'command': 'load skill', 'reason': 'The skill gate'},
+      );
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          agents: [
+            agent(
+              id: 'a-1',
+              status: AgentState.agentAwaitingApproval,
+              pending: parked('sess_one'),
+            ),
+            agent(
+              id: 'a-2',
+              status: AgentState.agentAwaitingApproval,
+              pending: parked('sess_two'),
+            ),
+          ],
+        ),
+      ], now: now);
+      final inbox = await inboxFor(fixture);
+      fixture.bridges['local']!.reply(
+        'POST',
+        '/api/permissions/skillgate-review',
+        const FakeReply(200),
+      );
+
+      expect(inbox.asks, hasLength(2));
+      expect(
+        {for (final ask in inbox.asks) ask.sessionId},
+        {'sess_one', 'sess_two'},
+      );
+      expect({for (final ask in inbox.asks) ask.key}.length, 2);
+
+      final second = inbox.asks.firstWhere(
+        (ask) => ask.sessionId == 'sess_two',
+      );
+      await inbox.answer(second, second.actions.first);
+
+      final posted = fixture.requests('local').last;
+      expect(posted.method, 'POST');
+      expect(
+        posted.uri,
+        '/api/permissions/skillgate-review?sessionId=sess_two',
+      );
+      // Only the one answered is marked sending; the other still waits.
+      expect(
+        inbox.asks.firstWhere((ask) => ask.sessionId == 'sess_one').state,
+        AskState.waiting,
+      );
+    },
+  );
+
+  test('a question answer names the session that asked it', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        agents: [
+          agent(
+            id: 'a-1',
+            status: AgentState.agentAwaitingQuestion,
+            pending: const PendingRequest(
+              kind: PendingKind.pendingQuestion,
+              id: 'call_0',
+              sessionID: 'sess_one',
+              params: {
+                'questions': [
+                  {
+                    'question': 'Which branch?',
+                    'options': [
+                      {'label': 'main', 'value': 'main'},
+                    ],
+                  },
+                ],
+              },
+            ),
+          ),
+        ],
+      ),
+    ], now: now);
+    final inbox = await inboxFor(fixture);
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/questions/call_0',
+      const FakeReply(200),
+    );
+
+    final ask = inbox.asks.single;
+    await inbox.answer(ask, ask.actions.first);
+
+    expect(
+      fixture.requests('local').last.uri,
+      '/api/questions/call_0?sessionId=sess_one',
+    );
+  });
+
+  // The strix reviewers: a factory worker's agent parked ten hours on the
+  // subagent model-cost consent. It is the fleet's own approval, so it is in
+  // the needs-you list like any agent's and the same card answers it; there is
+  // no second approval path for factory workers.
+  test(
+    'a factory worker parked on the model-cost consent is answerable',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          agents: [
+            agent(
+              id: 'factory-reviewer',
+              status: AgentState.agentAwaitingApproval,
+              pending: const PendingRequest(
+                kind: PendingKind.pendingApproval,
+                id: 'subagent-model-consent',
+                params: {
+                  'toolName': 'agent.run',
+                  'risk': 'model-cost-consent',
+                  'reason':
+                      'Subagent will use glm-5.3-flash @ ollama-cloud '
+                      '(different model/provider/cost than parent glm-5.4 @ '
+                      'ollama-cloud). Approve?',
+                },
+              ),
+              lastActive: now.subtract(const Duration(hours: 10)),
+            ),
+          ],
+        ),
+      ], now: now);
+      final inbox = await inboxFor(fixture);
+      fixture.bridges['local']!.reply(
+        'POST',
+        '/api/permissions/subagent-model-consent',
+        const FakeReply(200),
+      );
+
+      final ask = inbox.asks.single;
+      expect(ask.kind, AskKind.approval);
+      expect(ask.body, contains('Subagent will use glm-5.3-flash'));
+      expect(
+        [for (final action in ask.actions) action.label],
+        ['Approve once', 'Deny'],
+      );
+
+      await inbox.answer(ask, ask.actions.first);
+      final posted = fixture.requests('local').last;
+      expect(posted.uri, '/api/permissions/subagent-model-consent');
+      expect(posted.body, '{"approved":true}');
+    },
+  );
 
   test('deny posts a denial', () async {
     final fixture = await ModelFixture.start([

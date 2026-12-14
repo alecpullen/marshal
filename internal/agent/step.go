@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"marshal/internal/app/session"
+	"marshal/internal/llm/schema"
 )
 
 // actor describes who is running: the orchestrator (empty role), or a
@@ -83,6 +84,20 @@ func (r *Runner) assignEnvelopeCallIDs(actions []ModelAction) {
 	for i := range actions {
 		if actions[i].ToolCallID == "" {
 			actions[i].ToolCallID = r.envelopeCallID(i)
+		}
+	}
+}
+
+// assignNativeCallIDs gives every native tool call in one response a unique ID.
+// Some OpenAI-compatible backends omit the field; the runner then builds tool
+// results keyed by "", and the provider rejects the next request because its
+// assistant tool_calls and tool messages no longer pair. The ID is derived from
+// the step and the call's index, so a replayed transcript keeps the same
+// pairing instead of inventing a new one each time.
+func (r *Runner) assignNativeCallIDs(calls []schema.ToolCall) {
+	for i := range calls {
+		if strings.TrimSpace(calls[i].ID) == "" {
+			calls[i].ID = fmt.Sprintf("call_%d_%d", r.curStep, i)
 		}
 	}
 }

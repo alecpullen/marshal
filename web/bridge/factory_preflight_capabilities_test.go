@@ -206,3 +206,49 @@ func TestPreflightStillRefusesAnUnresolvableCredential(t *testing.T) {
 		t.Fatalf("the refusal says %q, want %q", refusal.Reason, "gitea credential unavailable")
 	}
 }
+
+// TestPreflightNamesAnUnusableForgeEntry: an entry this bridge cannot build a
+// forge from is not reported as a credential problem, so a person is not sent
+// looking for a token when the forge kind or the entry is what has to change.
+// Decision 2 reserves the credential wording for a credential that cannot be
+// resolved.
+func TestPreflightNamesAnUnusableForgeEntry(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	if err := f.fleet.ws.PutRepo(Repo{
+		ID:      "cap-repo",
+		URL:     "https://code.example.invalid/owner/repo.git",
+		Branch:  "main",
+		OwnerID: DefaultOwnerID,
+		Forge:   "somewhere-else",
+		CredRef: "test-pat",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The credential resolves; what cannot be built is the forge itself, which
+	// is what an unknown kind looks like at this seam.
+	f.fleet.forgeBuild = func(Repo, *http.Client) (Forge, error) {
+		return nil, errors.New("no client for this forge kind")
+	}
+	api, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("fixture API is %T, want *factoryAPI", f.api)
+	}
+	err := api.preflight(context.Background(), FactoryConfig{
+		RepoID:             "cap-repo",
+		ProjectRoot:        f.root,
+		TargetBranch:       "main",
+		Native:             true,
+		ImplementerRouting: factoryDefaultsRouting(),
+		ReviewerRouting:    factoryDefaultsRouting(),
+	}, "unusable-entry-preflight")
+	refusal, ok := factoryRefusalOf(err)
+	if !ok || !errors.Is(err, errFactoryConfig) {
+		t.Fatalf("an unbuildable forge entry = %v, want a configuration refusal", err)
+	}
+	if refusal.Reason != "somewhere-else: forge unusable" {
+		t.Fatalf("the refusal says %q, want %q", refusal.Reason, "somewhere-else: forge unusable")
+	}
+	if strings.Contains(refusal.Reason, "credential") {
+		t.Fatalf("an unbuildable entry is reported as a credential problem: %q", refusal.Reason)
+	}
+}

@@ -2,7 +2,11 @@ package bridge
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+
+	"marshal/web/bridge/contract"
 )
 
 // Section names recorded in the models_changed audit event's Detail.
@@ -74,6 +78,39 @@ func (s *Server) modelsProviderKey(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, raw)
 }
 
+// modelsTemplates relays the agent's provider catalog. The catalog is built
+// into the agent, so it is read on every request rather than cached here; an
+// agent too old to hold the method answers an empty list, which a client
+// reads as "offer the blank form", not as broken.
+//
+// The read addresses the control session (`session = true`): on the agent,
+// config/provider_templates is a settings method like the rest, and one that
+// carries no sessionId is refused with invalid params (-32602), which would
+// turn every catalog read into a 400 rather than the list.
+func (s *Server) modelsTemplates(w http.ResponseWriter, r *http.Request) {
+	raw, err := s.fleet.controlCall(r.Context(), "config/provider_templates", nil, true)
+	if err != nil {
+		var unsupported ErrUnsupported
+		if errors.As(err, &unsupported) {
+			writeJSON(w, http.StatusOK, []contract.ProviderTemplate{})
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	var templates []contract.ProviderTemplate
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &templates); err != nil {
+			writeErr(w, fmt.Errorf("bridge: decode the provider catalog: %w", err))
+			return
+		}
+	}
+	if templates == nil {
+		templates = []contract.ProviderTemplate{}
+	}
+	writeJSON(w, http.StatusOK, templates)
+}
+
 func (s *Server) modelsProbe(w http.ResponseWriter, r *http.Request) {
 	var body map[string]json.RawMessage
 	if !decodeJSON(w, r, &body) {
@@ -97,5 +134,6 @@ func (s *Server) modelsRoutes() {
 	s.mux.HandleFunc("PUT /api/models/providers/{name}/key", s.modelsProviderKey)
 	s.mux.HandleFunc("PUT /api/models/routing", s.modelsMutation(sectionRouting, "config/set_routing"))
 	s.mux.HandleFunc("PUT /api/models/overrides", s.modelsMutation(sectionOverrides, "config/set_overrides"))
+	s.mux.HandleFunc("GET /api/models/templates", s.modelsTemplates)
 	s.mux.HandleFunc("POST /api/models/probe", s.modelsProbe)
 }

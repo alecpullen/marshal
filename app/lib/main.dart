@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show Listenable, kIsWeb;
 
 import 'src/client/bridge_client.dart';
@@ -53,6 +55,7 @@ import 'src/model/schedules_model.dart';
 import 'src/model/secrets_model.dart';
 import 'src/model/section_model.dart';
 import 'src/model/selection.dart' show ProjectMemory, SharedPlaces;
+import 'src/model/session_access_model.dart';
 import 'src/model/share_model.dart';
 import 'src/model/signals_store.dart';
 import 'src/model/stack_store.dart';
@@ -77,6 +80,7 @@ import 'src/ui/library/mcp_tab.dart';
 import 'src/ui/library/memory_tab.dart';
 import 'src/ui/library/plugins_tab.dart';
 import 'src/ui/library/placeholder.dart';
+import 'src/ui/library/sessions_tab.dart';
 import 'src/ui/library/skills_tab.dart';
 import 'src/ui/settings/access_section.dart';
 import 'src/ui/settings/agents_section.dart';
@@ -105,15 +109,25 @@ import 'src/ui/thread/thread_screen.dart' show threadKeys;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final hosts = HostRegistry(discovery: discoverHosts);
-  final store = FleetStore(hosts);
+  // This device's own preferences: a build with a store keeps them (browser
+  // storage on the web, `studio.json` on a desktop) and a test build keeps
+  // none. It is opened before the fleet store because the store remembers in
+  // it which hosts were set up once, so the Overview's "Getting set up" card
+  // does not come back for a host that was ready before.
+  final preferenceStore = openPreferenceStore();
+  final store = FleetStore(
+    hosts,
+    setupMemory: SetupMemory(
+      read: preferenceStore?.read,
+      write: preferenceStore?.write,
+    ),
+  );
   // The work items: the one poller of the factory's list (F6 decision 14).
   final factory = FactoryStore(hosts);
   // This window's appearance and transcript density: Settings' General
   // section sets them, and the sections F7 built read them back. They are this
   // device's own, so a reload or a reopened window opens on the choice last
-  // made: a build with a store keeps them (browser storage on the web,
-  // `studio.json` on a desktop) and a test build keeps none.
-  final preferenceStore = openPreferenceStore();
+  // made.
   final preferences = GeneralPreferences(
     appearance: preferenceStore?.read('appearance'),
     density: preferenceStore?.read('density'),
@@ -153,7 +167,7 @@ Future<void> main() async {
   // — after discovery — that asks, never the inbox's own construction.
   Future<void> readFleet() async {
     await hosts.discover();
-    await inbox.adoptSharedDismissals();
+    unawaited(inbox.adoptSharedDismissals());
   }
 
   // The pull requests read the same hosts, follow the same fleet streams, and
@@ -182,6 +196,11 @@ Future<void> main() async {
         brightness: preferences.brightness,
         home: Studio(
           density: preferences.density,
+          // The Floor's grouping and its folded groups are this device's own
+          // (floor-attention D4, D10): they go through the same store the
+          // appearance and density do, so a reload opens on the same list.
+          readPreference: preferenceStore?.read,
+          writePreference: preferenceStore?.write,
           store: store,
           inbox: inbox,
           pulls: pulls,
@@ -265,12 +284,23 @@ Future<void> main() async {
             // restart, plan 6 task 3). Without it the receipt drew "Queued"
             // with no machine named and nothing to open.
             host: thread.host,
+            // The paperclip opens the host's own file dialog. The composer
+            // decides whether what came back is text: a filter would refuse a
+            // text file that has no extension and offer a binary named .txt.
+            pick: pickTextFile,
           ),
           // The new-work dialog starts on the thread's own host and may start
           // on any other that answers with a project (spec D10, P8 plan 2
           // decision 6).
           newWorkFor: (host, project) {
             final routes = _newWorkRoutes(hosts, store);
+            // What each host still needs before its first agent can run, read
+            // from the store: the composer blocks Start on a host that cannot
+            // run one and names the step, instead of starting a thread that
+            // would sit idle (first run, decision 3).
+            final setups = {
+              for (final name in routes.keys) name: store.setup(name),
+            };
             if (routes.isEmpty) {
               // Nothing answers with a project: the dialog still opens on the
               // thread's own host, which is what F6 built.
@@ -278,6 +308,7 @@ Future<void> main() async {
                 _newWorkProject(store, host, project),
                 hosts.hosts.firstWhere((owner) => owner.name == host).client,
                 host: host,
+                setup: store.setup(host),
               );
             }
             // The thread's host opens it, then the first live host — which is
@@ -295,6 +326,7 @@ Future<void> main() async {
               host: open,
               routes: routes,
               project: _newWorkProject(store, open, project),
+              setups: setups,
             );
           },
           // Makes a project from the sidebar's plus (new-project.md): it
@@ -374,6 +406,9 @@ Future<void> main() async {
               state: InspectorState(),
               body: (tab) => inspectorBody(models, tab),
               start: models.start,
+              // The composer's "@" menu searches the same files this tab
+              // draws, so a mention is a path the person can see.
+              files: () => models.files.knownFiles,
               dispose: () {
                 models.dispose();
               },
@@ -1041,6 +1076,8 @@ class _Sections {
               tabs: tabs,
             )
           : MemoryTab(model: memory, tabs: tabs, state: state),
+      sessions: (tabs, state) =>
+          SessionsTab(model: models.sessions, tabs: tabs, state: state),
       tab: section,
       state: state,
     );
@@ -1150,18 +1187,24 @@ class _Automations {
   }
 }
 
-/// Library's four sections' models (F7 decision 5), read once.
+/// Library's five sections' models (F7 decision 5), read once.
 class _Library {
   _Library(BridgeClient client, {required List<GrantProject> projects})
     : skills = SkillsModel(client, scope: 'global'),
       plugins = PluginsModel(client, scope: 'global'),
       clients = ClientsModel(client, projects: projects),
+      sessions = SessionAccessModel(client),
       memory = ForProject<MemoryModel>((project) {
         final model = MemoryModel(client, project: project);
         unawaited(model.load());
         return model;
       }, dispose: (model) => model.dispose()) {
-    for (final model in <SectionModel<Object>>[skills, plugins, clients]) {
+    for (final model in <SectionModel<Object>>[
+      skills,
+      plugins,
+      clients,
+      sessions,
+    ]) {
       unawaited(model.load());
     }
   }
@@ -1170,13 +1213,22 @@ class _Library {
   final PluginsModel plugins;
   final ClientsModel clients;
 
+  /// The daemon's own agent sessions' Studio access: the projects it holds,
+  /// each one's default, and each session's override.
+  final SessionAccessModel sessions;
+
   /// Memory is kept per project, so it waits for the host to list one.
   final ForProject<MemoryModel> memory;
 
-  /// Disposes the four models this set built, and nothing that is not its own.
+  /// Disposes the five models this set built, and nothing that is not its own.
   void dispose() {
     memory.dispose();
-    for (final model in <SectionModel<Object>>[skills, plugins, clients]) {
+    for (final model in <SectionModel<Object>>[
+      skills,
+      plugins,
+      clients,
+      sessions,
+    ]) {
       model.dispose();
     }
   }
@@ -1201,7 +1253,7 @@ class _Settings {
        network = NetworkModel(client),
        usage = UsageModel(client),
        notifications = NotificationsModel(client),
-       access = AccessModel(client),
+       access = AccessModel(client, viaWebListener: kIsWeb),
        agents = AgentsModel(client),
        factory = FactorySettingsModel(client),
        general = GeneralModel(
@@ -1273,4 +1325,18 @@ class _Settings {
     agentRegistry.dispose();
     factory.dispose();
   }
+}
+
+/// The composer's paperclip: the host's own file dialog, and the bytes of the
+/// file it chose. Null when the person closed it without choosing.
+///
+/// The dialog offers every file rather than filtering by extension. Whether a
+/// file is text is decided from its bytes — a text file may have no extension,
+/// and a binary may be named `.txt` — and the composer is where that rule
+/// lives, so a filter here would only be a second, disagreeing opinion.
+Future<({String name, Uint8List bytes})?> pickTextFile() async {
+  const group = XTypeGroup(label: 'Text files');
+  final file = await openFile(acceptedTypeGroups: const [group]);
+  if (file == null) return null;
+  return (name: file.name, bytes: await file.readAsBytes());
 }

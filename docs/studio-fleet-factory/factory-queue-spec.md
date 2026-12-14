@@ -320,7 +320,8 @@ links, rank, state, source, a started record, a note, version and timestamps.
   reference and an optional title. A finding's reference is its item id, round
   number and finding index.
 - The state is `open`, `started`, `done` or `dropped`.
-- The source is the person or an MCP client by its id.
+- The source is the person, an MCP client by its id, or the bridge (`factory`)
+  for an entry it filed from a review (§6.4).
 - The started record holds the working draft id or factory item id the entry
   became.
 
@@ -350,6 +351,15 @@ The item page offers "Add to backlog" on a review finding. It creates an entry
 whose title is the finding's title, whose notes are its body and path, and
 which links the finding and its item.
 
+The bridge also files what it will not act on, without being asked: every nit
+a recorded review carries, and every blocking or should-fix finding a person
+accepted at readiness. The backlog reconciler files them after each item
+change and once at start-up, one entry per finding, tagged `review` and `nit`
+or `accepted`, linked to the finding and its item, with the bridge as the
+source. A finding already linked by an entry, or whose title one filed from
+the same item carries, is not filed again, and nothing is retracted when a
+later repair fixes it. `docs/factory-backlog/design.md` holds the design.
+
 ## 7. Interfaces
 
 ### 7.1 HTTP
@@ -358,7 +368,18 @@ which links the finding and its item.
 - `GET /api/factory/queue`: the lanes, the lanes held, and for each item the
   controller owns its rank, whether it holds a lane, and why it is waiting:
   `lane`, `need` (with the need ids), `not_alongside` (with the item id),
-  `ci`, `person`, or none.
+  `provider`, `ci`, `person`, or none. `provider` is an item held back for a
+  model provider the factory paused after a usage, rate or quota limit; it
+  names the provider and when the pause lifts (`provider`, `until`), and it
+  lifts by itself. `person` is a decision the item holds, or a request — a
+  subagent's model-cost consent, an approval, a question — its worker agent is
+  parked on in the fleet; the latter carries `ask`: the agent, the request
+  and what it asks, answered where any agent's request is answered.
+  `not_alongside` covers a started item too: one
+  whose last effect completed and whose derived spawn or resume a partner's
+  lane refused names every partner holding a lane, from the scheduler's
+  memory of that refusal (kept like a lane want, never journalled), until the
+  partner gives the lane back.
 - `POST /api/factory/items/{id}/commands` accepts §5.1's kinds.
 - `GET /api/factory/backlog?project=<root>`, `POST /api/factory/backlog`,
   `GET|PUT|DELETE /api/factory/backlog/{id}`,

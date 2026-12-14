@@ -1072,3 +1072,43 @@ func TestFactoryRestackSucceedsWithoutLocalGitIdentity(t *testing.T) {
 		t.Fatalf("committer is %q, want Marshal Factory <factory@marshal.invalid>", committer)
 	}
 }
+
+// TestFactoryNeedRepairingIsAWaitNotAConflict is the December 14 case on
+// strix: a need left ready for a repair round and pushed a new head, and its
+// dependents, whose pull requests merge into the need's branch, raised "PR
+// identity, branch, base, or remote head changed outside factory ownership".
+// The restack onto the new head is owed but waits for the need to be ready
+// again (errFactoryNeedPending), and the base the forge reports moved because
+// the need moved it. That is a wait, not a conflict; once the need is ready
+// again the dependent restacks onto its head.
+func TestFactoryNeedRepairingIsAWaitNotAConflict(t *testing.T) {
+	f := newRestackFixture(t)
+	newHead := f.onNeedBranch(func() { setLine(t, f.work, "line 12 need", "line 12 need repaired") })
+	f.need = f.readyNeed(newHead)
+	needNotReady(t, f)
+	f.effects.observedBase = newHead
+
+	waiting := f.schedule()
+	if waiting.Decision != nil {
+		t.Fatalf("a need in repair raised %+v, want a wait", waiting.Decision)
+	}
+	for _, ev := range waiting.History {
+		if ev.Kind == "conflict" {
+			t.Fatalf("a need in repair raised a conflict: %+v", ev)
+		}
+	}
+	for _, e := range waiting.Effects {
+		if e.Kind == "restack" {
+			t.Fatalf("the dependent restacked onto a need that is not ready: %+v", e)
+		}
+	}
+
+	needReadyAgain(t, f)
+	item := f.restacked()
+	if item.Decision != nil {
+		t.Fatalf("the restack after the need's repair raised %+v", item.Decision)
+	}
+	if item.BaseSHA != newHead {
+		t.Fatalf("base sha is %q, want the need's new head %q", item.BaseSHA, newHead)
+	}
+}

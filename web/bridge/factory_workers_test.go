@@ -481,10 +481,11 @@ func (fx *factorySubagentWorkerFixture) item(id string, approvals ...FactoryAppr
 	}
 }
 
-// recoverableWorker saves the agent one worker row names over a real checkout on
-// the item's branch, which is the state the fresh-session path verifies before
-// it recreates a session. bound carries the identity the worker had before it
-// was lost.
+// recoverableWorker saves the agent one worker row names over a real checkout
+// in the state the factory leaves it, which is what the fresh-session path
+// verifies before it recreates a session: an implementer's on the item's
+// branch, and a reviewer's detached at the head it reviews, as the spawn seats
+// it. bound carries the identity the worker had before it was lost.
 func (fx *factorySubagentWorkerFixture) recoverableWorker(t *testing.T, item FactoryItem, role string, bound FactoryWorker) FactoryWorker {
 	t.Helper()
 	project := t.TempDir()
@@ -492,6 +493,9 @@ func (fx *factorySubagentWorkerFixture) recoverableWorker(t *testing.T, item Fac
 	mustGit(t, project, "config", "user.email", "test@example.com")
 	mustGit(t, project, "config", "user.name", "Test")
 	mustGit(t, project, "commit", "--allow-empty", "-m", "seed")
+	if role == "reviewer" {
+		mustGit(t, project, "checkout", "--detach", "HEAD")
+	}
 	worker := bound
 	worker.AgentID, worker.SessionID = "a-"+role, "session-lost-"+role
 	worker.Role, worker.SpawnEffectID = role, "spawn-1"

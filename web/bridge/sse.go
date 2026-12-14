@@ -2,12 +2,33 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"time"
 )
+
+// streamRequest derives a stream's request context from the service shutdown
+// context. Cleanup unregisters the callback and cancels the derived context so
+// no later shutdown reaches a request that has already finished.
+func (s *Server) streamRequest(r *http.Request) (*http.Request, func()) {
+	if s == nil || s.streamShutdown == nil {
+		return r, func() {}
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	stop := context.AfterFunc(s.streamShutdown, cancel)
+	if s.streamShutdown.Err() != nil {
+		// An already canceled service context must stop the stream now, not
+		// after AfterFunc schedules its callback.
+		cancel()
+	}
+	return r.WithContext(ctx), func() {
+		stop()
+		cancel()
+	}
+}
 
 // ServeSSE streams one session's events as Server-Sent Events on
 // GET /api/events?sessionId=.... On connect, retained events after the
@@ -43,6 +64,7 @@ func (l *EventLog) serveSSEKey(w http.ResponseWriter, r *http.Request, key strin
 		http.Error(w, "bridge: streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	ctx := r.Context()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -56,6 +78,9 @@ func (l *EventLog) serveSSEKey(w http.ResponseWriter, r *http.Request, key strin
 	// IDs at or below the replayed window dropped as duplicates when drained.
 	ch, unsub := l.Subscribe(key)
 	defer unsub()
+	if ctx.Err() != nil {
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 	// A stream with nothing to say yet is silent until its first heartbeat, so
 	// a freshly opened connection looks exactly like one that never answered: a
@@ -72,13 +97,22 @@ func (l *EventLog) serveSSEKey(w http.ResponseWriter, r *http.Request, key strin
 	} else {
 		replay, overflowed = l.Replay(key, afterID)
 	}
+	if ctx.Err() != nil {
+		return
+	}
 	if overflowed {
 		writeSSE(w, Event{ID: 0, SessionID: key, Data: overflowNudgePayload})
 	}
 	lastID := afterID
 	for _, ev := range replay {
+		if ctx.Err() != nil {
+			return
+		}
 		writeSSE(w, ev)
 		lastID = ev.ID
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	flusher.Flush()
 
@@ -89,7 +123,6 @@ func (l *EventLog) serveSSEKey(w http.ResponseWriter, r *http.Request, key strin
 	hb := time.NewTicker(interval)
 	defer hb.Stop()
 
-	ctx := r.Context()
 	for {
 		select {
 		case <-ctx.Done():
@@ -98,14 +131,25 @@ func (l *EventLog) serveSSEKey(w http.ResponseWriter, r *http.Request, key strin
 			if !ok {
 				return
 			}
+			if ctx.Err() != nil {
+				return
+			}
 			lastID = writeLive(w, ev, lastID)
 			// Drain any buffered events before flushing, so a burst
 			// costs one network flush instead of one per frame.
 			for {
 				select {
+				case <-ctx.Done():
+					return
 				case ev, ok := <-ch:
 					if !ok {
+						if ctx.Err() != nil {
+							return
+						}
 						flusher.Flush()
+						return
+					}
+					if ctx.Err() != nil {
 						return
 					}
 					lastID = writeLive(w, ev, lastID)
@@ -114,8 +158,14 @@ func (l *EventLog) serveSSEKey(w http.ResponseWriter, r *http.Request, key strin
 				}
 			}
 		flushed:
+			if ctx.Err() != nil {
+				return
+			}
 			flusher.Flush()
 		case <-hb.C:
+			if ctx.Err() != nil {
+				return
+			}
 			fmt.Fprint(w, ": hb\n\n")
 			flusher.Flush()
 		}

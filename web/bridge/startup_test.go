@@ -97,6 +97,21 @@ func assertNotStartupRecovery(t *testing.T, rec *httptest.ResponseRecorder) {
 	}
 }
 
+// cancelOnFlushRecorder bounds a stream assertion without starting from a
+// canceled request: an already-canceled stream ends before it can write the
+// handshake that proves the released request reached its handler. The first
+// flush is the handshake, so that is the point where the read can stop.
+type cancelOnFlushRecorder struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (r *cancelOnFlushRecorder) Flush() {
+	r.ResponseRecorder.Flush()
+	r.once.Do(r.cancel)
+}
+
 // TestStartupBarrierServesLocalStatus proves the small local-read set works
 // while recovery holds the bridge, on both listeners, and that a released
 // request reaches the handler it would have used before the barrier existed.
@@ -347,13 +362,14 @@ func TestStartupBarrierDefersWork(t *testing.T) {
 	}
 
 	// The fleet SSE handshake reaches the real event handler only after the
-	// barrier opens. A canceled request context keeps this recorder bounded.
+	// barrier opens. Canceling on the handshake keeps this recorder bounded.
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	defer cancel()
 	req := httptest.NewRequest(http.MethodGet, "/api/events?stream=fleet", nil).WithContext(ctx)
 	req.Host = "localhost"
-	rec = httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
+	streamRec := &cancelOnFlushRecorder{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
+	s.ServeHTTP(streamRec, req)
+	rec = streamRec.ResponseRecorder
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), ": connected") {
 		t.Fatalf("released fleet stream = %d %s, want the SSE handshake", rec.Code, rec.Body.String())
 	}

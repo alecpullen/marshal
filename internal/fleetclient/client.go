@@ -67,11 +67,18 @@ type Client struct {
 	refetchEvery time.Duration
 	daemonEvery  time.Duration
 
-	// floorShown is whether the Floor is on screen, so the factory is polled
-	// quickly only while somebody is looking at it (Floor D6). It is written by
-	// the screen's goroutine and read by the poll's, so it is atomic rather than
-	// under mu.
+	// The factory's poll (Floor D6): how often it is read while the Floor is
+	// shown and while it is not, and how long the statuses, health and queue may
+	// go unread while the summaries do not change.
+	factoryShown  time.Duration
+	factoryHidden time.Duration
+	factoryDetail time.Duration
+	// floorShown is whether the Floor is on screen: the poll is quick only then.
+	// It is read from the screen's goroutine and written by the poll's, so it is
+	// atomic rather than under mu.
 	floorShown atomic.Bool
+	// factoryNudge asks the poll to read now instead of at its next tick.
+	factoryNudge chan struct{}
 
 	changed chan struct{}
 	done    chan struct{}
@@ -82,6 +89,10 @@ type Client struct {
 	started     bool
 	closed      bool
 	cancel      context.CancelFunc
+	// factoryETag is the validator the last summary read left, and
+	// factoryDetailsAt is when the statuses, health and queue were last read.
+	factoryETag      string
+	factoryDetailsAt time.Time
 
 	// lastEventID is the position a reconnect resumes from: the id of the last
 	// frame the client applied. Only the run goroutine reads and writes it.
@@ -137,16 +148,20 @@ func WithNow(now func() time.Time) Option {
 // New builds a client for t. It does not connect: Start does.
 func New(t Transport, opts ...Option) *Client {
 	c := &Client{
-		transport:    t,
-		now:          time.Now,
-		backoffFirst: time.Second,
-		backoffMax:   30 * time.Second,
-		resetAfter:   time.Minute,
-		downAfter:    time.Minute,
-		refetchEvery: time.Second,
-		daemonEvery:  5 * time.Second,
-		changed:      make(chan struct{}, 1),
-		done:         make(chan struct{}),
+		transport:     t,
+		now:           time.Now,
+		backoffFirst:  time.Second,
+		backoffMax:    30 * time.Second,
+		resetAfter:    time.Minute,
+		downAfter:     time.Minute,
+		refetchEvery:  time.Second,
+		daemonEvery:   5 * time.Second,
+		factoryShown:  factoryFastPace,
+		factoryHidden: factorySlowPace,
+		factoryDetail: factoryDetailPace,
+		factoryNudge:  make(chan struct{}, 1),
+		changed:       make(chan struct{}, 1),
+		done:          make(chan struct{}),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -338,9 +353,12 @@ func (c *Client) attempt(ctx context.Context) (time.Time, error) {
 	c.connected()
 	upAt := c.now()
 
-	// The local daemon's info is kept current while the stream is up.
+	// The local daemon's info is kept current while the stream is up, and so is
+	// the factory: it has no event stream of its own, so it is polled (Floor D6).
 	stopDaemon := c.watchDaemon(ctx)
+	stopFactory := c.watchFactory(ctx)
 	err = c.consume(ctx, src)
+	stopFactory()
 	stopDaemon()
 
 	return upAt, err
@@ -806,7 +824,74 @@ func copyState(s acpclient.FleetState) acpclient.FleetState {
 		out.Daemon = &daemon
 	}
 
+	out.Factory = copyFactory(s.Factory)
+
 	return out
+}
+
+// copyFactory is the caller's own copy of the factory: the summary list, the
+// statuses by item ID, the health line and the queue.
+func copyFactory(f acpclient.FactoryState) acpclient.FactoryState {
+	out := f
+
+	if f.Items != nil {
+		out.Items = make([]contract.FactoryItemSummary, len(f.Items))
+		copy(out.Items, f.Items)
+	}
+	if f.Statuses != nil {
+		out.Statuses = make(map[string]contract.FactoryItemStatus, len(f.Statuses))
+		for id, status := range f.Statuses {
+			out.Statuses[id] = copyFactoryStatus(status)
+		}
+	}
+	if f.Health != nil {
+		health := *f.Health
+		if f.Health.ProviderPauses != nil {
+			health.ProviderPauses = make([]contract.FactoryProviderPause, len(f.Health.ProviderPauses))
+			copy(health.ProviderPauses, f.Health.ProviderPauses)
+		}
+		if f.Health.Restart != nil {
+			restart := *f.Health.Restart
+			restart.Reasons = copyStrings(f.Health.Restart.Reasons)
+			health.Restart = &restart
+		}
+		out.Health = &health
+	}
+	if f.Queue != nil {
+		queue := *f.Queue
+		if f.Queue.Items != nil {
+			queue.Items = make([]contract.FactoryQueueEntry, len(f.Queue.Items))
+			copy(queue.Items, f.Queue.Items)
+			for i := range queue.Items {
+				queue.Items[i].On = copyStrings(queue.Items[i].On)
+				if until := queue.Items[i].Until; until != nil {
+					at := *until
+					queue.Items[i].Until = &at
+				}
+				if ask := queue.Items[i].Ask; ask != nil {
+					copied := *ask
+					queue.Items[i].Ask = &copied
+				}
+			}
+		}
+		out.Queue = &queue
+	}
+
+	return out
+}
+
+// copyFactoryStatus copies one derived status, and the pointers it carries.
+func copyFactoryStatus(status contract.FactoryItemStatus) contract.FactoryItemStatus {
+	if w := status.Worker; w != nil {
+		worker := *w
+		status.Worker = &worker
+	}
+	if h := status.Held; h != nil {
+		held := *h
+		status.Held = &held
+	}
+	status.Actions = copyStrings(status.Actions)
+	return status
 }
 
 // copyStrings copies a string slice, keeping nil nil.

@@ -220,6 +220,49 @@ func TestPipelineRegistryFactoryStripsInteractiveToolsAndPreservesDenylist(t *te
 	}
 }
 
+// TestPipelineRegistryViewFailsClosedWhenRoleResolutionFails pins the
+// dispatcher's fail-closed branch. The view replaces the runner's registry, so
+// when the role's route cannot be resolved the custom agent's tool_denylist is
+// unknowable. Denying image.view is the choice that cannot be worse than
+// letting an image-blind model keep a tool it cannot serve — and the view must
+// still drop nothing else.
+func TestPipelineRegistryViewFailsClosedWhenRoleResolutionFails(t *testing.T) {
+	childReg := registry.New()
+	for _, name := range []string{"image.view", "file.read"} {
+		name := name
+		if err := childReg.Register(registry.Tool{
+			Name:        name,
+			Description: name,
+			Schema:      json.RawMessage(`{"type":"object"}`),
+			Risk:        registry.RiskReadOnly,
+			Handler: func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+				return registry.ToolResult{Summary: name}, nil
+			},
+		}); err != nil {
+			t.Fatalf("register %s: %v", name, err)
+		}
+	}
+
+	resolveErr := errors.New("route config changed underneath the dispatch")
+	got := pipelineRegistryView(
+		func(routing.AgentRole) (routing.Route, provider.Provider, error) {
+			return routing.Route{}, nil, resolveErr
+		},
+		routing.RoleImplementer,
+		childReg,
+	)
+
+	if _, ok := got.Lookup("image.view"); ok {
+		t.Fatal("image.view survived a failed route resolution; the view must fail closed")
+	}
+	if _, ok := got.Lookup("file.read"); !ok {
+		t.Fatal("file.read was dropped; the fail-closed view must drop only image.view")
+	}
+	if _, ok := childReg.Lookup("image.view"); !ok {
+		t.Fatal("the source registry was mutated; the view must leave it untouched")
+	}
+}
+
 func TestStartRuntimeDoesNotRunTUI(t *testing.T) {
 	tmp := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(tmp, ".marshal"), 0755); err != nil {

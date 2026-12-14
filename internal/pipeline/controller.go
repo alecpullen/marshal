@@ -822,8 +822,9 @@ func (c *Controller) openGateWithContext(taskN int, question string, report Impl
 func (c *Controller) Question() string { return c.pendingQuestion }
 
 // QuestionContext returns the asking task's title and the implementer's
-// report for the open gate. Both are empty when there is no gate or when
-// the gate is branch-level rather than task-level.
+// report for the open gate. Both are empty only when there is no gate: a
+// branch-level gate reports branchLevelGateTitle as its title and the branch
+// reviewer's report as its report, since it has no plan task to name.
 func (c *Controller) QuestionContext() (string, string) {
 	return c.gateTaskTitle, c.gateReport
 }

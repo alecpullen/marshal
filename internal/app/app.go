@@ -2194,6 +2194,37 @@ func buildSwarmRunner(cfg config.Config, state *session.State, reg *registry.Reg
 	return o
 }
 
+// pipelineRegistryView re-applies the restrictions that come from a role's
+// route onto the dispatcher's scope-aware registry.
+//
+// The registry factory is scope-aware but role-blind, so the dispatcher
+// replaces the runner's registry with its result. That would silently undo
+// what newRunner applied from the route: a custom agent's tool_denylist and
+// the image.view denial for a model that cannot see images.
+//
+// resolve is the run's own resolver, invoked here rather than handing the
+// caller's route in, so a config changed between the runner being built and
+// the dispatch landing is still honoured.
+func pipelineRegistryView(resolve func(routing.AgentRole) (routing.Route, provider.Provider, error), role agent.AgentRole, childReg *registry.Registry) *registry.Registry {
+	route, _, rerr := resolve(role)
+	if rerr != nil {
+		// The runner was built from this same resolver a moment ago, so a
+		// failure here is a config that changed underneath the dispatch. The
+		// custom agent's denylist is unknowable now, but fail closed on the
+		// one restriction that does not depend on the route: a model that can
+		// see images only loses image.view for this dispatch, while letting
+		// one that cannot keep it is the worse error.
+		return agent.DenylistView(childReg, []string{"image.view"})
+	}
+	if ca := route.CustomAgent; ca != nil && len(ca.ToolDenylist) > 0 {
+		childReg = agent.DenylistView(childReg, ca.ToolDenylist)
+	}
+	if !route.Vision {
+		childReg = agent.DenylistView(childReg, []string{"image.view"})
+	}
+	return childReg
+}
+
 // buildPipelineController wires a plan-execution controller for one plan.
 // It is built per run, not at startup: the controller is bound to a single
 // plan file.
@@ -2246,24 +2277,7 @@ func buildPipelineController(cfg config.Config, state *session.State, reg *regis
 			// denial for a model that cannot see images — both are applied in
 			// newRunner, which the dispatcher's registry assignment undoes.
 			RegistryView: func(role agent.AgentRole, _ swarm.RegistryScope, childReg *registry.Registry) *registry.Registry {
-				route, _, rerr := perRunResolver.ResolveRole(role)
-				if rerr != nil {
-					// The runner was built from this same resolver a moment
-					// ago, so a failure here is a config that changed
-					// underneath the dispatch. The custom agent's denylist is
-					// unknowable now, but fail closed on the one restriction
-					// that does not depend on the route: a model that can see
-					// images only loses image.view for this dispatch, while
-					// letting one that cannot keep it is the worse error.
-					return agent.DenylistView(childReg, []string{"image.view"})
-				}
-				if ca := route.CustomAgent; ca != nil && len(ca.ToolDenylist) > 0 {
-					childReg = agent.DenylistView(childReg, ca.ToolDenylist)
-				}
-				if !route.Vision {
-					childReg = agent.DenylistView(childReg, []string{"image.view"})
-				}
-				return childReg
+				return pipelineRegistryView(perRunResolver.ResolveRole, role, childReg)
 			},
 		},
 		Verifier: pipeline.DefaultVerifier(

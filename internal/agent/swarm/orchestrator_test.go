@@ -444,7 +444,7 @@ func TestOverBudgetRechecksAfterRole(t *testing.T) {
 	}
 }
 
-func TestSwarmTokenCeilingStopsAfterCurrentRole(t *testing.T) {
+func TestSwarmPlannerExhaustingCeilingAbortsBeforeImplementation(t *testing.T) {
 	state := newLockTestState(t)
 	o := newScriptedOrchestrator(t, state, map[agent.AgentRole][]string{
 		agent.RolePlanner:     {strings.Repeat("word ", 500)},

@@ -180,9 +180,9 @@ void main() {
     expect(find.textContaining('Subagent'), findsWidgets);
     expect(find.text('Running'), findsOneWidget);
 
-    // The tooltip names what Back does — the conversation that started the
-    // subagent, not the row itself, which the parent transcript cannot be
-    // scrolled to from here — and the screen hands the move to its caller.
+    // The tooltip names what Back does: the conversation that started the
+    // subagent, not the row itself (agent control, decision 1 as amended), and
+    // the screen hands the move to its caller.
     await tester.tap(
       find.byTooltip('Back to the conversation that started this subagent'),
     );

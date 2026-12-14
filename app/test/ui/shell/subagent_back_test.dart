@@ -13,8 +13,9 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 import '../../model/support.dart';
 
 /// A subagent's Back goes to the conversation that started it (agent control,
-/// decision 1): the parent thread's place, with the child's id dropped. The
-/// screen's own test only sees its callback, so the destination is pinned here.
+/// decision 1 as amended): the parent thread's place, with the child's id
+/// dropped, rather than a reveal of the starting row. The screen's own test
+/// only sees its callback, so the destination is pinned here.
 void main() {
   const root = '/home/u/marshal';
   final now = DateTime.utc(2026, 11, 17, 12);

@@ -67,8 +67,17 @@ On 2026-12-03, by reading `main` and `docs/studio-flutter/route-parity.md`.
 ## Decisions
 
 1. **A subagent opens as a thread of its own**, inside its parent's place. A
-   breadcrumb names the parent, and `Back` returns to the row that started the
-   subagent. The child view is read only except for steering.
+   breadcrumb names the parent, and `Back` returns to **the conversation that
+   started the subagent** — the parent thread's place, with the child's id
+   dropped. The child view is read only except for steering.
+   *(Amended 2026-12-15, by the person, from "`Back` returns to the row that
+   started the subagent." The transcript is a lazily built list of
+   variable-height rows with no row-reveal machinery, so a reveal would need an
+   estimated scroll that fights follow-live; in the common case the starting row
+   is the turn just left, at the live end where the parent opens anyway. The
+   copy and the tooltip say "the conversation that started this subagent", and
+   `app/test/ui/shell/subagent_back_test.dart` pins the destination. Recorded
+   here rather than left as a divergence between the plan and the code.)*
 2. **A child is live while its starting row is running and no completion names
    it.** Steer and Cancel are offered only then. After Cancel, the child shows
    `Stopping` until its completion arrives.

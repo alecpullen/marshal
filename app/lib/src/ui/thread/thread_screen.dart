@@ -278,8 +278,9 @@ class ThreadScreen extends StatefulWidget {
   /// What the breadcrumb names the parent: the thread's own title.
   final String? parentTitle;
 
-  /// Returns to the row that started the child. Null leaves the band without a
-  /// back control.
+  /// Returns to the conversation that started the child — the parent's place,
+  /// not the row itself (agent control, decision 1 as amended). Null leaves the
+  /// band without a back control.
   final VoidCallback? onBack;
 
   /// Opens the subagent a row started. Null leaves the row without the

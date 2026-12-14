@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 )
 
 // The merge capability and the record a standing grant is made of
@@ -15,7 +14,7 @@ import (
 // standing approval and standing run control did not thereby allow Marshal to
 // merge or complete work.
 func TestMergeIsImpliedByNothing(t *testing.T) {
-	record := &MergeStandingGrant{GrantedAt: time.Unix(1_800_000_000, 0).UTC(), GrantedBy: "studio"}
+	record := mergeStandingRecord()
 	// Every other capability, every authority, on and standing.
 	grant := MCPFactoryProjectGrant{
 		ProjectID:              "p1",
@@ -84,10 +83,10 @@ func TestStandingWithoutARecordIsUserDirected(t *testing.T) {
 	if got := factoryMergeAuthority(factoryAuthorityStanding, &MergeStandingGrant{GrantedBy: "studio"}); got != factoryAuthorityUserDirected {
 		t.Fatalf("standing with an undated record is %q, want user_directed", got)
 	}
-	if got := factoryMergeAuthority(factoryAuthorityStanding, &MergeStandingGrant{GrantedAt: time.Unix(1, 0), GrantedBy: "hand-edit"}); got != factoryAuthorityUserDirected {
+	if got := factoryMergeAuthority(factoryAuthorityStanding, &MergeStandingGrant{GrantedAt: "2026-01-01T00:00:00Z", GrantedBy: "hand-edit"}); got != factoryAuthorityUserDirected {
 		t.Fatalf("standing with an unknown surface is %q, want user_directed", got)
 	}
-	record := &MergeStandingGrant{GrantedAt: time.Unix(1, 0), GrantedBy: "tui"}
+	record := &MergeStandingGrant{GrantedAt: "2026-01-01T00:00:00Z", GrantedBy: "tui"}
 	if got := factoryMergeAuthority(factoryAuthorityStanding, record); got != factoryAuthorityStanding {
 		t.Fatalf("standing with a record is %q, want standing", got)
 	}
@@ -139,7 +138,7 @@ func TestLeavingStandingClearsTheRecord(t *testing.T) {
 	if state.Access.MergeStanding.GrantedBy != "tui" {
 		t.Fatalf("the record names %q, want tui", state.Access.MergeStanding.GrantedBy)
 	}
-	if state.Access.MergeStanding.GrantedAt.IsZero() {
+	if state.Access.MergeStanding.GrantedAt == "" {
 		t.Fatal("the record carries no time")
 	}
 	grantedAt := state.Access.MergeStanding.GrantedAt
@@ -149,7 +148,7 @@ func TestLeavingStandingClearsTheRecord(t *testing.T) {
 	state = fx.setDefaultOn(t, MarshalFactoryAccess{
 		Read: &yes, Merge: &yes, MergeAuthority: &standing,
 	}, "studio")
-	if state.Access.MergeStanding == nil || !state.Access.MergeStanding.GrantedAt.Equal(grantedAt) {
+	if state.Access.MergeStanding == nil || state.Access.MergeStanding.GrantedAt != grantedAt {
 		t.Fatalf("an unrelated edit re-stamped the record: %+v", state.Access.MergeStanding)
 	}
 	if state.Access.MergeStanding.GrantedBy != "tui" {
@@ -161,7 +160,7 @@ func TestLeavingStandingClearsTheRecord(t *testing.T) {
 	state = fx.setDefaultOn(t, MarshalFactoryAccess{
 		Read: &yes, Merge: &yes, MergeAuthority: &userDirected,
 	}, "studio")
-	if state.Access.MergeStanding != nil && !state.Access.MergeStanding.GrantedAt.IsZero() {
+	if state.Access.MergeStanding != nil && state.Access.MergeStanding.GrantedAt != "" {
 		t.Fatalf("leaving standing kept the record: %+v", state.Access.MergeStanding)
 	}
 	if factoryMergeAuthority(userDirected, state.Access.MergeStanding) == factoryAuthorityStanding {
@@ -254,7 +253,7 @@ func TestOldGrantsRoundTripWithMerge(t *testing.T) {
 
 	// A stored grant written by this bridge with standing keeps its record
 	// through a save and a reload, so a restart does not demote it.
-	record := &MergeStandingGrant{GrantedAt: time.Unix(1_800_000_000, 0).UTC(), GrantedBy: "studio"}
+	record := mergeStandingRecord()
 	fresh := MCPFactoryProjectGrant{ProjectID: "p1", Merge: true, MergeAuthority: factoryAuthorityStanding, MergeStanding: record}
 	data, err = json.Marshal(fresh)
 	if err != nil {
@@ -312,7 +311,7 @@ func TestInheritRestoresTheStandingRecordBeneath(t *testing.T) {
 	if got := factoryMergeAuthority(*effective.MergeAuthority, effective.MergeStanding); got != factoryAuthorityStanding {
 		t.Fatalf("inheriting resolved to %q, want standing", got)
 	}
-	if effective.MergeStanding == nil || !effective.MergeStanding.GrantedAt.Equal(record.GrantedAt) {
+	if effective.MergeStanding == nil || effective.MergeStanding.GrantedAt != record.GrantedAt {
 		t.Fatalf("inheriting did not restore the grant beneath: %+v", effective.MergeStanding)
 	}
 }
@@ -323,7 +322,7 @@ func TestInheritRestoresTheStandingRecordBeneath(t *testing.T) {
 // decision 2 says stays user_directed.
 func TestARecordDoesNotTravelWithoutItsAuthority(t *testing.T) {
 	standing := factoryAuthorityStanding
-	record := &MergeStandingGrant{GrantedAt: time.Unix(1_800_000_000, 0).UTC(), GrantedBy: "studio"}
+	record := mergeStandingRecord()
 
 	// The project default is a hand-written standing with no record; the
 	// session layer reset to inherit but still carries one.

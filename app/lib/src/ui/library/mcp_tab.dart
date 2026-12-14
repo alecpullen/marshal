@@ -471,7 +471,7 @@ class _ClientDetailState extends State<_ClientDetail> {
       const SizedBox(height: Space.s16),
       Text(
         'Merge and complete authority: '
-        '${_authorityName(grant.mergeAuthority ?? ApprovalAuthority.approvalAuthorityNone)}',
+        '${_authorityName(grant.mergeAuthority ?? ApprovalAuthority.approvalAuthorityNone, none: 'No authority')}',
         style: e.body,
       ),
       const SizedBox(height: Space.s4),
@@ -611,6 +611,8 @@ class _ClientDetailState extends State<_ClientDetail> {
     assessPlanChanges: grant.assessPlanChanges,
     approveRoutineRevision: grant.approveRoutineRevision,
     backlog: grant.backlog,
+    operate: grant.operate,
+    operateAuthority: grant.operateAuthority,
     merge: grant.merge,
     mergeAuthority: authority,
     mergeStanding: authority == ApprovalAuthority.approvalAuthorityStanding

@@ -296,6 +296,11 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 			RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
 			Actions:          factoryAdmittedActions(item, nil, items, now),
 		}
+		if continuing, ok := factoryContinuing(item); ok {
+			// The item is working through a hand-back: the status line says how
+			// much of the plan is left rather than showing a finished round.
+			st.Continuing = continuing
+		}
 		live := false
 		if a.fleet != nil {
 			for _, w := range item.Workers {

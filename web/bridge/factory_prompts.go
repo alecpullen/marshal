@@ -189,6 +189,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		Question         string            `json:"question"`
 		Reason           string            `json:"reason"`
 		Choices          json.RawMessage   `json:"choices"`
+		Remaining        []string          `json:"remaining"`
 		Narration        *FactoryNarration `json:"narration"`
 		BaseSHA          string            `json:"-"`
 		HeadSHA          string            `json:"-"`
@@ -223,14 +224,33 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 	if operationID == "" || wire.OperationID != operationID {
 		return FactoryReport{}, fmt.Errorf("factory: report operation does not match")
 	}
-	if wire.Outcome != "complete" && wire.Outcome != "needs_input" {
+	if wire.Outcome != "complete" && wire.Outcome != "needs_input" && wire.Outcome != "partial" {
 		return FactoryReport{}, fmt.Errorf("factory: unknown report outcome")
+	}
+	// A hand-back is an implementer's alone: half a review is no review, so a
+	// reviewer that reported one is refused rather than resumed against it.
+	if wire.Outcome == "partial" && role != "implementer" {
+		return FactoryReport{}, fmt.Errorf("factory: a review is never partial")
 	}
 	if wire.Outcome == "needs_input" && (strings.TrimSpace(wire.Question) == "" || strings.TrimSpace(wire.Reason) == "") {
 		return FactoryReport{}, fmt.Errorf("factory: needs_input requires question and reason")
 	}
 	if wire.Outcome == "complete" && strings.TrimSpace(wire.Summary) == "" {
 		return FactoryReport{}, fmt.Errorf("factory: completed report requires summary")
+	}
+	if wire.Outcome == "partial" {
+		// The same rule the synthesizer enforces: a hand-back says what it
+		// finished and what is left, or it is not a hand-back.
+		if strings.TrimSpace(wire.Summary) == "" {
+			return FactoryReport{}, fmt.Errorf("factory: a partial report requires a summary of what it finished")
+		}
+		wire.Remaining = factorySynthRemaining(wire.Remaining)
+		if len(wire.Remaining) == 0 {
+			return FactoryReport{}, fmt.Errorf("factory: a partial report requires a remaining list")
+		}
+		// The range is the bridge's fact, never the report's: a partial
+		// implementer's report states the round's range the caller named.
+		wire.BaseSHA, wire.HeadSHA = baseSHA, headSHA
 	}
 	if role != "implementer" && role != "reviewer" {
 		return FactoryReport{}, fmt.Errorf("factory: unknown worker role")
@@ -309,7 +329,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration, Choices: choices}, nil
+	}(), Narration: wire.Narration, Remaining: wire.Remaining, Choices: choices}, nil
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
@@ -814,6 +834,11 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	var b strings.Builder
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\n", effect.ID, item.Title, a.Plan)
 	b.WriteString(factorySourcePrompt("Plan", a.PlanFrom))
+	// A review is built from the approved plan, the spec, the round's base and
+	// head, the reviewer's instructions and this approval's earlier findings —
+	// and from nothing the checks produce. No CI state, check name or log tail
+	// reaches it (design C3, finding 3), which is what lets the factory start a
+	// reviewer on the pushed head while those checks are still running.
 	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
 	b.WriteString(factorySourcePrompt("Spec", a.SpecFrom))
 	if effect.Kind == "review" {
@@ -840,32 +865,72 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 			if !found {
 				return "", fmt.Errorf("factory: missing previous round evidence")
 			}
-			fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
-			if target, ok := factoryConflictRepairTarget(item, effect); ok {
-				branch := factoryTargetBranch(item)
-				fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
-			}
-			if _, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
-				fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
-			}
-			if prev.CI != nil {
-				for _, check := range prev.CI.Checks {
-					if check.Conclusion == "failure" || check.Conclusion == "error" {
-						fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
+			if prev.Implementation != nil && prev.Implementation.Outcome == "partial" {
+				// Nothing was rejected: the earlier round handed its work back
+				// on purpose, so this turn continues it from what it left
+				// rather than diagnosing evidence of a failure.
+				b.WriteString(factoryContinuationSection(prev))
+			} else {
+				fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
+				if target, ok := factoryConflictRepairTarget(item, effect); ok {
+					branch := factoryTargetBranch(item)
+					fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
+				}
+				if _, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
+					fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
+				}
+				if prev.CI != nil {
+					for _, check := range prev.CI.Checks {
+						if check.Conclusion == "failure" || check.Conclusion == "error" {
+							fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
+						}
 					}
 				}
+				if prev.Review != nil {
+					b.WriteString(factoryRepairFindingsSection(prev.Review))
+				}
+				b.WriteString(factoryUnintegratedSection(unintegrated))
+				b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 			}
-			if prev.Review != nil {
-				b.WriteString(factoryRepairFindingsSection(prev.Review))
-			}
-			b.WriteString(factoryUnintegratedSection(unintegrated))
-			b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 		}
 	}
 	b.WriteString(factoryAnsweredQuestionSection(item, effect))
 	b.WriteString(factoryDeliveryBriefSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
+}
+
+// factoryContinuationSection is what a round that follows a hand-back is told:
+// what the earlier round finished, the work it said is left in its own words,
+// the commits the work stands on, and that the turn finishes the plan and
+// reports as usual. It replaces the repair evidence a rejection carries,
+// because nothing was rejected — the same session is simply continuing.
+func factoryContinuationSection(prev FactoryRound) string {
+	var b strings.Builder
+	b.WriteString("Continue the approved plan. An earlier round of this session finished part of it and handed the rest back.\n")
+	if impl := prev.Implementation; impl != nil {
+		if summary := strings.TrimSpace(impl.Summary); summary != "" {
+			fmt.Fprintf(&b, "What that round finished: %s\n", summary)
+		}
+		if impl.BaseSHA != "" || impl.HeadSHA != "" {
+			base, head := impl.BaseSHA, impl.HeadSHA
+			if base == "" {
+				base = "the item's base"
+			}
+			if head == "" {
+				head = "its own head"
+			}
+			fmt.Fprintf(&b, "Its work is committed and unpublished: the branch stands at %s over %s, so your next turn starts exactly where it stopped. Do not redo the work that is already committed.\n", head, base)
+		}
+		if len(impl.Remaining) > 0 {
+			b.WriteString("What is left, in that round's own words:\n")
+			for _, item := range impl.Remaining {
+				fmt.Fprintf(&b, "- %s\n", item)
+			}
+		}
+	}
+	b.WriteString("Finish the remaining items, run the relevant tests, and then report as usual: report the plan finished once it is, or hand back again with a fresh list of what is left if it still cannot be finished in one turn.\n")
+	return b.String()
 }
 
 // factoryUnintegratedSection renders, for a repair round, the subagents of the
@@ -1064,7 +1129,8 @@ func factoryReportFieldsPrompt(kind string) string {
 	if kind == "review" {
 		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n" + factoryChoicesPrompt
 	}
-	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n" + factoryChoicesPrompt
+	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n" +
+		"If the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\n" + factoryChoicesPrompt
 }
 
 // factoryChoicesPrompt is the one sentence both roles' fields list closes with:

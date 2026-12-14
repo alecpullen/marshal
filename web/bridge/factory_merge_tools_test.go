@@ -22,9 +22,10 @@ func mergeGrant(authority string, standing *MergeStandingGrant) MCPFactoryProjec
 }
 
 // mergeStandingRecord is a grant a surface made, dated so a test can read it
-// back out of the journal.
+// back out of the journal. GrantedAt is RFC3339 text: the form the bridge
+// stores, the contract carries and the journal quotes.
 func mergeStandingRecord() *MergeStandingGrant {
-	return &MergeStandingGrant{GrantedAt: time.Unix(1_800_000_000, 0).UTC(), GrantedBy: "studio"}
+	return &MergeStandingGrant{GrantedAt: time.Unix(1_800_000_000, 0).UTC().Format(time.RFC3339), GrantedBy: "studio"}
 }
 
 // mergeAccess is a built-in project default that also lets one session merge
@@ -290,7 +291,7 @@ func TestStandingMergeIsRecordedAsStanding(t *testing.T) {
 	if last.Provenance == nil || last.Provenance.Authority != factoryAuthorityStanding {
 		t.Fatalf("the entry's authority is %+v, want standing", last.Provenance)
 	}
-	want := "on standing merge authority granted " + record.GrantedAt.UTC().Format(time.RFC3339) + " via studio"
+	want := "on standing merge authority granted " + record.GrantedAt + " via studio"
 	if !strings.Contains(last.Message, want) {
 		t.Fatalf("the entry does not name the grant:\n got %q\nwant it to contain %q", last.Message, want)
 	}

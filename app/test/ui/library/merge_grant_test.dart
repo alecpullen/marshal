@@ -46,6 +46,8 @@ void main() {
   /// One grant as the bridge sends it. The merge fields are left out when they
   /// are null, which is how a grant written before they existed reads.
   Map<String, Object?> grantJson({
+    bool? operate,
+    String? operateAuthority,
     bool? merge,
     String? mergeAuthority,
     Map<String, Object?>? mergeStanding,
@@ -61,6 +63,8 @@ void main() {
       'answerQuestion': false,
       'approveAndQueue': false,
       'approvalAuthority': 'user_directed',
+      'operate': ?operate,
+      'operateAuthority': ?operateAuthority,
       'merge': ?merge,
       'mergeAuthority': ?mergeAuthority,
       'mergeStanding': ?mergeStanding,
@@ -262,5 +266,68 @@ void main() {
       reason: 'the confirmation carried over to another project',
     );
     expect(find.text('Allow standing merges'), findsNothing);
+  });
+
+  testWidgets('choosing a merge authority keeps the run controls', (
+    tester,
+  ) async {
+    // Merging and the run controls are independent capabilities, each with its
+    // own authority (factory-manager design D4 and D6). A write that chose one
+    // and dropped the other would clear a grant the person still holds, so the
+    // grant builder carries every field it does not own.
+    final transport = _Scripted({
+      'GET /api/clients': Response(status: 200, body: jsonEncode([clients])),
+      'GET /api/clients/c-1/factory-grants/$_projectID': Response(
+        status: 200,
+        body: jsonEncode(
+          grantJson(operate: true, operateAuthority: 'standing'),
+        ),
+      ),
+      'PUT /api/clients/c-1/factory-grants/$_projectID': Response(
+        status: 200,
+        body: jsonEncode(
+          grantJson(
+            operate: true,
+            operateAuthority: 'standing',
+            merge: true,
+            mergeAuthority: 'user_directed',
+            saved: true,
+          ),
+        ),
+      ),
+    });
+    await open(tester, transport);
+
+    await tester.ensureVisible(find.text('Merge and complete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Merge and complete'));
+    await tester.pumpAndSettle();
+
+    // User-directed is stored at once, so no confirmation stands in the way.
+    await tester.ensureVisible(find.text('User-directed').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('User-directed').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Merge and complete authority: User-directed'),
+      findsOneWidget,
+    );
+
+    await tester.ensureVisible(find.text('Save the grant'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save the grant'));
+    await tester.pumpAndSettle();
+
+    final write = transport.requests.singleWhere(
+      (request) => request.method == 'PUT',
+    );
+    final body = jsonDecode(jsonEncode(write.body! as PutGrantRequest)) as Map;
+    final grant = body['grant'] as Map;
+    expect(grant['merge'], isTrue);
+    expect(grant['mergeAuthority'], 'user_directed');
+    // Everything the write did not touch is exactly as it was.
+    expect(grant['operate'], isTrue);
+    expect(grant['operateAuthority'], 'standing');
+    expect(grant['approvalAuthority'], 'user_directed');
   });
 }

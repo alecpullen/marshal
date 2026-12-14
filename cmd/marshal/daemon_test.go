@@ -3344,6 +3344,38 @@ func TestDrainCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("status says work parked on a person needs one", func(t *testing.T) {
+		daemonTestEnv(t)
+		fakeDaemonManager(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return []byte("state = running\npid = 4242\n"), nil
+		})
+		live := stagedDrain(7)
+		live.OperationID, live.Phase = "op-1", contract.DrainPhaseDraining
+		live.Target = &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"}
+		live.Reason = "admission is closed and the work already running has to finish"
+		live.Action = "Answer the approval or question parked on agent 75ed (open the agent)."
+		live.Blockers = []daemon.DrainBlocker{{
+			Owner: "agent:75ed", Name: "agent 75ed", Running: 0, Waiting: 3, NeedsPerson: 3,
+			Detail: "waiting on a person: an approval (skillgate-review) in sess_1",
+		}}
+		fakeDaemonSocket(t, fakeDaemonClient{info: drainDaemonInfo(live)})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"status"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("status: %v\nstderr: %s", err, stderr.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"blocker agent 75ed: 0 running, 3 waiting (3 need a person) (waiting on a person: an approval (skillgate-review) in sess_1)",
+			"next: Answer the approval or question parked on agent 75ed",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("status %q does not report %q", out, want)
+			}
+		}
+	})
+
 	t.Run("status renders the drain and its JSON carries it", func(t *testing.T) {
 		daemonTestEnv(t)
 		fakeDaemonManager(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {

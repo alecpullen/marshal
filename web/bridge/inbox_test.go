@@ -412,8 +412,7 @@ func TestAPendingRequestMovesTheAgentIntoNeedsYou(t *testing.T) {
 	}
 	reg := rt.reg
 	reg.permMu.Lock()
-	reg.permissions["tc1"] = make(chan Decision, 1)
-	reg.permSession["tc1"] = rt.sessionID
+	reg.permissions[requestKey{rt.sessionID, "tc1"}] = make(chan Decision, 1)
 	reg.permMu.Unlock()
 	// The registry's pending state is the status; the event is the payload
 	// the snapshot carries, exactly as awaitPermission leaves it.

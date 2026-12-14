@@ -110,6 +110,32 @@ type ProviderKey struct {
 	Key string `json:"key"`
 }
 
+// ProviderTemplate is one entry of the provider catalog a client offers when
+// someone adds a provider: GET /api/models/templates' answer, one per entry.
+// The fields and their JSON are the agent's own (acpwire.ProviderTemplate), so
+// a template the TUI would fill a form from fills the Studio's the same way.
+// Auth is "" for an API key or "oauth" for a browser sign-in; Local marks a
+// server on this machine, which is listed first.
+type ProviderTemplate struct {
+	ID                string   `json:"id"`
+	Label             string   `json:"label"`
+	Type              string   `json:"type"`
+	BaseURL           string   `json:"baseUrl,omitempty"`
+	Local             bool     `json:"local,omitempty"`
+	ToolCalling       bool     `json:"toolCalling,omitempty"`
+	StructuredOutput  bool     `json:"structuredOutput,omitempty"`
+	TemperatureLocked bool     `json:"temperatureLocked,omitempty"`
+	Auth              string   `json:"auth,omitempty"`
+	KeyEnv            string   `json:"keyEnv,omitempty"`
+	KeyHint           string   `json:"keyHint,omitempty"`
+	Models            []string `json:"models,omitempty"`
+}
+
+// ProviderTemplates is the catalog as a list: what GET /api/models/templates
+// encodes. A named slice type rather than a wrapper object, because the
+// agent's own method answers a bare JSON array.
+type ProviderTemplates []ProviderTemplate
+
 // ProbeRequest is POST /api/models/probe's body.
 type ProbeRequest struct {
 	Name string `json:"name"`

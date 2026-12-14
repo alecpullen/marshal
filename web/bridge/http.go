@@ -875,7 +875,15 @@ func writeErr(w http.ResponseWriter, err error) {
 	var running pullFixRunning
 	var owned ErrSessionOwned
 	var spawnAgent ErrSpawnAgent
+	var sessionRequired ErrSessionRequired
 	switch {
+	case errors.As(err, &sessionRequired):
+		// Two parked requests carry the id, and answering either would be a
+		// guess: the caller names the session (the sessionId query
+		// parameter) it read the request from.
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": err.Error(), "code": "session_required", "sessions": sessionRequired.Sessions,
+		})
 	case errors.As(err, &spawnAgent):
 		// A refusal about the agent, decided before anything was created. The
 		// code is what a client branches on: a missing permission is a
@@ -2197,17 +2205,21 @@ func (s *Server) sessionStepDiffs(w http.ResponseWriter, r *http.Request) {
 }
 
 // resolvePermission delivers the SPA's decision to a pending
-// session/request_permission.
+// session/request_permission. The session that issued it is the sessionId
+// query parameter: it is part of which request the URL names, not of the
+// decision, so the Decision body keeps its shape. A client that omits it (an
+// older one) is answered only when the id is unambiguous.
 func (s *Server) resolvePermission(w http.ResponseWriter, r *http.Request) {
 	var body Decision
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	sessionID := r.URL.Query().Get("sessionId")
 	var err error
 	if s.fleet != nil {
-		err = s.fleet.ResolvePermission(r.PathValue("toolCallId"), body)
+		err = s.fleet.ResolvePermission(sessionID, r.PathValue("toolCallId"), body)
 	} else {
-		err = s.reg.ResolvePermission(r.PathValue("toolCallId"), body)
+		err = s.reg.ResolvePermission(sessionID, r.PathValue("toolCallId"), body)
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -2223,11 +2235,12 @@ func (s *Server) resolveQuestion(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	sessionID := r.URL.Query().Get("sessionId")
 	var err error
 	if s.fleet != nil {
-		err = s.fleet.ResolveQuestion(r.PathValue("questionId"), body)
+		err = s.fleet.ResolveQuestion(sessionID, r.PathValue("questionId"), body)
 	} else {
-		err = s.reg.ResolveQuestion(r.PathValue("questionId"), body)
+		err = s.reg.ResolveQuestion(sessionID, r.PathValue("questionId"), body)
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -2446,60 +2459,20 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 // which IDs exist.
 const marshalStateUnauthorized = "unauthorized"
 
-// MarshalAccessLayer is one level's stored built-in access and the opaque
-// version a write to it must name. A level is the project's defaults when it
-// carries no session, and one session's (or worker's) override when it does.
-// Unset fields inherit the level beneath; an explicit false is a denial that
-// stays one until it is reset.
-type MarshalAccessLayer struct {
-	Access  MarshalFactoryAccess `json:"access"`
-	Version string               `json:"version"`
-}
+// MarshalAccessLayer is contract.MarshalAccessLayer: one level's stored access
+// and the version a write to it must name.
+type MarshalAccessLayer = contract.MarshalAccessLayer
 
-// MarshalAccessView is one session's Studio connection and effective built-in
-// access, as the user-side surface reads it and as every write answers.
-//
-// State is the connection the surface reports: connected, ambiguous,
-// unavailable, unsupported or unauthorized. The layers, the effective access
-// and its Source are the policy, which is stored whether or not a connection
-// is up: an offline state never implies an unreadable or unwritable policy.
-type MarshalAccessView struct {
-	State      string   `json:"state"`
-	InstanceID string   `json:"instanceId,omitempty"`
-	Generation string   `json:"generation,omitempty"`
-	ProjectID  string   `json:"projectId,omitempty"`
-	SessionID  string   `json:"sessionId,omitempty"`
-	WorkerID   string   `json:"workerId,omitempty"`
-	Candidates []string `json:"candidates,omitempty"`
-	// SelectedProjectID is the project a person chose for a session whose
-	// enrollment named more than one. SelectionVersion is the opaque version
-	// a selection write must name.
-	SelectedProjectID string              `json:"selectedProjectId,omitempty"`
-	SelectionVersion  string              `json:"selectionVersion,omitempty"`
-	Default           MarshalAccessLayer  `json:"default"`
-	Override          *MarshalAccessLayer `json:"override,omitempty"`
-	// OverrideVersion is the version a session-layer write must name. It is
-	// present even when no override is stored: that level reports the stable
-	// version of the absent value, so the first write from an editor that has
-	// read it is conditional on exactly what it was shown.
-	OverrideVersion string               `json:"overrideVersion,omitempty"`
-	Effective       MarshalFactoryAccess `json:"effective"`
-	Source          map[string]string    `json:"source,omitempty"`
-	// Editable says the surface may write both layers. It follows the policy
-	// the server will actually store, not the connection state.
-	Editable bool `json:"editable"`
-	// CredentialIssuedAt and CredentialPresentedAt are the enrollment's
-	// timestamps, RFC 3339. Present is the distinction the state cannot draw:
-	// a connected session with no CredentialPresentedAt has enrolled, and its
-	// runtime has not presented the credential — no built-in tools.
-	CredentialIssuedAt    string `json:"credentialIssuedAt,omitempty"`
-	CredentialPresentedAt string `json:"credentialPresentedAt,omitempty"`
-}
+// MarshalAccessView is contract.MarshalAccessView: one session's Studio
+// connection and effective access, as the user-side surface reads it and as
+// every write answers.
+type MarshalAccessView = contract.MarshalAccessView
 
-// price recomputes the effective access from the layers the view carries, in
-// the order the authorizer resolves them. A write that replaces one layer calls
-// it so the answer describes exactly the value that write left behind.
-func (v *MarshalAccessView) price() {
+// priceMarshalAccessView recomputes the effective access from the layers the
+// view carries, in the order the authorizer resolves them. A write that
+// replaces one layer calls it so the answer describes exactly the value that
+// write left behind.
+func priceMarshalAccessView(v *MarshalAccessView) {
 	layers := []MarshalFactoryAccess{v.Default.Access}
 	if v.Override != nil {
 		layers = append(layers, v.Override.Access)
@@ -2535,15 +2508,7 @@ func (s *Server) getMarshalAccess(w http.ResponseWriter, r *http.Request) {
 // putMarshalAccessDefaultRoute answers PUT /api/marshal/access/default: the
 // whole project-default layer plus the version it was edited from.
 func (s *Server) putMarshalAccessDefaultRoute(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProjectID string               `json:"projectId"`
-		Access    MarshalFactoryAccess `json:"access"`
-		Version   string               `json:"version"`
-		// Surface names the screen that made the change: "tui" or "studio". A
-		// standing merge authority is recorded with it, so a grant can say
-		// afterwards who enabled it (factory-manager design D6).
-		Surface string `json:"surface"`
-	}
+	var body contract.PutMarshalAccessDefaultRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -2573,7 +2538,7 @@ func (s *Server) putMarshalAccessDefaultRoute(w http.ResponseWriter, r *http.Req
 	// The layer this write left behind is the one the store reported, not a
 	// second read: a racing writer must not make the answer describe its value.
 	view.Default = MarshalAccessLayer{Access: state.Access, Version: state.Version}
-	view.price()
+	priceMarshalAccessView(&view)
 	status := http.StatusOK
 	if !wrote {
 		// The layer moved since the caller read it. The answer carries the
@@ -2589,16 +2554,7 @@ func (s *Server) putMarshalAccessDefaultRoute(w http.ResponseWriter, r *http.Req
 // access with every field unset is the reset: it stores a level that inherits
 // everything, which is what a revoke means.
 func (s *Server) putMarshalAccessOverrideRoute(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProjectID string               `json:"projectId"`
-		SessionID string               `json:"sessionId"`
-		WorkerID  string               `json:"workerId"`
-		Access    MarshalFactoryAccess `json:"access"`
-		Version   string               `json:"version"`
-		// Surface names the screen that made the change, as in the default
-		// route: "tui" or "studio".
-		Surface string `json:"surface"`
-	}
+	var body contract.PutMarshalAccessOverrideRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -2630,7 +2586,7 @@ func (s *Server) putMarshalAccessOverrideRoute(w http.ResponseWriter, r *http.Re
 		return
 	}
 	view.Override = &MarshalAccessLayer{Access: state.Access, Version: state.Version}
-	view.price()
+	priceMarshalAccessView(&view)
 	status := http.StatusOK
 	if !wrote {
 		status = http.StatusConflict
@@ -2643,11 +2599,7 @@ func (s *Server) putMarshalAccessOverrideRoute(w http.ResponseWriter, r *http.Re
 // empty projectId clears the choice, which is the reset: the session is
 // ambiguous again and the surface says so.
 func (s *Server) putMarshalSelectionRoute(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-		ProjectID string `json:"projectId"`
-		Version   string `json:"version"`
-	}
+	var body contract.PutMarshalSelectionRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -2919,7 +2871,7 @@ func (s *Server) fillMarshalAccessLayers(view *MarshalAccessView, projectID stri
 		}
 	}
 	view.Source = source
-	view.price()
+	priceMarshalAccessView(view)
 }
 
 // marshalLayerApplies reports whether a stored override is the one this view's

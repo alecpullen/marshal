@@ -233,7 +233,12 @@ FloorDag _buildStageDag(FactoryItem item, bool held, String? waiting) {
     final (stage, id, badge, title, role) = specs[layer];
     final ThreadStatus status;
     if (stage.index < currentStage.index) {
-      status = ThreadStatus.ready;
+      // The reviewer starts when the factory pushes, so the checks of the head
+      // it reads may still be running: the strip draws them as running rather
+      // than done (design C3, decision 5).
+      status = stage == Stage.checks && checksRunBesideReview(item)
+          ? ThreadStatus.running
+          : ThreadStatus.ready;
     } else if (stage.index == currentStage.index) {
       status = currentStatus;
     } else {

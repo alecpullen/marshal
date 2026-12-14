@@ -193,6 +193,12 @@ type FactoryCreate struct {
 	// at the ref each recorded, and replace the text where it moved. It is a
 	// request option only, like the two sources above.
 	RefreshSources bool `json:"refreshSources,omitempty"`
+	// SubmissionID names the submission this draft belongs to. On a create it is
+	// part of the request, so it is part of the replay identity, and the draft
+	// joins that submission at its next position. On a replace it is a request
+	// option that the journal's identity does not hash: the item's own ref moves,
+	// and an absent field leaves it where it is.
+	SubmissionID string `json:"submissionId,omitempty"`
 }
 
 type FactoryApproval struct {
@@ -387,6 +393,13 @@ type FactoryReport struct {
 	// bridge (design C1, C2). It is omitted when empty and appended last, so a
 	// report journalled before it existed replays unchanged.
 	Choices []FactoryChoice `json:"choices,omitempty"`
+	// Remaining is what a partial implementer turn says is left of the plan:
+	// one entry per piece of plan work, in the turn's own words. It is present
+	// only on the `partial` outcome, which is an implementer's deliberate
+	// hand-back — work committed, the rest named — and never a review. It is
+	// omitted otherwise, so a report journalled before hand-backs existed
+	// keeps its bytes.
+	Remaining []string `json:"remaining,omitempty"`
 }
 
 // FactoryNarration is the engineer's account of the change: the issue and the
@@ -569,6 +582,9 @@ type FactoryOutcome struct {
 //   - conflict, need_failed, need_conflict, ci_wait, ci_unavailable and
 //     retarget_unavailable: the item's pull request, its needs, its checks or
 //     its delivery target need a person;
+//   - repeated_failure: the step the factory was about to send failed the same
+//     way three times in a row, so a person either sends it again or stops the
+//     item (journal-size design J3);
 //   - delivery_decision: a continued run's delivery pull request merged and a
 //     person decides what the run does next.
 //

@@ -195,8 +195,7 @@ func TestFleetReadsAWorkerAgentsPendingRequest(t *testing.T) {
 	}
 
 	rt.reg.permMu.Lock()
-	rt.reg.permissions["subagent-model-consent"] = make(chan Decision, 1)
-	rt.reg.permSession["subagent-model-consent"] = rt.sessionID
+	rt.reg.permissions[requestKey{rt.sessionID, "subagent-model-consent"}] = make(chan Decision, 1)
 	rt.reg.permMu.Unlock()
 	rt.reg.emitEvent(rt.sessionID, map[string]any{
 		"type":       "permission_request",

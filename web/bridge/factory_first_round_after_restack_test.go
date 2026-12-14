@@ -149,20 +149,26 @@ func TestFactoryLiveImplementerParkWithNoRoundImplementsAtOnce(t *testing.T) {
 	}
 }
 
-// A park after a real published round is still the wait for CI and review: the
-// first-round rule is only for an item that has no round.
-func TestFactoryImplementerParkAfterARoundStillWaitsForChecks(t *testing.T) {
+// TestReviewerSpawnsWhileCIIsWaiting: a park after a real published round
+// starts the reviewer on the pushed head at once, while that head's checks are
+// still running, instead of leaving the item in checking until they finish
+// (design C3, decision 1). The first-round rule is only for an item that has no
+// round.
+func TestReviewerSpawnsWhileCIIsWaiting(t *testing.T) {
 	i, published := parkedDeliveryItem(3600)
 	now := published.Add(time.Minute)
 	got, e, err := AdvanceFactory(i, waitingObservation(i, "clean", ""), now)
 	if err != nil {
 		t.Fatalf("derivation failed: %v", err)
 	}
-	if e != nil {
-		t.Fatalf("a published round waiting for checks derived %+v", e)
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("a published round waiting for checks derived %+v, want the reviewer started on its head", e)
 	}
-	if got.State != "checking" || got.Decision != nil || len(got.Rounds) != 1 {
-		t.Fatalf("item is %q with decision %+v and %d rounds, want it waiting in checking", got.State, got.Decision, len(got.Rounds))
+	if e.ExpectedHead != "head" {
+		t.Fatalf("the reviewer was started on %q, want the head the round published", e.ExpectedHead)
+	}
+	if got.Decision != nil || len(got.Rounds) != 1 {
+		t.Fatalf("item has decision %+v and %d rounds, want the reviewer starting on round 1", got.Decision, len(got.Rounds))
 	}
 }
 

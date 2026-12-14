@@ -6,6 +6,7 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/new_work_model.dart';
+import 'package:marshal_app/src/model/setup_model.dart';
 
 /// A transport that answers scripted routes and records what was asked, so a
 /// test pins the routes the model calls without a socket.
@@ -138,7 +139,7 @@ class _Routes {
   /// agent may not join (D4).
   bool isolated = true;
 
-  NewWorkModel model() {
+  NewWorkModel model({HostSetup? setup}) {
     final model = NewWorkModel(
       defaults: NewWorkDefaults.fromProject(
         const ProjectStatus(
@@ -152,6 +153,7 @@ class _Routes {
       issues: issueList,
       recipes: recipeList,
       spawn: spawn,
+      setup: setup,
       // The other workspace a project offers, so a test can move the dialog
       // out of a workspace and start on an external agent.
       options: {
@@ -434,6 +436,58 @@ void main() {
     expect(model.prompt, 'Fix the login redirect');
     expect(model.canStart, isTrue);
     model.dispose();
+  });
+
+  group('a host that cannot run an agent yet', () {
+    const noProvider = HostSetup(
+      host: 'local',
+      reachable: true,
+      hasProject: true,
+    );
+
+    test('blocks Start and names the missing step', () async {
+      final model = _Routes().model(setup: noProvider);
+      await model.load();
+      model.prefill('Fix the login redirect');
+
+      expect(model.startBlocked, isTrue);
+      expect(model.startBlocker, 'Connect a model provider.');
+      expect(model.canStart, isFalse);
+
+      // Nothing was posted: Start refuses before the request.
+      await model.start();
+      expect(model.started, isNull);
+      model.dispose();
+    });
+
+    test('does not block a work item, which checks its own route', () async {
+      final model = _Routes().model(setup: noProvider);
+      await model.load();
+      model.selectKind(NewWorkKind.workItem);
+      model.prefill('Tidy the docs');
+
+      expect(model.startBlocker, isNull);
+      expect(model.startBlocked, isFalse);
+      model.dispose();
+    });
+
+    test('a ready host starts as before', () async {
+      final model = _Routes().model(
+        setup: const HostSetup(
+          host: 'local',
+          reachable: true,
+          providers: {'local'},
+          defaultModel: 'local/qwen3-8b',
+          hasProject: true,
+        ),
+      );
+      await model.load();
+      model.prefill('Fix the login redirect');
+
+      expect(model.startBlocked, isFalse);
+      expect(model.canStart, isTrue);
+      model.dispose();
+    });
   });
 
   test('start posts the request and keeps the new thread', () async {

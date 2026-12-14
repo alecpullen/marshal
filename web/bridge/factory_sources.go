@@ -42,6 +42,10 @@ func factoryCloneSource(s *FactorySource) *FactorySource {
 func factoryStoredDraft(c FactoryCreate) FactoryCreate {
 	c.PlanSource, c.SpecSource = nil, nil
 	c.RefreshSources = false
+	// The submission a draft joins is kept as the item's own ref, which is what
+	// every reader uses; the request's field is not journalled beside it, so a
+	// stale id can never contradict the ref (spec 4 D5).
+	c.SubmissionID = ""
 	return c
 }
 

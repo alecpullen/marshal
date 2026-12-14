@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // MCPClient is one registered MCP consumer.
@@ -86,18 +88,18 @@ type MCPFactoryProjectGrant struct {
 	MergeStanding  *MergeStandingGrant `json:"mergeStanding,omitempty"`
 }
 
-// MergeStandingGrant is the record a standing merge authority is made of
-// (factory-manager design D6, decision 2).
+// MergeStandingGrant is contract.MergeStandingGrant: the bridge's own name for
+// the record a standing merge authority is made of (factory-manager design D6,
+// decision 2). One record type serves both grant shapes, so "standing" cannot
+// mean two different things in the two places it is stored.
 //
 // Standing merge authority is not a flag: it is this record, and a stored
 // `standing` value without one is treated as user_directed. That is what makes
 // "Marshal may merge without asking" something a person had to choose on a
 // surface, even if the file is edited by hand afterwards. GrantedBy names the
-// surface — "studio" or "tui" — and GrantedAt is the bridge's clock.
-type MergeStandingGrant struct {
-	GrantedAt time.Time `json:"grantedAt"`
-	GrantedBy string    `json:"grantedBy"` // studio | tui
-}
+// surface — "studio" or "tui" — and GrantedAt is the bridge's clock as RFC3339
+// text: the form the record travels in through the contract and the wire type.
+type MergeStandingGrant = contract.MergeStandingGrant
 
 // factoryMergeGrantedBy is the set of surfaces that may make a standing merge
 // grant. A record naming anything else is not a grant this bridge made, so a
@@ -115,7 +117,7 @@ func factoryMergeAuthority(authority string, standing *MergeStandingGrant) strin
 	case factoryAuthorityUserDirected:
 		return factoryAuthorityUserDirected
 	case factoryAuthorityStanding:
-		if standing == nil || standing.GrantedAt.IsZero() || !factoryMergeGrantedBy[standing.GrantedBy] {
+		if standing == nil || standing.GrantedAt == "" || !factoryMergeGrantedBy[standing.GrantedBy] {
 			return factoryAuthorityUserDirected
 		}
 		return factoryAuthorityStanding
@@ -174,7 +176,7 @@ func stampMergeStanding(grant, current MCPFactoryProjectGrant, surface string, n
 		grant.MergeStanding = copyMergeStanding(current.MergeStanding)
 		return grant
 	}
-	grant.MergeStanding = &MergeStandingGrant{GrantedAt: now.UTC(), GrantedBy: surface}
+	grant.MergeStanding = &MergeStandingGrant{GrantedAt: now.UTC().Format(time.RFC3339), GrantedBy: surface}
 	return grant
 }
 
@@ -202,7 +204,7 @@ func stampMarshalMergeStanding(incoming, current MarshalFactoryAccess, surface s
 		out.MergeStanding = copyMergeStanding(current.MergeStanding)
 		return out
 	}
-	out.MergeStanding = &MergeStandingGrant{GrantedAt: now.UTC(), GrantedBy: surface}
+	out.MergeStanding = &MergeStandingGrant{GrantedAt: now.UTC().Format(time.RFC3339), GrantedBy: surface}
 	return out
 }
 
@@ -217,49 +219,18 @@ type FactoryGrantState struct {
 	Version   string                 `json:"version"`
 }
 
-// MarshalFactoryAccess is a built-in principal's factory authority, in the
-// shape both the store and the connection status report it. Every field is a
-// pointer because "unset" and an explicit false are different answers: an
-// unset field inherits the layer beneath it, while an explicit false is a
-// denial that stays one until it is reset.
-//
-// The effective default is read-only — read on, every mutation off, no
-// approval authority — and a project default then a session/worker override
-// replace each field they carry. Nothing here is widened by a role: a worker's
-// role and item are recorded, never consulted.
-type MarshalFactoryAccess struct {
-	Read              *bool   `json:"read,omitempty"`
-	CreateDraft       *bool   `json:"createDraft,omitempty"`
-	EditDraft         *bool   `json:"editDraft,omitempty"`
-	AnswerQuestion    *bool   `json:"answerQuestion,omitempty"`
-	ApproveAndQueue   *bool   `json:"approveAndQueue,omitempty"`
-	ApprovalAuthority *string `json:"approvalAuthority,omitempty"` // none, user_directed, standing
-	// Operate is the run controls' capability — retry, stop, reconcile, drop a
-	// need, adopt a head, recover, discard — and OperateAuthority is its own
-	// authority choice, separate from approval's on purpose: a session allowed
-	// to approve work is not thereby allowed to restart or stop what runs
-	// (factory-manager design D4, decision 4). Both are optional, so a stored
-	// access written before them resolves and round trips exactly as it did.
-	Operate          *bool   `json:"operate,omitempty"`
-	OperateAuthority *string `json:"operateAuthority,omitempty"` // none, user_directed, standing
-	// Merge is the business-outcome capability — merging reviewed pull requests,
-	// completing an item and reopening one — with its own authority
-	// (factory-manager design D6). MergeStanding is the record a standing
-	// authority is made of, and it is read only from a layer that also names
-	// MergeAuthority: a layer naming none drops it and takes the one beneath,
-	// and the zero record is what a layer naming a non-standing authority holds.
-	Merge          *bool               `json:"merge,omitempty"`
-	MergeAuthority *string             `json:"mergeAuthority,omitempty"` // none, user_directed, standing
-	MergeStanding  *MergeStandingGrant `json:"mergeStanding,omitempty"`
-}
+// MarshalFactoryAccess is contract.MarshalFactoryAccess: the bridge's own name
+// for the access type stored and reported here. Its merge fields are the
+// business-outcome capability's own authority and the record a standing grant
+// is made of (factory-manager design D6).
+type MarshalFactoryAccess = contract.MarshalFactoryAccess
 
-// authorityFor is the authority this access carries for one capability, read
-// from the field that capability's admission checks: the run controls have
-// their own, and every other capability reads approval's. It is the same
-// choice marshalAccessAllows and grantAllows make, kept here so an operation is
-// journalled under the authority that admitted it rather than under another
-// capability's.
-func (a MarshalFactoryAccess) authorityFor(capability string) *string {
+// marshalAuthorityFor is the authority this access carries for one
+// capability: the run controls' own, merge's own, or approval's for every
+// other. It is the same choice marshalAccessAllows and grantAllows make, kept
+// here so an operation is journalled under the authority that admitted it
+// rather than under another capability's.
+func marshalAuthorityFor(a MarshalFactoryAccess, capability string) *string {
 	switch capability {
 	case factoryCapabilityOperate:
 		return a.OperateAuthority
@@ -269,10 +240,10 @@ func (a MarshalFactoryAccess) authorityFor(capability string) *string {
 	return a.ApprovalAuthority
 }
 
-// clone returns a copy that shares no storage with a. Every field is a
-// pointer, so without it a caller could reach into a stored value through the
-// one it was handed.
-func (a MarshalFactoryAccess) clone() MarshalFactoryAccess {
+// cloneMarshalFactoryAccess returns a copy that shares no storage with a.
+// Every field is a pointer, so without it a caller could reach into a stored
+// value through the one it was handed.
+func cloneMarshalFactoryAccess(a MarshalFactoryAccess) MarshalFactoryAccess {
 	out := a
 	out.Read = copyBool(a.Read)
 	out.CreateDraft = copyBool(a.CreateDraft)
@@ -354,12 +325,12 @@ const marshalStateConnected = "connected"
 
 // marshalFactoryAccessDefault is the effective access of a verified built-in
 // session nothing has been stored for: it may read the project's factory and
-// change nothing.
+// create a draft for a person to review, and may change nothing else.
 func marshalFactoryAccessDefault() MarshalFactoryAccess {
 	none := factoryAuthorityNone
 	return MarshalFactoryAccess{
 		Read:              boolPtr(true),
-		CreateDraft:       boolPtr(false),
+		CreateDraft:       boolPtr(true),
 		EditDraft:         boolPtr(false),
 		AnswerQuestion:    boolPtr(false),
 		ApproveAndQueue:   boolPtr(false),

@@ -519,10 +519,21 @@ class _ShellState extends State<Shell> {
   ///
   /// The screen above hears the change as well: the audit and usage figures it
   /// reads are scoped to the hosts this switcher names (remote-studio F06).
+  ///
+  /// A per-host place that pins a host of its own — the Overview's setup card,
+  /// a composer's "Set up a model" — reads that host ahead of the switcher
+  /// ([_hostPlace]), so choosing another one here moves the place with it.
+  /// Without that the switcher would draw a host the page ignores until the
+  /// person navigated away. A place that pins none keeps reading the scope:
+  /// the switcher narrows what it shows, and does not rewrite the address.
   void _setHost(String? host) {
+    final place = widget.place;
     _leave(() {
       setState(() => _host = host);
       widget.onHostScope?.call(host);
+      if (_perHost.contains(place.kind) && place.host != null) {
+        if (place.host != host) widget.onSelect(place.withHost(host));
+      }
     });
   }
 
@@ -658,7 +669,12 @@ class _ShellState extends State<Shell> {
     // No host is known only while the fleet lists none, and that is a fleet
     // state of its own (§7): the place is drawn as it was before the scope
     // reached it, without a switcher over an empty list.
-    final host = placeHost(widget.hosts, _host);
+    //
+    // A place that names its host reads that host ahead of the switcher: the
+    // Overview's setup card and a composer's "Set up a model" link both name
+    // the host whose provider is missing, and a link into the wrong host's
+    // Connections fixes nothing.
+    final host = placeHost(widget.hosts, widget.place.host ?? _host);
     if (host == null) return null;
     // A builder that answers nothing for this host leaves the place to the
     // content builder, which is what drew it before the scope reached it.
@@ -1697,6 +1713,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           _place.kind != PlaceKind.settings) {
         _beforeSettings = _place;
       }
+      // A place that is built per host reads the host it names, which
+      // `_hostPlace` resolves ahead of the switcher's own choice, so the
+      // Overview's setup card and a "Set up a model" link open the host they
+      // name.
       _place = next;
     });
     _writeAddress(next);
@@ -2571,6 +2591,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     },
     onWorkItem: (host, root, prompt) =>
         _openNewWorkItem(navigation, host, root, prompt),
+    onSetUpModel: (host) => navigation.go(
+      Place(PlaceKind.settings, section: 'connections', host: host),
+    ),
     onOpenDraft: (host, root, draft) => _openNewWorkItem(
       navigation,
       host,
@@ -3284,6 +3307,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             project: project,
             host: host,
             inSheet: true,
+            // A host that cannot run a model is one step from being able to:
+            // the link closes this sheet and opens Connections on the host the
+            // order would start on, which is the one whose provider is missing
+            // — Settings' own first section is Hosts, which fixes nothing here.
+            onSetUpModel: () {
+              Navigator.of(context).maybePop();
+              _go(
+                Place(
+                  PlaceKind.settings,
+                  section: 'connections',
+                  host: composerModel.host,
+                ),
+              );
+            },
             onStarted: (agentId) {
               Navigator.of(context).maybePop();
               final targetHost = composerModel.host;
@@ -3358,6 +3395,7 @@ class _ComposerPlace extends StatefulWidget {
     this.onWorkItem,
     this.onOpenDraft,
     this.onOpenProject,
+    this.onSetUpModel,
   });
 
   final String host;
@@ -3388,6 +3426,11 @@ class _ComposerPlace extends StatefulWidget {
   final Future<void> Function(String host, String project, WorkingDraft draft)?
   onOpenDraft;
   final void Function(String host, String project)? onOpenProject;
+
+  /// Opens the place that finishes what the host still needs — Connections,
+  /// for a model — on the host the composer would start on. Null leaves the
+  /// link off.
+  final void Function(String host)? onSetUpModel;
 
   @override
   State<_ComposerPlace> createState() => _ComposerPlaceState();
@@ -3528,6 +3571,10 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
     onStarted: (agentId) =>
         widget.onStarted?.call(_model.host, _project, agentId),
     onWorkItem: (prompt) => unawaited(_openWorkItem(prompt)),
+    // The host the chips name now, which is the one Start would run on.
+    onSetUpModel: widget.onSetUpModel == null
+        ? null
+        : () => widget.onSetUpModel!(_model.host),
   );
 }
 

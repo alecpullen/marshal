@@ -96,7 +96,7 @@ func factoryApplyMergeCommand(i *FactoryItem, c FactoryCommand, p *factoryPrinci
 func factoryBusinessOutcomeEvent(p *factoryPrincipal, kind, message string, now time.Time) FactoryEvent {
 	if p != nil && p.Authority == factoryAuthorityStanding && p.MergeStanding != nil {
 		message += fmt.Sprintf(" on standing merge authority granted %s via %s",
-			p.MergeStanding.GrantedAt.UTC().Format(time.RFC3339), p.MergeStanding.GrantedBy)
+			p.MergeStanding.GrantedAt, p.MergeStanding.GrantedBy)
 	}
 	return p.event(kind, message, "", now)
 }

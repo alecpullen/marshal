@@ -628,6 +628,11 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // Repositories, credentials and models.
   await r.call('repos', c.repos);
+  await r.call('forgeCapabilities', () => c.forgeCapabilities('repo-1'));
+  await r.call(
+    'statusContexts',
+    () => c.statusContexts('repo-1', branch: 'main'),
+  );
   await r.call(
     'registerRepo',
     () => c.registerRepo(
@@ -755,6 +760,8 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // Sessions and the fleet's own screen.
   await r.call('stack', () => c.stack('session-1'));
+  await r.call('commands', () => c.commands('session-1'));
+  await r.call('runCommand', () => c.runCommand('session-1', 'plan', const []));
   await r.stream('sessionEvents', c.sessionEvents('session-1'));
   await r.call(
     'prompt',

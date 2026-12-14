@@ -944,20 +944,20 @@ StopCopy stopCopyOf(
       );
     case 'forge_retrying':
       return const StopCopy(
-        'GitHub has been unreachable for a while',
-        'The factory keeps trying and carries on by itself when GitHub '
+        'The forge has been unreachable for a while',
+        'The factory keeps trying and carries on by itself when the forge '
             'answers.',
       );
     case 'forge_unreachable':
       return const StopCopy(
-        "GitHub can't be reached",
+        "The forge can't be reached",
         "The factory couldn't read the pull request or its checks.",
       );
     case 'checks_blocked':
       return const StopCopy(
         "The checks can't pass as they are",
         'A required check was cancelled, skipped or timed out, or needs '
-            'approval on GitHub.',
+            'approval on the forge.',
       );
   }
   switch (kind) {

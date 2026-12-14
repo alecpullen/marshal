@@ -164,6 +164,9 @@ const Map<String, String> clientCalls = {
   'fleetEvents':
       'requests only: a fleet event stream needs a turn that emits updates, '
       'and the fixture runs none',
+  'forgeCapabilities':
+      'requests only: a capability report needs a forge the fixture does not '
+      'configure',
   'freezePlan':
       'requests only: the planner was retired by docs/external-agents/',
   'gate': 'live/inspector_test.dart',
@@ -364,6 +367,9 @@ const Map<String, String> clientCalls = {
   'startDrain':
       'requests only: draining needs a staged update pair on the daemon',
   'startEnvironmentBuild': 'requests only: a build needs a container runtime',
+  'statusContexts':
+      'requests only: commit status contexts are read from the forge the '
+      'fixture does not configure',
   'statusLinks': 'live/settings_test.dart',
   'steer': 'live/fleet_test.dart',
   'stepDiffs': 'live/inspector_test.dart',

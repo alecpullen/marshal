@@ -1533,9 +1533,9 @@ void main() {
       expect(copy.explanation, contains('kept in the checkout'));
     });
 
-    test('a forge stop says GitHub', () {
+    test('a forge stop names the forge, not one product', () {
       final copy = stopCopyOf('ci_unavailable', 'forge_unreachable');
-      expect(copy.title, "GitHub can't be reached");
+      expect(copy.title, "The forge can't be reached");
       expect(copy.explanation, contains('pull request'));
     });
 
@@ -1543,7 +1543,7 @@ void main() {
       final copy = stopCopyOf('ci_unavailable', 'forge_retrying');
       expect(
         copy.title,
-        'GitHub has been unreachable for a while',
+        'The forge has been unreachable for a while',
         reason:
             'a stop that clears itself is not the same stop as a dead forge',
       );
@@ -1564,7 +1564,7 @@ void main() {
       final blocked = stopCopyOf('ci_unavailable', 'checks_blocked');
       final unreachable = stopCopyOf('ci_unavailable', 'forge_unreachable');
       expect(blocked.title, "The checks can't pass as they are");
-      expect(unreachable.title, "GitHub can't be reached");
+      expect(unreachable.title, "The forge can't be reached");
       expect(blocked.explanation, isNot(unreachable.explanation));
     });
 

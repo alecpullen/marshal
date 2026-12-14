@@ -856,6 +856,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/secrets/{ref...}", s.putSecret)
 	s.mux.HandleFunc("DELETE /api/secrets/{ref...}", s.deleteSecret)
 	s.discoveryRoutes()
+	s.forgeReportsRoutes()
 	s.previewRoutes()
 	if s.fleet != nil {
 		s.mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {

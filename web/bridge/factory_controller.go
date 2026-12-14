@@ -888,6 +888,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// steps back to draft below, as it does for a need that left ready.
 			restack = false
 			needPending = true
+		case err != nil && view == nil:
+			// A caller with no view — the ready poll, a closed pull request's
+			// observation — cannot look a need up, so every need reads as
+			// missing and the plan fails for that reason alone. That is not the
+			// needs parting: the restack is the scheduler's to plan, with the
+			// journal's view, on its own pass. Nothing is derived here.
+			return i, nil, nil
 		case err != nil:
 			// The needs no longer share a base: that is the person's question,
 			// raised the way the first stack raises it.

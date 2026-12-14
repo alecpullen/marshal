@@ -145,11 +145,18 @@ class ThreadInspector {
     required this.state,
     required this.body,
     required this.start,
+    this.files,
     this.dispose,
   });
 
   final InspectorState state;
   final Widget Function(InspectorTab tab) body;
+
+  /// The file paths this thread's Files tab already knows, for the composer's
+  /// "@" menu: the mention list reads the same model the tab draws, so a file
+  /// a person can see in the inspector is one they can mention. Null on a
+  /// build with no file model, which offers no mentions.
+  final List<String> Function()? files;
 
   /// Starts the reads the tab models own. Called once, when the thread place
   /// opens: a tab that draws what its model holds has nothing to draw until
@@ -3969,6 +3976,9 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
     // else would, and Changes would draw loading forever.
     _inspector?.start();
     _composer = widget.composerFor?.call(widget.thread, _view);
+    // The composer's "@" menu searches the same files this thread's inspector
+    // draws, so a mention is a path the person can see and the agent can open.
+    _composer?.setFiles(_inspector?.files);
     _share = widget.shareFor?.call(widget.thread.host, widget.thread.id);
     // The handoff this thread is the source of: read once here, and its answer
     // is what the transcript's band draws. A thread nothing was handed off from

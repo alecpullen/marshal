@@ -28,6 +28,14 @@ import (
 // their per-document limits.
 const maxBodyBytes = 2 << 20
 
+// maxPromptBodyBytes bounds a prompt body. A prompt may carry attached text
+// files, which the client bounds at 1 MiB of decoded text in all. JSON
+// escaping can enlarge that text several times over — a control byte becomes
+// `\u0000` — so the prompt route's bound has to be well above both the
+// attachment limit and maxBodyBytes: a payload the client was told was valid
+// must not be refused here for the size the wire gave it.
+const maxPromptBodyBytes = 8 << 20
+
 // StartupBarrier holds requests and background work that could interfere with
 // a daemon's recovery until its channel closes. Pass it as a NewServer option;
 // without one, startup is immediate as it always was.
@@ -749,6 +757,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/load", s.loadSession)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.deleteSession)
 	s.mux.HandleFunc("POST /api/sessions/{id}/prompt", s.prompt)
+	// A session's slash commands, relayed from the agent (composer plan 1):
+	// the list a client's menu offers, and one command's run. A command is
+	// refused while a turn runs, the same as in the terminal.
+	s.mux.HandleFunc("GET /api/sessions/{id}/commands", s.sessionCommands)
+	s.mux.HandleFunc("POST /api/sessions/{id}/commands/{name}", s.sessionCommandRun)
 	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.cancel)
 	s.mux.HandleFunc("POST /api/sessions/{id}/steer", s.steer)
 	// The receipt of one admitted send, scoped to its session and its
@@ -865,7 +878,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // writeErr maps bridge errors onto status codes: unknown session →
 // 404, stale permission/question resolve → 410, unsupported stack →
-// 501, a write to an agent whose recovery is still running → 503 with
+// 501, a command the session will not run → 404 or 400 with its own words,
+// a write to an agent whose recovery is still running → 503 with
 // Retry-After, a start the drain refused → 503 with Retry-After and the
 // daemon_draining code, anything else from the child → 502.
 func writeErr(w http.ResponseWriter, err error) {
@@ -878,6 +892,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	var owned ErrSessionOwned
 	var spawnAgent ErrSpawnAgent
 	var sessionRequired ErrSessionRequired
+	var refused ErrCommandRefused
 	switch {
 	case errors.As(err, &sessionRequired):
 		// Two parked requests carry the id, and answering either would be a
@@ -996,6 +1011,28 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrOutsideWorkspace):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, ErrPromptLink), errors.Is(err, ErrPromptLinkDots):
+		// A mentioned file the bridge will not turn into a link: the caller's
+		// own path was wrong, so it is told what a link must be rather than
+		// that the agent failed.
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.As(err, &refused):
+		// A command the session will not run through session/command: a name it
+		// does not hold, a prompt command whose body is the turn, or one only
+		// the terminal runs. The session's own sentence says which and what to
+		// do instead, so the caller reads that rather than
+		// "commands_unsupported", which would say the bridge lacks the feature.
+		// An unknown name is a 404 — the thing it named is not there — and the
+		// rest are the caller's own call to correct, so a 400.
+		body := map[string]string{"error": refused.Message, "code": "command_refused"}
+		if refused.Reason != "" {
+			body["reason"] = refused.Reason
+		}
+		status := http.StatusBadRequest
+		if refused.Reason == commandRefusedUnknown {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, body)
 	case errors.Is(err, ErrWorkspaceNeedsRuntime):
 		// The bridge has no container runtime: a limitation of how it
 		// was started (a host-only daemon), not a gateway fault.
@@ -1761,7 +1798,9 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	// The body is read once, before the busy answer is decided: a caller that
 	// names a request ID may be retrying a send the bridge already holds, and
 	// that is answered from its receipt rather than refused as a second turn.
-	raw, readErr := readBoundedBody(r)
+	// A prompt carries attachments, so it is read with the prompt route's own
+	// larger bound rather than the bridge's default one.
+	raw, readErr := readBoundedBodyLimit(r, maxPromptBodyBytes)
 	var body contract.PromptRequest
 	var decodeErr error
 	if readErr == nil {
@@ -1784,9 +1823,16 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
 			return
 		}
-		text := body.Text
+		// A mentioned file with no representation inside the session's
+		// directory is refused before anything is sent, rather than starting a
+		// turn that fails after the caller was told it had begun.
+		if err := reg.CheckPrompt(sessionID, body); err != nil {
+			writeErr(w, err)
+			return
+		}
+		req := body
 		go func() {
-			if err := reg.Prompt(context.Background(), sessionID, text); err != nil {
+			if _, err := reg.PromptRequest(context.Background(), sessionID, req); err != nil {
 				slog.Default().Warn("webbridge: prompt turn failed", "session", sessionID, "err", err)
 			}
 		}()
@@ -1797,6 +1843,10 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
 		return
 	}
+	if err := reg.CheckPrompt(sessionID, body); err != nil {
+		writeErr(w, err)
+		return
+	}
 	admission, err := s.admitPrompt(reg, sessionID, body)
 	if err != nil {
 		writeSendRefusal(w, err, admission.receipt)
@@ -1805,6 +1855,59 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	// A turn blocks until it ends, so the acknowledgement is the admission and
 	// the dispatch runs on its own goroutine.
 	s.answerSend(w, admission, contract.SendOperationPrompt, true)
+}
+
+// sessionCommands serves GET /api/sessions/{id}/commands: the commands a
+// client may offer for this session, relayed from the agent with the ones only
+// a terminal can run left out (Registry.Commands).
+func (s *Server) sessionCommands(w http.ResponseWriter, r *http.Request) {
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	list, err := reg.Commands(r.Context(), sessionID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+// sessionCommandRun serves POST /api/sessions/{id}/commands/{name}: it runs one
+// command with the words that followed its name and answers what it produced —
+// text, or a panel of rows.
+//
+// The agent refuses a command while a turn is in flight, which is a 409 with
+// the instruction to wait: a client shows that under the composer instead of
+// calling the command broken.
+func (s *Server) sessionCommandRun(w http.ResponseWriter, r *http.Request) {
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var body contract.CommandRun
+	// An empty body is a command with no arguments, which most take.
+	if raw, readErr := readBoundedBody(r); readErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + readErr.Error()})
+		return
+	} else if len(bytes.TrimSpace(raw)) > 0 {
+		if err := decodeInto(raw, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+			return
+		}
+	}
+	result, err := reg.RunCommand(r.Context(), sessionID, r.PathValue("name"), body.Args)
+	if errors.Is(err, ErrCommandBusy) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": commandBusyMessage})
+		return
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 // cancel interrupts the in-flight turn.

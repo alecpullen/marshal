@@ -68,7 +68,8 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 	// exists with nothing to load. Stamping that state advances cacheGen past
 	// the row, and when the vector lands the count and maximum id are unchanged,
 	// so the fast path below would serve the chunk's absence until some later
-	// write moved them.
+	// write moved them. Only the vector write makes a file searchable, so only
+	// it may count as a change.
 	count, maxID, err := s.db.VectorGeneration(s.projectID, model)
 	if err != nil {
 		return nil, err

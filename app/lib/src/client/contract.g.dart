@@ -2667,6 +2667,281 @@ class PutGrantRequest {
   }
 }
 
+/// CommandInfo is one entry GET /api/sessions/{id}/commands lists. Kind is
+/// "headless" (runs through session/command), "prompt" (PromptBody is sent as a
+/// turn's text) or "tui_only"; the bridge does not list the last, so a client
+/// sees it only from an agent that answered before the filter existed.
+class CommandInfo {
+  const CommandInfo({
+    required this.name,
+    required this.description,
+    this.args,
+    this.group,
+    required this.kind,
+    this.hidden,
+    this.tuiOnly,
+    this.hasHandler,
+    this.promptBody,
+  });
+
+  final String name;
+  final String description;
+  final String? args;
+  final String? group;
+  final String kind;
+  final bool? hidden;
+  final bool? tuiOnly;
+  final bool? hasHandler;
+  final String? promptBody;
+
+  factory CommandInfo.fromJson(Map<String, dynamic> json) {
+    return CommandInfo(
+      name: json['name'] as String,
+      description: json['description'] as String,
+      args: json['args'] as String?,
+      group: json['group'] as String?,
+      kind: json['kind'] as String,
+      hidden: json['hidden'] as bool?,
+      tuiOnly: json['tuiOnly'] as bool?,
+      hasHandler: json['hasHandler'] as bool?,
+      promptBody: json['promptBody'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['description'] = description;
+    if (args != null) {
+      json['args'] = args;
+    }
+    if (group != null) {
+      json['group'] = group;
+    }
+    json['kind'] = kind;
+    if (hidden != null) {
+      json['hidden'] = hidden;
+    }
+    if (tuiOnly != null) {
+      json['tuiOnly'] = tuiOnly;
+    }
+    if (hasHandler != null) {
+      json['hasHandler'] = hasHandler;
+    }
+    if (promptBody != null) {
+      json['promptBody'] = promptBody;
+    }
+    return json;
+  }
+}
+
+/// CommandList is GET /api/sessions/{id}/commands' answer: the session's
+/// commands in the agent's order. Commands is never null.
+class CommandList {
+  const CommandList({
+    required this.commands,
+  });
+
+  final List<CommandInfo> commands;
+
+  factory CommandList.fromJson(Map<String, dynamic> json) {
+    return CommandList(
+      commands: _list(
+        json['commands'],
+        (value) => _object(value, CommandInfo.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['commands'] = [
+      for (final value in commands) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// CommandRun is a POST /api/sessions/{id}/commands/{name} body: the words that
+/// follow the command's name, split as the terminal splits them.
+class CommandRun {
+  const CommandRun({
+    this.args,
+  });
+
+  final List<String>? args;
+
+  factory CommandRun.fromJson(Map<String, dynamic> json) {
+    return CommandRun(
+      args: _listOrNull(
+        json['args'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (args != null) {
+      json['args'] = args!;
+    }
+    return json;
+  }
+}
+
+/// CommandResult is a command's output: plain Text for the transcript, or a Doc
+/// the client renders as a panel. AgentGoal, when set, is a user turn the
+/// client submits after rendering Text.
+class CommandResult {
+  const CommandResult({
+    this.text,
+    this.doc,
+    this.agentGoal,
+  });
+
+  final String? text;
+  final WireDoc? doc;
+  final String? agentGoal;
+
+  factory CommandResult.fromJson(Map<String, dynamic> json) {
+    return CommandResult(
+      text: json['text'] as String?,
+      doc: _objectOrNull(
+        json['doc'],
+        WireDoc.fromJson,
+      ),
+      agentGoal: json['agentGoal'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (text != null) {
+      json['text'] = text;
+    }
+    if (doc != null) {
+      json['doc'] = doc!.toJson();
+    }
+    if (agentGoal != null) {
+      json['agentGoal'] = agentGoal;
+    }
+    return json;
+  }
+}
+
+/// WireDoc is a command's structured panel.
+class WireDoc {
+  const WireDoc({
+    this.title,
+    this.fullFrame,
+    this.footer,
+    this.rows,
+  });
+
+  final String? title;
+  final bool? fullFrame;
+  final String? footer;
+  final List<WireRow>? rows;
+
+  factory WireDoc.fromJson(Map<String, dynamic> json) {
+    return WireDoc(
+      title: json['title'] as String?,
+      fullFrame: json['fullFrame'] as bool?,
+      footer: json['footer'] as String?,
+      rows: _listOrNull(
+        json['rows'],
+        (value) => _object(value, WireRow.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (title != null) {
+      json['title'] = title;
+    }
+    if (fullFrame != null) {
+      json['fullFrame'] = fullFrame;
+    }
+    if (footer != null) {
+      json['footer'] = footer;
+    }
+    if (rows != null) {
+      json['rows'] = [
+        for (final value in rows!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// WireRow is one entry in a WireDoc. Exactly one shape applies: a section
+/// header (Header set), an action (ActionID set: Enter runs it through
+/// session/command_action, and ActionLabel is the right cell), a drill-in
+/// (Children set), or a read-only title and detail.
+class WireRow {
+  const WireRow({
+    this.header,
+    this.text,
+    this.detail,
+    this.desc,
+    this.actionLabel,
+    this.actionID,
+    this.children,
+  });
+
+  final String? header;
+  final String? text;
+  final String? detail;
+  final String? desc;
+  final String? actionLabel;
+  final String? actionID;
+  final List<WireRow>? children;
+
+  factory WireRow.fromJson(Map<String, dynamic> json) {
+    return WireRow(
+      header: json['header'] as String?,
+      text: json['text'] as String?,
+      detail: json['detail'] as String?,
+      desc: json['desc'] as String?,
+      actionLabel: json['actionLabel'] as String?,
+      actionID: json['actionId'] as String?,
+      children: _listOrNull(
+        json['children'],
+        (value) => _object(value, WireRow.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (header != null) {
+      json['header'] = header;
+    }
+    if (text != null) {
+      json['text'] = text;
+    }
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    if (desc != null) {
+      json['desc'] = desc;
+    }
+    if (actionLabel != null) {
+      json['actionLabel'] = actionLabel;
+    }
+    if (actionID != null) {
+      json['actionId'] = actionID;
+    }
+    if (children != null) {
+      json['children'] = [
+        for (final value in children!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
 /// Credential is one forge credential as GET /api/credentials answers it
 /// (web/bridge/repos_http.go). It never carries a value: Set says whether the
 /// secret it points at can be read now, and nothing on the wire can write or
@@ -21938,6 +22213,8 @@ class PromptRequest {
   const PromptRequest({
     required this.text,
     this.requestID,
+    this.links,
+    this.attachments,
   });
 
   final String text;
@@ -21951,11 +22228,29 @@ class PromptRequest {
   /// to lose — keeps the behaviour it had: the send is made once, and a
   /// retry is a new one.
   final String? requestID;
+  /// Links are the files the person mentioned in the text. The bridge turns
+  /// each into a resource_link block named by its base name, with a file: URI
+  /// made from the session's own working directory, so a containerized
+  /// agent's path is right. The agent reads nothing behind the link: the
+  /// model opens the file with its own tools.
+  final List<PromptLink>? links;
+  /// Attachments are text files the person attached. Each is sent as a text
+  /// block that begins "Attached file &lt;name&gt;:" with the contents in a fence,
+  /// so the turn carries the file itself rather than a path to it.
+  final List<PromptFile>? attachments;
 
   factory PromptRequest.fromJson(Map<String, dynamic> json) {
     return PromptRequest(
       text: json['text'] as String,
       requestID: json['requestId'] as String?,
+      links: _listOrNull(
+        json['links'],
+        (value) => _object(value, PromptLink.fromJson),
+      ),
+      attachments: _listOrNull(
+        json['attachments'],
+        (value) => _object(value, PromptFile.fromJson),
+      ),
     );
   }
 
@@ -21965,6 +22260,65 @@ class PromptRequest {
     if (requestID != null) {
       json['requestId'] = requestID;
     }
+    if (links != null) {
+      json['links'] = [
+        for (final value in links!) value.toJson(),
+      ];
+    }
+    if (attachments != null) {
+      json['attachments'] = [
+        for (final value in attachments!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// PromptLink is a file the person mentioned, relative to the session's
+/// directory. An absolute path, or one containing "..", is refused before
+/// anything is sent.
+class PromptLink {
+  const PromptLink({
+    required this.path,
+  });
+
+  final String path;
+
+  factory PromptLink.fromJson(Map<String, dynamic> json) {
+    return PromptLink(
+      path: json['path'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['path'] = path;
+    return json;
+  }
+}
+
+/// PromptFile is a text file the person attached: the name to show, and the
+/// UTF-8 contents the client decoded and bounded.
+class PromptFile {
+  const PromptFile({
+    required this.name,
+    required this.text,
+  });
+
+  final String name;
+  final String text;
+
+  factory PromptFile.fromJson(Map<String, dynamic> json) {
+    return PromptFile(
+      name: json['name'] as String,
+      text: json['text'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['text'] = text;
     return json;
   }
 }

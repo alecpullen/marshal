@@ -75,13 +75,11 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	put("b.go", []float32{0, 1})
 	wg.Wait()
 
-	// The new file is visible to a source built after the write. It is not
-	// visible to a cache that stamped the state between the chunk and the
-	// vector write: a vector-only write does not move the generation, which is
-	// the limitation the lexical-search plan records for this cache ("the
-	// vector-only-write case the semantic source's cache cannot see"). Both
-	// production call sites build a source per query, so that cache is cold at
-	// every query.
+	// The new file is visible to a source built after the write, and to a warm
+	// one: the cache keys on the model's vector count as well as the chunk
+	// generation, so a cache stamped between the chunk and the vector write
+	// reloads rather than serving the rows it stamped. See
+	// TestSemanticSourceSeesAVectorOnlyWrite for the warm-cache case itself.
 	rows, err := NewSemanticSource(database, fakeEmbedder{}, pid).vectors()
 	if err != nil {
 		t.Fatalf("vectors: %v", err)

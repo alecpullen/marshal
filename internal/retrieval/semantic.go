@@ -18,6 +18,7 @@ type SemanticSource struct {
 	cache       []db.VectorRow
 	cacheGen    int64  // maxID last loaded
 	cacheN      int    // count last loaded
+	cacheVecs   int    // vectors the model had when the cache was built
 	cacheModel  string // embedder model when cache was built
 	cacheLoaded bool   // true once cache has been populated (even if empty)
 	embedder    embedding.Embedder
@@ -65,13 +66,26 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 
 	model := s.embedder.Model()
 
-	// Full reload on first load or model change.
+	// The chunk generation does not move when vectors are written for chunk ids
+	// that already exist: the indexer writes a file's chunks and then their
+	// vectors, so a reader can stamp the cache between the two writes. How many
+	// vectors the model has is the signal for that second step, and the cache
+	// keys on it too.
+	vecs, err := s.db.CountModelVectors(s.projectID, model)
+	if err != nil {
+		return nil, err
+	}
+
+	// Full reload on first load, on a model change, or when the model's vector
+	// count moves.
 	//
 	// Note: LoadVectorsSince relies on chunks.id being monotonically increasing
 	// (enforced by the chunks table's AUTOINCREMENT primary key), so changed
 	// files always receive IDs greater than the previous max and the incremental
-	// path can safely load only rows with id > cacheGen.
-	if !s.cacheLoaded || model != s.cacheModel {
+	// path can safely load only rows with id > cacheGen. An embedding written for
+	// a chunk id at or below cacheGen is exactly what that rule excludes, so a
+	// vector-only write must take the full path rather than the incremental one.
+	if !s.cacheLoaded || model != s.cacheModel || vecs != s.cacheVecs {
 		rows, err := s.db.LoadVectors(s.projectID, model)
 		if err != nil {
 			return nil, err
@@ -79,6 +93,7 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 		s.cache = rows
 		s.cacheN = count
 		s.cacheGen = maxID
+		s.cacheVecs = vecs
 		s.cacheModel = model
 		s.cacheLoaded = true
 		return s.cacheCopy(), nil
@@ -86,7 +101,8 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 
 	// Fast path: nothing changed. Safe only because chunks.id is monotonic
 	// (AUTOINCREMENT): if count and maxID both match, no inserts or deletes
-	// occurred since the cache was built.
+	// occurred since the cache was built, and a matching vector count rules out
+	// a vector written for a chunk that was already there.
 	if count == s.cacheN && maxID == s.cacheGen {
 		return s.cacheCopy(), nil
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -140,6 +141,14 @@ type FactoryStore struct {
 	items       map[string]FactoryItem
 	requests    map[string]factoryRequestEntry
 	seq         uint64
+	// itemSeq is the last sequence that touched each item, so a cursor read
+	// answers which items changed since without re-reading the journal
+	// (factory-manager design D9). It is derived on replay and on every append,
+	// and nothing new is journalled for it.
+	itemSeq map[string]uint64
+	// lastAt is the bridge time of the record at seq, which is the time a
+	// cursor carries beside the sequence.
+	lastAt      time.Time
 	unavailable bool
 	closed      bool
 	// liveWake and livePending carry committed changes to the host's fleet
@@ -479,7 +488,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 	if e != nil {
 		return nil, e
 	}
-	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor}
+	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, itemSeq: map[string]uint64{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor}
 	if s.rename == nil {
 		s.rename = os.Rename
 	}
@@ -1068,6 +1077,8 @@ func (s *FactoryStore) replayOrdinary(p factoryPayload, offset, length int64) er
 	// The request's own record stays where it is; the index keeps only where.
 	s.requests[p.RequestID] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: offset, Length: length}
 	s.seq = p.Sequence
+	s.itemSeq[p.ItemID] = p.Sequence
+	s.lastAt = p.Item.UpdatedAt
 	s.records++
 	if s.live != nil {
 		s.live[p.ItemID] = length
@@ -1092,6 +1103,7 @@ func (s *FactoryStore) replayCompacted(p factoryPayload, length int64) error {
 		// The base names the sequence the old file reached; the ordinary
 		// records that follow continue one above it.
 		s.seq = p.Sequence
+		s.lastAt = p.Base.WrittenAt
 		s.phase = factoryPhaseSnapshots
 	case factoryKindSnapshot:
 		if s.phase != factoryPhaseSnapshots || p.Base != nil || p.Index != nil ||
@@ -1107,6 +1119,11 @@ func (s *FactoryStore) replayCompacted(p factoryPayload, length int64) error {
 			return ErrFactoryCorrupt
 		}
 		s.items[p.ItemID] = p.Item
+		// A snapshot carries no sequence of its own: compaction wrote it at the
+		// sequence the old file had reached, so that is the last sequence known
+		// to have touched the item. A cursor from before it reports the item
+		// again, which over-reports rather than loses a change.
+		s.itemSeq[p.ItemID] = s.seq
 		if s.live != nil {
 			s.live[p.ItemID] = length
 		}
@@ -1261,6 +1278,73 @@ func (s *FactoryStore) List() []FactoryItem {
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
 	return out
+}
+
+// ChangedSince answers the items whose last write is above seq, in the order the
+// journal recorded them, together with the sequence and bridge time a caller's
+// next cursor is made of (factory-manager design D9).
+//
+// The order is the journal's append order, not a sort over the items: "what
+// changed, oldest first" is the order a person reads a catch-up in, and it is
+// the only order the sequence itself can justify.
+func (s *FactoryStore) ChangedSince(seq uint64) ([]FactoryItem, uint64, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]FactoryItem, 0, len(s.items))
+	for id, i := range s.items {
+		if at := s.itemSeq[id]; at > seq {
+			out = append(out, factoryCopy(i))
+		}
+	}
+	sort.Slice(out, func(a, b int) bool {
+		if as, bs := s.itemSeq[out[a].ID], s.itemSeq[out[b].ID]; as != bs {
+			return as < bs
+		}
+		return out[a].ID < out[b].ID
+	})
+	return out, s.seq, s.lastAt
+}
+
+// factoryCursor is what a changes cursor carries: the sequence the reader has
+// seen up to, and the bridge time of the record at it. It is encoded rather than
+// served as fields so a client cannot read a meaning into it, and one written
+// before a restart still resumes (factory-manager design D9).
+type factoryCursor struct {
+	Seq uint64    `json:"seq"`
+	At  time.Time `json:"at"`
+}
+
+// factoryCursorEncode is the opaque cursor a changes answer carries.
+func factoryCursorEncode(seq uint64, at time.Time) string {
+	if seq == 0 {
+		return ""
+	}
+	raw, e := json.Marshal(factoryCursor{Seq: seq, At: at.UTC()})
+	if e != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// factoryCursorDecode reads a cursor back. A cursor the store did not write —
+// malformed, or from another bridge — is an input error, not a miss: a caller
+// that sent one meant to resume from it.
+func factoryCursorDecode(cursor string) (uint64, time.Time, error) {
+	if strings.TrimSpace(cursor) == "" {
+		return 0, time.Time{}, nil
+	}
+	raw, e := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
+	if e != nil {
+		return 0, time.Time{}, fmt.Errorf("%w: the cursor is not one this bridge wrote", errFactoryInput)
+	}
+	var c factoryCursor
+	if e := json.Unmarshal(raw, &c); e != nil {
+		return 0, time.Time{}, fmt.Errorf("%w: the cursor is not one this bridge wrote", errFactoryInput)
+	}
+	if c.Seq == 0 {
+		return 0, time.Time{}, fmt.Errorf("%w: the cursor names no sequence", errFactoryInput)
+	}
+	return c.Seq, c.At, nil
 }
 
 // factoryHostSettingsFile holds a host's factory settings beside the journal.
@@ -2349,6 +2433,10 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	s.size += int64(len(line))
 	s.records++
 	s.seq = p.Sequence
+	// The sequence and the bridge time a cursor is made of are the record's own:
+	// append order is the only order a cursor can name.
+	s.itemSeq[i.ID] = p.Sequence
+	s.lastAt = i.UpdatedAt
 	s.items[i.ID] = factoryCopy(i)
 	s.requests[request] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: at, Length: int64(len(line))}
 	s.enqueueLive(i.ID, i.Version)

@@ -86,6 +86,11 @@ const (
 	factoryToolActivity   = "factory_activity"
 	factoryToolTranscript = "factory_transcript"
 	factoryToolTimeline   = "factory_timeline"
+	// factoryToolChanges answers what changed since a cursor the conversation
+	// holds, so "what happened while I was away?" needs no re-reading of every
+	// item (factory-manager design D9). It is the one read whose point of view
+	// is the journal's own order rather than an item's.
+	factoryToolChanges = "factory_changes"
 	// The business-outcome tools (factory-manager design D6). Merging a
 	// reviewed set and stating the outcome are the person's decisions, so each
 	// keeps a tool of its own and they share one capability, merge, with its
@@ -267,7 +272,7 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		factoryToolRevisionClaim, factoryToolRevisionAssess, factoryToolBacklogList,
 		factoryToolBacklogAdd, factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank,
 		factoryToolSetEdges, factoryToolDiscard, factoryToolAct, factoryToolStatus, factoryToolHealth,
-		factoryToolActivity, factoryToolTranscript, factoryToolTimeline,
+		factoryToolActivity, factoryToolTranscript, factoryToolTimeline, factoryToolChanges,
 		factoryToolMerge, factoryToolComplete:
 	default:
 		return false
@@ -331,6 +336,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolTranscript(w, r, c, id, args)
 	case factoryToolTimeline:
 		s.factoryToolTimeline(w, r, c, id, args)
+	case factoryToolChanges:
+		s.factoryToolChanges(w, c, id, args)
 	case factoryToolMerge:
 		s.factoryToolMerge(w, r, c, id, args)
 	case factoryToolComplete:
@@ -697,6 +704,118 @@ func factoryToolActivityEntryOf(item FactoryItem, event FactoryEvent) factoryToo
 		entry.DecisionKind = event.Kind
 	}
 	return entry
+}
+
+// factoryChangesReader is a factory service that answers what changed since a
+// journal sequence (factory-manager design D9). A service that keeps no journal
+// is not one, and the changes read says so rather than answering an empty list
+// that would read as "nothing happened".
+type factoryChangesReader interface {
+	ChangedSince(uint64) ([]FactoryItem, uint64, time.Time)
+}
+
+// factoryToolChanges answers what changed since the cursor a conversation holds
+// (factory-manager design D9): the project's items whose last write is above the
+// cursor's sequence, in journal order, each with the state and waiting party it
+// has now and the history entries the cursor has not seen.
+//
+// A call with no cursor changes nothing and answers a cursor, so a first call
+// establishes the point to read from instead of replaying a journal the
+// conversation never saw. Nothing here is proactive: the answer is served when
+// it is asked for, and telling the person that something happened stays with the
+// notifications.
+func (s *Server) factoryToolChanges(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolChangesArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	root, err := s.authorizeToolRoot(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	reader, ok := s.factory.(factoryChangesReader)
+	if !ok {
+		writeFactoryToolResult(w, id, map[string]any{"unavailable": "factory changes are not available"})
+		return
+	}
+	first := strings.TrimSpace(a.Cursor) == ""
+	seq, since, err := factoryCursorDecode(a.Cursor)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	if first {
+		// A first call asks from the end of the journal: every item's last
+		// sequence is at or below it, so the answer carries no changes and the
+		// current sequence is the cursor to read from.
+		seq = ^uint64(0)
+	}
+	items, next, at := reader.ChangedSince(seq)
+
+	changes := make([]factoryToolChange, 0, len(items))
+	for _, item := range items {
+		if item.ProjectRoot != root {
+			continue
+		}
+		// Another repository this principal cannot read is outside the answer,
+		// exactly as factory_status's list is.
+		if err := s.authorizeToolRead(c.ID, a.ProjectID, item.RepoID); err != nil {
+			continue
+		}
+		changes = append(changes, s.factoryToolChangeOf(item, since))
+	}
+	writeFactoryToolResult(w, id, map[string]any{
+		"projectId": a.ProjectID,
+		"cursor":    factoryCursorEncode(next, at),
+		"changes":   changes,
+		"total":     len(changes),
+	})
+}
+
+// factoryToolChangeOf is one changed item: what it is now, and the journal
+// entries it holds that are newer than the cursor's bridge time. The entries
+// are the activity read's own facts, so the two answers cannot describe one
+// entry differently.
+func (s *Server) factoryToolChangeOf(item FactoryItem, since time.Time) factoryToolChange {
+	entries := make([]factoryToolActivityEntry, 0, len(item.History))
+	for n := len(item.History) - 1; n >= 0; n-- {
+		event := item.History[n]
+		if !event.At.After(since) {
+			continue
+		}
+		entries = append(entries, factoryToolActivityEntryOf(item, event))
+	}
+	return factoryToolChange{
+		ItemID: item.ID, Title: item.Title, State: item.State,
+		WaitingOn: s.factoryToolWaitingOn(item), Link: s.factoryToolLink(item.ID),
+		Entries: entries,
+	}
+}
+
+// factoryToolWaitingOn reports who has an item's next move now, through the one
+// rule the served status and the attention read both ask, so a change and a
+// status cannot disagree about who is holding an item.
+func (s *Server) factoryToolWaitingOn(item FactoryItem) string {
+	api, ok := s.factory.(*factoryAPI)
+	if !ok {
+		return ""
+	}
+	waiting, _ := api.controller.factoryWaitingOn(item, time.Now().UTC())
+	return waiting
+}
+
+// factoryToolChange is one item a changes answer reports: what it is now, where
+// it opens, and the entries the cursor had not seen.
+type factoryToolChange struct {
+	ItemID    string `json:"itemId"`
+	Title     string `json:"title"`
+	State     string `json:"state"`
+	WaitingOn string `json:"waitingOn,omitempty"`
+	Link      string `json:"link"`
+	// Entries are newest first, as factory_activity answers them.
+	Entries []factoryToolActivityEntry `json:"entries"`
 }
 
 // factoryToolTranscript answers the tail of the item's worker transcript
@@ -4529,6 +4648,14 @@ type factoryToolTimelineArgs struct {
 	Since     string `json:"since"`
 }
 
+// factoryToolChangesArgs is the argument shape factory_changes takes: the
+// project, and the opaque cursor to resume from. No cursor is a first call,
+// which establishes the point to read from rather than replaying the journal.
+type factoryToolChangesArgs struct {
+	ProjectID string `json:"projectId"`
+	Cursor    string `json:"cursor"`
+}
+
 type factoryToolCreateArgs struct {
 	ProjectID string          `json:"projectId"`
 	RequestID string          `json:"requestId"`
@@ -5448,6 +5575,19 @@ func factoryMCPToolDefinitions() []map[string]any {
 			"inputSchema": readItem(map[string]any{
 				"since": map[string]any{"type": "string", "description": "Start of the window as RFC 3339; default 12 hours ago, at most 3 days ago"},
 			}),
+		},
+		{
+			"name":        factoryToolChanges,
+			"description": "Read what changed since the cursor you last held: the items whose journal entries moved, each with its state, who it waits on now and the entries that are new, plus the cursor to send next time. Call it with no cursor first to establish the point to read from; that call answers no changes. Requires the read capability.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID,
+					"cursor":    map[string]any{"type": "string", "description": "The cursor an earlier call answered; omit on the first call"},
+				},
+				"required":             []string{"projectId"},
+				"additionalProperties": false,
+			},
 		},
 		{
 			"name":        factoryToolCreateDraft,

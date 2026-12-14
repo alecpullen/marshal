@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
 import 'floor_model.dart' show FloorOrderSummary, workerAskReason;
+import 'merge_order.dart' show shortItemID;
 import 'thread_ref.dart';
 import 'work_item_model.dart'
     show
@@ -484,10 +485,13 @@ String _nowLine(
     case FloorWaitGroup.ready:
       final need = _unmergedNeedOf(item);
       if (need == null) return 'Ready to merge';
+      // The need is named by its short id, so the row is the same name the
+      // item's own finish gives it and sorts below it (factory reliability 10).
+      final short = shortItemID(need.itemID);
       final title = titles[need.itemID];
       return title == null
-          ? 'Ready to merge after a need'
-          : 'Ready to merge after ${_lower(title)}';
+          ? 'Ready to merge after $short'
+          : 'Ready to merge after ${_lower(title)} ($short)';
     case FloorWaitGroup.you:
       final decision = item.decision;
       final question = _firstLine(decision?.question ?? '');

@@ -449,6 +449,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onAdoptHead: widget.onAdoptHead,
             onStopWorker: widget.onStopWorker,
             onDeliveryChoice: widget.onDeliveryChoice,
+            onOpenItem: widget.onOpenItem,
             // Stopping from an ask takes the same confirmation the header's
             // menu does: it is destructive either way (§9).
             onStop: widget.onStop == null ? null : () => _confirmStop(context),

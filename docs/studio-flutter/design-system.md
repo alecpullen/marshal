@@ -326,6 +326,15 @@ assessment — are drawn with the kit's existing `AskCard` kinds: the card's
 title and body say what is being decided, and a new kind for each would be a
 kind name that says nothing the title does not.
 
+A ready item whose merge waits on another item's is the same `AskCard`: its
+title says the work merges after that need, its body says the pull request
+moves onto the target branch by itself once that merge lands, and Merge and
+complete is drawn disabled with that sentence as its note (§9). The needs that
+come first sit in the card's `detail` as `Rows`, so each opens its own item,
+and the card's one primary opens the first of them rather than completing work
+that would not be landed. The need's own finish says the other way round, which
+work its merge unblocks.
+
 Added in F6 for the plan run (§10): `Lanes` draws a run's tasks by role, one
 row per task and one column per lane, each cell a status dot and its word. It is
 a grid of facts, not a control: a cell that opens a role's conversation is

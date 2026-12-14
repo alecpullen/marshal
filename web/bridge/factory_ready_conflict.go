@@ -131,6 +131,7 @@ var factoryConflictEvents = map[string]bool{
 	"restack_conflict":           true,
 	factoryEventReadyConflicting: true,
 	factoryEventMergeConflict:    true,
+	factoryEventUpdateConflict:   true,
 }
 
 // factoryConflictStatus reads the item's journal for a conflict the factory
@@ -191,16 +192,16 @@ func factoryCIWaitNoted(i FactoryItem, since time.Time) bool {
 // nothing here is a question for a person, and the item stays where it is.
 //
 // The wait is the checks of the head the item last pushed — a publish, or a
-// restack that published the rebased head — so it is counted from that step and
-// not from an earlier one, which would spend the whole wait before the checks
-// of a head pushed a moment ago could even start.
+// restack or update that published a new head — so it is counted from that step
+// and not from an earlier one, which would spend the whole wait before the
+// checks of a head pushed a moment ago could even start.
 func factoryNoteChecksWait(i *FactoryItem, r FactoryRound, conf FactoryConfig, now time.Time) {
 	if i == nil || conf.CIWaitSeconds <= 0 {
 		return
 	}
 	since := r.StartedAt
 	for n := len(i.Effects) - 1; n >= 0; n-- {
-		if e := i.Effects[n]; e.Kind == "publish" || (e.Kind == "restack" && !factoryRestackRepair(&e) && (e.Outcome == nil || e.Outcome.Error == "")) {
+		if e := i.Effects[n]; e.Kind == "publish" || ((e.Kind == "restack" || e.Kind == "update") && !factoryRestackRepair(&e) && (e.Outcome == nil || e.Outcome.Error == "")) {
 			since = e.CreatedAt
 			break
 		}

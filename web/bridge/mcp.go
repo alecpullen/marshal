@@ -199,7 +199,11 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 			"serverInfo":      map[string]any{"name": "marshal-fleet", "version": "1"},
 		}, nil)
 	case "tools/list":
-		tools := mcpToolDefinitions()
+		// The fleet tools are the same for every caller; the factory tools are
+		// the ones this principal may call on a project, so a read-only session
+		// is not handed descriptions of run controls it would only be refused
+		// (factory-manager design D8).
+		tools := mcpToolDefinitionsFor(principal, s.factoryAuth)
 		// A coordinator conversation is offered its own read tool and nothing
 		// it could mutate with: the list is added only for a verified built-in
 		// session whose daemon-minted session names a coordinated task.

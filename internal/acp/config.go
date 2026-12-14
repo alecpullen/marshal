@@ -637,8 +637,13 @@ func (m *ConfigManager) ProbeProvider(ctx context.Context, params json.RawMessag
 
 // cacheModels records a probe's result in the on-disk discovery cache. A
 // failed write is not a failed probe: the cache is an optimization, and the
-// caller already has the models in hand.
+// caller already has the models in hand. A list carrying a static fallback is
+// not a discovery at all, so it is never cached: writing it would present a
+// guess as a fresh catalog and keep it alive across launches.
 func (m *ConfigManager) cacheModels(name string, pc config.ProviderConfig, models []schema.ModelInfo) {
+	if schema.HasFallback(models) {
+		return
+	}
 	dir := config.DataDir(m.home)
 	cache := modelcache.Load(dir)
 	cache.Providers[name] = modelcache.Entry{

@@ -20,17 +20,7 @@
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="Marshal Studio">
 
-  <!--
-    Uncomment the tag below to lay the app out underneath the parts of the
-    screen that the device obstructs, such as a display cutout, the rounded
-    corners of the screen, or a home indicator.
-
-    Without it, the browser keeps the app clear of them, and `SafeArea` and
-    `MediaQuery.paddingOf` report no padding. With it, the app covers the whole
-    screen, and it is up to the app to keep its own content out of the way,
-    which is what `SafeArea` is for.
-  -->
-  <!-- <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"> -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
@@ -43,16 +33,79 @@
 
   <title>Marshal</title>
   <link rel="manifest" href="manifest.json">
+  <!-- Flutter otherwise discovers the font manifest after engine startup. -->
+  <link rel="preload" href="assets/FontManifest.json" as="fetch" crossorigin>
+  <style>
+    #startup {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      gap: 12px;
+      background: #f7f4ee;
+      color: #5c544c;
+      --accent: #ad3d17;
+      font: 500 14px system-ui, sans-serif;
+    }
+    #startup.dark {
+      background: #0c0d10;
+      color: #9ea4b0;
+      --accent: #f0865e;
+    }
+    #startup svg { color: var(--accent); }
+    #startup button {
+      color: inherit;
+      background: transparent;
+      border: 1px solid;
+      border-radius: 6px;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      #startup svg { animation: pulse 1.2s ease-in-out infinite alternate; }
+      @keyframes pulse { to { opacity: .5; } }
+    }
+  </style>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
+  <div id="startup" role="status">
+    <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+      <rect width="36" height="36" rx="9" fill="currentColor" opacity=".12"/>
+      <path d="M9 26V10l9 11 9-11v16" fill="none" stroke="currentColor"
+            stroke-width="3" stroke-linejoin="round"/>
+    </svg>
+    <span>Loading Marshal Studio…</span>
+    <button hidden type="button">Reload</button>
+  </div>
+  <script>
+    (() => {
+      const startup = document.getElementById('startup');
+      let appearance;
+      try {
+        appearance = localStorage.getItem('marshal:studio:appearance');
+      } catch (_) {
+        // Storage can be unavailable in private browsing.
+      }
+      if (appearance === 'dark' ||
+          (appearance !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) {
+        startup.classList.add('dark');
+      }
 
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
+      // Keep the page recoverable if the engine never presents a frame.
+      const slow = setTimeout(() => {
+        startup.querySelector('span').textContent = 'Studio is taking longer than usual.';
+        const retry = startup.querySelector('button');
+        retry.onclick = () => location.reload();
+        retry.hidden = false;
+      }, 20000);
+      window.addEventListener('flutter-first-frame', () => {
+        clearTimeout(slow);
+        startup.remove();
+      }, {once: true});
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

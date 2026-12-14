@@ -82,6 +82,14 @@ var (
 	// ErrDrainCommit means the transition could not be committed, so it was not
 	// taken. The status reports the phase that is still in force.
 	ErrDrainCommit = errors.New("bridge: drain transition was not committed")
+	// ErrDrainGateClosed means a bridge-run effect was refused because the drain
+	// no longer admits one: either every remaining blocker is bridge-run work
+	// itself, so a stream of it would postpone activation, or the operation has
+	// committed past the point where new work may start.
+	ErrDrainGateClosed = errors.New("bridge: the drain holds admission for bridge-run work")
+	// ErrDrainSuperseding means a supersede asked for a target the operation no
+	// longer takes: it is activating, being withdrawn, or settled.
+	ErrDrainSuperseding = errors.New("bridge: the drain no longer takes another target")
 	// ErrDrainForeignInstance means the mutation names another daemon instance.
 	// One coordinator serves one instance, and a record for another instance is
 	// never this daemon's to advance.
@@ -195,7 +203,18 @@ type drainOwnerAck struct {
 const (
 	drainReserveRoot     = "root"
 	drainReserveTransfer = "transfer"
+	// drainReserveBridge is one bridge-run factory effect: seed, publish,
+	// create_pr, stack or restack. It is a reservation like any other — it holds
+	// activation until its outcome is recorded — but it is also what a waiting
+	// drain admits while something longer holds it, and what tells the
+	// coordinator that only bridge work is left (R6).
+	drainReserveBridge = "bridge"
 )
+
+// bridgeEffectOwnerPrefix names the reservation one bridge-run factory effect
+// takes. It is deliberately not an owner: the effect names itself, so the work
+// is visible before it starts and is released by its own completion.
+const bridgeEffectOwnerPrefix = "effect/"
 
 // drainReservation is one operation the bridge admitted and has not yet
 // accounted for at an owner.
@@ -218,7 +237,9 @@ type drainReservation struct {
 	// Generation is the owner generation in force when the reservation was
 	// taken, or 0 when the owner was not registered yet.
 	Generation uint64
-	// DrainID is the operation in flight when it was taken, empty when none was.
+	// DrainID is the unsettled operation in flight when it was taken, empty when
+	// there was none or the operation had already settled. A settled operation
+	// does not own the work admitted after it, so it is not named here.
 	DrainID string
 	At      time.Time
 }
@@ -301,6 +322,21 @@ type drainCoordinator struct {
 	// ownerSeq hands out owner generations from one sequence, so a generation is
 	// never reused in this process even by a recycled owner.
 	ownerSeq uint64
+	// blockerSince is when each blocker currently holding the operation was first
+	// seen holding it, and longest is the longest hold this operation has known.
+	// Both are this process's clock and this process's memory: a restarted
+	// daemon resumes the last recorded value and starts measuring again, which is
+	// what "a snapshot, not a proof" means for the timing (R8).
+	blockerSince map[string]blockerHold
+	longest      *drainstate.HeldBlocker
+}
+
+// blockerHold is one blocker as the timing sees it: what kind of hold it is, its
+// name for a reader, and when it started holding.
+type blockerHold struct {
+	kind  string
+	name  string
+	since time.Time
 }
 
 // newDrainCoordinator restores one instance's intent from its journal and
@@ -330,6 +366,7 @@ func newDrainCoordinator(cfg drainCoordinatorConfig) (*drainCoordinator, error) 
 		verifyTarget: cfg.VerifyTarget,
 		owners:       map[string]*drainOwner{},
 		reservations: map[string]*drainReservation{},
+		blockerSince: map[string]blockerHold{},
 	}
 	if c.now == nil {
 		c.now = time.Now
@@ -344,6 +381,12 @@ func newDrainCoordinator(cfg drainCoordinatorConfig) (*drainCoordinator, error) 
 		return nil, fmt.Errorf("%w: %w", ErrDrainCommit, err)
 	default:
 		c.rec, c.held = rec, true
+		// The longest hold is a display fact that survives the process that
+		// measured it: a restarted daemon reports what the operation cost before
+		// the restart too, and measures its own holds from now on.
+		if rec.LongestBlocker != nil {
+			c.longest = rec.LongestBlocker
+		}
 	}
 	return c, nil
 }
@@ -637,12 +680,91 @@ func (c *drainCoordinator) applyWithdrawnLocked(drainstate.Record) {
 
 // nextRecordLocked is the committed record prepared for a new phase, with this
 // process generation as its owner and the caller's clock as its time.
+//
+// It is also where the operation's timing is kept current: the blockers are
+// measured as this transition sees them, the longest hold so far travels with the
+// record, and the activating commit is the moment the wait ended (R8).
 func (c *drainCoordinator) nextRecordLocked(phase string) drainstate.Record {
+	now := c.now().UTC()
+	c.trackBlockersLocked(now)
 	next := c.rec
 	next.Phase = phase
 	next.SourceBootID = c.bootID
-	next.UpdatedAt = c.now().UTC()
+	next.UpdatedAt = now
+	next.LongestBlocker = c.longest
+	if phase == drainstate.PhaseActivating && next.ActivatedAt.IsZero() {
+		next.ActivatedAt = now
+	}
 	return next
+}
+
+// currentBlockerHoldsLocked is the set of blockers holding admission right now,
+// keyed as the status lists them, with the kind and name the timing records.
+//
+// It is the same rule blockersLocked applies — an owner that has not sealed or
+// exited holds, and a reservation whose owner is not registered is its own
+// blocker — so the timing measures exactly what the operator sees.
+func (c *drainCoordinator) currentBlockerHoldsLocked() map[string]blockerHold {
+	out := make(map[string]blockerHold, len(c.owners)+len(c.reservations))
+	for _, o := range c.owners {
+		switch o.gate {
+		case drainGateSealed, drainGateExited, drainGateThawed:
+			continue
+		}
+		out[o.id] = blockerHold{kind: drainBlockerOwner, name: o.name}
+	}
+	for _, r := range c.reservations {
+		if _, ok := c.owners[r.Owner]; ok {
+			continue
+		}
+		out[r.ID] = blockerHold{kind: r.Kind, name: "admission reservation"}
+	}
+	return out
+}
+
+// drainBlockerOwner is the kind the timing records for a registered work owner.
+const drainBlockerOwner = "owner"
+
+// trackBlockersLocked updates when each blocker started holding, and remembers
+// the longest hold that has ended.
+//
+// A blocker that is still holding keeps the moment it was first seen; one that
+// stopped holding is settled, and its duration is what the record may report. It
+// is called from every transition and from the status read, which is what keeps
+// the measurement following the work rather than a timer of its own.
+func (c *drainCoordinator) trackBlockersLocked(now time.Time) {
+	current := c.currentBlockerHoldsLocked()
+	for key, hold := range c.blockerSince {
+		if _, ok := current[key]; ok {
+			continue
+		}
+		c.recordHoldLocked(hold, now)
+		delete(c.blockerSince, key)
+	}
+	for key, hold := range current {
+		if seen, ok := c.blockerSince[key]; ok {
+			// The name can change under a blocker — an owner registered with a
+			// later name, say — and the start of the hold is what is kept.
+			seen.kind, seen.name = hold.kind, hold.name
+			c.blockerSince[key] = seen
+			continue
+		}
+		hold.since = now
+		c.blockerSince[key] = hold
+	}
+}
+
+// recordHoldLocked keeps hold as the longest this operation has known, when it
+// is.
+func (c *drainCoordinator) recordHoldLocked(hold blockerHold, now time.Time) {
+	seconds := int64(now.Sub(hold.since) / time.Second)
+	if seconds < 0 {
+		seconds = 0
+	}
+	if c.longest != nil && seconds < c.longest.Seconds {
+		return
+	}
+	c.longest = &drainstate.HeldBlocker{Kind: hold.kind, Name: hold.name, Seconds: seconds}
 }
 
 // Status is the coordinator's projection of the operation for a status line,
@@ -656,15 +778,30 @@ func (c *drainCoordinator) Status() contract.DrainStatus {
 
 // statusLocked is Status for callers that already hold the lock.
 func (c *drainCoordinator) statusLocked() contract.DrainStatus {
+	now := c.now().UTC()
+	// The read is also what settles a hold that has ended, so a status line never
+	// shows a blocker the operation has already got past.
+	c.trackBlockersLocked(now)
 	st := contract.DrainStatus{
 		InstanceID: c.instanceID,
-		ObservedAt: c.now().UTC().UnixMilli(),
+		ObservedAt: now.UnixMilli(),
 	}
 	if c.held {
 		st.OperationID = c.rec.RequestID
 		st.Revision = c.rec.Revision
 		st.Phase = contract.DrainPhase(c.rec.Phase)
 		st.Target = &contract.DrainPair{ID: c.rec.Target.ID, Version: c.rec.Target.Version}
+		if !c.rec.ActivatedAt.IsZero() {
+			st.ActivatedAt = c.rec.ActivatedAt.UTC().UnixMilli()
+		}
+		st.SupersededFrom = c.rec.SupersededFrom
+	}
+	if c.longest != nil {
+		st.LongestBlocker = &contract.DrainBlockerHeld{
+			Kind:    c.longest.Kind,
+			Name:    c.longest.Name,
+			Seconds: c.longest.Seconds,
+		}
 	}
 	st.Blockers = c.blockersLocked()
 	return st
@@ -676,7 +813,42 @@ func (c *drainCoordinator) statusLocked() contract.DrainStatus {
 // It is a snapshot, and it is not an answer to "is anything still running?": an
 // owner that has not answered is a blocker, and an empty list is only reached
 // when every registered owner is sealed or verified gone.
+//
+// A settled phase reports no owner hold: `withdrawn`, `active`, `failed` and
+// `overridden` are outcomes, every decision an owner hold could inform is
+// already taken, and nothing advances a gate once the phase is settled (see
+// fleetDrain.ackLocked) — so an owner left at `installing` under a settled
+// record can never resolve, and reporting it made a healthy daemon claim 76
+// holds it did not have: 75 owners the new incarnation had re-registered after
+// an activation, each listed as still installing its gate.
+//
+// A settled phase still reports every outstanding admission. An admission is
+// work that exists whether or not an operation names it, and under a settled
+// record it is necessarily work admitted after settlement: `busy()` has
+// reopened admission, TryActivate commits `activating` only with no reservation
+// outstanding, a withdrawal releases the ones it held, and a `failed` record
+// arrives from the journal to a process whose account starts empty. `overridden`
+// is the one exception to the ordering — a forced restart settles while the work
+// it was waiting on keeps running — and the reservation it reports is still a
+// real, incomplete admission. Hiding any of them would make "no blockers" a lie
+// for as long as the record is held, which for a settled `failed` is
+// indefinitely. The tag says which operation an admission belongs to (reserve
+// names only an unsettled one), never whether the work is real.
+//
+// No record at all is the other state with nothing to drain, and there the
+// account is the fleet's own in the same way: a reservation this process took
+// and has not completed is admitted work, and it is reported
+// (drain_effects_test.go relies on seeing one).
 func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
+	// Owners are the phantom half of a settled record; reservations are not.
+	settled := c.held && !unsettledDrainPhase(contract.DrainPhase(c.rec.Phase))
+	if settled {
+		// No owner line can resolve once the phase has settled, so only the
+		// admissions are left — and each one is reported on its own line,
+		// whether or not its owner is registered: the owner line it would
+		// otherwise be counted on is not drawn at all.
+		return c.reservationBlockersLocked(false)
+	}
 	out := make([]contract.DrainBlocker, 0, len(c.owners)+len(c.reservations))
 	for _, o := range c.owners {
 		switch o.gate {
@@ -702,9 +874,26 @@ func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
 	// A reservation is visible as its owner's count once that owner is
 	// registered; before then it is its own blocker, because a child being
 	// created is exactly the work that would otherwise be invisible.
+	out = append(out, c.reservationBlockersLocked(true)...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Owner < out[j].Owner })
+	return out
+}
+
+// reservationBlockersLocked is every outstanding admission as its own blocker,
+// sorted by owner id.
+//
+// countedOnOwner says whether a reservation whose owner is registered is left to
+// that owner's line, which is what an unsettled operation does: the owner reports
+// the work in its own counts, and listing the reservation again would double it.
+// When the owner lines are not drawn — a settled phase — nothing else would show
+// the admission, so it is always reported on its own line.
+func (c *drainCoordinator) reservationBlockersLocked(countedOnOwner bool) []contract.DrainBlocker {
+	out := make([]contract.DrainBlocker, 0, len(c.reservations))
 	for _, r := range c.reservations {
-		if _, ok := c.owners[r.Owner]; ok {
-			continue
+		if countedOnOwner {
+			if _, ok := c.owners[r.Owner]; ok {
+				continue
+			}
 		}
 		out = append(out, contract.DrainBlocker{
 			Owner:      r.ID,
@@ -724,6 +913,12 @@ func reservationDetail(r drainReservation) string {
 	switch r.Kind {
 	case drainReserveTransfer:
 		return fmt.Sprintf("a continuation is being transferred from %s to %s", r.Parent, r.Owner)
+	case drainReserveBridge:
+		// A short effect the bridge is running itself. It holds activation only
+		// for its own seconds, and while it is the only thing left the gate
+		// stops admitting more of them.
+		return fmt.Sprintf("the bridge is running %s itself; it holds activation only until its outcome is recorded",
+			strings.TrimPrefix(r.Owner, bridgeEffectOwnerPrefix))
 	default:
 		if r.Owner == "" {
 			return "an admitted operation is being handed to a work owner"
@@ -808,6 +1003,99 @@ func (c *drainCoordinator) Start(instanceID string, target, previous drainstate.
 		return c.statusLocked(), err
 	}
 	return c.statusLocked(), nil
+}
+
+// Supersede replaces the staged pair a waiting operation targets, in one durable
+// commit, without opening admission (R7).
+//
+// A second build staged while a drain waits used to hold at `target_changed`
+// until somebody withdrew and asked again — two drains, two thaws, and a factory
+// that stopped in between. Merging three fixes in a row therefore cost three
+// waits. Superseding is the one transition that retargets the operation that is
+// already waiting.
+//
+// What it does and does not do:
+//
+//   - It is accepted while the operation waits: installing, draining, or held at
+//     target_changed. Once it is activating or settled there is nothing left to
+//     retarget, and the refusal says so.
+//   - The target is replaced in one commit, so the record never holds half of
+//     one pair and half of another. Every gate stays closed across the commit:
+//     nothing thaws, nothing refreezes, and no owner is asked for its gate
+//     again. That is why owner acknowledgements stay valid: a target change does
+//     not change anyone's work.
+//   - The phase is recomputed from the owners rather than carried over, so an
+//     operation held at `target_changed` returns to waiting exactly where it was
+//     — draining when every owner has installed its gate, installing otherwise —
+//     and the hold's reason is cleared.
+//   - The new pair is validated as Start validates it: it must name a pair, and
+//     it must be the pair this instance can launch. A pair that is not the staged
+//     pair on disk is refused rather than recorded, because the process that
+//     comes up has to prove it is running those bytes.
+//
+// It never happens on its own: the daemon cannot tell whether one build descends
+// from another, so only an operator or the deploy helper asks for it
+// (docs/daemon/durable-restart-drain.md, "Operator workflow").
+func (c *drainCoordinator) Supersede(instanceID, drainID string, target drainstate.Pair) (contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
+		return c.statusLocked(), err
+	}
+	if !c.held || c.rec.RequestID != drainID {
+		return c.statusLocked(), fmt.Errorf("%w: no drain %q on this instance", ErrDrainGone, drainID)
+	}
+	switch c.rec.Phase {
+	case drainstate.PhaseInstalling, drainstate.PhaseDraining, drainstate.PhaseTargetChanged:
+	case drainstate.PhaseActivating, drainstate.PhaseActive:
+		return c.statusLocked(), fmt.Errorf("%w: drain %q is under way", ErrDrainActivating, drainID)
+	case drainstate.PhaseWithdrawing:
+		return c.statusLocked(), fmt.Errorf("%w: drain %q is being withdrawn", ErrDrainWithdrawing, drainID)
+	default:
+		return c.statusLocked(), fmt.Errorf("%w: drain %q settled as %q", ErrDrainGone, drainID, c.rec.Phase)
+	}
+	if strings.TrimSpace(target.ID) == "" {
+		return c.statusLocked(), errors.New("bridge: a supersede needs a target pair")
+	}
+	if c.rec.Target.ID == target.ID {
+		// Asking for the pair the operation already targets is the same request
+		// arriving twice: it reports the operation rather than writing another
+		// revision.
+		return c.statusLocked(), nil
+	}
+	// The pair has to be the one this instance staged, for the same reason Start
+	// takes its bytes from the catalog: the readiness report checks the running
+	// executables against the digests the record carries.
+	if c.verifyTarget != nil {
+		if cause := c.verifyTarget(target); cause != nil {
+			return c.statusLocked(), fmt.Errorf("%w: %w", ErrDrainTargetChanged, cause)
+		}
+	}
+	next := c.nextRecordLocked(c.waitingPhaseLocked())
+	next.Target = target
+	next.Error = ""
+	next.LaunchAttempt = false
+	// The pair it was waiting for is recorded as superseded, so the one restart
+	// that installed three fixes can say what it replaced.
+	next.SupersededFrom = append(append([]string(nil), c.rec.SupersededFrom...), c.rec.Target.ID)
+	// No effects: the owners keep the gates they installed and the answers they
+	// gave, because a different pair does not change anyone's work.
+	if err := c.commitLocked(c.rec.Revision, next, nil); err != nil {
+		return c.statusLocked(), err
+	}
+	return c.statusLocked(), nil
+}
+
+// waitingPhaseLocked is the phase a waiting operation belongs in, recomputed from
+// its owners: `draining` once the complete owner set has installed its gate, and
+// `installing` until then. It is what a supersede returns an operation held at
+// target_changed to, so the hold never leaves the operation in a phase its owners
+// have moved past.
+func (c *drainCoordinator) waitingPhaseLocked() string {
+	if c.installedLocked() {
+		return drainstate.PhaseDraining
+	}
+	return drainstate.PhaseInstalling
 }
 
 // Withdraw commits the withdrawal of one operation and thaws every owner.
@@ -924,7 +1212,23 @@ func (c *drainCoordinator) RegisterOwner(instanceID, owner, name, process string
 		c.ownersComplete = false
 	}
 	o.name, o.process, o.generation = name, process, c.ownerSeq
-	o.gate = drainGateInstalling
+	// A registration installs a gate only while an operation is being drained.
+	// Once the record has settled there is nothing to install for: the request
+	// is over, admission is open, and the fleet takes no acknowledgement from a
+	// settled phase at all (fleetDrain.ackLocked), so a gate reset to
+	// "installing" here would never advance again. That is what a running daemon
+	// reported after an activation: every owner the new incarnation
+	// re-registered sat at "installing" for the life of the process, and the
+	// operation claimed holds it did not have. The gate a process that starts
+	// under a settled record holds is open, which is the state the fleet records
+	// for one it reopens (fleetDrain.reopen). A later request resets every owner
+	// to "installing" itself (applyStartLocked), so nothing about the next
+	// operation is lost by leaving it open here.
+	if c.held && unsettledDrainPhase(contract.DrainPhase(c.rec.Phase)) {
+		o.gate = drainGateInstalling
+	} else {
+		o.gate = drainGateThawed
+	}
 	o.running, o.waiting = 0, 0
 	o.detail, o.work = "", nil
 	return o.generation, c.statusLocked(), nil
@@ -1063,6 +1367,91 @@ func (c *drainCoordinator) ReserveTransfer(instanceID, parent, owner string) (dr
 	return c.reserve(instanceID, drainReserveTransfer, parent, owner)
 }
 
+// ReserveBridge admits one bridge-run factory effect — a seed, a publish, a pull
+// request's creation, a stack or a restack — while a longer blocker holds the
+// drain.
+//
+// These are the effects the bridge runs itself, in seconds: a push, a merge, a
+// `gh` call. Holding every one of them for the length of a worker turn stops the
+// whole factory for half an hour, and holding a push also holds the CI run it
+// would start, which is often the longest wait an item has
+// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
+//
+// The rule is one decision under the lock, so it cannot race with activation:
+//
+//   - while any blocker other than a bridge reservation holds the operation — a
+//     worker turn, an agent's work, an owner still installing its gate, or owner
+//     discovery that has not finished — the effect is admitted, and its
+//     reservation holds activation for its own seconds;
+//   - once every remaining blocker is a bridge reservation, it is refused, so a
+//     stream of short effects cannot postpone activation;
+//   - an operation that has committed past waiting (activating, withdrawing)
+//     refuses it as the closed gate always did.
+//
+// It is never the way a worker turn is admitted: a turn goes through
+// ReserveRoot or ReserveTransfer, which the gate refuses as before.
+func (c *drainCoordinator) ReserveBridge(instanceID, owner string) (drainReservation, contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
+		return drainReservation{}, c.statusLocked(), err
+	}
+	if !c.bridgeEffectAdmittedLocked() {
+		return drainReservation{}, c.statusLocked(), fmt.Errorf("%w: %s", ErrDrainGateClosed, owner)
+	}
+	return c.reserveLocked(drainReserveBridge, "", owner)
+}
+
+// bridgeEffectAdmittedLocked is the R6 decision itself: whether one more
+// bridge-run effect may start now.
+func (c *drainCoordinator) bridgeEffectAdmittedLocked() bool {
+	if !c.held {
+		return true
+	}
+	switch c.rec.Phase {
+	case drainstate.PhaseInstalling, drainstate.PhaseDraining, drainstate.PhaseTargetChanged:
+		// The operation is waiting for work, and what it waits for is what
+		// decides: a short effect is admitted only while something longer holds
+		// it.
+		return c.longerHoldLocked()
+	case drainstate.PhaseWithdrawing, drainstate.PhaseActivating:
+		// Past the point where new work may start: the gate is shut for its own
+		// reason, and no shorter blocker makes admitting an effect safe.
+		return false
+	}
+	// Settled: admission is open again, and the ordinary gate decides — which
+	// is also what a daemon with no operation in flight does.
+	return true
+}
+
+// longerHoldLocked reports whether something other than bridge-run work would
+// still hold activation after one more short effect is admitted.
+//
+// An owner that has not sealed its gate is a longer hold — a turn, a watch, a
+// command, or a gate still being installed — and so is owner discovery that has
+// not finished, because that state cannot tell an idle daemon from one it has
+// not looked at. A reservation that is not a bridge reservation is a hold too:
+// an admitted operation that has not reached its owner, or a continuation in
+// flight.
+func (c *drainCoordinator) longerHoldLocked() bool {
+	if !c.ownersComplete {
+		return true
+	}
+	for _, o := range c.owners {
+		switch o.gate {
+		case drainGateSealed, drainGateExited, drainGateThawed:
+		default:
+			return true
+		}
+	}
+	for _, r := range c.reservations {
+		if r.Kind != drainReserveBridge {
+			return true
+		}
+	}
+	return false
+}
+
 // reserve takes one reservation under the lock, and is the only path that adds
 // one.
 func (c *drainCoordinator) reserve(instanceID, kind, parent, owner string) (drainReservation, contract.DrainStatus, error) {
@@ -1071,6 +1460,12 @@ func (c *drainCoordinator) reserve(instanceID, kind, parent, owner string) (drai
 	if err := c.checkInstance(instanceID); err != nil {
 		return drainReservation{}, c.statusLocked(), err
 	}
+	return c.reserveLocked(kind, parent, owner)
+}
+
+// reserveLocked takes one reservation, for callers that already hold the lock
+// and have checked the instance.
+func (c *drainCoordinator) reserveLocked(kind, parent, owner string) (drainReservation, contract.DrainStatus, error) {
 	id := c.newID()
 	if id == "" {
 		return drainReservation{}, c.statusLocked(), errors.New("bridge: a reservation could not be given an identity")
@@ -1079,7 +1474,12 @@ func (c *drainCoordinator) reserve(instanceID, kind, parent, owner string) (drai
 	if o, ok := c.owners[owner]; ok {
 		r.Generation = o.generation
 	}
-	if c.held {
+	// The tag names the operation an admission belongs to, and only an unsettled
+	// one does: a settled record holds no gate open (busy() has reopened
+	// admission), so work taken under it was admitted after that operation
+	// finished and is not its work. Tagging it with the settled request would
+	// report this process's admissions as that operation's leftovers.
+	if c.held && unsettledDrainPhase(contract.DrainPhase(c.rec.Phase)) {
 		r.DrainID = c.rec.RequestID
 	}
 	c.reservations[r.ID] = &r

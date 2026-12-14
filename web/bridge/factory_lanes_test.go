@@ -459,3 +459,117 @@ func TestFactoryFreshItemWaitingForALaneRecordsNothing(t *testing.T) {
 		t.Fatalf("queued item recorded something while waiting: version %d -> %d, base %q", before.Version, after.Version, after.BaseSHA)
 	}
 }
+
+// queueEntryOf is the queue's entry for id, failing the test when the queue
+// leaves the item out.
+func (r *laneRig) queueEntryOf(id string) FactoryQueueEntry {
+	r.t.Helper()
+	for _, e := range r.c.Queue().Items {
+		if e.ItemID == id {
+			return e
+		}
+	}
+	r.t.Fatalf("item %s missing from the queue", id)
+	return FactoryQueueEntry{}
+}
+
+// notAlongside joins id to partner by a not-alongside edge.
+func (r *laneRig) notAlongside(id, partner string) {
+	r.t.Helper()
+	cur := r.get(id)
+	if _, err := r.s.Update(id, "edge", cur.Version, json.RawMessage(`{"edge":true}`), func(dst *FactoryItem) error {
+		dst.NotAlongside = []string{partner}
+		return nil
+	}, r.clock.advance(time.Second)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// TestFactoryStartedItemGatedByPartnerSaysSo is the strix incident of 13
+// December: started items whose next step was a spawn or a resume sat behind a
+// not-alongside partner holding a lane, and the queue said nothing about why.
+// A started item gated that way reports `not_alongside` with the partner named,
+// its waitingOn reads as waiting on another item, and the report clears once
+// the partner gives its lane back.
+func TestFactoryStartedItemGatedByPartnerSaysSo(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		shape func(*FactoryItem)
+		obs   func(time.Time) FactoryObservation
+		step  func(FactoryItem) bool
+	}{
+		{
+			name:  "spawn",
+			shape: scheduleWaitingOnCI,
+			obs:   finishedChecks,
+			step: func(i FactoryItem) bool {
+				for _, e := range i.Effects {
+					if e.Kind == "spawn" && e.WorkerRole == "reviewer" {
+						return true
+					}
+				}
+				return false
+			},
+		},
+		{
+			name:  "resume",
+			shape: scheduleParkedImplementer,
+			obs:   func(time.Time) FactoryObservation { return FactoryObservation{BaseSHA: "base"} },
+			step: func(i FactoryItem) bool {
+				for _, e := range i.Effects {
+					if e.Kind == "resume" {
+						return true
+					}
+				}
+				return false
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newLaneRig(t, 2)
+			partner := r.holder("partner")
+			s := scheduleFixture(t, r.c, r.s, "started", r.clock.advance(time.Minute), tc.shape)
+			r.notAlongside(s.ID, partner.ID)
+			r.f.observation = tc.obs(r.clock.at)
+			r.tick()
+			if tc.step(r.get(s.ID)) {
+				t.Fatalf("started item took its step beside its partner: %+v", r.get(s.ID).Effects)
+			}
+
+			entry := r.queueEntryOf(s.ID)
+			if entry.Lane || entry.Waiting != "not_alongside" || len(entry.On) != 1 || entry.On[0] != partner.ID {
+				t.Fatalf("queue entry = %+v, want not_alongside on %s", entry, partner.ID)
+			}
+			if on, _ := r.c.factoryWaitingOn(r.get(s.ID), r.clock.at); on != contract.FactoryWaitingNeed {
+				t.Fatalf("waitingOn = %q, want %q: the next move is another item's", on, contract.FactoryWaitingNeed)
+			}
+			// The wait is memory, never a lane or a claim on one.
+			if r.c.factoryLaneWanted(r.get(s.ID)) {
+				t.Fatal("a wait for a partner was remembered as a want for a lane")
+			}
+
+			r.release(partner.ID)
+			if entry := r.queueEntryOf(s.ID); entry.Waiting == "not_alongside" {
+				t.Fatalf("queue entry = %+v after the partner let go, want the report cleared", entry)
+			}
+			r.tick()
+			if !tc.step(r.get(s.ID)) {
+				t.Fatalf("started item did not take its step once its partner let go: %+v", r.get(s.ID).Effects)
+			}
+		})
+	}
+}
+
+// TestFactoryStartedItemGatedByLaneCountStillSaysLane: a started item with no
+// partner whose step finds every lane held still reports `lane`, and names no
+// item.
+func TestFactoryStartedItemGatedByLaneCountStillSaysLane(t *testing.T) {
+	r := newLaneRig(t, 1)
+	r.holder("holder")
+	s := r.started("started")
+	r.f.observation = finishedChecks(r.clock.at)
+	r.tick()
+	if entry := r.queueEntryOf(s.ID); entry.Waiting != "lane" || len(entry.On) != 0 {
+		t.Fatalf("queue entry = %+v, want lane naming nothing", entry)
+	}
+}

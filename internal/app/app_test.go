@@ -3010,6 +3010,36 @@ func TestBuildSubagentFactorySeedsChildSessionContext(t *testing.T) {
 	}
 }
 
+func TestSubagentFactoryPinsAskCeilingWhenParentInAsk(t *testing.T) {
+	cfg := config.Default()
+	cfg.Agent.Mode = interaction.ModeAsk
+	parentState := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
+	if got := parentState.InteractionState().Mode; got != interaction.ModeAsk {
+		t.Fatalf("precondition: parent mode = %q, want ask", got)
+	}
+
+	factory, _ := buildSubagentFactory(cfg, parentState, nil, registry.New(), nil, "m", nil, nil, nil, 0, pricing.ModelPricing{})
+	_, childState, err := factory(agent.SubagentRequest{})
+	if err != nil {
+		t.Fatalf("factory: %v", err)
+	}
+	if got := childState.InteractionState().Mode; got != interaction.ModeAsk {
+		t.Fatalf("child mode = %q, want ask", got)
+	}
+
+	// Even if the parent later grants Act + Auto, an Ask-spawned child must
+	// remain read-only for its lifetime.
+	act := interaction.ModeAct
+	auto := true
+	if _, err := parentState.ApplyInteraction(interaction.Patch{Mode: &act, Auto: &auto}); err != nil {
+		t.Fatalf("ApplyInteraction(act+auto): %v", err)
+	}
+	got := childState.InteractionState()
+	if got.Mode != interaction.ModeAsk || got.Auto {
+		t.Fatalf("Ask-spawned child escalated after parent switched to Act+Auto: %+v", got)
+	}
+}
+
 func TestBuildSubagentFactoryCustomAgentSamplingOverrides(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
@@ -4296,7 +4326,7 @@ func TestSubagentChildRegistryKeepsSymbolsTool(t *testing.T) {
 	cfg := config.Default()
 	parentState := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 	reg := registry.New()
-	factory, _ := buildSubagentFactoryWithLock(cfg, parentState, nil, reg, nil, "m", nil, nil, nil, 0, pricing.ModelPricing{}, &swarm.WriteLock{}, native.Options{
+	factory, _ := buildSubagentFactoryWithLock(cfg, parentState, nil, reg, nil, "m", nil, nil, nil, 0, pricing.ModelPricing{}, false, &swarm.WriteLock{}, native.Options{
 		WorkspaceRoot: t.TempDir(),
 		Symbols:       lsp.NewSymbolQuery(nil, nil, 0),
 	}, nil, nil)
@@ -4335,7 +4365,7 @@ func TestSubagentWritesUnderRequestedActor(t *testing.T) {
 	}
 	ft := filetrack.New(database.SQLDB(), "test-session")
 
-	factory, _ := buildSubagentFactoryWithLock(cfg, parentState, nil, parentReg, nil, "m", nil, nil, database, 0, pricing.ModelPricing{}, &swarm.WriteLock{}, native.Options{
+	factory, _ := buildSubagentFactoryWithLock(cfg, parentState, nil, parentReg, nil, "m", nil, nil, database, 0, pricing.ModelPricing{}, false, &swarm.WriteLock{}, native.Options{
 		WorkspaceRoot: root,
 		Config:        cfg,
 		FileTracker:   ft,
@@ -5871,7 +5901,7 @@ func TestAgentRunFallsBackToBuiltinRoleWhenPassedAsAgentName(t *testing.T) {
 	})
 
 	factory, resolver := buildSubagentFactoryWithLock(cfg, parentState, nil, registry.New(), nil,
-		"ollama/default-model", router, nil, nil, 0, pricing.ModelPricing{}, &swarm.WriteLock{},
+		"ollama/default-model", router, nil, nil, 0, pricing.ModelPricing{}, false, &swarm.WriteLock{},
 		native.Options{WorkspaceRoot: root}, nil, nil)
 
 	req := subagentRequestForSharing(parentState)

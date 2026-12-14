@@ -45,12 +45,30 @@ type AuditEvent struct {
 
 // DiskStatus is GET /api/disk's answer: the bytes each part of the state
 // directory takes, and the budget it is held to.
+//
+// It also answers what the factory holds and what the host keeps free for it
+// (multi-host factory design H8): the working trees of items it still controls,
+// the trees of items that have finished and await their retirement, the floor
+// below which no new factory worker starts, and the free space on the state
+// directory's filesystem. FreeKnown is false on a host that cannot measure it,
+// and then the floor holds nothing back.
 type DiskStatus struct {
 	Repos      int64  `json:"repos"`
 	Work       int64  `json:"work"`
 	Total      int64  `json:"total"`
 	MeasuredAt string `json:"measuredAt"`
 	BudgetMB   int64  `json:"budgetMB"`
+	// FactoryLive and FactoryAwaiting are the two halves of the factory's
+	// working trees: the ones a live item still controls, and the ones whose
+	// item has finished and left them for the grace to reclaim.
+	FactoryLive     int64 `json:"factoryLive"`
+	FactoryAwaiting int64 `json:"factoryAwaiting"`
+	// Floor is the free space below which no factory worker starts, and Free is
+	// what the filesystem has now. Both are bytes; Free is meaningful only when
+	// FreeKnown is true.
+	Floor     int64 `json:"floor"`
+	Free      int64 `json:"free"`
+	FreeKnown bool  `json:"freeKnown"`
 }
 
 // PruneResult is POST /api/prune's answer. A partial prune answers the bytes

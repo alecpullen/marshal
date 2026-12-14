@@ -147,6 +147,68 @@ void main() {
     expect(signals.manyHosts, isTrue);
   });
 
+  test('polling only notifies for visible watch or inbox changes', () async {
+    final (:fixture, :inbox, :signals) = await start();
+    serveEmpty(fixture, 'local');
+    final watch = watchJson(
+      agentID: 'a-1',
+      id: 'w-1',
+      lastFiredAt: now
+          .subtract(const Duration(minutes: 4))
+          .millisecondsSinceEpoch,
+    );
+    final draft = draftJson(id: 'd-1');
+    fixture.serve('local', '/api/watches', [watch]);
+    fixture.serve('local', '/api/network/pending', {
+      'pending': [blockJson(agentID: 'a-1')],
+    });
+    fixture.serve('local', '/api/automations/review/drafts', {
+      'drafts': [draft],
+    });
+    await signals.refresh('local');
+
+    var watchChanges = 0;
+    var inboxChanges = 0;
+    signals.addListener(() => watchChanges++);
+    inbox.addListener(() => inboxChanges++);
+
+    // Freshly decoded data and changes outside the projected rows are quiet.
+    fixture.serve('local', '/api/watches', [
+      {...watch, 'lastSample': 'exit 0'},
+    ]);
+    fixture.serve('local', '/api/automations/review/drafts', {
+      'drafts': [
+        {...draft, 'summary': 'revised summary'},
+      ],
+    });
+    await signals.refresh('local');
+    expect(watchChanges, 0);
+    expect(inboxChanges, 0);
+
+    // The same watch still needs a repaint when its displayed age changes.
+    fixture.clock.advance(const Duration(minutes: 1));
+    fixture.serve('local', '/api/automations/review/drafts', {
+      'drafts': [
+        {...draft, 'title': 'Updated review title'},
+      ],
+    });
+    await signals.refresh('local');
+    expect(watchChanges, 1);
+    expect(signals.tripped.single.age, '5m');
+    expect(inboxChanges, 1);
+    expect(
+      inbox.asks.any((ask) => ask.title == 'Updated review title'),
+      isTrue,
+    );
+
+    serveEmpty(fixture, 'local');
+    await signals.refresh('local');
+    expect(watchChanges, 2);
+    expect(inboxChanges, 3);
+    expect(signals.tripped, isEmpty);
+    expect(inbox.asks, isEmpty);
+  });
+
   test('a second host’s blocked request becomes an inbox ask', () async {
     final (:fixture, :inbox, :signals) = await start();
     serveEmpty(fixture, 'local');

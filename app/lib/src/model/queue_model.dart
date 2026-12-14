@@ -38,13 +38,17 @@ class QueueRow {
   /// Whether the item holds a lane now.
   bool get lane => entry.lane;
 
-  /// Why it is waiting — `lane`, `need`, `not_alongside`, `ci` or `person` — or
-  /// null when it is not waiting.
+  /// Why it is waiting — `lane`, `disk`, `need`, `not_alongside`, `provider`,
+  /// `ci` or `person` — or null when it is not waiting.
   ///
   /// The words a screen shows are the screen's (the Floor's queue view says
   /// "Waiting for a lane", "Waiting for *title*"), so the reason travels as
   /// the scheduler names it.
   String? get waiting => entry.waiting;
+
+  /// The request the item's worker agent is parked on when the wait is a
+  /// person's and the item holds no decision, else null.
+  FactoryWorkerAsk? get ask => entry.ask;
 
   /// The title to show, or the id when the store has not read the item.
   String get title {

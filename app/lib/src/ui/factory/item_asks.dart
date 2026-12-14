@@ -47,6 +47,7 @@ class ItemAsks extends StatefulWidget {
     this.onStop,
     this.onAccept,
     this.onAdoptHead,
+    this.onStopWorker,
     this.onDeliveryChoice,
   });
 
@@ -119,6 +120,13 @@ class ItemAsks extends StatefulWidget {
   /// blocked on itself, as the acceptance does.
   final Future<void> Function(String reason)? onAdoptHead;
 
+  /// Stops the runtime of the item's worker and records it stopped: the answer
+  /// to an unknown outcome whose attestation the bridge refuses because a
+  /// runtime is still live (`web/bridge/factory_stop_worker.go`). It names the
+  /// decision the item is blocked on itself, as the adoption does, and a
+  /// refusal is thrown here so the card says it in the bridge's words.
+  final Future<void> Function()? onStopWorker;
+
   /// Says what the continued run does once its delivery pull request merged,
   /// with the person's brief when the choice takes one
   /// (`web/bridge/factory_controller.go`): finish here, keep going in a new
@@ -134,6 +142,14 @@ class ItemAsks extends StatefulWidget {
 /// running, and the work it is doing.
 const workerStoppedLoss =
     'If it is still running, its work and the next attempt will collide.';
+
+/// What the stop-and-confirm says: what ends, what is kept, and what the
+/// factory will not do. A turn that is running is never ended by it.
+const stopWorkerLoss =
+    'The worker’s process ends and the factory records it as stopped. Its '
+    'checkout, its saved session and the item’s record are kept, and the work '
+    'resumes from them when you retry. If the worker is in the middle of a '
+    'turn nothing is stopped.';
 
 class _ItemAsksState extends State<ItemAsks> {
   /// The person's unsaved work: the screen's when it keeps one, so a poll or a
@@ -151,6 +167,13 @@ class _ItemAsksState extends State<ItemAsks> {
 
   /// The ask whose attestation is waiting for the person to confirm it.
   String? _attesting;
+
+  /// The ask whose stop-and-confirm is waiting for the person to confirm it.
+  String? _stopping;
+
+  /// The bridge's refusal of the last stop, in its own words: the worker was
+  /// in the middle of a turn, or the runtime would not confirm it ended.
+  String? _stopError;
 
   /// The bridge's refusal of the last acceptance, in its own words (design
   /// C5). An acceptance is refused on the bridge's own rules — a blocking
@@ -412,6 +435,32 @@ class _ItemAsksState extends State<ItemAsks> {
             onCancel: () => setState(() => _attesting = null),
           ),
         ],
+        if (_stopping == ask.id) ...[
+          const SizedBox(height: Space.s8),
+          ConfirmAction(
+            question: 'Stop the worker and record it stopped?',
+            loss: stopWorkerLoss,
+            confirmLabel: stopWorkerLabel,
+            onConfirm: () => _stopWorker(ask),
+            onCancel: () => setState(() => _stopping = null),
+          ),
+        ],
+        if (_stopError != null &&
+            ask.actions.any((action) => action.label == stopWorkerLabel)) ...[
+          const SizedBox(height: Space.s8),
+          // The bridge's refusal, in its own words, with the one thing that
+          // clears it: deciding again (§7).
+          StateMessage.error(
+            message: _stopError!,
+            retry: StateAction(
+              'Try again',
+              onTap: () => setState(() {
+                _stopError = null;
+                _stopping = ask.id;
+              }),
+            ),
+          ),
+        ],
         if (pending || merging) ...[
           const SizedBox(height: Space.s4),
           Text(
@@ -444,11 +493,30 @@ class _ItemAsksState extends State<ItemAsks> {
   /// have wired, and every other action is the card's own.
   bool _hostCanTake(String label) => switch (label) {
     adoptHeadLabel => widget.onAdoptHead != null,
+    stopWorkerLabel => widget.onStopWorker != null,
     finishHereLabel ||
     newPullRequestLabel ||
     handOverLabel => widget.onDeliveryChoice != null,
     _ => true,
   };
+
+  /// Stops the worker's runtime and records it stopped, once the person
+  /// confirmed what ends and what is kept. A refusal is the bridge's own
+  /// answer — the worker is mid-turn, or its stop could not be confirmed — so
+  /// it is shown beneath the card rather than claimed as done.
+  void _stopWorker(model.Ask ask) {
+    setState(() {
+      _stopping = null;
+      _stopError = null;
+    });
+    _run(ask.id, () async {
+      try {
+        await widget.onStopWorker?.call();
+      } catch (error) {
+        if (mounted) setState(() => _stopError = describeFailure(error));
+      }
+    });
+  }
 
   /// Attests that the worker has stopped, once the person confirmed the loss.
   void _attest(model.Ask ask) {
@@ -839,6 +907,8 @@ class _ItemAsksState extends State<ItemAsks> {
             });
           case workerStoppedLabel:
             setState(() => _attesting = ask.id);
+          case stopWorkerLabel:
+            setState(() => _stopping = ask.id);
           default:
             return;
         }

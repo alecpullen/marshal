@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -713,5 +717,151 @@ func TestStartupServesWhileARestoreIsBlocked(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("run did not return after its context was cancelled with work queued")
+	}
+}
+
+type streamTestBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *streamTestBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *streamTestBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+func streamTestClient(path string) *http.Client {
+	client := socketClient(path)
+	client.Timeout = 0
+	return client
+}
+
+func openFleetEventStream(t *testing.T, client *http.Client, url string) (*http.Response, *bufio.Reader) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get(url)
+		if err != nil {
+			t.Fatalf("GET %s: %v", url, err)
+		}
+		if resp.StatusCode == http.StatusOK {
+			return resp, bufio.NewReader(resp.Body)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("GET %s = %d: %s", url, resp.StatusCode, body)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for the event stream at %s", url)
+	return nil, nil
+}
+
+type streamLineResult struct {
+	line string
+	err  error
+}
+
+func readFleetConnected(t *testing.T, reader *bufio.Reader) {
+	t.Helper()
+	lines := make(chan streamLineResult, 1)
+	go func() {
+		line, err := reader.ReadString('\n')
+		lines <- streamLineResult{line: line, err: err}
+	}()
+	select {
+	case got := <-lines:
+		if got.err != nil {
+			t.Fatalf("read connected comment: %v", got.err)
+		}
+		if got.line != ": connected\n" {
+			t.Fatalf("first SSE line = %q, want %q", got.line, ": connected\n")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the fleet stream's first flush")
+	}
+}
+
+type streamEndResult struct {
+	name string
+	err  error
+}
+
+func TestShutdownEndsOpenStudioEventStreams(t *testing.T) {
+	isolateWebbridgeEnv(t)
+	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
+	socket := localSocketPath(t)
+	web := filepath.Join(filepath.Dir(socket), "web.sock")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stderr streamTestBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{
+			"--socket", socket,
+			"--web-listen", "unix",
+			"--public-url", "http://web",
+			"--egress", "off",
+			"--preview-addr", "off",
+		}, io.Discard, &stderr)
+	}()
+
+	waitForDaemonAt(t, socketClient(socket), "daemon")
+	waitForDaemonAt(t, socketClient(web), "web")
+
+	controlResp, controlReader := openFleetEventStream(t, streamTestClient(socket), "http://daemon/api/events?stream=fleet")
+	defer controlResp.Body.Close()
+	webResp, webReader := openFleetEventStream(t, streamTestClient(web), "http://web/api/events?stream=fleet")
+	defer webResp.Body.Close()
+	readFleetConnected(t, controlReader)
+	readFleetConnected(t, webReader)
+
+	ended := make(chan streamEndResult, 3)
+	go func() {
+		_, err := io.Copy(io.Discard, controlReader)
+		ended <- streamEndResult{name: "control SSE", err: err}
+	}()
+	go func() {
+		_, err := io.Copy(io.Discard, webReader)
+		ended <- streamEndResult{name: "web SSE", err: err}
+	}()
+	go func() {
+		ended <- streamEndResult{name: "run", err: <-done}
+	}()
+
+	cancel()
+	budget := time.NewTimer(4 * time.Second)
+	defer budget.Stop()
+	var controlDone, webDone, runDone bool
+	for count := 0; count < 3; count++ {
+		select {
+		case result := <-ended:
+			switch result.name {
+			case "control SSE":
+				controlDone = true
+			case "web SSE":
+				webDone = true
+			case "run":
+				runDone = true
+			}
+			if result.err != nil && result.err != io.EOF && result.err != io.ErrUnexpectedEOF {
+				t.Fatalf("%s ended with %v", result.name, result.err)
+			}
+		case <-budget.C:
+			t.Fatalf("shutdown did not end both streams within 4s: control=%v web=%v run=%v stderr=%q",
+				controlDone, webDone, runDone, stderr.String())
+		}
+	}
+	if strings.Contains(stderr.String(), "webbridge: HTTP shutdown") {
+		t.Fatalf("graceful HTTP shutdown timed out: %s", stderr.String())
 	}
 }

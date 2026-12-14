@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/relayed_transport.dart';
@@ -61,6 +63,32 @@ void main() {
     // The page holds no credential (one-daemon D13): a forwarded request
     // carries the route's own headers and no token of its own or the host's.
     expect(relay.requests.single.headers, {'If-Match': '"abc123"'});
+  });
+
+  test('a streaming cancellation reaches the relay with its route', () async {
+    final cancelled = Completer<void>();
+    final request = Request(
+      method: 'POST',
+      path: '/api/events',
+      query: {'stream': 'fleet'},
+      body: {'since': 'e-1'},
+      headers: {'If-Match': '"abc123"'},
+      cancelled: cancelled.future,
+    );
+
+    await host(name: 'team/alpha').lines(request).drain<void>();
+
+    final forwarded = relay.requests.single;
+    expect(
+      identical(forwarded.cancelled, cancelled.future),
+      isTrue,
+      reason: 'the same attempt cancellation must reach the relay',
+    );
+    expect(forwarded.path, '/api/hosts/team%2Falpha/api/events');
+    expect(forwarded.method, 'POST');
+    expect(forwarded.query, {'stream': 'fleet'});
+    expect(forwarded.body, {'since': 'e-1'});
+    expect(forwarded.headers, {'If-Match': '"abc123"'});
   });
 
   test('a 503 from the relay is the relay\'s words', () async {

@@ -160,6 +160,15 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 	if _, err := f.runtimeForAgent(w.AgentID); err == nil {
 		return nil
 	}
+	if a.FactoryParked {
+		// The agent record says the worker was given back, which is what the
+		// stop of a worker's runtime writes before the item's own journal
+		// records the park. A parked worker has no runtime by design: bringing
+		// one back here would undo the stop the person asked for, and the
+		// attestation that follows it would be refused again for the runtime it
+		// had just seen go.
+		return nil
+	}
 	child, err := f.newRuntime(a)
 	if err != nil || child == nil {
 		return ErrFactoryUncertain

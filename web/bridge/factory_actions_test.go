@@ -301,7 +301,7 @@ func TestEveryOfferedActionIsAccepted(t *testing.T) {
 // pass, and an adoption is answered from the forge, which no test reaches.
 func applyOfferedAction(item FactoryItem, action string, items factoryItems, now time.Time) error {
 	switch action {
-	case "reconcile", "recover", "adopt_head":
+	case "reconcile", "recover", "stop_worker", "adopt_head":
 		if action == "adopt_head" {
 			// The adoption is applied for real against evidence carrying a head
 			// the journal has not recorded, which is what the forge reports for

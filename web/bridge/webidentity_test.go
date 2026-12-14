@@ -183,9 +183,10 @@ func TestMCPNeverReadsTheProxyIdentityHeader(t *testing.T) {
 	s := &Server{mux: http.NewServeMux()}
 	s.SetWebIdentity(WebIdentity{Network: "unix", Header: header})
 	var got Actor
+	var actorOK bool
 	var sawHeader string
 	s.mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
-		got, _ = ActorFrom(r.Context())
+		got, actorOK = ActorFrom(r.Context())
 		sawHeader = r.Header.Get(header)
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -198,8 +199,11 @@ func TestMCPNeverReadsTheProxyIdentityHeader(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204 (%s)", rec.Code, rec.Body)
 	}
-	if _, ok := ActorFrom(req.Context()); ok {
-		t.Errorf("actor on an /mcp request = present, want none: /mcp reads no proxy header")
+	// The probe reads the context of the request as served: ActorFrom must
+	// report the two-value fact, not merely a zero Kind, so a regression that
+	// stamped "unidentified" on /mcp fails here.
+	if actorOK {
+		t.Errorf("actor on an /mcp request = %+v, want none: /mcp reads no proxy header", got)
 	}
 	if got.Kind != "" {
 		t.Errorf("actor kind on an /mcp request = %q, want empty", got.Kind)

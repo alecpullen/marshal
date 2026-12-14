@@ -5,6 +5,7 @@ import '../client/contract.g.dart';
 import 'age.dart';
 import 'attention.dart';
 import 'inbox_model.dart';
+import 'merge_order.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'provider_words.dart';
@@ -1178,6 +1179,7 @@ bool _retryOffersForm(String kind) => switch (kind) {
 List<Ask> asksOf(
   String host,
   FactoryItem item, {
+  List<FactoryItem> items = const [],
   bool held = false,
   FactoryItemStatus? status,
 }) {
@@ -1391,21 +1393,48 @@ List<Ask> asksOf(
   final open = (completion?.status ?? '') != 'complete';
   if (item.state == 'ready' && open) {
     final activeMerge = activeMergeOf(item);
+    // What the merge waits for, in the bridge's own rule: a pull request based
+    // on a need's branch merges into that branch, so that need's merge comes
+    // first (factoryMergeOrderRefusal, web/bridge/factory_completion_batch.go).
+    final order = mergeOrderOf(item, items: items);
+    final waiting = order.first;
+    // The other way round: what this item's own merge unblocks.
+    final dependents = dependentsOf(item, items: items);
     asks.add(
       Ask(
         host: host,
         id: '${item.id}:completion',
         kind: AskKind.completion,
         thread: thread,
-        title: activeMerge != null
+        title: order.blocked
+            ? 'The work is ready and merges after ${order.names}'
+            : order.retargeting
+            ? 'The pull request is moving onto ${order.targetBranch}'
+            : activeMerge != null
             ? mergeActiveAskTitle
             : stoppedMergeOf(item) == null
             ? 'The work is ready to finish'
             : mergeFailedAskTitle,
-        body: completionDetail(item),
-        actions: const [
-          AskAction(completeLabel, primary: true),
-          AskAction('Merge and complete'),
+        body: [
+          completionDetail(item),
+          if (order.mergeNote != null) order.mergeNote!,
+          if (dependents.isNotEmpty) dependentsNote(dependents),
+        ].join('\n'),
+        actions: [
+          // The merge that comes first is one action away, and it is the
+          // card's one primary: completing without merging would leave the
+          // work unlanded, so completion no longer leads (factory reliability
+          // 10). The item it opens is read off the order by the screen, as the
+          // attention list opens a row.
+          if (waiting != null)
+            AskAction(
+              'Open ${waiting.shortID}',
+              primary: true,
+              kind: AskActionKind.open,
+              note: 'Opens the work item whose merge comes first',
+            ),
+          AskAction(completeLabel, primary: waiting == null),
+          AskAction('Merge and complete', note: order.mergeNote),
           AskAction('Reopen', kind: AskActionKind.reply),
         ],
         since: since,
@@ -2254,6 +2283,7 @@ class WorkItemView {
     required this.proposals,
     this.convergence,
     this.merge,
+    this.mergeOrder = const MergeOrder.none(baseRef: '', targetBranch: ''),
     this.activeMerge,
     this.completionReceipt,
     this.decisionNeedID = '',
@@ -2362,9 +2392,10 @@ class WorkItemView {
       activity: activityOf(item),
       now: nowOf(item, status, now ?? DateTime.now()),
       conflict: conflictOfItem(item),
-      asks: asksOf(host, item, held: held, status: status),
+      asks: asksOf(host, item, items: items, held: held, status: status),
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
+      mergeOrder: mergeOrderOf(item, items: items),
       activeMerge: activeMergeOf(item),
       completionReceipt: completionReceiptOf(item),
       decisionNeedID: item.decision?.needID ?? '',
@@ -2491,6 +2522,12 @@ class WorkItemView {
   /// no open one. A merge with no identity is drawn disabled rather than
   /// offered and refused (F6 decision 5).
   final MergeTarget? merge;
+
+  /// What the item's merge waits for, in the bridge's own order rule: the
+  /// needs whose merges come first, or the retarget the bridge does by itself
+  /// (factory reliability 10). It is [MergeOrder.none] for an item that lands
+  /// on the target branch, which is the ordinary case.
+  final MergeOrder mergeOrder;
 
   /// The merge batch currently running on the bridge, or null when none is
   /// active.

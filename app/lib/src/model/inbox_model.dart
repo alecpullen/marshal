@@ -81,8 +81,9 @@ enum AskActionKind {
   /// answer for each of its questions, so every question is declined.
   decline,
 
-  /// Opens the pull request the ask names. It posts nothing: the screen
-  /// navigates, because a place is not something a model holds.
+  /// Opens the place the ask names: a pull request, or the work item whose
+  /// merge comes first. It posts nothing: the screen navigates, because a
+  /// place is not something a model holds.
   open,
 
   /// Asks a worker again for the same failing check.

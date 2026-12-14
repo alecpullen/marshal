@@ -537,6 +537,9 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// completes, closes or stops corrects the entry that began it
 	// (backlog_reconcile.go).
 	c.SetItemObserver(f.observeFactoryItem)
+	// A worker parked on a request only a person answers is a wait on the
+	// person, which the queue reads from the fleet (factory_worker_ask.go).
+	c.SetWorkerAsk(f.factoryWorkerAsk)
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.

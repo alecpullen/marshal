@@ -684,6 +684,33 @@ class FactoryStore extends ChangeNotifier {
     rethrowConflict: true,
   );
 
+  /// Says what the continued run does once its delivery pull request merged
+  /// (web/bridge/factory_controller.go): finish here, keep going in a new pull
+  /// request, or hand over to a new item, with the person's brief for the
+  /// round or the new item when there is one.
+  ///
+  /// It answers the delivery decision the item is stopped on. The bridge
+  /// refuses a choice the item's state cannot take, so a refusal is its
+  /// answer to the person: it is thrown rather than recorded as
+  /// [conflictWords], because the card and the sheet show the bridge's own
+  /// words and keep the brief to send again.
+  Future<FactoryItem> deliveryChoice(
+    String host,
+    String id,
+    String decisionId,
+    String choice, {
+    String brief = '',
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'delivery_choice',
+      'decisionId': decisionId,
+      'delivery': {'choice': choice, if (brief.isNotEmpty) 'brief': brief},
+    }),
+    rethrowConflict: true,
+  );
+
   /// Reconciles an item whose outcome is not known: the bridge reads what
   /// actually happened rather than trusting what was recorded.
   ///
@@ -708,6 +735,28 @@ class FactoryStore extends ChangeNotifier {
       }),
     );
   }
+
+  /// Stops the runtime of the item's worker and records it as stopped, which
+  /// answers the recovery decision the item is stopped on
+  /// (`web/bridge/factory_stop_worker.go`).
+  ///
+  /// It is the way out of an attestation the bridge refuses because a runtime
+  /// is still live: the factory ends the process itself, keeps the agent record
+  /// and the retained checkout, and then records the attestation. The bridge
+  /// refuses a worker that is in the middle of a turn, and says so; that reason
+  /// is thrown rather than recorded as [conflictWords], because the card shows
+  /// the bridge's own words and offers the action again.
+  Future<FactoryItem> stopWorker(String host, String id, String decisionId) =>
+      command(
+        host,
+        id,
+        _command({
+          'kind': 'stop_worker',
+          'decisionId': decisionId,
+          'reason': 'Stopped from the recovery card',
+        }),
+        rethrowConflict: true,
+      );
 
   /// Proposes a plan revision against the approved one (F6 plan 1, task 5).
   ///

@@ -34,6 +34,9 @@ type factoryCompletionEvidence struct {
 	// Fetched holds the refreshed observation of a linked pull request,
 	// keyed by the node ID the link names. A link missing from it is stale.
 	Fetched map[string]FactoryPR
+	// TargetHead is the target branch's head a new_pr delivery choice read
+	// before the mutation: the base the new round stands on.
+	TargetHead string
 }
 
 // factoryForgeOpener is the forge the completion commands reach through the

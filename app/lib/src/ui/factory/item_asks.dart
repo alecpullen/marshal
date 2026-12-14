@@ -9,6 +9,7 @@ import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import 'adopt_head_sheet.dart';
 import 'convergence_card.dart';
+import 'delivery_choice_sheet.dart';
 import 'recovery_form.dart';
 
 /// What the item waits on a person for, as the cards its thread pins at the
@@ -46,6 +47,8 @@ class ItemAsks extends StatefulWidget {
     this.onStop,
     this.onAccept,
     this.onAdoptHead,
+    this.onStopWorker,
+    this.onDeliveryChoice,
   });
 
   final WorkItemView item;
@@ -117,6 +120,20 @@ class ItemAsks extends StatefulWidget {
   /// blocked on itself, as the acceptance does.
   final Future<void> Function(String reason)? onAdoptHead;
 
+  /// Stops the runtime of the item's worker and records it stopped: the answer
+  /// to an unknown outcome whose attestation the bridge refuses because a
+  /// runtime is still live (`web/bridge/factory_stop_worker.go`). It names the
+  /// decision the item is blocked on itself, as the adoption does, and a
+  /// refusal is thrown here so the card says it in the bridge's words.
+  final Future<void> Function()? onStopWorker;
+
+  /// Says what the continued run does once its delivery pull request merged,
+  /// with the person's brief when the choice takes one
+  /// (`web/bridge/factory_controller.go`): finish here, keep going in a new
+  /// pull request, or hand over to a new item. It names the decision the item
+  /// is blocked on itself, as the adoption does.
+  final Future<void> Function(String choice, String brief)? onDeliveryChoice;
+
   @override
   State<ItemAsks> createState() => _ItemAsksState();
 }
@@ -125,6 +142,14 @@ class ItemAsks extends StatefulWidget {
 /// running, and the work it is doing.
 const workerStoppedLoss =
     'If it is still running, its work and the next attempt will collide.';
+
+/// What the stop-and-confirm says: what ends, what is kept, and what the
+/// factory will not do. A turn that is running is never ended by it.
+const stopWorkerLoss =
+    'The worker’s process ends and the factory records it as stopped. Its '
+    'checkout, its saved session and the item’s record are kept, and the work '
+    'resumes from them when you retry. If the worker is in the middle of a '
+    'turn nothing is stopped.';
 
 class _ItemAsksState extends State<ItemAsks> {
   /// The person's unsaved work: the screen's when it keeps one, so a poll or a
@@ -142,6 +167,13 @@ class _ItemAsksState extends State<ItemAsks> {
 
   /// The ask whose attestation is waiting for the person to confirm it.
   String? _attesting;
+
+  /// The ask whose stop-and-confirm is waiting for the person to confirm it.
+  String? _stopping;
+
+  /// The bridge's refusal of the last stop, in its own words: the worker was
+  /// in the middle of a turn, or the runtime would not confirm it ended.
+  String? _stopError;
 
   /// The bridge's refusal of the last acceptance, in its own words (design
   /// C5). An acceptance is refused on the bridge's own rules — a blocking
@@ -162,6 +194,20 @@ class _ItemAsksState extends State<ItemAsks> {
   /// The reason the person typed for an adoption, kept after a refusal so
   /// deciding again costs no retyping.
   String _adoptReason = '';
+
+  /// The bridge's refusal of a delivery choice, in its own words: a finish
+  /// sent from the card, or a choice the sheet sent whose refusal landed
+  /// after the sheet closed. A sheet still open says its own refusal where
+  /// the person is (§7).
+  String? _deliveryError;
+
+  /// Sends again the delivery choice the bridge last refused, with the brief
+  /// it carried, so deciding again costs no retyping.
+  VoidCallback? _deliveryAgain;
+
+  /// The brief the person typed for a delivery choice, kept after the sheet
+  /// closed so deciding again costs no retyping.
+  String _deliveryBrief = '';
 
   @override
   void initState() {
@@ -194,6 +240,7 @@ class _ItemAsksState extends State<ItemAsks> {
     if (old.item.version != widget.item.version) {
       _acceptError = null;
       _adoptError = null;
+      _deliveryError = null;
       _changing = false;
     }
     _draft.settle(widget.item.version);
@@ -341,6 +388,18 @@ class _ItemAsksState extends State<ItemAsks> {
             ),
           ),
         ],
+        if (_deliveryError != null) ...[
+          const SizedBox(height: Space.s8),
+          // The bridge's refusal of a delivery choice, in its own words, with
+          // the same choice offered again (§7).
+          StateMessage.error(
+            message: _deliveryError!,
+            retry: StateAction(
+              'Try again',
+              onTap: _deliveryAgain ?? () => _finishHere(ask),
+            ),
+          ),
+        ],
         if (ask.kind == model.AskKind.decision) ...[
           const SizedBox(height: Space.s8),
           // At most one decision ask is built from asksOf (it is gated on the
@@ -376,6 +435,32 @@ class _ItemAsksState extends State<ItemAsks> {
             onCancel: () => setState(() => _attesting = null),
           ),
         ],
+        if (_stopping == ask.id) ...[
+          const SizedBox(height: Space.s8),
+          ConfirmAction(
+            question: 'Stop the worker and record it stopped?',
+            loss: stopWorkerLoss,
+            confirmLabel: stopWorkerLabel,
+            onConfirm: () => _stopWorker(ask),
+            onCancel: () => setState(() => _stopping = null),
+          ),
+        ],
+        if (_stopError != null &&
+            ask.actions.any((action) => action.label == stopWorkerLabel)) ...[
+          const SizedBox(height: Space.s8),
+          // The bridge's refusal, in its own words, with the one thing that
+          // clears it: deciding again (§7).
+          StateMessage.error(
+            message: _stopError!,
+            retry: StateAction(
+              'Try again',
+              onTap: () => setState(() {
+                _stopError = null;
+                _stopping = ask.id;
+              }),
+            ),
+          ),
+        ],
         if (pending || merging) ...[
           const SizedBox(height: Space.s4),
           Text(
@@ -402,6 +487,36 @@ class _ItemAsksState extends State<ItemAsks> {
   /// whose head a person may have rebased by hand (factory decision 7).
   static bool _offersAdopt(model.Ask ask) =>
       ask.actions.any((action) => action.label == adoptHeadLabel);
+
+  /// Whether this host can take an action labelled [label]: an adoption and
+  /// the three delivery choices are sent through callbacks the host may not
+  /// have wired, and every other action is the card's own.
+  bool _hostCanTake(String label) => switch (label) {
+    adoptHeadLabel => widget.onAdoptHead != null,
+    stopWorkerLabel => widget.onStopWorker != null,
+    finishHereLabel ||
+    newPullRequestLabel ||
+    handOverLabel => widget.onDeliveryChoice != null,
+    _ => true,
+  };
+
+  /// Stops the worker's runtime and records it stopped, once the person
+  /// confirmed what ends and what is kept. A refusal is the bridge's own
+  /// answer — the worker is mid-turn, or its stop could not be confirmed — so
+  /// it is shown beneath the card rather than claimed as done.
+  void _stopWorker(model.Ask ask) {
+    setState(() {
+      _stopping = null;
+      _stopError = null;
+    });
+    _run(ask.id, () async {
+      try {
+        await widget.onStopWorker?.call();
+      } catch (error) {
+        if (mounted) setState(() => _stopError = describeFailure(error));
+      }
+    });
+  }
 
   /// Attests that the worker has stopped, once the person confirmed the loss.
   void _attest(model.Ask ask) {
@@ -480,12 +595,12 @@ class _ItemAsksState extends State<ItemAsks> {
   /// Every other ask keeps the actions the model built for it, less the ones
   /// this host cannot take.
   List<model.AskAction> _actions(model.Ask ask) {
-    // A host that cannot adopt draws no adoption: a control that would do
-    // nothing is worse than one fewer answer (§7), as with the acceptance.
+    // A host that cannot adopt or cannot answer a delivery choice draws none
+    // of those actions: a control that would do nothing is worse than one
+    // fewer answer (§7), as with the acceptance.
     final offered = [
       for (final action in ask.actions)
-        if (action.label != adoptHeadLabel || widget.onAdoptHead != null)
-          action,
+        if (_hostCanTake(action.label)) action,
     ];
     final convergence = _convergenceOf(ask);
     final actions = convergence == null
@@ -586,6 +701,95 @@ class _ItemAsksState extends State<ItemAsks> {
     });
   }
 
+  /// Ends the run here, the one delivery choice that needs no brief: it is
+  /// sent at once, and a refusal is the bridge's own words beneath the card,
+  /// as a refused adoption's is.
+  Future<void> _finishHere(model.Ask ask) async {
+    final choice = deliveryChoiceOf(finishHereLabel);
+    if (choice == null) return;
+    await _sendFromCard(ask, choice, '');
+  }
+
+  /// Sends a delivery choice from the card as its pending command, and says
+  /// a refusal there in the bridge's words with the same choice offered
+  /// again (§7): finish, which the card sends itself, or the choice the
+  /// sheet sent whose refusal landed after the sheet closed.
+  Future<void> _sendFromCard(model.Ask ask, String choice, String brief) async {
+    await _run(ask.id, () async {
+      setState(() {
+        _deliveryError = null;
+        _deliveryAgain = null;
+      });
+      try {
+        await widget.onDeliveryChoice?.call(choice, brief);
+      } catch (error) {
+        if (!mounted) return;
+        setState(() {
+          _deliveryError = describeFailure(error);
+          _deliveryAgain = () => _sendFromCard(ask, choice, brief);
+        });
+      }
+    });
+  }
+
+  /// Asks for the brief a new pull request or a new item starts with, and
+  /// sends the choice with it (`web/bridge/factory_controller.go`).
+  ///
+  /// The sheet sends the choice itself and stays open until the bridge has
+  /// answered, so the sending is shown there, where the person is; a refusal
+  /// is shown there too, in the bridge's words, with the brief kept.
+  Future<void> _deliveryChoice(
+    BuildContext context,
+    model.Ask ask,
+    String label,
+  ) async {
+    final choice = deliveryChoiceOf(label);
+    if (choice == null || widget.onDeliveryChoice == null) return;
+    if (_draft.isPending(ask.id)) return;
+    await Sheet.show<void>(
+      context,
+      Sheet(
+        title: deliverySheetTitle(label),
+        child: DeliveryChoiceSheet(
+          label: label,
+          brief: _deliveryBrief,
+          onSend: (brief) => _sendDelivery(ask, choice, brief),
+        ),
+      ),
+    );
+  }
+
+  /// Sends a delivery choice as the card's pending command, so the card shows
+  /// `Sending…` until the bridge answers whether or not the sheet that sent
+  /// it is still open. A refusal is thrown for the sheet to say; should the
+  /// sheet have closed by then, the card says it instead, since a refusal
+  /// that shows nowhere reads as a choice taken (§7).
+  Future<void> _sendDelivery(model.Ask ask, String choice, String brief) async {
+    _deliveryBrief = brief;
+    _draft.begin(ask.id);
+    // A new attempt clears what the card said of the last one; a sheet still
+    // open says its own refusal where the person is.
+    if (_deliveryError != null) {
+      setState(() {
+        _deliveryError = null;
+        _deliveryAgain = null;
+      });
+    }
+    try {
+      await widget.onDeliveryChoice?.call(choice, brief);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _deliveryError = describeFailure(error);
+          _deliveryAgain = () => _sendFromCard(ask, choice, brief);
+        });
+      }
+      rethrow;
+    } finally {
+      _draft.end(ask.id);
+    }
+  }
+
   /// Why a decision's answer is drawn disabled: an answer with nothing in it is
   /// not worth a round trip.
   static const _emptyAnswerNote = 'Type your answer first';
@@ -664,6 +868,13 @@ class _ItemAsksState extends State<ItemAsks> {
             unawaited(_accept(context, ask));
           case adoptHeadLabel:
             unawaited(_adoptHead(context, ask));
+          // A delivery choice is finished here at once, or asks for its brief
+          // in the sheet that sends it (web/bridge/factory_controller.go).
+          case finishHereLabel:
+            unawaited(_finishHere(ask));
+          case newPullRequestLabel:
+          case handOverLabel:
+            unawaited(_deliveryChoice(context, ask, action.label));
           // A retry and a wait are one click when the form is not showing:
           // they grant no round, and the note says why the work goes on
           // (factory-legibility D4). When it is showing, its fields are sent.
@@ -696,6 +907,8 @@ class _ItemAsksState extends State<ItemAsks> {
             });
           case workerStoppedLabel:
             setState(() => _attesting = ask.id);
+          case stopWorkerLabel:
+            setState(() => _stopping = ask.id);
           default:
             return;
         }

@@ -220,6 +220,13 @@ type FactoryApproval struct {
 	ImplementerSubagents FactorySubagentSettings `json:"implementerSubagents"`
 	ReviewerSubagents    FactorySubagentSettings `json:"reviewerSubagents"`
 	ApprovedAt           time.Time               `json:"approvedAt"`
+	// RouteOnly marks a revision a set_route command appended: it differs from
+	// the revision before it in its routes alone, so the review, the checks and
+	// the amendment base written against that earlier revision still describe
+	// the approved work. A revision a retry or an amendment appended never
+	// carries it, and an approval written before it existed decodes to false
+	// and keeps its bytes.
+	RouteOnly bool `json:"routeOnly,omitempty"`
 }
 
 // legacyFactoryApproval is the approval object a journal written before
@@ -233,6 +240,7 @@ type legacyFactoryApproval struct {
 	Config       FactoryConfig `json:"config"`
 	EditSnapshot *EditSnapshot `json:"editSnapshot,omitempty"`
 	ApprovedAt   time.Time     `json:"approvedAt"`
+	RouteOnly    bool          `json:"routeOnly,omitempty"`
 }
 
 // MarshalJSON keeps a journal written before subagent settings existed
@@ -256,6 +264,7 @@ func (a FactoryApproval) MarshalJSON() ([]byte, error) {
 			Config:       a.Config,
 			EditSnapshot: a.EditSnapshot,
 			ApprovedAt:   a.ApprovedAt,
+			RouteOnly:    a.RouteOnly,
 		})
 	}
 	// The alias keeps this function off the value's own method set.

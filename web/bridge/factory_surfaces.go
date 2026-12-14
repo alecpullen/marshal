@@ -70,6 +70,9 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	"recover":         {Tool: factoryToolAct},
 	"delivery_choice": {Tool: factoryToolAct},
 	"stop_worker":     {Tool: factoryToolAct},
+	// set_route changes an approved item's routes without a retry, so it
+	// is a run control too, offered wherever the item is not over.
+	"set_route": {Tool: factoryToolAct},
 
 	// The queue's order and its edges. Two commands a person makes about how
 	// work is ordered, each with the tool named for it.

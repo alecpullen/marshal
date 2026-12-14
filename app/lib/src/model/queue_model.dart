@@ -38,8 +38,11 @@ class QueueRow {
   /// Whether the item holds a lane now.
   bool get lane => entry.lane;
 
-  /// Why it is waiting — `lane`, `disk`, `need`, `not_alongside`, `provider`,
-  /// `ci` or `person` — or null when it is not waiting.
+  /// Why it is waiting — `lane`, `disk`, `slot`, `need`, `not_alongside`,
+  /// `provider`, `ci` or `person` — or null when it is not waiting.
+  ///
+  /// `slot` is a step whose lane was free and whose host had no agent slot for
+  /// it: it waits for a worker to finish, not for a person or a lane.
   ///
   /// The words a screen shows are the screen's (the Floor's queue view says
   /// "Waiting for a lane", "Waiting for *title*"), so the reason travels as

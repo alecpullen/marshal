@@ -1,0 +1,218 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart' hide CheckState;
+import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/floor_list_model.dart'
+    show floorFoldedPreference, floorFoldedValue;
+import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/queue_model.dart';
+import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/model/work_item_model.dart' show stopLabel;
+import 'package:marshal_app/src/ui/factory/stop_confirm.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/shell/shell.dart';
+
+import '../../model/support.dart';
+
+/// The Floor's item surface, through the Studio's real wiring: the item a
+/// person opens must carry everything the work item page gives the same item —
+/// its edges and its asks — or the two surfaces disagree about one item.
+///
+/// Lets the Studio's real round trips run: a pump advances the widget-side
+/// futures and the delay gives the in-process bridge its time.
+Future<void> settle(WidgetTester tester) async {
+  for (var i = 0; i < 8; i++) {
+    await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+  }
+  await tester.pump();
+}
+
+void main() {
+  final now = DateTime.utc(2026, 11, 17, 12);
+
+  /// A stop decision on known findings, which is what draws the card that
+  /// offers **Stop**.
+  FactoryDecision stopDecision() => FactoryDecision.fromJson({
+    'id': 'decision-1',
+    'kind': 'not_converging',
+    'question': '',
+    'reason': 'the rounds stopped falling',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T09:40:00Z',
+  });
+
+  /// An item holding that stop, its one round reviewed and its checks passed.
+  FactoryItem stoppedItem() => factoryItem(
+    id: 'wo-a',
+    title: 'Factory reliability 2',
+    state: 'needs_input',
+    project: '/home/u/marshal',
+    approvals: [factoryApproval()],
+    decision: stopDecision(),
+    rounds: [
+      factoryRound(
+        review: factoryReview(
+          findings: [
+            factoryFinding(severity: 'should-fix', title: 'a finding'),
+          ],
+        ),
+        ci: factoryCI(checks: [factoryCheck()]),
+      ),
+    ],
+  );
+
+  /// A draft written against the stopped item, which is what "Needed by"
+  /// names.
+  FactoryItem dependentItem() => factoryItem(
+    id: 'wo-b',
+    title: 'Ship worker rack slots',
+    state: 'queued',
+    project: '/home/u/marshal',
+    needs: ['wo-a'],
+  );
+
+  Future<ModelFixture> pumpStudio(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          factoryItems: [stoppedItem(), dependentItem()],
+        ),
+      ], now: now),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await tester.runAsync(() => factory.refresh('local'));
+    final queue = QueueModel(
+      fixture.registry,
+      factory,
+      host: 'local',
+      now: fixture.clock.now,
+    );
+    addTearDown(queue.dispose);
+    final inbox = InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+      factory: factory,
+    );
+    addTearDown(inbox.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: inbox,
+          factory: factory,
+          queueFor: (_) => queue,
+          readPreference: (key) => switch (key) {
+            floorFoldedPreference => floorFoldedValue(const {
+              'rack': false,
+              'rack:parked': false,
+            }),
+            // Pinned, so the item is the panel these tests read
+            // (floor-attention D6).
+            floorPinnedPreference => 'true',
+            _ => null,
+          },
+          threadStore: (thread) => StackStore.seeded(
+            StackSnapshot(
+              sessionID: thread.id,
+              rev: 0,
+              roots: const [],
+              nodes: const [],
+            ),
+          ),
+        ),
+      ),
+    );
+    await settle(tester);
+    return fixture;
+  }
+
+  testWidgets('the panel names what needs the item, and that row opens it', (
+    tester,
+  ) async {
+    await pumpStudio(tester);
+
+    // "Needed by" is read from the host's items, which the Floor's item view
+    // must be given for the section to exist at all: without them the same
+    // item showed no edges on the Floor and both on its own page.
+    final panel = find.byType(FloorItemView);
+    expect(panel, findsOneWidget);
+    expect(
+      find.descendant(of: panel, matching: find.text('NEEDED BY')),
+      findsOneWidget,
+    );
+    final dependent = find.descendant(
+      of: panel,
+      matching: find.text('Ship worker rack slots'),
+    );
+    expect(dependent, findsOneWidget);
+
+    // Tapping it swaps the panel to that item, which now names this one as a
+    // need: one row per edge, in the same view (D5).
+    await tester.tap(dependent);
+    await settle(tester);
+    final swapped = find.byType(FloorItemView);
+    expect(
+      find.descendant(of: swapped, matching: find.text('NEEDED BY')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: swapped,
+        matching: find.text('Factory reliability 2'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('Stop in the Floor\'s ask asks before it stops anything', (
+    tester,
+  ) async {
+    final fixture = await pumpStudio(tester);
+    final reads = fixture.requests('local').length;
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorItemView),
+        matching: find.text(stopLabel),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    // The sheet the work item page puts in front of the same control, and
+    // nothing sent yet (§9).
+    expect(find.text(stopWorkTitle), findsOneWidget);
+    expect(
+      fixture
+          .requests('local')
+          .skip(reads)
+          .where((request) => request.method == 'POST'),
+      isEmpty,
+    );
+
+    await tester.tap(find.widgetWithText(Btn, stopWorkConfirmLabel));
+    await settle(tester);
+
+    // Confirmed, the stop travels: the item's own command route, once.
+    final posts = fixture
+        .requests('local')
+        .skip(reads)
+        .where((request) => request.method == 'POST')
+        .toList();
+    expect(posts, isNotEmpty);
+    expect(posts.first.uri, contains('wo-a'));
+  });
+}

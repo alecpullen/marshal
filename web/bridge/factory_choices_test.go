@@ -187,6 +187,92 @@ func TestParseFactoryReportCarriesChoicesOnlyForNeedsInput(t *testing.T) {
 	})
 }
 
+// TestParseFactoryReportCarriesPersonOnly pins the flag factory reliability
+// finding 9 adds at the parser: a report that offered an in-scope
+// recommendation and said nothing about who can decide carries no flag, so the
+// factory may take its recommendation, and a report that said only a person
+// can decide carries the flag. It travels with the choices it qualifies: a
+// question with no list has nothing to take, so a flag beside one is not kept.
+func TestParseFactoryReportCarriesPersonOnly(t *testing.T) {
+	question := `{"operationId":"op-1","outcome":"needs_input"` +
+		`,"question":"Should the guard also cover the batch path?","reason":"the plan is silent"`
+
+	t.Run("an in-scope recommendation needs nobody", func(t *testing.T) {
+		text := needsInputReportText(question +
+			`,"choices":[{"label":"Leave the batch path alone","recommended":true},{"label":"Cover it too"}]}`)
+		report, err := ParseFactoryReport(text, "op-1", "implementer", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.PersonOnly {
+			t.Fatal("an offer with an in-scope recommendation was marked person-only")
+		}
+		if len(report.Choices) != 2 || !report.Choices[0].Recommended {
+			t.Fatalf("the recommendation was lost: %+v", report.Choices)
+		}
+	})
+
+	t.Run("a question only a person can decide carries the flag", func(t *testing.T) {
+		text := needsInputReportText(question +
+			`,"personOnly":true` +
+			`,"choices":[{"label":"Leave the batch path alone","recommended":true},{"label":"Cover it too"}]}`)
+		report, err := ParseFactoryReport(text, "op-1", "implementer", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !report.PersonOnly {
+			t.Fatalf("the person-only flag was dropped: %+v", report)
+		}
+	})
+
+	t.Run("a flag with no choices is dropped", func(t *testing.T) {
+		text := needsInputReportText(question + `,"personOnly":true}`)
+		report, err := ParseFactoryReport(text, "op-1", "implementer", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.PersonOnly {
+			t.Fatal("a question with no ways forward was marked person-only")
+		}
+	})
+
+	t.Run("a complete report never carries it", func(t *testing.T) {
+		text := "```json\n" + `{"operationId":"op-1","outcome":"complete","summary":"done","personOnly":true,` +
+			`"narration":{"issue":"i","approach":"a"}}` + "\n```"
+		report, err := ParseFactoryReport(text, "op-1", "implementer", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.PersonOnly {
+			t.Fatal("a completed report carried the person-only flag")
+		}
+	})
+}
+
+// TestFactoryQuestionDecisionCarriesPersonOnly pins that the flag reaches the
+// decision with the choices, because that is where the controller reads it to
+// decide whether it may answer the question itself.
+func TestFactoryQuestionDecisionCarriesPersonOnly(t *testing.T) {
+	now := time.Now().UTC()
+	i := loopItem()
+	e := factoryNext(&i, "implement", "implementer", 1, now)
+	report := &FactoryReport{
+		OperationID: e.ID,
+		Outcome:     "needs_input",
+		Question:    "Which branch should it target?",
+		Reason:      "the plan names two branches",
+		Choices:     []FactoryChoice{{Label: "Release", Recommended: true}, {Label: "Main"}},
+		PersonOnly:  true,
+	}
+	done, err := CompleteFactoryEffect(i, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, Report: report}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Decision == nil || !done.Decision.PersonOnly {
+		t.Fatalf("the decision lost the person-only flag: %+v", done.Decision)
+	}
+}
+
 // TestFactoryQuestionDecisionCarriesChoices pins design C3: the question
 // decision a needs_input report raises carries the choices the report offered.
 func TestFactoryQuestionDecisionCarriesChoices(t *testing.T) {

@@ -200,7 +200,7 @@ func TestFactoryStartupRecoveryBeforeDispatchAndParkedSkip(t *testing.T) {
 	defer fleet.Close()
 	persistQueuedFactoryItem(t, state)
 	effects := &startupEffects{observed: make(chan struct{}, 2), executed: make(chan struct{}, 2)}
-	store, controller, err := openFactory(state, fleet, effects)
+	store, controller, err := openFactory(state, ws, fleet, effects)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func TestStartupFactoryRecoveryFailure(t *testing.T) {
 		persistQueuedFactoryItem(t, state)
 		observationErr := errors.New("observation refused")
 		effects := &startupEffects{observed: make(chan struct{}, 2), executed: make(chan struct{}, 2), observeErr: observationErr}
-		store, controller, err := openFactory(state, fleet, effects)
+		store, controller, err := openFactory(state, ws, fleet, effects)
 		if err != nil {
 			t.Fatal(err)
 		}

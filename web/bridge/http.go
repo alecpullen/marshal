@@ -1209,10 +1209,7 @@ func ValidateProjectRoot(root string) error {
 	if !filepath.IsAbs(root) {
 		return fmt.Errorf("project root %q must be an absolute path", root)
 	}
-	resolved, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		resolved = root
-	}
+	resolved := resolveProjectRoot(root)
 	bases := []string{}
 	if home, err := os.UserHomeDir(); err == nil {
 		if p, err := filepath.EvalSymlinks(home); err == nil {
@@ -1244,6 +1241,43 @@ func ValidateProjectRoot(root string) error {
 		}
 	}
 	return fmt.Errorf("project root %q is outside the trusted-roots allow-list (your home directory, %s, or the bridge's working directory)", root, tmp)
+}
+
+// resolveProjectRoot answers the real path of root, resolving the nearest
+// existing ancestor when root itself is not there yet. A blank project and a
+// clone both name a folder that does not exist when the request arrives, and
+// the bases they are checked against are resolved: comparing an unresolved
+// candidate against a resolved base refuses a new project under any symlinked
+// base — macOS /tmp is /private/tmp, TMPDIR usually sits under the symlinked
+// /var, and a home directory can be a symlink of its own.
+//
+// The components below the ancestor are cleaned before they are rejoined, so a
+// candidate written as <base>/missing/../../elsewhere is resolved as the path
+// it lexically is and the allowlist decides there; a ".." that survives the
+// cleaning is never rejoined. If no ancestor resolves at all, the cleaned path
+// is answered as it was written, which can only refuse (never widen) the
+// allowlist.
+func resolveProjectRoot(root string) string {
+	cleaned := filepath.Clean(root)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
+	}
+	dir, remainder := cleaned, ""
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			// Reached the filesystem root without finding anything that
+			// resolves; keep the path as it was written.
+			return cleaned
+		}
+		remainder = filepath.Join(filepath.Base(dir), remainder)
+		dir = parent
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+		return filepath.Join(resolved, remainder)
+	}
 }
 
 func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {

@@ -575,6 +575,9 @@ type FactoryOutcome struct {
 //   - conflict, need_failed, need_conflict, ci_wait, ci_unavailable and
 //     retarget_unavailable: the item's pull request, its needs, its checks or
 //     its delivery target need a person;
+//   - repeated_failure: the step the factory was about to send failed the same
+//     way three times in a row, so a person either sends it again or stops the
+//     item (journal-size design J3);
 //   - delivery_decision: a continued run's delivery pull request merged and a
 //     person decides what the run does next.
 //

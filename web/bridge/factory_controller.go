@@ -228,6 +228,12 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 				AdditionalRounds: need,
 				At:               at,
 			})
+		case factoryDecisionRepeatedFailure:
+			// A retry of a repeated failure sends the step again and journals the
+			// floor the count starts from (journal-size design J3). Simulate that
+			// on the copy, or the derivation would re-raise the same stop and the
+			// retry would name no step at all.
+			factoryJournalsRepeatedFailureRetry(&cleared, now)
 		}
 	}
 	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)
@@ -604,7 +610,34 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 // and nothing about the step is: the effect must not be prepared, because a
 // prepared lane effect holds a lane (see factoryHoldsLane) and items waiting
 // for one another's phantom lanes would never start.
+//
+// It is also where a step that keeps failing the same way stops (journal-size
+// design J3): the derived step is not sent when the item's last three completed
+// steps are that step, each with the same masked error. The item stops for a
+// person with a repeated_failure decision instead, and the derivation is thrown
+// away with it, so a loop of any kind is interrupted here rather than at the
+// path that happened to be retrying.
 func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind string) bool) (FactoryItem, *FactoryEffect, error) {
+	next, e, err := deriveFactoryEffect(view, item, observed, now, stepGate)
+	if err != nil || e == nil {
+		return next, e, err
+	}
+	count, repeated := factoryRepeatedFailure(item, *e)
+	if !repeated {
+		return next, e, nil
+	}
+	// The step is not sent. The decision is raised on the item as it was before
+	// the derivation, because nothing the derivation learned is worth keeping
+	// while the item waits: the retry derives the step again from fresh
+	// evidence, and the journal never holds a prepared effect for it.
+	stopped := factoryCopy(item)
+	factoryRepeatedFailureDecision(&stopped, *e, count, now)
+	return stopped, nil, nil
+}
+
+// deriveFactoryEffect is the derivation advanceFactoryGated guards: one next
+// effect from the item's durable state and the fresh observation, or none.
+func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind string) bool) (FactoryItem, *FactoryEffect, error) {
 	i := factoryCopy(item)
 	now = now.UTC()
 	if i.State == "queued" && i.BaseSHA == "" {
@@ -5090,8 +5123,16 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			}
 		}
 		attested := factoryLastAttested(*i)
+		// A retry of a step that failed the same way three times sends that step
+		// again, and the count starts from the step it sends (journal-size design
+		// J3): without the floor the same three failures would stop the item on
+		// the very next derivation and the person's retry would do nothing.
+		repeatedFailureRetry := i.Decision.Kind == factoryDecisionRepeatedFailure
 		i.Decision = nil
 		i.State = "repairing"
+		if repeatedFailureRetry {
+			factoryJournalsRepeatedFailureRetry(i, now)
+		}
 		if attested {
 			// The retry resumes the worker the attestation released, which is
 			// the wait a park handed to the person ending: the event the tick

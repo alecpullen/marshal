@@ -8,7 +8,8 @@ import 'package:marshal_app/src/model/marshal_access_model.dart';
 /// conflict kept rather than swallowed.
 void main() {
   /// A model over closures, recording every write it is asked to make.
-  ({MarshalAccessModel model, List<PutMarshalAccessDefaultRequest> writes}) fixture({
+  ({MarshalAccessModel model, List<PutMarshalAccessDefaultRequest> writes})
+  fixture({
     MarshalFactoryAccess? stored,
     bool editable = true,
     String projectId = 'p-1',

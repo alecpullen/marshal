@@ -165,6 +165,12 @@ each difference rather than hiding it in a conditional:
 Forgejo's runner image is tagged by major (`13`, `13.3.0`) like its server image,
 never `latest` — a `latest` reference there fails the pull before anything runs.
 
+The label has to be given where the runner keeps it. `forgejo-runner register
+--labels ubuntu-latest:docker://node:20-bookworm` writes it into `/data/.runner`,
+which the daemon then declares — so the label survives the `register`/`daemon`
+split, and a runner started without it queues the suite's `runs-on:
+ubuntu-latest` job forever rather than failing.
+
 What the suite always covers, runner or not: a failed commit status carries the
 status's own evidence — its description and its link — which is the degradation
 F2 asks for on an instance whose Actions API is absent.

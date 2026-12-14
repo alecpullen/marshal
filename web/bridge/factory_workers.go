@@ -360,7 +360,7 @@ func factoryPreviousReviewHead(item FactoryItem, effect FactoryEffect) string {
 	}
 	for n := len(item.Rounds) - 1; n >= 0; n-- {
 		r := item.Rounds[n]
-		if r.Review == nil || r.Review.Outcome != "complete" || r.ApprovalRevision != revision {
+		if r.Review == nil || r.Review.Outcome != "complete" || !factoryRevisionsAlike(item, r.ApprovalRevision, revision) {
 			continue
 		}
 		if head := r.Review.HeadSHA; head != "" {

@@ -636,6 +636,83 @@ For this slice:
   the named route wholesale (D3), but the studio does not offer an editor
   for overrides.
 
+## 11. Changing a route without a retry: `set_route`
+
+A retry changes a route only for an item that is waiting on a decision. When an
+operator changes a project's factory defaults, or withdraws a model — a
+subscription that ran out, a provider that is down — the items that are not
+waiting (queued, preparing, implementing, reviewing, checking, repairing,
+recovering, ready) keep the routes their approvals froze, and there was no way
+to move them. `set_route` is that way.
+
+**Decided — D13.** The command is a factory command of kind `set_route`. It
+carries the same routing fields a route-only retry carries — implementer,
+reviewer and follow-up reviewer — with the same meaning: an absent field leaves
+that route as it is, a present field replaces it wholesale, and a null is
+invalid input. It carries no decision, no rounds and no replacement. The reason
+is optional and is appended to the `route_changed` event, which carries the
+principal's provenance when an MCP client or a built-in session sent it.
+
+**Decided — D14.** It appends a route-only approval revision exactly as a
+route-only retry does, through the same function: the plan, specification,
+digest, edit selection and frozen subagent settings are carried over verbatim,
+a revision is appended only when a route differs from the latest approval's,
+and the change is journalled as a `route_changed` event. Stating the routes
+already in force changes nothing and is not an error. The one difference is that
+the revision is marked route-only (`routeOnly` on the approval), which a
+retry's is not.
+
+**Decided — D15.** It is admitted for every approved item the factory may still
+start a worker for. It is refused, with the reason, for a draft (its routes are
+the draft's to edit), for an item that is stopping, stopped, closed or
+discarded, for an item with no approval, and while an authorized plan amendment
+waits for its safe boundary — the same guard, with the same kind of reason, a
+retry that moves a route meets. It does not need the item to be waiting on a
+decision, does not clear one the item is waiting on, does not change the item's
+state and grants no rounds. The route rules run first, over the latest
+approval's configuration with the named routes replaced, as they do for a
+route-only retry; a route they refuse refuses the command before anything is
+written.
+
+**Decided — D16.** Nothing running is touched. A worker that is running keeps
+the model it started on until it ends; the command stops, parks and restarts
+nothing. The new route is read when the factory next chooses a worker: a spawn
+reads the latest approval's route for its role, and a parked reviewer or
+implementer whose route differs from the latest approval's is replaced by a
+fresh worker rather than resumed on its old model, which is the rule a retry's
+route change already used. A queued item that starts later therefore starts on
+the new route, a reviewer started for the next round does too, and a route that
+moves again before a worker is replaced is judged against the approval the
+worker started under, not only the revision before the latest.
+
+**Decided — D17.** A route-only revision is not a change to the approved work.
+Every place that compares a round, a review, a ready mark or an amendment's base
+with the approved revision treats a route-only revision as the revision before
+it: a review that cleared the round's head still clears it, the item is not
+sent back into a repair, a round's repair evidence and the follow-up reviewer
+rule still count the earlier reviews of the same approval, a ready mark made
+before the change still stands, a carried merge authorization is kept, and an
+amendment proposed against the earlier revision is not stale. A revision a retry
+or an amendment appended is a new approval and keeps resetting that evidence, as
+before. The marker is checked, not trusted: a revision counts as route-only only
+if it is marked so and differs from the revision before it in its routes alone.
+
+**Decided — D18.** Moving many items is one MCP call, not a new endpoint:
+`factory_act` takes `set_route` as an action, with the new route(s) named once
+on the call and the items listed with the versions they were read at. The call
+is checked as a whole before anything is written — an item that is over, a draft
+or an item with an amendment waiting refuses all of it, so the caller leaves
+those out — and it is confirmed once. An item already on the route is carried
+through as a no-op. The routes are validated once per distinct resulting
+configuration, not once per item. Over HTTP the command is per item, on the
+existing command route, and a client that wants a set loops. The status's
+`actions` list names `set_route` for an item that admits it, so a client does
+not have to guess.
+
+The Studio does not offer it yet: the Flutter Studio has no place where an
+item's routes are shown or edited, and a one-off control is not added for it.
+A future route editor would send this command.
+
 ## Branch review record
 
 This specification received an independent `glm-5.3-flash` review through

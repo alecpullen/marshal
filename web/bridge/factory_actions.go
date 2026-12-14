@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ import (
 // raises, and is offered for that decision alone.
 var factoryRunControls = []string{
 	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "stop_worker", "discard",
+	"set_route",
 }
 
 // factoryActionKinds is every kind a status may offer, in the fixed order it
@@ -34,7 +36,7 @@ var factoryRunControls = []string{
 // rather than rediscovering one.
 var factoryActionKinds = []string{
 	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "stop_worker", "discard",
-	"approve", "answer", "accept",
+	"set_route", "approve", "answer", "accept",
 }
 
 // The arguments a probe sends where the kind demands one. They are never
@@ -149,6 +151,12 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		// that takes one, so the placeholder never reaches a journal.
 		cmd.Answer = factoryActionProbeText
 		cmd.Reason = factoryActionProbeText
+	case "set_route":
+		// Whether the item takes a route change does not depend on which model
+		// the person will name, so the probe names one of its own. It is never
+		// journalled: the probe runs on a copy of the item.
+		cmd.ReviewerRouting = json.RawMessage(`{"model":"probe/probe"}`)
+		cmd.Reason = factoryActionProbeText
 	case "delivery_choice":
 		// The choice is the person's, and the default one is probed: it is the
 		// one that asks the forge for nothing, and a status makes no forge call
@@ -246,6 +254,9 @@ type factorySummaryArgs struct {
 	// Choice is the delivery choice a delivery_choice makes, when the caller
 	// named one.
 	Choice string
+	// Routes says which routes a set_route moves and to what, in the words a
+	// person reads: "reviewer ollama-cloud/glm-5.3-flash".
+	Routes string
 }
 
 // factoryActSummary words one operation for the person who confirms it
@@ -266,6 +277,9 @@ func factoryActSummary(action string, items []FactoryItem, args factorySummaryAr
 	choice := ""
 	if action == "delivery_choice" {
 		choice = strings.TrimSpace(args.Choice)
+	}
+	if action == "set_route" {
+		choice = strings.TrimSpace(args.Routes)
 	}
 	if len(items) > 1 {
 		names := make([]string, 0, len(items))
@@ -293,7 +307,7 @@ func factoryActSummary(action string, items []FactoryItem, args factorySummaryAr
 			return fmt.Sprintf("Adopt head %s for %s", factorySeedShortSHA(head), title)
 		}
 		return "Adopt the pull request's head for " + title
-	case "delivery_choice":
+	case "delivery_choice", "set_route":
 		if choice != "" {
 			return fmt.Sprintf("%s %s: %s", verb, title, choice)
 		}
@@ -323,6 +337,8 @@ func factoryActionWords(action string) (verb, noun string) {
 		return "Stop the worker's runtime and record it stopped for", "work items"
 	case "discard":
 		return "Discard", "drafts"
+	case "set_route":
+		return "Change the model route of", "work items"
 	case "approve":
 		return "Approve and queue", "drafts"
 	case "answer":

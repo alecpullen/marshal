@@ -8754,6 +8754,7 @@ class FactoryApproval {
     required this.implementerSubagents,
     required this.reviewerSubagents,
     required this.approvedAt,
+    this.routeOnly,
   });
 
   final int revision;
@@ -8774,6 +8775,13 @@ class FactoryApproval {
   final FactorySubagentSettings implementerSubagents;
   final FactorySubagentSettings reviewerSubagents;
   final String approvedAt;
+  /// RouteOnly marks a revision a set_route command appended: it differs from
+  /// the revision before it in its routes alone, so the review, the checks and
+  /// the amendment base written against that earlier revision still describe
+  /// the approved work. A revision a retry or an amendment appended never
+  /// carries it, and an approval written before it existed decodes to false
+  /// and keeps its bytes.
+  final bool? routeOnly;
 
   factory FactoryApproval.fromJson(Map<String, dynamic> json) {
     return FactoryApproval(
@@ -8798,6 +8806,7 @@ class FactoryApproval {
         FactorySubagentSettings.fromJson,
       ),
       approvedAt: json['approvedAt'] as String,
+      routeOnly: json['routeOnly'] as bool?,
     );
   }
 
@@ -8814,6 +8823,9 @@ class FactoryApproval {
     json['implementerSubagents'] = implementerSubagents.toJson();
     json['reviewerSubagents'] = reviewerSubagents.toJson();
     json['approvedAt'] = approvedAt;
+    if (routeOnly != null) {
+      json['routeOnly'] = routeOnly;
+    }
     return json;
   }
 }
@@ -12416,7 +12428,8 @@ class FactoryItemStatus {
   /// never refused for the item's state, and an action absent here is one the
   /// item does not take. The vocabulary is closed and shared with the
   /// controller: retry, stop, reconcile, drop_need, adopt_head,
-  /// delivery_choice, recover, stop_worker, discard, approve, answer, accept.
+  /// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
+  /// accept.
   final List<String>? actions;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {

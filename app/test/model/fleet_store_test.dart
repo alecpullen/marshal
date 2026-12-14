@@ -219,6 +219,132 @@ void main() {
     expect(fixture.store.setups, isEmpty);
   });
 
+  /// The host's external agents, as GET /api/external-agents answers them: one
+  /// entry, and the projects permitted to run it.
+  ExternalAgents agents({
+    String problem = '',
+    List<String> projects = const ['/home/u/alpha'],
+  }) => ExternalAgents(
+    agents: {
+      'goose': ExternalAgent(
+        command: 'goose',
+        title: 'Goose',
+        problem: problem.isEmpty ? null : problem,
+      ),
+    },
+    detected: const [],
+    projects: projects,
+    keyStore: 'keychain',
+  );
+
+  /// The project's settings document, naming the agent a person's own start
+  /// uses there.
+  Map<String, Object?> settings(String agent) =>
+      ProjectSettings(agent: agent, intake: const ProjectIntake()).toJson();
+
+  test('a host whose start runs on an external agent can start', () async {
+    final written = <String, String>{};
+    final fixture = await ModelFixture.start(
+      [
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          // No provider and no default: on Marshal's own nothing could run.
+          models: models(providers: const {}),
+        ),
+      ],
+      setupMemory: SetupMemory(
+        read: (key) => written[key],
+        write: (key, value) => written[key] = value,
+      ),
+    );
+    // But the project may run on a configured agent, and names it as its own
+    // start's — so a start there needs neither a provider nor a model slot.
+    fixture
+      ..serve('local', '/api/external-agents', agents().toJson())
+      ..serve('local', '/api/projects/settings', settings('goose'));
+    await fixture.refresh();
+
+    final setup = fixture.store.setup('local');
+    expect(setup.externalAgent, isTrue);
+    expect(setup.canStart, isTrue);
+    // The card and Start agree: the steps a working agent makes unnecessary
+    // are not listed, and — the host already listing a project — nothing is
+    // left, so it is remembered as set up and the card leaves.
+    expect(setup.missing, isEmpty);
+    expect(fixture.store.setups, isEmpty);
+    expect(written[FleetStore.setupDoneKey('local')], '1');
+  });
+
+  test('an agent with a problem does not make a host ready', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        models: models(providers: const {}),
+      ),
+    ]);
+    fixture
+      ..serve(
+        'local',
+        '/api/external-agents',
+        agents(problem: 'the program is not installed').toJson(),
+      )
+      ..serve('local', '/api/projects/settings', settings('goose'));
+    await fixture.refresh();
+
+    final setup = fixture.store.setup('local');
+    expect(setup.externalAgent, isFalse);
+    expect(setup.missing, contains(SetupStep.provider));
+  });
+
+  test(
+    'a project no one permitted is not one a start uses an agent in',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          models: models(providers: const {}),
+        ),
+      ]);
+      // The entry is configured, and the project names it, but the project is
+      // not among those permitted to run one (D5).
+      fixture
+        ..serve(
+          'local',
+          '/api/external-agents',
+          agents(projects: const []).toJson(),
+        )
+        ..serve('local', '/api/projects/settings', settings('goose'));
+      await fixture.refresh();
+
+      expect(fixture.store.setup('local').externalAgent, isFalse);
+    },
+  );
+
+  test(
+    'a host with a provider and a default does not read its agents',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          models: models(defaultSlot: 'local/qwen3-8b'),
+        ),
+      ]);
+      await fixture.refresh();
+
+      expect(fixture.store.setup('local').canStart, isTrue);
+      // The rule can only turn a "no" into a "yes", so a host that can already
+      // start on Marshal's own pays nothing for it.
+      expect([
+        for (final request in fixture.requests('local'))
+          if (request.uri == '/api/external-agents') request.uri,
+      ], isEmpty);
+    },
+  );
+
   test('the first stream line starts one concurrent snapshot', () async {
     final fixture = await fixtureWith();
     fixture.serve('local', '/api/agents', [

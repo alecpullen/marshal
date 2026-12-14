@@ -120,7 +120,10 @@ class FleetStore extends ChangeNotifier {
   ///
   /// [externalAgent] says whether a person's own start on this host runs on a
   /// configured external agent, which makes the provider and model steps done.
-  HostSetup setup(String host, {bool externalAgent = false}) {
+  /// It is read per refresh (see [_startsOnAnAgent]) and only overridden by a
+  /// caller that knows better — nothing in production does, so the Overview's
+  /// card and the composer's Start cannot disagree about one host.
+  HostSetup setup(String host, {bool? externalAgent}) {
     final state = _state(host);
     final answered = state.failure == null && state.modelsAnswered;
     return HostSetup.of(
@@ -128,7 +131,7 @@ class FleetStore extends ChangeNotifier {
       reachable: answered,
       models: answered ? state.models : null,
       hasProject: state.projects.isNotEmpty,
-      externalAgent: externalAgent,
+      externalAgent: externalAgent ?? state.externalAgent,
     );
   }
 
@@ -241,6 +244,16 @@ class FleetStore extends ChangeNotifier {
         ..failure = null;
       if (budgetRead == state.budgetReads) {
         state.budgets = budgets;
+      }
+      // A host that cannot start on Marshal's own may still run a first agent
+      // on an external agent it has configured (first-run Decision 1's second
+      // rule). It is read here, from the projects this snapshot just brought,
+      // and only where it can change the answer: a host with a working
+      // provider and default pays nothing for it.
+      if (!setup(host, externalAgent: false).canStart) {
+        final onAgent = await _startsOnAnAgent(host, state);
+        if (_disposed || generation != state.generation) return;
+        state.externalAgent = onAgent;
       }
       // A host that has everything a first start needs is remembered as set
       // up, so the Overview's "Getting set up" card does not come back for it
@@ -376,6 +389,57 @@ class FleetStore extends ChangeNotifier {
     } catch (_) {
       return state.sessions;
     }
+  }
+
+  /// The name the wire uses for Marshal's own agent, where a project settings
+  /// document means it ([NewWorkModel.marshalWire], repeated here so the model
+  /// layer keeps one dependency direction).
+  static const _marshalWire = 'marshal';
+
+  /// Whether a person's own start on [host] would run on an external agent the
+  /// host has configured: first-run Decision 1's second rule, which lets a
+  /// host with no provider and no model still run a first agent.
+  ///
+  /// It is read the way the composer picks the agent the person starts with —
+  /// a project on the host that may run on one, whose own settings name a
+  /// configured entry, and that entry with no [ExternalAgent.problem] — so
+  /// the Overview's card and the composer's Start cannot disagree.
+  ///
+  /// A host that can already start on Marshal's own never asks: the rule can
+  /// only turn a "no" into a "yes", so the reads are only paid for where they
+  /// can change the answer.
+  Future<bool> _startsOnAnAgent(String host, _HostState state) async {
+    final owner = _ownerOf(host);
+    if (owner == null || state.projects.isEmpty) return false;
+    final ExternalAgents agents;
+    try {
+      agents = await owner.client.externalAgents();
+    } catch (_) {
+      return false;
+    }
+    final runnable = {
+      for (final entry in agents.agents.entries)
+        if ((entry.value.problem ?? '').trim().isEmpty) entry.key,
+    };
+    if (runnable.isEmpty) return false;
+    final permitted = agents.projects.toSet();
+    for (final project in state.projects) {
+      // A project no one permitted to run on an agent is not one a start uses
+      // one in (D5): the permission is the project's, not the host's.
+      if (!permitted.contains(project.root)) continue;
+      final String? named;
+      try {
+        named = (await owner.client.projectSettings(project.root))
+            .settings
+            .agent;
+      } catch (_) {
+        continue;
+      }
+      final name = (named ?? '').trim();
+      if (name.isEmpty || name == _marshalWire) continue;
+      if (runnable.contains(name)) return true;
+    }
+    return false;
   }
 
   /// The host's state, created empty on first use.
@@ -948,6 +1012,13 @@ class _HostState {
   /// above as it was for display, but a host whose model config could not be
   /// read is not one a start can be promised on ([HostSetup]).
   bool modelsAnswered = false;
+
+  /// Whether a person's own start on this host would run on an external agent
+  /// it has configured (first-run Decision 1's second rule), as the last read
+  /// of it answered. False until something asks, and false for a host that can
+  /// start on Marshal's own: the rule only changes an answer that would
+  /// otherwise be "no".
+  bool externalAgent = false;
 
   String? failure;
 

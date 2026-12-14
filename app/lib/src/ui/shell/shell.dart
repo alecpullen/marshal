@@ -519,10 +519,21 @@ class _ShellState extends State<Shell> {
   ///
   /// The screen above hears the change as well: the audit and usage figures it
   /// reads are scoped to the hosts this switcher names (remote-studio F06).
+  ///
+  /// A per-host place that pins a host of its own — the Overview's setup card,
+  /// a composer's "Set up a model" — reads that host ahead of the switcher
+  /// ([_hostPlace]), so choosing another one here moves the place with it.
+  /// Without that the switcher would draw a host the page ignores until the
+  /// person navigated away. A place that pins none keeps reading the scope:
+  /// the switcher narrows what it shows, and does not rewrite the address.
   void _setHost(String? host) {
+    final place = widget.place;
     _leave(() {
       setState(() => _host = host);
       widget.onHostScope?.call(host);
+      if (_perHost.contains(place.kind) && place.host != null) {
+        if (place.host != host) widget.onSelect(place.withHost(host));
+      }
     });
   }
 

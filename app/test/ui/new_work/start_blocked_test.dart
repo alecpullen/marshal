@@ -215,4 +215,31 @@ void main() {
     expect(model.startBlocked, isTrue);
     expect(model.startBlocker, 'Connect a model provider.');
   });
+
+  testWidgets("a host's agent does not unblock a start on Marshal's own", (
+    tester,
+  ) async {
+    // The store answers the host's rule for the start it would default to —
+    // the project's own agent. A person who pointed the chip at Marshal needs
+    // a provider and a slot whatever that default is, so the answer is not
+    // credited to this start: it is how the composer stays exact while the
+    // Overview's card reads the same setup.
+    final model = _model(
+      setup: const HostSetup(
+        host: 'local',
+        reachable: true,
+        hasProject: true,
+        externalAgent: true,
+      ),
+      // The chip's default is Marshal's own: no agent route names one.
+      options: {
+        'Workspace': const [NewWorkDefaults.projectWorkspace],
+      },
+    );
+    addTearDown(model.dispose);
+    await _pump(tester, model);
+
+    expect(model.startBlocked, isTrue);
+    expect(model.startBlocker, 'Connect a model provider.');
+  });
 }

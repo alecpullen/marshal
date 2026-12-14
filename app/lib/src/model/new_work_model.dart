@@ -429,8 +429,22 @@ class NewWorkModel extends ChangeNotifier {
     // guess read once at construction.
     if (_startsOnExternalAgent) return null;
     final setup = _setups[_host];
-    if (setup == null || setup.canStart) return null;
-    return setup.startBlocker;
+    if (setup == null) return null;
+    // The store answers the host's rule for the start it would default to,
+    // which is the project's own agent. A person who pointed the chip at
+    // Marshal's own needs a provider and a slot whatever the host defaults to,
+    // so that answer is not credited to this start.
+    final judge = setup.externalAgent
+        ? HostSetup(
+            host: setup.host,
+            reachable: setup.reachable,
+            providers: setup.providers,
+            defaultModel: setup.defaultModel,
+            hasProject: setup.hasProject,
+          )
+        : setup;
+    if (judge.canStart) return null;
+    return judge.startBlocker;
   }
 
   /// Whether a press of Start would run on an external agent this host offers

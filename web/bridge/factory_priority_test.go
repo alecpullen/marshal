@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -346,4 +347,206 @@ func containsKey(object, key string) bool {
 	}
 	_, ok := fields[key[1:len(key)-1]]
 	return ok
+}
+
+// setPriorityCommand is one `set_priority` command with a reason, in the shape
+// the route and the MCP tool both send.
+func setPriorityCommand(requestID, tier, reason string) FactoryCommand {
+	return FactoryCommand{
+		Kind: "set_priority", RequestID: requestID, Reason: reason,
+		Queue: &FactoryQueueCommand{Priority: tier},
+	}
+}
+
+// TestFactorySetPriorityCommandTakesEveryLiveState proves the command is
+// admitted wherever a queue decision still makes sense, and refused once the
+// item is ending (design D5).
+func TestFactorySetPriorityCommandTakesEveryLiveState(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	for _, state := range []string{"draft", "queued", "implementing", "checking", "repairing", "reviewing", "ready"} {
+		t.Run(state, func(t *testing.T) {
+			peer := FactoryItem{ID: "peer", Title: "a peer", State: "queued", Priority: contract.FactoryPriorityUrgent, Rank: "1"}
+			item := FactoryItem{ID: "item", Title: "the item", State: state, Rank: "5"}
+			if state == "draft" {
+				// A draft has no place in the queue until it is approved.
+				item.Rank = ""
+			}
+			all := []FactoryItem{peer, item}
+			view, items := priorityQueueItems(all)
+
+			i := item
+			if err := factoryApplyCommandFrom(&i, setPriorityCommand("r", contract.FactoryPriorityUrgent, "drop everything"), nil, false, nil, view, items, now); err != nil {
+				t.Fatalf("set_priority on a %s item: %v", state, err)
+			}
+			if i.Priority != contract.FactoryPriorityUrgent {
+				t.Fatalf("priority = %q, want urgent", i.Priority)
+			}
+			last := i.History[len(i.History)-1]
+			if last.Kind != "priority_changed" || last.Message != "normal -> urgent: drop everything" {
+				t.Fatalf("history event = %+v, want the change and its reason", last)
+			}
+			if state == "draft" {
+				// A draft records the tier twice and takes no rank yet: approval
+				// places it at the bottom of its own tier.
+				if i.Draft.Priority != contract.FactoryPriorityUrgent || i.Rank != "" {
+					t.Fatalf("draft priority = %q rank = %q, want the tier on both and no new rank", i.Draft.Priority, i.Rank)
+				}
+				return
+			}
+			if i.Rank <= peer.Rank {
+				t.Fatalf("rank = %q, want it at the bottom of the urgent tier, after %q", i.Rank, peer.Rank)
+			}
+		})
+	}
+}
+
+// TestFactorySetPriorityCommandRefusesEndingStates proves a queue decision is
+// refused once the item has stopped or is ending: it holds no place in the
+// queue for the decision to be about (design D5).
+func TestFactorySetPriorityCommandRefusesEndingStates(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	for _, state := range []string{"stopping", "stopped", "closed", "discarded"} {
+		t.Run(state, func(t *testing.T) {
+			item := FactoryItem{ID: "item", Title: "the item", State: state, Rank: "5"}
+			_, items := priorityQueueItems([]FactoryItem{item})
+			i := item
+			err := factoryApplyCommandFrom(&i, setPriorityCommand("r", contract.FactoryPriorityHigh, ""), nil, false, nil, nil, items, now)
+			if !errors.Is(err, ErrFactoryConflict) {
+				t.Fatalf("set_priority on a %s item = %v, want a conflict", state, err)
+			}
+			if i.Priority != "" || len(i.History) != 0 {
+				t.Fatalf("the refused command changed the item: %+v", i)
+			}
+		})
+	}
+}
+
+// TestFactorySetPriorityIsIdempotentOnRank proves setting an item to the tier it
+// already holds is a no-op on its rank: bulk-setting a submission must not
+// reshuffle the members that were already there (design D5).
+func TestFactorySetPriorityIsIdempotentOnRank(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	item := FactoryItem{ID: "item", Title: "the item", State: "queued", Priority: contract.FactoryPriorityHigh, Rank: "7"}
+	_, items := priorityQueueItems([]FactoryItem{item})
+
+	i := item
+	if err := factoryApplyCommandFrom(&i, setPriorityCommand("r", contract.FactoryPriorityHigh, "same tier"), nil, false, nil, nil, items, now); err != nil {
+		t.Fatalf("set_priority to the item's own tier: %v", err)
+	}
+	if i.Rank != "7" {
+		t.Fatalf("rank = %q, want the position a person gave it unchanged", i.Rank)
+	}
+	if i.Priority != contract.FactoryPriorityHigh {
+		t.Fatalf("priority = %q, want high", i.Priority)
+	}
+	if len(i.History) != 0 {
+		t.Fatalf("history = %+v, want no event when nothing changed", i.History)
+	}
+
+	// The canonical spelling of the same tier is the same command.
+	plain := FactoryItem{ID: "plain", Title: "another item", State: "queued", Rank: "8"}
+	_, items = priorityQueueItems([]FactoryItem{plain})
+	p := plain
+	if err := factoryApplyCommandFrom(&p, setPriorityCommand("r2", contract.FactoryPriorityNormal, ""), nil, false, nil, nil, items, now); err != nil {
+		t.Fatalf("set_priority to normal on a normal item: %v", err)
+	}
+	if p.Rank != "8" || len(p.History) != 0 {
+		t.Fatalf("a normal item moved: rank=%q history=%+v", p.Rank, p.History)
+	}
+}
+
+// TestFactorySetPrioritySucceedsUnderAnInheritedFloor proves the stored tier is
+// the person's to set even while a dependent holds the item up, and that the
+// elevation is still visible afterwards: a refusal here would make an item's own
+// priority immutable for as long as anything needs it (design D5).
+func TestFactorySetPrioritySucceedsUnderAnInheritedFloor(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	dependency := FactoryItem{ID: "dep", Title: "the dependency", State: "queued", Rank: "1"}
+	urgent := FactoryItem{ID: "urgent", Title: "the urgent fix", State: "queued", Priority: contract.FactoryPriorityUrgent, Rank: "2", Needs: []string{"dep"}}
+	_, items := priorityQueueItems([]FactoryItem{dependency, urgent})
+
+	i := dependency
+	if err := factoryApplyCommandFrom(&i, setPriorityCommand("r", contract.FactoryPriorityLow, "background now"), nil, false, nil, nil, items, now); err != nil {
+		t.Fatalf("set_priority below the inherited floor: %v", err)
+	}
+	if i.Priority != contract.FactoryPriorityLow {
+		t.Fatalf("stored priority = %q, want the tier the person asked for", i.Priority)
+	}
+	// The read side reports both, so the elevation the move did not remove is
+	// still visible.
+	eff := factoryEffectivePriorities([]FactoryItem{i, urgent})
+	got := eff[i.ID]
+	if got.Own != contract.FactoryPriorityLow || got.Effective != contract.FactoryPriorityUrgent || got.InheritedFrom != urgent.ID {
+		t.Fatalf("derived priority = %+v, want own low, effective urgent from %q", got, urgent.ID)
+	}
+}
+
+// TestFactorySetPriorityRefusesAnUnknownTier pins the refusal shape a bad tier
+// answers: an input refusal, before anything is written.
+func TestFactorySetPriorityRefusesAnUnknownTier(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	item := FactoryItem{ID: "item", Title: "the item", State: "queued", Rank: "5"}
+	_, items := priorityQueueItems([]FactoryItem{item})
+	i := item
+	err := factoryApplyCommandFrom(&i, setPriorityCommand("r", "critical", ""), nil, false, nil, nil, items, now)
+	if !errors.Is(err, errFactoryInput) {
+		t.Fatalf("unknown tier = %v, want an input refusal", err)
+	}
+	if i.Priority != "" {
+		t.Fatalf("the refused command changed the item to %q", i.Priority)
+	}
+}
+
+// TestFactoryPrioritySurvivesCompaction proves a stored tier is a journalled
+// field and nothing else: it survives a format-2 compaction and a reopen.
+func TestFactoryPrioritySurvivesCompaction(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "factory")
+	store, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	urgentReq := factoryReq()
+	urgentReq.RequestID = "compaction-urgent"
+	urgentReq.Priority = contract.FactoryPriorityUrgent
+	urgent, err := store.Create(urgentReq, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainReq := factoryReq()
+	plainReq.RequestID = "compaction-plain"
+	plain, err := store.Create(plainReq, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	low, err := store.Update(plain.ID, "compaction-low", plain.Version, json.RawMessage(`{"low":true}`), func(dst *FactoryItem) error {
+		dst.Priority = contract.FactoryPriorityLow
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Compaction runs on open, so the reopen below writes the format-2 preamble
+	// and replays from it.
+	t.Setenv("MARSHAL_FACTORY_COMPACT", "always")
+	reopened, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+	for _, want := range []struct{ id, tier string }{
+		{urgent.ID, contract.FactoryPriorityUrgent},
+		{low.ID, contract.FactoryPriorityLow},
+	} {
+		got, err := reopened.Get(want.id)
+		if err != nil {
+			t.Fatalf("read %s after compaction: %v", want.id, err)
+		}
+		if got.Priority != want.tier {
+			t.Fatalf("priority of %s after compaction = %q, want %q", want.id, got.Priority, want.tier)
+		}
+	}
 }

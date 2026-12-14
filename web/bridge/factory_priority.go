@@ -1,8 +1,11 @@
 package bridge
 
 import (
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	"marshal/web/bridge/contract"
 )
@@ -311,4 +314,267 @@ func factoryPriorityBelowFloorReason(i FactoryItem, tier string, donor FactoryIt
 		name = fmt.Sprintf("%s (%s)", donor.ID, title)
 	}
 	return fmt.Sprintf("item %s inherits %s priority from %s; lower %s's priority or drop its need first", i.ID, tier, name, donor.ID)
+}
+
+// factoryPriorityReasonLimit is the longest reason a priority move may carry. A
+// reason is a note to the next person, not a document.
+const factoryPriorityReasonLimit = 500
+
+// factoryPriorityReason checks a priority move's reason and answers the text to
+// store. A reason is optional, and one longer than the limit is refused as input
+// rather than clipped: it is the caller's note, and silently shortening it would
+// say something the caller did not.
+func factoryPriorityReason(reason string) (string, error) {
+	reason = strings.TrimSpace(reason)
+	if len([]rune(reason)) > factoryPriorityReasonLimit {
+		return "", fmt.Errorf("%w: a priority reason is at most %d characters", errFactoryInput, factoryPriorityReasonLimit)
+	}
+	return reason, nil
+}
+
+// factoryPriorityStateRefusal answers why an item cannot be given a new priority
+// at all, or nil when it can.
+//
+// The ending states are refused because a priority is a queue-scheduling
+// decision: an item that is stopping, stopped, closed or discarded holds no
+// place in the queue for the decision to be about. Everything else — a draft, a
+// queued item, a running one, one waiting on the person — takes a new tier.
+func factoryPriorityStateRefusal(i FactoryItem) error {
+	switch i.State {
+	case "stopping", "stopped", "closed", "discarded":
+		return fmt.Errorf("%w: item %s is %s, and a priority is a queue decision it no longer takes", ErrFactoryConflict, i.ID, i.State)
+	}
+	return nil
+}
+
+// factoryPriorityItemError is a refusal about one item of a priority request:
+// the item in the request the refusal is about. It carries that id beside the
+// reason, so a transport can name the item in its conflict body and a client
+// can say which one to drop or read again, rather than searching the reason's
+// prose.
+type factoryPriorityItemError struct {
+	itemID string
+	err    error
+}
+
+func (e *factoryPriorityItemError) Error() string { return e.err.Error() }
+
+func (e *factoryPriorityItemError) Unwrap() error { return e.err }
+
+// SetPriorityBatch moves every item one request names into one tier, or none of
+// them (design D5).
+//
+// The usual case is a whole submission: a person marks a five-plan programme
+// high or low in one call, and the plans keep the order they were submitted in.
+// The whole set is therefore checked under this store's lock before the first
+// append — an item that is not here, has moved on, or is in an ending state
+// refuses the whole request and writes nothing — and the items are then applied
+// in the queue's own order, so each one is ranked after the previous member of
+// the same request rather than after whatever the tier happened to end at.
+//
+// The call's request id is the replay identity of the whole request, hashed as
+// sent, the way a discard's is. Each item's record carries a request id derived
+// from the call's, so a repeat after a partial write finishes the rest instead
+// of moving anything twice.
+func (s *FactoryStore) SetPriorityBatch(req FactorySetPriorityRequest, p *factoryPrincipal, now time.Time) ([]FactoryItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused() {
+		return nil, ErrFactoryUnavailable
+	}
+	if strings.TrimSpace(req.RequestID) == "" {
+		return nil, fmt.Errorf("%w: requestId required", errFactoryInput)
+	}
+	if len(req.Items) == 0 {
+		return nil, fmt.Errorf("%w: a priority request names no items", errFactoryInput)
+	}
+	if len(req.Items) > factorySubmissionMaxPlans {
+		return nil, fmt.Errorf("%w: a priority request names %d items, and at most %d may move in one request", ErrFactoryConflict, len(req.Items), factorySubmissionMaxPlans)
+	}
+	target, _, err := factoryNormalizePriority(req.Priority)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", errFactoryInput, err.Error())
+	}
+	reason, err := factoryPriorityReason(req.Reason)
+	if err != nil {
+		return nil, err
+	}
+	named := make(map[string]bool, len(req.Items))
+	for _, entry := range req.Items {
+		if strings.TrimSpace(entry.ID) == "" {
+			return nil, fmt.Errorf("%w: a priority request names an item with no id", errFactoryInput)
+		}
+		if entry.ExpectedVersion == 0 {
+			return nil, fmt.Errorf("%w: item %s names no expected version", errFactoryInput, entry.ID)
+		}
+		if named[entry.ID] {
+			return nil, fmt.Errorf("%w: item %s is named twice in one priority request", ErrFactoryConflict, entry.ID)
+		}
+		named[entry.ID] = true
+	}
+
+	// The whole request, hashed as sent, is what a repeat is recognised by: the
+	// tier, the reason and every expected version are part of it, so a call that
+	// differs in any of them is a different call rather than a repeat.
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	canonical, err := factoryCanonical(raw)
+	if err != nil {
+		return nil, err
+	}
+	hash := factoryDigest(append([]byte("priority:"), canonical...))
+	prefix := req.RequestID + ":"
+	for request, payload := range s.requests {
+		if !strings.HasPrefix(request, prefix) {
+			continue
+		}
+		if payload.CommandHash != hash {
+			return nil, fmt.Errorf("%w: the request id was already used for a different priority request", ErrFactoryConflict)
+		}
+		break
+	}
+
+	// The snapshot every rank in this request is computed against. It is updated
+	// as each member is prepared, so the next member of the same request lands
+	// after the one before it and the group keeps its order.
+	working := make([]FactoryItem, 0, len(s.items))
+	for _, stored := range s.items {
+		working = append(working, factoryCopy(stored))
+	}
+
+	// The queue's own order, so a group that is all moving keeps the order it
+	// reads in now. Only the request's members are ordered, and they are read
+	// from the snapshot so the derivation sees the same journal the ranks will.
+	positions := make(map[string]int, len(working))
+	for at, item := range working {
+		positions[item.ID] = at
+	}
+	eff := factoryEffectivePriorities(working)
+	order := make([]int, 0, len(req.Items))
+	for at := range req.Items {
+		order = append(order, at)
+	}
+	sort.SliceStable(order, func(x, y int) bool {
+		a, b := req.Items[order[x]], req.Items[order[y]]
+		return factoryQueueBefore(working[positions[a.ID]], working[positions[b.ID]], eff)
+	})
+
+	out := make([]FactoryItem, len(req.Items))
+	type priorityAppend struct {
+		at      int
+		request string
+		item    FactoryItem
+	}
+	appends := make([]priorityAppend, 0, len(req.Items))
+	for _, at := range order {
+		entry := req.Items[at]
+		request := prefix + entry.ID
+		if written, ok, replayErr := s.replayRequest(request, entry.ID, hash); ok {
+			if replayErr != nil {
+				return nil, replayErr
+			}
+			// A repeat of this call: this item already moved, and the item that
+			// request answers is the result. Compaction may have removed the
+			// request's record, so it is the item at its current version.
+			out[at] = written
+			continue
+		}
+		old, ok := s.items[entry.ID]
+		if !ok {
+			return nil, &factoryPriorityItemError{itemID: entry.ID, err: fmt.Errorf("%w: item %s", ErrFactoryNotFound, entry.ID)}
+		}
+		if old.Version != entry.ExpectedVersion {
+			return nil, &factoryPriorityItemError{
+				itemID: entry.ID,
+				err:    &factoryStaleError{current: old.Version, expected: entry.ExpectedVersion},
+			}
+		}
+		next := factoryCopy(old)
+		snapshot := func() []FactoryItem { return working }
+		if err := factoryApplySetPriority(&next, FactoryCommand{RequestID: request, Kind: "set_priority", Reason: reason, Queue: &FactoryQueueCommand{Priority: target}}, p, snapshot, now); err != nil {
+			return nil, &factoryPriorityItemError{itemID: entry.ID, err: err}
+		}
+		next.Version++
+		next.UpdatedAt = now.UTC()
+		factoryBoundCheckLogs(&next)
+		if err := validateFactoryItem(next); err != nil {
+			return nil, err
+		}
+		out[at] = next
+		appends = append(appends, priorityAppend{at: at, request: request, item: next})
+		if pos, ok := positions[next.ID]; ok {
+			working[pos] = next
+		}
+	}
+
+	// Every item was checked, so the writes go in the queue's order. An append
+	// that fails part way leaves the items before it moved, and a repeat of the
+	// call finishes the rest.
+	for _, next := range appends {
+		stored, err := s.append(next.request, hash, next.item)
+		if err != nil {
+			return nil, err
+		}
+		out[next.at] = stored
+	}
+	return out, nil
+}
+
+// factoryApplySetPriority gives one item a new priority tier (design D5).
+//
+// An item whose own tier changes moves to the bottom of its new tier, because a
+// rank string from another tier would otherwise place it by accident wherever it
+// happened to sort — the tiers are ordered independently. An item already at the
+// requested tier keeps its rank, so setting a whole submission to a tier it
+// partly holds preserves the order of the members that were already there.
+//
+// A draft has no rank until it is approved, so it records the tier and nothing
+// else: approval places it at the bottom of its own tier.
+//
+// The move always succeeds when the item has a higher inherited floor — an
+// urgent dependent does not make its own priority immutable. The stored tier is
+// what the person asked for, and the read side reports both the own and the
+// effective tier so the elevation stays visible.
+func factoryApplySetPriority(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, items factoryItems, now time.Time) error {
+	q := c.Queue
+	if q == nil {
+		return fmt.Errorf("%w: queue payload required", errFactoryInput)
+	}
+	target, canonical, err := factoryNormalizePriority(q.Priority)
+	if err != nil {
+		return fmt.Errorf("%w: %s", errFactoryInput, err.Error())
+	}
+	reason, err := factoryPriorityReason(c.Reason)
+	if err != nil {
+		return err
+	}
+	if err := factoryPriorityStateRefusal(*i); err != nil {
+		return err
+	}
+	own := factoryPriorityTier(i.Priority)
+	i.Priority = target
+	if i.State == "draft" {
+		// The drafted tier and the item's are one value reported twice.
+		i.Draft.Priority = target
+	}
+	if own == canonical {
+		// Idempotent: the item's own tier did not move, so the position a person
+		// gave it inside that tier is not the caller's to reset.
+		return nil
+	}
+	message := own + " -> " + canonical
+	if reason != "" {
+		message += ": " + reason
+	}
+	i.History = append(i.History, p.event("priority_changed", message, "", now))
+	if i.State == "draft" && i.Rank == "" {
+		// Nothing has placed the draft in the queue yet; approval will.
+		return nil
+	}
+	all := factoryItemsOf(items)
+	eff := factoryEffectivePriorities(all)
+	i.Rank = factoryRankBetweenUnique(factoryLastRankInTier(all, eff, canonical), "", all)
+	return nil
 }

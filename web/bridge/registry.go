@@ -149,6 +149,14 @@ type Registry struct {
 	// re-asking one it held across the hangup, so it is parked and reported
 	// rather than denied (fast restart, R2 decision 1 and 4). Guarded by mu.
 	reattaching bool
+	// restoring holds the sessions a runtime is about to restore, and
+	// restoreUntil bounds how long their asks may be parked. A socket-served
+	// agent re-sends a held ask the moment the new connection attaches, which
+	// is before session/load has tracked the session it names, so the parking
+	// rule cannot require the session to be tracked — only that a restore is
+	// in progress for it (fast restart, R2 decision 1). Guarded by mu.
+	restoring    map[string]bool
+	restoreUntil time.Time
 	// followWarned holds the sessions an agent's missing session/follow was
 	// logged for, so an older agent is reported once rather than at every
 	// spawn and restore (P5 F5, plan 4c). Guarded by mu.
@@ -1069,7 +1077,12 @@ func (r *Registry) awaitPermission(ctx context.Context, params json.RawMessage) 
 	// generation capture above and this registration, the drain already
 	// ran and this request would otherwise wait forever on the fresh
 	// context. Detect the bumped generation and deny immediately.
-	if currentGen, accepting := r.sessionState(req.SessionID); currentGen != gen || (!accepting && !r.sessionReattaching(req.SessionID)) {
+	//
+	// A restore's window parks an ask for a session session/load has not
+	// tracked yet, so the guard asks sessionParksAsk rather than whether the
+	// session is tracked and accepting: the agent re-asks a held approval on
+	// attach, which is before the load (fast restart, R2 decision 1).
+	if currentGen, accepting := r.sessionState(req.SessionID); currentGen != gen || (!accepting && !r.sessionParksAsk(req.SessionID)) {
 		return map[string]any{"approved": false}, nil
 	}
 	r.emitEvent(req.SessionID, map[string]any{"type": "permission_request", "toolCallId": req.ToolCallID, "params": params})
@@ -1148,8 +1161,10 @@ func (r *Registry) awaitQuestion(ctx context.Context, params json.RawMessage) (a
 	// Late-registration guard: if the session was cancelled between the
 	// generation capture above and this registration, the drain already
 	// ran and this request would otherwise wait forever on the fresh
-	// context. Detect the bumped generation and decline immediately.
-	if currentGen, accepting := r.sessionState(req.SessionID); currentGen != gen || (!accepting && !r.sessionReattaching(req.SessionID)) {
+	// context. Detect the bumped generation and decline immediately. A
+	// restore's window parks an ask for a session not yet tracked, as the
+	// permission guard's sessionParksAsk does (fast restart, R2 decision 1).
+	if currentGen, accepting := r.sessionState(req.SessionID); currentGen != gen || (!accepting && !r.sessionParksAsk(req.SessionID)) {
 		return map[string]any{"declined": true}, nil
 	}
 	r.emitEvent(req.SessionID, map[string]any{"type": "question_request", "questionId": req.QuestionID, "params": params})
@@ -1224,7 +1239,93 @@ func (r *Registry) sessionTakesAsks(id string) bool {
 	if accepting {
 		return true
 	}
-	return r.sessionReattaching(id)
+	return r.sessionParksAsk(id)
+}
+
+// sessionParksAsk reports whether an ask for this session is parked rather
+// than refused while none of its turns is accepting one. Two situations do it:
+// a reattach is in progress (resumeAll, or a runtime restore that has learned
+// the session id but not yet loaded it), and the agent re-sends what it held.
+//
+// A restore names its session before session/load tracks it, so the session
+// need not be tracked yet; restoreUntil bounds the window so a restore that
+// never completes cannot park asks forever.
+func (r *Registry) sessionParksAsk(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.restoring[id] && time.Now().Before(r.restoreUntil) {
+		return true
+	}
+	if !r.reattaching {
+		return false
+	}
+	_, ok := r.sessions[id]
+	return ok
+}
+
+// beginRestore opens the window in which the asks a runtime's agent re-sends
+// are parked rather than denied. It runs before the child starts: the agent's
+// hub asks the next connection for a held approval as soon as its socket
+// attaches, which is well before session/load has tracked the session that
+// approval names (fast restart, R2 decision 1).
+//
+// finishRestore closes it. Until then the id is parked even while untracked,
+// because a listening agent answers a reattached client immediately.
+func (r *Registry) beginRestore(id string) {
+	if id == "" {
+		return
+	}
+	r.mu.Lock()
+	if r.restoring == nil {
+		r.restoring = make(map[string]bool, 1)
+	}
+	r.restoring[id] = true
+	if until := time.Now().Add(restoreWindow); until.After(r.restoreUntil) {
+		r.restoreUntil = until
+	}
+	r.mu.Unlock()
+}
+
+// finishRestore closes the window beginRestore opened and learns what the agent
+// kept doing: every session the restore expected is asked for its turn, so a
+// turn that outlived the daemon is counted again (fast restart, R2 decision 4).
+//
+// An ask still parked for a session the restore never tracked names work
+// nothing can answer for, so it is drained with a denial rather than left
+// waiting for a turn that no longer exists.
+//
+// It runs on a lifetime of its own: a restore that already failed has usually
+// cancelled its caller's context, and the pickup must still be attempted for
+// the sessions that did come back.
+func (r *Registry) finishRestore() {
+	r.mu.Lock()
+	ids := make([]string, 0, len(r.restoring))
+	for id := range r.restoring {
+		ids = append(ids, id)
+	}
+	r.restoring = nil
+	r.restoreUntil = time.Time{}
+	r.mu.Unlock()
+	if len(ids) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), restorePickupWait)
+	defer cancel()
+	for _, id := range ids {
+		if r.tracked(id) {
+			r.resumeTurn(ctx, id)
+			continue
+		}
+		r.drainSession(id)
+	}
+}
+
+// tracked reports whether id is a session this registry follows.
+func (r *Registry) tracked(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.sessions[id]
+	return ok
 }
 
 // sessionReattaching reports whether the registry is reattaching this session.

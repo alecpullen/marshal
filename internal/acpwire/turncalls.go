@@ -77,6 +77,17 @@ type TurnEndUpdate struct {
 	StopReason string `json:"stopReason,omitempty"`
 }
 
+// SessionUpdate renders this body as the update map SessionUpdateParams
+// carries, so the announcement is built from the type above rather than from a
+// hand-written map that could drift from it.
+func (u TurnEndUpdate) SessionUpdate() map[string]any {
+	out := map[string]any{"kind": u.Kind, "turnId": u.TurnID}
+	if u.StopReason != "" {
+		out["stopReason"] = u.StopReason
+	}
+	return out
+}
+
 // TextBlock is an ACP text content block. Type is "text".
 type TextBlock struct {
 	Type string `json:"type"`

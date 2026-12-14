@@ -52,9 +52,11 @@ func (l *turnLedger) begin(sessionID, turnID string, at time.Time, cancel contex
 	return turnID
 }
 
-// end records that the turn named turnID finished. A turn that is no longer
-// the running one (a newer turn already replaced it) is not recorded as the
-// last one: the ledger's last entry always describes the turn that just ended.
+// end records that the turn named turnID finished: it stops being the running
+// one when it still is, and it becomes the session's last finished turn, which
+// is what session/turn reports. A newer turn that already replaced it as
+// running is unaffected; the last entry still names the turn that just ended,
+// because that is the one a reconnecting client needs to read.
 func (l *turnLedger) end(sessionID, turnID, stopReason, finalMessage string, stackIndex int) {
 	l.mu.Lock()
 	if r, ok := l.running[sessionID]; ok && r.id == turnID {
@@ -105,14 +107,6 @@ func (l *turnLedger) cancel(sessionID string) bool {
 	}
 	r.cancel()
 	return true
-}
-
-// held reports whether the session's turn is paused before its next call.
-func (l *turnLedger) forget(sessionID string) {
-	l.mu.Lock()
-	delete(l.running, sessionID)
-	delete(l.last, sessionID)
-	l.mu.Unlock()
 }
 
 // dropIfRunning clears the running entry for sessionID when it is still the

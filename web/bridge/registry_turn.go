@@ -49,6 +49,15 @@ func (r *Registry) Turn(ctx context.Context, id string) (TurnState, error) {
 	return out, nil
 }
 
+// restoreWindow bounds how long a runtime restore parks the asks its agent
+// re-sends. A restore that never completes must not park them forever; it is a
+// var so a test can shrink it.
+var restoreWindow = 2 * time.Minute
+
+// restorePickupWait bounds the session/turn read a restore makes to learn what
+// the agent kept running.
+var restorePickupWait = 30 * time.Second
+
 // resumeTurns asks each tracked session for its turn after a (re)attach. A turn
 // the agent kept running while the bridge was away is marked busy again, so the
 // fleet, the drain and the Studio count it as running work and the agent's
@@ -64,20 +73,48 @@ func (r *Registry) resumeTurns(ctx context.Context) {
 	}
 	r.mu.Unlock()
 	for _, id := range ids {
-		state, err := r.Turn(ctx, id)
-		if err != nil {
-			continue
-		}
-		if state.Running == nil {
-			continue
-		}
-		r.adoptTurn(id)
-		r.emitEvent(id, map[string]any{
-			"type":      "turn_resumed",
-			"turnId":    state.Running.TurnID,
-			"startedAt": state.Running.StartedAt,
-			"held":      state.Running.Held,
-		})
+		r.resumeTurn(ctx, id)
+	}
+}
+
+// resumeTurn is resumeTurns for one session: it asks what the agent is running
+// and adopts an answer. It is also the restore path's pickup, where the session
+// is tracked by session/load rather than by a restart's resume.
+func (r *Registry) resumeTurn(ctx context.Context, id string) {
+	state, err := r.Turn(ctx, id)
+	if err != nil || state.Running == nil {
+		return
+	}
+	r.adoptTurn(id)
+	// The turn can end between the read above and the adoption: its end update
+	// then arrives while the session is not busy yet, and is dropped as an end
+	// for a turn nothing was counting. Reading again closes that window — a
+	// session marked busy for a turn that is already over would never clear.
+	if again, err := r.Turn(ctx, id); err == nil && again.Running == nil {
+		r.endAdoptedTurn(id)
+		return
+	}
+	r.emitEvent(id, map[string]any{
+		"type":      "turn_resumed",
+		"turnId":    state.Running.TurnID,
+		"startedAt": state.Running.StartedAt,
+		"held":      state.Running.Held,
+	})
+}
+
+// endAdoptedTurn clears a turn adoption that the agent no longer reports as
+// running, so a turn that ended inside the pickup's own window is not counted
+// as work in flight forever (fast restart, R2 decision 4).
+func (r *Registry) endAdoptedTurn(id string) {
+	r.mu.Lock()
+	info, ok := r.sessions[id]
+	if ok {
+		info.Busy = false
+		info.accepting = false
+	}
+	r.mu.Unlock()
+	if ok {
+		r.changed(id, changeTurnEnded)
 	}
 }
 

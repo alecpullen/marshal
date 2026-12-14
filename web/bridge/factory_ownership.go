@@ -372,6 +372,12 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		}
 		return FactoryWorker{}, err
 	}
+	// This path creates a new session instead of restoring the recorded one, so
+	// it never reaches restoreSession: close the restore window startRuntime
+	// opened for the old id rather than leave it parked (fast restart, R2
+	// decision 1). The old session is gone, so an ask still parked for it is
+	// denied here instead of waiting for a turn nothing will answer.
+	defer rt.reg.finishRestore()
 	cwd, err := rt.agentPath(a.Project)
 	if err != nil {
 		return FactoryWorker{}, err

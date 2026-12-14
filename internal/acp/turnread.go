@@ -85,11 +85,11 @@ func (m *TurnManager) recordTurnEnd(sessionID, turnID, stopReason string, rt *Tu
 	// session/turn when it comes back.
 	if err := m.notify("session/update", SessionUpdateParams{
 		SessionID: sessionID,
-		Update: map[string]any{
-			"kind":       acpwire.UpdateTurnEnd,
-			"turnId":     turnID,
-			"stopReason": stopReason,
-		},
+		Update: acpwire.TurnEndUpdate{
+			Kind:       acpwire.UpdateTurnEnd,
+			TurnID:     turnID,
+			StopReason: stopReason,
+		}.SessionUpdate(),
 	}); err != nil {
 		slog.Default().Warn("acp: turn end announcement failed", "session", sessionID, "err", err)
 	}

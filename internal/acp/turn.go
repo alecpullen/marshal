@@ -1254,7 +1254,7 @@ func (m *TurnManager) runTurn(
 	if token := slot.stopGroup.Load(); token != nil && token.TurnID() != "" {
 		slot.turnID = token.TurnID()
 	}
-	m.recordTurnBegin(sessionID, slot.turnID, time.Now(), slotCancel)
+	m.recordTurnBegin(sessionID, slot.turnID, time.Now(), func() { m.cancelTurn(slot) })
 
 	runErr := make(chan error, 1)
 	go func() {
@@ -1906,6 +1906,8 @@ func turnStopReason(result any) string {
 		return v.StopReason
 	case SwarmTurnResult:
 		return v.StopReason
+	case SDDTurnResult:
+		return v.StopReason
 	}
 	return ""
 }
@@ -2410,6 +2412,26 @@ func (m *TurnManager) stopTurnWork(slot *activeTurn, cause string) {
 	}
 }
 
+// cancelTurn stops a running turn the way session/cancel on its own connection
+// does: the turn's attached commands are stopped through the session's service
+// first, the turn is marked client-cancelled so its result carries that stop
+// reason, and only then is its context cancelled.
+//
+// It is one function rather than three statements at each site because a cancel
+// that reaches a turn from another connection — the reattach case — must do
+// exactly what one on the turn's own connection does. Skipping any step there
+// left the commands to die by context cascade and the ledger's last entry, and
+// the turn-end update built from it, carrying an empty stop reason instead of
+// "cancelled" (fast restart, R2 decision 3).
+func (m *TurnManager) cancelTurn(slot *activeTurn) {
+	if slot == nil {
+		return
+	}
+	m.stopTurnWork(slot, cancelCause)
+	slot.clientCancelled.Store(true)
+	slot.cancel()
+}
+
 // Cancel is the notification handler for session/cancel. It marks the
 // active turn for the named session as client-cancelled, stops the commands
 // still attached to that turn, cancels its context, and returns immediately
@@ -2434,9 +2456,7 @@ func (m *TurnManager) Cancel(ctx context.Context, params json.RawMessage) (any, 
 		// Service acceptance first, then agent cancellation: a foreground
 		// command still attached to this turn is terminated, while a job that
 		// already detached keeps running.
-		m.stopTurnWork(slot, cancelCause)
-		slot.clientCancelled.Store(true)
-		slot.cancel()
+		m.cancelTurn(slot)
 		return nil, nil
 	}
 

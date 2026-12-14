@@ -148,6 +148,35 @@ that sent it.
   bridge's own prompt, so the agent's `turn_end` update ends it. A held ask is
   parked again rather than denied while the registry is reattaching, so the
   approval the agent kept is shown again and answerable.
+  - **The restore path does the same, and it is the one a re-exec takes.** A
+    socket-served agent's first generation after the daemon swaps *is* the
+    reattach (`socketTransport.Open` dials before it ever spawns), so no
+    generation boundary fires and `resumeAll` never runs. `startRuntime`
+    therefore opens the restore window before the child starts
+    (`Registry.beginRestore`), and `restoreSession` closes it with
+    `Registry.finishRestore`, which runs the same per-session pickup. The
+    window has to open first because the agent's hub re-asks a held approval as
+    soon as the connection attaches — before `session/load` has tracked the
+    session that approval names. A restore that never loads the session
+    denies its parked asks instead of leaving them waiting.
+  - **The pickup cannot wedge a session.** A turn can end between the read that
+    finds it and the adoption that counts it, and its end update is then
+    dropped as an end for a turn nothing counts. The pickup reads again after
+    adopting and clears the adoption when nothing is running.
+  - **A cancel from another connection is the same cancel.** A session cancel
+    that arrives on a connection which did not send the prompt reaches the turn
+    through the host ledger, and goes through the same `cancelTurn` a local
+    cancel does: the turn's attached commands are stopped through the service
+    first, the turn is marked client-cancelled, and only then is its context
+    cancelled. The ledger's last entry, and the `turn_end` update built from it,
+    therefore carry `cancelled` rather than an empty reason.
+  - **Scope of the read.** `session/turn` reports turns admitted through the ACP
+    turn path. A session served through the marshal capability's in-process
+    service seam (`ControlManager.Prompt` → `service.Session.Prompt`) keeps its
+    own run records and is not reported here. That path is reachable on viewer
+    connections only; the bridge's control connections initialize without the
+    capability, so the factory and fleet flows above always take the recorded
+    path.
 - **The factory collects a handed-over turn.** *Implemented.* At dispatch
   `Execute` and `Continue` journal the turn the step started (`TurnID`, from
   `session/turn` right after the prompt is admitted) and the pre-turn facts they

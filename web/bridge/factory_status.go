@@ -281,6 +281,10 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 	// different journals.
 	all := a.store.List()
 	items := func() []FactoryItem { return all }
+	// The derived priorities are one pass over the same snapshot, so the Queue
+	// view, the Item modal and Marshal read one answer for an item's effective
+	// tier and the item it inherited it from.
+	eff := factoryEffectivePriorities(all)
 	for _, item := range all {
 		if item.State == "discarded" {
 			// A discarded draft never ran, so there is no step, worker or
@@ -288,13 +292,17 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 			continue
 		}
 		next := factoryResumeTo(item, now)
+		priority := eff[item.ID]
 		st := FactoryItemStatus{
-			ItemID:           item.ID,
-			Cause:            factoryStopCause(item),
-			Next:             next,
-			NextRound:        factoryNextRound(item, next),
-			RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
-			Actions:          factoryAdmittedActions(item, nil, items, now),
+			ItemID:            item.ID,
+			Cause:             factoryStopCause(item),
+			Next:              next,
+			NextRound:         factoryNextRound(item, next),
+			RetryNeedsRounds:  factoryRetryNeedsRounds(item, next),
+			Actions:           factoryAdmittedActions(item, nil, items, now),
+			Priority:          priority.Own,
+			EffectivePriority: priority.Effective,
+			InheritedFrom:     priority.InheritedFrom,
 		}
 		live := false
 		if a.fleet != nil {

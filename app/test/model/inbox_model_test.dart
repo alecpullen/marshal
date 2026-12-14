@@ -322,7 +322,7 @@ void main() {
           const FakeReply(200),
         );
 
-        final ask = inbox.workerAskFor('local', workerAsk());
+        final ask = inbox.workerAskFor('local', workerAsk(), sessionId: 's-1')!;
 
         expect(identical(ask, inbox.asks.single), isTrue);
         await inbox.answer(ask, ask.actions.first);
@@ -344,9 +344,10 @@ void main() {
           const FakeReply(200),
         );
 
-        final ask = inbox.workerAskFor('local', workerAsk());
+        final ask = inbox.workerAskFor('local', workerAsk(), sessionId: 's-1')!;
 
         expect(inbox.asks, isEmpty);
+        expect(ask.sessionId, 's-1');
         expect(ask.kind, AskKind.approval);
         expect(ask.title, 'git push');
         expect(ask.since, now.subtract(const Duration(minutes: 9)));
@@ -355,9 +356,23 @@ void main() {
           ['Approve once', 'Deny'],
         );
         await inbox.answer(ask, ask.actions.last);
+        expect(
+          fixture.requests('local').last.uri,
+          '/api/permissions/tc-1?sessionId=s-1',
+        );
         expect(fixture.requests('local').last.body, '{"approved":false}');
       },
     );
+
+    test('is no ask without the worker\'s session, so nothing answers another '
+        'agent\'s request with the same id', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      ], now: now);
+      final inbox = await inboxFor(fixture);
+
+      expect(inbox.workerAskFor('local', workerAsk(), sessionId: ''), isNull);
+    });
 
     test(
       'a question is answered with its text and the worker\'s words',
@@ -379,12 +394,16 @@ void main() {
             requestID: 'q-7',
             text: 'Which branch?',
           ),
-        );
+          sessionId: 's-1',
+        )!;
         expect(ask.kind, AskKind.question);
         expect(ask.actions.single.kind, AskActionKind.reply);
 
         await inbox.answer(ask, ask.actions.single, reply: ' release/next ');
-        expect(fixture.requests('local').last.uri, '/api/questions/q-7');
+        expect(
+          fixture.requests('local').last.uri,
+          '/api/questions/q-7?sessionId=s-1',
+        );
         expect(
           fixture.requests('local').last.body,
           '{"answers":[{"question":"Which branch?","answer":"release/next"}]}',
@@ -408,7 +427,11 @@ void main() {
       ], now: now);
       final inbox = await inboxFor(fixture);
 
-      final ask = inbox.workerAskFor('local', workerAsk(agentID: 'a-1'));
+      final ask = inbox.workerAskFor(
+        'local',
+        workerAsk(agentID: 'a-1'),
+        sessionId: 's-1',
+      )!;
 
       expect(identical(ask, inbox.asks.single), isFalse);
       expect(ask.thread, isNull);

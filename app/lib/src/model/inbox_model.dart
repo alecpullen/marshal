@@ -932,19 +932,30 @@ class InboxModel extends ChangeNotifier {
   /// request is answered: the inbox's ask for it when the fleet already
   /// reports the request, else the ask built from what the queue reported.
   ///
-  /// The queue names the worker agent and the request but not the session, so
-  /// the match is the host, the request's id and the agent; an answer posted on
-  /// a built ask names no session, which the bridge accepts when exactly one
-  /// parked request has the id. Only the queue's own words are used: nothing is
-  /// derived here that the bridge did not say.
-  Ask workerAskFor(String host, FactoryWorkerAsk worker) {
+  /// A request's id is unique only within its session (most agents' first
+  /// call is `ollama-0`), so an answer must name the worker's session or the
+  /// bridge may answer another agent's request with the same id. The queue
+  /// names the agent but not the session; [sessionId] is the worker's own,
+  /// from the item's worker record. With no session there is no ask: the
+  /// request is not answerable here, and null says so.
+  ///
+  /// The inbox's ask matches only when it is the same agent's, on the same
+  /// session when the fleet reported one. Only the queue's own words are used:
+  /// nothing is derived here that the bridge did not say.
+  Ask? workerAskFor(
+    String host,
+    FactoryWorkerAsk worker, {
+    required String sessionId,
+  }) {
+    if (sessionId.isEmpty) return null;
     for (final ask in _asks) {
       if (ask.host != host || ask.id != worker.requestID) continue;
       if (ask.kind != AskKind.approval && ask.kind != AskKind.question) {
         continue;
       }
       final thread = ask.thread;
-      if (thread != null && thread.id != worker.agentID) continue;
+      if (thread == null || thread.id != worker.agentID) continue;
+      if (ask.sessionId.isNotEmpty && ask.sessionId != sessionId) continue;
       return ask;
     }
     final approval = worker.kind != PendingKind.pendingQuestion;
@@ -957,6 +968,7 @@ class InboxModel extends ChangeNotifier {
       Ask(
         host: host,
         id: worker.requestID,
+        sessionId: sessionId,
         kind: approval ? AskKind.approval : AskKind.question,
         thread: null,
         title: text,

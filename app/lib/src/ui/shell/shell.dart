@@ -5375,7 +5375,15 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
     final workerAsk = order.workerAsk;
     // The request's card follows the inbox, which keeps its sending and its
     // failure: the Floor shows what the answer did, in the bridge's words.
-    if (inbox == null || workerAsk == null) {
+    // The answer names the worker's own session, from the item's worker
+    // record: a request's id is unique only within its session.
+    final sessionId = workerAsk == null
+        ? ''
+        : item.workers
+              .where((w) => w.agentID == workerAsk.agentID)
+              .map((w) => w.sessionID)
+              .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+    if (inbox == null || workerAsk == null || sessionId.isEmpty) {
       return _inspector(context, view, steerId, null);
     }
     return ListenableBuilder(
@@ -5384,7 +5392,7 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
         context,
         view,
         steerId,
-        inbox.workerAskFor(host, workerAsk),
+        inbox.workerAskFor(host, workerAsk, sessionId: sessionId),
       ),
     );
   }

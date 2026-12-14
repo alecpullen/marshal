@@ -180,7 +180,7 @@ void main() {
         .skip(reads)
         .where((request) => request.method == 'POST')
         .single;
-    expect(posted.uri, '/api/permissions/tc-9');
+    expect(posted.uri, '/api/permissions/tc-9?sessionId=sess-rev');
     expect(posted.body, '{"approved":true}');
     expect(
       fixture
@@ -221,7 +221,7 @@ void main() {
         .requests('local')
         .where((request) => request.method == 'POST')
         .single;
-    expect(posted.uri, '/api/questions/q-3');
+    expect(posted.uri, '/api/questions/q-3?sessionId=sess-rev');
     expect(jsonDecode(posted.body), {
       'answers': [
         {'question': 'Which branch?', 'answer': 'release/next'},

@@ -12310,19 +12310,31 @@ class FactoryHostSettings {
 
 /// FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
 /// stored settings, the host's agent-slot limit, the lanes actually in use —
-/// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+/// min(lanes, slotLimit / the workers one item can hold) — and the ETag naming
+/// the exact stored bytes.
 class FactoryHostSettingsState {
   const FactoryHostSettingsState({
     required this.settings,
     required this.slotLimit,
     required this.effective,
+    required this.laneCeiling,
+    this.effectiveReason,
     required this.eTag,
   });
 
   final FactoryHostSettings settings;
   final int slotLimit;
-  /// min(lanes, slotLimit)
+  /// min(lanes, laneCeiling)
   final int effective;
+  /// LaneCeiling is the most lanes this host's slots can run: one item per
+  /// lane, and one item per the workers it can hold at once. A client caps a
+  /// lane count at it without having to know that rule.
+  final int laneCeiling;
+  /// EffectiveReason says why Effective is below Settings.Lanes — the host's
+  /// slot count and the workers one work item can hold at once — so a person
+  /// who stored more lanes than the host can run is told what happened to
+  /// them. It is empty when nothing capped the count.
+  final String? effectiveReason;
   final String eTag;
 
   factory FactoryHostSettingsState.fromJson(Map<String, dynamic> json) {
@@ -12333,6 +12345,8 @@ class FactoryHostSettingsState {
       ),
       slotLimit: (json['slotLimit'] as num).toInt(),
       effective: (json['effective'] as num).toInt(),
+      laneCeiling: (json['laneCeiling'] as num).toInt(),
+      effectiveReason: json['effectiveReason'] as String?,
       eTag: json['etag'] as String,
     );
   }
@@ -12342,6 +12356,10 @@ class FactoryHostSettingsState {
     json['settings'] = settings.toJson();
     json['slotLimit'] = slotLimit;
     json['effective'] = effective;
+    json['laneCeiling'] = laneCeiling;
+    if (effectiveReason != null) {
+      json['effectiveReason'] = effectiveReason;
+    }
     json['etag'] = eTag;
     return json;
   }
@@ -12385,9 +12403,13 @@ class FactoryQueueStatus {
 /// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 /// by, whether it holds a lane, and why it is waiting when it is not running.
 ///
-/// Waiting is one of lane, disk, need, not_alongside, provider, ci or person,
-/// and empty when the item is not waiting. On names the items a need or a
-/// not_alongside wait refers to; every other reason names none.
+/// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
+/// person, and empty when the item is not waiting. On names the items a need or
+/// a not_alongside wait refers to; every other reason names none.
+///
+/// A slot wait is a step that needs an agent slot and found none: its lane is
+/// free behind the question, and a slot comes back when a worker elsewhere
+/// finishes. It is neither a lane wait nor a person's move.
 ///
 /// A provider wait is an item the scheduler holds back because the model
 /// provider its next turn runs on is paused after a limit (HTTP 429, usage or
@@ -12413,7 +12435,7 @@ class FactoryQueueEntry {
   final String itemID;
   final String? rank;
   final bool lane;
-  /// lane | disk | need | not_alongside | provider | ci | person
+  /// lane | disk | need | not_alongside | provider | slot | ci | person
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;

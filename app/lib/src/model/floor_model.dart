@@ -752,7 +752,7 @@ int _queueOrderOf(List<QueueRow> rows, String itemID) {
 
 /// Why a waiting order waits, in words: "Waiting for a lane", "Waiting for
 /// *title*", "Waiting for *title* to finish (not run alongside)", "Waiting for
-/// disk", "Waiting for CI", "Waiting for you".
+/// disk", "Waiting for an agent slot", "Waiting for CI", "Waiting for you".
 ///
 /// A reason a newer bridge sent is shown as it names it rather than hidden.
 String _queueReason(QueueRow row, String Function(String) title) {
@@ -766,6 +766,7 @@ String _queueReason(QueueRow row, String Function(String) title) {
           ? 'Waiting for another work item to finish (not run alongside)'
           : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
     'disk' => 'Waiting for disk',
+    'slot' => 'Waiting for an agent slot',
     'provider' => _providerReason(row.entry),
     'ci' => 'Waiting for CI',
     'person' => workerAskReason(row.ask),

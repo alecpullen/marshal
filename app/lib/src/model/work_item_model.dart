@@ -132,11 +132,12 @@ bool checksWaitIsLong(FactoryItem item) {
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
 /// it is idle, never running, however its state reads. So is one the queue says
-/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside`, `disk` or
-/// `provider`, [waitsOnScheduler]): its next step is derived and has not
-/// started, so no worker is running for it, even while its state still reads
-/// reviewing. An item the queue says waits on `person` is needs you even with
-/// no decision: its worker agent is parked on a request only a person answers
+/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside`, `disk`,
+/// `slot` or `provider`, [waitsOnScheduler]): its next step is derived and has
+/// not started, so no worker is running for it, even while its state still
+/// reads reviewing. An item the queue says waits on `person` is needs you even
+/// with no decision: its worker agent is parked on a request only a person
+/// answers
 /// ([waitsOnPerson]).
 ThreadStatus statusOfItem(
   FactoryItem item, {
@@ -174,12 +175,17 @@ ThreadStatus statusOfItem(
 /// Whether a queue reason ([QueueRow.waiting], the bridge's
 /// `FactoryQueueEntry.waiting`) means the item's next step waits on the
 /// scheduler rather than on a worker: a lane, a need, a not-alongside partner
-/// holding a lane, the host's disk floor, or a model provider the factory has
-/// paused after a usage limit (`provider`: it is not a person's move, it lifts
-/// by itself, and no worker runs for the item meanwhile). `ci` and `person` are
-/// not: checks run, and a decision is drawn as one.
+/// holding a lane, the host's disk floor, the host's agent slots, or a model
+/// provider the factory has paused after a usage limit (`provider`: it is not a
+/// person's move, it lifts by itself, and no worker runs for the item
+/// meanwhile). `ci` and `person` are not: checks run, and a decision is drawn
+/// as one.
+///
+/// `slot` is the newest of them: the item's lane was free and every agent slot
+/// behind it was taken, so the step waits for a worker to finish rather than for
+/// a person to answer anything.
 bool waitsOnScheduler(String? waiting) => switch ((waiting ?? '').trim()) {
-  'lane' || 'need' || 'not_alongside' || 'disk' || 'provider' => true,
+  'lane' || 'need' || 'not_alongside' || 'disk' || 'provider' || 'slot' => true,
   _ => false,
 };
 

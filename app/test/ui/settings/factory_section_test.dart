@@ -33,16 +33,27 @@ class _Scripted implements Transport {
 }
 
 /// The host-settings answer for [lanes], under the version [etag] names.
+///
+/// [ceiling] is the most lanes the host's slots can run, which the bridge
+/// reports beside the slot limit; it defaults to the slot limit, as a host that
+/// runs one lane per slot reports.
 String _settings({
   required int lanes,
   required String etag,
   int slotLimit = 8,
-}) => jsonEncode({
-  'settings': {'lanes': lanes},
-  'slotLimit': slotLimit,
-  'effective': lanes.clamp(1, slotLimit),
-  'etag': etag,
-});
+  int? ceiling,
+  String? reason,
+}) {
+  final laneCeiling = ceiling ?? slotLimit;
+  return jsonEncode({
+    'settings': {'lanes': lanes},
+    'slotLimit': slotLimit,
+    'effective': lanes.clamp(1, laneCeiling),
+    'laneCeiling': laneCeiling,
+    'effectiveReason': ?reason,
+    'etag': etag,
+  });
+}
 
 /// Settings' Factory section (queue plan 5, task 5): lanes as a stepper from
 /// one to the host's agent slots, saved against the ETag it was read with, and
@@ -166,5 +177,57 @@ void main() {
     expect(find.text('6'), findsOneWidget);
     expect(find.text('5'), findsNothing);
     expect(find.textContaining('saved somewhere else first'), findsOneWidget);
+  });
+
+  testWidgets('a host that runs fewer lanes than its slots says why', (
+    tester,
+  ) async {
+    const why =
+        'This host runs 8 lanes because it has 16 agent slots and one work '
+        'item can hold 2 workers at once, so its slots run 8 lanes. The 16 '
+        'lanes you stored are kept and run again when the host has more slots.';
+    final transport = _Scripted({
+      'GET /api/factory/host-settings': [
+        Response(
+          status: 200,
+          body: _settings(
+            lanes: 16,
+            etag: 'v1',
+            slotLimit: 16,
+            ceiling: 8,
+            reason: why,
+          ),
+        ),
+      ],
+    });
+    final model = FactorySettingsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    // The model reads the ceiling and the bridge's own words for it.
+    expect(model.lanes, 16);
+    expect(model.slotLimit, 16);
+    expect(model.ceiling, 8);
+    expect(model.effectiveReason, why);
+    expect(model.chosen, 8, reason: 'the stored 16 runs as the ceiling');
+
+    await pump(tester, FactorySection(model: model));
+
+    // The count is the ceiling, the range names both numbers, and the bridge's
+    // sentence explains the gap. Nothing offers a ninth lane.
+    expect(find.text('8'), findsOneWidget);
+    expect(find.text('of 8 lanes on 16 agent slots'), findsOneWidget);
+    expect(find.text(why), findsOneWidget);
+    final more = tester.widget<IconBtn>(
+      find.widgetWithIcon(IconBtn, Glyphs.plus),
+    );
+    expect(
+      more.onTap,
+      isNull,
+      reason: 'sixteen slots run eight items of two workers',
+    );
+    model.choose(12);
+    await tester.pump();
+    expect(model.chosen, 8);
   });
 }

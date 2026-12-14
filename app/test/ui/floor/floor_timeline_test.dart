@@ -225,6 +225,46 @@ void main() {
     expect(track.top, lessThan(title.bottom));
   });
 
+  testWidgets('the axis puts "now" at the right edge, at every width', (
+    tester,
+  ) async {
+    final model = floor();
+    for (final width in [390.0, 1440.0]) {
+      await pumpKit(tester, timeline(model), width: width, height: 900);
+
+      // "now" labels the axis's right end — where every track's now line is —
+      // rather than packing against its start on a phone.
+      final label = tester.getRect(find.text('now'));
+      final track = tester.getRect(find.byType(TimeTrack).at(0));
+      expect(
+        label.right,
+        closeTo(track.right, 1),
+        reason: 'at $width wide, "now" must sit at the axis\'s right edge',
+      );
+    }
+  });
+
+  testWidgets('an empty floor says there is nothing to trace', (tester) async {
+    // No rows and no state to name them with is an empty floor, not a timeline
+    // of nothing: a bare axis with no words would ask the person to fill it in
+    // without saying so.
+    await pumpKit(
+      tester,
+      FloorTimeline(
+        groups: const [],
+        range: FloorRange.twelveHours,
+        now: now,
+        onNewWorkOrder: () {},
+      ),
+      width: 1440,
+      height: 600,
+    );
+
+    expect(find.byType(TimeTrack), findsNothing);
+    expect(find.text('Nothing to trace yet.'), findsOneWidget);
+    expect(find.text('New work item'), findsOneWidget);
+  });
+
   testWidgets('a span tap shows its words', (tester) async {
     final model = floor();
     await pumpKit(tester, timeline(model), width: 1440, height: 900);
@@ -252,14 +292,27 @@ void main() {
     // Nothing read yet: the phrase is left out rather than printed as zero.
     expect(floorLostInTwelveHours(orders, (_, _) => null), isNull);
 
-    // One item read is not a sum: it would understate the night.
-    final twelve = contract.FactoryTimeline.fromJson({
+    // The morning's lost hours, journalled as one span. The sum is the spans',
+    // not the served totals': the totals cover whatever window a held timeline
+    // declares, which grows as an incremental refresh keeps its left edge.
+    contract.FactoryTimeline timeline({
+      required String since,
+      required List<Map<String, Object?>> spans,
+    }) => contract.FactoryTimeline.fromJson({
       'itemId': 'fa-lost',
-      'since': '2026-12-11T23:30:00Z',
+      'since': since,
       'until': '2026-12-12T11:30:00Z',
-      'spans': const [],
+      'spans': spans,
       'totals': const {'lost': 2400},
     });
+    const lost = {
+      'kind': 'lost',
+      'start': '2026-12-11T23:30:00Z',
+      'end': '2026-12-12T00:10:00Z',
+    };
+    final twelve = timeline(since: '2026-12-11T23:30:00Z', spans: const [lost]);
+
+    // One item read is not a sum: it would understate the night.
     expect(
       floorLostInTwelveHours(
         orders,
@@ -275,15 +328,37 @@ void main() {
       const Duration(minutes: 40 * 3),
     );
 
-    // A read over another window says nothing about the last twelve hours.
-    final threeDays = contract.FactoryTimeline.fromJson({
-      'itemId': 'fa-lost',
-      'since': '2026-12-09T11:30:00Z',
-      'until': '2026-12-12T11:30:00Z',
-      'spans': const [],
-      'totals': const {'lost': 2400},
-    });
-    expect(floorLostInTwelveHours(orders, (_, _) => threeDays), isNull);
+    // A window the view has held open has grown past the twelve hours it is
+    // named for, because an incremental refresh keeps the range's first left
+    // edge (D8). The answer is the trailing twelve hours, not the extra hour,
+    // and it does not drop out of the line however long the view is left open.
+    final grown = timeline(
+      since: '2026-12-11T22:30:00Z',
+      spans: const [
+        {
+          'kind': 'lost',
+          'start': '2026-12-11T22:30:00Z',
+          'end': '2026-12-12T00:10:00Z',
+        },
+      ],
+    );
+    expect(
+      floorLostInTwelveHours(orders, (_, _) => grown),
+      const Duration(minutes: 40 * 3),
+    );
+
+    // A read that only reaches back two hours cannot answer for twelve.
+    final twoHours = timeline(
+      since: '2026-12-12T09:30:00Z',
+      spans: const [lost],
+    );
+    expect(floorLostInTwelveHours(orders, (_, _) => twoHours), isNull);
+
+    // The item view's chips clip the same way, so its heading is true.
+    expect(
+      floorTimelineTotals(grown)[TimeSpanKind.lost],
+      const Duration(minutes: 40),
+    );
 
     // And the line draws it only when it is known.
     await pumpKit(

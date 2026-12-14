@@ -3175,6 +3175,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         _floorRange,
         store.now,
         _showFloorItem,
+        // The same statuses the list is built from, so a programme's rows are
+        // in the same oldest-wait-first order as the list beside them.
+        statuses: statuses,
       );
       final lostRecent = floorLostInTwelveHours(
         floorModel.allOrders,
@@ -5799,14 +5802,21 @@ class _FloorItemHostState extends State<_FloorItemHost> {
   ) {
     final timeline = store?.timelineOf(host, id);
     if (timeline == null) return null;
-    final since = DateTime.tryParse(timeline.since);
+    var since = DateTime.tryParse(timeline.since);
     final until = DateTime.tryParse(timeline.until);
     if (since == null || until == null) return null;
+    // An incremental refresh keeps the range's first left edge while its right
+    // one moves, so a held timeline's window grows past the twelve hours the
+    // heading names. The track is drawn over the trailing twelve, which is
+    // what the person is being shown, and the chips clip to the same window.
+    const window = Duration(hours: 12);
+    final trailing = until.subtract(window);
+    if (since.isBefore(trailing)) since = trailing;
     return FloorItemTimeline(
       since: since,
       until: until,
       spans: floorTimelineSpans(timeline, widget.now),
-      totals: floorTimelineTotals(timeline),
+      totals: floorTimelineTotals(timeline, window: window),
     );
   }
 }

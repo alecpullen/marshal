@@ -22,7 +22,7 @@ document disagree, this document wins; F0 brings the code into line.
    one-pixel border. A background fill appears only for selection, hover,
    code, a changed diff line, or `surface` and `card` elevation fills **only**
    through the kit's `Surface` component (`SurfaceLevel.surface` for structural
-   chrome and bays; `SurfaceLevel.card` for selectable cards and DAG nodes).
+   chrome; `SurfaceLevel.card` for selectable objects and DAG nodes).
    Never draw ad-hoc tinted headers or arbitrary fills in screens.
 3. **Colour means status.** Amber needs you, green passed, red failed, coral
    is the action. Nothing is coloured to decorate or to tell categories
@@ -42,8 +42,8 @@ other file contains a colour value.
 | Token | Dark | Light | Use |
 |---|---|---|---|
 | `bg` | `#0C0D10` | `#F7F4EE` | Ground canvas (DAG floor, app root) |
-| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: icon rail, telemetry bar, pipeline bays, inspector drawer, worker rack |
-| `card` | `#181B23` | `#FFFFFF` | Selectable objects: work-order cards, DAG nodes, rack slots |
+| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: icon rail, telemetry bar, worker rack, item panel |
+| `card` | `#181B23` | `#FFFFFF` | Selectable objects: list rows, DAG nodes, rack slots |
 | `border` | `#262B36` | `#DDD6CA` | Every 1px border and hairline |
 | `fg` | `#ECE9E4` | `#1E1B18` | Primary text and neutral data marks |
 | `muted` | `#9EA4B0` | `#5C544C` | Secondary text, labels, metadata |

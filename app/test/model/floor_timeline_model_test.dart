@@ -256,6 +256,65 @@ void main() {
     expect(groups.last.$2.single.order.item.id, 'loose');
   });
 
+  test('rows follow the served waiting times, as the list does', () {
+    // The bridge's `waitingSince` is the only source of an age, so a Timeline
+    // built without the statuses orders by item id while the list beside it
+    // reads oldest-wait-first. The two must be given the same map.
+    final orders = ordersOf([
+      item(
+        'item-young',
+        submission: submission('sub-one', 'One programme', 1, 2),
+      ),
+      item(
+        'item-old',
+        submission: submission('sub-one', 'One programme', 2, 2),
+      ),
+    ]);
+    FactoryItemStatus waiting(String id, Duration forHowLong) =>
+        FactoryItemStatus(
+          itemID: id,
+          retryNeedsRounds: false,
+          unpushed: 0,
+          unpushedKnown: false,
+          observedAt: now.toIso8601String(),
+          waitingOn: 'person',
+          waitingSince: now.subtract(forHowLong).toIso8601String(),
+        );
+    final statuses = {
+      ('strix', 'item-young'): waiting(
+        'item-young',
+        const Duration(minutes: 5),
+      ),
+      ('strix', 'item-old'): waiting('item-old', const Duration(hours: 6)),
+    };
+
+    final groups = floorTimelineRows(
+      orders,
+      (host, id) => null,
+      FloorRange.twelveHours,
+      now,
+      (host, id) {},
+      statuses: statuses,
+    );
+
+    // Oldest wait first, which is not the id order.
+    expect(groups.single.$2.map((row) => row.order.item.id), [
+      'item-old',
+      'item-young',
+    ]);
+    // And exactly the Waiting on order the plan's step 3 names — the grouping
+    // the list opens on, not a programme's own position order.
+    final waitingRows = floorListGroups(
+      orders,
+      statuses,
+      FloorGrouping.waitingOn,
+      now,
+    ).expand((group) => group.rows);
+    expect(groups.single.$2.map((row) => row.order.item.id), [
+      for (final row in waitingRows) row.order.item.id,
+    ]);
+  });
+
   test('an unread item has an empty row', () {
     final orders = ordersOf([item('item-unread')]);
     final lookups = <(String, String)>[];

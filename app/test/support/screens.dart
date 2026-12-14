@@ -6351,10 +6351,13 @@ Widget _floorTimeline({StateKind? state}) {
     ),
     timelineRange: FloorRange.twelveHours,
     timelineState: state,
-    timelineDetail: state == null
-        ? null
-        : 'The item timelines could not be read: the bridge said no such '
-              'route.',
+    // Only a failure says why it failed: the empty case says there is nothing
+    // to trace, in its own words, rather than a route error.
+    timelineDetail: switch (state) {
+      null || StateKind.loading || StateKind.empty => null,
+      _ =>
+        'The item timelines could not be read: the bridge said no such route.',
+    },
     timelineStaleAge: '4m',
     onTimelineRange: (_) {},
     onRetryTimeline: () {},

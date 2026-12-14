@@ -56,6 +56,11 @@ class FloorTimelineRow {
 /// work items*. Within each programme the rows use the list's Waiting on
 /// order, rather than introducing a third ordering for the same work.
 ///
+/// [statuses] is the same map the attention list was built from, so the two
+/// order the same rows the same way: the bridge's `waitingSince` is the only
+/// source of an age, and an empty map would silently fall back to item-id
+/// order while the list beside it read oldest-wait-first.
+///
 /// [timelineOf] answers the last read for a host and item id, or null when
 /// there has been no read. [range] and [now] bound the merge markers; [open]
 /// is carried by each row for its title's tap.
@@ -64,11 +69,12 @@ List<(String programme, List<FloorTimelineRow> rows)> floorTimelineRows(
   FactoryTimeline? Function(String host, String id) timelineOf,
   FloorRange range,
   DateTime now,
-  void Function(String host, String id) open,
-) {
+  void Function(String host, String id) open, {
+  Map<(String, String), FactoryItemStatus> statuses = const {},
+}) {
   final waitingRows = floorListGroups(
     orders,
-    const {},
+    statuses,
     FloorGrouping.waitingOn,
     now,
   ).expand((group) => group.rows).toList();
@@ -81,7 +87,7 @@ List<(String programme, List<FloorTimelineRow> rows)> floorTimelineRows(
   return [
     for (final group in floorListGroups(
       orders,
-      const {},
+      statuses,
       FloorGrouping.programme,
       now,
     ))
@@ -136,21 +142,20 @@ String floorRangeWords(FloorRange range) => switch (range) {
   FloorRange.threeDays => '3 d',
 };
 
-/// How much of the window a stored timeline must cover to count as the health
-/// line's twelve hours. A read is asked for exactly twelve hours and the bridge
-/// echoes the window it clipped to, so only clock drift and the round trip sit
-/// between the two stamps; an hour is far more than either and far less than
-/// the next range up.
-const _lostWindowSlack = Duration(hours: 1);
-
 /// The time the factory could not account for over the last twelve hours, or
 /// null when it has not been measured over that window.
 ///
 /// D9's number is a measurement, not a floor: it is answered only once every
-/// [orders] item holds a twelve-hour timeline, which is what opening the
-/// Timeline view at its default range reads. A partial sum would understate the
-/// night, so the health line leaves the phrase out until then, exactly as it did
-/// before timelines were read.
+/// [orders] item holds a timeline that reaches back over the whole trailing
+/// twelve hours — a 2 h range cannot answer for it, so the phrase is left out.
+/// A partial sum would understate the night, so the line says nothing rather
+/// than less than the truth.
+///
+/// The sum comes from the held spans clipped to the trailing twelve hours, not
+/// from the served totals: an incremental refresh keeps the range's first left
+/// edge and moves only its right one (D8's caching), so the window a held
+/// timeline declares grows as the view is left open, while the phrase it is
+/// printed under keeps saying twelve hours.
 Duration? floorLostInTwelveHours(
   List<FloorOrderSummary> orders,
   FactoryTimeline? Function(String host, String id) timelineOf,
@@ -165,16 +170,88 @@ Duration? floorLostInTwelveHours(
     // An older daemon's empty answer has no window, so it says nothing about
     // the last twelve hours.
     if (since == null || until == null) return null;
-    final window = until.difference(since);
-    if (window < _twelveHours || window > _twelveHours + _lostWindowSlack) {
-      return null;
-    }
-    seconds += timeline.totals['lost'] ?? 0;
+    final from = until.subtract(_twelveHours);
+    // The read must cover the trailing twelve hours; the 2 h range does not.
+    // A read a few minutes short answers slightly short rather than at all, so
+    // the drift between the two clocks never blanks the line.
+    if (since.isAfter(from.add(_lostWindowSlack))) return null;
+    seconds += _spanSeconds(timeline.spans, 'lost', from, until);
   }
   return Duration(seconds: seconds);
 }
 
+/// The item's totals per kind over the trailing [window] ending at the read's
+/// own `until`, in the kit's vocabulary, so a chip names the same thing a
+/// span's colour does (D7).
+///
+/// They are recomputed from the held spans rather than copied from the served
+/// totals, for the same reason the health line is: an incremental refresh keeps
+/// the range's first left edge and moves only its right one, so a held timeline
+/// declares a window that grows while the heading above the chips still says
+/// "Last 12 hours". Clipping makes the words true.
+Map<TimeSpanKind, Duration> floorTimelineTotals(
+  FactoryTimeline? timeline, {
+  Duration window = const Duration(hours: 12),
+}) {
+  if (timeline == null) return const {};
+  final until = DateTime.tryParse(timeline.until);
+  if (until == null) return const {};
+  var from = until.subtract(window);
+  final since = DateTime.tryParse(timeline.since);
+  if (since != null && since.isAfter(from)) from = since;
+  final totals = <TimeSpanKind, Duration>{};
+  for (final span in timeline.spans) {
+    final clipped = _clipSpan(span, from, until);
+    if (clipped == null) continue;
+    final elapsed = clipped.end.difference(clipped.start);
+    if (elapsed <= Duration.zero) continue;
+    final kind = _timeSpanKind(span.kind);
+    totals[kind] = (totals[kind] ?? Duration.zero) + elapsed;
+  }
+  return totals;
+}
+
 const _twelveHours = Duration(hours: 12);
+
+/// How far a read may fall short of the trailing window and still count as
+/// covering it: the bridge's window is its own `now`, so only clock drift and
+/// the round trip sit between the two stamps. Five minutes is more than either
+/// and far less than the gap a 2 h or 3 d range leaves.
+const _lostWindowSlack = Duration(minutes: 5);
+
+/// How many seconds of [kind]'s spans fall inside [from]..[until]. An open span
+/// runs to [until], as it does on every axis this file draws.
+int _spanSeconds(
+  List<FactoryTimelineSpan> spans,
+  String kind,
+  DateTime from,
+  DateTime until,
+) {
+  var seconds = 0;
+  for (final span in spans) {
+    if (span.kind != kind) continue;
+    final clipped = _clipSpan(span, from, until);
+    if (clipped == null) continue;
+    seconds += clipped.end.difference(clipped.start).inSeconds;
+  }
+  return seconds;
+}
+
+/// [span]'s part inside [from]..[until], or null when none of it is inside.
+/// An open span ends at [until].
+({DateTime start, DateTime end})? _clipSpan(
+  FactoryTimelineSpan span,
+  DateTime from,
+  DateTime until,
+) {
+  final start = DateTime.tryParse(span.start);
+  if (start == null) return null;
+  final end = _spanEnd(span) ?? until;
+  final clippedStart = start.isBefore(from) ? from : start;
+  final clippedEnd = end.isAfter(until) ? until : end;
+  if (!clippedEnd.isAfter(clippedStart)) return null;
+  return (start: clippedStart, end: clippedEnd);
+}
 
 /// One item's spans as the kit draws them, with the merge marker D7 asks for.
 /// The same mapping the timeline rows use, so the item view and the Timeline
@@ -188,14 +265,6 @@ List<TimeSpanData> floorTimelineSpans(FactoryTimeline? timeline, DateTime now) {
   }
   return spans;
 }
-
-/// The item's totals per kind over the range, in the kit's vocabulary, so a
-/// chip names the same thing a span's colour does.
-Map<TimeSpanKind, Duration> floorTimelineTotals(FactoryTimeline? timeline) => {
-  for (final MapEntry(key: kind, value: seconds)
-      in (timeline?.totals ?? const <String, int>{}).entries)
-    _timeSpanKind(kind): Duration(seconds: seconds),
-};
 
 List<FloorListRow> _inWaitingOrder(
   List<FloorListRow> rows,

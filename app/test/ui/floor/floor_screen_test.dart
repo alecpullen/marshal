@@ -280,7 +280,8 @@ void main() {
   );
 
   testWidgets(
-    'tapping OrderCard fires onSelectOrder and rack slot fires onAttachTui',
+    'tapping an attention row fires onSelectOrder and rack slot fires '
+    'onAttachTui',
     (tester) async {
       final floor = sampleFloor();
       (String, String)? selectedOrder;
@@ -320,7 +321,8 @@ void main() {
   );
 
   testWidgets(
-    'tapping an order card at 800px selects it and opens the item as a modal',
+    'tapping an attention row at 800px selects it and opens the item as a '
+    'modal',
     (tester) async {
       final floor = sampleFloor();
       (String, String)? selected;
@@ -411,6 +413,36 @@ void main() {
       ),
       findsNothing,
     );
+  });
+
+  testWidgets('a pinned item stays beside the Timeline view', (tester) async {
+    final model = sampleFloor();
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: model,
+        now: now,
+        pinned: true,
+        onPinned: (_) {},
+        onSelectOrder: (_, _) {},
+        onAttachTui: (_) {},
+        itemBuilder: floorItemBuilder(now: now),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.byType(FloorItemView), findsOneWidget);
+
+    // D6 states it plainly: switching to the Timeline keeps the panel, and D8
+    // has a timeline row swap it. This Floor was given no rows, which is also
+    // the empty case that used to draw a bare axis with no words.
+    await tester.tap(find.text('Timeline'));
+    await tester.pump();
+
+    expect(find.text('Nothing to trace yet.'), findsOneWidget);
+    expect(find.byType(FloorItemView), findsOneWidget);
+    expect(find.byType(Sheet), findsNothing);
   });
 
   testWidgets('pop out returns the item to a modal', (tester) async {

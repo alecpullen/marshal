@@ -62,12 +62,13 @@ class FloorTimeline extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = this.state;
+    // A caller that has no rows to draw and no state to name them with is an
+    // empty floor, not a timeline of nothing: a bare axis with no words would
+    // ask the person to fill it in without saying so.
+    if (state == null && groups.isEmpty) return _empty();
     if (state == null || state == StateKind.stale) return _timeline(context);
     return switch (state) {
-      StateKind.empty => StateMessage.empty(
-        message: stateDetail ?? 'Nothing to trace yet.',
-        action: StateAction('New work item', onTap: onNewWorkOrder ?? () {}),
-      ),
+      StateKind.empty => _empty(),
       StateKind.loading => const StateMessage.loading(lines: 4),
       StateKind.error => StateMessage.error(
         message: stateDetail ?? 'The timelines could not be read.',
@@ -89,6 +90,17 @@ class FloorTimeline extends StatelessWidget {
       StateKind.stale => const SizedBox.shrink(),
     };
   }
+
+  /// The empty state. Its one action adapts the way the list's empty body
+  /// does: a Floor with no new-work-item sheet offers a retry, and a button
+  /// that can do nothing is never drawn over a null callback.
+  Widget _empty() => StateMessage.empty(
+    message: stateDetail ?? 'Nothing to trace yet.',
+    action: StateAction(
+      onNewWorkOrder != null ? 'New work item' : 'Try again',
+      onTap: onNewWorkOrder ?? onRetry ?? () {},
+    ),
+  );
 
   Widget _timeline(BuildContext context) {
     final e = Ember.of(context);
@@ -166,7 +178,12 @@ class FloorTimeline extends StatelessWidget {
     return Row(
       children: [
         Text(_clock(since), maxLines: 1, style: style),
-        if (!narrow)
+        // Something must take the slack in either branch, or "now" packs
+        // against the start of the axis and labels its left edge while every
+        // track's now line is at the right one.
+        if (narrow)
+          const Spacer()
+        else
           Expanded(
             child: Center(
               child: Text(_clock(middle), maxLines: 1, style: style),
@@ -247,8 +264,10 @@ class FloorTimeline extends StatelessWidget {
     );
   }
 
-  /// What the colours mean, in the same words a span's tip uses. Hatching is
-  /// named too: the kinds differ by more than hue (design-system §10).
+  /// What the colours mean, in the same words a span's tip uses. The two kinds
+  /// that are hatched as well as coloured — a person's wait and a lost stretch
+  /// (design-system §10) — carry their own words, so the legend never relies on
+  /// hue alone.
   Widget _legend(Ember e) => Wrap(
     spacing: Space.s12,
     runSpacing: Space.s4,

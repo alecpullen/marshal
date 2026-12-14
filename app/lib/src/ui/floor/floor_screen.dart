@@ -582,11 +582,14 @@ class _FloorScreenState extends State<FloorScreen> {
 
           final selectedOrder = model.selectedOrder;
           // The item is pinned to the side (D6) only where there is a side to
-          // pin to: at `Layout.medium` and up, in the List view, on a Floor
-          // that was given something to build the item with.
+          // pin to: at `Layout.medium` and up, on a Floor that was given
+          // something to build the item with. It follows the selection through
+          // both the List and the Timeline views — D6 keeps it when the person
+          // switches to the Timeline, and D8 has a timeline row swap it — and
+          // is left out of the Queue, which has no item selection of its own.
           final showPinnedPanel =
               isWide &&
-              _shownView == FloorView.list &&
+              _shownView != FloorView.queue &&
               widget.pinned &&
               selectedOrder != null &&
               widget.itemBuilder != null &&

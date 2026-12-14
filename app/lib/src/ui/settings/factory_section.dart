@@ -125,10 +125,7 @@ class FactorySection extends StatelessWidget {
                   tooltip: 'One lane more',
                   onTap: chosen < limit ? () => model.choose(chosen + 1) : null,
                 ),
-                Text(
-                  _rangeWords(limit, slots),
-                  style: e.body.tint(e.muted),
-                ),
+                Text(_rangeWords(limit, slots), style: e.body.tint(e.muted)),
               ],
             ),
             if (reason != null) ...[

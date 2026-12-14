@@ -5443,18 +5443,31 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
 );
 
 /// The Floor while one scheduling pass has run far past the time a pass takes
-/// (factory reliability finding 2, the pass of 14 December): the scheduler is
-/// inside that pass, so no work is being started.
+/// (factory reliability finding 2): the scheduler is inside that pass, so no
+/// work is being started.
+///
+/// The row is built by [factoryHealthRows] from a real health answer rather
+/// than written out here, so it cannot drift from what the Floor draws: the
+/// pass began at 01:50 UTC, two hours and twenty-two minutes before
+/// [shellNow], and the sentence and its age are whatever the model makes of
+/// that.
 Widget _floorPassStuck({StateKind? state}) => FloorScreen(
   model: _floorModel(
-    health: const [
-      HealthRow(
-        'Scheduler',
-        'The scheduler has been in one pass since 01:50 UTC, so no work is '
-            'being started.',
-        value: '21m',
+    health: factoryHealthRows(
+      'studio-box',
+      contract.FactoryHealth(
+        scheduler: 'running',
+        lastPassAt: '',
+        passStartedAt: shellNow
+            .subtract(const Duration(hours: 2, minutes: 22))
+            .toIso8601String(),
+        failures: 0,
+        lastErrorAt: '',
+        forgePausedTil: '',
+        failingItems: 0,
       ),
-    ],
+      shellNow,
+    ),
   ),
   now: shellNow,
   state: state,

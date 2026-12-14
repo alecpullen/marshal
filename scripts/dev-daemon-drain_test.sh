@@ -1367,22 +1367,36 @@ case_studio_status_spellings() {
 	finish_case
 }
 
-# case_studio_served_unknown is a Studio refresh with nothing to publish to: no
-# daemon answering, or one that names no Studio directory. Today's behaviour is
-# kept — the build stays in the checkout — and the helper says where it went.
+# case_studio_served_unknown is a Studio refresh with nothing to publish to. Both
+# shapes keep today's behaviour — the build stays in the checkout — and the
+# helper says where it went: a status whose answering field is false, and an
+# answering one whose document carries neither studioDir nor a --studio-dir
+# argument (a unit with no --studio-dir, which is the shape case_studio_only runs
+# in). The two differ only in that field, which served_studio_dir never reads, so
+# asserting the note under both is what pins that the answer does not depend on
+# it — the second shape having gone unasserted before.
 case_studio_served_unknown() {
 	begin studio-served-unknown
 	install_unit
-	write_status false true true '["durableRestartDrain"]'
-	live_before
-	run_helper --studio --no-build --no-restart
-	expect_empty "$work/log/go.log"
-	expect_log "$work/log/studio.log" 'build web --wasm'
-	if ! grep -q 'new studio' "$work/repo/share/marshal/studio/index.html"; then
-		fail 'the Studio was not built in the checkout'
-	fi
-	expect_out 'no running daemon named a Studio directory; the build is in'
-	expect_binaries_untouched
+	for shape in silent nameless; do
+		# silent: the daemon reports answering false. nameless: it answers, but
+		# the document carries neither studioDir nor a --studio-dir argument.
+		if [ "$shape" = silent ]; then
+			write_status false true true '["durableRestartDrain"]'
+		else
+			write_status true true true '["durableRestartDrain"]'
+		fi
+		live_before
+		run_helper --studio --no-build --no-restart
+		expect_rc_zero
+		expect_empty "$work/log/go.log"
+		expect_log "$work/log/studio.log" 'build web --wasm'
+		if ! grep -q 'new studio' "$work/repo/share/marshal/studio/index.html"; then
+			fail "with a $shape daemon the Studio was not built in the checkout"
+		fi
+		expect_out 'no running daemon named a Studio directory; the build is in'
+		expect_binaries_untouched
+	done
 	finish_case
 }
 

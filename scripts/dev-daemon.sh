@@ -63,11 +63,13 @@
 # A daemon started from another checkout — the main checkout, when this deploy
 # runs from a worktree — serves that checkout's Studio, not this one's, so the
 # build would land where nothing reads it. --studio asks the running daemon
-# which directory it serves (the unit's --studio-dir) and, when that is a
-# different path, replaces its contents with this build and keeps the copy it
-# replaced beside it under a dated name. Both paths are printed. A daemon that
-# does not answer, or one that names no directory, leaves the build where it
-# was made and says so.
+# which directory it serves (`daemon.studioDir`, else the unit's --studio-dir as
+# the status mirrors it) and, when that is a different path, replaces its
+# contents with this build, keeping the copy it replaced beside it under a dated
+# name. The paths are printed, the previous copy's only when there was one. A
+# daemon that does not answer, or one that names no directory, leaves the build
+# where it was made and says so — and asking takes this checkout's own ./marshal,
+# so a worktree that has never been built cannot ask at all.
 #
 # The agent image is a third: an agent inside a container runs the marshal
 # baked into the image, not this checkout's, so a host rebuild does not reach
@@ -522,21 +524,31 @@ flutter_ready() {
 
 # served_studio_dir prints the Studio directory the running daemon serves, as the
 # daemon itself reports it. `daemon.studioDir` is the directory it read the
-# Studio from (one-daemon D12), and the unit's own arguments carry
-# `--studio-dir` when it names one, so either spelling of the same answer is
-# read. Nothing prints when no daemon answers, which is the case a Studio-only
-# refresh (`--studio --no-build --no-restart`) is allowed to run in.
+# Studio from (one-daemon D12). When that field is absent — `omitempty` drops it
+# for a unit whose directory does not exist yet — the answer is the unit's own
+# `--studio-dir`, which the status mirrors in `serviceArgs` in either spelling.
+# So there are three patterns: the field, then `--studio-dir DIR`, then
+# `--studio-dir=DIR`. Nothing is ever read from the unit file on disk.
+#
+# Nothing prints when no daemon answers, which is the case a Studio-only refresh
+# (`--studio --no-build --no-restart`) is allowed to run in — and also when this
+# checkout has no ./marshal to ask with, which a fresh worktree is until its
+# first deploy. That second case is why a publish can report no serving daemon
+# while one is in fact running.
 served_studio_dir() {
 	local doc dir
 	[ -x "$repo_root/marshal" ] || return 0
 	doc=$("$repo_root/marshal" daemon status --json 2>/dev/null) || return 0
 	[ -n "$doc" ] || return 0
-	dir=$(printf '%s' "$doc" | sed -n 's/.*"studioDir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+	# `head -n 1` closes the pipe after the first match, so a status document
+	# that ever carried a second one would kill sed with SIGPIPE; under pipefail
+	# that aborts the run instead of answering, so each assignment is guarded.
+	dir=$(printf '%s' "$doc" | sed -n 's/.*"studioDir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
 	if [ -z "$dir" ]; then
-		dir=$(printf '%s' "$doc" | sed -n 's/.*"--studio-dir"[[:space:]]*,[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+		dir=$(printf '%s' "$doc" | sed -n 's/.*"--studio-dir"[[:space:]]*,[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
 	fi
 	if [ -z "$dir" ]; then
-		dir=$(printf '%s' "$doc" | sed -n 's/.*"--studio-dir=\([^"]*\)".*/\1/p' | head -n 1)
+		dir=$(printf '%s' "$doc" | sed -n 's/.*"--studio-dir=\([^"]*\)".*/\1/p' | head -n 1 || true)
 	fi
 	printf '%s\n' "$dir"
 }
@@ -566,10 +578,15 @@ physical_path() {
 # reads it.
 #
 # That directory's contents are replaced with this build, and the copy they
-# replace is kept beside it under a dated name, so a bad Studio is one `mv`
-# away. The build is copied to a sibling of the served directory first and
-# moved into place, so a request during the copy reads the old files rather than
-# half of the new ones.
+# replace is kept beside it under a dated name, so a bad Studio is two `mv`s
+# away: the served one aside, the kept one back. The build is copied to a
+# sibling of the served directory first and moved into place, so a request
+# during the copy reads the old files rather than half of the new ones. A first
+# publish — the served directory does not exist yet — has no copy to keep.
+#
+# Finding the daemon needs this checkout's own ./marshal (see served_studio_dir),
+# so a worktree that has never been built publishes nothing and says where the
+# build went.
 publish_studio() {
 	local built=$repo_root/share/marshal/studio served previous staging stamp
 	[ -d "$built" ] || return 0
@@ -592,16 +609,25 @@ publish_studio() {
 	rm -rf "$staging"
 	if ! mkdir -p "$staging" || ! cp -R "$built"/. "$staging"/; then
 		rm -rf "$staging"
-		printf 'dev-daemon.sh: could not copy %s beside %s; the daemon keeps the Studio it has\n' "$built" "$served" >&2
+		printf 'dev-daemon.sh: could not copy %s beside %s.\n' "$built" "$served" >&2
+		printf 'dev-daemon.sh: the daemon keeps the Studio it has, and the new build is still in %s.\n' "$built" >&2
+		printf 'dev-daemon.sh: Nothing was staged or restarted, and no binary was built: publishing comes\n' >&2
+		printf 'dev-daemon.sh: first, so the deploy stopped at the Studio.\n' >&2
 		exit 1
 	fi
 	if [ -e "$served" ] && ! mv "$served" "$previous"; then
 		rm -rf "$staging"
-		printf 'dev-daemon.sh: could not move %s aside to %s; the daemon keeps the Studio it has\n' "$served" "$previous" >&2
+		printf 'dev-daemon.sh: could not move %s aside to %s.\n' "$served" "$previous" >&2
+		printf 'dev-daemon.sh: the daemon keeps the Studio it has, and the new build is still in %s.\n' "$built" >&2
+		printf 'dev-daemon.sh: Nothing was staged or restarted, and no binary was built: publishing comes\n' >&2
+		printf 'dev-daemon.sh: first, so the deploy stopped at the Studio.\n' >&2
 		exit 1
 	fi
 	if ! mv "$staging" "$served"; then
-		printf 'dev-daemon.sh: could not move %s into %s; the previous Studio is in %s\n' "$staging" "$served" "$previous" >&2
+		printf 'dev-daemon.sh: could not move %s into %s.\n' "$staging" "$served" >&2
+		printf 'dev-daemon.sh: the new build is still in %s, and the Studio it replaces is in %s.\n' "$staging" "$previous" >&2
+		printf 'dev-daemon.sh: Nothing was staged or restarted, and no binary was built: publishing comes\n' >&2
+		printf 'dev-daemon.sh: first, so the deploy stopped at the Studio.\n' >&2
 		exit 1
 	fi
 	printf 'published: %s (the directory the daemon serves)\n' "$served"

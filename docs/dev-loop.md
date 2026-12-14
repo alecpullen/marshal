@@ -93,21 +93,34 @@ found, as before.
 into the checkout's own `share/marshal/studio`, but that is not where a daemon
 installed from the main checkout reads: its unit holds `--studio-dir
 ~/projects/marshal/share/marshal/studio`. The helper therefore asks the running
-daemon which directory it serves (`daemon.studioDir` in `status --json`, else
-the unit's `--studio-dir`), and when that is a different path it:
+daemon which directory it serves, and when that is a different path it:
 
 1. copies the new build to a sibling of the served directory, so a request
    during the copy reads the old files rather than half of the new ones;
-2. moves the served directory aside to `<served>.previous-<date>`, keeping the
-   copy it replaces;
+2. moves the served directory aside to `<served>.previous-<date>` — the copy it
+   replaces, when there is one to keep, since a first publish into a directory
+   that does not exist yet has nothing to move aside;
 3. moves the new build into place.
 
-It prints all three paths, so the deploy names where the Studio now is, where
-the copy it replaced is kept, and where the build was made. Putting the old
-Studio back is one `mv`. A daemon that does not answer, or one that names no
-Studio directory, keeps the old behaviour — the build stays in the checkout —
-and the helper says where that is. `--studio --no-build --no-restart` publishes
-the same way, and still touches no binary, unit or service.
+The answer comes from `status --json`, never from the unit file on disk:
+`daemon.studioDir` first, and when that field is absent — `omitempty` drops it
+for a unit whose directory does not exist yet — the unit's own `--studio-dir` as
+the status mirrors it in `serviceArgs`, in either the `--studio-dir DIR` or the
+`--studio-dir=DIR` spelling.
+
+It prints where the Studio now is and where the build was made, and where the
+copy it replaced is kept when there was one to keep. Putting the old Studio back
+is two moves: the served directory aside, then the kept one into its place. A
+daemon that does not answer, or one that names no Studio directory, keeps the
+old behaviour — the build stays in the checkout — and the helper says where that
+is. `--studio --no-build --no-restart` publishes the same way, and still touches
+no binary, unit or service.
+
+Asking takes an executable `./marshal` in this checkout, so a worktree that has
+not been built yet — a fresh one, before its first deploy — publishes nothing
+and reports that no daemon named a Studio directory, even while one is running.
+Build it once without `--studio`, or run from a worktree an earlier deploy has
+already put binaries in.
 
 ### When the helper refuses
 

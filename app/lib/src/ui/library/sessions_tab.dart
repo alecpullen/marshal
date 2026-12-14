@@ -261,6 +261,11 @@ class _ProjectPageState extends State<_ProjectPage> {
             beneath: null,
             saveLabel: 'Save',
             layerOf: (saved) => saved.default_,
+            // This page's own read is what a later save names, so a save hands
+            // it back: leaving the page for a session's and returning, or any
+            // rebuild while the editor is open, then edits what the daemon
+            // answered with rather than the value from before the save.
+            onSaved: (stored) => setState(() => _view = stored),
             save: (stored, access) =>
                 widget.model.saveDefault(widget.project, stored, access),
           ),
@@ -384,7 +389,10 @@ class _SessionPageState extends State<_SessionPage> {
         if (_error != null)
           StateMessage.error(
             message: _error!,
-            retry: StateAction('Read it again', onTap: () => unawaited(_load())),
+            retry: StateAction(
+              'Read it again',
+              onTap: () => unawaited(_load()),
+            ),
           )
         else if (view == null)
           const StateMessage.loading(lines: 3)
@@ -404,11 +412,9 @@ class _SessionPageState extends State<_SessionPage> {
             beneath: widget.projectLayer ?? view.default_,
             saveLabel: 'Save the session’s access',
             layerOf: (saved) => saved.override ?? _emptyLayer(saved),
-            save: (stored, access) => widget.model.saveOverride(
-              widget.sessionId,
-              stored,
-              access,
-            ),
+            onSaved: (stored) => setState(() => _view = stored),
+            save: (stored, access) =>
+                widget.model.saveOverride(widget.sessionId, stored, access),
           ),
         ];
       case 'ambiguous':
@@ -426,7 +432,9 @@ class _SessionPageState extends State<_SessionPage> {
               for (final candidate in view.candidates ?? const <String>[])
                 Btn(
                   candidate,
-                  onTap: _busy ? null : () => unawaited(_select(view, candidate)),
+                  onTap: _busy
+                      ? null
+                      : () => unawaited(_select(view, candidate)),
                 ),
             ],
           ),
@@ -470,6 +478,7 @@ class _LayerEditor extends StatefulWidget {
     required this.saveLabel,
     required this.layerOf,
     required this.save,
+    this.onSaved,
   });
 
   /// The page's view: the layer being edited, the effective access, and the
@@ -486,6 +495,12 @@ class _LayerEditor extends StatefulWidget {
   /// This editor's layer out of a view: the project default's, or the
   /// session's override.
   final MarshalAccessLayer Function(MarshalAccessView view) layerOf;
+
+  /// Told the view a save answered with, so the page that owns the read holds
+  /// the version and the value a later save must name. Without it the page
+  /// keeps the view it loaded, and the next editor built from it edits — and
+  /// saves over — a layer that has already moved.
+  final ValueChanged<MarshalAccessView>? onSaved;
 
   final Future<MarshalAccessSave> Function(
     MarshalAccessView view,
@@ -554,6 +569,7 @@ class _LayerEditorState extends State<_LayerEditor> {
         // rows until they discard it or save it over the winner.
         _draft = result.conflicted ? written : widget.layerOf(_view).access;
       });
+      widget.onSaved?.call(result.stored);
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -673,11 +689,7 @@ class _LayerEditorState extends State<_LayerEditor> {
     spacing: Space.s8,
     runSpacing: Space.s8,
     children: [
-      for (final authority in const [
-        'none',
-        'user_directed',
-        'standing',
-      ])
+      for (final authority in const ['none', 'user_directed', 'standing'])
         Btn(
           _authorityWord(authority, capabilityWord),
           onTap: authority == (current ?? 'none')

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -177,6 +178,12 @@ func factoryPrePushTimeout(c *FactoryPrePushCheck) time.Duration {
 	if n <= 0 {
 		n = factoryPrePushDefaultTimeout
 	}
+	if n > factoryPrePushMaxTimeout {
+		// Ingest refuses a bound past the ceiling, so this only catches a journal
+		// that did not come through validation: the bound still holds, rather than
+		// a hand-edited setting running for a day.
+		n = factoryPrePushMaxTimeout
+	}
 	return time.Duration(n) * time.Second
 }
 
@@ -193,14 +200,67 @@ type factoryPrePushResult struct {
 	Duration   time.Duration
 }
 
+// prepushOutput keeps the last limit bytes written to it, so a check that floods
+// its output cannot grow the bridge's memory: the child's pipe is drained and
+// only a bounded window of it is held, which is the same text tailString cuts
+// out of the whole stream (design C4).
+//
+// exec writes a command's stdout and stderr through one pipe and one goroutine
+// when both are this same writer, but the lock makes the bound hold whatever a
+// caller wires up.
+type prepushOutput struct {
+	mu    sync.Mutex
+	buf   []byte
+	limit int
+}
+
+func newPrePushOutput(limit int) *prepushOutput {
+	if limit < 0 {
+		limit = 0
+	}
+	return &prepushOutput{limit: limit}
+}
+
+func (o *prepushOutput) Write(p []byte) (int, error) {
+	n := len(p)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.limit == 0 {
+		return n, nil
+	}
+	if n >= o.limit {
+		// This write alone fills the window: what came before cannot matter.
+		o.buf = append(o.buf[:0], p[n-o.limit:]...)
+		return n, nil
+	}
+	if drop := len(o.buf) + n - o.limit; drop > 0 {
+		o.buf = append(o.buf[:0], o.buf[drop:]...)
+	}
+	o.buf = append(o.buf, p...)
+	return n, nil
+}
+
+// text is what the check produced, as far as the window holds it.
+func (o *prepushOutput) text() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return string(o.buf)
+}
+
 // factoryRunPrePushCheck runs the check in dir with base in MARSHAL_CHECK_BASE.
 //
 // The environment is the host's own, so the command finds the toolchains the
 // host has, plus every variable the project named — read from the host, never
 // from the configuration — and the base the round stands on.
 func factoryRunPrePushCheck(ctx context.Context, dir string, c *FactoryPrePushCheck, base string) factoryPrePushResult {
-	if c == nil || len(c.Command) == 0 {
+	if c == nil {
 		return factoryPrePushResult{}
+	}
+	if len(c.Command) == 0 || strings.TrimSpace(c.Command[0]) == "" {
+		// Every ingest path refuses this, so reaching it means a journal that did
+		// not come through validation. A check with nothing to run cannot run,
+		// which is a person's question rather than the implementer's (design C5).
+		return factoryPrePushResult{Unrunnable: true, Reason: "the pre-push check names no command"}
 	}
 	program := c.Command[0]
 	if !filepath.IsAbs(program) {
@@ -222,17 +282,25 @@ func factoryRunPrePushCheck(ctx context.Context, dir string, c *FactoryPrePushCh
 	// The deadline has to reach what the script started, not just the script:
 	// see configurePrePushCheck.
 	configurePrePushCheck(cmd)
+	// The output is captured through a bounded tail rather than by
+	// CombinedOutput: a check a project may run for an hour, from a project that
+	// logs heavily, must not grow the bridge's memory for the whole run. Only the
+	// last factoryPrePushOutputLimit bytes are ever held, and the pipe stays
+	// drained so a flooding child is never blocked either.
+	out := newPrePushOutput(factoryPrePushOutputLimit)
+	cmd.Stdout = out
+	cmd.Stderr = out
 	start := time.Now()
-	out, err := cmd.CombinedOutput()
+	err := cmd.Run()
 	elapsed := time.Since(start)
 	res := factoryPrePushResult{Ran: true, Duration: elapsed}
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		// A timeout is a failure, never a pass: nothing was proven.
-		res.Output = tailString(string(out)+factoryPrePushTimeoutNote, factoryPrePushOutputLimit)
+		res.Output = tailString(out.text()+factoryPrePushTimeoutNote, factoryPrePushOutputLimit)
 		return res
 	}
 	if err != nil {
-		res.Output = tailString(string(out), factoryPrePushOutputLimit)
+		res.Output = tailString(out.text(), factoryPrePushOutputLimit)
 		return res
 	}
 	res.Passed = true

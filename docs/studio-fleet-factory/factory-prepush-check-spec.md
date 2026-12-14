@@ -7,6 +7,11 @@ a fifteen-to-twenty-minute CI round. This is decision C4 of the CI-speed design.
 It is not CI. CI still runs on every push and still decides whether a pull
 request is ready. This only keeps a push that cannot pass from being made.
 
+**Status: done.** C4 is implemented: the setting is
+`contract.FactoryConfig.PrePushCheck`, the check runs before both of the
+factory's pushes (`web/bridge/factory_prepush.go`), Marshal's own script is
+`scripts/ci/prepush.sh`, and the round and the item's timeline record each run.
+
 ## The setting
 
 `FactoryConfig.PrePushCheck` is optional and omitted when a project names none,

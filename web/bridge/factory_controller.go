@@ -1636,7 +1636,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
-		if kind == "implement" {
+		if kind == "implement" && !prePushRepair {
 			// The rounds are not converging: the reviews of this approval keep
 			// finding as much as they did, so another round buys the same
 			// repair again. That is said as its own stop, and before the

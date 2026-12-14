@@ -418,6 +418,127 @@ func TestUpdatePrePushCheckStopsTheMerge(t *testing.T) {
 	}
 }
 
+// TestPrePushCheckOutputIsBounded: a check that floods its output is captured
+// through a bounded tail, so a long check from a noisy project cannot grow the
+// bridge's memory — while the tail the outcome carries is still the end of the
+// output, which is where a failure says what went wrong.
+func TestPrePushCheckOutputIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	// ~2 MiB of output, with markers at both ends: only the end may survive.
+	body := "#!/bin/sh\n" +
+		"echo START-MARKER\n" +
+		"i=0\n" +
+		"while [ $i -lt 20000 ]; do printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%05d\\n' $i; i=$((i+1)); done\n" +
+		"echo END-MARKER\n" +
+		"exit 1\n"
+	check := prepushScript(t, dir, "check.sh", body)
+	res := factoryRunPrePushCheck(context.Background(), dir, check, "base")
+	if res.Ran != true || res.Passed {
+		t.Fatalf("a flooding check answered %+v", res)
+	}
+	if len(res.Output) > factoryPrePushOutputLimit {
+		t.Fatalf("the output is %d bytes, want at most %d", len(res.Output), factoryPrePushOutputLimit)
+	}
+	if !strings.Contains(res.Output, "END-MARKER") {
+		t.Fatalf("the tail of the output was lost: %q", res.Output[max(0, len(res.Output)-120):])
+	}
+	if strings.Contains(res.Output, "START-MARKER") {
+		t.Fatalf("the window kept the beginning of a flooding output: %q", res.Output[:120])
+	}
+}
+
+// TestPrePushOutputKeepsTheTail: the window holds the most recent bytes, and a
+// single write larger than the whole window keeps only its end.
+func TestPrePushOutputKeepsTheTail(t *testing.T) {
+	o := newPrePushOutput(10)
+	for _, chunk := range []string{"abc", "defgh", "ijklm"} {
+		if _, err := o.Write([]byte(chunk)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := o.text(); got != "defghijklm" {
+		t.Fatalf("window = %q, want the last ten bytes", got)
+	}
+	if _, err := o.Write([]byte("0123456789abcdef")); err != nil {
+		t.Fatal(err)
+	}
+	if got := o.text(); got != "6789abcdef" {
+		t.Fatalf("window = %q, want the end of the oversized write", got)
+	}
+	if got := len(o.buf); got > 10 {
+		t.Fatalf("the window holds %d bytes, want at most 10", got)
+	}
+}
+
+// TestPrePushCheckRuntimeBackstops: the two things ingest refuses are refused
+// here too, for a journal that did not come through validation. A check with no
+// command cannot run at all — a person's question, not the implementer's — and a
+// bound past the ceiling still bounds the run.
+func TestPrePushCheckRuntimeBackstops(t *testing.T) {
+	noCommand := factoryRunPrePushCheck(context.Background(), t.TempDir(), &FactoryPrePushCheck{}, "base")
+	if !noCommand.Unrunnable || noCommand.Ran {
+		t.Fatalf("an empty command at run time answered %+v, want unrunnable", noCommand)
+	}
+	if !strings.Contains(noCommand.Reason, "names no command") {
+		t.Fatalf("reason = %q, want it to name the missing command", noCommand.Reason)
+	}
+	// The ceiling is re-applied rather than trusted, so a hand-edited journal
+	// cannot ask for a check that runs for a day.
+	over := factoryPrePushTimeout(&FactoryPrePushCheck{Command: []string{"check.sh"}, TimeoutSeconds: factoryPrePushMaxTimeout * 10})
+	if want := time.Duration(factoryPrePushMaxTimeout) * time.Second; over != want {
+		t.Fatalf("timeout = %s, want it held at the ceiling %s", over, want)
+	}
+	if got, want := factoryPrePushTimeout(&FactoryPrePushCheck{Command: []string{"check.sh"}}), time.Duration(factoryPrePushDefaultTimeout)*time.Second; got != want {
+		t.Fatalf("timeout = %s, want the default %s", got, want)
+	}
+}
+
+// TestUpdatePrePushCheckLeavesNoArtifacts: a check that writes into the checkout
+// — a coverage file, a log — before failing must not stop the merge being undone,
+// and must not turn the check's own failure into an uncertain effect that says
+// the head was not restored.
+func TestUpdatePrePushCheckLeavesNoArtifacts(t *testing.T) {
+	ctx := context.Background()
+	f := newRestackFixture(t)
+	item, worker := unstackedDependent(f)
+
+	gitText(t, f.work, "checkout", "main")
+	setLine(t, f.work, "line 2", "line 2 main")
+	gitText(t, f.work, "commit", "-am", "main moves")
+	gitText(t, f.work, "push", "origin", "main")
+	mainAt := gitText(t, f.work, "rev-parse", "HEAD")
+
+	// The script itself lives outside the checkout, but it writes inside it, which
+	// is what a real check does with its coverage and log files.
+	script := filepath.Join(t.TempDir(), "check.sh")
+	body := "#!/bin/sh\necho 'coverage: what the check wrote' > coverage.out\nmkdir -p check-logs\necho log > check-logs/run.log\necho 'FAIL: the merge does not build'\nexit 1\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	item.Approvals[0].Config.PrePushCheck = &FactoryPrePushCheck{Command: []string{script}}
+
+	e := FactoryEffect{ID: "update-1", Kind: "update", Status: "dispatched", WorkerRole: "implementer", Worker: &worker, ExpectedHead: f.depAt, ExpectedBase: mainAt}
+	out, err := f.effects.real.Execute(ctx, item, e)
+	if err != nil {
+		t.Fatalf("artifacts left by the check broke the undo: %v", err)
+	}
+	if out.StopReason != factoryPrePushFailed || !out.Confirmed {
+		t.Fatalf("outcome %+v, want the check's own failure", out)
+	}
+	if !strings.Contains(out.Output, "FAIL: the merge does not build") {
+		t.Fatalf("the check's output was replaced by an undo complaint: %q", out.Output)
+	}
+	if got := f.pushed(item.Branch); got != f.depAt {
+		t.Fatalf("the branch was pushed to %q, want it where it was", got)
+	}
+	if got := gitText(t, f.depWork, "rev-parse", "HEAD"); got != f.depAt {
+		t.Fatalf("the checkout moved to %s, want the published head %s", got, f.depAt)
+	}
+	if status := gitText(t, f.depWork, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("the check's files were left behind: %q", status)
+	}
+}
+
 // TestUpdatePrePushCheckSeesTheTarget: the check runs on the merged tree with the
 // target commit — not the round's old base — in MARSHAL_CHECK_BASE, which is what
 // lets a project diff the merge it is about to push.

@@ -790,14 +790,35 @@ func (g *factoryGit) UndoTargetMerge(ctx context.Context, item FactoryItem, work
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("reset", "--hard", head)...); err != nil {
 		return err
 	}
+	// reset --hard keeps untracked files, and a check may well leave some — a
+	// coverage file, a log, a build cache it wrote beside the tree. The checkout
+	// was clean before the merge, so anything untracked now is the merge's or the
+	// check's own, and removing it is what restores the tree exactly. -x is left
+	// off, so an ignored file the merge never looked at is not deleted either.
+	if _, err := g.git(ctx, a.Project, factoryGitArgs("clean", "-fd")...); err != nil {
+		return err
+	}
 	got, _, branch, dirty, err := g.state(ctx, a.Project)
 	if err != nil {
 		return err
 	}
-	if branch != item.Branch || dirty || got != head {
-		return fmt.Errorf("factory: the update did not leave the checkout at the published head")
+	if branch == item.Branch && !dirty && got == head {
+		return nil
 	}
-	return nil
+	// Say what is actually wrong: reporting a dirty tree as "did not leave the
+	// checkout at the published head" misstated the one thing that had worked and
+	// buried the check's own failure under it.
+	var wrong []string
+	if got != head {
+		wrong = append(wrong, fmt.Sprintf("the head is %s, not the published head %s", factorySeedShortSHA(got), factorySeedShortSHA(head)))
+	}
+	if branch != item.Branch {
+		wrong = append(wrong, fmt.Sprintf("the branch is %q, not %q", branch, item.Branch))
+	}
+	if dirty {
+		wrong = append(wrong, "the tree is still dirty")
+	}
+	return fmt.Errorf("factory: the update was not undone: %s", strings.Join(wrong, "; "))
 }
 
 // factoryPathList splits git's NUL-separated path output into whole paths. A

@@ -85,6 +85,13 @@ The factory adds its own serial waits on top:
 - The command is bounded by a timeout. A timeout is reported, never treated
   as a pass.
 
+**Status: done.** The check runs before both of the factory's pushes — a round's
+publish and an update's target merge — and a failure undoes the merge and
+resumes the implementer in the same round. The setting is
+`contract.FactoryConfig.PrePushCheck`; the implementation and its description
+are `web/bridge/factory_prepush.go` and
+`docs/studio-fleet-factory/factory-prepush-check-spec.md`.
+
 ## Non-goals
 
 - **More runners.** A self-hosted runner, or moving development to a forge

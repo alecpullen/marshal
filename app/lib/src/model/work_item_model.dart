@@ -683,6 +683,10 @@ const conflictRepairingWords = 'Resolving a conflict with the base branch';
 /// The title of the ask a conflict the factory cannot resolve builds.
 const conflictAskTitle = 'A conflict needs you';
 
+/// The primary action of the completion ask: what a ready item's row says it
+/// offers, since the row only opens the item at that ask.
+const completeLabel = 'Complete';
+
 /// The title of the completion ask while its merge batch is running.
 const mergeActiveAskTitle = 'Merging pull request';
 
@@ -1400,7 +1404,7 @@ List<Ask> asksOf(
             : mergeFailedAskTitle,
         body: completionDetail(item),
         actions: const [
-          AskAction('Complete', primary: true),
+          AskAction(completeLabel, primary: true),
           AskAction('Merge and complete'),
           AskAction('Reopen', kind: AskActionKind.reply),
         ],

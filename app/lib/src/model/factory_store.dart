@@ -472,6 +472,14 @@ class FactoryStore extends ChangeNotifier {
     if (owner != null) _timelineShown.remove(owner);
   }
 
+  /// Stops polling every Timeline selection, on every host lifetime: the view
+  /// closed, or it is changing range and about to install the rows the new one
+  /// shows. Hiding needs no list of hosts, so a host the new range leaves with
+  /// no rows at all cannot keep polling the selection the old range installed.
+  void hideAllTimelines() {
+    _timelineShown.clear();
+  }
+
   DateTime _timelineSinceFor(Host owner, String id, DateTime since) {
     final opened = _openTimelineSince[(owner, id)];
     if (opened != null && opened.isBefore(since)) return opened;

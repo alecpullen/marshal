@@ -406,4 +406,68 @@ void main() {
       unorderedEquals(['wo-open', 'wo-recent', 'wo-yesterday']),
     );
   });
+
+  test('the reads cover the items the health line sums, even off the axis', () {
+    ({String host, FactoryItem item}) merged(String id, Duration ago) => (
+      host: 'strix',
+      item: factoryItem(
+        id: id,
+        title: 'Work item $id',
+        state: 'closed',
+        prs: [factoryPR(number: 288, state: 'merged')],
+        updatedAt: now.subtract(ago),
+      ),
+    );
+    final model = buildFloorModel(
+      items: [
+        item('wo-open'),
+        // Merged earlier today but before the twelve-hour window opened: the
+        // list owns it, while a 12 h axis cannot draw it.
+        merged('wo-before-range', const Duration(hours: 12, minutes: 35)),
+        merged('wo-yesterday', const Duration(hours: 30)),
+      ],
+      independentAgents: const [],
+      hosts: const <HostCapacity>[],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      now: now,
+    );
+
+    List<String> idsOf(List<FloorOrderSummary> orders) => [
+      for (final order in orders) order.item.id,
+    ];
+
+    expect(
+      idsOf(
+        floorTimelineOrders(model.timelineOrders, FloorRange.twelveHours, now),
+      ),
+      ['wo-open'],
+    );
+    // The read set keeps that item, so the health line's twelve-hour sum has
+    // every item it is gated on instead of going blank at the default range.
+    expect(
+      idsOf(
+        floorTimelineReads(
+          model.timelineOrders,
+          model.allOrders,
+          FloorRange.twelveHours,
+          now,
+        ),
+      ),
+      unorderedEquals(['wo-open', 'wo-before-range']),
+    );
+    // At three days the axis already draws every merge the model holds, so the
+    // union adds nothing it would not have read anyway.
+    expect(
+      idsOf(
+        floorTimelineReads(
+          model.timelineOrders,
+          model.allOrders,
+          FloorRange.threeDays,
+          now,
+        ),
+      ),
+      unorderedEquals(['wo-open', 'wo-before-range', 'wo-yesterday']),
+    );
+  });
 }

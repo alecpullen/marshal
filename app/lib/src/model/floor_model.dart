@@ -598,6 +598,10 @@ FloorModel buildFloorModel({
         entry.host,
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
+        // A wait reason is the queue's own rule for an id, read from the host
+        // that served the queue: an item on another host, or a Floor with no
+        // queue at all, gets no wait words rather than another host's. With no
+        // queue the rows are empty anyway, so both arms agree there.
         wait: queueHost == null || entry.host != queueHost
             ? null
             : waitOf[entry.item.id],

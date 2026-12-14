@@ -2322,6 +2322,69 @@ void main() {
       },
     );
 
+    test('hiding every timeline stops every host\'s selection', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+        FixtureHost(
+          name: 'remote',
+          factoryItems: [factoryItem(id: 'item-2')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      const localPath = '/api/factory/items/item-1/timeline';
+      const remotePath = '/api/factory/items/item-2/timeline';
+      for (final (host, path, id) in [
+        ('local', localPath, 'item-1'),
+        ('remote', remotePath, 'item-2'),
+      ]) {
+        fixture.serve(
+          host,
+          path,
+          fixtureTimeline(
+            id,
+            '2026-11-17T00:00:00Z',
+            '2026-11-17T02:00:00Z',
+            const [],
+          ).toJson(),
+        );
+      }
+
+      final since = DateTime.utc(2026, 11, 17);
+      await factory.readTimelines('local', ['item-1'], since);
+      await factory.readTimelines('remote', ['item-2'], since);
+      expect(factory.timelineOf('local', 'item-1'), isNotNull);
+      expect(factory.timelineOf('remote', 'item-2'), isNotNull);
+
+      factory.hideAllTimelines();
+      await factory.refresh('local');
+      await factory.refresh('remote');
+      await settle();
+
+      expect(
+        factory.timelineOf('remote', 'item-2')?.until,
+        '2026-11-17T02:00:00Z',
+        reason: 'the cached timeline stays after its selection is dropped',
+      );
+      expect(
+        fixture
+            .requests('local')
+            .where((request) => request.uri.startsWith(localPath)),
+        hasLength(1),
+        reason: 'the narrowed view stops polling the old range\'s rows',
+      );
+      expect(
+        fixture
+            .requests('remote')
+            .where((request) => request.uri.startsWith(remotePath)),
+        hasLength(1),
+        reason: 'one call drops every host\'s selection, not just the read one',
+      );
+    });
+
     test('an open item timeline rides the poll until it closes', () async {
       final fixture = await ModelFixture.start([
         FixtureHost(

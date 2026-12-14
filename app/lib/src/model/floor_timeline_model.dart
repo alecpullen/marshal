@@ -139,6 +139,30 @@ bool _mergedBefore(FloorOrderSummary order, DateTime since) {
   return merged != null && merged.isBefore(since);
 }
 
+/// Every order the Timeline view must read for [range] at [now]: the rows its
+/// axis draws, and [owned] — every item the Floor owns.
+///
+/// The axis alone would not do. The health line's "Lost in 12h" is summed over
+/// [owned] and printed only once each of them holds a twelve-hour read (D9),
+/// so a read set narrowed to the axis leaves an item merged earlier today —
+/// inside the twelve hours, outside a 12 h axis — unread, and the line says
+/// nothing for as long as that range is shown. Reading both keeps the phrase
+/// the measurement it claims to be, and costs the axis nothing: an owned item
+/// the range draws is named once.
+List<FloorOrderSummary> floorTimelineReads(
+  List<FloorOrderSummary> orders,
+  List<FloorOrderSummary> owned,
+  FloorRange range,
+  DateTime now,
+) {
+  final seen = <(String, String)>{};
+  final reads = <FloorOrderSummary>[];
+  for (final order in [...floorTimelineOrders(orders, range, now), ...owned]) {
+    if (seen.add((order.host, order.item.id))) reads.add(order);
+  }
+  return reads;
+}
+
 /// A span as one sentence, e.g. "Waiting on you, 04:42 to now, 8h 23m".
 ///
 /// An empty or zero [FactoryTimelineSpan.end] is the contract's open span, so

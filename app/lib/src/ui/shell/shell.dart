@@ -1889,15 +1889,22 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     if (factory == null || _floorView != FloorView.timeline) return;
     final since = floorRangeSince(_floorRange, now);
     // Every row the axis can draw, whatever the model's own set reaches back
-    // to: a merge older than the range is off the axis and is not read.
+    // to: a merge older than the range is off the axis and is not read — plus
+    // every owned item, which the health line's twelve-hour sum is gated on
+    // (D9) and which includes a merge earlier today that no 12 h axis draws.
     final byHost = <String, List<String>>{};
-    for (final order in floorTimelineOrders(
+    for (final order in floorTimelineReads(
       model.timelineOrders,
+      model.allOrders,
       _floorRange,
       now,
     )) {
       byHost.putIfAbsent(order.host, () => []).add(order.item.id);
     }
+    // Clear first: a host the new range leaves with no rows must stop polling
+    // the selection the old range installed, rather than refresh it for the
+    // rest of the session.
+    factory.hideAllTimelines();
     for (final entry in byHost.entries) {
       await factory.readTimelines(entry.key, entry.value, since);
     }
@@ -1905,19 +1912,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   /// Stops the Timeline view's reads when the person leaves it. Each host's
   /// cached timelines stay, so returning to the view draws at once.
-  void _hideFloorTimelines(FloorModel model, DateTime now) {
-    final factory = widget.factory;
-    if (factory == null) return;
-    for (final host in {
-      for (final order in floorTimelineOrders(
-        model.timelineOrders,
-        _floorRange,
-        now,
-      ))
-        order.host,
-    }) {
-      factory.hideTimelines(host);
-    }
+  ///
+  /// Every selection is dropped, not just the shown hosts' ones: a host can
+  /// hold a selection the current range no longer draws, and leaving the view
+  /// is the moment nothing shows it any more.
+  void _hideFloorTimelines() {
+    widget.factory?.hideAllTimelines();
   }
 
   /// What the Timeline view says about its own read (D8, §7): loading before
@@ -3258,7 +3258,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           if (view == FloorView.timeline) {
             unawaited(_readFloorTimelines(floorModel, store.now));
           } else {
-            _hideFloorTimelines(floorModel, store.now);
+            _hideFloorTimelines();
           }
         },
         onRetry: () {

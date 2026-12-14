@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"marshal/internal/app/session"
 	"marshal/internal/interaction"
@@ -969,6 +971,18 @@ func modelChangeNeedsConsent(parentModel, parentProvider, childModel, childProvi
 	return false
 }
 
+// subagentConsentIDPrefix starts every consent request's tool-call ID. Match a
+// consent by its Risk ("model-cost-consent"), not by this prefix.
+const subagentConsentIDPrefix = "subagent-model-consent-"
+
+// newSubagentConsentID returns a tool-call ID no other consent request shares.
+// The ID travels over ACP as the permission's toolCallId, and the bridge's
+// registry and fleet route an answer by that string alone, so a constant ID
+// made every agent's consent look like one request.
+func newSubagentConsentID() string {
+	return subagentConsentIDPrefix + rand.Text()
+}
+
 // requestSubagentConsent sets a pending approval on the session state and
 // blocks until the user responds. Returns (true, false) when approved,
 // (false, true) when explicitly denied, and (false, false) when the
@@ -984,24 +998,55 @@ func requestSubagentConsent(ctx context.Context, state *session.State, reason st
 	}
 	ch := make(chan session.UserApprovalDecision, 1)
 	tc := &session.PendingToolCall{
-		ID:           "subagent-model-consent",
+		ID:           newSubagentConsentID(),
 		Name:         "agent.run",
 		Args:         "",
 		Risk:         "model-cost-consent",
 		Reason:       reason,
 		ResponseChan: ch,
 	}
-	state.SetPendingApproval(tc)
-	defer state.SetPendingApproval(nil)
+	// Register the consent as a canonical prompt, as an ordinary tool approval
+	// is. An unregistered one has no settle signal, so when another screen (the
+	// TUI on the same agent) answered it, the permission request already sent
+	// to the bridge was never cancelled and stayed parked there.
+	// The slot holds one approval: when an ordinary tool approval occupies it,
+	// wait for it to clear, as the unregistered form used to replace it.
+	var key session.PromptKey
+	for {
+		var err error
+		if key, err = state.RegisterApproval(ctx, tc); err == nil {
+			break
+		}
+		if ctx.Err() != nil || session.SteeringRequested(ctx) {
+			return false, false
+		}
+		select {
+		case <-ctx.Done():
+			return false, false
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	defer state.ClearPrompt(key)
 	for {
 		changed := state.InteractionChanged()
 		if state.InteractionState().Auto {
-			return true, false
+			_, _ = state.ResolveApproval(key, session.UserApprovalDecision{Approved: true}, nil)
 		}
 		select {
 		case d := <-ch:
+			if d.Canceled {
+				return false, false
+			}
 			return d.Approved, !d.Approved
 		case <-ctx.Done():
+			state.CancelPrompt(key, session.SteeringTurnContext(ctx).Err())
+			select {
+			case d := <-ch:
+				if !d.Canceled {
+					return d.Approved, !d.Approved
+				}
+			default:
+			}
 			return false, false
 		case <-changed:
 			continue

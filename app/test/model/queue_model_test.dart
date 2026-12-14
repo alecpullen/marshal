@@ -749,19 +749,37 @@ void main() {
       expect(queue.loaded, isTrue);
     });
 
-    test('a burst of item changes is one read', () async {
-      final (fixture, factory, _) = await start();
+    test('a burst of item changes is one read', () {
+      // Fake time: six refreshes over a real socket can outlast a real
+      // settling window on a slow runner, which read the queue twice.
+      fakeAsync((async) {
+        final fixture = _startQueueFixture(
+          async,
+          items: {
+            'local': [item(id: 'item-1'), item(id: 'item-2')],
+          },
+        );
+        try {
+          expect(fixture.readOffsets, [0]);
 
-      // Six polls in a row, each with every item one version on, all inside
-      // the settling wait.
-      for (var version = 2; version <= 7; version++) {
-        serveItems(fixture, {'item-1': version, 'item-2': version});
-        await factory.refresh('local');
-      }
-      await eventually(() => queueReads(fixture) >= 2, reason: 'one re-read');
-      await Future<void>.delayed(quiet);
+          // Six polls in a row, each with every item one version on, all
+          // inside the settling window.
+          for (var version = 2; version <= 7; version++) {
+            fixture.localTransport.setItems([
+              item(id: 'item-1', version: version),
+              item(id: 'item-2', version: version),
+            ]);
+            unawaited(fixture.factory.refresh('local'));
+            async.flushMicrotasks();
+          }
 
-      expect(queueReads(fixture), 2);
+          fixture.clock.advance(async, 100);
+          fixture.clock.advance(async, 1000);
+          expect(fixture.readOffsets, [0, 100]);
+        } finally {
+          fixture.dispose();
+        }
+      });
     });
 
     test('continuous changes cannot starve the queue', () {

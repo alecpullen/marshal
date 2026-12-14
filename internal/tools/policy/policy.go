@@ -402,7 +402,7 @@ func evaluateSubjects(rules []permissions.Rule, grants []session.PermissionGrant
 // subject. A grant only ever lifts an ask, so it never overrides a deny.
 func grantAllows(grants []session.PermissionGrant, permissionName, subject string) bool {
 	for _, g := range grants {
-		if permissions.PermissionMatches(g.Permission, permissionName) && permissions.Matches(g.Pattern, subject) {
+		if permissions.PermissionMatches(g.Permission, permissionName) && permissions.MatchSubject(permissionName, g.Pattern, subject) {
 			return true
 		}
 	}

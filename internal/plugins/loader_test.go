@@ -188,3 +188,35 @@ func TestLoadStoreMalformedLockfile(t *testing.T) {
 		t.Fatal("no plugins should load with a malformed lockfile")
 	}
 }
+
+// TestLoadStoreRejectsTraversalName: the lockfile's entry name is joined onto
+// the store directory, so an entry named "../escape" would hash and load a
+// directory outside the store. Valid content is not enough — the name itself
+// must be a single safe path element.
+func TestLoadStoreRejectsTraversalName(t *testing.T) {
+	store := t.TempDir()
+	lockPath := filepath.Join(t.TempDir(), "plugins-lock.json")
+
+	// A real, correctly hashed plugin one level above the store.
+	outside := filepath.Join(filepath.Dir(store), "escape")
+	writePluginSkill(t, outside, "escape", testSkillMD)
+	hash, err := HashDir(outside)
+	if err != nil {
+		t.Fatalf("HashDir: %v", err)
+	}
+
+	lf := &Lockfile{}
+	lf.Upsert(LockEntry{Name: "../escape", Source: "test", Commit: "abc123", ContentHash: hash})
+	lf.Upsert(LockEntry{Name: "nested/plug", Source: "test", Commit: "abc123", ContentHash: hash})
+	if err := lf.Write(lockPath); err != nil {
+		t.Fatalf("Write lockfile: %v", err)
+	}
+
+	loaded, err := LoadStore(store, lockPath, slog.Default())
+	if err != nil {
+		t.Fatalf("LoadStore: %v", err)
+	}
+	if len(loaded) != 0 {
+		t.Fatalf("LoadStore loaded a traversal entry: %+v", loaded)
+	}
+}

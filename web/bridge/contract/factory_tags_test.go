@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -32,27 +33,30 @@ var factoryJSONTags = map[reflect.Type]map[string]string{
 	reflect.TypeOf(BacklogStart{}):               {"DraftID": "draftId,omitempty", "ItemID": "itemId,omitempty"},
 	reflect.TypeOf(EditSnapshot{}):               {"BaseCommit": "baseCommit", "Files": "files", "SHA256": "sha256"},
 	reflect.TypeOf(FactoryAcceptance{}):          {"AcceptedAt": "acceptedAt", "DecisionID": "decisionId", "Findings": "findings", "HeadSHA": "headSha", "Provenance": "provenance,omitempty", "Reason": "reason"},
-	reflect.TypeOf(FactoryApproval{}):            {"ApprovedAt": "approvedAt", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "ImplementerSubagents": "implementerSubagents", "Plan": "plan", "PlanHash": "planHash", "ReviewerSubagents": "reviewerSubagents", "Revision": "revision", "Spec": "spec"},
+	reflect.TypeOf(FactoryApproval{}):            {"ApprovedAt": "approvedAt", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "ImplementerSubagents": "implementerSubagents", "Plan": "plan", "PlanFrom": "planFrom,omitempty", "PlanHash": "planHash", "ReviewerSubagents": "reviewerSubagents", "Revision": "revision", "RouteOnly": "routeOnly,omitempty", "Spec": "spec", "SpecFrom": "specFrom,omitempty"},
 	reflect.TypeOf(FactoryAssessment{}):          {"Fresh": "fresh", "InputDigest": "inputDigest", "ObservedAt": "observedAt", "Source": "source,omitempty", "Status": "status", "Summary": "summary,omitempty"},
 	reflect.TypeOf(FactoryCI{}):                  {"Checks": "checks", "Complete": "complete", "HeadSHA": "headSha", "ObservedAt": "observedAt"},
 	reflect.TypeOf(FactoryCheck{}):               {"Conclusion": "conclusion", "ID": "id", "Key": "key", "LogTail": "logTail", "ObservedAt": "observedAt", "SHA": "sha", "Status": "status", "URL": "url"},
 	reflect.TypeOf(FactoryCheckKey{}):            {"AppID": "appId", "Kind": "kind", "Name": "name"},
-	reflect.TypeOf(FactoryCommand{}):             {"AdditionalRounds": "additionalRounds", "Answer": "answer", "Completion": "completion,omitempty", "ConfirmPreviousWorkerStopped": "confirmPreviousWorkerStopped", "DecisionID": "decisionId", "ExpectedVersion": "expectedVersion", "Head": "head,omitempty", "ImplementerFreeze": "-", "ImplementerRouting": "implementerRouting", "Kind": "kind", "Queue": "queue,omitempty", "Reason": "reason", "Replacement": "replacement", "RequestID": "requestId", "ReviewerFreeze": "-", "ReviewerRouting": "reviewerRouting", "Revision": "revision,omitempty", "SettingsVersion": "settingsVersion,omitempty"},
+	reflect.TypeOf(FactoryChoice{}):              {"Detail": "detail,omitempty", "Label": "label", "Recommended": "recommended,omitempty"},
+	reflect.TypeOf(FactoryCommand{}):             {"AdditionalRounds": "additionalRounds", "Answer": "answer", "Completion": "completion,omitempty", "ConfirmPreviousWorkerStopped": "confirmPreviousWorkerStopped", "DecisionID": "decisionId", "Delivery": "delivery,omitempty", "ExpectedVersion": "expectedVersion", "FollowUpReviewerRouting": "followUpReviewerRouting,omitempty", "Head": "head,omitempty", "ImplementerFreeze": "-", "ImplementerRouting": "implementerRouting", "Kind": "kind", "Queue": "queue,omitempty", "Reason": "reason", "Replacement": "replacement", "RequestID": "requestId", "ReviewerFreeze": "-", "ReviewerRouting": "reviewerRouting", "Revision": "revision,omitempty", "SettingsVersion": "settingsVersion,omitempty"},
 	reflect.TypeOf(FactoryCompletion{}):          {"Assessment": "assessment,omitempty", "Batch": "batch,omitempty", "Links": "links,omitempty", "Records": "records,omitempty", "Status": "status", "StopState": "stopState,omitempty"},
 	reflect.TypeOf(FactoryCompletionCommand{}):   {"CompleteAfter": "completeAfter,omitempty", "Link": "link,omitempty", "PRs": "prs,omitempty", "RunChoice": "runChoice,omitempty", "Strategy": "strategy,omitempty"},
 	reflect.TypeOf(FactoryCompletionPR{}):        {"BaseRef": "baseRef", "HeadSHA": "headSha", "NodeID": "nodeId", "Number": "number", "RepoID": "repoId"},
 	reflect.TypeOf(FactoryCompletionRecord{}):    {"Actor": "actor", "Assessment": "assessment,omitempty", "At": "at", "Criteria": "criteria", "Goal": "goal", "ID": "id", "Links": "links", "RunChoice": "runChoice,omitempty"},
-	reflect.TypeOf(FactoryConfig{}):              {"CIPollSeconds": "ciPollSeconds", "CIWaitSeconds": "ciWaitSeconds", "ExpectedChecks": "expectedChecks", "HostID": "hostId", "ImplementerAuto": "implementerAuto", "ImplementerRouting": "implementerRouting", "ImplementerSubagents": "implementerSubagents,omitempty", "MaxRounds": "maxRounds", "Native": "native", "NoRequiredCIAcknowledged": "noRequiredCiAcknowledged", "ProjectRoot": "projectRoot", "RepoID": "repoId", "ReviewerInstructions": "reviewerInstructions", "ReviewerRouting": "reviewerRouting", "ReviewerSubagents": "reviewerSubagents,omitempty", "TargetBranch": "targetBranch", "Workspace": "workspace"},
-	reflect.TypeOf(FactoryCreate{}):              {"BacklogEntryID": "backlogEntryId,omitempty", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "Needs": "needs,omitempty", "NotAlongside": "notAlongside,omitempty", "Plan": "plan", "RequestID": "requestId", "Spec": "spec", "Title": "title"},
-	reflect.TypeOf(FactoryDecision{}):            {"CreatedAt": "createdAt", "EffectID": "effectId", "ID": "id", "Kind": "kind", "NeedID": "needId,omitempty", "Question": "question", "Reason": "reason"},
+	reflect.TypeOf(FactoryConfig{}):              {"CIPollSeconds": "ciPollSeconds", "CIWaitSeconds": "ciWaitSeconds", "ExpectedChecks": "expectedChecks", "FollowUpReviewerRouting": "followUpReviewerRouting,omitempty", "HostID": "hostId", "ImplementerAuto": "implementerAuto", "ImplementerRouting": "implementerRouting", "ImplementerSubagents": "implementerSubagents,omitempty", "MaxRounds": "maxRounds", "Native": "native", "NoRequiredCIAcknowledged": "noRequiredCiAcknowledged", "ProjectRoot": "projectRoot", "RepoID": "repoId", "ReviewerInstructions": "reviewerInstructions", "ReviewerRouting": "reviewerRouting", "ReviewerSubagents": "reviewerSubagents,omitempty", "TargetBranch": "targetBranch", "Workspace": "workspace"},
+	reflect.TypeOf(FactoryCreate{}):              {"BacklogEntryID": "backlogEntryId,omitempty", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "Needs": "needs,omitempty", "NotAlongside": "notAlongside,omitempty", "Plan": "plan", "PlanFrom": "planFrom,omitempty", "PlanSource": "planSource,omitempty", "RefreshSources": "refreshSources,omitempty", "RequestID": "requestId", "Spec": "spec", "SpecFrom": "specFrom,omitempty", "SpecSource": "specSource,omitempty", "Title": "title"},
+	reflect.TypeOf(FactoryDecision{}):            {"Choices": "choices,omitempty", "CreatedAt": "createdAt", "EffectID": "effectId", "ID": "id", "Kind": "kind", "NeedID": "needId,omitempty", "Question": "question", "Reason": "reason"},
 	reflect.TypeOf(FactoryDelegatedTurn{}):       {"ChildIDs": "childIds", "ContinuationID": "continuationId,omitempty", "EffectID": "effectId", "ParentTurnID": "parentTurnId", "SessionID": "sessionId", "State": "state", "WorkerID": "workerId"},
+	reflect.TypeOf(FactoryDeliveryChoice{}):      {"Brief": "brief,omitempty", "Choice": "choice"},
+	reflect.TypeOf(FactoryDeliveryRecord{}):      {"At": "at", "Brief": "brief,omitempty", "Branch": "branch,omitempty", "Choice": "choice"},
 	reflect.TypeOf(FactoryEffect{}):              {"ApprovalRevision": "approvalRevision", "CreatedAt": "createdAt", "Delegated": "delegated,omitempty", "ExpectedBase": "expectedBase", "ExpectedHead": "expectedHead", "ID": "id", "Kind": "kind", "Outcome": "outcome", "ResumeTo": "resumeTo,omitempty", "Round": "round", "Status": "status", "Worker": "worker", "WorkerRole": "workerRole"},
 	reflect.TypeOf(FactoryEvent{}):               {"At": "at", "EffectID": "effectId", "Kind": "kind", "Message": "message", "Provenance": "provenance,omitempty", "Sequence": "sequence"},
 	reflect.TypeOf(FactoryExcerpt{}):             {"Code": "code", "Lang": "lang,omitempty", "Path": "path"},
 	reflect.TypeOf(FactoryGrant{}):               {"AdditionalRounds": "additionalRounds", "At": "at", "ID": "id", "Reason": "reason"},
-	reflect.TypeOf(FactoryHostSettings{}):        {"Lanes": "lanes"},
+	reflect.TypeOf(FactoryHostSettings{}):        {"CheckoutGrace": "checkoutGrace,omitempty", "DiskFloor": "diskFloor,omitempty", "Lanes": "lanes"},
 	reflect.TypeOf(FactoryHostSettingsState{}):   {"ETag": "etag", "Effective": "effective", "Settings": "settings", "SlotLimit": "slotLimit"},
-	reflect.TypeOf(FactoryItem{}):                {"Approvals": "approvals", "ApprovedAt": "approvedAt", "BacklogEntryID": "backlogEntryId,omitempty", "BaseSHA": "baseSha", "Branch": "branch", "Completion": "completion,omitempty", "CreatedAt": "createdAt", "Decision": "decision", "Draft": "draft", "Effects": "effects", "Grants": "grants", "History": "history", "HostID": "hostId", "ID": "id", "Needs": "needs,omitempty", "NotAlongside": "notAlongside,omitempty", "PRs": "prs", "ProjectRoot": "projectRoot", "Proposals": "proposals,omitempty", "Rank": "rank,omitempty", "RepoID": "repoId", "Rounds": "rounds", "Stack": "stack,omitempty", "Stage": "stage", "State": "state", "Submission": "submission,omitempty", "Title": "title", "UpdatedAt": "updatedAt", "Version": "version", "Workers": "workers"},
+	reflect.TypeOf(FactoryItem{}):                {"Approvals": "approvals", "ApprovedAt": "approvedAt", "BacklogEntryID": "backlogEntryId,omitempty", "BaseSHA": "baseSha", "Branch": "branch", "Completion": "completion,omitempty", "CreatedAt": "createdAt", "Decision": "decision", "Delivery": "delivery,omitempty", "Draft": "draft", "Effects": "effects", "Grants": "grants", "History": "history", "HostID": "hostId", "ID": "id", "Needs": "needs,omitempty", "NotAlongside": "notAlongside,omitempty", "PRs": "prs", "ProjectRoot": "projectRoot", "Proposals": "proposals,omitempty", "Rank": "rank,omitempty", "RepoID": "repoId", "Rounds": "rounds", "Stack": "stack,omitempty", "Stage": "stage", "State": "state", "Submission": "submission,omitempty", "Title": "title", "UpdatedAt": "updatedAt", "Version": "version", "Workers": "workers"},
 	reflect.TypeOf(FactoryMergeBatch{}):          {"CompleteAfter": "completeAfter", "ID": "id", "RequestID": "requestId", "RunChoice": "runChoice,omitempty", "State": "state", "Steps": "steps"},
 	reflect.TypeOf(FactoryMergeStep{}):           {"BaseRef": "baseRef", "HeadSHA": "headSha", "NodeID": "nodeId", "Number": "number", "RepoID": "repoId", "Result": "result,omitempty", "State": "state", "Strategy": "strategy"},
 	reflect.TypeOf(FactoryNarration{}):           {"Alternatives": "alternatives", "Approach": "approach", "Choice": "choice", "Excerpts": "excerpts,omitempty", "ExistingBehaviour": "existingBehaviour", "Issue": "issue", "Limitations": "limitations", "Tradeoffs": "tradeoffs", "Verification": "verification"},
@@ -61,9 +65,9 @@ var factoryJSONTags = map[reflect.Type]map[string]string{
 	reflect.TypeOf(FactoryPRLink{}):              {"Fresh": "fresh", "ObservedAt": "observedAt", "Origin": "origin", "PR": "pr", "RepoID": "repoId"},
 	reflect.TypeOf(FactoryProvenance{}):          {"Action": "action", "Authority": "authority,omitempty", "AuthorityOrigin": "authorityOrigin,omitempty", "ClientID": "clientId", "DecisionID": "decisionId,omitempty", "InstanceID": "instanceId,omitempty", "ProjectID": "projectId", "RequestID": "requestId", "Role": "role,omitempty", "SessionID": "sessionId,omitempty", "WorkerID": "workerId,omitempty"},
 	reflect.TypeOf(FactoryQueueCommand{}):        {"After": "after,omitempty", "Before": "before,omitempty", "ItemID": "itemId,omitempty", "Needs": "needs,omitempty", "NotAlongside": "notAlongside,omitempty"},
-	reflect.TypeOf(FactoryQueueEntry{}):          {"ItemID": "itemId", "Lane": "lane", "On": "on,omitempty", "Rank": "rank,omitempty", "Waiting": "waiting,omitempty"},
+	reflect.TypeOf(FactoryQueueEntry{}):          {"Ask": "ask,omitempty", "ItemID": "itemId", "Lane": "lane", "On": "on,omitempty", "Provider": "provider,omitempty", "Rank": "rank,omitempty", "Until": "until,omitempty", "Waiting": "waiting,omitempty"},
 	reflect.TypeOf(FactoryQueueStatus{}):         {"Held": "held", "Items": "items", "Lanes": "lanes"},
-	reflect.TypeOf(FactoryReport{}):              {"BaseSHA": "baseSha", "Findings": "findings", "HeadSHA": "headSha", "InputsAccessible": "inputsAccessible", "Narration": "narration,omitempty", "OperationID": "operationId", "Outcome": "outcome", "Question": "question", "Reason": "reason", "Remaining": "remaining,omitempty", "Summary": "summary"},
+	reflect.TypeOf(FactoryReport{}):              {"BaseSHA": "baseSha", "Choices": "choices,omitempty", "Findings": "findings", "HeadSHA": "headSha", "InputsAccessible": "inputsAccessible", "Narration": "narration,omitempty", "OperationID": "operationId", "Outcome": "outcome", "Question": "question", "Reason": "reason", "Remaining": "remaining,omitempty", "Summary": "summary"},
 	reflect.TypeOf(FactoryRevisionAssessment{}):  {"AffectedEffectID": "affectedEffectId,omitempty", "AffectedWorkerID": "affectedWorkerId,omitempty", "AssessorID": "assessorId", "BaseRevision": "baseRevision", "CandidateHash": "candidateHash", "Classification": "classification", "Reason": "reason", "Recommendation": "recommendation", "Strategy": "strategy"},
 	reflect.TypeOf(FactoryRevisionCommand{}):     {"Assessment": "assessment,omitempty", "AttemptID": "attemptId,omitempty", "BaseHash": "baseHash,omitempty", "BaseRevision": "baseRevision,omitempty", "CandidateHash": "candidateHash,omitempty", "FollowUp": "followUp,omitempty", "Plan": "plan,omitempty", "ProposalID": "proposalId,omitempty", "ProposalVersion": "proposalVersion,omitempty", "Routing": "routing,omitempty", "Spec": "spec,omitempty", "Strategy": "strategy,omitempty"},
 	reflect.TypeOf(FactoryRevisionDelivery{}):    {"CandidateHash": "candidateHash", "RequestID": "requestId,omitempty", "SessionID": "sessionId,omitempty", "State": "state", "Strategy": "strategy", "TurnID": "turnId,omitempty"},
@@ -74,6 +78,7 @@ var factoryJSONTags = map[reflect.Type]map[string]string{
 	reflect.TypeOf(FactorySubagentOverrides{}):   {"Concurrency": "concurrency,omitempty", "Enabled": "enabled,omitempty", "Model": "model,omitempty"},
 	reflect.TypeOf(FactorySubagentSettings{}):    {"Concurrency": "concurrency", "Enabled": "enabled", "Model": "model,omitempty"},
 	reflect.TypeOf(FactorySubmissionRef{}):       {"ID": "id", "Position": "position", "Size": "size", "Title": "title"},
+	reflect.TypeOf(FactoryWorkerAsk{}):           {"AgentID": "agentId", "Kind": "kind", "RequestID": "requestId", "Role": "role,omitempty", "Since": "since", "Text": "text,omitempty"},
 	reflect.TypeOf(FactoryWorker{}):              {"AgentID": "agentId", "ApprovalRevision": "approvalRevision,omitempty", "Parked": "parked", "Role": "role", "SessionID": "sessionId", "SpawnEffectID": "spawnEffectId", "Subagents": "subagents"},
 	reflect.TypeOf(ReviewFinding{}):              {"Body": "body,omitempty", "Line": "line,omitempty", "Path": "path,omitempty", "ReportedSeverity": "reportedSeverity,omitempty", "Severity": "severity", "StepNode": "stepNode,omitempty", "Title": "title"},
 	reflect.TypeOf(SelectedFile{}):               {"BaseSHA256": "baseSha256,omitempty", "ContentSHA256": "contentSha256,omitempty", "Executable": "executable", "Operation": "operation", "Path": "path"},
@@ -84,7 +89,7 @@ var factoryJSONTags = map[reflect.Type]map[string]string{
 	reflect.TypeOf(WorkingDraftCreateRequest{}):  {"Content": "content", "ProjectRoot": "projectRoot", "RequestID": "requestId"},
 	reflect.TypeOf(WorkingDraftDeleteRequest{}):  {"ExpectedVersion": "expectedVersion", "RequestID": "requestId"},
 	reflect.TypeOf(WorkingDraftSaveRequest{}):    {"Content": "content", "ExpectedVersion": "expectedVersion", "RequestID": "requestId"},
-	reflect.TypeOf(legacyFactoryApproval{}):      {"ApprovedAt": "approvedAt", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "Plan": "plan", "PlanHash": "planHash", "Revision": "revision", "Spec": "spec"},
+	reflect.TypeOf(legacyFactoryApproval{}):      {"ApprovedAt": "approvedAt", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "Plan": "plan", "PlanHash": "planHash", "Revision": "revision", "RouteOnly": "routeOnly,omitempty", "Spec": "spec"},
 	reflect.TypeOf(legacyFactoryWorker{}):        {"AgentID": "agentId", "Parked": "parked", "Role": "role", "SessionID": "sessionId", "SpawnEffectID": "spawnEffectId"},
 }
 
@@ -114,6 +119,91 @@ func TestFactoryContractJSONTagsArePinned(t *testing.T) {
 			for name := range want {
 				if !seen[name] {
 					t.Errorf("%s has no field %s; remove it from factoryJSONTags", typ.Name(), name)
+				}
+			}
+		})
+	}
+}
+
+// TestFactoryLiveWire pins the two shapes a factory item change can take on
+// the host's fleet stream: an append names the item and its version, and an
+// overflow asks for reconciliation without naming one. Neither carries the
+// item body, a prompt or checkout details.
+func TestFactoryLiveWire(t *testing.T) {
+	wantTags := map[string]string{
+		"Kind":    "kind",
+		"ItemID":  "itemId,omitempty",
+		"Version": "version,omitempty",
+		"Resync":  "resync,omitempty",
+	}
+	typ := reflect.TypeOf(FactoryItemDelta{})
+	if got := typ.NumField(); got != len(wantTags) {
+		t.Fatalf("FactoryItemDelta has %d fields, want only the %d declared keys", got, len(wantTags))
+	}
+	declared := map[string]bool{"kind": true, "itemId": true, "version": true, "resync": true}
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		want, ok := wantTags[field.Name]
+		if !ok {
+			t.Errorf("FactoryItemDelta.%s is beyond the four declared keys", field.Name)
+			continue
+		}
+		if tag := field.Tag.Get("json"); tag != want {
+			t.Errorf("FactoryItemDelta.%s tag is %q, want %q", field.Name, tag, want)
+		}
+	}
+
+	cases := []struct {
+		name  string
+		delta FactoryItemDelta
+		want  string
+	}{
+		{
+			name:  "version 9 of item abc",
+			delta: FactoryItemDelta{Kind: DeltaFactoryItem, ItemID: "abc", Version: 9},
+			want:  `{"kind":"factory_item","itemId":"abc","version":9}`,
+		},
+		{
+			name:  "resync",
+			delta: FactoryItemDelta{Kind: DeltaFactoryItem, Resync: true},
+			want:  `{"kind":"factory_item","resync":true}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := json.Marshal(tc.delta)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("encoded bytes changed:\n got: %s\nwant: %s", got, tc.want)
+			}
+
+			// Both shapes must decode to the declared event and write the
+			// same bytes again: omitted fields stay omitted.
+			var decoded FactoryItemDelta
+			if err := json.Unmarshal([]byte(tc.want), &decoded); err != nil {
+				t.Fatalf("Unmarshal(%s): %v", tc.want, err)
+			}
+			if decoded != tc.delta {
+				t.Fatalf("decoded %+v, want %+v", decoded, tc.delta)
+			}
+			back, err := json.Marshal(decoded)
+			if err != nil {
+				t.Fatalf("Marshal after decode: %v", err)
+			}
+			if string(back) != tc.want {
+				t.Fatalf("re-encoded bytes changed:\n got: %s\nwant: %s", back, tc.want)
+			}
+
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(got, &fields); err != nil {
+				t.Fatalf("decode keys: %v", err)
+			}
+			for key := range fields {
+				if !declared[key] {
+					t.Errorf("%s has key %q beyond the four declared keys", tc.want, key)
 				}
 			}
 		})

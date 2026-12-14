@@ -301,6 +301,16 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 			// much of the plan is left rather than showing a finished round.
 			st.Continuing = continuing
 		}
+		live := false
+		if a.fleet != nil {
+			for _, w := range item.Workers {
+				if _, err := a.fleet.runtimeForAgent(w.AgentID); err == nil {
+					live = true
+					break
+				}
+			}
+		}
+		st.Actions = factoryKeepStopWorker(st.Actions, live)
 		if a.fleet != nil {
 			st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
 			st.Held = a.fleet.factoryHold(item)

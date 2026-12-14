@@ -78,10 +78,15 @@ type factorySynthReviewContext struct {
 // factorySynthResponse is host/synthesize_report's result: the canonical report
 // fields, without the identifiers the caller stamps.
 type factorySynthResponse struct {
-	Outcome          string                 `json:"outcome"`
-	Summary          string                 `json:"summary"`
-	Question         string                 `json:"question"`
-	Reason           string                 `json:"reason"`
+	Outcome  string `json:"outcome"`
+	Summary  string `json:"summary"`
+	Question string `json:"question"`
+	Reason   string `json:"reason"`
+	// Choices are the ways forward a needs_input turn offered. The
+	// synthesizer transcribes them from the worker's message, and the bridge
+	// cleans them exactly as a parsed report's (factory-question-choices C1,
+	// C2).
+	Choices          []FactoryChoice        `json:"choices"`
 	Remaining        []string               `json:"remaining"`
 	InputsAccessible *bool                  `json:"inputsAccessible"`
 	Findings         []factorySynthFinding  `json:"findings"`
@@ -531,6 +536,15 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 			return FactoryReport{}, err
 		}
 		report.Narration = narration
+	}
+	// A question's ways forward are the report's to carry, so the Studio can
+	// draw them and the worker's next prompt can name the one taken
+	// (factory-question-choices C1, C3, C5). The synthesizer transcribes them
+	// from the worker's plain markdown, and they are cleaned here by exactly
+	// the rules a parsed report's are, so a malformed list costs the buttons
+	// and never the question.
+	if report.Outcome == "needs_input" {
+		report.Choices = factoryCleanChoices(res.Choices)
 	}
 	return report, nil
 }

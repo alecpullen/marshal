@@ -87,7 +87,7 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	if role == "reviewer" {
 		mode = "ask"
 		auto = false
-		routing = conf.ReviewerRouting
+		routing = factoryReviewerRouteFor(item, approval.Revision, 0, conf)
 		subagents = approval.ReviewerSubagents
 		if len(item.Rounds) == 0 || item.Rounds[len(item.Rounds)-1].HeadSHA == "" {
 			return FactoryWorker{}, fmt.Errorf("factory: missing reviewer candidate head")
@@ -163,14 +163,6 @@ func (f *Fleet) factoryFetchBase(ctx context.Context, item FactoryItem, ref stri
 	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
 		return nil
 	}
-	// The same lock EnsureMirrorCapped holds, so two spawns cannot fetch the one
-	// mirror at the same time.
-	mu := f.git.mirrorMutex(mirror)
-	mu.Lock()
-	defer mu.Unlock()
-	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err == nil {
-		return nil
-	}
 	// The checkout's ref is not always the item's base. A first round starts on
 	// the base, which for a stacked item is a need's head or an integration
 	// commit and lives on the branch the pull request targets; a later round and
@@ -181,20 +173,48 @@ func (f *Fleet) factoryFetchBase(ctx context.Context, item FactoryItem, ref stri
 	if item.Branch != "" && ref != item.BaseSHA {
 		branch = item.Branch
 	}
+	return f.factoryFetchBranch(ctx, repo, mirror, branch, ref)
+}
+
+// factoryFetchBranch makes want visible in the mirror by fetching branch from
+// the repository's origin. It takes the mirror's lock for the whole check and
+// fetch, so a base fetch and a source read can never run one against the other;
+// the lock is the one EnsureMirrorCapped holds.
+//
+// Nothing is fetched for a full commit id the mirror already holds: a commit
+// cannot move, and a fresh clone carries every branch. A branch, by contrast, is
+// always fetched — its head is what a source read means, and the mirror may hold
+// an older one. Git's own output is never returned: a caller's refusal is the
+// bridge's own words, and the cause travels beside it for the log (plan 2,
+// decision 2). A want that nothing carries is reported as a plain error, and the
+// caller decides whether that is a configuration refusal or a "not in the
+// repository" message.
+func (f *Fleet) factoryFetchBranch(ctx context.Context, repo Repo, mirror, branch, want string) error {
+	if f.git == nil {
+		return fmt.Errorf("factory: git is unavailable")
+	}
+	mu := f.git.mirrorMutex(mirror)
+	mu.Lock()
+	defer mu.Unlock()
+	if plannerCommitPattern.MatchString(want) {
+		if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", want+"^{commit}"); err == nil {
+			return nil
+		}
+	}
 	if branch == "" {
-		return fmt.Errorf("factory: %s is not in the repository", ref)
+		return fmt.Errorf("%s is not in the repository", want)
 	}
 	cred, err := f.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
 	if err != nil {
 		return err
 	}
-	// Forced because the item's branch is republished after a restack, which
-	// rewinds the mirror's copy as the mirror's own fetch --prune does.
+	// Forced because a branch is republished after a restack, which rewinds the
+	// mirror's copy as the mirror's own fetch --prune does.
 	if _, err := f.git.runCtx(ctx, mirror, cred, "fetch", "origin", "+refs/heads/"+branch+":refs/heads/"+branch); err != nil {
-		return fmt.Errorf("factory: fetch base branch %s: %w", branch, err)
+		return fmt.Errorf("fetch %s: %w", branch, err)
 	}
-	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err != nil {
-		return fmt.Errorf("factory: %s is not on %s", ref, branch)
+	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", want+"^{commit}"); err != nil {
+		return fmt.Errorf("%s is not on %s", want, branch)
 	}
 	return nil
 }
@@ -203,7 +223,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryWorkerRestarted(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -278,6 +298,11 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			// The owner's gate refused the turn before it admitted anything, so
 			// nothing started: this is not an unknown outcome.
 			return result, fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+		}
+		if limited := factoryProviderLimitOf(err); limited != nil {
+			// The agent ended the turn because its model provider refused it
+			// with a limit: the turn is over, and the provider is what waits.
+			return result, limited
 		}
 		return result, err
 	}
@@ -355,7 +380,7 @@ func factoryPreviousReviewHead(item FactoryItem, effect FactoryEffect) string {
 	}
 	for n := len(item.Rounds) - 1; n >= 0; n-- {
 		r := item.Rounds[n]
-		if r.Review == nil || r.Review.Outcome != "complete" || r.ApprovalRevision != revision {
+		if r.Review == nil || r.Review.Outcome != "complete" || !factoryRevisionsAlike(item, r.ApprovalRevision, revision) {
 			continue
 		}
 		if head := r.Review.HeadSHA; head != "" {
@@ -823,7 +848,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryProviderLimited(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -875,6 +900,11 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 			// The owner's gate refused the turn before it admitted anything, so
 			// nothing started: this is not an unknown outcome.
 			return result, fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+		}
+		if limited := factoryProviderLimitOf(err); limited != nil {
+			// The agent ended the turn because its model provider refused it
+			// with a limit: the turn is over, and the provider is what waits.
+			return result, limited
 		}
 		return result, err
 	}
@@ -1272,6 +1302,18 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 	if f.sessionIDFor(rt) != worker.SessionID {
 		return fmt.Errorf("factory: live session mismatch")
 	}
+	if err := f.confirmFactoryRuntimeIdle(ctx, rt, worker); err != nil {
+		return err
+	}
+	return f.endFactoryRuntime(rt, a, worker)
+}
+
+// confirmFactoryRuntimeIdle reads that the live runtime of worker is between
+// turns with no active work: the evidence a park, and the person's stop of a
+// worker's runtime, are both held to. A turn that is running, a request waiting
+// for an answer, work whose state cannot be read and work that is not idle are
+// all refused, so a stop never ends a turn on a guess.
+func (f *Fleet) confirmFactoryRuntimeIdle(ctx context.Context, rt *agentRuntime, worker FactoryWorker) error {
 	info, ok := rt.reg.lookup(worker.SessionID)
 	if !ok || info.Busy || rt.reg.Pending(worker.SessionID) != "" {
 		return fmt.Errorf("factory: turn is not confirmed idle")
@@ -1284,6 +1326,19 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 	if !known || !idle {
 		return fmt.Errorf("factory: active work is unknown or non-idle")
 	}
+	return nil
+}
+
+// endFactoryRuntime stops the process of an idle factory worker, confirms it is
+// gone, records the worker as parked and drops the runtime from the fleet.
+//
+// The order is what keeps the runtime from coming back. The child is stopped with
+// its supervision turned off (stopConfirmed), because a process that is merely
+// signalled is started again by its supervisor within seconds; the agent record
+// is marked parked, because that is what reattach and restore read to leave a
+// worker alone; and only then is the runtime forgotten. The checkout, the saved
+// session and the agent record are untouched, which is all a later resume needs.
+func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorker) error {
 	if err := rt.child.stopConfirmed(); err != nil {
 		return fmt.Errorf("factory: runtime stop unconfirmed: %w", err)
 	}
@@ -1320,6 +1375,88 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 	}
 	f.slots.release()
 	return nil
+}
+
+// factoryLiveRuntimeTarget resolves one worker of an item to the live runtime
+// the fleet holds for it, and the agent record that runtime belongs to. It
+// answers ok false for a worker with no runtime, and an error for a runtime the
+// item does not own: the agent must carry this item, this role and this spawn,
+// and the runtime must be serving the worker's saved session.
+func (f *Fleet) factoryLiveRuntimeTarget(item FactoryItem, worker FactoryWorker) (*agentRuntime, Agent, bool, error) {
+	rt, err := f.runtimeForAgent(worker.AgentID)
+	if err != nil {
+		return nil, Agent{}, false, nil
+	}
+	a, ok := f.ws.Agent(worker.AgentID)
+	if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID {
+		return nil, Agent{}, true, fmt.Errorf("factory: runtime of %s is not confirmed to belong to this item's %s", worker.AgentID, worker.Role)
+	}
+	if rt.child == nil {
+		return nil, Agent{}, true, fmt.Errorf("factory: runtime of %s has no process of its own to stop", worker.AgentID)
+	}
+	if a.SessionID == "" || a.SessionID != worker.SessionID || f.sessionIDFor(rt) != worker.SessionID {
+		return nil, Agent{}, true, fmt.Errorf("factory: live session of %s does not match the saved one", worker.AgentID)
+	}
+	return rt, a, true, nil
+}
+
+// FactoryLiveWorkerRuntimes names the item's workers that have a runtime in the
+// fleet now, and reports why stopping them would be unsafe: the first runtime
+// that is not between turns, or that the item does not own. It reads and
+// changes nothing, so a caller can refuse before it journals anything.
+func (f *Fleet) FactoryLiveWorkerRuntimes(ctx context.Context, item FactoryItem) ([]string, error) {
+	var live []string
+	var refusal error
+	for _, worker := range item.Workers {
+		rt, _, ok, err := f.factoryLiveRuntimeTarget(item, worker)
+		if !ok {
+			continue
+		}
+		live = append(live, worker.AgentID)
+		if refusal != nil {
+			continue
+		}
+		if err != nil {
+			refusal = err
+			continue
+		}
+		if err := f.confirmFactoryRuntimeIdle(ctx, rt, worker); err != nil {
+			refusal = fmt.Errorf("worker %s: %w", worker.AgentID, err)
+		}
+	}
+	return live, refusal
+}
+
+// StopFactoryWorkerRuntimes ends the runtime of every worker of the item that
+// has one, and answers the workers it stopped. It is the factory's own stop,
+// reached only through the controller; the fleet's guarded actions are not
+// involved, so a worker the factory owns is stopped without the ownership guard
+// that keeps a person's own discard away from it.
+//
+// Every runtime is confirmed idle before the first is stopped, so a worker in the
+// middle of a turn refuses the whole call and nothing is ended. What is stopped
+// is the process: the agent record, the saved session and the retained checkout
+// are kept, and each worker is recorded parked so nothing starts it again
+// (endFactoryRuntime).
+func (f *Fleet) StopFactoryWorkerRuntimes(ctx context.Context, item FactoryItem) ([]string, error) {
+	if _, err := f.FactoryLiveWorkerRuntimes(ctx, item); err != nil {
+		return nil, err
+	}
+	var stopped []string
+	for _, worker := range item.Workers {
+		rt, a, ok, err := f.factoryLiveRuntimeTarget(item, worker)
+		if !ok {
+			continue
+		}
+		if err != nil {
+			return stopped, err
+		}
+		if err := f.endFactoryRuntime(rt, a, worker); err != nil {
+			return stopped, fmt.Errorf("worker %s: %w", worker.AgentID, err)
+		}
+		stopped = append(stopped, worker.AgentID)
+	}
+	return stopped, nil
 }
 
 // parkAbsentFactoryWorker parks a worker whose runtime a restart took: the agent

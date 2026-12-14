@@ -16,9 +16,8 @@ type SemanticSource struct {
 
 	mu          sync.Mutex
 	cache       []db.VectorRow
-	cacheGen    int64  // maxID last loaded
-	cacheN      int    // chunk count the cache was built from
-	cacheVecN   int    // model vector count the cache was built from
+	cacheGen    int64  // max chunk id with a vector, as last loaded
+	cacheN      int    // vector rows, as last loaded
 	cacheModel  string // embedder model when cache was built
 	cacheLoaded bool   // true once cache has been populated (even if empty)
 	embedder    embedding.Embedder
@@ -55,21 +54,22 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	model := s.embedder.Model()
+
 	// The generation is read under the lock that guards cacheGen/cacheN: two
 	// concurrent Retrieve calls must not stamp an older generation over rows a
 	// newer load already installed, which would make the fast path skip an
 	// incremental reload and serve stale chunks.
-	count, maxID, err := s.db.ChunkGeneration(s.projectID)
-	if err != nil {
-		return nil, err
-	}
-
-	model := s.embedder.Model()
-	// The chunk generation alone is not enough to tell the cache it is stale:
-	// the indexer writes a file's chunks and then its vectors, so a vector can
-	// land for a chunk id the cache has already passed, where LoadVectorsSince
-	// can never see it. The model's vector count is the second witness.
-	vectorCount, err := s.db.CountModelVectors(s.projectID, model)
+	//
+	// It is the generation of the rows this cache actually holds — chunk rows
+	// with a vector for the embedder's model (VectorGeneration) — not of all
+	// chunk rows. The indexer writes a file's chunks (ReplaceFileChunks) and
+	// then their vectors (SetVectors) in two steps, so between them a chunk row
+	// exists with nothing to load. Stamping that state advances cacheGen past
+	// the row, and when the vector lands the count and maximum id are unchanged,
+	// so the fast path below would serve the chunk's absence until some later
+	// write moved them.
+	count, maxID, err := s.db.VectorGeneration(s.projectID, model)
 	if err != nil {
 		return nil, err
 	}
@@ -90,33 +90,13 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 		s.cacheGen = maxID
 		s.cacheModel = model
 		s.cacheLoaded = true
-		s.cacheVecN = len(s.cache)
 		return s.cacheCopy(), nil
 	}
 
 	// Fast path: nothing changed. Safe only because chunks.id is monotonic
 	// (AUTOINCREMENT): if count and maxID both match, no inserts or deletes
-	// occurred since the cache was built. The vector count must match too, or
-	// a vector written for a chunk the cache already covers would be skipped.
-	if count == s.cacheN && maxID == s.cacheGen && vectorCount == s.cacheVecN {
-		return s.cacheCopy(), nil
-	}
-
-	// A vector that arrived for a chunk the cache already passed is invisible
-	// to the incremental load below, so it is answered with a full reload:
-	// otherwise the cache would hold the file's chunk without its vector, and
-	// the fast path would keep it that way. With no new chunk ids, a changed
-	// vector count is exactly that case.
-	if maxID <= s.cacheGen && vectorCount != s.cacheVecN {
-		rows, err := s.db.LoadVectors(s.projectID, model)
-		if err != nil {
-			return nil, err
-		}
-		s.cache = rows
-		s.cacheN = count
-		s.cacheGen = maxID
-		s.cacheVecN = len(s.cache)
-		s.cacheModel = model
+	// occurred since the cache was built.
+	if count == s.cacheN && maxID == s.cacheGen {
 		return s.cacheCopy(), nil
 	}
 
@@ -160,10 +140,6 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 	s.cache = append(filtered, newRows...)
 	s.cacheN = count
 	s.cacheGen = maxID
-	// The count is the cache's own, not the database's: a chunk whose vector
-	// has not been written yet leaves the two unequal, and the next read
-	// answers that difference with a full reload.
-	s.cacheVecN = len(s.cache)
 	s.cacheModel = model
 	return s.cacheCopy(), nil
 }

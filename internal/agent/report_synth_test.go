@@ -807,6 +807,82 @@ func TestSynthesizeFactoryReportStreamsThinkingOnly(t *testing.T) {
 	wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "done"})
 }
 
+// synthImplementerQuestion is a needs_input answer offering the person ways
+// forward: one choice the worker picked, one it left blank, and one it did not
+// recommend. The blank one must not survive into the report.
+const synthImplementerQuestion = `{
+  "outcome": "needs_input",
+  "summary": "",
+  "question": "Which branch should the change target?",
+  "reason": "The plan names two branches.",
+  "choices": [
+    {"label": " target the release branch ", "detail": " It is already cut. ", "recommended": true},
+    {"label": "  ", "detail": "says nothing", "recommended": false},
+    {"label": "target the main branch", "detail": "", "recommended": false}
+  ],
+  "narration": null
+}`
+
+// TestSynthesizeCarriesAQuestionsChoices pins factory-question-choices C1 on the
+// production path: the ways forward a worker offered are transcribed into the
+// answer, trimmed, with the choice that says nothing dropped, and the
+// synthesizer is told to transcribe them.
+func TestSynthesizeCarriesAQuestionsChoices(t *testing.T) {
+	p := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerQuestion})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Which branch should I target? The release branch or main?"})
+
+	if res.Outcome != acpwire.SynthesizeOutcomeNeedsInput {
+		t.Fatalf("outcome = %q, want needs_input", res.Outcome)
+	}
+	want := []acpwire.SynthesizeChoice{
+		{Label: "target the release branch", Detail: "It is already cut.", Recommended: true},
+		{Label: "target the main branch"},
+	}
+	if len(res.Choices) != len(want) {
+		t.Fatalf("choices = %+v, want %+v", res.Choices, want)
+	}
+	for n := range want {
+		if res.Choices[n] != want[n] {
+			t.Fatalf("choice %d = %+v, want %+v", n, res.Choices[n], want[n])
+		}
+	}
+	if prompt := p.reqs[0].Messages[0].Content; !strings.Contains(prompt, "choices") {
+		t.Fatalf("the system prompt does not tell the synthesizer to transcribe choices: %q", prompt)
+	}
+}
+
+// TestSynthesizeDropsChoicesOnACompletedTurn pins decision C1's bound: choices
+// describe a question nobody was asked, so a completed turn carries none even
+// when the answer volunteered some.
+func TestSynthesizeDropsChoicesOnACompletedTurn(t *testing.T) {
+	answer := strings.Replace(synthImplementerQuestion, `"outcome": "needs_input"`, `"outcome": "complete"`, 1)
+	answer = strings.Replace(answer, `"summary": ""`, `"summary": "Added the retry guard."`, 1)
+	answer = strings.Replace(answer, `"narration": null`, `"narration": {"issue": "the upload retried", "approach": "refresh the token"}`, 1)
+	p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Done."})
+	if res.Outcome != acpwire.SynthesizeOutcomeComplete {
+		t.Fatalf("outcome = %q, want complete", res.Outcome)
+	}
+	if len(res.Choices) != 0 {
+		t.Fatalf("a completed turn carried choices: %+v", res.Choices)
+	}
+}
+
+// TestSynthesizeBoundsManyChoices pins the engine's own bound: a runaway answer
+// keeps the first few ways forward rather than growing the result without end.
+func TestSynthesizeBoundsManyChoices(t *testing.T) {
+	var items []string
+	for _, label := range []string{"one", "two", "three", "four", "five", "six"} {
+		items = append(items, `{"label": "`+label+`", "detail": "", "recommended": false}`)
+	}
+	answer := `{"outcome": "needs_input", "summary": "", "question": "which?", "reason": "several", "choices": [` + strings.Join(items, ",") + `], "narration": null}`
+	p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "which of these?"})
+	if len(res.Choices) != synthesizeMaxChoices {
+		t.Fatalf("choices = %d, want the engine's bound %d", len(res.Choices), synthesizeMaxChoices)
+	}
+}
+
 // mustMarshal renders v as JSON, failing the test on error.
 func mustMarshal(t *testing.T, v any) []byte {
 	t.Helper()

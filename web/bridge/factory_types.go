@@ -25,6 +25,15 @@ type (
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.
 	FactoryApproval = contract.FactoryApproval
+	// FactorySourceRef is contract.FactorySourceRef: a file at a ref, as a
+	// create or an update names it (a request option, never journalled).
+	FactorySourceRef = contract.FactorySourceRef
+	// FactorySource is contract.FactorySource: where a draft's plan or spec was
+	// read from.
+	FactorySource = contract.FactorySource
+	// FactorySourceRefresh is contract.FactorySourceRefresh: one field a
+	// refreshSources update re-read.
+	FactorySourceRefresh = contract.FactorySourceRefresh
 	// FactoryGrant is contract.FactoryGrant.
 	FactoryGrant = contract.FactoryGrant
 	// FactoryWorker is contract.FactoryWorker.
@@ -35,6 +44,8 @@ type (
 	FactoryCheckKey = contract.FactoryCheckKey
 	// FactoryCheck is contract.FactoryCheck.
 	FactoryCheck = contract.FactoryCheck
+	// FactoryChoice is contract.FactoryChoice.
+	FactoryChoice = contract.FactoryChoice
 	// FactoryCI is contract.FactoryCI.
 	FactoryCI = contract.FactoryCI
 	// FactoryReport is contract.FactoryReport.
@@ -53,6 +64,12 @@ type (
 	FactoryOutcome = contract.FactoryOutcome
 	// FactoryDecision is contract.FactoryDecision.
 	FactoryDecision = contract.FactoryDecision
+	// FactoryDeliveryChoice is contract.FactoryDeliveryChoice: the payload of
+	// the `delivery_choice` command.
+	FactoryDeliveryChoice = contract.FactoryDeliveryChoice
+	// FactoryDeliveryRecord is contract.FactoryDeliveryRecord: the item's
+	// durable record of the choice its person made.
+	FactoryDeliveryRecord = contract.FactoryDeliveryRecord
 	// FactoryItemStatus is contract.FactoryItemStatus: the status a client is
 	// served beside the journal record. It is derived on request and never
 	// stored, so it has no place in the journal.
@@ -64,6 +81,9 @@ type (
 	// FactoryHealth is contract.FactoryHealth: how the factory's own machinery
 	// is doing, served beside the journal routes.
 	FactoryHealth = contract.FactoryHealth
+	// FactoryProviderPause is contract.FactoryProviderPause: one model
+	// provider the factory has paused for a limit.
+	FactoryProviderPause = contract.FactoryProviderPause
 	// FactoryProvenance is contract.FactoryProvenance.
 	FactoryProvenance = contract.FactoryProvenance
 	// FactoryEvent is contract.FactoryEvent.
@@ -80,6 +100,8 @@ type (
 	FactoryQueueStatus = contract.FactoryQueueStatus
 	// FactoryQueueEntry is contract.FactoryQueueEntry.
 	FactoryQueueEntry = contract.FactoryQueueEntry
+	// FactoryWorkerAsk is contract.FactoryWorkerAsk.
+	FactoryWorkerAsk = contract.FactoryWorkerAsk
 	// FactoryQueueCommand is contract.FactoryQueueCommand.
 	FactoryQueueCommand = contract.FactoryQueueCommand
 	// FactoryDiscardItem is contract.FactoryDiscardItem: one draft a discard
@@ -213,6 +235,14 @@ type FactoryChildSession struct {
 	Children  []FactoryChild `json:"children,omitempty"`
 }
 
+// FactoryBaseAdvance says that commit To descends from commit From, as the
+// bridge's own git read it: From is the base the journal recorded for the
+// delivery PR, and To is the base the forge reports for it now.
+type FactoryBaseAdvance struct {
+	From string
+	To   string
+}
+
 type FactoryObservation struct {
 	Workers         []FactoryWorker `json:"workers"`
 	RuntimeKnown    bool            `json:"runtimeKnown"`
@@ -253,10 +283,19 @@ type FactoryObservation struct {
 	ErrorCause error     `json:"-"`
 	ObservedAt time.Time `json:"observedAt"`
 	// TargetHead is the head of the item's target branch as the remote has it
-	// now. It is read only while the delivery PR conflicts with that branch,
-	// because only a repair of that conflict has a use for it; otherwise it is
-	// empty.
+	// now. It is read only while the delivery PR conflicts with that branch, or
+	// while an update to a target that moved waits to run, because only a
+	// repair of that conflict or that update merges it; otherwise it is empty.
 	TargetHead string `json:"targetHead,omitempty"`
+	// BaseAdvance is the bridge's git proof that the base the forge reports
+	// for an unstacked delivery PR descends from the base the journal recorded
+	// for it: the target branch moved forward under the pull request, and a
+	// forge reports a pull request's base as the target's tip at its last
+	// synchronisation. It is read only when that is the one difference the
+	// observation shows (factoryBaseAdvanceCandidate), and it is nil when the
+	// ancestry could not be established. It is bridge-internal and never
+	// serialized.
+	BaseAdvance *FactoryBaseAdvance `json:"-"`
 	// Branch is the branch the implementer's checkout has checked out, empty
 	// when HEAD is detached (a rebase detaches it) or the read failed.
 	// InProgress says the checkout is in the middle of a rebase or a merge.

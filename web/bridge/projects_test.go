@@ -362,16 +362,17 @@ func TestProjectSettingsRoundTripFactoryDefaults(t *testing.T) {
 	e, s, root := projectEnv(t)
 
 	want := &FactoryDefaults{
-		TargetBranch:         "main",
-		Workspace:            "ws://published/example",
-		HostID:               "local",
-		ImplementerRouting:   json.RawMessage(`{"profile":"frontier"}`),
-		ReviewerRouting:      json.RawMessage(`{"profile":"frontier"}`),
-		ReviewerInstructions: "be terse",
-		ExpectedChecks:       []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
-		MaxRounds:            5,
-		CIPollSeconds:        15,
-		CIWaitSeconds:        1800,
+		TargetBranch:            "main",
+		Workspace:               "ws://published/example",
+		HostID:                  "local",
+		ImplementerRouting:      json.RawMessage(`{"profile":"frontier"}`),
+		ReviewerRouting:         json.RawMessage(`{"profile":"frontier"}`),
+		FollowUpReviewerRouting: json.RawMessage(`{"model":"test/flash"}`),
+		ReviewerInstructions:    "be terse",
+		ExpectedChecks:          []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
+		MaxRounds:               5,
+		CIPollSeconds:           15,
+		CIWaitSeconds:           1800,
 	}
 	if code := putSettings(t, s, root, ProjectSettings{FactoryDefaults: want}); code != http.StatusOK {
 		t.Fatalf("put = %d", code)
@@ -390,8 +391,8 @@ func TestProjectSettingsRoundTripFactoryDefaults(t *testing.T) {
 	if gd.TargetBranch != want.TargetBranch || gd.Workspace != want.Workspace || gd.HostID != want.HostID {
 		t.Fatalf("defaults = %+v", gd)
 	}
-	if string(gd.ImplementerRouting) != string(want.ImplementerRouting) || string(gd.ReviewerRouting) != string(want.ReviewerRouting) {
-		t.Fatalf("routings = %s / %s", gd.ImplementerRouting, gd.ReviewerRouting)
+	if string(gd.ImplementerRouting) != string(want.ImplementerRouting) || string(gd.ReviewerRouting) != string(want.ReviewerRouting) || string(gd.FollowUpReviewerRouting) != string(want.FollowUpReviewerRouting) {
+		t.Fatalf("routings = %s / %s / %s", gd.ImplementerRouting, gd.ReviewerRouting, gd.FollowUpReviewerRouting)
 	}
 	if gd.ReviewerInstructions != want.ReviewerInstructions {
 		t.Fatalf("reviewerInstructions = %q", gd.ReviewerInstructions)
@@ -449,6 +450,7 @@ func TestFactoryDefaultsRejectInvalidDefaultsAtWriteTime(t *testing.T) {
 		{"unknown check kind", &FactoryDefaults{ExpectedChecks: []FactoryCheckKey{{Kind: "workflow", Name: "build"}}}, "expectedChecks"},
 		{"check_run without an app id", &FactoryDefaults{ExpectedChecks: []FactoryCheckKey{{Kind: "check_run", Name: "build"}}}, "expectedChecks"},
 		{"commit_status with an app id", &FactoryDefaults{ExpectedChecks: []FactoryCheckKey{{Kind: "commit_status", Name: "ci", AppID: 7}}}, "expectedChecks"},
+		{"invalid followUpReviewerRouting", &FactoryDefaults{FollowUpReviewerRouting: json.RawMessage(`{"model":"noslash"}`)}, "routing"},
 	}
 	for _, c := range bad {
 		// The rest of the record would overwrite the stored one, so storing

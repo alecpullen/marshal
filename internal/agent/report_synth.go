@@ -49,6 +49,10 @@ const (
 	// synthesizeFindingTitleMaxRunes bounds a title derived from a finding's
 	// body, the ellipsis included.
 	synthesizeFindingTitleMaxRunes = 80
+	// synthesizeMaxChoices bounds how many ways forward one question carries.
+	// It mirrors the bridge's own factoryChoiceMax: the caller keeps the first
+	// few anyway, and a bound here keeps a runaway answer small.
+	synthesizeMaxChoices = 4
 	// synthesizeToolName is the synthetic tool a Tier 2 provider is required to
 	// call, for backends that ignore ResponseFormat but honour ToolChoice.
 	synthesizeToolName = "emit_factory_report"
@@ -63,12 +67,25 @@ const (
 const synthesizeImplementerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "remaining", "narration"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "remaining", "narration"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete", "partial"]},
     "summary": {"type": "string"},
     "question": {"type": "string"},
     "reason": {"type": "string"},
+    "choices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["label", "detail", "recommended"],
+        "properties": {
+          "label": {"type": "string"},
+          "detail": {"type": "string"},
+          "recommended": {"type": "boolean"}
+        }
+      }
+    },
     "remaining": {"type": "array", "items": {"type": "string"}},
     "narration": {
       "type": "object",
@@ -107,12 +124,25 @@ const synthesizeImplementerSchema = `{
 const synthesizeReviewerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "inputsAccessible", "findings"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "inputsAccessible", "findings"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
     "summary": {"type": "string"},
     "question": {"type": "string"},
     "reason": {"type": "string"},
+    "choices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["label", "detail", "recommended"],
+        "properties": {
+          "label": {"type": "string"},
+          "detail": {"type": "string"},
+          "recommended": {"type": "boolean"}
+        }
+      }
+    },
     "inputsAccessible": {"type": "boolean"},
     "findings": {
       "type": "array",
@@ -513,6 +543,7 @@ func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, e
 		}
 	}
 	synthesizeDropForeignFields(&res, role, outcome)
+	synthesizeNormalizeChoices(&res, outcome)
 	return res, nil
 }
 
@@ -528,6 +559,37 @@ func synthesizeNormalizeRemaining(remaining []string) []string {
 		}
 	}
 	return kept
+}
+
+// synthesizeNormalizeChoices trims the ways forward a turn offered and drops
+// the ones that say nothing.
+//
+// Only a needs_input report carries choices (factory-question-choices C1): a
+// completed turn's choices describe a question nobody was asked, so they are
+// discarded exactly like a foreign field. The caller applies its own bounds and
+// de-duplication when it stores the report, so this only removes what the
+// synthesizer left blank; a choice list is never a reason to reject a report.
+func synthesizeNormalizeChoices(res *acpwire.SynthesizeReportResult, outcome string) {
+	if outcome != acpwire.SynthesizeOutcomeNeedsInput {
+		res.Choices = nil
+		return
+	}
+	kept := make([]acpwire.SynthesizeChoice, 0, len(res.Choices))
+	for _, choice := range res.Choices {
+		choice.Label = strings.TrimSpace(choice.Label)
+		choice.Detail = strings.TrimSpace(choice.Detail)
+		if choice.Label == "" {
+			continue
+		}
+		if len(kept) == synthesizeMaxChoices {
+			break
+		}
+		kept = append(kept, choice)
+	}
+	if len(kept) == 0 {
+		kept = nil
+	}
+	res.Choices = kept
 }
 
 // synthesizeDropForeignFields removes whatever the answer reported outside its
@@ -826,7 +888,8 @@ Rules:
 - Quote the reviewer's own title, or use its first line; keep its path, line and body. Do not invent a finding, a file or a line number.
 - When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
 - findings is an empty array only when the reviewer completed the review and found nothing.
-- Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a reason when the review was cut off or never reached a verdict. Never report "incomplete" work as "complete".`
+- Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a reason when the review was cut off or never reached a verdict. Never report "incomplete" work as "complete".
+- When the question offered the person ways forward — a list of options, one of them the reviewer's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the reviewer's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.`
 	}
 
 	return `You turn a coding agent's finished turn into one JSON report. The agent already did the work; you are transcribing what it did, not doing it and not re-checking it.
@@ -839,6 +902,7 @@ Rules:
 - Use outcome "incomplete" when the turn did not reach a state it chose: it was cut off, its output stopped mid-sentence or ran out of room, it stopped without saying why, or its output cannot be read. That is a turn with no usable account of itself, and a person has to look at it.
 - These two are not interchangeable. A hand-back names what is left and can be resumed exactly where it stopped; a cut-off turn cannot be resumed, because nothing in it says what is missing. When the turn names what remains, answer "partial". When you cannot tell what it did or what is left, answer "incomplete". Never answer "complete" for either, and never answer "partial" for a turn you could not read.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something or waiting on a decision.
+- When the question offered the person ways forward — a list of options, one of them the worker's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the worker's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.
 - Ground every field in the turn's own messages and the supplied git context. Do not invent files, commands, tests, results or commit subjects.
 - Copy any mention of a discarded or abandoned subagent into narration.limitations verbatim; the caller checks that accounting.
 - excerpts: at most 6, each with a repository-relative path exactly as the turn wrote it, an optional language tag, and the code itself. Leave out an excerpt whose path you are unsure of rather than guessing.`

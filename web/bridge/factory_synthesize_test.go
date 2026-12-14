@@ -176,6 +176,86 @@ func TestFactorySynthesizeImplementerTurn(t *testing.T) {
 	}
 }
 
+// TestFactorySynthesizeNeedsInputCarriesChoices pins decisions C1 and C3 on the
+// path production takes — the host synthesizer, not a report built by hand: the
+// ways forward a worker offered in plain markdown reach the question report the
+// bridge stores, cleaned by exactly the rules a parsed report's choices are, so
+// the Studio can draw them and the worker's next prompt can name the one taken.
+func TestFactorySynthesizeNeedsInputCarriesChoices(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, _, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+		return factorySynthResponse{
+			Outcome:  "needs_input",
+			Question: "Which branch should the change target?",
+			Reason:   "The plan names two branches.",
+			Choices: []FactoryChoice{
+				{Label: " target the release branch ", Detail: " It is already cut. ", Recommended: true},
+				{Label: "target the main branch"},
+				// A repeated label and a second recommendation are the
+				// cleaner's to drop, not the report's to keep.
+				{Label: "TARGET the release branch", Recommended: true},
+			},
+		}, nil
+	}
+	fx.dw.script(t, 0,
+		synthTurnStack(t, "turn:1", "do the work", nil, ""),
+		synthTurnStack(t, "turn:2", "do the work", nil, "Which branch should I target? The release branch or main."),
+		nil)
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base}
+	out, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
+	if err != nil {
+		t.Fatalf("a question was refused: %v", err)
+	}
+	if out.Report == nil || out.Report.Outcome != "needs_input" {
+		t.Fatalf("the synthesized question was not accepted: %+v", out.Report)
+	}
+	want := []FactoryChoice{
+		{Label: "target the release branch", Detail: "It is already cut.", Recommended: true},
+		{Label: "target the main branch"},
+	}
+	if len(out.Report.Choices) != len(want) {
+		t.Fatalf("choices = %+v, want %+v", out.Report.Choices, want)
+	}
+	for n := range want {
+		if out.Report.Choices[n] != want[n] {
+			t.Fatalf("choice %d = %+v, want %+v", n, out.Report.Choices[n], want[n])
+		}
+	}
+}
+
+// TestFactorySynthesizedCompleteTurnDropsChoices pins the other side: a
+// completed turn never carries a question's choices, whatever the synthesizer
+// volunteered.
+func TestFactorySynthesizedCompleteTurnDropsChoices(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, _, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+		return factorySynthResponse{
+			Outcome: "complete", Summary: "added the guard",
+			Narration: &factorySynthNarration{Issue: "the issue", Approach: "the approach"},
+			Choices:   []FactoryChoice{{Label: "target the release branch"}, {Label: "target the main branch"}},
+		}, nil
+	}
+	fx.dw.script(t, 0,
+		synthTurnStack(t, "turn:1", "do the work", nil, ""),
+		synthTurnStack(t, "turn:2", "do the work", nil, "I added the guard and ran the tests."),
+		nil)
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base}
+	out, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
+	if err != nil {
+		t.Fatalf("a completed turn was refused: %v", err)
+	}
+	if out.Report == nil || out.Report.Outcome != "complete" {
+		t.Fatalf("the report was not accepted: %+v", out.Report)
+	}
+	if len(out.Report.Choices) != 0 {
+		t.Fatalf("a completed turn carried choices: %+v", out.Report.Choices)
+	}
+}
+
 // TestFactorySynthesizeReviewerTurn pins decision D2 and the reviewer half of
 // Mode A: a review reported in plain markdown is synthesized on the item's
 // *implementer* route, told the range under review and the findings earlier

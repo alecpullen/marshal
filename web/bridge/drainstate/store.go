@@ -142,6 +142,32 @@ type Record struct {
 	// itself running the requested pair after somebody else restarted the
 	// service. Empty means the drain activated it.
 	ReachedBy string `json:"reachedBy,omitempty"`
+	// ActivatedAt is when the operation's activation committed — the moment the
+	// wait ended, not the moment it was asked for. It is what makes a deploy's
+	// cost measurable: RequestedAt to ActivatedAt is the time a restart held the
+	// factory (R8).
+	ActivatedAt time.Time `json:"activatedAt,omitzero"`
+	// LongestBlocker is the work that held this operation longest, and for how
+	// long. It is display-only: a snapshot of why the wait was as long as it
+	// was, kept in the record so an offline reader can report it too.
+	LongestBlocker *HeldBlocker `json:"longestBlocker,omitempty"`
+	// SupersededFrom is the earlier target IDs this operation was retargeted
+	// away from, newest last: a second build taking over a waiting drain leaves
+	// this behind, so the one restart that installed three fixes can say what it
+	// replaced (R7).
+	SupersededFrom []string `json:"supersededFrom,omitempty"`
+}
+
+// HeldBlocker is the work that held one operation longest: what kind of hold it
+// was, its name for a reader, and how many seconds it lasted.
+//
+// Kind is "owner" for a registered work owner, and the reservation's own kind
+// ("root", "transfer", "bridge") for work the bridge admitted that has not
+// reached an owner. It carries no path and no identifier a screen cannot show.
+type HeldBlocker struct {
+	Kind    string `json:"kind,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Seconds int64  `json:"seconds,omitempty"`
 }
 
 // ReachedByExternalRestart marks an operation settled as `active` by a process

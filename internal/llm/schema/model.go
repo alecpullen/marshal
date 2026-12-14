@@ -16,11 +16,29 @@ type ModelInfo struct {
 	// stay zero and the preset defaults apply; those must never clamp an
 	// explicit preset. Only provider-reported limits may.
 	ProviderReported bool
+	// Fallback marks a model that came from a provider's built-in static list
+	// rather than from its catalog or its cache. Such a list is a guess about
+	// what the endpoint serves, so it must never be persisted as a discovery:
+	// writing it to the model cache would present the guess as a fresh catalog
+	// and keep it alive across launches. HasFallback is the check.
+	Fallback bool
 	// ToolCalling reports whether the model supports tool/function calling,
 	// when some source reports it. nil means no source reported it.
 	ToolCalling *bool
 	// Thinking is nil when the provider does not describe its controls.
 	Thinking *ThinkingOptions
+}
+
+// HasFallback reports whether any model in models came from a provider's static
+// fallback list rather than its catalog or cache. A list containing one is not
+// a discovery and must not be cached as one.
+func HasFallback(models []ModelInfo) bool {
+	for _, m := range models {
+		if m.Fallback {
+			return true
+		}
+	}
+	return false
 }
 
 // ThinkingOptions describes model-specific controls. Levels are wire values,

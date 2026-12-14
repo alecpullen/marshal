@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -17,19 +18,23 @@ import (
 // per-role override the previous routing object carried is dropped with it:
 // the operator re-stated the route.
 type factoryRouteSelection struct {
-	implementer    json.RawMessage
-	reviewer       json.RawMessage
-	hasImplementer bool
-	hasReviewer    bool
+	implementer         json.RawMessage
+	reviewer            json.RawMessage
+	followUpReviewer    json.RawMessage
+	hasImplementer      bool
+	hasReviewer         bool
+	hasFollowUpReviewer bool
 }
 
 // directRouteSpec is the canonical routing JSON object: the model one pass
-// runs on, and the thinking level it starts at. It is the only shape the
-// bridge writes; the preset-era {"profile": ...} object is read for
+// runs on, the thinking level it starts at, and — for a factory worker's own
+// route — the role whose binding the session's turns run on. It is the only
+// shape the bridge writes; the preset-era {"profile": ...} object is read for
 // compatibility and never produced.
 type directRouteSpec struct {
 	Model    string `json:"model,omitempty"`
 	Thinking string `json:"thinking,omitempty"`
+	Role     string `json:"role,omitempty"`
 }
 
 // factoryRouteRead is what the route rules decode from a stored route: the
@@ -141,7 +146,8 @@ func factoryUnsetRoute(route json.RawMessage) json.RawMessage {
 }
 
 // factoryWorkerRoute is the routing a worker's session is started or restored
-// with: the role's approved route, with the worker's role named.
+// with: the role's approved route, in the canonical shape the wire reads, with
+// the worker's role named.
 //
 // A session's turns resolve a role of the engine's choosing, by task class: an
 // editing turn the implementer, a question turn (every turn of a read-only
@@ -150,8 +156,18 @@ func factoryUnsetRoute(route json.RawMessage) json.RawMessage {
 // binding for the worker's own role unused, whichever other roles the route
 // overrides. Naming the role asks the engine to run the session's turns on
 // that role's binding, which is the one the route was approved for and
-// validated against (factoryValidateRoutes). A route that is not an object, or
-// absent, is returned as it is: nothing was approved to name a role in.
+// validated against (factoryValidateRoutes).
+//
+// A route written before direct models names a preset profile and, beside it,
+// overrides: the model each role ran on. The engine's routing param decodes
+// the canonical triple alone, so a preset-era route is resolved here and its
+// dead keys dropped. The worker's role runs on overrides[role] when that is a
+// canonical "<provider>/<model>" reference; when it names nothing usable the
+// route states no model, which leaves the session on models.default — the very
+// model factoryValidateRoutes checked the route against for that case.
+//
+// A route that is not an object, or absent, or a role the factory does not
+// own, is returned as it is: nothing was approved to name a role in.
 func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 	route = factoryUnsetRoute(route)
 	if len(route) == 0 || (role != "implementer" && role != "reviewer") {
@@ -160,6 +176,13 @@ func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(route, &fields) != nil || fields == nil {
 		return route
+	}
+	var read factoryRouteRead
+	if json.Unmarshal(route, &read) != nil {
+		return route
+	}
+	if strings.TrimSpace(read.Model) == "" && strings.TrimSpace(read.Profile) != "" {
+		return factoryPresetWorkerRoute(read, role)
 	}
 	named, err := json.Marshal(role)
 	if err != nil {
@@ -173,12 +196,74 @@ func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 	return out
 }
 
+// factoryPresetWorkerRoute resolves a preset-era route, which names a profile
+// and the model each role ran on, to the canonical shape for one worker role.
+//
+// overrides[role] is the whole answer: it is the model the route rules accept
+// for this worker's route, and one that is not a canonical reference is a
+// typo rather than a model, so it is never sent. A role the overrides do not
+// name sends the role alone, leaving the session on models.default exactly as
+// the profile-era route did. The preset-era keys are dropped either way:
+// nothing downstream reads them, and passing them on is what let the engine's
+// silent drop of them go unnoticed.
+func factoryPresetWorkerRoute(read factoryRouteRead, role string) json.RawMessage {
+	ref := strings.TrimSpace(read.Overrides[role])
+	if _, _, ok := parseBridgeModelRef(ref); !ok {
+		return factoryWorkerRouteObject("", "", role)
+	}
+	return factoryWorkerRouteObject(ref, read.Thinking, role)
+}
+
+// factoryWorkerRouteObject marshals a worker's canonical route: the direct
+// pair factoryModelRouting writes, with the worker's role named beside it. An
+// empty model or thinking level states none, so the object carries only what
+// the worker's session is to run on.
+func factoryWorkerRouteObject(model, thinking, role string) json.RawMessage {
+	spec := directRouteSpec{Model: model, Thinking: strings.TrimSpace(thinking), Role: role}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		// Three strings always marshal; naming the role alone is the only
+		// safe answer if that ever changed.
+		return factoryRoleRouting(role)
+	}
+	return raw
+}
+
+// factoryRoleRouting marshals a route that names its role and no model.
+func factoryRoleRouting(role string) json.RawMessage {
+	raw, err := json.Marshal(directRouteSpec{Role: role})
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
 // factoryApprovedRoute is the route an approval froze for one worker role.
 func factoryApprovedRoute(conf FactoryConfig, role string) json.RawMessage {
 	if role == "reviewer" {
 		return conf.ReviewerRouting
 	}
 	return conf.ImplementerRouting
+}
+
+// factoryReviewerRouteFor returns the reviewer routing for a review under
+// approvalRev (before round beforeRound, or across all completed rounds of
+// approvalRev when beforeRound <= 0). The first complete review of an approval
+// revision uses conf.ReviewerRouting; once a completed review already exists
+// under that approval revision, any subsequent review under the same approval
+// revision uses conf.FollowUpReviewerRouting when non-empty, falling back to
+// conf.ReviewerRouting otherwise.
+func factoryReviewerRouteFor(item FactoryItem, approvalRev uint64, beforeRound int, conf FactoryConfig) json.RawMessage {
+	followUp := factoryUnsetRoute(conf.FollowUpReviewerRouting)
+	if len(followUp) > 0 {
+		if _, hasPrior := factoryRepairEvidenceOf(item, FactoryEffect{
+			ApprovalRevision: approvalRev,
+			Round:            beforeRound,
+		}); hasPrior {
+			return followUp
+		}
+	}
+	return conf.ReviewerRouting
 }
 
 // factoryModelConfig is the slice of config/get the route rules read: the
@@ -241,14 +326,22 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 	if json.Unmarshal(raw, &modelConfig) != nil {
 		return fmt.Errorf("%w: invalid model configuration", ErrFactoryUnavailable)
 	}
-	for n, route := range []json.RawMessage{c.ImplementerRouting, c.ReviewerRouting} {
-		role := "implementer"
-		if n == 1 {
-			role = "reviewer"
+	for _, spec := range []struct {
+		role     string
+		field    string
+		route    json.RawMessage
+		optional bool
+	}{
+		{"implementer", "config.implementerRouting", c.ImplementerRouting, false},
+		{"reviewer", "config.reviewerRouting", c.ReviewerRouting, false},
+		{"follow-up reviewer", "config.followUpReviewerRouting", factoryUnsetRoute(c.FollowUpReviewerRouting), true},
+	} {
+		role := spec.role
+		field := spec.field
+		route := spec.route
+		if spec.optional && len(route) == 0 {
+			continue
 		}
-		// The field is the request's own path, so a client can put the reason
-		// under the control it rendered.
-		field := "config." + role + "Routing"
 		var read factoryRouteRead
 		if len(route) == 0 || json.Unmarshal(route, &read) != nil {
 			return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
@@ -298,6 +391,13 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 	return nil
 }
 
+// ValidateRoutes runs the route rules over a configuration's routes. It is the
+// seam a transport that does not hold the fleet — the MCP tools — checks a
+// route change through before it takes the policy lock.
+func (a *factoryAPI) ValidateRoutes(ctx context.Context, c FactoryConfig) error {
+	return a.factoryValidateRoutes(ctx, c)
+}
+
 // factoryRouteSelectionOf reads the two routing fields a retry command
 // carries.
 //
@@ -318,6 +418,12 @@ func factoryRouteSelectionOf(c FactoryCommand) (factoryRouteSelection, error) {
 		}
 		sel.reviewer, sel.hasReviewer = c.ReviewerRouting, true
 	}
+	if c.FollowUpReviewerRouting != nil {
+		if bytes.Equal(bytes.TrimSpace(c.FollowUpReviewerRouting), []byte("null")) {
+			return sel, fmt.Errorf("%w: followUpReviewerRouting must be a routing object, not null", errFactoryInput)
+		}
+		sel.followUpReviewer, sel.hasFollowUpReviewer = c.FollowUpReviewerRouting, true
+	}
 	return sel, nil
 }
 
@@ -329,6 +435,9 @@ func factoryRouteApplied(conf FactoryConfig, sel factoryRouteSelection) FactoryC
 	}
 	if sel.hasReviewer {
 		conf.ReviewerRouting = sel.reviewer
+	}
+	if sel.hasFollowUpReviewer {
+		conf.FollowUpReviewerRouting = sel.followUpReviewer
 	}
 	return conf
 }
@@ -345,7 +454,7 @@ func factoryRouteCandidate(item FactoryItem, cmd FactoryCommand) (FactoryConfig,
 	if err != nil {
 		return FactoryConfig{}, false, err
 	}
-	if !sel.hasImplementer && !sel.hasReviewer {
+	if !sel.hasImplementer && !sel.hasReviewer && !sel.hasFollowUpReviewer {
 		return FactoryConfig{}, false, nil
 	}
 	base := FactoryConfig{}
@@ -360,7 +469,7 @@ func factoryRouteCandidate(item FactoryItem, cmd FactoryCommand) (FactoryConfig,
 	return factoryRouteApplied(base, sel), true, nil
 }
 
-// factoryRouteOnlyApproval returns the approval a route-only retry appends,
+// factoryRouteOnlyApproval returns the approval a route-only change appends,
 // and whether one is appended at all.
 //
 // The plan, the specification and the plan hash are carried over verbatim: a
@@ -373,7 +482,7 @@ func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (F
 	if err != nil {
 		return FactoryApproval{}, false, err
 	}
-	if !sel.hasImplementer && !sel.hasReviewer {
+	if !sel.hasImplementer && !sel.hasReviewer && !sel.hasFollowUpReviewer {
 		return FactoryApproval{}, false, nil
 	}
 	if len(i.Approvals) == 0 {
@@ -381,7 +490,9 @@ func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (F
 	}
 	last := i.Approvals[len(i.Approvals)-1]
 	candidate := factoryRouteApplied(last.Config, sel)
-	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) && bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) {
+	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) &&
+		bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) &&
+		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) {
 		return FactoryApproval{}, false, nil
 	}
 	return FactoryApproval{
@@ -394,6 +505,167 @@ func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (F
 	}, true, nil
 }
 
+// factoryAppendRouteOnlyApproval appends the route-only approval a command
+// asks for, when one of its routes differs from the latest approval's, and
+// journals the change as a `route_changed` event. It reports whether it
+// appended. A retry and the set_route command both write their revision
+// through it, so the two cannot disagree about what a route change carries.
+//
+// A route change moves the revision, not the approved work: the selection
+// rides along with the plan, the specification and the digest that already
+// binds it, and the frozen subagent settings are carried over for the same
+// reason — moving a route does not re-open what the previous revision froze,
+// and re-deriving them would let a default change reach an approval that was
+// already made.
+//
+// routeOnly marks the revision as one that only moved routes, which is what
+// lets the evidence written against the revision before it keep standing
+// (factoryRevisionsAlike). A retry leaves it unmarked: a retry is the person
+// restarting an item that stopped, and the stop's evidence is not carried
+// across it.
+func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly bool, now time.Time) (bool, error) {
+	approval, appended, err := factoryRouteOnlyApproval(*i, c, now)
+	if err != nil || !appended {
+		return false, err
+	}
+	previous := i.Approvals[len(i.Approvals)-1]
+	approval.EditSnapshot = factoryCloneSnapshot(previous.EditSnapshot)
+	// Where the approved text came from rides along with it: the route moved,
+	// and the work did not.
+	approval.PlanFrom = factoryCloneSource(previous.PlanFrom)
+	approval.SpecFrom = factoryCloneSource(previous.SpecFrom)
+	approval.ImplementerSubagents = previous.ImplementerSubagents
+	approval.ReviewerSubagents = previous.ReviewerSubagents
+	approval.RouteOnly = routeOnly
+	i.Approvals = append(i.Approvals, approval)
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "route_changed", Message: factoryRouteChangeMessage(previous.Config, approval.Config)})
+	return true, nil
+}
+
+// factorySetRouteRefusal is why an item takes no route change now, or nil.
+//
+// A route change is the one way to move the routes of an approved item that is
+// not waiting on a decision, so it is admitted in every state in which the
+// factory may still start a worker: queued, preparing, implementing, reviewing,
+// checking, repairing, recovering, ready and needs_input. A draft has no
+// approved route (its routes are the draft's to edit), and an item that is
+// stopping, stopped, closed or discarded starts no further worker.
+func factorySetRouteRefusal(i FactoryItem) error {
+	switch i.State {
+	case "draft":
+		return fmt.Errorf("%w: the item is a draft and has no approved route to change; edit the draft's routes instead", ErrFactoryConflict)
+	case "stopping", "stopped", "closed", "discarded":
+		return fmt.Errorf("%w: the item is %s and starts no further worker, so a route change would apply to nothing", ErrFactoryConflict, i.State)
+	}
+	if len(i.Approvals) == 0 {
+		return fmt.Errorf("%w: the item has no approved configuration to change", ErrFactoryConflict)
+	}
+	if n, pending := factoryRevisionActivationPending(i); pending {
+		// The same guard a retry that moves a route meets: an authorized
+		// amendment waits for its safe boundary, and nothing is appended
+		// behind it until it has activated or been superseded.
+		return fmt.Errorf("%w: proposal %s is authorized and waits for a safe boundary; change the route after it activates or supersede it first", ErrFactoryConflict, i.Proposals[n].ID)
+	}
+	return nil
+}
+
+// factoryApplySetRoute applies the set_route command: it moves the named
+// routes of an approved item without a retry, a grant of rounds, a change to
+// the decision the item waits on, or any change to the plan, the specification
+// or the digest that binds them.
+//
+// The new route is read by the next worker the factory starts for the role. A
+// worker already running keeps the model it started on until it ends: nothing
+// here stops, parks or restarts one, and nothing is derived from the change
+// until the factory next picks a worker.
+func factoryApplySetRoute(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
+	if err := factorySetRouteRefusal(*i); err != nil {
+		return err
+	}
+	sel, err := factoryRouteSelectionOf(c)
+	if err != nil {
+		return err
+	}
+	if !sel.hasImplementer && !sel.hasReviewer && !sel.hasFollowUpReviewer {
+		return fmt.Errorf("%w: set_route names no route; give implementerRouting, reviewerRouting or followUpReviewerRouting", errFactoryInput)
+	}
+	appended, err := factoryAppendRouteOnlyApproval(i, c, true, now)
+	if err != nil {
+		return err
+	}
+	if !appended {
+		// Re-stating the routes in force changes nothing and is not an error.
+		return nil
+	}
+	changed := &i.History[len(i.History)-1]
+	if reason := strings.TrimSpace(c.Reason); reason != "" {
+		changed.Message += ": " + reason
+	}
+	changed.Provenance = p.provenance("")
+	return nil
+}
+
+// factoryApprovalRouteOnlyStep reports whether next is a revision a set_route
+// appended: marked route-only, and — checked rather than trusted — differing
+// from prev in its routes alone: the same plan, specification, digest, edit
+// selection, frozen subagent settings and every other configuration field. Such
+// a revision moves which model a worker starts on and nothing the review, the
+// checks or an amendment were written against.
+func factoryApprovalRouteOnlyStep(prev, next FactoryApproval) bool {
+	if !next.RouteOnly || prev.Plan != next.Plan || prev.Spec != next.Spec || prev.PlanHash != next.PlanHash ||
+		prev.ImplementerSubagents != next.ImplementerSubagents || prev.ReviewerSubagents != next.ReviewerSubagents ||
+		!reflect.DeepEqual(prev.EditSnapshot, next.EditSnapshot) {
+		return false
+	}
+	a, b := prev.Config, next.Config
+	a.ImplementerRouting, a.ReviewerRouting, a.FollowUpReviewerRouting = nil, nil, nil
+	b.ImplementerRouting, b.ReviewerRouting, b.FollowUpReviewerRouting = nil, nil, nil
+	return reflect.DeepEqual(a, b)
+}
+
+// factoryRevisionsAlike reports whether two approval revisions of one item
+// stand for the same approved work: they are the same revision, or every
+// revision between them moved a route and nothing else.
+//
+// This is what keeps a route change from reading as a change to the approved
+// work. A review, a round's evidence, a ready mark and an amendment's base are
+// all written against a revision; when the revisions since then only moved a
+// route, they still describe what is approved now, so a route change never
+// invalidates a review, forces a repair or makes a proposal stale.
+func factoryRevisionsAlike(i FactoryItem, a, b uint64) bool {
+	if a == b {
+		return true
+	}
+	if a > b {
+		a, b = b, a
+	}
+	if a == 0 || b > uint64(len(i.Approvals)) {
+		return false
+	}
+	for n := a; n < b; n++ {
+		if !factoryApprovalRouteOnlyStep(i.Approvals[n-1], i.Approvals[n]) {
+			return false
+		}
+	}
+	return true
+}
+
+// factoryRevisionCurrent reports whether rev stands for the approved work in
+// force: the newest revision, or one that only its routes have moved on from.
+func factoryRevisionCurrent(i FactoryItem, rev uint64) bool {
+	return len(i.Approvals) > 0 && factoryRevisionsAlike(i, rev, i.Approvals[len(i.Approvals)-1].Revision)
+}
+
+// factoryLatestWorkApproval is the newest approval that changed the approved
+// work: the latest one, stepping back over revisions that only moved a route.
+func factoryLatestWorkApproval(i FactoryItem) FactoryApproval {
+	n := len(i.Approvals) - 1
+	for n > 0 && factoryApprovalRouteOnlyStep(i.Approvals[n-1], i.Approvals[n]) {
+		n--
+	}
+	return i.Approvals[n]
+}
+
 // factoryRouteChangeMessage names the old and the new profile of every role
 // whose route changed.
 func factoryRouteChangeMessage(before, after FactoryConfig) string {
@@ -404,6 +676,7 @@ func factoryRouteChangeMessage(before, after FactoryConfig) string {
 	}{
 		{"implementer", before.ImplementerRouting, after.ImplementerRouting},
 		{"reviewer", before.ReviewerRouting, after.ReviewerRouting},
+		{"follow-up reviewer", before.FollowUpReviewerRouting, after.FollowUpReviewerRouting},
 	} {
 		if bytes.Equal(r.old, r.next) {
 			continue

@@ -28,6 +28,11 @@ import (
 // their per-document limits.
 const maxBodyBytes = 2 << 20
 
+// StartupBarrier holds requests and background work that could interfere with
+// a daemon's recovery until its channel closes. Pass it as a NewServer option;
+// without one, startup is immediate as it always was.
+type StartupBarrier <-chan struct{}
+
 // maxAuditTail caps how many audit records a single feed request may
 // return. The UI polls every few seconds; a bounded tail keeps the
 // response small and the log readable.
@@ -46,6 +51,14 @@ type Server struct {
 	// absolute links (e.g. the operator-approval URL an MCP spawn
 	// returns). Empty falls back to the listen address.
 	publicURLBase string
+	// startupBarrier, when set, holds requests and supervisor passes that could
+	// interfere with recovery until it closes. A nil barrier means immediate
+	// startup, as every caller before Factory recovery had.
+	startupBarrier StartupBarrier
+	// streamShutdown, when set, ends event streams when it is canceled. It is
+	// configured once before serving; nil leaves streams on their request
+	// context alone.
+	streamShutdown context.Context
 	// previewPort is the port of the separate preview listener, 0 until
 	// the host has started one (see SetPreviewPort).
 	previewPort atomic.Int32
@@ -203,16 +216,24 @@ func NewServer(target any, args ...any) *Server {
 	if fleet != nil && publicURLBase != "" {
 		fleet.SetPublicURLBase(publicURLBase)
 	}
+	var startup StartupBarrier
+	for _, arg := range args {
+		if barrier, ok := arg.(StartupBarrier); ok {
+			startup = barrier
+			break
+		}
+	}
 	var ws *Workspace
 	if fleet != nil {
 		ws = fleet.ws
 	}
 	s := &Server{fleet: fleet, reg: reg, log: log, publicURLBase: publicURLBase, mux: http.NewServeMux(),
-		factoryAuth:   newFactoryMCPAuthorizer(ws),
-		marshalEnroll: newMarshalEnrollments(),
-		creations:     newProjectCreations(),
-		relaysByToken: make(map[string]previewRelay),
-		relaysByAgent: make(map[string]previewRelay),
+		startupBarrier: startup,
+		factoryAuth:    newFactoryMCPAuthorizer(ws),
+		marshalEnroll:  newMarshalEnrollments(),
+		creations:      newProjectCreations(),
+		relaysByToken:  make(map[string]previewRelay),
+		relaysByAgent:  make(map[string]previewRelay),
 		// Ordinary sends are recorded beside the fleet's other private state
 		// (receipts.go). A bridge with no state directory keeps them in memory
 		// for its own lifetime and advertises no receipt capability, because it
@@ -257,6 +278,13 @@ func NewServer(target any, args ...any) *Server {
 	return s
 }
 
+// SetStreamShutdown installs the context whose cancellation ends local and
+// forwarded event streams. Call it once before serving; a nil context leaves
+// streams governed by their requests alone.
+func (s *Server) SetStreamShutdown(ctx context.Context) {
+	s.streamShutdown = ctx
+}
+
 // publicURL builds an absolute URL from the configured public URL or
 // falls back to the listen address.
 func (s *Server) publicURL(path string) string {
@@ -283,7 +311,71 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]string{"error": reason})
 		return
 	}
+	if !s.startupAdmits(r, false) {
+		writeStartupRecovery(w)
+		return
+	}
 	s.route(s.mux, w, r)
+}
+
+// startupRecoveryBody is the one answer a gated operation gets. The bridge
+// owns neither the retry nor the phrase: both are the startup contract the
+// Studio and the daemon use to tell a recovery hold from a failed request.
+const startupRecoveryBody = `{"code":"daemon_recovering","error":"the daemon is recovering Factory work; try again shortly"}`
+
+// recovering reports whether a startup barrier is still holding work. The read
+// is nonblocking: a closed barrier is always open, and no request waits on a
+// channel that will only close once recovery has finished.
+func (s *Server) recovering() bool {
+	if s.startupBarrier == nil {
+		return false
+	}
+	select {
+	case <-s.startupBarrier:
+		return false
+	default:
+		return true
+	}
+}
+
+// writeStartupRecovery answers a held operation with the startup 503. Retry is
+// one second because recovery is a bounded phase, not a backoff a caller
+// should stretch.
+func writeStartupRecovery(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", "1")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = io.WriteString(w, startupRecoveryBody)
+}
+
+// startupAdmits reports whether r may reach a handler while startup recovery
+// holds the bridge. Only local reads that cannot change or dispatch Factory
+// work are admitted: the Studio itself, its assets and its old /next links,
+// and the small status set a browser needs while it waits. The tunnel helper's
+// report is the one socket write admitted so its status can be published.
+func (s *Server) startupAdmits(r *http.Request, socket bool) bool {
+	if !s.recovering() {
+		return true
+	}
+	path := r.URL.Path
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if read {
+		switch path {
+		case "/api/daemon", "/api/agents", "/api/projects", "/api/inbox", hostsPath,
+			"/api/factory/items", "/api/factory/health":
+			return true
+		}
+		// Everything outside /api/ is the Studio's own surface: assets,
+		// the SPA fallback and the retired /next redirect. These prefixes
+		// carry their own credentials and are not Studio files; /mcp is its
+		// own authenticated surface. None may take the fallback while held.
+		if path != "/api" && path != "/mcp" && !strings.HasPrefix(path, "/api/") &&
+			!strings.HasPrefix(path, statusPrefix) && !strings.HasPrefix(path, hooksPrefix) &&
+			!strings.HasPrefix(path, previewPrefix) {
+			return true
+		}
+	}
+	return socket && r.Method == http.MethodPut && path == daemonHostsPath
 }
 
 // socketOnly reports whether path is a route only the socket serves: the
@@ -299,10 +391,11 @@ func socketOnly(path string) bool {
 	}
 	switch path {
 	case attachPath, pinPath, daemonRestartPath, daemonHostsPath, marshalEnrollPath,
-		// The durable restart's two mutations: a drain is the daemon owner's
+		// The durable restart's mutations: a drain is the daemon owner's
 		// decision, so a request forwarded from the network never carries one
-		// (plan 5 task 1).
-		daemonDrainStartPath, daemonDrainWithdrawPath:
+		// (plan 5 task 1). A supersede retargets a waiting drain, which is the
+		// same decision (R7).
+		daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath:
 		return true
 	}
 	_, ok := agentAttachID(path)
@@ -432,6 +525,13 @@ func studioDrainBody(w http.ResponseWriter, r *http.Request, into any) bool {
 // keeps running, because they are not on the mux (P4 D3, D9).
 func (s *Server) SocketHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The owner-visible routes are the ones most able to change what
+		// recovery is rebuilding, so the check precedes every direct handler
+		// as well as the shared mux.
+		if !s.startupAdmits(r, true) {
+			writeStartupRecovery(w)
+			return
+		}
 		if r.URL.Path == attachPath {
 			s.attachProject(w, r)
 			return
@@ -460,6 +560,12 @@ func (s *Server) SocketHandler() http.Handler {
 		}
 		if r.URL.Path == daemonDrainWithdrawPath {
 			s.withdrawDrain(w, r)
+			return
+		}
+		if r.URL.Path == daemonDrainSupersedePath {
+			// Retargeting a waiting drain is the third mutation of the same
+			// decision, and the socket serves it for the same reason (R7).
+			s.supersedeDrain(w, r)
 			return
 		}
 		if r.URL.Path == daemonHostsPath {
@@ -729,9 +835,17 @@ func (s *Server) routes() {
 	s.discoveryRoutes()
 	s.previewRoutes()
 	if s.fleet != nil {
-		s.mux.HandleFunc("GET /api/events", s.serveEvents)
+		s.mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+			r, cleanup := s.streamRequest(r)
+			defer cleanup()
+			s.serveEvents(w, r)
+		})
 	} else {
-		s.mux.HandleFunc("GET /api/events", s.log.ServeSSE)
+		s.mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+			r, cleanup := s.streamRequest(r)
+			defer cleanup()
+			s.log.ServeSSE(w, r)
+		})
 	}
 
 	// Deliberately NOT under /api/: this endpoint authenticates per

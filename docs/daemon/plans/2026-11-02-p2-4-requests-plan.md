@@ -65,7 +65,7 @@ Authoring workflow: [marshal-writing-plans](../../../internal/skills/builtin/mar
     - **A subagent's approval can be reached by its key.** Alt+Enter's composer now tracks it as the prompt it displaced. A work item that names it now navigates to it, where today the TUI said "That request is no longer pending." Today the display copy dropped the key.
     - **The model-cost consent has a key** (a minted one), so the composer tracks it too.
     - **A subagent's mode-elevation `file.write` approval no longer offers "always" or "session".** The subagent prefix hid the `mode-elevation:` reason from the form's check. Both choices were denied anyway.
-    - **A new request rebuilds the approval form even when it reuses a tool-call ID.** The form is keyed by the request now. Two model-cost consents in a row both use the ID `subagent-model-consent`, and the second used to keep the first one's form and reason.
+    - **A new request rebuilds the approval form even when it reuses a tool-call ID.** The form is keyed by the request now. Two model-cost consents in a row both used the constant ID `subagent-model-consent` (each now carries a unique `subagent-model-consent-<suffix>`; match a consent by its `model-cost-consent` risk), and the second used to keep the first one's form and reason.
 13. **The allowlist.** T1 fails on a stale entry, so each task trims its own:
     - Task 3 deletes the `accesspanel/accesspanel.go` key;
     - Task 5 deletes the `question.go`, `skillgate.go` and `sudoauth.go` keys;

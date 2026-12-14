@@ -1,9 +1,6 @@
 package db
 
-import (
-	"database/sql"
-	"fmt"
-)
+import "fmt"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -333,8 +330,10 @@ CREATE INDEX IF NOT EXISTS idx_session_mail_unread ON session_mail(to_session, f
 
 // migrations is the ordered list of post-CREATE-TABLE schema changes.
 // Each function is executed inside a transaction and recorded in
-// schema_migrations by its 1-based index.
-var migrations []func(*sql.Tx) error
+// schema_migrations by its 1-based index. It takes the transaction's executor
+// rather than *sql.Tx so it can run inside Migrate's explicit BEGIN IMMEDIATE
+// transaction; a *sql.Tx satisfies execer unchanged for any other caller.
+var migrations []func(execer) error
 
 func init() {
 	migrations = append(migrations, migrateScratchpadEntries)
@@ -351,7 +350,7 @@ func init() {
 //
 // The derived text is computed here, in the same package as the write path, so
 // the backfill and the write path cannot disagree about what indexed text is.
-func migrateChunkLexicalIndex(tx *sql.Tx) error {
+func migrateChunkLexicalIndex(tx execer) error {
 	rows, err := tx.Query(`SELECT id, content FROM chunks`)
 	if err != nil {
 		return fmt.Errorf("read chunks for lexical backfill: %w", err)
@@ -394,7 +393,7 @@ func migrateChunkLexicalIndex(tx *sql.Tx) error {
 // record_json; revision is a column so a compare-and-swap is one conditional
 // UPDATE. The owner references agent_sessions: a record belongs to the session
 // that owns the work.
-func migrateSubagentWorkspaces(tx *sql.Tx) error {
+func migrateSubagentWorkspaces(tx execer) error {
 	if _, err := tx.Exec(`
 		CREATE TABLE IF NOT EXISTS session_subagent_workspaces (
 			owner_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
@@ -414,7 +413,7 @@ func migrateSubagentWorkspaces(tx *sql.Tx) error {
 
 // migrateMemoryScopes (version 3) adds scope, owner and provenance columns
 // to memories. Existing rows become project-scoped with the defaults.
-func migrateMemoryScopes(tx *sql.Tx) error {
+func migrateMemoryScopes(tx execer) error {
 	cols := []struct{ name, def string }{
 		{"scope", "TEXT NOT NULL DEFAULT 'project'"},
 		{"scope_key", "TEXT NOT NULL DEFAULT ''"},
@@ -442,7 +441,7 @@ func migrateMemoryScopes(tx *sql.Tx) error {
 // migrateMessageImages (version 4) adds images_json to messages: the JSON
 // array of image refs a message carried. The default ” parses to no images,
 // which is what every existing row holds.
-func migrateMessageImages(tx *sql.Tx) error {
+func migrateMessageImages(tx execer) error {
 	var has int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'images_json'`).Scan(&has); err != nil {
 		return err
@@ -457,7 +456,7 @@ func migrateMessageImages(tx *sql.Tx) error {
 // migrateMemoryContentHash (version 2) adds memories.content_hash, backfills
 // it from normalized content, drops older duplicate rows (keeping the lowest
 // id per project+hash), and enforces dedup with a partial unique index.
-func migrateMemoryContentHash(tx *sql.Tx) error {
+func migrateMemoryContentHash(tx execer) error {
 	var hasCol int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('memories') WHERE name = 'content_hash'`).Scan(&hasCol); err != nil {
 		return err
@@ -503,7 +502,7 @@ func migrateMemoryContentHash(tx *sql.Tx) error {
 	return err
 }
 
-func migrateScratchpadEntries(tx *sql.Tx) error {
+func migrateScratchpadEntries(tx execer) error {
 	_, err := tx.Exec(`
 		CREATE TABLE IF NOT EXISTS scratchpad_entries (
 			session_id TEXT NOT NULL,

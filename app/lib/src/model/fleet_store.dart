@@ -118,9 +118,8 @@ class FleetStore extends ChangeNotifier {
   /// Reads one host's snapshot: its agents, projects, inbox and budgets,
   /// and, beside the budgets, the session index.
   ///
-  /// The four are read together so the rows and the queue describe the same
-  /// moment. The index is a second, independent read ([_sessions]), so an
-  /// older bridge's refusal of it never fails the snapshot.
+  /// The routes are read concurrently and applied together. An older bridge's
+  /// refusal of the budget or session routes does not fail the snapshot.
   ///
   /// A snapshot takes time to arrive and the stream does not wait for it: a
   /// delta that landed while the read was in flight is newer than any answer
@@ -128,23 +127,29 @@ class FleetStore extends ChangeNotifier {
   Future<void> refresh(String host) async {
     final owner = _ownerOf(host);
     if (owner == null) return;
+    _wiring[host]?.bootstrap?.cancel();
     final state = _state(host);
     final generation = ++state.generation;
     final agentsRead = ++state.agentsReads;
     final sessionsRead = ++state.sessionsReads;
+    final budgetRead = ++state.budgetReads;
     final since = state.deltaSeq;
     try {
-      final agents = await owner.client.agents();
-      final projects = await owner.client.projects();
-      final inbox = await owner.client.inbox();
-      final budgets = await _budgets(owner.client, state);
-      final sessions = await _sessions(owner.client, state);
+      final (agents, projects, inbox, budgets, sessions) = await (
+        owner.client.agents(),
+        owner.client.projects(),
+        owner.client.inbox(),
+        _budgets(owner.client, state),
+        _sessions(owner.client, state),
+      ).wait;
       if (_disposed || generation != state.generation) return;
       state
         ..projects = _projectsFrom(projects, state, since)
         ..queue = _queueFrom(inbox.queue, state, since)
-        ..budgets = budgets
         ..failure = null;
+      if (budgetRead == state.budgetReads) {
+        state.budgets = budgets;
+      }
       // The rows only while no read of them was asked for after this one: a
       // delta that names an unknown agent re-reads them itself (see
       // [_applyInbox]), and that later answer is the newer list. This
@@ -164,7 +169,16 @@ class FleetStore extends ChangeNotifier {
       notifyListeners();
     } catch (error) {
       if (_disposed || generation != state.generation) return;
-      state.failure = describeFailure(error);
+      Object cause = error;
+      if (error case ParallelWaitError<
+        Object?,
+        (AsyncError?, AsyncError?, AsyncError?, AsyncError?, AsyncError?)
+      >(
+        :final errors,
+      )) {
+        cause = (errors.$1 ?? errors.$2 ?? errors.$3)?.error ?? error;
+      }
+      state.failure = describeFailure(cause);
       notifyListeners();
     }
   }
@@ -246,6 +260,11 @@ class FleetStore extends ChangeNotifier {
     return null;
   }
 
+  /// Whether [owner] is still the host behind its name. A bridge callback
+  /// queued before a host was forgotten must not write into the one later
+  /// discovered under the same name.
+  bool _isCurrentOwner(Host owner) => identical(_ownerOf(owner.name), owner);
+
   /// The hosts a read covers, in discovery order.
   Iterable<String> _names(String? host) =>
       host != null ? [host] : [for (final owner in _registry.hosts) owner.name];
@@ -255,6 +274,7 @@ class FleetStore extends ChangeNotifier {
   /// daemon uninstalled — takes everything held for it with it, exactly as the
   /// registry drops the host itself (spec D9).
   void _hostsChanged() {
+    if (_disposed) return;
     var changed = false;
     final listed = {for (final owner in _registry.hosts) owner.name};
     for (final name in _states.keys.toList(growable: false)) {
@@ -263,7 +283,8 @@ class FleetStore extends ChangeNotifier {
       // is gone must not reach the store, or it would re-create the state this
       // drops, and rows nothing can update again would come back.
       _wiring.remove(name)?.dispose();
-      _states.remove(name);
+      final removed = _states.remove(name);
+      removed?.invalidate();
       changed = true;
     }
     for (final owner in _registry.hosts) {
@@ -288,17 +309,32 @@ class FleetStore extends ChangeNotifier {
     final stream = owner.fleet;
     final wiring = _HostWiring(
       events: stream.events.listen((event) {
+        if (_disposed || !_isCurrentOwner(owner)) return;
         _applyDelta(owner.name, event);
       }),
       gaps: stream.gaps.listen((_) {
+        if (_disposed || !_isCurrentOwner(owner)) return;
         unawaited(refresh(owner.name));
       }),
       state: stream.state,
     );
-    wiring.listen = () => _followState(owner.name, stream.state.value);
+    wiring.listen = () {
+      if (_disposed || !_isCurrentOwner(owner)) return;
+      _followState(owner.name, stream.state.value);
+    };
     _wiring[owner.name] = wiring;
     wiring.state.addListener(wiring.listen!);
-    unawaited(refresh(owner.name));
+    if (wiring.streamState != StreamState.connecting) {
+      unawaited(refresh(owner.name));
+    } else {
+      // The bridge subscribes before sending its first line. Give that
+      // handshake a head start so the first snapshot has live delta coverage.
+      // HTTP reads still work when a proxy delays or refuses the stream.
+      wiring.bootstrap = Timer(const Duration(milliseconds: 250), () {
+        if (_disposed || !_isCurrentOwner(owner)) return;
+        unawaited(refresh(owner.name));
+      });
+    }
   }
 
   /// A host's stream moved: a live stream the store was not following is a
@@ -308,7 +344,8 @@ class FleetStore extends ChangeNotifier {
     if (wiring == null) return;
     final before = wiring.streamState;
     wiring.streamState = now;
-    if (now == StreamState.live && before != StreamState.live) {
+    if ((now == StreamState.live && before != StreamState.live) ||
+        (now == StreamState.stopped && (wiring.bootstrap?.isActive ?? false))) {
       unawaited(refresh(host));
     }
   }
@@ -328,6 +365,10 @@ class FleetStore extends ChangeNotifier {
     if (decoded is! Map<String, dynamic>) return;
     final kind = decoded['kind'];
     if (kind is! String) return;
+    // A factory item names no agent row. FactoryStore follows this same
+    // stream for it; parsing it as a FleetDelta would wake every listener
+    // here for a change that cannot change the fleet.
+    if (kind == DeltaKind.deltaFactoryItem.wire) return;
     final state = _state(host);
     try {
       switch (kind) {
@@ -471,10 +512,12 @@ class FleetStore extends ChangeNotifier {
       case DeltaKind.deltaInbox:
       case DeltaKind.deltaSessions:
       case DeltaKind.deltaCoordinator:
+      case DeltaKind.deltaFactoryItem:
         // Handled elsewhere, or a kind this build does not know. A project's
         // sessions changed (P7 D9): its index is read in `_applyDelta`, and
         // no agent row changes here. A coordinator delta is recorded in
         // `_applyDelta` for the handoff surfaces, never in this agent list.
+        // A factory item change names no agent row; FactoryStore follows it.
         return;
       case DeltaKind.deltaPull:
         // Pull requests are not agent rows: `PullsStore` follows the same
@@ -745,6 +788,10 @@ class FleetStore extends ChangeNotifier {
       wiring.dispose();
     }
     _wiring.clear();
+    for (final state in _states.values) {
+      state.invalidate();
+    }
+    _states.clear();
     super.dispose();
   }
 }
@@ -830,6 +877,22 @@ class _HostState {
   /// The projects a delta removed after [since].
   Set<String> removedAfter(int since) =>
       removedSeq > since ? removedProjects : const {};
+
+  /// Discards work still pending for a host that is gone or a store that is
+  /// disposed. A read already in flight carries one of these counters and
+  /// drops its answer rather than writing back to state no one can see.
+  void invalidate() {
+    generation++;
+    agentsReads++;
+    sessionsReads++;
+    budgetReads++;
+    agentsRefetching = false;
+    agentsRefetchPending = false;
+    agentsRefetchFrom.clear();
+    sessionsRefetching = false;
+    sessionsRefetchPending = false;
+    sessionsRefetchRoots.clear();
+  }
 }
 
 /// The listeners one host's stream has in the store.
@@ -847,7 +910,11 @@ class _HostWiring {
   /// The stream's state as of the last notification.
   StreamState streamState;
 
+  /// Fallback for a fleet stream that has not sent its first line.
+  Timer? bootstrap;
+
   void dispose() {
+    bootstrap?.cancel();
     events.cancel();
     gaps.cancel();
     final listen = this.listen;

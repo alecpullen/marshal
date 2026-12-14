@@ -154,7 +154,9 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.text('Not alongside Prioritize intake queue labels'),
+      find.text(
+        'Waiting for Prioritize intake queue labels to finish (not run alongside)',
+      ),
       findsOneWidget,
     );
     expect(find.text('Waiting for CI'), findsOneWidget);
@@ -220,6 +222,41 @@ void main() {
     expect(need.status, Status.ready);
     final alongside = canvas.edges.singleWhere((e) => e.status == Status.idle);
     expect({alongside.from, alongside.to}, {needed.id, apart.id});
+  });
+
+  testWidgets('a failed read keeps the last queue on screen', (tester) async {
+    final model = floor(
+      rows: [
+        row(
+          order('wo-1', title: 'Running order', state: 'implementing'),
+          rank: 'a0',
+          lane: true,
+        ),
+        row(order('wo-2'), rank: 'a1', waiting: 'lane'),
+      ],
+    );
+
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: model,
+        now: now,
+        showQueue: true,
+        queueState: StateKind.stale,
+        queueDetail: 'queue is down',
+        queueStaleAge: '1m',
+        onSelectOrder: (_, _) {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('Last updated 1m ago'), findsOneWidget);
+    expect(find.text('queue is down'), findsOneWidget);
+    // The rack and the last queue rows each name the orders again.
+    expect(find.text('Running order'), findsNWidgets(2));
+    expect(find.text('Order wo-2'), findsNWidgets(2));
+    expect(find.byType(RankedList), findsOneWidget);
   });
 
   testWidgets('a host without the queue says so', (tester) async {

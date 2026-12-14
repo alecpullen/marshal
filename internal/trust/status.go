@@ -22,8 +22,9 @@ type File struct {
 	// Path is the file as the operator sees it: relative to the project root
 	// when it lies under it.
 	Path string
-	// Kind is "config" for .marshal/config.toml and "workspace" for a
-	// .marshal/workspaces/*.toml template.
+	// Kind is "config" for .marshal/config.toml, "workspace" for a
+	// .marshal/workspaces/*.toml template, and "plugin" for a repo-scoped
+	// plugin file (.marshal/plugins-lock.json or one under .marshal/plugins/).
 	Kind string
 	// SHA256 is the file's digest, empty when the file is absent.
 	SHA256 string
@@ -165,16 +166,21 @@ func Accept(store *Store, workingDir, reviewed string) (Status, error) {
 
 // filesFor lists the files a trust decision covers, with each file's own
 // digest. The order is ConfigHashFor's: the project config first, then the
-// workspace templates by name. A file that is absent is listed with no digest
-// rather than omitted, so the operator sees what trust would start covering.
+// workspace templates by name, then the repo-scoped plugin files. A file that
+// is absent is listed with no digest rather than omitted, so the operator sees
+// what trust would start covering.
 func filesFor(workingDir string) ([]File, error) {
 	config := filepath.Join(workingDir, ".marshal", "config.toml")
 	workspaces, err := workspaceFiles(workingDir)
 	if err != nil {
 		return nil, err
 	}
+	plugFiles, err := pluginFiles(workingDir)
+	if err != nil {
+		return nil, err
+	}
 
-	files := make([]File, 0, len(workspaces)+1)
+	files := make([]File, 0, len(workspaces)+len(plugFiles)+1)
 	// The project config is listed even when absent: with no template either,
 	// trust covers nothing, and an empty list says that more plainly than a
 	// missing entry would.
@@ -185,6 +191,13 @@ func filesFor(workingDir string) ([]File, error) {
 	}
 	for _, path := range workspaces {
 		f, err := fileDigest(workingDir, path, "workspace")
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	for _, path := range plugFiles {
+		f, err := fileDigest(workingDir, path, "plugin")
 		if err != nil {
 			return nil, err
 		}

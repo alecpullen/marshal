@@ -342,6 +342,30 @@ void main() {
     expect(request.body, '{"approved":true,"edited":"rm -rf ./build"}');
   });
 
+  test('answerPermission names the session when it has one', () async {
+    fake.reply('POST', '/api/permissions/tc-1', const FakeReply(200));
+
+    await client.answerPermission(
+      'tc-1',
+      Decision(approved: true),
+      sessionId: 'sess 1',
+    );
+
+    expect(fake.requests.single.uri, '/api/permissions/tc-1?sessionId=sess+1');
+  });
+
+  test('answerQuestion names the session when it has one', () async {
+    fake.reply('POST', '/api/questions/q-1', const FakeReply(200));
+
+    await client.answerQuestion(
+      'q-1',
+      Answers(declined: true),
+      sessionId: 'sess_1',
+    );
+
+    expect(fake.requests.single.uri, '/api/questions/q-1?sessionId=sess_1');
+  });
+
   test('answerQuestion posts the answers to its question', () async {
     fake.reply('POST', '/api/questions/q-1', const FakeReply(200));
 

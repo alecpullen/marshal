@@ -251,7 +251,7 @@ class Overview extends StatelessWidget {
       else
         for (final ask in asks) ...[
           AnswerableAsk(
-            key: ValueKey('${ask.host}|${ask.id}'),
+            key: ValueKey(ask.key),
             ask: ask,
             placement: AskPlacement.overview,
             now: now,

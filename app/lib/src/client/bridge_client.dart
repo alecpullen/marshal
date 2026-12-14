@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'contract.g.dart';
 import 'event_stream.dart';
+import 'factory_summary.dart';
 import 'transport.dart';
 
 /// The header a preview request names this client's way to the host's
@@ -1773,8 +1774,84 @@ class BridgeClient {
 
   // Factory work items (F6).
 
-  /// GET /api/factory/items: every work item the bridge holds, in the order it
-  /// keeps them. The route answers `{"items": [...]}`.
+  /// GET /api/factory/items?view=summary: the work items a list draws, each as
+  /// its summary (contract.FactoryItemSummary), closed work left out. The route
+  /// answers `{"items": [...], "total": n}`.
+  ///
+  /// A summary has the shape of an item with its heavy fields cut down, so each
+  /// one is read as a [FactoryItem] whose rounds, plan and journal are the
+  /// partial ones a list needs; [hydrateFactorySummary] says what stands in
+  /// for what. The store knows these are not full records, and fetches the
+  /// whole item with [factoryItem] when one is opened.
+  ///
+  /// [etag] is the validator of the list the caller last applied. A bridge
+  /// that still holds that list answers 304 and the result says
+  /// [FactoryItemList.unchanged], with no items: the caller keeps what it has.
+  /// A bridge that predates the summary view answers the whole records, which
+  /// read the same way.
+  Future<FactoryItemList> factoryItemSummaries({String? etag}) async {
+    final response = await _transport.send(
+      Request(
+        path: '/api/factory/items',
+        query: const {'view': 'summary'},
+        headers: {'If-None-Match': ?etag},
+      ),
+    );
+    if (response.notModified) {
+      return FactoryItemList(
+        items: const [],
+        etag: etag ?? '',
+        unchanged: true,
+      );
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    final body = _object(response);
+    return FactoryItemList(
+      items: _summaries(body),
+      etag: response.headers['etag'] ?? '',
+      closedWorkerIDs: {
+        for (final id
+            in (body['closedWorkerIds'] as List<dynamic>? ?? const []))
+          id as String,
+      },
+    );
+  }
+
+  /// GET /api/factory/items?view=summary&state=closed: one page of closed
+  /// items, newest first, for a screen that shows history. [before] is the
+  /// cursor the previous page returned; the last page has none.
+  Future<FactoryItemPageRead> factoryClosedItems({
+    String? before,
+    int limit = 50,
+  }) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/items',
+      (json) => json,
+      query: {
+        'view': 'summary',
+        'state': 'closed',
+        'limit': '$limit',
+        'before': ?before,
+      },
+    );
+    return FactoryItemPageRead(
+      items: _summaries(body),
+      nextBefore: (body['nextBefore'] as String?) ?? '',
+      total: (body['total'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  List<FactoryItem> _summaries(Map<String, dynamic> body) => List.unmodifiable([
+    for (final value in (body['items'] as List<dynamic>? ?? const []))
+      FactoryItem.fromJson(
+        hydrateFactorySummary(value as Map<String, dynamic>),
+      ),
+  ]);
+
+  /// GET /api/factory/items: every work item the bridge holds, whole, in the
+  /// order it keeps them. The route answers `{"items": [...]}`. The Studio
+  /// reads [factoryItemSummaries] instead; this is the full list an older
+  /// client still reads.
   Future<List<FactoryItem>> factoryItems() async {
     final body = await _objectOf<Map<String, dynamic>>(
       '/api/factory/items',
@@ -1849,6 +1926,46 @@ class BridgeClient {
       body: json,
     );
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
+  }
+
+  /// POST /api/factory/discard: ends a set of drafts in one all-or-nothing
+  /// request (factory-authoring 1 §4.1). The answer carries the items in the
+  /// state the discard left them, in the request's order.
+  ///
+  /// A refusal answers 409 naming the item that blocked it, so a surface can
+  /// say which draft to drop or include instead.
+  Future<List<FactoryItem>> factoryDiscard(
+    FactoryDiscardRequest request,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/discard',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return FactoryDiscardResult.fromJson(body).items;
+  }
+
+  /// POST /api/factory/items/{id}/sources/refresh: re-reads the files the draft
+  /// records, at the refs they recorded, and replaces the text where one moved
+  /// (factory-authoring 4 D2). Nothing but the request id and the version is
+  /// sent — the draft itself says which files it was built from.
+  ///
+  /// The answer carries the draft as the refresh left it and one entry per field
+  /// that moved, so a screen can say what changed. An empty `refreshed` list
+  /// means every file still held what the draft recorded, and in that case the
+  /// bridge wrote nothing.
+  Future<FactorySourcesRefreshResult> factoryRefreshSources(
+    String id,
+    FactorySourcesRefreshRequest request,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/items/${Uri.encodeComponent(id)}/sources/refresh',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return FactorySourcesRefreshResult.fromJson(body);
   }
 
   /// GET /api/factory/host-settings: the host's factory settings — how many

@@ -365,14 +365,28 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 
 // managerToolListTokens is the budget TestManagerToolListSize holds the manager
 // set to: the size at the time of writing plus ten percent (D8), rounded up.
-// The manager set measured 8142 tokens (32567 bytes) on main before it merged,
-// so that alone made the budget 8957.
+//
+// It was set at 7545 when the set measured 6859 tokens (27436 bytes). The set
+// then measured 8142 tokens (32567 bytes): 1283 more, all of it from work other
+// than this plan, which adds nothing to the measured set (merge's grant is
+// separate, and factory_merge and factory_complete sit outside it). What grew
+// is factory_act's arguments and their descriptions — the delivery choice's
+// `choice` and `brief` fields and the stop worker's kind. Ten percent over 8142
+// is 8956.2, so that budget was 8957, rounded up.
 //
 // Raised again on 2026-12-14 for set_route (#433), which landed on the needs
 // branch: the run control added a sentence to factory_act's description and an
-// argument of its own, so the set is 305 tokens (1218 bytes) larger than main's
-// 8142 and now measures 8447 tokens (33785 bytes). The budget is that plus ten
-// percent, 9292.
+// argument of its own, so the set was 305 tokens (1218 bytes) larger than the
+// 8142 then recorded and measured 8447 tokens (33785 bytes), which made the
+// budget 9292.
+//
+// Raised once more when that branch merged main at 8233e6cea. Main had by then
+// taken set_route's tool text itself along with merge's grant and the delivery
+// and stop-worker wording, and the merged set measures 8824 tokens (35294
+// bytes) — 377 more than the set_route figure. Main's own comment still claimed
+// 8142 with a budget of 8956 while main itself measured 8824, so the record had
+// gone stale a second time before this test was ever red. Ten percent over 8824
+// is 9706.4, so the budget is 9707, rounded up.
 //
 // The 8142 figure came from four changes that were in review beside this plan
 // and merged before it — delivery_choice's choice and brief (#416),
@@ -388,7 +402,7 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 // and why. The design's rule is that a local model must be able to hold this
 // list alongside its work; a budget nobody watches is how a tool list quietly
 // becomes the reason a small context cannot manage the factory.
-const managerToolListTokens = 9292
+const managerToolListTokens = 9707
 
 // TestManagerToolListSize measures the whole manager set in tokens, estimated as
 // bytes over four, and fails when it has grown past the recorded budget.

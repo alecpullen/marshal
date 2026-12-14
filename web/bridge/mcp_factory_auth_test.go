@@ -268,8 +268,8 @@ func TestMCPFactoryAuthorizeCapabilities(t *testing.T) {
 	}
 	// A capability this bridge does not define is a caller error, not a
 	// denial: it says nothing about the client's authority.
-	if _, err := a.WithAuthorizedMutation("c1", fx.projectID, "app", "merge", func() (FactoryItem, error) {
-		return fx.appendItem("merge")
+	if _, err := a.WithAuthorizedMutation("c1", fx.projectID, "app", "teleport", func() (FactoryItem, error) {
+		return fx.appendItem("teleport")
 	}); !errors.Is(err, errFactoryCapabilityUnsupported) {
 		t.Fatalf("unknown capability: err = %v, want unsupported", err)
 	}

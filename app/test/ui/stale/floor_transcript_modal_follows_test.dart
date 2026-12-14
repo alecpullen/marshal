@@ -99,25 +99,32 @@ void main() {
     );
 
     // The work finished: the item left the implementing stage.
-    fixture.serve('local', '/api/factory/items', {
-      'items': [
-        factoryItem(
-          id: 'wo-impl',
-          title: 'Factory floor live modal',
-          state: 'ready',
-          version: 2,
-          project: '/home/u/marshal',
-          workers: [
-            factoryWorker(
-              agentId: 'ag-impl',
-              sessionId: 'sess-impl',
-              role: 'implementer',
-            ),
-          ],
-        ).toJson(),
+    final finished = factoryItem(
+      id: 'wo-impl',
+      title: 'Factory floor live modal',
+      state: 'ready',
+      version: 2,
+      project: '/home/u/marshal',
+      workers: [
+        factoryWorker(
+          agentId: 'ag-impl',
+          sessionId: 'sess-impl',
+          role: 'implementer',
+        ),
       ],
+    );
+    // The floor holds the order open beside the modal, so its whole record is
+    // read again as well as the list.
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factorySummaryJson(finished)],
+    });
+    fixture.serve('local', '/api/factory/items/wo-impl', {
+      'item': finished.toJson(),
     });
     await tester.runAsync(() => factory.refresh('local'));
+    await tester.runAsync(
+      () => eventually(() => factory.byId('local', 'wo-impl')?.version == 2),
+    );
     await tester.pump();
     await tester.pump();
 

@@ -857,6 +857,79 @@ void main() {
     });
   }
 
+  // A floor that could not be read is one error, in plain words. Its empty
+  // model counts nothing, and "Nothing on the floor" beside the error claimed
+  // the floor was read and found empty.
+  for (final width in const [1440.0, 390.0]) {
+    testWidgets('a floor that could not be read says only so at $width', (
+      tester,
+    ) async {
+      var retries = 0;
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: buildFloorModel(
+            items: const [],
+            independentAgents: const [],
+            hosts: const [],
+            needsYouCount: 0,
+            readyPullCount: 0,
+          ),
+          now: now,
+          state: StateKind.error,
+          stateDetail:
+              'The Studio could not reach the daemon to load the factory.',
+          onRetry: () => retries++,
+          onNewWorkOrder: () {},
+        ),
+        width: width,
+        height: 900,
+      );
+
+      expect(find.text('Nothing on the floor'), findsNothing);
+      final messages = tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind)
+          .toList();
+      expect(messages, [StateKind.error]);
+      expect(
+        find.text('The Studio could not reach the daemon to load the factory.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('TypeError'), findsNothing);
+      await tester.tap(find.text('Try again'));
+      expect(retries, 1);
+    });
+  }
+
+  testWidgets('a floor with orders keeps them under a stale mark', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: sampleFloor(),
+        now: now,
+        state: StateKind.stale,
+        staleAge: '4m',
+        stateDetail:
+            'The Studio could not reach the daemon to load the factory.',
+        onRetry: () {},
+        onNewWorkOrder: () {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.byType(OrderCard), findsWidgets);
+    final messages = tester
+        .widgetList<StateMessage>(find.byType(StateMessage))
+        .map((m) => m.kind)
+        .toList();
+    expect(messages, contains(StateKind.stale));
+    expect(messages, isNot(contains(StateKind.error)));
+  });
+
   FloorModel idleFloor({bool withRack = false}) => buildFloorModel(
     items: const [],
     independentAgents: withRack
@@ -1605,6 +1678,12 @@ void main() {
     });
     await tester.pump();
 
+    // The bridge answers the next list with the item moved on, as its summary,
+    // and the item by id (the order is selected, so the floor holds it open)
+    // as the whole record.
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factorySummaryJson(reviewing)],
+    });
     fixture.serve('local', '/api/factory/items/wo-impl', {
       'item': reviewing.toJson(),
     });
@@ -1629,9 +1708,9 @@ void main() {
     );
     expect(factory.isHeld('local', 'wo-impl'), isTrue);
 
-    final detailBefore = fixture
+    final listBefore = fixture
         .requests('local')
-        .where((request) => request.uri == '/api/factory/items/wo-impl')
+        .where((request) => request.uri.startsWith('/api/factory/items?'))
         .length;
     await tester.runAsync(() async {
       fixture.delta('local', {
@@ -1643,17 +1722,20 @@ void main() {
         () =>
             fixture
                 .requests('local')
-                .where((request) => request.uri == '/api/factory/items/wo-impl')
+                .where(
+                  (request) => request.uri.startsWith('/api/factory/items?'),
+                )
                 .length >
-            detailBefore,
+            listBefore,
         reason:
-            'the FakeStream frame asked for the one changed item; requests '
+            'the FakeStream frame asked for the list again, as the item is not '
+            'held open; requests '
             '${fixture.requests('local').map((request) => request.uri).toList()}, '
             '${factory.byId('local', 'wo-impl')}, state ${fixture.store.reach('local')}',
       );
       await eventually(
         () => factory.byId('local', 'wo-impl')?.version == 2,
-        reason: 'the detail answered the one changed item',
+        reason: 'the list answered the item that moved',
       );
       await settle();
     });

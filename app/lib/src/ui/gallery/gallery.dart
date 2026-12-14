@@ -119,7 +119,10 @@ class _GalleryState extends State<Gallery> {
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
         ..._section('SuggestionMenu', _suggestions()),
-        ..._section('Sheet', [Box(child: _sheet(context))]),
+        ..._section('Sheet', [
+          Box(child: _sheet(context)),
+          _fullHeightSheet(context),
+        ]),
         ..._section('Tip', [_tip(e)]),
         ..._section('Factory Floor', _factoryFloor(e)),
         ..._section('SectionPage', [_sectionPage()]),
@@ -1739,6 +1742,29 @@ class _GalleryState extends State<Gallery> {
     child: const Text(
       'The workspace and its 14 changed files are deleted. The branch on '
       'the forge is kept.',
+    ),
+  );
+
+  /// A full-height sheet at a phone's width (floor-attention D10): the handle
+  /// above the title, and the body holding the height under it.
+  ///
+  /// The gallery has no route to size it, so it is drawn in a frame of the
+  /// phone's own height and tells the sheet that width through `MediaQuery`,
+  /// which is what the sheet reads to decide it is narrow.
+  Widget _fullHeightSheet(BuildContext context) => MediaQuery(
+    data: MediaQuery.of(context)
+        .copyWith(size: const Size(Layout.phone, Layout.narrow)),
+    child: const SizedBox(
+      width: Layout.phone,
+      height: Layout.narrow,
+      child: Sheet(
+        title: 'Fix the flaky check',
+        fullHeightNarrow: true,
+        child: Text(
+          'The check fails on the retry, not the first run. A worker is '
+          'waiting on your answer before it changes the test.',
+        ),
+      ),
     ),
   );
 }

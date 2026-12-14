@@ -58,6 +58,15 @@ const linkWidthKey = 'w';
 /// The query key a link carries the inspector's tab under.
 const linkTabKey = 't';
 
+/// The query key a Floor link names its open item under (floor-attention D10):
+/// `/floor?item=<id>`, or `/floor?item=<host>/<id>` for another host, so a
+/// notification lands on the ask it is about.
+const linkItemKey = 'item';
+
+/// The host a Floor item link leaves out of its value: the daemon on the
+/// machine the Studio is served from, which is the one a bare item id means.
+const floorLocalHost = 'local';
+
 /// One place, with the target it names: a project's id, or a thread's host
 /// and id.
 ///
@@ -158,6 +167,40 @@ class Place {
   /// the place names the run and lets the shell read it back.
   const Place.run({String? host, required String id})
     : this(PlaceKind.run, host: host, id: id);
+
+  /// The Floor with [host]'s [id] open (floor-attention D10):
+  /// `/floor?item=<host>/<id>`, or `/floor?item=<id>` for the local host.
+  ///
+  /// It is what a notification points at, so a tap on a phone lands on the
+  /// ask, one tap from answering it. The query map holds the value decoded —
+  /// `formatPlace` and `linkQuery` encode and decode it — so an id that holds a
+  /// slash survives because only the first slash separates the host. Dart cannot
+  /// give a factory and the [floorItem] getter one name, so the factory says
+  /// what it makes.
+  static Place floorWithItem(String host, String id) => Place(
+    PlaceKind.floor,
+    query: Map<String, String>.unmodifiable({
+      linkItemKey: host.isEmpty || host == floorLocalHost ? id : '$host/$id',
+    }),
+  );
+
+  /// The item a Floor link opens, or null when it names none: a link written
+  /// before the Studio had item links, or a Floor a person reached another way.
+  ///
+  /// The query map's values arrive decoded ([linkQuery] reads the URL with
+  /// `Uri.splitQueryString`, and [floorWithItem] stores what that would return),
+  /// so this splits and does not decode again: a second decode would turn an id
+  /// that merely looks escaped — `a%20b` — into a different id.
+  ({String host, String id})? get floorItem {
+    if (kind != PlaceKind.floor) return null;
+    final raw = query[linkItemKey];
+    if (raw == null || raw.isEmpty) return null;
+    final cut = raw.indexOf('/');
+    // Only the first slash separates: an id may hold slashes of its own, and the
+    // host is a name that never does.
+    if (cut < 0) return (host: floorLocalHost, id: raw);
+    return (host: raw.substring(0, cut), id: raw.substring(cut + 1));
+  }
 
   final PlaceKind kind;
 
@@ -360,7 +403,7 @@ Map<String, String> linkQuery(String path) {
   final out = <String, String>{};
   try {
     final params = Uri.splitQueryString(path.substring(start + 1, end));
-    for (final key in const [linkWidthKey, linkTabKey]) {
+    for (final key in const [linkWidthKey, linkTabKey, linkItemKey]) {
       final value = params[key];
       if (value != null && value.isNotEmpty) out[key] = value;
     }

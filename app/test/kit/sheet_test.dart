@@ -158,6 +158,101 @@ void main() {
     expect(tester.getSize(find.byType(Sheet)).width, Layout.page);
   });
 
+  group('fullHeightNarrow', () {
+    // The item sheet a phone opens (floor-attention D5, D10): a whole screen's
+    // worth of content, so it takes the height rather than growing into one.
+    Future<void> openFull(
+      WidgetTester tester, {
+      double width = 390,
+      double height = 800,
+      Widget? body,
+    }) async {
+      await pumpKit(
+        tester,
+        Builder(
+          builder: (context) => Btn(
+            'Open',
+            onTap: () => Sheet.show<void>(
+              context,
+              Sheet(
+                title: 'Fix the flaky check',
+                fullHeightNarrow: true,
+                child: body ?? const Text('The ask'),
+              ),
+            ),
+          ),
+        ),
+        width: width,
+        height: height,
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+    }
+
+    testWidgets('a full-height sheet fills a phone', (tester) async {
+      await openFull(tester);
+      final rect = tester.getRect(find.byType(Sheet));
+      expect(rect.bottom, closeTo(800, 2));
+      expect(rect.top, closeTo(Space.s32, 2));
+      expect(rect.width, closeTo(390, 2));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a full-height sheet is centred and sized as before on a wide '
+        'window', (tester) async {
+      await openFull(tester, width: 1200, height: 800);
+      expect(find.byKey(sheetHandleKey), findsNothing);
+      final rect = tester.getRect(find.byType(Sheet));
+      expect(rect.width, Layout.reading);
+      expect(rect.center.dx, closeTo(600, 1));
+      // Shorter than the window: it grew to its content, as every sheet does.
+      expect(rect.height, lessThan(800 - Space.s32));
+    });
+
+    testWidgets('a swipe down on the handle closes the sheet', (tester) async {
+      await openFull(tester);
+      expect(find.text('Fix the flaky check'), findsOneWidget);
+      await tester.drag(find.byKey(sheetHandleKey), const Offset(0, 300));
+      await tester.pump();
+      expect(find.text('Fix the flaky check'), findsNothing);
+    });
+
+    testWidgets('a swipe on the body scrolls and does not close the sheet', (
+      tester,
+    ) async {
+      final body = Column(
+        children: [for (var i = 0; i < 60; i++) Text('Ask line $i')],
+      );
+      await openFull(tester, body: body);
+      final scrollable = tester.state<ScrollableState>(
+        find.byType(Scrollable).last,
+      );
+      expect(scrollable.position.pixels, 0);
+      await tester.drag(find.text('Ask line 1'), const Offset(0, -300));
+      await tester.pump();
+      expect(find.text('Fix the flaky check'), findsOneWidget);
+      expect(scrollable.position.pixels, greaterThan(0));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the close button is always present', (tester) async {
+      final body = Column(
+        children: [for (var i = 0; i < 60; i++) Text('Ask line $i')],
+      );
+      await openFull(tester, body: body);
+      expect(
+        tester.widget<IconBtn>(find.byType(IconBtn)).tooltip,
+        'Close',
+      );
+      await tester.drag(find.text('Ask line 1'), const Offset(0, -400));
+      await tester.pump();
+      expect(tester.widget<IconBtn>(find.byType(IconBtn)).tooltip, 'Close');
+      await tester.tap(find.byType(IconBtn));
+      await tester.pump();
+      expect(find.text('Fix the flaky check'), findsNothing);
+    });
+  });
+
   group('showLive', () {
     // A sheet is a route of the navigator, outside the subtree of the screen
     // that opened it. These tests change the thing it is about while it is

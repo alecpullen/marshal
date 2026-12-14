@@ -22,6 +22,7 @@ class Sheet extends StatelessWidget {
     this.headerTrailing,
     this.scrollable = true,
     this.maxWidth = Layout.reading,
+    this.fullHeightNarrow = false,
   });
 
   final String title;
@@ -30,6 +31,17 @@ class Sheet extends StatelessWidget {
   final Widget? headerTrailing;
   final bool scrollable;
   final double maxWidth;
+
+  /// Below `Layout.narrow`: fill the height under the safe area, with a drag
+  /// handle at the top. A swipe down on the handle closes the sheet; the
+  /// Close button always does too (§9).
+  ///
+  /// It is for the one sheet that is a whole screen's worth of content — an
+  /// item opened from a list on a phone — where the sheet's own height would
+  /// otherwise be a scroll box inside a scroll box. At and above
+  /// `Layout.narrow` it changes nothing: the sheet is centred and sized as
+  /// before.
+  final bool fullHeightNarrow;
 
   /// Shows [sheet] over the current screen: centred on a wide window, along
   /// the bottom edge on a narrow one. Nothing animates (§9).
@@ -103,10 +115,17 @@ class Sheet extends StatelessWidget {
     }(), 'Sheet: at most one primary action, and it comes first');
 
     final e = Ember.of(context);
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final fullHeight = fullHeightNarrow && narrow;
+    // A full-height sheet's Close button is always drawn, however far the
+    // body scrolls: only a swipe on the handle closes it as well (§9).
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // The sheet's own height is what a swipe is measured against, and only
+        // the frame that sized it knows it.
+        if (fullHeight) _Handle(height: _FramedHeight.maybeOf(context)),
         Padding(
           padding: const EdgeInsets.fromLTRB(
             Space.s16,
@@ -199,17 +218,115 @@ class _LiveSheet extends StatelessWidget {
 }
 
 /// A sheet inside its route: held to its width, and in its frame.
+///
+/// A `fullHeightNarrow` sheet below `Layout.narrow` is held to the height
+/// under the safe area, less a top gap, so it reads as a sheet pulled up over
+/// the screen rather than a card that floats in the middle of it.
 class _Framed extends StatelessWidget {
   const _Framed(this.sheet);
 
   final Sheet sheet;
 
+  /// The gap above a full-height sheet's top edge: enough that the sheet is
+  /// seen to be over something, and that the swipe down has somewhere to go.
+  static const double topGap = Space.s32;
+
   @override
   Widget build(BuildContext context) {
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
-    return ConstrainedBox(
+    final framed = ConstrainedBox(
       constraints: BoxConstraints(maxWidth: sheet.maxWidth),
       child: _Surface(narrow: narrow, child: sheet),
+    );
+    if (!narrow || !sheet.fullHeightNarrow) return framed;
+    return LayoutBuilder(
+      builder: (context, box) {
+        // The frame above is the screen less its safe area; a frame that has
+        // no finite height (a sheet pumped outside a screen, as a test or the
+        // gallery does) falls back to what it would have been.
+        if (!box.maxHeight.isFinite) return framed;
+        final height = box.maxHeight - topGap;
+        return _FramedHeight(
+          height: height,
+          child: SizedBox(height: height, child: framed),
+        );
+      },
+    );
+  }
+}
+
+/// The height of the full-height sheet being drawn, for the handle that has to
+/// measure a swipe against it. Null where there is no such sheet: the handle
+/// is only drawn for one, so null means a sheet pumped outside its frame.
+class _FramedHeight extends InheritedWidget {
+  const _FramedHeight({required this.height, required super.child});
+
+  final double height;
+
+  static double? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_FramedHeight>()?.height;
+
+  @override
+  bool updateShouldNotify(_FramedHeight old) => old.height != height;
+}
+
+/// The key of the drag handle a full-height sheet draws (§5, §9). A test finds
+/// it, and a screen has no reason to.
+const sheetHandleKey = ValueKey('sheet-handle');
+
+/// The drag handle a full-height sheet draws above its title (§9).
+///
+/// A swipe down that starts here and passes a quarter of the sheet's height
+/// closes it. It is the only drag that closes the sheet: a swipe anywhere else
+/// scrolls the body, so a long ask cannot be lost by scrolling it. The Close
+/// button is drawn whatever the swipe does, and so is the scrim behind it.
+class _Handle extends StatefulWidget {
+  const _Handle({this.height});
+
+  /// The sheet's height, which a swipe is measured against.
+  final double? height;
+
+  @override
+  State<_Handle> createState() => _HandleState();
+}
+
+class _HandleState extends State<_Handle> {
+  /// How far down the swipe has travelled so far.
+  double _dragged = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return GestureDetector(
+      key: sheetHandleKey,
+      behavior: HitTestBehavior.opaque,
+      onVerticalDragStart: (_) => _dragged = 0,
+      onVerticalDragUpdate: (details) {
+        final height = widget.height;
+        _dragged += details.delta.dy;
+        if (height == null || _dragged <= 0) return;
+        if (_dragged > height / 4) {
+          _dragged = 0;
+          Navigator.of(context).maybePop();
+        }
+      },
+      onVerticalDragEnd: (_) => _dragged = 0,
+      onVerticalDragCancel: () => _dragged = 0,
+      child: Padding(
+        padding: const EdgeInsets.only(top: Space.s8, bottom: Space.s4),
+        child: Center(
+          child: SizedBox(
+            width: Sizes.sheetHandleWidth,
+            height: Sizes.sheetHandleHeight,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: e.faint,
+                borderRadius: BorderRadius.circular(Radii.full),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

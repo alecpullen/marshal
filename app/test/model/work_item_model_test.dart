@@ -1621,17 +1621,18 @@ void main() {
       since: '2026-12-14T01:00:00Z',
     );
 
-    /// The item's status with [ask] on it: what a person wait carries.
-    FactoryItemStatus statusWithAsk(FactoryWorkerAsk ask) => FactoryItemStatus(
-      itemID: 'item-1',
-      retryNeedsRounds: false,
-      unpushed: 0,
-      unpushedKnown: false,
-      observedAt: '2026-12-14T01:00:00Z',
-      waitingOn: 'person',
-      waitingSince: '2026-12-14T01:00:00Z',
-      ask: ask,
-    );
+    /// The item's status with [asks] on it: what a person wait carries.
+    FactoryItemStatus statusWithAsk(List<FactoryWorkerAsk> asks) =>
+        FactoryItemStatus(
+          itemID: 'item-1',
+          retryNeedsRounds: false,
+          unpushed: 0,
+          unpushedKnown: false,
+          observedAt: '2026-12-14T01:00:00Z',
+          waitingOn: 'person',
+          waitingSince: '2026-12-14T01:00:00Z',
+          asks: asks,
+        );
 
     test('the item page reads it from the status the store already holds', () {
       final item = factoryItem(
@@ -1641,12 +1642,11 @@ void main() {
       final view = WorkItemView.of(
         'local',
         item,
-        status: statusWithAsk(workerAsk()),
+        status: statusWithAsk([workerAsk()]),
       );
 
-      final ask = view.workerAsk;
-      expect(ask, isNotNull);
-      expect(ask!.agentID, 'agent-r');
+      final ask = view.workerAsks.single;
+      expect(ask.agentID, 'agent-r');
       expect(ask.role, 'reviewer');
       expect(ask.roleInWords, 'The reviewer', reason: 'it names who asks');
       expect(ask.kind, WorkerAskKind.approval);
@@ -1655,6 +1655,33 @@ void main() {
       expect(ask.text, contains('glm-5.3-flash'));
       expect(ask.isQuestion, isFalse);
       expect(ask.since, DateTime.utc(2026, 12, 14, 1));
+    });
+
+    test('an item can hold more than one worker’s request', () {
+      final item = factoryItem(
+        state: 'reviewing',
+        workers: [
+          factoryWorker(agentId: 'agent-i', role: 'implementer'),
+          factoryWorker(agentId: 'agent-r', role: 'reviewer'),
+        ],
+      );
+      final view = WorkItemView.of(
+        'local',
+        item,
+        status: statusWithAsk([
+          workerAsk(agentId: 'agent-i', role: 'implementer', sessionId: 'sess-i'),
+          workerAsk(agentId: 'agent-r', role: 'reviewer', sessionId: 'sess-r'),
+        ]),
+      );
+
+      // Two live workers can both be parked, and each card names its own
+      // session: answering the implementer must not answer the reviewer.
+      expect(view.workerAsks, hasLength(2));
+      expect(view.workerAsks.map((ask) => ask.roleInWords), [
+        'The implementer',
+        'The reviewer',
+      ]);
+      expect(view.workerAsks.map((ask) => ask.sessionID), ['sess-i', 'sess-r']);
     });
 
     test('an item whose worker asks needs the person', () {
@@ -1668,7 +1695,7 @@ void main() {
         WorkItemView.of(
           'local',
           item,
-          status: statusWithAsk(workerAsk()),
+          status: statusWithAsk([workerAsk()]),
         ).status,
         ThreadStatus.needsYou,
       );
@@ -1708,19 +1735,17 @@ void main() {
       );
       expect(ask.isQuestion, isTrue);
       expect(ask.questions.single.text, 'Which model should the subagent use?');
-      expect(ask.questions.single.options!.single.label, 'glm-5.3-flash');
+      expect(ask.options.single.label, 'glm-5.3-flash');
+      expect(ask.options.single.description, 'Cheap and quick');
+      expect(ask.question, 'Which model should the subagent use?');
     });
 
     test('a status with no ask leaves the item with none', () {
       final item = factoryItem(state: 'reviewing');
-      expect(WorkItemView.of('local', item).workerAsk, isNull);
+      expect(WorkItemView.of('local', item).workerAsks, isEmpty);
       expect(
-        WorkItemView.of(
-          'local',
-          item,
-          status: statusOf(),
-        ).workerAsk,
-        isNull,
+        WorkItemView.of('local', item, status: statusOf()).workerAsks,
+        isEmpty,
         reason: 'an item that is not asking shows no card',
       );
     });

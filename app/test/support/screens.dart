@@ -2304,6 +2304,107 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A worker parked on a request only a person answers — the subagent
+  // model-cost consent — is drawn and answered on the item's own page, naming
+  // which worker asks (factory reliability finding 7).
+  ScreenCase(
+    name: 'work item · a worker’s consent',
+    ready: () => _workItemScreen(
+      itemState: 'reviewing',
+      decisionKind: null,
+      status: _workerAskStatus([_workerAsk()]),
+      answerWorkerAsk: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'reviewing',
+          decisionKind: null,
+          status: _workerAskStatus([_workerAsk()]),
+          answerWorkerAsk: true,
+        ),
+    },
+  ),
+  // Two live workers can both be parked: an approval from the implementer and
+  // a question from the reviewer, each card answering its own session and id.
+  ScreenCase(
+    name: 'work item · two workers waiting',
+    ready: () => _workItemScreen(
+      itemState: 'reviewing',
+      decisionKind: null,
+      status: _workerAskStatus([
+        _workerAsk(
+          agentId: 'agent-imp',
+          role: 'implementer',
+          sessionId: 'session-imp',
+          requestId: 'tool-call-7',
+          text: 'Run the migration against staging?',
+        ),
+        _workerAsk(
+          kind: contract.PendingKind.pendingQuestion,
+          requestId: 'question-1',
+          text: 'Which model should the subagent use?',
+          questions: const [
+            contract.FactoryWorkerAskQuestion(
+              text: 'Which model should the subagent use?',
+              options: [
+                contract.FactoryWorkerAskOption(
+                  label: 'glm-5.3-flash',
+                  value: 'glm-5.3-flash',
+                  description: 'Cheap and quick',
+                ),
+                contract.FactoryWorkerAskOption(
+                  label: 'Keep the parent model',
+                  value: 'parent',
+                ),
+              ],
+            ),
+          ],
+        ),
+      ]),
+      answerWorkerAsk: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'reviewing',
+          decisionKind: null,
+          status: _workerAskStatus([
+            _workerAsk(
+              agentId: 'agent-imp',
+              role: 'implementer',
+              sessionId: 'session-imp',
+              requestId: 'tool-call-7',
+              text: 'Run the migration against staging?',
+            ),
+            _workerAsk(
+              kind: contract.PendingKind.pendingQuestion,
+              requestId: 'question-1',
+              text: 'Which model should the subagent use?',
+              questions: const [
+                contract.FactoryWorkerAskQuestion(
+                  text: 'Which model should the subagent use?',
+                  options: [
+                    contract.FactoryWorkerAskOption(
+                      label: 'glm-5.3-flash',
+                      value: 'glm-5.3-flash',
+                      description: 'Cheap and quick',
+                    ),
+                    contract.FactoryWorkerAskOption(
+                      label: 'Keep the parent model',
+                      value: 'parent',
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ]),
+          answerWorkerAsk: true,
+        ),
+    },
+  ),
   // A delivery choice: the completion merged the delivery pull request, and
   // the person says what the continued run does next — finish here, keep going
   // in a new pull request, or hand over to a new item, the last two with a
@@ -3814,6 +3915,7 @@ Widget _workItemScreen({
   bool deliveryChoice = false,
   bool stopWorker = false,
   bool legible = false,
+  bool answerWorkerAsk = false,
   contract.FactoryDeliveryRecord? delivery,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
@@ -3838,6 +3940,7 @@ Widget _workItemScreen({
   onAdoptHead: adoptHead ? (_) async {} : null,
   onStopWorker: stopWorker ? () async {} : null,
   onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
+  onAnswerWorkerAsk: answerWorkerAsk ? (ask, answer) async {} : null,
 );
 
 /// What the bridge derived about [_workItem], as a card reads it
@@ -3853,6 +3956,8 @@ contract.FactoryItemStatus _workItemStatus({
   String mergeable = '',
   contract.FactoryWorkerStatus? worker,
   List<String>? actions,
+  List<contract.FactoryWorkerAsk>? asks,
+  String waitingOn = '',
 }) => contract.FactoryItemStatus(
   itemID: 'item-8',
   actions: actions,
@@ -3864,9 +3969,38 @@ contract.FactoryItemStatus _workItemStatus({
   unpushedKnown: unpushedKnown,
   mergeable: mergeable,
   worker: worker,
+  asks: asks,
+  waitingOn: waitingOn,
   observedAt: '2026-11-17T04:05:00Z',
   waitingSince: '2026-11-17T04:05:00Z',
 );
+
+/// One request a factory worker is parked on, as the bridge serves it on the
+/// item's status (factory reliability finding 7).
+contract.FactoryWorkerAsk _workerAsk({
+  String agentId = 'agent-rev',
+  String role = 'reviewer',
+  contract.PendingKind kind = contract.PendingKind.pendingApproval,
+  String sessionId = 'session-rev',
+  String requestId = 'subagent-model-consent',
+  String text = 'Subagent will use glm-5.3-flash @ ollama-cloud. Approve?',
+  List<contract.FactoryWorkerAskQuestion> questions = const [],
+}) => contract.FactoryWorkerAsk(
+  agentID: agentId,
+  role: role,
+  kind: kind,
+  sessionID: sessionId,
+  requestID: requestId,
+  text: text,
+  questions: questions,
+  since: '2026-11-17T03:05:00Z',
+);
+
+/// The status of an item whose workers are parked on [asks]: the person wait
+/// its page draws a card for, one per worker.
+contract.FactoryItemStatus _workerAskStatus(
+  List<contract.FactoryWorkerAsk> asks,
+) => _workItemStatus(asks: asks, waitingOn: 'person');
 
 /// The status of an item whose worker has a runtime the bridge cannot let the
 /// person attest away: it names stop_worker among the actions it admits.

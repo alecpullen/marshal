@@ -4578,6 +4578,11 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
         choice,
         brief: brief,
       ),
+      // A worker parked on its own request is answered here, by the session and
+      // id the request names: the card goes when a status read stops carrying
+      // it (factory reliability finding 7).
+      onAnswerWorkerAsk: (ask, answer) =>
+          store.answerWorkerAsk(host, ask, answer),
       onRetryWork: (choice) => _command(
         () => store.retry(
           host,
@@ -5214,6 +5219,9 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
               choice,
               brief: brief,
             ),
+      onAnswerWorkerAsk: store == null
+          ? null
+          : (ask, answer) => store.answerWorkerAsk(host, ask, answer),
       onRetryWork: store == null
           ? null
           : (choice) => _command(

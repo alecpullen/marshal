@@ -267,7 +267,7 @@ func TestStatusCarriesTheWorkersRequest(t *testing.T) {
 	c.admitAfterRecovery()
 	api := &factoryAPI{store: s, controller: c}
 
-	if got := api.Statuses(t.Context()).Statuses[item.ID].Ask; got != nil {
+	if got := api.Statuses(t.Context()).Statuses[item.ID].Asks; len(got) != 0 {
 		t.Fatalf("nothing is pending and the status carries %+v", got)
 	}
 
@@ -286,10 +286,10 @@ func TestStatusCarriesTheWorkersRequest(t *testing.T) {
 	})
 
 	got := api.Statuses(t.Context()).Statuses[item.ID]
-	if got.WaitingOn != contract.FactoryWaitingPerson || got.Ask == nil {
+	if got.WaitingOn != contract.FactoryWaitingPerson || len(got.Asks) != 1 {
 		t.Fatalf("an item whose reviewer asks is %+v, want a person wait carrying the ask", got)
 	}
-	ask := got.Ask
+	ask := got.Asks[0]
 	if ask.AgentID != "agent-reviewer" || ask.Role != "reviewer" ||
 		ask.SessionID != "session-reviewer" || ask.RequestID != "subagent-model-consent" ||
 		ask.Kind != contract.PendingApproval {
@@ -300,7 +300,7 @@ func TestStatusCarriesTheWorkersRequest(t *testing.T) {
 	}
 
 	pending = false
-	if got := api.Statuses(t.Context()).Statuses[item.ID]; got.Ask != nil {
-		t.Fatalf("the request was answered and the status still carries %+v", got.Ask)
+	if got := api.Statuses(t.Context()).Statuses[item.ID]; len(got.Asks) != 0 {
+		t.Fatalf("the request was answered and the status still carries %+v", got.Asks)
 	}
 }

@@ -63,6 +63,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onAdoptHead,
     this.onStopWorker,
     this.onDeliveryChoice,
+    this.onAnswerWorkerAsk,
   });
 
   final WorkItemView item;
@@ -180,6 +181,12 @@ class WorkItemScreen extends StatefulWidget {
   /// item's own, as the adoption's is.
   final Future<void> Function(String choice, String brief)? onDeliveryChoice;
 
+  /// Answers a request one of the item's workers is parked on, where the item
+  /// says it waits for the person (factory reliability finding 7). Null leaves
+  /// the request to the inbox, which can answer it.
+  final Future<void> Function(WorkerAsk ask, WorkerAskAnswer answer)?
+  onAnswerWorkerAsk;
+
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
 }
@@ -273,6 +280,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           endWord: item.endWord,
         ),
         if (item.asks.isNotEmpty ||
+            item.workerAsks.isNotEmpty ||
             item.completionReceipt != null ||
             (widget.conflict?.isNotEmpty ?? false) ||
             (widget.outcome?.isNotEmpty ?? false)) ...[
@@ -297,6 +305,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onAdoptHead: widget.onAdoptHead,
             onStopWorker: widget.onStopWorker,
             onDeliveryChoice: widget.onDeliveryChoice,
+            onAnswerWorkerAsk: widget.onAnswerWorkerAsk,
             // Stopping from an ask takes the same confirmation the header's
             // menu does: it is destructive either way (§9).
             onStop: widget.onStop == null ? null : () => _confirmStop(context),

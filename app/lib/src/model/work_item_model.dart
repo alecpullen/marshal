@@ -1642,7 +1642,22 @@ class WorkerAsk {
     since:
         DateTime.tryParse(ask.since) ??
         DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-    questions: ask.questions ?? const [],
+    questions: [
+      for (final question in ask.questions ?? const <FactoryWorkerAskQuestion>[])
+        WorkerAskQuestion(
+          text: question.text.trim(),
+          multi: question.multi ?? false,
+          options: [
+            for (final option in question.options ??
+                const <FactoryWorkerAskOption>[])
+              WorkerAskOption(
+                label: option.label.trim(),
+                value: option.value.trim(),
+                description: (option.description ?? '').trim(),
+              ),
+          ],
+        ),
+    ],
   );
 
   /// The agent holding the request.
@@ -1667,13 +1682,81 @@ class WorkerAsk {
   final DateTime since;
 
   /// What a question asks, with the options it named; empty for an approval.
-  final List<FactoryWorkerAskQuestion> questions;
+  final List<WorkerAskQuestion> questions;
 
   /// The role in the design system's words: "The reviewer".
   String get roleInWords => roleWords(role);
 
   /// Whether this is a question, whose answers are the options it named.
   bool get isQuestion => kind == WorkerAskKind.question;
+
+  /// The question an answer names, so the agent matches it to what it asked.
+  String get question => questions.isEmpty ? text : questions.first.text;
+
+  /// The options a question offers, empty for an approval or for a question
+  /// asked in the agent's own words.
+  List<WorkerAskOption> get options =>
+      questions.isEmpty ? const [] : questions.first.options;
+}
+
+/// One question of a worker's parked question request, as the agent asked it.
+@immutable
+class WorkerAskQuestion {
+  const WorkerAskQuestion({
+    required this.text,
+    this.options = const [],
+    this.multi = false,
+  });
+
+  /// What is asked.
+  final String text;
+
+  /// The answers offered, in the agent's order. Empty for a question asked in
+  /// the agent's own words.
+  final List<WorkerAskOption> options;
+
+  /// Whether the answer may name several options.
+  final bool multi;
+}
+
+/// One answer a worker's question offers.
+@immutable
+class WorkerAskOption {
+  const WorkerAskOption({
+    required this.label,
+    required this.value,
+    this.description = '',
+  });
+
+  /// What a person reads.
+  final String label;
+
+  /// What the agent reads.
+  final String value;
+
+  /// What choosing it means, as the agent wrote it; empty when it wrote none.
+  final String description;
+}
+
+/// What a person answered a worker's request with (factory reliability
+/// finding 7): an approval's decision, or the words a question is answered in.
+@immutable
+class WorkerAskAnswer {
+  const WorkerAskAnswer.approved()
+    : approved = true,
+      answer = null;
+
+  const WorkerAskAnswer.denied()
+    : approved = false,
+      answer = null;
+
+  const WorkerAskAnswer.answer(this.answer) : approved = null;
+
+  /// True or false for an approval, null for a question.
+  final bool? approved;
+
+  /// The words a question is answered in, null for an approval.
+  final String? answer;
 }
 
 /// One CI check as a work item's screen draws it (F6 decision 6).
@@ -2224,7 +2307,7 @@ class WorkItemView {
     required this.activity,
     required this.now,
     required this.asks,
-    this.workerAsk,
+    this.workerAsks = const [],
     required this.proposals,
     this.convergence,
     this.merge,
@@ -2281,7 +2364,7 @@ class WorkItemView {
       status: statusOfItem(
         item,
         held: held,
-        workerAsking: status?.ask != null,
+        workerAsking: status?.asks?.isNotEmpty ?? false,
       ),
       endWord: endStateWord(item, held: held),
       lastActive: lastActiveOfItem(item),
@@ -2326,9 +2409,12 @@ class WorkItemView {
       now: nowOf(item, status, now ?? DateTime.now()),
       conflict: conflictOfItem(item),
       asks: asksOf(host, item, held: held, status: status),
-      // The worker's own request, carried beside the item's own asks: it is
-      // read from the status the store already holds, never fetched again.
-      workerAsk: status?.ask == null ? null : WorkerAsk.of(status!.ask!),
+      // The worker's own requests, carried beside the item's own asks: they
+      // are read from the status the store already holds, never fetched again.
+      workerAsks: [
+        for (final ask in status?.asks ?? const <FactoryWorkerAsk?>[])
+          if (ask != null) WorkerAsk.of(ask),
+      ],
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       activeMerge: activeMergeOf(item),
@@ -2453,14 +2539,15 @@ class WorkItemView {
   /// What it waits on a person for, pinned above its activity.
   final List<Ask> asks;
 
-  /// The request one of its workers is parked on, or null when none is: what
-  /// a person answers where the item is shown (factory reliability finding 7).
+  /// The requests its workers are parked on, empty when none is: what a person
+  /// answers where the item is shown (factory reliability finding 7).
   ///
-  /// It is a separate ask from [asks]: those are the item's own factory
-  /// decisions, answered by a factory command, while this is the worker's own
-  /// agent request, answered where that agent's requests are answered, by the
-  /// session and id it names.
-  final WorkerAsk? workerAsk;
+  /// They are separate asks from [asks]: those are the item's own factory
+  /// decisions, answered by a factory command, while these are the workers' own
+  /// agent requests, answered where those agents' requests are answered, by the
+  /// session and id each names. An implementer and a reviewer can both be live
+  /// on one item, so an item can hold more than one.
+  final List<WorkerAsk> workerAsks;
 
   /// The reviewed pull request its merge names, or null when the item holds
   /// no open one. A merge with no identity is drawn disabled rather than

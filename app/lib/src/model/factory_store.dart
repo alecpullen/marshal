@@ -13,7 +13,8 @@ import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'plan_progress.dart';
-import 'work_item_model.dart' show commandOutcomeOf;
+import 'work_item_model.dart'
+    show WorkerAsk, WorkerAskAnswer, WorkerAskKind, commandOutcomeOf;
 
 /// The three reads a refresh asks of one host.
 ///
@@ -255,15 +256,58 @@ class FactoryStore extends ChangeNotifier {
   /// a statuses read that failed while the item itself stayed readable.
   FactoryItemStatus? statusOf(String host, String id) => _statuses[host]?[id];
 
-  /// The request one of [id]'s workers is parked on, as [host]'s bridge last
-  /// derived it, or null when none is.
+  /// The requests one of [id]'s workers is parked on, as [host]'s bridge last
+  /// derived them, empty when none is.
   ///
-  /// It comes from the status the store already holds for the item, so an item
-  /// page reads it without a second fetch per item, and it disappears on the
-  /// first status read that no longer carries it (factory reliability
+  /// They come from the status the store already holds for the item, so an
+  /// item page reads them without a second fetch per item, and each disappears
+  /// on the first status read that no longer carries it (factory reliability
   /// finding 7).
-  FactoryWorkerAsk? workerAskOf(String host, String id) =>
-      statusOf(host, id)?.ask;
+  List<FactoryWorkerAsk> workerAsksOf(String host, String id) => [
+    for (final ask in statusOf(host, id)?.asks ?? const <FactoryWorkerAsk?>[])
+      ?ask,
+  ];
+
+  /// Answers the request one of [host]'s worker agents is parked on, naming the
+  /// session and id it came from.
+  ///
+  /// It is the same answer the inbox posts for a parked agent — an approval's
+  /// decision, or the words a question is answered in — and it names the
+  /// session, because an id is unique only within its session and an answer by
+  /// id alone can reach another agent's request (`web/bridge/registry.go`).
+  ///
+  /// Nothing is removed here: the ask leaves the item when the next status read
+  /// stops carrying it, which is the bridge saying the agent is no longer
+  /// parked on that request.
+  Future<void> answerWorkerAsk(
+    String host,
+    WorkerAsk ask,
+    WorkerAskAnswer reply,
+  ) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    switch (ask.kind) {
+      case WorkerAskKind.approval:
+        await owner.client.answerPermission(
+          ask.requestID,
+          Decision(approved: reply.approved ?? false),
+          sessionId: ask.sessionID,
+        );
+      case WorkerAskKind.question:
+        await owner.client.answerQuestion(
+          ask.requestID,
+          Answers(
+            answers: [Answer(question: ask.question, answer: reply.answer ?? '')],
+          ),
+          sessionId: ask.sessionID,
+        );
+      case WorkerAskKind.unknown:
+        throw StateError(
+          'the request ${ask.requestID} is not one this build answers',
+        );
+    }
+    await refresh(host);
+  }
 
   /// How [host]'s factory itself is doing, or null when its bridge said nothing
   /// (legibility spec D8): an older bridge, a host that has not answered yet, or

@@ -29,6 +29,7 @@ class FloorInspector extends StatefulWidget {
     this.onAdoptHead,
     this.onStopWorker,
     this.onDeliveryChoice,
+    this.onAnswerWorkerAsk,
     this.onRetryWork,
     this.onReconcile,
     this.onComplete,
@@ -70,6 +71,12 @@ class FloorInspector extends StatefulWidget {
   /// with the person's brief when the choice takes one. It is thrown to the
   /// card or the sheet, as the adoption is, so a refusal is shown there.
   final Future<void> Function(String choice, String brief)? onDeliveryChoice;
+
+  /// Answers a request one of the item's workers is parked on, where the order
+  /// says it waits for the person (factory reliability finding 7).
+  final Future<void> Function(WorkerAsk ask, WorkerAskAnswer answer)?
+  onAnswerWorkerAsk;
+
   final Future<void> Function(RecoveryChoice choice)? onRetryWork;
   final Future<void> Function({bool stopped})? onReconcile;
   final Future<void> Function()? onComplete;
@@ -160,6 +167,7 @@ class _FloorInspectorState extends State<FloorInspector> {
               const SizedBox(height: Space.s16),
               if (itemView != null &&
                   (itemView.asks.isNotEmpty ||
+                      itemView.workerAsks.isNotEmpty ||
                       itemView.completionReceipt != null ||
                       (widget.conflict?.isNotEmpty ?? false) ||
                       (widget.outcome?.isNotEmpty ?? false))) ...[
@@ -175,6 +183,7 @@ class _FloorInspectorState extends State<FloorInspector> {
                   onAdoptHead: widget.onAdoptHead,
                   onStopWorker: widget.onStopWorker,
                   onDeliveryChoice: widget.onDeliveryChoice,
+                  onAnswerWorkerAsk: widget.onAnswerWorkerAsk,
                   onRetryWork: widget.onRetryWork,
                   onReconcile: widget.onReconcile,
                   onComplete: widget.onComplete,

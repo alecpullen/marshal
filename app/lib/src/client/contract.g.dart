@@ -12722,7 +12722,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
-    this.ask,
+    this.asks,
     this.actions,
   });
 
@@ -12774,13 +12774,15 @@ class FactoryItemStatus {
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
-  /// Ask is the request the item's worker agent is parked on when WaitingOn is
-  /// person and the item holds no decision of its own, else nil: what it asks,
-  /// which worker asks it, and the session and id an answer names. It is read
-  /// from the fleet when the status is derived and never journalled, so a card
-  /// drawing it answers where the agent's own request is answered and leaves
-  /// when the next status read no longer carries it.
-  final FactoryWorkerAsk? ask;
+  /// Asks are the requests the item's worker agents are parked on when
+  /// WaitingOn is person and the item holds no decision of its own, else
+  /// empty: what each asks, which worker asks it, and the session and id an
+  /// answer names. More than one is possible — an implementer and a reviewer
+  /// can both be live on an item — so the page draws a card for each. They are
+  /// read from the fleet when the status is derived and never journalled, so a
+  /// card answers where the agent's own request is answered and leaves when
+  /// the next status read no longer carries it.
+  final List<FactoryWorkerAsk?>? asks;
   /// Actions is the command kinds this item admits now, in a fixed order
   /// (factory-manager design D4). It is derived by probing each kind against
   /// the same rules the controller refuses by, so an action offered here is
@@ -12814,9 +12816,9 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
-      ask: _objectOrNull(
-        json['ask'],
-        FactoryWorkerAsk.fromJson,
+      asks: _listOrNull(
+        json['asks'],
+        (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
       ),
       actions: _listOrNull(
         json['actions'],
@@ -12860,8 +12862,10 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
-    if (ask != null) {
-      json['ask'] = ask!.toJson();
+    if (asks != null) {
+      json['asks'] = [
+        for (final value in asks!) value?.toJson(),
+      ];
     }
     if (actions != null) {
       json['actions'] = actions!;

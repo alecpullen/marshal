@@ -33,9 +33,21 @@ func (c *FactoryController) SetWorkerAsk(fn func(agentID string) (FactoryWorkerA
 }
 
 // factoryWorkerAsking reports the request one of the item's workers is parked
-// on, or nil. Only a worker that is live on the item counts: a parked or
-// retired worker has no runtime to hold a request.
+// on, or nil: the one a queue entry names. Only a worker that is live on the
+// item counts: a parked or retired worker has no runtime to hold a request.
 func (c *FactoryController) factoryWorkerAsking(i FactoryItem) *FactoryWorkerAsk {
+	asks := c.factoryWorkersAsking(i)
+	if len(asks) == 0 {
+		return nil
+	}
+	return asks[0]
+}
+
+// factoryWorkersAsking reports every request the item's live workers are parked
+// on, in the order the item lists them (its newest worker first), or none. An
+// implementer and a reviewer can both be live on an item at once, so an item
+// page draws a card for each rather than naming one and hiding the rest.
+func (c *FactoryController) factoryWorkersAsking(i FactoryItem) []*FactoryWorkerAsk {
 	if c == nil || len(i.Workers) == 0 {
 		return nil
 	}
@@ -45,6 +57,7 @@ func (c *FactoryController) factoryWorkerAsking(i FactoryItem) *FactoryWorkerAsk
 	if read == nil {
 		return nil
 	}
+	var asks []*FactoryWorkerAsk
 	for n := len(i.Workers) - 1; n >= 0; n-- {
 		w := i.Workers[n]
 		if w.Parked || factoryWorkerRetired(i, w.AgentID) {
@@ -52,10 +65,10 @@ func (c *FactoryController) factoryWorkerAsking(i FactoryItem) *FactoryWorkerAsk
 		}
 		if ask, ok := read(w.AgentID); ok {
 			ask.AgentID, ask.Role = w.AgentID, w.Role
-			return &ask
+			asks = append(asks, &ask)
 		}
 	}
-	return nil
+	return asks
 }
 
 // factoryWorkerAsk is the fleet's reading of one agent's pending request. It

@@ -323,7 +323,7 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 			// holding its own decision asks through that, not through the
 			// worker's request.
 			if st.WaitingOn == contract.FactoryWaitingPerson && item.Decision == nil {
-				st.Ask = a.controller.factoryWorkerAsking(item)
+				st.Asks = a.controller.factoryWorkersAsking(item)
 			}
 			if obs, at, ok := a.controller.LastObservation(item.ID); ok {
 				if obs.PR != nil {

@@ -206,7 +206,7 @@ func marshalStudioEnroll(t *testing.T, b *handoffBridge, sessionID string) Marsh
 // enrollStudioSession registers one more session on this bridge and enrolls it,
 // writing that session's access override the way the editor does — read the
 // version, write against it. access is the session layer; nil leaves the
-// project default in force, which is the read-only one.
+// project default in force, which lets a session read and create drafts.
 func enrollStudioSession(t *testing.T, b *handoffBridge, agent Agent, access *MarshalFactoryAccess) *handoffClient {
 	t.Helper()
 	agent.Project = b.root
@@ -281,15 +281,17 @@ func TestMarshalStudioRealSessionTwoSessionsDistinctAccess(t *testing.T) {
 		t.Fatalf("the second project has a distinct factory id: %q vs %q", projectB, b.projectID)
 	}
 
-	readOnly := enrollStudioSession(t, b, Agent{ID: "a1", SessionID: "session-1"}, nil)
+	readOnly := enrollStudioSession(t, b, Agent{ID: "a1", SessionID: "session-1"}, &MarshalFactoryAccess{
+		Read: boolPtr(true), CreateDraft: boolPtr(false),
+	})
 	writer := enrollStudioSession(t, b, Agent{ID: "a2", SessionID: "session-2"}, &MarshalFactoryAccess{
 		Read: boolPtr(true), CreateDraft: boolPtr(true),
 	})
 
 	// The difference, at the endpoint, on the same tool.
 	code, denial := readOnly.mustFail(t, factoryToolCreateDraft, b.handoffProposal("read-only-create"))
-	if code != factoryCodeNotFound {
-		t.Fatalf("a read-only session's %s = %q, want %q", factoryToolCreateDraft, code, factoryCodeNotFound)
+	if code != factoryCodeDenied {
+		t.Fatalf("a read-only session's %s = %q, want %q", factoryToolCreateDraft, code, factoryCodeDenied)
 	}
 	if containsAny(denial, b.root, b.projectID, "session-1") {
 		t.Fatalf("the denial names an identity or a path: %q", denial)
@@ -366,7 +368,15 @@ func TestMarshalStudioRealSessionCrossProjectDenied(t *testing.T) {
 			args["itemId"], args["expectedVersion"] = itemID, 1
 			return args
 		}(),
-		factoryToolApproveAndQueue: b.approve(itemID, "cross-project-approve", 1, factoryAuthorityStanding),
+		factoryToolApproveAndQueue: func() map[string]any {
+			// The fixture's approve helper names the session's own project, so
+			// the call is moved to the other one here: the refusal under test is
+			// about the project the call names, not about a capability the
+			// session never held.
+			args := b.approve(itemID, "cross-project-approve", 1, factoryAuthorityStanding)
+			args["projectId"] = projectB
+			return args
+		}(),
 	}
 	for tool, args := range calls {
 		code, text := client.mustFail(t, tool, args)
@@ -416,8 +426,10 @@ func TestMarshalStudioRealSessionRevokedBetweenCalls(t *testing.T) {
 		factoryToolCreateDraft: b.handoffProposal("after-revocation"),
 	} {
 		code, text := client.mustFail(t, tool, args)
-		if code != factoryCodeNotFound {
-			t.Fatalf("%s after the revocation = %q, want %q", tool, code, factoryCodeNotFound)
+		// A revocation is a value, and the value now lacks the capability: the
+		// session is told which one, and the message still names no identity.
+		if code != factoryCodeDenied {
+			t.Fatalf("%s after the revocation = %q, want %q", tool, code, factoryCodeDenied)
 		}
 		if containsAny(text, b.root, b.projectID, itemID) {
 			t.Fatalf("%s after the revocation discloses an identity or a path: %q", tool, text)
@@ -603,8 +615,8 @@ func TestMarshalStudioRealSessionExternalClientAndWorkerUnchanged(t *testing.T) 
 	}
 
 	// A worker binding: the item and role the server spawned it for are
-	// recorded, never consulted. Holding the read-only default, a reviewer-role
-	// worker can neither approve nor draft.
+	// recorded, never consulted. Holding the built-in default, a reviewer-role
+	// worker can create a draft and can neither edit nor approve.
 	worker := enrollStudioSession(t, b, Agent{
 		ID: "w1", SessionID: "session-worker", FactoryItemID: externalItem, FactoryRole: "reviewer",
 	}, nil)
@@ -616,19 +628,22 @@ func TestMarshalStudioRealSessionExternalClientAndWorkerUnchanged(t *testing.T) 
 	view, _ := entries[0].(map[string]any)
 	caps, _ := view["capabilities"].([]any)
 	for _, capability := range caps {
-		if capability != factoryCapabilityRead {
-			t.Fatalf("a worker's role granted %v: %v", capability, caps)
+		if capability != factoryCapabilityRead && capability != factoryCapabilityCreateDraft {
+			t.Fatalf("a worker's role granted %v beyond the default: %v", capability, caps)
 		}
 	}
 	if _, ok := view["approvalAuthority"]; ok {
 		t.Fatalf("a worker with no approval switch reports an authority: %v", view)
 	}
 	if code, _ := worker.mustFail(t, factoryToolApproveAndQueue,
-		b.approve(externalItem, "worker-approve", 1, factoryAuthorityStanding)); code != factoryCodeNotFound {
-		t.Fatalf("a reviewer-role worker's approval = %q, want %q", code, factoryCodeNotFound)
+		b.approve(externalItem, "worker-approve", 1, factoryAuthorityStanding)); code != factoryCodeDenied {
+		t.Fatalf("a reviewer-role worker's approval = %q, want %q", code, factoryCodeDenied)
 	}
-	if code, _ := worker.mustFail(t, factoryToolCreateDraft, b.handoffProposal("worker-create")); code != factoryCodeNotFound {
-		t.Fatalf("a reviewer-role worker's draft = %q, want %q", code, factoryCodeNotFound)
+	// The default lets the worker draft; editing a draft is still denied.
+	edit := b.handoffProposal("worker-edit")
+	edit["itemId"], edit["expectedVersion"] = externalItem, 1
+	if code, _ := worker.mustFail(t, factoryToolUpdateDraft, edit); code != factoryCodeDenied {
+		t.Fatalf("a reviewer-role worker's edit = %q, want %q", code, factoryCodeDenied)
 	}
 
 	// Its own override grants drafting and nothing else: the journal records the

@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -545,8 +546,14 @@ func envOr(name, def string) string {
 	return def
 }
 
-// errReexec is run's answer when the daemon is to re-execute itself (decision 2).
-type errReexec struct{ path string }
+// errReexec is run's answer when the daemon is to re-execute itself (decision
+// 2). argv is the arguments the new process is started with — the installed
+// unit's, when they can be used (R9) — and nil keeps the arguments this
+// process was started with.
+type errReexec struct {
+	path string
+	argv []string
+}
 
 func (e *errReexec) Error() string { return e.path + ": re-execute requested" }
 
@@ -752,6 +759,12 @@ func (a *startupAdmission) commitActiveBy(reachedBy string) error {
 	next.Error = ""
 	next.ReachedBy = reachedBy
 	next.UpdatedAt = time.Now().UTC()
+	if next.ActivatedAt.IsZero() {
+		// The wait ended when this process came up on the requested pair, whichever
+		// way it got there: a drain's own activation records this on its
+		// `activating` commit, and a start somebody else caused records it here.
+		next.ActivatedAt = next.UpdatedAt
+	}
 	if err := a.store.CompareAndSave(a.rec.Revision, next); err != nil {
 		return fmt.Errorf("webbridge: record the activation of pair %s as active: %w; admission stays closed; %s",
 			a.rec.Target.ID, err, a.remedy())
@@ -867,13 +880,86 @@ func activationEntry(cfg config, args []string, studioDir string) (daemon.Launch
 	if err != nil {
 		return daemon.LaunchEntry{}, false, fmt.Errorf("webbridge: the activation cannot name the program it retires: %w", err)
 	}
+	// The unit's arguments win when they can be used (R9): a flag an operator
+	// changed there then applies at this activation, with no service-manager
+	// restart that would end every agent. Everything the restart itself owns —
+	// the Studio this daemon pinned, and the pair's host marshal — is set below
+	// and by the launcher, as it always was.
+	serviceArgs := append([]string{own}, args...)
+	if installed, ierr := installedServiceArgs(dir); ierr != nil {
+		slog.Default().Warn("webbridge: the activation keeps the arguments this daemon was started with", "reason", ierr)
+	} else {
+		serviceArgs = installed
+	}
 	entry := daemon.LaunchEntry{
 		Dir:      dir,
 		StateDir: cfg.stateDir,
 		Log:      filepath.Join(dir, "webbridge.log"),
-		Args:     append([]string{own}, args...),
+		Args:     serviceArgs,
 	}
 	return daemon.ActivationEntry(entry, studioDir), true, nil
+}
+
+// installedServiceArgs answers the service arguments the instance's installed
+// unit passes webbridge, when a restart can use them (R9 decisions 1-3).
+//
+// The unit is read from the daemon's own directory, so this process does not
+// have to know which instance it was installed as, and the arguments are
+// checked against this build's own flag set before a restart commits to them: a
+// typo in the unit cannot take the daemon down at the next deploy. An error
+// means the restart keeps the arguments it already has, and says why.
+func installedServiceArgs(dir string) ([]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("no home directory to read the installed unit from: %w", err)
+	}
+	args, err := daemon.InstalledServiceArgs(runtime.GOOS, home, dir)
+	if err != nil {
+		return nil, err
+	}
+	// The first argument is the program; the flags start after it.
+	if _, perr := parseConfig(args[1:], io.Discard); perr != nil {
+		return nil, fmt.Errorf("the unit's arguments are not ones this build accepts: %w", perr)
+	}
+	return args, nil
+}
+
+// reexecArgs is the argv a re-exec runs: the installed unit's service arguments
+// with the build being executed in place of the unit's webbridge and the
+// running pair's host marshal kept (R9 decision 1). A re-exec does not go
+// through the launcher, which is what rewrites --marshal-bin for an activation,
+// so the pair this daemon is running is the one it keeps supervising.
+//
+// nil means the unit cannot be used, and the restart keeps this process's own
+// arguments (decision 2).
+func reexecArgs(cfg config, path, studioDir string) []string {
+	installed, err := installedServiceArgs(filepath.Dir(cfg.socket))
+	if err != nil {
+		slog.Default().Warn("webbridge: the restart keeps the arguments this daemon was started with", "reason", err)
+		return nil
+	}
+	argv := daemon.PinStudioDir(append([]string{path}, installed[1:]...), studioDir)
+	return withMarshalBin(argv, cfg.marshalBin)
+}
+
+// withMarshalBin is argv with --marshal-bin set to bin, replacing the value the
+// installed unit carries or adding the flag when it has none.
+func withMarshalBin(argv []string, bin string) []string {
+	out := append([]string(nil), argv...)
+	found := false
+	for i := 1; i < len(out); i++ {
+		switch {
+		case out[i] == "--marshal-bin" && i+1 < len(out):
+			out[i+1], found = bin, true
+			i++
+		case strings.HasPrefix(out[i], "--marshal-bin="):
+			out[i], found = "--marshal-bin="+bin, true
+		}
+	}
+	if !found {
+		out = append(out, "--marshal-bin", bin)
+	}
+	return out
 }
 
 // verifyRestartDecision refuses a restart the fleet decided on when it is not the
@@ -934,11 +1020,17 @@ func main() {
 		return
 	}
 	// A daemon that decided to restart replaces this process image with the
-	// new build — same arguments, same environment — so its listeners, its
-	// workspace and its state carry over unchanged (decision 2). Exec only
-	// returns on failure, and then there is no daemon left to keep serving.
+	// new build — same environment — so its listeners, its workspace and its
+	// state carry over unchanged (decision 2). It runs the arguments the
+	// installed unit holds when they could be read (R9), and this process's own
+	// otherwise. Exec only returns on failure, and then there is no daemon left
+	// to keep serving.
 	if reexec, ok := err.(*errReexec); ok {
-		if xerr := execSelf(reexec.path, os.Args, os.Environ()); xerr != nil {
+		argv := reexec.argv
+		if argv == nil {
+			argv = os.Args
+		}
+		if xerr := execSelf(reexec.path, argv, os.Environ()); xerr != nil {
 			fmt.Fprintf(os.Stderr, "webbridge: re-execute %s: %v\n", reexec.path, xerr)
 			os.Exit(1)
 		}
@@ -948,10 +1040,42 @@ func main() {
 	os.Exit(1)
 }
 
+// factoryEffectsFactory and factoryRecoveryFunc are instance-scoped seams.
+// Production supplies the real Factory effects and recovery; a test supplies a
+// blocked observer or an injected controller-boundary failure.
+type factoryEffectsFactory func(fleet *bridge.Fleet) bridge.FactoryEffects
+type factoryRecoveryFunc func(controller *bridge.FactoryController, ctx context.Context) error
+
+// startupRecoveryBody is the local gate's answer while Factory reconciliation
+// holds the daemon. It matches the bridge's startup barrier contract.
+const startupRecoveryBody = `{"code":"daemon_recovering","error":"the daemon is recovering Factory work; try again shortly"}`
+
+func writeStartupRecovery(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", "1")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = io.WriteString(w, startupRecoveryBody)
+}
+
+// run is the production entry point: it supplies the real Factory seams and
+// delegates to the same internal runner the startup tests drive.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	return runWithFactoryRecovery(ctx, args, stdout, stderr,
+		func(fleet *bridge.Fleet) bridge.FactoryEffects { return bridge.NewFactoryEffects(fleet) },
+		(*bridge.FactoryController).Recover)
+}
+
+func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr io.Writer,
+	effectsFor factoryEffectsFactory, recoverFactory factoryRecoveryFunc) error {
 	// The daemon reports when it started, and the plan dates that
 	// from the start of run rather than from the listener.
 	startedAt := time.Now()
+
+	// startupReady is the barrier every read surface and the coordinator
+	// observe until Factory reconciliation and start-up admission have
+	// finished. It closes only on a successful startup; failed starts close
+	// their listeners instead of releasing work behind them.
+	startupReady := make(chan struct{})
 
 	// --version is handled before flag parsing: parseConfig uses
 	// flag.ContinueOnError and would reject the flag as unknown. The
@@ -983,6 +1107,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+
+	// One cancellation context covers the caller and the daemon's termination
+	// signals. It is created before the listeners and Factory recovery so a
+	// blocked reconciliation can be joined before the store, listeners or
+	// fleet are released.
+	sigCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
 
 	// This process generation's identity is minted once, here: the readiness
 	// report that closes an activation records it as the generation that
@@ -1127,18 +1258,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		slog.Default().Error("webbridge: durable restarts are unavailable", "err", err)
 	}
 
-	// Recovery owns factory workers before ordinary reattachment or scheduled
-	// work is admitted. A journal or ownership failure stops startup.
-	factoryStore, factoryController, err := openRecoveredFactory(ctx, fleet, cfg.stateDir, bridge.NewFactoryEffects(fleet))
+	// Wire the Factory store and controller before the listeners are built so
+	// their routes exist while a stalled reconciliation is still holding the
+	// startup barrier. A journal or ownership failure stops startup here;
+	// reconciliation itself waits until the listeners are up.
+	factoryOpenStart := time.Now()
+	factoryStore, factoryController, err := openFactory(cfg.stateDir, fleet, effectsFor(fleet))
 	if err != nil {
 		fleet.Close()
 		return err
 	}
+	slog.Default().Info("webbridge: factory store open/replay",
+		"elapsed_ms", time.Since(factoryOpenStart).Milliseconds())
 	// The factory's lanes are capped at the same agent-slot limit the fleet
 	// applies to concurrent agents: --max-concurrent, or the fleet's own
 	// default when the flag asks for none.
 	factoryController.SetSlotLimit(cfg.maxConcurrent)
-	factoryCtx, stopFactory := context.WithCancel(ctx)
+	factoryCtx, stopFactory := context.WithCancel(sigCtx)
 	factoryDone := make(chan struct{})
 	// Factory shutdown is one idempotent sequence: persist what the
 	// controller owns, cancel the scheduler, wait for Run to return, then
@@ -1156,7 +1292,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		// A failure leaves open-network workspaces unproxied, as before
 		// the proxy existed; workspaces that restrict the network or
 		// inject credentials refuse to start agents until it is back.
-		if err := fleet.StartEgress(ctx); err != nil {
+		if err := fleet.StartEgress(sigCtx); err != nil {
 			slog.Default().Warn("webbridge: egress proxy unavailable; restricted workspaces will refuse to start agents", "err", err)
 		}
 	}
@@ -1167,6 +1303,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		// to reconcile the retained records against capacity. Starting it here
 		// and gating inside keeps factoryDone closing on every shutdown path,
 		// including one that never reaches the listeners.
+		select {
+		case <-startupReady:
+		case <-factoryCtx.Done():
+			return
+		}
 		select {
 		case <-fleet.RecoveryAdmitted():
 		case <-factoryCtx.Done():
@@ -1180,12 +1321,40 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// on factoryDone here is always safe.
 	defer shutdownFactory()
 
-	api := bridge.NewServer(fleet, cfg.publicURL, bridge.NewFactoryAPI(factoryStore, factoryController, fleet))
-	// The occurrence ledger watches this daemon's inbox and every enrolled
-	// host's with no Studio attached, so a pending decision reaches a device
-	// that is not looking (plan 5 task 3). It starts here, once, because a
-	// Server alone does not imply a serving daemon: the loop reads fleets.
-	api.StartOccurrences()
+	api := bridge.NewServer(fleet, cfg.publicURL,
+		bridge.NewFactoryAPI(factoryStore, factoryController, fleet),
+		bridge.StartupBarrier(startupReady))
+	streamCtx, stopStreams := context.WithCancel(context.Background())
+	api.SetStreamShutdown(streamCtx)
+	defer stopStreams()
+
+	// The daemon's read surfaces share one startup barrier. The socket and
+	// web listeners are bound before reconciliation; the preview listener has
+	// its own guard below. All three close from one failure path.
+	var socketSrv, webSrv, previewSrv *http.Server
+	var webLn net.Listener
+	var webListen, webErr string
+	serveErr := make(chan error, 2)
+	closeListeners := func() {
+		if previewSrv != nil {
+			_ = previewSrv.Close()
+		}
+		if socketSrv != nil {
+			// Closing the socket server closes the unix listener, which is
+			// what removes the socket file.
+			_ = socketSrv.Close()
+		}
+		if webSrv != nil {
+			_ = webSrv.Close()
+		}
+	}
+	failStart := func(err error) error {
+		stopStreams()
+		closeListeners()
+		shutdownFactory()
+		fleet.Close()
+		return err
+	}
 	// The Studio is a directory of files, served at / by the one Server the
 	// socket and the web listener share (D12). A given --studio-dir is
 	// served as it is; otherwise the search runs beside this binary. A daemon
@@ -1209,20 +1378,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		slog.Default().Warn("webbridge: no Studio files found; looked in " + strings.Join(studioLooked, ", "))
 	}
 
-	// serveErr carries the first listener to stop serving. The socket and
-	// the web listener can both exist, so it holds two, and each goroutine
-	// parks its answer here rather than dropping it.
-	serveErr := make(chan error, 2)
-
 	// The daemon listens on a unix socket of the user's own: the same routes
 	// as ServeHTTP without the bearer check, peer-checked instead, so a client
 	// on the same account drives it without a secret on the command line
-	// (decisions 5-7).
-	var socketSrv *http.Server
-	// The daemon records its own executable so a replaced build can
-	// restart it, and so the socket's restart route knows what to
-	// execute (P6 B5). A daemon that cannot name its binary serves on
-	// without the restart route rather than failing to start.
+	// (decisions 5-7). It records its own executable so a replaced build can
+	// restart it, and so the socket's restart route knows what to execute
+	// (P6 B5). A daemon that cannot name its binary serves on without the
+	// restart route rather than failing to start.
 	if own, oerr := ownExecutable(); oerr != nil {
 		slog.Default().Warn("webbridge: restarting the daemon is unavailable", "err", oerr)
 	} else if oerr := fleet.SetOwnBinary(own); oerr != nil {
@@ -1276,13 +1438,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	sln, lerr := bridge.ListenLocal(cfg.socket)
 	if lerr != nil {
 		// A refused socket — another daemon, a directory open to
-		// other users — leaves nothing to serve. Stop the factory
-		// before closing the fleet, as a failed TCP listen does
-		// below: quiescing first releases the journal lock the next
-		// start has to take.
-		shutdownFactory()
-		fleet.Close()
-		return lerr
+		// other users — leaves nothing to serve. The same failure path
+		// releases the journal as a listener error after serving.
+		return failStart(lerr)
 	}
 	// The web listener is bound after the socket's directory exists and
 	// before anything serves, so SetDaemonInfo below can report what the
@@ -1290,9 +1448,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// listener that cannot bind costs the web pages, not the daemon: the
 	// failure is logged at error level and reported as WebError, and the
 	// socket carries on (as a failed Studio port did, OD1).
-	var webSrv *http.Server
-	var webLn net.Listener
-	var webListen, webErr string
 	if cfg.webListen != "" {
 		web, perr := bridge.ParseWebListen(cfg.webListen, cfg.webGroup, cfg.socket)
 		if perr != nil {
@@ -1321,6 +1476,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Socket:    cfg.socket,
 		WebListen: webListen,
 		WebError:  webErr,
+		// The arguments this process was started with, so `marshal daemon
+		// status` can say which of them the installed unit now asks for
+		// differently (fast-restart R9, decision 4).
+		ServiceArgs: append([]string(nil), args...),
 	})
 	// The Studio's durable-restart actions answer only where this destination's
 	// own config opted in ([daemon] studio_drain_control). The setting is read
@@ -1329,9 +1488,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	api.SetStudioDrainControl(cfg.studioDrainControl)
 
 	// Previews get a listener, and so an origin, of their own: a page the
-	// agent serves must not share storage with the UI. They are independent
-	// of the web listener: a preview is reachable whenever previews are on.
-	var previewSrv *http.Server
+	// agent serves must not share storage with the UI. It observes the same
+	// startup barrier as the web listener before api.PreviewHandler serves.
 	if cfg.previewAddr != "off" {
 		pln, perr := listenPreview(cfg.previewAddr)
 		if perr != nil {
@@ -1343,7 +1501,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 					slog.Default().Warn("webbridge: preview URL", "err", uerr)
 				}
 			}
-			previewSrv = &http.Server{Handler: api.PreviewHandler(), ReadHeaderTimeout: 10 * time.Second}
+			previewSrv = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case <-startupReady:
+					api.PreviewHandler().ServeHTTP(w, r)
+				default:
+					writeStartupRecovery(w)
+				}
+			})}
 			go func() { _ = previewSrv.Serve(pln) }()
 			fmt.Fprintf(stderr, "webbridge: previews on http://%s\n", pln.Addr())
 		}
@@ -1372,23 +1537,47 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}()
 	}
 
+	// Both read surfaces are serving before reconciliation starts. A blocked
+	// or failed recovery closes both listeners and joins recovery before it
+	// releases the journal or the fleet.
+	recoveryStarted := time.Now()
+	recoveryCtx, cancelRecovery := context.WithCancel(sigCtx)
+	recoveryDone := make(chan error, 1)
+	go func() {
+		recoveryDone <- recoverFactory(factoryController, recoveryCtx)
+	}()
+	var recoveryErr error
+	select {
+	case recoveryErr = <-recoveryDone:
+		cancelRecovery()
+		slog.Default().Info("webbridge: factory reconciliation",
+			"elapsed_ms", time.Since(recoveryStarted).Milliseconds())
+		if sigCtx.Err() != nil {
+			return failStart(nil)
+		}
+	case err := <-serveErr:
+		cancelRecovery()
+		<-recoveryDone
+		slog.Default().Info("webbridge: factory reconciliation interrupted",
+			"elapsed_ms", time.Since(recoveryStarted).Milliseconds())
+		return failStart(err)
+	case <-sigCtx.Done():
+		cancelRecovery()
+		<-recoveryDone
+		slog.Default().Info("webbridge: factory reconciliation interrupted",
+			"elapsed_ms", time.Since(recoveryStarted).Milliseconds())
+		return failStart(nil)
+	}
+	if recoveryErr != nil {
+		return failStart(fmt.Errorf("recover factory: %w", recoveryErr))
+	}
+
 	// A committed activation holds admission closed until this process reports
 	// readiness. The management reads above are bound while it is gated, so an
 	// operator can see the instance; nothing that dispatches has started, and
 	// the retained work below is released only once `active` is persisted.
 	if gated || settledByRestart {
 		pair := admission.rec.Target.ID
-		failStart := func(err error) error {
-			if socketSrv != nil {
-				_ = socketSrv.Close()
-			}
-			if webSrv != nil {
-				_ = webSrv.Close()
-			}
-			shutdownFactory()
-			fleet.Close()
-			return err
-		}
 		if err := awaitSocketServing(cfg.socket); err != nil {
 			return failStart(err)
 		}
@@ -1421,14 +1610,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	// The listeners answer from here, so start-up recovery is started behind
-	// them: a restore that blocks — a cold container, an unresponsive child —
-	// must not keep the Studio dark (F02). StartRecovery reconciles the
-	// retained records against capacity and signals admission on this
-	// goroutine, so nothing new is admitted ahead of them; the bounded
-	// attempts are RecoverQueued's work and run beside the daemon.
+	// The occurrence ledger watches this daemon's inbox and every enrolled
+	// host's with no Studio attached. It starts here, after Factory
+	// reconciliation and the activation report, because a Server alone does
+	// not imply a serving daemon: the loop reads fleets.
+	api.StartOccurrences()
+
+	// Start-up recovery now reconciles the retained records against capacity
+	// and signals admission on this goroutine, so nothing new is admitted
+	// ahead of them; the bounded attempts are RecoverQueued's work and run
+	// beside the daemon.
 	fleet.BeginDrainDiscovery()
-	fleet.StartRecovery(ctx)
+	fleet.StartRecovery(sigCtx)
 	// Owner discovery for a drain this process restored is the two passes
 	// below: the retained records start-up recovery brings back, and the pinned
 	// project children. Each registers itself with the coordinator as it comes
@@ -1488,30 +1681,44 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// prune cannot delay accepting requests.
 	go fleet.ReconcileWorktrees(context.Background())
 
-	// SIGINT/SIGTERM (or the caller's ctx) triggers shutdown: HTTP
-	// first, then the child.
-	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// Admission is now accounted for and every dispatch-capable service is
+	// running. Only here does the startup barrier release reads and the
+	// coordinator worker that were held throughout recovery.
+	close(startupReady)
 
 	// The one shutdown sequence every path below runs once: HTTP first, then
 	// the factory and the children. It is idempotent so a signal, a failed
 	// listener and a restart can each ask for it without checking.
 	shutdown := sync.OnceFunc(func() {
+		stopStreams()
 		slog.Default().Info("webbridge: shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		var timedOut []*http.Server
 		if previewSrv != nil {
-			_ = previewSrv.Shutdown(shutdownCtx)
+			if err := previewSrv.Shutdown(shutdownCtx); err != nil {
+				timedOut = append(timedOut, previewSrv)
+				slog.Default().Warn("webbridge: HTTP shutdown", "err", err)
+			}
 		}
 		if socketSrv != nil {
-			// Closing the socket server closes the unix listener, which is
-			// what removes the socket file.
-			_ = socketSrv.Shutdown(shutdownCtx)
+			// Shutting the socket server down closes the unix listener,
+			// which is what removes the socket file.
+			if err := socketSrv.Shutdown(shutdownCtx); err != nil {
+				timedOut = append(timedOut, socketSrv)
+				slog.Default().Warn("webbridge: HTTP shutdown", "err", err)
+			}
 		}
 		if webSrv != nil {
 			if err := webSrv.Shutdown(shutdownCtx); err != nil {
+				timedOut = append(timedOut, webSrv)
 				slog.Default().Warn("webbridge: HTTP shutdown", "err", err)
 			}
+		}
+		// A client write that outlives the grace period must not keep an
+		// HTTP connection alive while the store and fleet are released.
+		for _, srv := range timedOut {
+			_ = srv.Close()
 		}
 		shutdownFactory()
 		fleet.Close()
@@ -1525,28 +1732,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		// exists so the serve goroutine has a buffered parking spot.
 		// Whichever listener failed, the other one is still up: close
 		// it too, so the socket file is removed and the process does
-		// not linger answering nothing. Stopping the factory before the
-		// fleet releases its journal lock.
-		if socketSrv != nil {
-			_ = socketSrv.Close()
-		}
-		if webSrv != nil {
-			_ = webSrv.Close()
-		}
-		shutdownFactory()
-		fleet.Close()
-		return err
+		// not linger answering nothing. The same failure path releases
+		// the journal and the fleet.
+		return failStart(err)
 	case sr := <-fleet.SelfRestarts():
 		// A replaced build, or a restart asked for over the socket (P6 B5):
 		// serve out what is in flight, take the children down, and let main
-		// re-execute the daemon in this process's place. stop() comes first
-		// so a shutdown that drags on is still interruptible.
+		// re-execute the daemon in this process's place. The signal context's
+		// stop comes first so a shutdown that drags on is interruptible.
 		slog.Default().Info("webbridge: restarting on " + sr.Version + ": " + sr.Reason)
 		// This close is a re-exec or an activation, not a stop: the agents and
 		// project children that can outlive this image are detached, so the next
 		// image reattaches to them (fast restart, R1 decision 6).
 		fleet.SetCloseDetaches(true)
-		stop()
+		stopSignals()
 		shutdown()
 		// The decision names the operation and the pair the coordinator
 		// committed. Only the coordinator can emit it, and the durable record is
@@ -1570,26 +1769,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				"drain", sr.DrainID, "pair", sr.Target)
 			return &errActivate{entry: entry}
 		}
-		return &errReexec{path: sr.Path}
+		// A plain restart runs the arguments the instance's installed unit
+		// holds when they can be used, so a flag changed there applies now
+		// (R9). Nil keeps the arguments this process was started with.
+		return &errReexec{path: sr.Path, argv: reexecArgs(cfg, sr.Path, studioDir)}
 	case <-sigCtx.Done():
 	}
-	stop() // restore default signal handling so a second Ctrl-C kills
+	stopSignals() // restore default signal handling so a second Ctrl-C kills
 
 	shutdown()
 	return nil
 }
 
-func openRecoveredFactory(ctx context.Context, fleet *bridge.Fleet, stateDir string, effects bridge.FactoryEffects) (*bridge.FactoryStore, *bridge.FactoryController, error) {
+func openFactory(stateDir string, fleet *bridge.Fleet, effects bridge.FactoryEffects) (*bridge.FactoryStore, *bridge.FactoryController, error) {
 	store, err := bridge.OpenFactoryStore(filepath.Join(stateDir, "factory", "v1"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("open factory: %w", err)
 	}
 	controller := bridge.NewFactoryController(store, effects, nil)
 	fleet.SetFactoryController(controller)
-	if err := controller.Recover(ctx); err != nil {
-		_ = store.Close()
-		return nil, nil, fmt.Errorf("recover factory: %w", err)
-	}
 	return store, controller, nil
 }
 

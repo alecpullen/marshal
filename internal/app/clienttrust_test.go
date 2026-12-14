@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"marshal/internal/app/config"
+	"marshal/internal/plugins"
 	"marshal/internal/trust"
 )
 
@@ -96,6 +98,89 @@ func lastMessage(t *testing.T, rt *Runtime) (string, string) {
 	}
 	last := messages[len(messages)-1]
 	return string(last.Role), last.Content
+}
+
+// writeClientTrustProjectPlugin installs a project-scope plugin under dir with
+// one skill and one slash command, pinned in the project lockfile with the
+// content hash LoadStore verifies.
+func writeClientTrustProjectPlugin(t *testing.T, dir, name, skillName, commandName string) {
+	t.Helper()
+	plug := filepath.Join(dir, ".marshal", "plugins", name)
+	skillDir := filepath.Join(plug, "skills", name)
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillMD := "+++\nname = \"" + skillName + "\"\ndescription = \"Project skill\"\n+++\n\nDo the skill thing.\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmdDir := filepath.Join(plug, "commands")
+	if err := os.MkdirAll(cmdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmdMD := "+++\nname = \"" + commandName + "\"\ndescription = \"Project command\"\n+++\n\nDo the command thing.\n"
+	if err := os.WriteFile(filepath.Join(cmdDir, commandName+".md"), []byte(cmdMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := plugins.HashDir(plug)
+	if err != nil {
+		t.Fatalf("HashDir: %v", err)
+	}
+	lockPath := plugins.ProjectLockPath(dir)
+	lf, err := plugins.ReadLockfile(lockPath)
+	if err != nil {
+		t.Fatalf("ReadLockfile: %v", err)
+	}
+	lf.Upsert(plugins.LockEntry{Name: name, Source: "test", Commit: "abc123", ContentHash: hash})
+	if err := lf.Write(lockPath); err != nil {
+		t.Fatalf("Write lockfile: %v", err)
+	}
+}
+
+// TestAFailedTrustReloadRegistersNoProjectPlugins: plugin commands and skills
+// are live shared session state, so a reload that fails must leave them out.
+// The project's plugins are applied only once the reload has succeeded.
+func TestAFailedTrustReloadRegistersNoProjectPlugins(t *testing.T) {
+	rt, _ := startClientTrustRuntime(t, true)
+	writeClientTrustProjectPlugin(t, rt.WorkingDir, "proj-plug", "project-skill", "project-cmd")
+
+	deps := rt.ServiceDeps(context.Background())
+	if deps.ApplyTrust == nil {
+		t.Fatal("ServiceDeps.ApplyTrust is nil")
+	}
+	reloadErr := errors.New("reload refused")
+	rt.ConfigReloader = func(config.Config) error { return reloadErr }
+
+	if err := deps.ApplyTrust(context.Background(), trust.DecisionTrustSession); !errors.Is(err, reloadErr) {
+		t.Fatalf("ApplyTrust error = %v, want the reload failure", err)
+	}
+	if rt.State.Trusted() {
+		t.Fatal("the session stayed trusted after a failed reload")
+	}
+	if _, ok := rt.CommandRegistry.Lookup("project-cmd"); ok {
+		t.Fatal("a project plugin command was registered by a failed reload")
+	}
+	if _, ok := rt.SkillIndex.Load("project-skill"); ok {
+		t.Fatal("a project plugin skill entered the index on a failed reload")
+	}
+}
+
+// TestATrustedProjectPluginTakesEffectInPlace: when the reload succeeds the
+// project's plugin commands and skills are live without a restart.
+func TestATrustedProjectPluginTakesEffectInPlace(t *testing.T) {
+	rt, _ := startClientTrustRuntime(t, true)
+	writeClientTrustProjectPlugin(t, rt.WorkingDir, "proj-plug", "project-skill", "project-cmd")
+
+	deps := rt.ServiceDeps(context.Background())
+	if err := deps.ApplyTrust(context.Background(), trust.DecisionTrustSession); err != nil {
+		t.Fatalf("ApplyTrust: %v", err)
+	}
+	if _, ok := rt.CommandRegistry.Lookup("project-cmd"); !ok {
+		t.Fatal("the project plugin command is not registered after a trust")
+	}
+	if _, ok := rt.SkillIndex.Load("project-skill"); !ok {
+		t.Fatal("the project plugin skill is not in the index after a trust")
+	}
 }
 
 // TestAClientTrustRuntimeLeavesThePromptPending: WithClientTrust evaluates

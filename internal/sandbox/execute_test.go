@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -210,5 +211,41 @@ func TestExecuteCommandPrefixModeUnchanged(t *testing.T) {
 	}
 	if stdoutObs.Len() > 8 {
 		t.Fatalf("stdout observer len = %d, want <= 8", stdoutObs.Len())
+	}
+}
+
+// TestExecuteCommandWaitDelayWithEscapedGrandchild covers the case that used to
+// hang a cancelled tool call forever: the command is killed, but a grandchild
+// that escaped the process group (setsid) still holds the captured stdout pipe.
+// cmd.WaitDelay bounds that wait, and the resulting exec.ErrWaitDelay is a
+// cleanup detail of the cancellation, not a second error to report.
+func TestExecuteCommandWaitDelayWithEscapedGrandchild(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid is not available on this platform")
+	}
+
+	// The escaped grandchild outlives the cancel below and keeps fd 1 open.
+	cmd := exec.Command("/bin/sh", "-c", "setsid sleep 5 & sleep 30")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+
+	start := time.Now()
+	result, err := executeCommand(ctx, cmd, native.CommandRequest{}, registry.SandboxMeta{})
+	elapsed := time.Since(start)
+
+	if errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("cancelled run reported exec.ErrWaitDelay instead of being absorbed: %v", err)
+	}
+	if result.Meta.KilledReason != "cancelled" {
+		t.Fatalf("KilledReason = %q, want %q", result.Meta.KilledReason, "cancelled")
+	}
+	// Termination grace plus one WaitDelay, with generous slack for a loaded CI
+	// machine. Without WaitDelay this would block for the grandchild's 5s.
+	if limit := terminationGrace + commandWaitDelay + 4*time.Second; elapsed > limit {
+		t.Fatalf("executeCommand took %v, want under %v", elapsed, limit)
 	}
 }

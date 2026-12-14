@@ -204,6 +204,45 @@ func TestInstallSingleFileRejectsInvalidName(t *testing.T) {
 	}
 }
 
+// TestInstallBundleDirRejectsDotDotSource: the bundle name becomes a directory
+// under the skills target, and filepath.Base("..") is "..", so an unchecked
+// derived name would install a bundle into the store's parent directory.
+func TestInstallBundleDirRejectsDotDotSource(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "store")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(root, "bundle")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := installBundleDir("..", target, ""); err == nil {
+		t.Fatal(`installBundleDir should reject a name derived from ".."`)
+	}
+	if _, err := installBundleDir(src, target, ".."); err == nil {
+		t.Fatal(`installBundleDir should reject an explicit ".." name`)
+	}
+	// The rejected calls created nothing: in particular the store's parent
+	// holds no SKILL.md.
+	if _, err := os.Stat(filepath.Join(root, "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatal("a rejected install wrote outside the skills store")
+	}
+
+	// The legitimate path still installs under the derived name.
+	dest, err := installBundleDir(src, target, "")
+	if err != nil {
+		t.Fatalf("installBundleDir: %v", err)
+	}
+	if want := filepath.Join(target, "bundle"); dest != want {
+		t.Fatalf("dest = %q, want %q", dest, want)
+	}
+}
+
 func TestLooksLikeGitURL(t *testing.T) {
 	tests := []struct {
 		source string

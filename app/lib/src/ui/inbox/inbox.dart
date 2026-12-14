@@ -164,7 +164,7 @@ class _InboxState extends State<Inbox> {
             const SizedBox(height: Space.s8),
           ],
           AnswerableAsk(
-            key: ValueKey('${ask.host}|${ask.id}'),
+            key: ValueKey(ask.key),
             ask: ask,
             placement: AskPlacement.inbox,
             now: widget.now,

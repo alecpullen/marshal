@@ -1,0 +1,306 @@
+package bridge
+
+// Factory surface parity (factory-manager design D2).
+//
+// The MCP surface fell behind the Studio because nothing noticed. A command the
+// controller accepts could be reachable from a Studio click and from no tool,
+// and the gap stayed invisible until somebody wanted it — which is how the run
+// controls, the stop card's reasons and the factory's health all went missing.
+//
+// These two tables are the record, and the tests beside them hold the tables to
+// the controller and to the tools that exist. A command kind that arrives
+// without a surface fails a test rather than quietly going missing, and a table
+// that names a tool nobody defines fails too.
+//
+// Every kind is one of three things:
+//
+//   - served by a named tool of its own;
+//   - run through factory_act, the one tool the run controls share (design D4),
+//     so nine actions do not become nine tool descriptions in a local model's
+//     context;
+//   - Studio-only, with a written reason, because a client's authority is a
+//     grant over named actions of a run and something about this one is not
+//     that.
+//
+// The reads are recorded the same way, so "the Studio reads this and Marshal
+// cannot" is a line in a table with a reason rather than a discovery.
+
+// factorySurface is where one command kind or one read route is reachable from
+// an agent: the MCP tool that serves it, or the reason it is the Studio's alone.
+// Exactly one of the two is set.
+type factorySurface struct {
+	// Tool is an MCP tool name: factory_act for a run control, the tool's own
+	// name for a kind that keeps one.
+	Tool string
+	// StudioOnly is the reason a client may not take this, in the bridge's
+	// words. It is empty when Tool names a tool.
+	StudioOnly string
+}
+
+// factoryCommandSurfaces maps every command kind factoryApplyCommandFrom's
+// switch accepts to the surface that serves it, or to the reason it has none.
+//
+// TestEveryCommandKindHasASurface reads that switch with go/ast and fails on a
+// kind missing here, so this table cannot drift from the controller the way the
+// tool list once drifted from the Studio.
+var factoryCommandSurfaces = map[string]factorySurface{
+	// Decisions, each with its own tool and its own description: these are the
+	// consequential ones, and each deserves a grant of its own rather than a
+	// case inside factory_act (design D4).
+	"approve": {Tool: factoryToolApproveAndQueue},
+	"accept":  {Tool: factoryToolAccept},
+	"answer":  {Tool: factoryToolAnswerQuestion},
+
+	// Authoring. A draft is created, changed and thrown away by the three tools
+	// the authoring specs already serve; a discard is the batch tool rather
+	// than a factory_act action, so a set of drafts ends all-or-nothing (spec 1
+	// D1). Both surfaces exist for it and the dedicated one is the wider.
+	"discard": {Tool: factoryToolDiscard},
+
+	// The run controls, all through factory_act: retry, stop, drop a need,
+	// adopt a head, reconcile, recover (design D4). What an item admits now is
+	// its status's `actions`, so one tool with one action argument is the whole
+	// surface.
+	"retry":      {Tool: factoryToolAct},
+	"stop":       {Tool: factoryToolAct},
+	"drop_need":  {Tool: factoryToolAct},
+	"adopt_head": {Tool: factoryToolAct},
+	"reconcile":  {Tool: factoryToolAct},
+	"recover":    {Tool: factoryToolAct},
+
+	// The queue's order and its edges. Two commands a person makes about how
+	// work is ordered, each with the tool named for it.
+	"rank":      {Tool: factoryToolRank},
+	"set_edges": {Tool: factoryToolSetEdges},
+
+	// Plan revisions. A client may claim an assessment and deliver its result —
+	// those are the two the authoring tools carry — and the rest of the
+	// revision lifecycle is the Studio's, for the reasons their own code
+	// states.
+	"revision_assess_claim":  {Tool: factoryToolRevisionClaim},
+	"revision_assess_result": {Tool: factoryToolRevisionAssess},
+	"revision_authorize": {
+		StudioOnly: "a plan revision is authorized by an authenticated Studio user or by a delegated routine assessment; a client cannot authorize one on its own account",
+	},
+	"revision_delivery_choice": {
+		StudioOnly: "the delivery strategy of a revision belongs to an authenticated Studio user; a client's grant covers the assessment, not the choice it recommends",
+	},
+	"revision_follow_up_confirm": {
+		StudioOnly: "a follow-up draft is confirmed by an authenticated Studio user; a client authors a draft with factory_create_draft instead",
+	},
+	"revision_propose": {
+		StudioOnly: "the candidate plan and specification are written by the Studio's revision planner; a client's grant is over assessing one, not over authoring it",
+	},
+	"revision_supersede": {
+		StudioOnly: "retiring a proposal is a person's decision about a candidate they were shown; no client capability covers it",
+	},
+	"revision_reject": {
+		StudioOnly: "rejecting a proposal is a person's decision about a candidate they were shown; no client capability covers it",
+	},
+	"revision_assess_request": {
+		StudioOnly: "the assessment intent is journalled by the bridge when the Studio's planner is asked for one; a client claims a pending assessment instead",
+	},
+	"revision_assess_retry": {
+		StudioOnly: "retrying an assessment attempt is the planner's own bookkeeping of an attempt it claimed; a client claims a fresh assessment instead",
+	},
+
+	// The business outcome. Declaring an item done, reopening it, or merging its
+	// pull request is a statement about the work rather than an action on the
+	// run, and the code says so where it refuses a client. The two evidence
+	// commands are here for a different reason, which is written beside them.
+	"complete": {
+		StudioOnly: "declaring the business outcome is a person's decision about work they reviewed; an MCP client's grant is over named actions of a run, and this is not one of them",
+	},
+	"reopen": {
+		StudioOnly: "reopening retires a declared outcome, which is the same person's decision in reverse",
+	},
+	"merge_pr": {
+		StudioOnly: "merging a pull request is the business outcome itself, and a client may not declare it",
+	},
+	"merge_and_complete": {
+		StudioOnly: "merging and completing states the business outcome, and a client may not declare it",
+	},
+	// link_pr and refresh_pr_evidence do not depend on Studio-only state — the
+	// forge evidence is resolved by the controller for whoever asks. They are
+	// deliberately not run controls, and the reason is the served action list:
+	// factory_act refuses an action the item's `actions` does not name, that
+	// list is derived by applying each kind to a copy of the item with no forge
+	// evidence (so a status makes no forge call, legibility D1), and both of
+	// these need a resolved pull request before they can be applied at all.
+	// Carrying them on factory_act would therefore advertise an action the item
+	// can never offer. Reaching them needs either a status that reads the forge
+	// or a second evidence-carrying path, and neither belongs in a plan about
+	// parity.
+	"link_pr": {
+		StudioOnly: "linking a pull request resolves it through the forge before the apply, and factory_act only runs the actions the status's `actions` list offers — a list derived without a forge call, so this action could never be listed",
+	},
+	"refresh_pr_evidence": {
+		StudioOnly: "refreshing evidence is a forge read taken before the apply, and factory_act only runs the actions the item's `actions` offer, which are derived without a forge call",
+	},
+}
+
+// factoryReadSurfaces maps each factory GET route the Studio reads — the whole
+// registered set — to the tool that answers it for an agent, or to the reason
+// it does not.
+//
+// TestEveryFactoryReadHasASurface collects the routes from the package's own
+// registration calls, so a new read route fails the test until it is recorded
+// here.
+var factoryReadSurfaces = map[string]factorySurface{
+	"GET /api/factory/items":                   {Tool: factoryToolList},
+	"GET /api/factory/items/{id}":              {Tool: factoryToolGet},
+	"GET /api/factory/items/{id}/timeline":     {Tool: factoryToolTimeline},
+	"GET /api/factory/statuses":                {Tool: factoryToolStatus},
+	"GET /api/factory/health":                  {Tool: factoryToolHealth},
+	"GET /api/factory/queue":                   {Tool: factoryToolQueue},
+	"GET /api/factory/defaults":                {Tool: factoryToolDefaults},
+	"GET /api/factory/backlog":                 {Tool: factoryToolBacklogList},
+	"GET /api/factory/workers/{id}/transcript": {Tool: factoryToolTranscript},
+
+	// A single backlog entry is read out of the list tool's answer, which
+	// returns every entry of the project: the Studio's editor needs one row,
+	// and a client asking for one reads the same set.
+	"GET /api/factory/backlog/{id}": {Tool: factoryToolBacklogList},
+
+	// The Studio's own surfaces. Each is about the screen rather than the work:
+	// the settings version a form polls, the host settings it writes, the local
+	// drafts it edits, and the live progress line of a running worker.
+	"GET /api/factory/settings-version": {
+		StudioOnly: "the Studio's staleness poll for the settings form it is editing; a client reads factory_defaults, which carries the version it checks",
+	},
+	"GET /api/factory/host-settings": {
+		StudioOnly: "host settings are the Studio's operator surface, and its PUT is the only writer; no client tool reads or changes them",
+	},
+	"GET /api/factory/items/{id}/progress": {
+		StudioOnly: "the live progress line of a worker's checkout for the Studio's item view; a client reads the same facts from factory_status and factory_activity",
+	},
+	"GET /api/factory/working-drafts": {
+		StudioOnly: "working drafts are the Studio's local editor state for a draft not yet created; a client creates one with factory_create_draft",
+	},
+	"GET /api/factory/working-drafts/{id}": {
+		StudioOnly: "a single working draft is the Studio's local editor state for a draft not yet created",
+	},
+	"GET /api/factory/working-drafts/installation": {
+		StudioOnly: "whether the Studio has an installation to draft against is a browser-side setup question; a client's draft names its repository in config",
+	},
+}
+
+// factoryToolCapability is the capability each factory tool needs, which is what
+// tools/list filters by (design D8). A tool absent from it needs none and is
+// always listed: factory_projects is the answer to "what may I do", so a caller
+// that holds nothing still has to be able to read it.
+var factoryToolCapability = map[string]string{
+	// The reads.
+	factoryToolDefaults:   factoryCapabilityRead,
+	factoryToolList:       factoryCapabilityRead,
+	factoryToolGet:        factoryCapabilityRead,
+	factoryToolStatus:     factoryCapabilityRead,
+	factoryToolHealth:     factoryCapabilityRead,
+	factoryToolActivity:   factoryCapabilityRead,
+	factoryToolTranscript: factoryCapabilityRead,
+	factoryToolTimeline:   factoryCapabilityRead,
+	factoryToolQueue:      factoryCapabilityRead,
+
+	// Authoring: creating and submitting a draft, then changing or ending one.
+	factoryToolCreateDraft: factoryCapabilityCreateDraft,
+	factoryToolSubmitPlans: factoryCapabilityCreateDraft,
+	factoryToolUpdateDraft: factoryCapabilityEditDraft,
+	factoryToolDiscard:     factoryCapabilityEditDraft,
+	factoryToolRank:        factoryCapabilityEditDraft,
+	factoryToolSetEdges:    factoryCapabilityEditDraft,
+
+	// The person's decisions, each under its own capability.
+	factoryToolApproveAndQueue: factoryCapabilityApproveAndQueue,
+	factoryToolAccept:          factoryCapabilityApproveAndQueue,
+	factoryToolAnswerQuestion:  factoryCapabilityAnswerQuestion,
+
+	// The run controls share one authority (design D4).
+	factoryToolAct: factoryCapabilityOperate,
+
+	// Assessments and the backlog keep their own capabilities.
+	factoryToolRevisionPending: factoryCapabilityAssessPlanChanges,
+	factoryToolRevisionClaim:   factoryCapabilityAssessPlanChanges,
+	factoryToolRevisionAssess:  factoryCapabilityAssessPlanChanges,
+	factoryToolBacklogList:     factoryCapabilityBacklog,
+	factoryToolBacklogAdd:      factoryCapabilityBacklog,
+	factoryToolBacklogUpdate:   factoryCapabilityBacklog,
+}
+
+// factoryListedCapabilities is every capability tools/list filters by, in the
+// order the capability reports read them.
+var factoryListedCapabilities = []string{
+	factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
+	factoryCapabilityAnswerQuestion, factoryCapabilityApproveAndQueue,
+	factoryCapabilityAssessPlanChanges, factoryCapabilityBacklog, factoryCapabilityOperate,
+}
+
+// factoryToolsFor returns the factory tools this principal may call on at least
+// one of its projects: the ones whose capability it holds, and the ones that
+// need none.
+//
+// The list is presentation only (design D8, decision 5). A tool that is not
+// listed is still authorised — or refused — by the authorizer when it is
+// called, exactly as before, because a list is a hint and a grant is the
+// authority. Filtering therefore never widens what a caller may do; it stops
+// advertising what it may not, which costs a local model context and invites
+// refusals it could have avoided.
+//
+// A principal whose authority cannot be resolved is shown only the tools that
+// need no capability, which is a closed answer rather than an open one.
+func factoryToolsFor(p mcpPrincipal, auth *factoryMCPAuthorizer) []map[string]any {
+	held := factoryHeldCapabilities(p, auth)
+	out := make([]map[string]any, 0, len(factoryToolCapability)+1)
+	for _, definition := range factoryMCPToolDefinitions() {
+		name, _ := definition["name"].(string)
+		capability, filtered := factoryToolCapability[name]
+		if filtered && !held[capability] {
+			continue
+		}
+		out = append(out, definition)
+	}
+	return out
+}
+
+// factoryHeldCapabilities is the set of capabilities this principal holds on at
+// least one project.
+//
+// One project is enough: the list is a property of the caller rather than of a
+// project, and a client granted read on one project and operate on another is
+// offered both tools. The authorizer still checks the project its call names,
+// so an offering that does not hold for this project answers a refusal.
+func factoryHeldCapabilities(p mcpPrincipal, auth *factoryMCPAuthorizer) map[string]bool {
+	held := map[string]bool{}
+	if auth == nil {
+		return held
+	}
+	if p.Builtin {
+		// A built-in session's authority is the access its project's defaults
+		// and its own override resolve to, read under the policy lock like
+		// every other check.
+		status, err := auth.marshalStatus(p.Binding)
+		if err != nil {
+			return held
+		}
+		for _, capability := range factoryListedCapabilities {
+			if marshalAccessAllows(status.Access, capability) {
+				held[capability] = true
+			}
+		}
+		return held
+	}
+	if auth.ws == nil {
+		return held
+	}
+	client, ok := auth.ws.Client(p.Client.ID)
+	if !ok {
+		return held
+	}
+	for _, grant := range client.FactoryGrants {
+		for _, capability := range factoryListedCapabilities {
+			if auth.grantAllows(grant, capability) {
+				held[capability] = true
+			}
+		}
+	}
+	return held
+}

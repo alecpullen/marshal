@@ -485,13 +485,16 @@ func TestABridgeWithoutAFactoryIsNotAnError(t *testing.T) {
 	}
 }
 
-// TestTheFloorShownReadsAtOnce: the factory is not read on connect, and showing
-// the Floor reads it without waiting for the slow pace.
+// TestTheFloorShownReadsAtOnce: the factory is not read on connect, showing the
+// Floor reads it without waiting for the slow pace, and hiding it slows the poll
+// again without stopping it.
 func TestTheFloorShownReadsAtOnce(t *testing.T) {
 	b := newFactoryBridge(t)
 	b.setItems(factoryFixture()...)
 
-	c := b.client(t, WithFactoryPace(5*time.Millisecond, time.Hour, time.Hour))
+	// The shown pace is the fast one and the hidden pace is slow enough to
+	// measure, so each half of the test pins the pace it is about.
+	c := b.client(t, WithFactoryPace(5*time.Millisecond, 50*time.Millisecond, time.Hour))
 	waitConnected(t, c)
 
 	if n, _ := b.reads(); n != 0 {
@@ -505,12 +508,33 @@ func TestTheFloorShownReadsAtOnce(t *testing.T) {
 		t.Errorf("Items = %+v, want the bridge's two", s.Items)
 	}
 
-	// Hiding it slows the poll again, and stops nothing.
-	c.ShowFloor(false)
-	waitFor(t, "another read", func() bool {
+	// While it is shown the poll is quick: a second read arrives on its own,
+	// with nothing hiding the Floor or nudging the client again.
+	waitFor(t, "a second read at the shown pace", func() bool {
 		n, _ := b.reads()
 		return n >= 2
 	})
+
+	// Hiding it slows the poll and stops nothing: a read still comes, and the
+	// reads after it are the hidden pace's few rather than the shown pace's
+	// dozens. Waiting for the read and then measuring a window keeps both
+	// claims off the timer's scheduling.
+	c.ShowFloor(false)
+	before, _ := b.reads()
+	waitFor(t, "a read at the hidden pace", func() bool {
+		n, _ := b.reads()
+		return n > before
+	})
+
+	const window = 250 * time.Millisecond
+	start, _ := b.reads()
+	time.Sleep(window)
+	got, _ := b.reads()
+	allowed := int(window/(50*time.Millisecond)) + 5
+	if got-start > allowed {
+		t.Errorf("summary reads after hiding = %d in %s, want at most %d at the hidden pace",
+			got-start, window, allowed)
+	}
 }
 
 // TestTheDetailsAreReadOnlyWhenDue: an unchanged list is one 304 a tick, and the
@@ -693,4 +717,160 @@ func TestAFactoryCommandRefusalIsTheBridgesSentence(t *testing.T) {
 		n, _ := b.reads()
 		return n > before
 	})
+}
+
+// factoryStateWithEveryReference is a factory state whose summary record fills
+// every reference a caller can reach through it: each slice, each value a
+// pointer points at, and the references those carry in turn.
+func factoryStateWithEveryReference() acpclient.FactoryState {
+	yes := true
+	model := "a-model"
+	concurrency := 2
+	finding := contract.ReviewFinding{Severity: "should-fix", Title: "a finding"}
+
+	return acpclient.FactoryState{
+		Items: []contract.FactoryItemSummary{{
+			ID:    "item-1",
+			Title: "an item",
+			Draft: contract.FactoryCreate{
+				Title: "a draft",
+				Config: contract.FactoryConfig{
+					ExpectedChecks:     []contract.FactoryCheckKey{{Kind: "check", Name: "build"}},
+					ImplementerRouting: json.RawMessage(`{"model":"one"}`),
+					ImplementerSubagents: &contract.FactorySubagentOverrides{
+						Enabled: &yes, Model: &model, Concurrency: &concurrency,
+					},
+				},
+				EditSnapshot: &contract.EditSnapshot{
+					BaseCommit: "abc",
+					Files:      []contract.SelectedFile{{Path: "a.go"}},
+				},
+				Needs:        []string{"item-2"},
+				NotAlongside: []string{"item-3"},
+				PlanSource:   &contract.FactorySourceRef{Ref: "main", Path: "plan.md"},
+				SpecSource:   &contract.FactorySourceRef{Ref: "main", Path: "spec.md"},
+				PlanFrom:     &contract.FactorySource{Ref: "main", Path: "plan.md"},
+				SpecFrom:     &contract.FactorySource{Ref: "main", Path: "spec.md"},
+			},
+			Approvals: []contract.FactoryApproval{{
+				Revision:     1,
+				PlanFrom:     &contract.FactorySource{Path: "plan.md"},
+				SpecFrom:     &contract.FactorySource{Path: "spec.md"},
+				Config:       contract.FactoryConfig{ExpectedChecks: []contract.FactoryCheckKey{{Name: "test"}}},
+				EditSnapshot: &contract.EditSnapshot{Files: []contract.SelectedFile{{Path: "b.go"}}},
+			}},
+			Grants: []contract.FactoryGrant{{ID: "grant-1"}},
+			Rounds: []contract.FactoryRound{{
+				Number: 1,
+				CI: &contract.FactoryCI{
+					Checks: []contract.FactoryCheck{{Key: contract.FactoryCheckKey{Name: "build"}, ID: "check-1"}},
+				},
+				Implementation: &contract.FactoryReport{
+					Summary:  "done",
+					Findings: []contract.ReviewFinding{finding},
+					Narration: &contract.FactoryNarration{
+						Issue:    "the issue",
+						Excerpts: []contract.FactoryExcerpt{{Path: "a.go", Code: "x := 1"}},
+					},
+					Choices:   []contract.FactoryChoice{{Label: "one"}},
+					Remaining: []string{"the rest"},
+				},
+				Review: &contract.FactoryReport{Findings: []contract.ReviewFinding{finding}},
+				Acceptance: &contract.FactoryAcceptance{
+					Findings:   []contract.ReviewFinding{finding},
+					Provenance: &contract.FactoryProvenance{ClientID: "client-1"},
+				},
+			}},
+			Workers: []contract.FactoryWorker{{AgentID: "worker-1"}},
+			PRs:     []contract.FactoryPR{{Number: 7, URL: "https://example.invalid/pr/7"}},
+			Effects: []contract.FactoryEffect{{
+				ID: "effect-1",
+				Outcome: &contract.FactoryOutcome{
+					Worker:        &contract.FactoryWorker{AgentID: "worker-1"},
+					PR:            &contract.FactoryPR{Number: 7},
+					Report:        &contract.FactoryReport{Findings: []contract.ReviewFinding{finding}},
+					Delegated:     &contract.FactoryDelegatedTurn{ChildIDs: []int64{1, 2}},
+					ChangedPaths:  []string{"a.go"},
+					StackConflict: []string{"item-2"},
+				},
+				Worker:    &contract.FactoryWorker{AgentID: "worker-1"},
+				Delegated: &contract.FactoryDelegatedTurn{ChildIDs: []int64{3}},
+			}},
+			Decision: &contract.FactoryDecision{ID: "decision-1", Choices: []contract.FactoryChoice{{Label: "one"}}},
+			History: []contract.FactoryEvent{{
+				Sequence:   1,
+				Provenance: &contract.FactoryProvenance{ClientID: "client-1"},
+			}},
+			Completion: &contract.FactoryCompletion{
+				Links:      []contract.FactoryPRLink{{PR: contract.FactoryPR{Number: 7}}},
+				Assessment: &contract.FactoryAssessment{Summary: "fine"},
+				Records: []contract.FactoryCompletionRecord{{
+					ID:         "record-1",
+					Assessment: &contract.FactoryAssessment{Summary: "fine"},
+					Links:      []contract.FactoryPRLink{{PR: contract.FactoryPR{Number: 7}}},
+				}},
+				Batch: &contract.FactoryMergeBatch{Steps: []contract.FactoryMergeStep{{Number: 7}}},
+			},
+			Delivery:     &contract.FactoryDeliveryRecord{Choice: "merge", Branch: "a-branch"},
+			Needs:        []string{"item-2"},
+			NotAlongside: []string{"item-3"},
+			Submission:   &contract.FactorySubmissionRef{ID: "submission-1"},
+			Stack:        &contract.FactoryStack{Needs: []contract.FactoryStackNeed{{ItemID: "item-2"}}},
+			PlanTasks:    []int{1, 2},
+		}},
+	}
+}
+
+// TestTheFactoryStateIsTheCallersOwn: the copy a caller is handed shares nothing
+// with the client's own state, down to the records inside a summary. The Floor's
+// screens hand a summary's data around, so a screen that writes through its copy
+// must not be able to change what the poll installed.
+func TestTheFactoryStateIsTheCallersOwn(t *testing.T) {
+	state := factoryStateWithEveryReference()
+	got := copyFactory(state)
+
+	item := &got.Items[0]
+	item.Title = "written"
+	item.PlanTasks[0] = 99
+	item.Needs[0] = "written"
+	item.NotAlongside[0] = "written"
+	item.Draft.Config.ExpectedChecks[0].Name = "written"
+	item.Draft.Config.ImplementerRouting[0] = 'X'
+	item.Draft.Config.ImplementerSubagents.Enabled = new(bool)
+	item.Draft.EditSnapshot.Files[0].Path = "written"
+	item.Draft.PlanSource.Path = "written"
+	item.Draft.PlanFrom.Path = "written"
+	item.Approvals[0].Config.ExpectedChecks[0].Name = "written"
+	item.Approvals[0].EditSnapshot.Files[0].Path = "written"
+	item.Approvals[0].SpecFrom.Path = "written"
+	item.Rounds[0].CI.Checks[0].Key.Name = "written"
+	item.Rounds[0].Implementation.Findings[0].Title = "written"
+	item.Rounds[0].Implementation.Narration.Excerpts[0].Code = "written"
+	item.Rounds[0].Implementation.Choices[0].Label = "written"
+	item.Rounds[0].Implementation.Remaining[0] = "written"
+	item.Rounds[0].Review.Findings[0].Title = "written"
+	item.Rounds[0].Acceptance.Findings[0].Title = "written"
+	item.Rounds[0].Acceptance.Provenance.ClientID = "written"
+	item.Effects[0].Outcome.Worker.AgentID = "written"
+	item.Effects[0].Outcome.PR.URL = "written"
+	item.Effects[0].Outcome.Report.Findings[0].Title = "written"
+	item.Effects[0].Outcome.Delegated.ChildIDs[0] = 99
+	item.Effects[0].Outcome.ChangedPaths[0] = "written"
+	item.Effects[0].Outcome.StackConflict[0] = "written"
+	item.Effects[0].Worker.AgentID = "written"
+	item.Effects[0].Delegated.ChildIDs[0] = 99
+	item.Decision.Choices[0].Label = "written"
+	item.History[0].Provenance.ClientID = "written"
+	item.Completion.Links[0].PR.URL = "written"
+	item.Completion.Assessment.Summary = "written"
+	item.Completion.Records[0].Assessment.Summary = "written"
+	item.Completion.Records[0].Links[0].PR.URL = "written"
+	item.Completion.Batch.Steps[0].State = "written"
+	item.Delivery.Branch = "written"
+	item.Submission.Title = "written"
+	item.Stack.Needs[0].ItemID = "written"
+
+	if want := factoryStateWithEveryReference(); !reflect.DeepEqual(state, want) {
+		t.Errorf("writing through the copy changed the client's own state:\n got %+v\nwant %+v", state, want)
+	}
 }

@@ -150,6 +150,14 @@ func (c *Client) readFactory(ctx context.Context) {
 				changed = c.clearFactoryError() || changed
 			}
 		} else {
+			// The 304 is the last read, and it succeeded, so a summary
+			// failure's message goes. A detail failure's message goes with it:
+			// the error names the last read, not the age of what that read did
+			// not touch, so the error can be gone while the statuses, health
+			// and queue are up to the detail interval old. Holding it instead
+			// would name staleness the field does not claim to name, and a
+			// screen that draws health from a stale read is the detail
+			// interval's business, not this message's.
 			changed = c.clearFactoryError()
 		}
 		if changed {

@@ -4490,6 +4490,9 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       // pull request, so its words belong beside the reason the person kept.
       onAdoptHead: (reason) =>
           store.adoptHead(host, item.id, view.decisionID, reason),
+      // A stop's refusal is the bridge's own answer too — the worker is in the
+      // middle of a turn — so it is thrown to the card that sent it.
+      onStopWorker: () => store.stopWorker(host, item.id, view.decisionID),
       // A delivery choice's refusal is the bridge's own answer too: it is
       // thrown to the card or the sheet that sent it, which keeps the brief.
       onDeliveryChoice: (choice, brief) => store.deliveryChoice(
@@ -5123,6 +5126,9 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       onAdoptHead: store == null
           ? null
           : (reason) => store.adoptHead(host, item.id, view.decisionID, reason),
+      onStopWorker: store == null
+          ? null
+          : () => store.stopWorker(host, item.id, view.decisionID),
       onDeliveryChoice: store == null
           ? null
           : (choice, brief) => store.deliveryChoice(

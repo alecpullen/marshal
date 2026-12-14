@@ -841,8 +841,11 @@ void main() {
     // Then the connection went: unreachable, and still nothing is dropped.
     // The fake bridge ends the body rather than cutting the socket mid-frame
     // (`cut()` never reaches the client), which the stream reads the same
-    // way: the connection is gone.
+    // way: the connection is gone. Silence has already canceled the old
+    // attempt; the stale state survives its backoff, and the next attempt
+    // announces the host as unreachable.
     await fixture.frames['local']!.end();
+    fixture.clock.advance(const Duration(milliseconds: 500));
     await eventually(
       () => fixture.store.reach('local') == HostReach.unreachable,
       reason: 'the connection died',

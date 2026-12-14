@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
@@ -284,7 +285,9 @@ func (s *Server) probeRegisteredRepo(r *http.Request, repo Repo) Repo {
 	if err != nil {
 		cred = Credential{}
 	}
-	recordForgeProbe(r.Context(), s.fleet.ws, forge, repo, cred)
+	if _, err := recordForgeProbe(r.Context(), s.fleet.ws, forge, repo, cred); err != nil {
+		slog.Default().Warn("webbridge: the forge probe could not be recorded", "repo", repo.ID, "err", err)
+	}
 	if stored, ok := s.fleet.ws.Repo(repo.ID); ok {
 		return stored
 	}

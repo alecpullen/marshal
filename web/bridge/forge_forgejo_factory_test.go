@@ -291,7 +291,9 @@ func TestForgejoWithoutJobLogsLinksTheJob(t *testing.T) {
 	if got.LogTail == "" {
 		t.Fatal("a failed status with no log carried nothing at all")
 	}
-	if !strings.Contains(got.LogTail, "log was unavailable") {
+	if !strings.Contains(got.LogTail, "not its log") {
+		// The partial path's own words, not the generic "log was unavailable"
+		// that both a missing job and a missing log endpoint share.
 		t.Fatalf("a status whose log is not served does not say so: %q", got.LogTail)
 	}
 	if got.URL != "https://code.example.com/owner/repo/actions/runs/3/jobs/2" {

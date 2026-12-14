@@ -219,22 +219,38 @@ description decides, not the version**: an operation it lists is present, an
 operation it does not list is absent with the description's own reason, and a
 version number is reported only because a person wants to see it.
 
+Only that 404 names a product. Any other answer on the version endpoint — a
+401, a 500, a proxy's page, a body with no version in it — leaves the product
+unrecorded rather than calling the instance Gitea, and the declared kind decides
+which shapes to read. That keeps a Forgejo whose version endpoint is briefly
+broken from being read with Gitea's Actions shapes or told to declare itself
+`gitea`.
+
 An instance that serves no description is probed by trying the read-only
 endpoints instead: an endpoint that answers is present and a 404 is absent.
 Only reads are tried, so a write — a merge, a branch delete, a retarget —
 cannot be probed without changing something; the probe therefore never reports
 absent what it did not observe absent, and a refusal is never made on a guess.
+That rule covers a read the instance refused as well: a 401 or a 403 on the
+Actions endpoints leaves CI logs claimed and records no reason, so an expired
+token degrades one check at use instead of stripping a capability from the
+record.
 
-The answer is cached for ten minutes per repository and recorded on the
-repository as product, version and the operations present, which is read-only on
-the wire. The capability report plan 1 asks for *is* this probe's result, so a
-required operation the instance lacks is refused at preflight naming it, and the
-reason is the instance's own words.
+The answer is cached for ten minutes per repository, credential and api base,
+and recorded on the repository as product, version and the operations present,
+which is read-only on the wire. The capability report plan 1 asks for *is* this
+probe's result, so a required operation the instance lacks is refused at
+preflight naming it, and the reason is the instance's own words. The record is
+written on its own (`Workspace.PutRepoProbe`), so a probe that answers long
+after its caller read the repository cannot revert the poller's bookkeeping on
+the same record.
 
-An instance whose description cannot be read at all (unreachable, or a proxy in
-the way) leaves the previous record in place and keeps the family's claimed
-capabilities: the probe refines what a forge may do, and it never turns a
-temporary outage into a refusal.
+A probe whose reads all failed is an error, not an answer: it is not cached, the
+repository keeps the previous record in place, and the family's capabilities
+stay claimed. An instance whose description cannot be read keeps the same
+behaviour: the probe refines what a forge may do, and it never turns a temporary
+outage into a refusal — or into a repository whose recorded forge changed under
+it because a proxy was in the way.
 
 ### F8. One behaviour suite for every factory forge — done
 

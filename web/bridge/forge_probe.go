@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +33,12 @@ import (
 // API description simply did not mention: an operation the probe could not
 // observe absent stays claimed, so a customized instance that serves no
 // description is met by what it answers rather than by what this file guessed.
+//
+// "Could not ask" and "asked and learned" are different answers. Only a 404 is
+// a 404: a 401, a 403, a 5xx, a body this file cannot decode, or a transport
+// error says nothing about what the instance offers. So a read that failed
+// decides nothing, and a probe whose reads all failed is an error rather than a
+// result — the repository keeps the record it had, and nothing is cached.
 
 // forgeProbeTTL is how long one probe's answer is reused. The factory
 // preflights often — every handoff and every recovery — and an instance's API
@@ -60,6 +65,10 @@ type forgeProbeResult struct {
 	probe   ForgeProbe
 	reasons map[FactoryForgeOperation]string
 	actions forgeActionsReads
+	// observed counts the reads the instance answered definitively — a 200, or
+	// the 404 the design's discriminator rests on. Zero means the probe never
+	// reached the instance, which is "could not ask" rather than a result.
+	observed int
 }
 
 // forgeActionsReads is which of the three Actions reads exist on an instance.
@@ -107,38 +116,44 @@ type forgeProber interface {
 // recordForgeProbe stores what a probe of the instance found on the repository,
 // and answers the notice a person should act on (design F7, decision 3).
 //
-// It is best-effort in one direction only: an instance that cannot be read
-// leaves the previous record in place, and the forge keeps whatever the
-// declaration says. That is the same degradation the capability report has had
-// since plan 1 — a probe that cannot answer is not a refusal — and it means
+// It is best-effort in one direction only: a probe that cannot answer records
+// nothing, so the previous record stays in place and the forge keeps whatever
+// the declaration says. That is the same degradation the capability report has
+// had since plan 1 — a probe that cannot answer is not a refusal — and it means
 // registering a repository never fails because an instance is briefly down.
-func recordForgeProbe(ctx context.Context, ws *Workspace, forge Forge, repo Repo, cred Credential) string {
+//
+// The record is stored on its own rather than by writing the caller's whole
+// repository back. A preflight reads the repository before trust, workspace
+// resolution and the probe itself, and the poller records its own bookkeeping
+// on the same record meanwhile, so a whole-record write here would silently
+// revert it; see Workspace.PutRepoProbe.
+func recordForgeProbe(ctx context.Context, ws *Workspace, forge Forge, repo Repo, cred Credential) (string, error) {
 	prober, ok := forge.(forgeProber)
 	if !ok {
-		return ""
+		return "", nil
 	}
 	probe, err := prober.ProbeInstance(ctx, repo, cred)
 	if err != nil {
-		return ""
+		// Could not ask: what the repository already records is left alone.
+		return "", nil
 	}
 	// A repository whose declaration and instance disagree keeps working for
 	// every operation the probe found; the notice is what tells the person
 	// which kind to declare. It is read back every time, so a declaration
 	// fixed on the repository clears it.
 	notice := probe.Notice
-	if repo.Probe != nil && reflect.DeepEqual(*repo.Probe, probe) {
-		return notice
+	if ws == nil {
+		return notice, nil
 	}
-	repo.Probe = &probe
-	if ws != nil {
-		_ = ws.PutRepo(repo)
-	}
-	return notice
+	return notice, ws.PutRepoProbe(repo.ID, &probe)
 }
 
 // probeForge answers the cached result, or probes the instance and caches it.
 func probeForge(ctx context.Context, client *http.Client, repo Repo, cred Credential) (forgeProbeResult, error) {
-	key := repo.ID + "|" + repo.APIBase + "|" + repo.Forge
+	// The key carries the credential the answer was read with: a repository
+	// re-registered against a different token asks a different question, and
+	// must not read the previous token's answer for ten minutes.
+	key := repo.ID + "|" + repo.APIBase + "|" + repo.Forge + "|" + repo.CredRef
 	forgeProbeMu.Lock()
 	cached, ok := forgeProbeEntries[key]
 	now := forgeProbeNow()
@@ -148,13 +163,22 @@ func probeForge(ctx context.Context, client *http.Client, repo Repo, cred Creden
 	}
 	result, err := probeForgeInstance(ctx, client, repo, cred)
 	if err != nil {
-		// A probe that failed is not cached: the next preflight tries again,
-		// so a momentarily unreachable instance does not hold a stale answer
-		// for ten minutes.
+		// A probe that could not ask is not cached: the next preflight tries
+		// again, so a momentarily unreachable instance does not hold an answer
+		// for ten minutes, and the repository's previous record stands.
 		return forgeProbeResult{}, err
 	}
+	// The entry is stamped when the probe finished rather than when it started,
+	// so a slow probe does not arrive already aged by its own duration, and the
+	// expired entries are dropped here rather than only skipped on read.
+	stamped := forgeProbeNow()
 	forgeProbeMu.Lock()
-	forgeProbeEntries[key] = forgeProbeCacheEntry{result: result, at: now}
+	for stale, entry := range forgeProbeEntries {
+		if stamped.Sub(entry.at) >= forgeProbeTTL {
+			delete(forgeProbeEntries, stale)
+		}
+	}
+	forgeProbeEntries[key] = forgeProbeCacheEntry{result: result, at: stamped}
 	forgeProbeMu.Unlock()
 	return result, nil
 }
@@ -183,38 +207,60 @@ func probeForgeInstance(ctx context.Context, client *http.Client, repo Repo, cre
 	// The product first, because it says which of the two shapes to expect.
 	// Forgejo answers its own version endpoint and Gitea answers 404 there
 	// (design finding 2); both answer the shared one.
-	if version, err := forgeGETVersion(ctx, client, root+"/api/forgejo/v1/version", cred); err == nil {
+	//
+	// Only that 404 names a product. Any other answer — a 401, a 500, a proxy's
+	// page, a body with no version in it — leaves the product unrecorded, and
+	// the declared kind decides which shapes to read: calling such an instance
+	// Gitea would read a Forgejo's Actions with Gitea's shapes and manufacture a
+	// notice telling a forgejo repository to declare itself gitea.
+	observed := 0
+	version, read := forgeGETVersion(ctx, client, root+"/api/forgejo/v1/version", cred)
+	observed += read.observed()
+	switch read {
+	case probePresent:
 		probe.Product, probe.Version = ForgeProductForgejo, version
-	} else {
+	case probeAbsent:
 		probe.Product = ForgeProductGitea
-		if version, err := forgeGETVersion(ctx, client, root+"/api/v1/version", cred); err == nil {
+	}
+	if probe.Product != ForgeProductForgejo {
+		version, read := forgeGETVersion(ctx, client, root+"/api/v1/version", cred)
+		observed += read.observed()
+		if read == probePresent {
 			probe.Version = version
 		}
 	}
-	if probe.Product == "" {
-		probe.Product = repo.Forge
-	}
 	// A repository declared as one product whose instance reports the other
 	// keeps working for every operation the probe finds, and says which kind
-	// to declare (decision 3).
+	// to declare (decision 3). An unrecorded product is not a disagreement.
 	if repo.Forge != "" && probe.Product != "" && repo.Forge != probe.Product {
 		probe.Notice = fmt.Sprintf("this instance is %s; declare the repository's forge as %s", probe.Product, probe.Product)
 	}
 
 	// The description decides what the instance offers.
-	if description, err := forgeGETDescription(ctx, client, root+"/swagger.v1.json", cred); err == nil {
+	description, read := forgeGETDescription(ctx, client, root+"/swagger.v1.json", cred)
+	observed += read.observed()
+	if read == probePresent {
 		operations, result := probeFromDescription(description)
 		probe.Source = "description"
 		probe.Operations = operations
 		result.probe = probe
+		result.observed += observed
 		return result, nil
 	}
-	// No description: ask the read-only endpoints instead, and record that
-	// this is how the answer was reached.
+	// No description to read — the instance serves none, or this probe could
+	// not make the read — so the read-only endpoints are asked instead, and the
+	// record says that is how the answer was reached.
 	operations, result := probeFromEndpoints(ctx, client, repo, root, cred)
 	probe.Source = "endpoints"
 	probe.Operations = operations
 	result.probe = probe
+	result.observed += observed
+	if result.observed == 0 {
+		// Not one read reached the instance. That is "could not ask", not an
+		// answer: the caller keeps the record it had and the cache stays empty,
+		// so a proxy in the way cannot rewrite a working repository's probe.
+		return forgeProbeResult{}, fmt.Errorf("bridge: %s answered none of the probe's reads", root)
+	}
 	return result, nil
 }
 
@@ -240,6 +286,46 @@ func forgeInstanceRoot(repo Repo) (string, error) {
 		}
 	}
 	return base, nil
+}
+
+// probeRead is what one read of an instance learned, and it is the whole
+// discipline of this file: only a 404 is an absence (decision 2). A 401, a 403,
+// a 5xx, a body the probe cannot decode, or a transport error is "could not
+// ask", and an operation the probe did not observe absent stays claimed — the
+// probe refines what a forge may do; it never refuses one on a guess, and it
+// never records "absent" for an endpoint that a bad token hid.
+type probeRead int
+
+const (
+	// probeUnknown: the instance did not say. Nothing follows from it.
+	probeUnknown probeRead = iota
+	// probePresent: the endpoint answered.
+	probePresent
+	// probeAbsent: a 404, the design's discriminator.
+	probeAbsent
+)
+
+// classifyProbeRead classifies one read's status and transport error.
+// forgeProbeDo answers a non-nil error only when no response arrived at all.
+func classifyProbeRead(status int, err error) probeRead {
+	switch {
+	case err != nil:
+		return probeUnknown
+	case status == http.StatusNotFound:
+		return probeAbsent
+	case status >= 200 && status < 300:
+		return probePresent
+	}
+	return probeUnknown
+}
+
+// observed counts a read the instance answered definitively, so a probe where
+// every read failed is told apart from one that asked and learned.
+func (r probeRead) observed() int {
+	if r == probeUnknown {
+		return 0
+	}
+	return 1
 }
 
 // forgeProbeRequest builds one read-only probe request. The credential is sent
@@ -289,44 +375,40 @@ func forgeProbeBody(resp *http.Response) ([]byte, error) {
 	return body, nil
 }
 
-// forgeGETVersion reads one version endpoint and answers the version it reports.
-func forgeGETVersion(ctx context.Context, client *http.Client, endpoint string, cred Credential) (string, error) {
+// forgeGETVersion reads one version endpoint, and answers what the read
+// learned: present with the version it reports, absent when the instance
+// answers 404, unknown for any other answer or a body with no version in it.
+func forgeGETVersion(ctx context.Context, client *http.Client, endpoint string, cred Credential) (string, probeRead) {
 	status, body, err := forgeProbeDo(ctx, client, "GET", endpoint, cred)
-	if err != nil {
-		return "", err
+	switch read := classifyProbeRead(status, err); read {
+	case probePresent:
+		var resp struct {
+			Version string `json:"version"`
+		}
+		if json.Unmarshal(body, &resp) != nil || resp.Version == "" {
+			// The endpoint answered, but not with a version this probe can
+			// read: nothing is learned about the product from it.
+			return "", probeUnknown
+		}
+		return resp.Version, probePresent
+	default:
+		return "", read
 	}
-	if status != http.StatusOK {
-		return "", fmt.Errorf("probe %s: status %d", endpoint, status)
-	}
-	var resp struct {
-		Version string `json:"version"`
-	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return "", fmt.Errorf("decode version: %w", err)
-	}
-	if resp.Version == "" {
-		return "", fmt.Errorf("probe %s: no version reported", endpoint)
-	}
-	return resp.Version, nil
 }
 
-// forgeGETDescription reads the instance's published API description.
-func forgeGETDescription(ctx context.Context, client *http.Client, endpoint string, cred Credential) (forgeAPIDescription, error) {
+// forgeGETDescription reads the instance's published API description, with the
+// same three answers: present with the description, absent on a 404, unknown
+// when the read failed or the body lists no paths.
+func forgeGETDescription(ctx context.Context, client *http.Client, endpoint string, cred Credential) (forgeAPIDescription, probeRead) {
 	status, body, err := forgeProbeDo(ctx, client, "GET", endpoint, cred)
-	if err != nil {
-		return forgeAPIDescription{}, err
-	}
-	if status != http.StatusOK {
-		return forgeAPIDescription{}, fmt.Errorf("probe %s: status %d", endpoint, status)
+	if read := classifyProbeRead(status, err); read != probePresent {
+		return forgeAPIDescription{}, read
 	}
 	var description forgeAPIDescription
-	if err := json.Unmarshal(body, &description); err != nil {
-		return forgeAPIDescription{}, fmt.Errorf("decode api description: %w", err)
+	if json.Unmarshal(body, &description) != nil || len(description.Paths) == 0 {
+		return forgeAPIDescription{}, probeUnknown
 	}
-	if len(description.Paths) == 0 {
-		return forgeAPIDescription{}, fmt.Errorf("probe %s: the description lists no paths", endpoint)
-	}
-	return description, nil
+	return description, probePresent
 }
 
 // probeFromDescription reads which of the factory's operations an API
@@ -338,7 +420,7 @@ func probeFromDescription(d forgeAPIDescription) ([]string, forgeProbeResult) {
 
 	// observe CI: the commit statuses are the evidence on this family
 	// (design F2), and every instance that reports CI reports them here.
-	present[FactoryOperationObserveCI] = d.operation("/repos/{owner}/{repo}/commits/{ref}/statuses", "GET") != nil || d.hasOperation("GET", "/repos/{owner}/{repo}/commits/{ref}/statuses")
+	present[FactoryOperationObserveCI] = d.hasOperation("GET", "/repos/{owner}/{repo}/commits/{ref}/statuses")
 
 	// find, read, draft, description and retarget all hang off the pulls
 	// resource; each asks for the verb and the body field it needs.
@@ -437,129 +519,159 @@ func probeFromEndpoints(ctx context.Context, client *http.Client, repo Repo, roo
 
 	owner, name, err := parseOwnerRepo(repo.URL)
 	if err != nil {
+		// Nothing could be asked, so nothing is recorded as absent either: the
+		// CI reads stay claimed and the reason says why they were not checked.
+		result.reasons[FactoryOperationCILogs] = "the repository's url could not be read, so its Actions endpoints were not asked"
 		return presentOperations(present), result
 	}
 	apiRoot := root + "/api/v1"
 	repoRoot := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
 
-	// The CI reads, walked in the order a failed status's log is found in:
-	// the runs first, then a run's jobs, then a job's log. Each is recorded on
-	// its own, so the forge reads only what this instance actually answers
-	// (decision 4).
+	// The CI reads, walked in the order a failed status's log is found in: the
+	// runs first, then a run's jobs, then a job's log. Each is recorded on its
+	// own, so the forge reads only what this instance actually answers
+	// (decision 4), and only a 404 records an absence — a read the instance
+	// refused or failed leaves all three claimed, so an expired token degrades
+	// one check at use instead of stripping a capability from the record.
 	present[FactoryOperationCILogs] = false
-	runs, runsAnswered := probeRunIDs(ctx, client, apiRoot, repoRoot, cred)
-	result.actions.Runs = runsAnswered
-	switch {
-	case !runsAnswered:
+	runs, runsRead := probeRunIDs(ctx, client, apiRoot, repoRoot, cred)
+	result.observed += runsRead.observed()
+	switch runsRead {
+	case probeAbsent:
 		result.reasons[FactoryOperationCILogs] = "this instance answers no Actions runs endpoint"
+	case probeUnknown:
+		claimActionsReads(&result, present)
 	default:
-		jobs, jobIDs := probeRunJobs(ctx, client, apiRoot, repoRoot, runs, cred)
-		result.actions.Jobs = jobs
-		if !jobs {
+		result.actions.Runs = true
+		jobsRead, jobIDs := probeRunJobs(ctx, client, apiRoot, repoRoot, runs, cred)
+		result.observed += jobsRead.observed()
+		switch jobsRead {
+		case probeAbsent:
 			result.reasons[FactoryOperationCILogs] = "this instance answers the Actions runs endpoint but not a run's jobs"
-			break
+		case probeUnknown:
+			claimActionsReads(&result, present)
+		default:
+			result.actions.Jobs = true
+			logsRead := probeJobLogs(ctx, client, apiRoot, repoRoot, jobIDs, cred)
+			result.observed += logsRead.observed()
+			switch logsRead {
+			case probeAbsent:
+				result.reasons[FactoryOperationCILogs] = "this instance answers the Actions job listing but not a job's log"
+			case probeUnknown:
+				claimActionsReads(&result, present)
+			default:
+				result.actions.Logs = true
+				present[FactoryOperationCILogs] = true
+			}
 		}
-		logs := probeJobLogs(ctx, client, apiRoot, repoRoot, jobIDs, cred)
-		result.actions.Logs = logs
-		if logs {
-			present[FactoryOperationCILogs] = true
-			break
-		}
-		result.reasons[FactoryOperationCILogs] = "this instance answers the Actions job listing but not a job's log"
 	}
 	return presentOperations(present), result
 }
 
-// probeRunIDs tries the Actions runs endpoint and answers up to two run ids,
-// which the jobs probe asks about. ok is false when the endpoint is absent.
-func probeRunIDs(ctx context.Context, client *http.Client, apiRoot, repoRoot string, cred Credential) (ids []int64, ok bool) {
-	status, body, err := forgeProbeDo(ctx, client, "GET", apiRoot+repoRoot+"/actions/runs?limit=2", cred)
-	if err != nil || status != http.StatusOK {
-		return nil, false
-	}
-	var page struct {
-		Runs []struct {
-			ID int64 `json:"id"`
-		} `json:"workflow_runs"`
-	}
-	if err := json.Unmarshal(body, &page); err != nil {
-		return nil, false
-	}
-	for _, run := range page.Runs {
-		if run.ID != 0 {
-			ids = append(ids, run.ID)
-		}
-	}
-	return ids, true
+// claimActionsReads marks the three Actions reads claimed, for an instance the
+// probe could not ask about them: an operation it did not observe absent stays
+// claimed, and the check degrades at use rather than at the record.
+func claimActionsReads(result *forgeProbeResult, present map[FactoryForgeOperation]bool) {
+	result.actions = forgeActionsReads{Runs: true, Jobs: true, Logs: true}
+	present[FactoryOperationCILogs] = true
 }
 
-// probeRunJobs tries a run's jobs endpoint and answers up to two job ids. ok is
-// false when the endpoint is absent, which an instance that serves runs but not
-// jobs says with a 404.
-func probeRunJobs(ctx context.Context, client *http.Client, apiRoot, repoRoot string, runIDs []int64, cred Credential) (ok bool, jobIDs []int64) {
-	answered := false
+// probeRunIDs tries the Actions runs endpoint and answers up to two run ids,
+// which the jobs probe asks about. An instance that serves no runs listing says
+// so with a 404; a refused or failed read answers unknown.
+func probeRunIDs(ctx context.Context, client *http.Client, apiRoot, repoRoot string, cred Credential) ([]int64, probeRead) {
+	status, body, err := forgeProbeDo(ctx, client, "GET", apiRoot+repoRoot+"/actions/runs?limit=2", cred)
+	if read := classifyProbeRead(status, err); read != probePresent {
+		return nil, read
+	}
+	var page struct {
+		Runs []probeJobRef `json:"workflow_runs"`
+	}
+	if json.Unmarshal(body, &page) != nil {
+		// The endpoint answered, but this probe could not read the page: that
+		// says nothing about whether a run's jobs or a job's log are served.
+		return nil, probePresent
+	}
+	return probeJobIDList(page.Runs), probePresent
+}
+
+// probeRunJobs tries a run's jobs endpoint and answers what the reads learned,
+// plus up to two job ids. An instance that serves runs but not their jobs says
+// so with a 404; a refused or failed read answers unknown.
+func probeRunJobs(ctx context.Context, client *http.Client, apiRoot, repoRoot string, runIDs []int64, cred Credential) (probeRead, []int64) {
+	if len(runIDs) == 0 {
+		// With no run to ask about, the endpoint answered nothing either way:
+		// report it present so an idle instance is not refused for an operation
+		// it has simply not needed yet.
+		return probePresent, nil
+	}
+	read := probeUnknown
 	for _, runID := range runIDs {
 		endpoint := fmt.Sprintf("%s%s/actions/runs/%d/jobs?limit=2", apiRoot, repoRoot, runID)
 		status, body, err := forgeProbeDo(ctx, client, "GET", endpoint, cred)
-		if err != nil {
-			continue
-		}
-		if status == http.StatusOK {
-			answered = true
-			var page struct {
-				Jobs []struct {
-					ID int64 `json:"id"`
-				} `json:"jobs"`
-			}
-			// Forgejo answers this endpoint with a bare array rather than the
-			// Gitea wrapper, so both shapes are read here; which one an
-			// instance serves is a divergence the probe must not trip over.
-			if json.Unmarshal(body, &page) == nil {
-				for _, job := range page.Jobs {
-					if job.ID != 0 {
-						jobIDs = append(jobIDs, job.ID)
-					}
-				}
-			} else {
-				var bare []struct {
-					ID int64 `json:"id"`
-				}
-				if json.Unmarshal(body, &bare) == nil {
-					for _, job := range bare {
-						if job.ID != 0 {
-							jobIDs = append(jobIDs, job.ID)
-						}
-					}
-				}
-			}
-			break
+		switch classifyProbeRead(status, err) {
+		case probePresent:
+			return probePresent, probeJobIDs(body)
+		case probeAbsent:
+			// One run may have been pruned while another still answers, so an
+			// absence is only the answer once no run served its jobs.
+			read = probeAbsent
 		}
 	}
-	if !answered && len(runIDs) > 0 {
-		return false, nil
-	}
-	// With no run to ask about, the jobs endpoint answered nothing either way;
-	// report it present so an idle instance is not refused for an operation it
-	// has simply not needed yet.
-	return true, jobIDs
+	return read, nil
 }
 
-// probeJobLogs tries a job's log endpoint.
-func probeJobLogs(ctx context.Context, client *http.Client, apiRoot, repoRoot string, jobIDs []int64, cred Credential) bool {
-	if len(jobIDs) == 0 {
-		return true
+// probeJobRef is one record of an Actions listing, in either product's shape.
+type probeJobRef struct {
+	ID int64 `json:"id"`
+}
+
+// probeJobIDs reads a run's jobs page in either shape: Gitea wraps the jobs in
+// a count, and Forgejo answers a bare array (decision 4).
+func probeJobIDs(body []byte) []int64 {
+	var wrapped struct {
+		Jobs []probeJobRef `json:"jobs"`
 	}
+	if json.Unmarshal(body, &wrapped) == nil && len(wrapped.Jobs) > 0 {
+		return probeJobIDList(wrapped.Jobs)
+	}
+	var bare []probeJobRef
+	if json.Unmarshal(body, &bare) == nil {
+		return probeJobIDList(bare)
+	}
+	return nil
+}
+
+// probeJobIDList answers the ids of a listing, skipping any the instance left
+// unnamed.
+func probeJobIDList(jobs []probeJobRef) []int64 {
+	var ids []int64
+	for _, job := range jobs {
+		if job.ID != 0 {
+			ids = append(ids, job.ID)
+		}
+	}
+	return ids
+}
+
+// probeJobLogs tries a job's log endpoint, the last of the three reads that
+// lead to a failed status's log.
+func probeJobLogs(ctx context.Context, client *http.Client, apiRoot, repoRoot string, jobIDs []int64, cred Credential) probeRead {
+	if len(jobIDs) == 0 {
+		return probePresent
+	}
+	read := probeUnknown
 	for _, jobID := range jobIDs {
 		status, _, err := forgeProbeDo(ctx, client, "GET",
 			fmt.Sprintf("%s%s/actions/jobs/%d/logs", apiRoot, repoRoot, jobID), cred)
-		if err != nil {
-			continue
-		}
-		if status == http.StatusOK {
-			return true
+		switch classifyProbeRead(status, err) {
+		case probePresent:
+			return probePresent
+		case probeAbsent:
+			read = probeAbsent
 		}
 	}
-	return false
+	return read
 }
 
 // forgeAPIDescription is the part of a published swagger description the probe

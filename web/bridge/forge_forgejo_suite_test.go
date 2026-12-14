@@ -20,9 +20,15 @@ func TestForgejoSatisfiesTheFactoryForgeSuite(t *testing.T) {
 		actions := actions
 		t.Run(actions, func(t *testing.T) {
 			fake := newForgejoFake(t, actions)
+			repo := fake.repo()
+			// The probe caches its answer per repository, api base and kind, and
+			// this suite lives in package bridge_test, which cannot reset that
+			// cache. A distinct id per configuration keeps one subtest's answer
+			// out of the next one's, even if the ephemeral port is reused.
+			repo.ID = "forgejo-" + actions
 			factoryforgetest.Run(t, factoryforgetest.Suite{
 				Forge:  fake.forge(t),
-				Repo:   fake.repo(),
+				Repo:   repo,
 				Cred:   bridge.Credential{Kind: "pat"},
 				Server: fake,
 			})

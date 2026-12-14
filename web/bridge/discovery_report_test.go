@@ -577,8 +577,8 @@ func TestDiscoverReportGitOnlyUsesLocalFacts(t *testing.T) {
 		if gap.State != DiscoveryCapabilityUnsupported {
 			t.Errorf("%s gap state = %q, want unsupported", key, gap.State)
 		}
-		if !strings.Contains(gap.Detail, "github") && !strings.Contains(gap.Detail, "gitea") {
-			t.Errorf("%s gap detail = %q, want the fix (declare github or gitea)", key, gap.Detail)
+		if !strings.Contains(gap.Detail, "github") && !strings.Contains(gap.Detail, "gitea") && !strings.Contains(gap.Detail, "forgejo") {
+			t.Errorf("%s gap detail = %q, want the fix (declare github, gitea or forgejo)", key, gap.Detail)
 		}
 	}
 	if got := transport.calls.Load(); got != 0 {

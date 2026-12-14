@@ -1301,6 +1301,27 @@ func (w *Workspace) PutRepo(r Repo) error {
 	return w.save()
 }
 
+// PutRepoProbe stores only one repository's forge probe record, read and
+// written under one lock.
+//
+// It exists because a probe answers long after its caller read the
+// repository — a preflight holds a snapshot taken before trust, workspace
+// resolution and a probe of up to fifteen seconds — and the poller records its
+// own bookkeeping (LastPolled, LastPollErr) on the same record meanwhile. A
+// whole-record write from the probe would silently revert that, losing the
+// poll error or leaving a stale poll time. Writing one field cannot.
+func (w *Workspace) PutRepoProbe(id string, probe *ForgeProbe) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.repos[id]
+	if !ok {
+		return ErrUnknownRepo
+	}
+	r.Probe = probe
+	w.repos[id] = r
+	return w.save()
+}
+
 // RemoveRepo deletes a registered repo.
 func (w *Workspace) RemoveRepo(id string) error {
 	w.mu.Lock()

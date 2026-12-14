@@ -184,8 +184,8 @@ func TestAFleetAgentsApprovalReachesTheBridge(t *testing.T) {
 
 	pending := waitBridgeApproval(t, h, agentID, 30*time.Second)
 	// The ID is the tool call's, not the session's approval key: this is what a
-	// dashboard POSTs its decision to.
-	if err := h.fleet.ResolvePermission(pending.ID, bridge.Decision{Approved: true}); err != nil {
+	// dashboard POSTs its decision to, naming the session that asked.
+	if err := h.fleet.ResolvePermission(pending.SessionID, pending.ID, bridge.Decision{Approved: true}); err != nil {
 		t.Fatalf("resolve the approval at the bridge: %v", err)
 	}
 
@@ -237,7 +237,7 @@ func TestAViewersAnswerSettlesTheFleetsRequest(t *testing.T) {
 		}
 		return nil
 	})
-	if err := h.fleet.ResolvePermission(pending.ID, bridge.Decision{Approved: true}); !errors.Is(err, bridge.ErrGone) {
+	if err := h.fleet.ResolvePermission(pending.SessionID, pending.ID, bridge.Decision{Approved: true}); !errors.Is(err, bridge.ErrGone) {
 		t.Fatalf("resolving the settled approval = %v, want bridge.ErrGone", err)
 	}
 
@@ -265,7 +265,7 @@ func TestTheFleetsAnswerSettlesTheViewersRequest(t *testing.T) {
 
 	key := waitApproval(t, ctx, viewer, fixture)
 	pending := waitBridgeApproval(t, h, agentID, 2*time.Minute)
-	if err := h.fleet.ResolvePermission(pending.ID, bridge.Decision{Approved: true}); err != nil {
+	if err := h.fleet.ResolvePermission(pending.SessionID, pending.ID, bridge.Decision{Approved: true}); err != nil {
 		t.Fatalf("resolve the approval at the bridge: %v", err)
 	}
 

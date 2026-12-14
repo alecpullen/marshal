@@ -7,9 +7,9 @@ import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
-/// A subagent inside its parent's place (agent control, decision 1): the row
-/// that started it opens its own transcript, the breadcrumb names both, and
-/// Back returns to the row.
+/// A subagent inside its parent's place (agent control, decision 1 as amended):
+/// the row that started it opens its own transcript, the breadcrumb names both,
+/// and Back returns to the conversation that started the subagent.
 void main() {
   model.ThreadRef thread() => model.ThreadRef(
     host: 'local',

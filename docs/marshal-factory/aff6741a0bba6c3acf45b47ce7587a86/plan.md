@@ -210,8 +210,8 @@ its state, a breadcrumb and a way back.
    shown there.
 5. Register screen cases: running, stopping, finished, failed.
 6. Tests: the four states from fixture stacks, `'a row that started a subagent
-   opens it'`, `'back returns to the starting row'`, and `'the address names the
-   subagent'`.
+   opens it'`, `'back returns to the conversation that started the subagent'`
+   (decision 1 as amended), and `'the address names the subagent'`.
 
 **Verify.** `cd app && flutter analyze && flutter test test/model/child_thread_model_test.dart test/ui/thread test/states_test.dart test/tooltips_test.dart test/overflow_test.dart test/design_rules_test.dart`
 

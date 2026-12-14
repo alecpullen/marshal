@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"marshal/internal/acpclient"
@@ -65,6 +66,12 @@ type Client struct {
 	downAfter    time.Duration
 	refetchEvery time.Duration
 	daemonEvery  time.Duration
+
+	// floorShown is whether the Floor is on screen, so the factory is polled
+	// quickly only while somebody is looking at it (Floor D6). It is written by
+	// the screen's goroutine and read by the poll's, so it is atomic rather than
+	// under mu.
+	floorShown atomic.Bool
 
 	changed chan struct{}
 	done    chan struct{}

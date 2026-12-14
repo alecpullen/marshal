@@ -371,6 +371,12 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 // `choice` and `brief` fields and the stop worker's kind. Ten percent over 8142
 // is 8956, so that is the budget.
 //
+// Raised to 8956 on 2026-12-14: four changes that were in review beside this
+// plan extended the tools before it merged — delivery_choice's choice and brief
+// (#416), stop_worker (#421), the workers waiting on a person in status (#429),
+// and plans and specs by reference (#324) — and main measured 8142 tokens
+// (32567 bytes). The budget is that plus ten percent.
+//
 // Raising it is a deliberate edit, and the commit that raises it says what grew
 // and why. The design's rule is that a local model must be able to hold this
 // list alongside its work; a budget nobody watches is how a tool list quietly

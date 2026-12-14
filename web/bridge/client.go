@@ -179,8 +179,10 @@ func stampMergeStanding(grant, current MCPFactoryProjectGrant, surface string, n
 }
 
 // stampMarshalMergeStanding is stampMergeStanding for one built-in access layer.
-// An explicit clear is stored as the zero record rather than as nil, so the
-// layer says "no record" instead of inheriting the one beneath it.
+// A layer that names a non-standing authority stores the zero record, so the
+// stored value says this layer holds no standing grant. What stops it borrowing
+// the record beneath is the authority it names, not that marker: the resolver
+// takes a record only from the layer that also names the authority (decision 2).
 func stampMarshalMergeStanding(incoming, current MarshalFactoryAccess, surface string, now time.Time) MarshalFactoryAccess {
 	out := incoming
 	if out.MergeAuthority == nil {
@@ -243,9 +245,9 @@ type MarshalFactoryAccess struct {
 	// Merge is the business-outcome capability — merging reviewed pull requests,
 	// completing an item and reopening one — with its own authority
 	// (factory-manager design D6). MergeStanding is the record a standing
-	// authority is made of: a non-nil pointer to the zero grant is an explicit
-	// "no record", which lets a layer clear the one beneath it, while nil
-	// inherits it.
+	// authority is made of, and it is read only from a layer that also names
+	// MergeAuthority: a layer naming none drops it and takes the one beneath,
+	// and the zero record is what a layer naming a non-standing authority holds.
 	Merge          *bool               `json:"merge,omitempty"`
 	MergeAuthority *string             `json:"mergeAuthority,omitempty"` // none, user_directed, standing
 	MergeStanding  *MergeStandingGrant `json:"mergeStanding,omitempty"`
@@ -296,8 +298,8 @@ func (a MarshalFactoryAccess) clone() MarshalFactoryAccess {
 }
 
 // copyMergeStanding is a fresh record, or nil. A nil pointer stays nil (unset,
-// inheriting the layer beneath), and a pointer to the zero grant stays an
-// explicit "no record".
+// so the layer takes the one beneath it), and a pointer to the zero grant stays
+// a stored "no record" beside a non-standing authority.
 func copyMergeStanding(g *MergeStandingGrant) *MergeStandingGrant {
 	if g == nil {
 		return nil

@@ -3,13 +3,21 @@
 Factory: `key: subscription-usage-3`, `needs: [subscription-usage-2]`, `notAlongside: []`.
 
 The Studio shows each subscription provider's windows and balances: in
-Connections beside the provider, in Settings › Usage as a *Plans* group, and on
-the Overview as a warning when a window passes 90%.
+Connections as a *Plans* group above the provider rows, in Settings › Usage as
+a *Plans* group above the spend chart, and on the Overview as a warning when a
+window passes 90%.
 
 - **Design:** [design.md](../design.md), U5.
 - **Authored against:** `main` at `91c3eb2d4`, plus plans 1 and 2.
 - **Executed as:** one commit per task,
   `subscription-usage-3: task N — <title>`.
+- **Amended while executing** (recorded in
+  [`docs/subscription-usage/findings/plan-3-studio.md`](../../subscription-usage/findings/plan-3-studio.md)):
+  decision 2 places Connections' meters in a *Plans* group above its rows,
+  because the kit's `Rows` has no slot for content inside a row; a balance
+  line carries no period, because the wire's `UsageBalance` has none (U1 puts
+  it on windows); and the model is `plan_usage_model.dart`, because
+  `usage_model.dart` already exists — the spend and audit model.
 
 Before changing anything under `app/lib/src/ui/`, read
 `docs/studio-flutter/design-system.md`: it is normative there. Re-read every
@@ -41,12 +49,20 @@ anchor below on `main` before starting: line numbers move.
    in scope: when Connections, Usage or the Overview is shown, and again each
    minute while one stays open. It holds, per host and provider, the reading,
    its age and its error.
-2. **Connections:** under a provider that reports usage, one meter per
-   window, labelled with its name and reset ("5 hours · resets 14:00"), and a
-   line per balance ("Included $72.50 of $100 · until 15 Jan"; "Purchased
-   $25"). The reading's age shows when it is over a minute. A stale reading
-   (over ten minutes) uses the kit's stale treatment. An error shows as the
-   kit's error line beside the last reading.
+2. **Connections:** a *Plans* group above the rows, one card per provider
+   that reports usage: one meter per window, labelled with its name and reset
+   ("5 hours · resets 14:00"), and a line per balance ("Included $72.50 of
+   $100"; "Purchased $25" — the line carries no period; U1 puts the period end
+   on windows, and the month window's meter shows it). The cards follow the
+   rows' provider order, and a reading whose provider has no row is drawn
+   after them rather than dropped. The group is the shape because `Rows` has
+   no slot for content inside a row; putting the meters in the rows is a
+   `RowItem` slot under design-system §10, the document and the kit and the
+   goldens together. The reading's age shows when it is over a minute. A stale
+   reading (over ten minutes) uses the kit's stale treatment. An error shows
+   as the kit's error line beside the last reading: the provider's own
+   sentence when the bridge recorded one against the reading, and the host's
+   sentence when the whole host could not be read.
 3. **Settings › Usage:** a *Plans* group above the spend chart, with one row
    per host and provider, using the same meters and lines. It is absent when
    no provider reports usage.
@@ -66,8 +82,10 @@ anchor below on `main` before starting: line numbers move.
 
 ## Contracts
 
-- `app/lib/src/model/usage_model.dart` (new): the per-host, per-provider
-  holdings, and the windows at or above 90%.
+- `app/lib/src/model/plan_usage_model.dart` (new): the per-host,
+  per-provider holdings, and the windows at or above 90%. (The plan first
+  named `usage_model.dart`; that file already exists at base as F7's spend and
+  audit model, which `usage_section.dart` imports.)
 - If the kit's meter cannot show a reset label or a stale state, extend it
   through the design system first (design-system §10): the document, the kit,
   the gallery and the goldens together.
@@ -81,11 +99,12 @@ anchor below on `main` before starting: line numbers move.
    the error; windows at or above 90% are listed; nothing is read when no
    view is open.
 
-**Verify.** `cd app && flutter analyze && flutter test test/model/usage_model_test.dart`
+**Verify.** `cd app && flutter analyze && flutter test test/model/plan_usage_model_test.dart`
 
 ### Task 2: Connections
 
-1. Add the meters and balance lines under each provider (Decision 2).
+1. Add the meters and balance lines as a *Plans* group above the provider
+   rows (Decision 2).
 2. Register screen cases: a legacy Ollama plan (two windows), a current plan
    (balance and month window), Codex (two windows), a stale reading, an error
    beside a reading, and a provider with no reading.

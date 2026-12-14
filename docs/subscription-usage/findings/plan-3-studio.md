@@ -1,8 +1,8 @@
 # Plan 3, the Studio: what the build settled
 
 Notes from executing
-[plan 3](../plans/2026-12-13-subscription-usage-3-studio-plan.md) against the
-design's U5. Each of these is a place where the plan's words and the tree
+[plan 3](../../marshal-factory/5ee79f14bab8430c8104fb3cf6ccedef/plan.md) against
+the design's U5. Each of these is a place where the plan's words and the tree
 disagreed, and what the code does about it.
 
 ## The model is `plan_usage_model.dart`
@@ -33,9 +33,12 @@ Two things keep the group honest while it is one:
   provider has since been renamed — is still drawn, after the others, rather
   than dropped: it is what the host reports.
 
-If the person prefers the meters in the rows, the change is a `RowItem` slot
-plus that §10 work, and the group then goes away. It is a design decision, not
-a defect, so it is not taken here.
+**Settled with the person: the group stays.** Decision 2 was amended to it
+rather than the code to the original sentence. The alternative — a `RowItem`
+slot plus the §10 work, with the group then going away — is a kit change and
+not taken in this plan; if the meters are ever wanted in the rows, that is a
+design-system change with its own document, gallery and goldens, and the group
+goes at the same time.
 
 ## A balance line carries no period
 

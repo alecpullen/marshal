@@ -27,6 +27,21 @@ func PatternForApproval(tc *session.PendingToolCall) string {
 		}
 		return strings.Join(argv, " ")
 	}
+	if tc.Name == "file.write" {
+		// "Always allow" for a single-file write must scope to the file's
+		// directory, exactly as file.edit does. Returning "*" granted every
+		// future write anywhere in the workspace from one approval.
+		var m map[string]any
+		if err := json.Unmarshal([]byte(tc.Args), &m); err != nil {
+			return "**"
+		}
+		path, _ := m["path"].(string)
+		dir := filepath.Dir(path)
+		if dir == "" || dir == "." || dir == string(filepath.Separator) {
+			return "**"
+		}
+		return dir + "/**"
+	}
 	if tc.Name == "file.write_patch" || tc.Name == "file.edit" {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(tc.Args), &m); err != nil {

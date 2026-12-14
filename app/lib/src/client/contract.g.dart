@@ -2437,6 +2437,8 @@ class MCPFactoryProjectGrant {
     this.assessPlanChanges,
     this.approveRoutineRevision,
     this.backlog,
+    this.operate,
+    this.operateAuthority,
     this.merge,
     this.mergeAuthority,
     this.mergeStanding,
@@ -2459,6 +2461,15 @@ class MCPFactoryProjectGrant {
   /// optional for the same reason: a grant written before it existed round
   /// trips unchanged, and absent grants nothing.
   final bool? backlog;
+  /// Operate admits the run controls — retry, stop, reconcile, drop a need,
+  /// adopt a head, recover and discard — through factory_act
+  /// (factory-manager design D4), and OperateAuthority is its own authority
+  /// choice, separate from approval's on purpose: a grant that may approve
+  /// work may not thereby restart or stop what is already running. Both are
+  /// optional, so a grant written before them round trips unchanged and an
+  /// absent one grants nothing.
+  final bool? operate;
+  final ApprovalAuthority? operateAuthority;
   /// Merge is the business-outcome capability — merging an item's reviewed
   /// pull requests, completing it and reopening it — with an authority of its
   /// own (factory-manager design D6). Nothing implies it: not standing
@@ -2478,6 +2489,11 @@ class MCPFactoryProjectGrant {
     if (approvalAuthority == ApprovalAuthority.unknown) {
       rawEnums['approvalAuthority'] = approvalAuthorityWire;
     }
+    final operateAuthorityWire = json['operateAuthority'] as String?;
+    final operateAuthority = _enumOrNull(operateAuthorityWire, ApprovalAuthority.fromWire);
+    if (operateAuthority == ApprovalAuthority.unknown) {
+      rawEnums['operateAuthority'] = operateAuthorityWire!;
+    }
     final mergeAuthorityWire = json['mergeAuthority'] as String?;
     final mergeAuthority = _enumOrNull(mergeAuthorityWire, ApprovalAuthority.fromWire);
     if (mergeAuthority == ApprovalAuthority.unknown) {
@@ -2494,6 +2510,8 @@ class MCPFactoryProjectGrant {
       assessPlanChanges: json['assessPlanChanges'] as bool?,
       approveRoutineRevision: json['approveRoutineRevision'] as bool?,
       backlog: json['backlog'] as bool?,
+      operate: json['operate'] as bool?,
+      operateAuthority: operateAuthority,
       merge: json['merge'] as bool?,
       mergeAuthority: mergeAuthority,
       mergeStanding: _objectOrNull(
@@ -2521,6 +2539,12 @@ class MCPFactoryProjectGrant {
     }
     if (backlog != null) {
       json['backlog'] = backlog;
+    }
+    if (operate != null) {
+      json['operate'] = operate;
+    }
+    if (operateAuthority != null) {
+      json['operateAuthority'] = rawEnums['operateAuthority'] ?? operateAuthority!.wire;
     }
     if (merge != null) {
       json['merge'] = merge;

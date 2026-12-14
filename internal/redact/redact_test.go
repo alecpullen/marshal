@@ -3,6 +3,7 @@ package redact
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSecretsMasksAWSKey(t *testing.T) {
@@ -313,4 +314,175 @@ func synthSecret(sigil string, payloadLen int) string {
 		payload[i] = alphabet[i%len(alphabet)]
 	}
 	return sigil + string(payload)
+}
+
+// TestSecretsRedactsTrailingSecretAfterNonSecretAssignment covers the P0
+// same-line bypass: the assignment pass used to capture to end of line, so when
+// an earlier non-secret key matched, the whole original line — including a
+// secret assignment later on it — was returned unmasked.
+func TestSecretsRedactsTrailingSecretAfterNonSecretAssignment(t *testing.T) {
+	cases := []struct {
+		name   string
+		input  string
+		secret string
+		kept   string
+	}{
+		{"env pair", "host=db DB_PASSWORD=hunter2", "hunter2", "host=db"},
+		{"prose key", "log: failed API_KEY=my-secret", "my-secret", "log: failed"},
+		{"three assignments", "host=db port=5432 GITHUB_TOKEN=ghp_abcdef1234567890xyz", "ghp_abcdef1234567890xyz", "port=5432"},
+		{"quoted json pair", `{"host":"db","api_key":"s3cr3t-value"}`, "s3cr3t-value", `"host":"db"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := Secrets(tc.input)
+			if contains(out, tc.secret) {
+				t.Fatalf("secret %q survived redaction: %q", tc.secret, out)
+			}
+			if !contains(out, tc.kept) {
+				t.Fatalf("non-secret content %q was lost: %q", tc.kept, out)
+			}
+			if !contains(out, MaskToken) {
+				t.Fatalf("redaction marker absent: %q", out)
+			}
+		})
+	}
+}
+
+// TestSecretsRedactsJSONKeyAndOpaqueBearer: tool arguments arrive as JSON, so
+// a quoted key must be recognised, and an opaque (non-JWT) bearer token must be
+// masked even though it has no dot-separated segments.
+func TestSecretsRedactsJSONKeyAndOpaqueBearer(t *testing.T) {
+	jsonArgs := `{"api_key":"sk-abcdef1234567890ABCDEF","model":"gpt"}`
+	out := Secrets(jsonArgs)
+	if contains(out, "sk-abcdef1234567890ABCDEF") {
+		t.Fatalf("JSON-quoted key value survived: %q", out)
+	}
+	if !contains(out, `"model":"gpt"`) {
+		t.Fatalf("unrelated JSON field was altered: %q", out)
+	}
+
+	opaque := "Authorization: Bearer abc123def456ghi789"
+	out = Secrets(opaque)
+	if contains(out, "abc123def456ghi789") {
+		t.Fatalf("opaque bearer token survived: %q", out)
+	}
+
+	jwt := "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	if out := Secrets(jwt); contains(out, "eyJhbGciOiJIUzI1NiJ9") {
+		t.Fatalf("JWT survived: %q", out)
+	}
+}
+
+// TestSecretsRedactsURLShapedValues guards the blocking regression in the
+// assignment pass: a value whose own prefix looks like an assignment
+// ("postgres://", "arn:aws:...", a key=value DSN) must be masked whole. The
+// pass used to bound a value at the next head it found, and when the value's
+// first token was itself such a head, the span was empty and the entire value
+// was copied through after the mask.
+func TestSecretsRedactsURLShapedValues(t *testing.T) {
+	cases := []struct {
+		name   string
+		input  string
+		secret string
+		kept   string
+	}{
+		{"database url", "DATABASE_URL=postgres://app:s3cret@db:5432/app", "s3cret", "DATABASE_URL="},
+		{"redis url", "REDIS_URL=redis://default:hunter2@cache:6379/0", "hunter2", "REDIS_URL="},
+		{"json database url", `{"database_url":"postgres://app:s3cret@db:5432/app"}`, "s3cret", `"database_url"`},
+		{"arn", "SECRET_ARN=arn:aws:secretsmanager:us-east-1:123:secret:x", "123:secret", "SECRET_ARN="},
+		{"dsn", "DB_PASSWORD=host=db password=hunter2 sslmode=require", "hunter2", "DB_PASSWORD="},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := Secrets(tc.input)
+			if contains(out, tc.secret) {
+				t.Fatalf("secret %q survived redaction: %q", tc.secret, out)
+			}
+			if !contains(out, MaskToken) {
+				t.Fatalf("redaction marker absent: %q", out)
+			}
+			if tc.kept != "" && !contains(out, tc.kept) {
+				t.Fatalf("key %q was lost: %q", tc.kept, out)
+			}
+		})
+	}
+}
+
+// TestSecretsRedactsEscapedQuoteValue: a quoted value containing a
+// backslash-escaped quote is masked whole, not up to the escaped quote.
+func TestSecretsRedactsEscapedQuoteValue(t *testing.T) {
+	in := `{"password": "ab\"cd"}`
+	out := Secrets(in)
+	if contains(out, "cd") {
+		t.Fatalf("escaped-quote value leaked after the escape: %q", out)
+	}
+	if contains(out, `"password": ""`) {
+		t.Fatalf("value not masked: %q", out)
+	}
+}
+
+// TestSecretsKeepsJSONWellFormed: the mask replaces the value between its
+// quotes, so the object still parses.
+func TestSecretsKeepsJSONWellFormed(t *testing.T) {
+	out := Secrets(`{"api_key":"s3cr3t"}`)
+	if out != `{"api_key":"`+MaskToken+`"}` {
+		t.Fatalf("JSON not well formed around the mask: %q", out)
+	}
+}
+
+// TestSecretsLeavesBearerProseAlone guards the over-redaction nit: an ordinary
+// word after "Bearer" is prose, not a token.
+func TestSecretsLeavesBearerProseAlone(t *testing.T) {
+	for _, in := range []string{
+		"Bearer authentication is required",
+		"the Bearer scheme is described below",
+	} {
+		if out := Secrets(in); out != in {
+			t.Errorf("prose altered:\n in  = %q\n out = %q", in, out)
+		}
+	}
+}
+
+// TestSecretsLeavesEmptyAssignmentAlone: a key with no value gains no mask.
+func TestSecretsLeavesEmptyAssignmentAlone(t *testing.T) {
+	for _, in := range []string{"DB_PASSWORD=", "DB_PASSWORD= "} {
+		if out := Secrets(in); out != in {
+			t.Errorf("empty assignment altered:\n in  = %q\n out = %q", in, out)
+		}
+	}
+}
+
+// TestSecretsLinearTimeOnManyAssignments guards the cost of the assignment pass.
+// It used to re-scan the remainder of the line for every assignment, which made
+// one line with many assignments quadratic in the number of assignments — a
+// cheap way to burn CPU and stack on a crafted log line.
+func TestSecretsLinearTimeOnManyAssignments(t *testing.T) {
+	const n = 4000
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		// Alternate non-secret and secret assignments, so every secret one is
+		// preceded by a non-secret head (the recursion trigger).
+		b.WriteString("host=db DB_PASSWORD=hunter2")
+		if i != n-1 {
+			b.WriteString(" ")
+		}
+	}
+	in := b.String()
+
+	start := time.Now()
+	out := Secrets(in)
+	elapsed := time.Since(start)
+
+	if contains(out, "hunter2") {
+		t.Fatal("secret survived redaction in a long assignment line")
+	}
+	if strings.Count(out, MaskToken) != n {
+		t.Fatalf("masked %d of %d assignments", strings.Count(out, MaskToken), n)
+	}
+	// Linear processing of ~100KB takes single-digit milliseconds; the old
+	// quadratic pass took seconds. The bound is deliberately generous so a
+	// loaded machine cannot make this flaky.
+	if elapsed > 5*time.Second {
+		t.Fatalf("redacting %d assignments took %v, want linear-ish time", n, elapsed)
+	}
 }

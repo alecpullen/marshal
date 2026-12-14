@@ -399,6 +399,65 @@ func TestContinuingFollowsTheContinuation(t *testing.T) {
 	})
 }
 
+// An item the factory no longer advances is continuing nothing, however much of
+// the plan its last finished round left. A decision is not what says so: a
+// person stopping an item clears the decision it held and keeps every round, so
+// the state is the only evidence left, and the status line must not keep
+// offering a count for work nobody is doing.
+func TestStoppedItemIsNotContinuing(t *testing.T) {
+	i := completeHandBack(t, partialItem(t, 5), "e1", "head1", []string{"task 2: the controller", "task 3: the documentation"})
+	next, effect, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+	if err != nil || effect == nil {
+		t.Fatalf("deriving the continuation: %+v %v", effect, err)
+	}
+	// The continuation is under way, so the count is real before the state
+	// changes and its absence afterwards is the state's doing.
+	if got, ok := factoryContinuing(next); !ok || got != 2 {
+		t.Fatalf("continuing = %d/%v, want 2 items while the continuation runs", got, ok)
+	}
+	for _, state := range []string{"stopping", "stopped", "closed"} {
+		stopped := next
+		stopped.State = state
+		stopped.Decision = nil
+		if got, ok := factoryContinuing(stopped); ok {
+			t.Fatalf("%s: continuing = %d, want nothing: the factory no longer advances the item", state, got)
+		}
+	}
+}
+
+// The status line is what a person reads, so the count is checked through the
+// route that serves it rather than only through the helper: an item a person
+// stopped carries no continuation, and the same rounds with a live state do.
+func TestStoppedItemStatusShowsNoContinuation(t *testing.T) {
+	store := actionStore(t)
+	handBack := []FactoryRound{{
+		Number: 1, ApprovalRevision: 1, ImplementEffectID: "e1", BaseSHA: "base", HeadSHA: "head1", StartedAt: time.Now().UTC(),
+		Implementation: &FactoryReport{Outcome: "partial", Summary: "finished part of the plan",
+			Remaining: []string{"task 2: the controller", "task 3: the documentation"}},
+	}}
+	continuing := statusItem(t, store, "continuing", func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Rounds = handBack
+		return nil
+	})
+	stopped := statusItem(t, store, "stopped", func(dst *FactoryItem) error {
+		// A person stopping the item clears the decision it held and forces the
+		// state; every round stays exactly as the hand-back left it.
+		dst.State = "stopped"
+		dst.Rounds = handBack
+		return nil
+	})
+
+	api := &factoryAPI{store: store}
+	statuses := api.Statuses(t.Context()).Statuses
+	if got := statuses[continuing.ID].Continuing; got != 2 {
+		t.Fatalf("continuing = %d, want 2 while the continuation runs", got)
+	}
+	if got := statuses[stopped.ID].Continuing; got != 0 {
+		t.Fatalf("continuing = %d, want nothing: the item was stopped", got)
+	}
+}
+
 // A continuation is not a repair: nothing was rejected, so the item says it is
 // implementing rather than repairing, which is what the Studio reads.
 func TestContinuationIsImplementingNotRepairing(t *testing.T) {

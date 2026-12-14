@@ -53,6 +53,19 @@ func factoryHandBackLatest(i FactoryItem) bool {
 	return impl != nil && impl.Outcome == "partial"
 }
 
+// factoryStateContinues reports whether an item in this state is still being
+// advanced by the factory. A stopping item's stop owns it, and a stopped,
+// closed or discarded one is no longer worked at all: none of them is
+// continuing a hand-back, however much of the plan its last finished round
+// left.
+func factoryStateContinues(state string) bool {
+	switch state {
+	case "stopping", "stopped", "closed", "discarded":
+		return false
+	}
+	return true
+}
+
 // factoryContinuing is how many pieces of plan work the item is working
 // through, and whether the item is continuing a hand-back at all.
 //
@@ -63,10 +76,14 @@ func factoryHandBackLatest(i FactoryItem) bool {
 // walk goes back from the newest round to the hand-back the continuation works
 // through, and stops at a round that finished the plan or was reviewed — that
 // round ended the continuation, and what it left is the plan's, not a list of
-// what is left. An item holding a decision is stopped for a person, so it is
-// continuing nothing and says nothing.
+// what is left.
+//
+// An item the factory no longer advances is continuing nothing and says
+// nothing. A decision covers the item stopped for a person, but not one a
+// person stopped: that leaves no decision behind, clears the one it had, and
+// keeps every round — so the state is what says the work has ended.
 func factoryContinuing(i FactoryItem) (int, bool) {
-	if i.Decision != nil {
+	if i.Decision != nil || !factoryStateContinues(i.State) {
 		return 0, false
 	}
 	for n := len(i.Rounds) - 1; n >= 0; n-- {
@@ -151,6 +168,7 @@ func factoryHandBackWithoutProgress(prev FactoryRound, e FactoryEffect, outcome 
 	}
 	return true
 }
+
 // factoryWorker answers the newest worker of one role that the item can still
 // drive. A worker whose checkout has been retired is skipped: its agent record
 // is gone and its tree with it, so a step that resumes it would find nothing —

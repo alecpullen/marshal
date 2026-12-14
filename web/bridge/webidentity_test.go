@@ -198,8 +198,11 @@ func TestMCPNeverReadsTheProxyIdentityHeader(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204 (%s)", rec.Code, rec.Body)
 	}
-	if got.Kind == ActorPerson {
-		t.Errorf("actor on an /mcp request = %+v, want no person: /mcp reads no proxy header", got)
+	if _, ok := ActorFrom(req.Context()); ok {
+		t.Errorf("actor on an /mcp request = present, want none: /mcp reads no proxy header")
+	}
+	if got.Kind != "" {
+		t.Errorf("actor kind on an /mcp request = %q, want empty", got.Kind)
 	}
 	if sawHeader != "alice" {
 		t.Errorf("/mcp saw %s = %q, want it untouched", header, sawHeader)

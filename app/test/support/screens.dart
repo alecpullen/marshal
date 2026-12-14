@@ -3207,11 +3207,8 @@ final screens = <ScreenCase>[
     ready: () => _settings(section: 9, identity: _signedInAsAlice),
     states: {
       for (final kind in requiredStates)
-        kind: () => _settings(
-          section: 9,
-          state: kind,
-          identity: _signedInAsAlice,
-        ),
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _signedInAsAlice),
     },
   ),
   ScreenCase(
@@ -3219,11 +3216,8 @@ final screens = <ScreenCase>[
     ready: () => _settings(section: 9, identity: _noIdentityConfigured),
     states: {
       for (final kind in requiredStates)
-        kind: () => _settings(
-          section: 9,
-          state: kind,
-          identity: _noIdentityConfigured,
-        ),
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _noIdentityConfigured),
     },
   ),
   ScreenCase(
@@ -3231,11 +3225,8 @@ final screens = <ScreenCase>[
     ready: () => _settings(section: 9, identity: _identityNotTrusted),
     states: {
       for (final kind in requiredStates)
-        kind: () => _settings(
-          section: 9,
-          state: kind,
-          identity: _identityNotTrusted,
-        ),
+        kind: () =>
+            _settings(section: 9, state: kind, identity: _identityNotTrusted),
     },
   ),
   ScreenCase(

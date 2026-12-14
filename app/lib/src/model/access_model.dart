@@ -131,10 +131,15 @@ class AccessModel extends SectionModel<AccessRow> {
 
   /// What Access says about who you are (who-did-what D2): the person the proxy
   /// named, that the proxy does not say, or why the name it gives is not
-  /// believed.
+  /// believed. A caller on the daemon's socket is the owner by the kernel's
+  /// peer check, so the proxy's trust state says nothing about it and must not
+  /// be read as though it did.
   String? get identityWords {
     final id = _identity;
     if (id == null) return null;
+    if (id.actor.kind == 'owner') {
+      return "You are the daemon's owner";
+    }
     if (!id.configured) {
       return 'The proxy does not say who you are';
     }
@@ -167,8 +172,9 @@ class AccessModel extends SectionModel<AccessRow> {
     _links = await client.statusLinks();
     // Who you are is a nicety the section can lose: a daemon older than the
     // route answers 404, and Access still lists the links it always did
-    // (who-did-what D2). A read that fails for any other reason is not
-    // swallowed here — only this one line's absence is.
+    // (who-did-what D2). Losing this line is the only failure swallowed here:
+    // the links read above is unwrapped, so a section that cannot load still
+    // surfaces as a section failure.
     try {
       _identity = await client.identity();
     } on Object {

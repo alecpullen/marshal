@@ -64,6 +64,9 @@ func SaveProjectConfig(path string, cfg Config, layers Layers) error {
 	// skills.prefer_shared is user-global only: strip it before the layer
 	// diff so it is never emitted into the project file.
 	stripProjectSkillsPreference(&file, cfg)
+	// daemon.web_proxy_secret is a credential: strip it before the layer diff
+	// so it is never emitted into the project file.
+	stripProjectDaemonSecret(&file, cfg)
 	applyProjectLayer(&file, cfg, layers)
 
 	data, err := toml.Marshal(&file)
@@ -99,6 +102,31 @@ func stripProjectSkillsPreference(file *configFile, cfg Config) {
 	rest.PreferShared, def.PreferShared = nil, nil
 	if reflect.DeepEqual(rest, def) {
 		file.Skills = nil
+	}
+}
+
+// stripProjectDaemonSecret removes daemon.web_proxy_secret from a
+// project-file mirror. The proxy secret is a credential: it is what makes the
+// proxy's identity header trustworthy on a loopback listener, and a project
+// file is shared and often committed. Daemon settings are machine-local, so
+// the strip is unconditional — the layer diff alone cannot keep the key out
+// when the project file itself carries one. When the remaining daemon values
+// all equal their built-in defaults the whole section is dropped rather than
+// written with default-valued keys, matching stripProjectSkillsPreference;
+// cfg is the merged config, so a project setting that really is set keeps the
+// section.
+func stripProjectDaemonSecret(file *configFile, cfg Config) {
+	if file.Daemon == nil || file.Daemon.WebProxySecret == nil {
+		return
+	}
+	file.Daemon.WebProxySecret = nil
+	rest, def := cfg.Daemon, Default().Daemon
+	// Retired is derived by the merge, and the write path nils it before
+	// deciding whether the section differs from the default.
+	rest.Retired, def.Retired = nil, nil
+	rest.WebProxySecret = ""
+	if reflect.DeepEqual(rest, def) {
+		file.Daemon = nil
 	}
 }
 

@@ -350,6 +350,29 @@ String _titleOf(FloorOrderSummary order) {
   return title.isEmpty ? order.item.id : title;
 }
 
+/// Who has [order]'s next move, as a [FloorWaitGroup] (D2, D3): the grouping
+/// plan 3's rows use, for a surface that has the order but not its row — the
+/// item the Floor opened (D5).
+///
+/// [status] is the bridge's own answer when the caller has one; an order it
+/// says nothing about falls back to the thread's status and carries no age,
+/// as a row does. Null when the item belongs to no group at all (merged before
+/// today, or merged, closed or draft with nothing to show).
+FloorWaitGroup? floorWaitGroupOf(
+  FloorOrderSummary order, {
+  FactoryItemStatus? status,
+  required DateTime now,
+}) {
+  final merged = _isMerged(order.item);
+  final mergedAt = merged ? _mergedAt(order.item) : null;
+  return _waitGroupOf(
+    order,
+    status,
+    merged: merged,
+    mergedToday: merged && mergedAt != null && _isToday(mergedAt, now),
+  );
+}
+
 /// Who has [order]'s next move, as a group, or null when the list leaves it
 /// out.
 FloorWaitGroup? _waitGroupOf(
@@ -588,6 +611,11 @@ String _lower(String title) =>
     title.isEmpty ? title : title[0].toLowerCase() + title.substring(1);
 
 /// `"<programme> · <n of m> · #<pr>"`, parts left out when unknown.
+///
+/// A row draws it under its title and so does the item view's header, so the
+/// same item never names its programme two ways.
+String floorProgrammeLine(FloorOrderSummary order) => _programmeLine(order);
+
 String _programmeLine(FloorOrderSummary order) {
   final parts = <String>[];
   final submission = order.item.submission;

@@ -1,7 +1,8 @@
 import 'package:flutter/scheduler.dart';
 
+import 'dart:async';
+
 import '../../model/age.dart';
-import '../../model/dag_model.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/overview_model.dart' show HostCapacity;
@@ -9,9 +10,8 @@ import '../../model/rack_model.dart'
     show RackChildTint, RackSlot, parkedGroupKey, rackFolded, workerRackKey;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
-import '../../model/work_item_model.dart';
 import '../kit/kit.dart';
-import 'floor_inspector.dart';
+import 'floor_item_view.dart';
 import 'floor_list.dart';
 import 'floor_queue.dart';
 
@@ -34,7 +34,10 @@ class FloorScreen extends StatefulWidget {
     this.onOpenTranscript,
     this.onOpenSubagent,
     this.openChildren = const {},
-    this.inspectorBuilder,
+    this.itemBuilder,
+    this.pinned = false,
+    this.onPinned,
+    this.onCloseOrder,
     this.showQueue = false,
     this.groups = const <FloorListGroup>[],
     this.grouping = FloorGrouping.waitingOn,
@@ -83,8 +86,22 @@ class FloorScreen extends StatefulWidget {
   /// buttons.
   final void Function(String host, String agentId, int subagentId)?
   onOpenSubagent;
-  final Widget Function(FloorOrderSummary order, FloorDagNode node)?
-  inspectorBuilder;
+
+  /// Builds one item's view (floor-attention D5, D6). The screen decides where
+  /// the item opens — a modal, a pinned panel or the phone's sheet — and the
+  /// host supplies the store and the commands.
+  final FloorItemWidgetBuilder? itemBuilder;
+
+  /// Whether the item is pinned to the side (D6), as the person last chose. It
+  /// is not offered below `Layout.medium`, where a narrower Floor has no side
+  /// to pin to, so a pinned preference opens as a modal there.
+  final bool pinned;
+
+  /// Keeps the person's pinning choice.
+  final ValueChanged<bool>? onPinned;
+
+  /// Clears the Floor's selection: the sheet closed, or the panel's own Close.
+  final VoidCallback? onCloseOrder;
 
   /// Whether the screen opens on the queue rather than the list.
   final bool showQueue;
@@ -185,6 +202,12 @@ class _FloorScreenState extends State<FloorScreen> {
     _FloorView(widget.model, widget.now),
   );
   bool _viewUpdateQueued = false;
+
+  /// Whether the item's sheet is open, and which item it is showing: a need
+  /// swaps the sheet to another item without closing it (D5), so the sheet
+  /// reads its target here rather than from what was tapped.
+  bool _sheetOpen = false;
+  (String, String)? _sheetTarget;
 
   @override
   void didUpdateWidget(FloorScreen oldWidget) {
@@ -441,12 +464,15 @@ class _FloorScreenState extends State<FloorScreen> {
                       ));
 
           final selectedOrder = model.selectedOrder;
-          final selectedNode = model.selectedNode;
-          final showDockedInspector =
+          // The item is pinned to the side (D6) only where there is a side to
+          // pin to: at `Layout.medium` and up, in the List view, on a Floor
+          // that was given something to build the item with.
+          final showPinnedPanel =
               isWide &&
               !_queue &&
+              widget.pinned &&
               selectedOrder != null &&
-              selectedNode != null;
+              widget.itemBuilder != null;
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -477,7 +503,7 @@ class _FloorScreenState extends State<FloorScreen> {
                   ),
                 ),
               Expanded(
-                child: showDockedInspector
+                child: showPinnedPanel
                     ? Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -485,7 +511,7 @@ class _FloorScreenState extends State<FloorScreen> {
                           const Hairline.vertical(),
                           SizedBox(
                             width: Layout.inspectorFloor,
-                            child: _buildInspector(selectedOrder, selectedNode),
+                            child: _pinnedPanel(selectedOrder),
                           ),
                         ],
                       )
@@ -945,15 +971,26 @@ class _FloorScreenState extends State<FloorScreen> {
     required Set<String> folded,
     required List<FloorListGroup> groups,
   }) {
-    final openSheet = !isWide;
+    // The item opens as a modal unless it is pinned and the window is wide
+    // enough to have a side to pin to (D5, D6). Below `Layout.medium` a pinned
+    // preference opens as a modal too, because there is no side.
+    final openSheet = !(widget.pinned && isWide);
     return FloorList(
       groups: groups,
       grouping: widget.grouping,
       folded: folded,
-      onOpen: (row) => _selectOrder(row.order, openSheet: openSheet),
+      onOpen: (row) => _selectOrder(
+        row.order,
+        openSheet: openSheet,
+        scrollToAsk: true,
+      ),
       // The row's one action opens the item at its ask; it never answers from
       // the row (D3: the AskCard stays the only way an ask is shown).
-      onAct: (row) => _selectOrder(row.order, openSheet: openSheet),
+      onAct: (row) => _selectOrder(
+        row.order,
+        openSheet: openSheet,
+        scrollToAsk: true,
+      ),
       onGrouping: widget.onGrouping ?? (_) {},
       onToggleGroup: (key) => _toggleGroup(key, folded),
       // A floor showing more than one host names each row's, so two daemons
@@ -991,17 +1028,6 @@ class _FloorScreenState extends State<FloorScreen> {
     onOpenOrder: widget.onSelectOrder,
     onShowBays: () => setState(() => _queue = false),
   );
-
-  /// Selects [order]. Where the inspector is not docked (medium and narrow,
-  /// factory-floor.md §7, A4) it also opens in a sheet on the order's current
-  /// stage, so a phone reaches the order's asks in one tap.
-  void _selectOrder(FloorOrderSummary order, {required bool openSheet}) {
-    widget.onSelectOrder?.call(order.host, order.item.id);
-    if (!openSheet) return;
-    final node = currentStageNode(order);
-    if (node == null) return;
-    _openInspectorSheet(context, order, node);
-  }
 
   /// The worker rack, kept to a share of the floor: a worker's open children
   /// list scrolls inside the strip rather than pushing the lanes off the
@@ -1136,26 +1162,169 @@ class _FloorScreenState extends State<FloorScreen> {
     RackChildTint.muted => RackChildTone.muted,
   };
 
-  Widget _buildInspector(
-    FloorOrderSummary order,
-    FloorDagNode node, {
-    DateTime? now,
+  /// Selects [order], and opens it where it is not already a pinned panel
+  /// (D5, D6). [scrollToAsk] opens it at its ask, which is what a row's action
+  /// button promises (D3).
+  void _selectOrder(
+    FloorOrderSummary order, {
+    required bool openSheet,
+    bool scrollToAsk = false,
   }) {
-    final builder = widget.inspectorBuilder;
-    if (builder != null) return builder(order, node);
-    final transcriptId = (node.agentId != null && node.agentId!.isNotEmpty)
-        ? node.agentId!
-        : order.item.id;
-    return FloorInspector(
-      order: order,
-      node: node,
-      now: now ?? widget.now,
-      itemView: WorkItemView.of(order.host, order.item, held: order.held),
-      onAttachTui: widget.onAttachTui,
-      onOpenTranscript: widget.onOpenTranscript != null
-          ? () => widget.onOpenTranscript!(order.host, transcriptId)
-          : null,
+    widget.onSelectOrder?.call(order.host, order.item.id);
+    if (!openSheet || widget.itemBuilder == null) return;
+    unawaited(_openItemSheet(order, scrollToAsk: scrollToAsk));
+  }
+
+  /// The item as a panel beside the list (D6): the same content as the modal,
+  /// in one column, at the width the inspector took.
+  Widget _pinnedPanel(FloorOrderSummary order) {
+    final builder = widget.itemBuilder;
+    if (builder == null) return const SizedBox.shrink();
+    return SingleChildScrollView(
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s16),
+        child: builder(
+          order,
+          status: _groupOf(order),
+          pinned: true,
+          twoColumns: false,
+          scrollToAsk: false,
+          showTitle: true,
+          onOpenItem: _openItemFromItem,
+          // Pop out returns the item to a modal, which the screen opens for
+          // the selection it keeps.
+          onTogglePin: () => widget.onPinned?.call(false),
+          onClose: () => widget.onCloseOrder?.call(),
+        ),
+      ),
     );
+  }
+
+  /// Opens another item in the same surface (D5's needs and needed by): the
+  /// selection moves, and the panel or the sheet follows it.
+  void _openItemFromItem(String host, String id) {
+    widget.onSelectOrder?.call(host, id);
+    _sheetTarget = (host, id);
+  }
+
+  /// Who has [order]'s next move, as plan 3's rows worked it out, so the item
+  /// says the same thing its row does.
+  FloorWaitGroup _groupOf(FloorOrderSummary order) {
+    for (final group in widget.groups) {
+      for (final row in group.rows) {
+        if (row.order.host == order.host &&
+            row.order.item.id == order.item.id) {
+          return row.group;
+        }
+      }
+    }
+    return floorWaitGroupOf(order, now: widget.now) ?? FloorWaitGroup.queued;
+  }
+
+  /// Opens the item as a modal at `Layout.medium` and up, and as the phone's
+  /// full-height sheet below `Layout.narrow` (D5, D10).
+  ///
+  /// The sheet is live — `Sheet.showLive` — because an item holds state a
+  /// store changes: answering an ask, a worker moving, the item closing. It
+  /// reads the item by id from the floor as that floor is now, so what happens
+  /// to the item after the person opened it shows in the sheet they are
+  /// looking at.
+  Future<void> _openItemSheet(
+    FloorOrderSummary order, {
+    bool scrollToAsk = false,
+  }) async {
+    if (_sheetOpen) return;
+    _sheetOpen = true;
+    _sheetTarget = (order.host, order.item.id);
+    final code = order.code;
+    final host = order.host;
+    final id = order.item.id;
+    // Pinning from the sheet keeps the item: it is a panel now, so the sheet
+    // closing is not the person closing the item.
+    var pinned = false;
+    await Sheet.showLive<void>(
+      context,
+      listenable: _view,
+      build: (context) => _itemSheet(
+        host: host,
+        id: id,
+        code: code,
+        scrollToAsk: scrollToAsk,
+        onPinned: () => pinned = true,
+      ),
+    );
+    _sheetOpen = false;
+    _sheetTarget = null;
+    if (!mounted || pinned) return;
+    widget.onCloseOrder?.call();
+  }
+
+  /// The sheet's content: the item view, or — once the item has left the floor
+  /// — what became of it and the way out.
+  Sheet _itemSheet({
+    required String host,
+    required String id,
+    required String code,
+    required bool scrollToAsk,
+    required VoidCallback onPinned,
+  }) {
+    final view = _view.value;
+    final target = _sheetTarget ?? (host, id);
+    final order = _orderIn(view.model, target.$1, target.$2);
+    if (order == null) {
+      return Sheet(
+        title: code,
+        child: Padding(
+          padding: const EdgeInsets.all(Space.s16),
+          child: StateMessage.empty(
+            message: departureWords(
+              code,
+              view.model.departed[target],
+            ),
+            action: StateAction('Close', onTap: () => Navigator.of(context).pop()),
+          ),
+        ),
+      );
+    }
+    final width = MediaQuery.sizeOf(context).width;
+    // The pin is offered only where there is a side to pin to (D6). It sits
+    // beside the sheet's own Close, which is what D5's header asks for.
+    final canPin = width >= Layout.medium;
+    final title = order.item.title.trim().isEmpty
+        ? order.code
+        : order.item.title.trim();
+    return Sheet(
+      title: title,
+      fullHeightNarrow: true,
+      headerTrailing: canPin
+          ? FloorPinButton(
+              pinned: false,
+              onTap: () {
+                onPinned();
+                widget.onPinned?.call(true);
+                Navigator.of(context).pop();
+              },
+            )
+          : null,
+      child: widget.itemBuilder!(
+        order,
+        status: _groupOf(order),
+        pinned: false,
+        twoColumns: canPin,
+        scrollToAsk: scrollToAsk,
+        showTitle: false,
+        onOpenItem: _openItemFromItem,
+        onTogglePin: null,
+        onClose: null,
+      ),
+    );
+  }
+
+  static FloorOrderSummary? _orderIn(FloorModel model, String host, String id) {
+    for (final order in model.allOrders) {
+      if (order.host == host && order.item.id == id) return order;
+    }
+    return null;
   }
 
   /// A filled lane's tap: the order it holds, as a card's tap selects it.
@@ -1172,56 +1341,6 @@ class _FloorScreenState extends State<FloorScreen> {
       }
     }
     widget.onSelectOrder?.call(lane.host, lane.itemID!);
-  }
-
-  void _openInspectorSheet(
-    BuildContext context,
-    FloorOrderSummary order,
-    FloorDagNode node,
-  ) {
-    // The inspector's header names the order's title, so the sheet carries
-    // only its code rather than saying the title twice. Its body follows the
-    // floor: the order is read again by id each time the floor changes, so a
-    // press that changes the order shows in the sheet it was pressed in.
-    final host = order.host;
-    final id = order.item.id;
-    final code = order.code;
-    Sheet.show<void>(
-      context,
-      Sheet(
-        title: code,
-        child: ValueListenableBuilder<_FloorView>(
-          valueListenable: _view,
-          builder: (context, view, _) =>
-              _sheetBody(context, view, host, id, code),
-        ),
-      ),
-    );
-  }
-
-  /// The sheet's content for the order [host]/[id] as [view] holds it: the
-  /// inspector on the order's current stage, or, once the order has left the
-  /// floor, what became of it and the way out.
-  Widget _sheetBody(
-    BuildContext context,
-    _FloorView view,
-    String host,
-    String id,
-    String code,
-  ) {
-    for (final order in view.model.allOrders) {
-      if (order.host != host || order.item.id != id) continue;
-      final node = currentStageNode(order);
-      if (node != null) return _buildInspector(order, node, now: view.now);
-      break;
-    }
-    return Padding(
-      padding: const EdgeInsets.all(Space.s16),
-      child: StateMessage.empty(
-        message: departureWords(code, view.model.departed[(host, id)]),
-        action: StateAction('Close', onTap: () => Navigator.of(context).pop()),
-      ),
-    );
   }
 }
 

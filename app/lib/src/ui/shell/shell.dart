@@ -7,7 +7,6 @@ import 'package:flutter/services.dart'
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
-import '../../model/dag_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_store.dart';
 import '../../model/floor_list_model.dart';
@@ -58,7 +57,7 @@ import '../../model/work_item_model.dart'
         steerWorker,
         threadOfItem,
         workerStateOf;
-import '../floor/floor_inspector.dart';
+import '../floor/floor_item_view.dart';
 import '../floor/floor_screen.dart';
 import '../floor/parked_transcript_body.dart';
 import '../floor/transcript_modal.dart';
@@ -1206,6 +1205,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   Map<String, bool> _readFloorFolded() =>
       floorFoldedOf(widget.readPreference?.call(floorFoldedPreference));
+
+  /// Whether a work item is pinned to the side (floor-attention D6), as this
+  /// device last chose. It is not offered below `Layout.medium`, where the
+  /// Floor has no side to pin to, so a pinned preference opens as a modal
+  /// there and becomes a panel again when the window widens.
+  late bool _floorPinned =
+      widget.readPreference?.call(floorPinnedPreference) == 'true';
 
   /// The host scope the shell's switcher names, or null for every host: what
   /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
@@ -3087,45 +3093,80 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             subagentId: subagentId,
           ),
         ),
-        inspectorBuilder: (order, node) => _FloorInspectorHost(
-          key: ValueKey(
-            'floor-inspector/${order.host}/${order.item.id}/${node.id}',
-          ),
-          order: order,
-          node: node,
-          now: store.now,
-          factory: widget.factory,
-          inbox: widget.inbox,
-          // The queue is read again once a worker's request is answered: its
-          // `ask` is the bridge's answer about the fleet, which no stream
-          // carries to it.
-          onWorkerAsked: () => unawaited(queue?.refresh() ?? Future.value()),
-          readModels: () => retryModelChoices(widget.inbox.client(order.host)),
-          steerWorker: (sessionId, text) =>
-              steerWorker(widget.inbox.client(order.host), sessionId, text),
-          onAttachTui: _copyTuiCommand,
-          onOpenTranscript: () {
-            final id = (node.agentId != null && node.agentId!.isNotEmpty)
-                ? node.agentId!
-                : order.item.id;
-            final orderTitle = order.item.title.trim().isEmpty
-                ? order.code
-                : order.item.title.trim();
-            unawaited(
-              _openFloorTranscriptModal(
-                context,
-                navigation,
-                host: order.host,
-                id: id,
-                title: '${node.title} · $orderTitle',
-                subtitle: node.workerLabel.isNotEmpty
-                    ? '${order.host} · ${node.workerLabel}'
-                    : '${order.host} · ${order.code} · ${node.badge}',
-                status: node.status,
+        // The one item surface (floor-attention D5, D6): the same content as a
+        // modal, as a pinned panel and as the phone's sheet. The host builds
+        // it, because the store and the commands are the shell's; the screen
+        // decides where it opens.
+        itemBuilder:
+            (
+              order, {
+              required status,
+              required pinned,
+              required twoColumns,
+              required scrollToAsk,
+              required showTitle,
+              required onOpenItem,
+              onTogglePin,
+              onClose,
+            }) => _FloorItemHost(
+              key: ValueKey('floor-item/${order.host}/${order.item.id}'),
+              order: order,
+              status: status,
+              now: store.now,
+              pinned: pinned,
+              twoColumns: twoColumns,
+              scrollToAsk: scrollToAsk,
+              showTitle: showTitle,
+              onOpenItem: onOpenItem,
+              onTogglePin: onTogglePin,
+              onClose: onClose,
+              factory: widget.factory,
+              inbox: widget.inbox,
+              // The queue is read again once a worker's request is answered: its
+              // `ask` is the bridge's answer about the fleet, which no stream
+              // carries to it.
+              onWorkerAsked: () =>
+                  unawaited(queue?.refresh() ?? Future.value()),
+              readModels: () => retryModelChoices(widget.inbox.client(order.host)),
+              steerWorker: (sessionId, text) =>
+                  steerWorker(widget.inbox.client(order.host), sessionId, text),
+              onAttachTui: _copyTuiCommand,
+              onOpenTranscript: () {
+                final worker = order.item.workers.isEmpty
+                    ? null
+                    : order.item.workers.first;
+                final id = worker == null || worker.agentID.trim().isEmpty
+                    ? order.item.id
+                    : worker.agentID;
+                final orderTitle = order.item.title.trim().isEmpty
+                    ? order.code
+                    : order.item.title.trim();
+                unawaited(
+                  _openFloorTranscriptModal(
+                    context,
+                    navigation,
+                    host: order.host,
+                    id: id,
+                    title: orderTitle,
+                    subtitle: '${order.host} · ${order.code}',
+                  ),
+                );
+              },
+              // The full page keeps the tabs the item's own screen draws: the
+              // plan, the specification, the settings and the diff (D5).
+              onOpenFullPage: () => navigation.go(
+                Place(PlaceKind.thread, host: order.host, id: order.item.id),
               ),
-            );
-          },
-        ),
+            ),
+        pinned: _floorPinned,
+        onPinned: (pinned) {
+          setState(() => _floorPinned = pinned);
+          widget.writePreference?.call(
+            floorPinnedPreference,
+            pinned ? 'true' : 'false',
+          );
+        },
+        onCloseOrder: () => setState(() => _floorItemId = null),
       );
     }
 
@@ -5235,12 +5276,19 @@ class _RunPlaceState extends State<_RunPlace> {
       RunScreen(model: _model, now: widget.now);
 }
 
-class _FloorInspectorHost extends StatefulWidget {
-  const _FloorInspectorHost({
+class _FloorItemHost extends StatefulWidget {
+  const _FloorItemHost({
     super.key,
     required this.order,
-    required this.node,
+    required this.status,
     required this.now,
+    required this.pinned,
+    required this.twoColumns,
+    required this.scrollToAsk,
+    required this.showTitle,
+    this.onOpenItem,
+    this.onTogglePin,
+    this.onClose,
     this.factory,
     this.inbox,
     this.onWorkerAsked,
@@ -5248,11 +5296,26 @@ class _FloorInspectorHost extends StatefulWidget {
     required this.steerWorker,
     required this.onAttachTui,
     required this.onOpenTranscript,
+    required this.onOpenFullPage,
   });
 
   final FloorOrderSummary order;
-  final FloorDagNode node;
+
+  /// Who has the item's next move, as the Floor's list worked it out.
+  final FloorWaitGroup status;
   final DateTime now;
+
+  /// How the Floor is showing it: pinned to the side, in two columns, opened at
+  /// its ask, with its title in the sheet's row rather than its own header.
+  final bool pinned;
+  final bool twoColumns;
+  final bool scrollToAsk;
+  final bool showTitle;
+
+  /// Opens another item in the same view: a need or a dependent.
+  final void Function(String host, String id)? onOpenItem;
+  final VoidCallback? onTogglePin;
+  final VoidCallback? onClose;
   final FactoryStore? factory;
 
   /// The inbox a worker's request is answered through, as an agent's is.
@@ -5266,11 +5329,15 @@ class _FloorInspectorHost extends StatefulWidget {
   final void Function(String command) onAttachTui;
   final VoidCallback onOpenTranscript;
 
+  /// Opens the full work item page, which keeps the plan, specification,
+  /// settings and diff tabs the item's own screen draws (D5).
+  final VoidCallback onOpenFullPage;
+
   @override
-  State<_FloorInspectorHost> createState() => _FloorInspectorHostState();
+  State<_FloorItemHost> createState() => _FloorItemHostState();
 }
 
-class _FloorInspectorHostState extends State<_FloorInspectorHost> {
+class _FloorItemHostState extends State<_FloorItemHost> {
   String? _error;
   List<ModelChoice> _models = const [];
 
@@ -5290,7 +5357,7 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
   }
 
   @override
-  void didUpdateWidget(_FloorInspectorHost oldWidget) {
+  void didUpdateWidget(_FloorItemHost oldWidget) {
     super.didUpdateWidget(oldWidget);
     final was = (oldWidget.order.host, oldWidget.order.item.id);
     final now = (widget.order.host, widget.order.item.id);
@@ -5342,20 +5409,6 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
     model.dispose();
   }
 
-  String? _steerSessionId(WorkItemView view) {
-    final agentId = widget.node.agentId?.trim() ?? '';
-    if (agentId.isNotEmpty) {
-      for (final w in widget.order.item.workers) {
-        if (w.agentID == agentId || w.sessionID == agentId) {
-          return w.sessionID.isNotEmpty ? w.sessionID : w.agentID;
-        }
-      }
-      return agentId;
-    }
-    if (view.workerID.isNotEmpty) return view.workerID;
-    return null;
-  }
-
   @override
   Widget build(BuildContext context) {
     final order = widget.order;
@@ -5370,7 +5423,6 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       // (factory-legibility D1, D3).
       status: store?.statusOf(host, item.id),
     );
-    final steerId = _steerSessionId(view);
     final inbox = widget.inbox;
     final workerAsk = order.workerAsk;
     // The request's card follows the inbox, which keeps its sending and its
@@ -5384,14 +5436,13 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
               .map((w) => w.sessionID)
               .firstWhere((id) => id.isNotEmpty, orElse: () => '');
     if (inbox == null || workerAsk == null || sessionId.isEmpty) {
-      return _inspector(context, view, steerId, null);
+      return _inspector(context, view, null);
     }
     return ListenableBuilder(
       listenable: inbox,
       builder: (context, _) => _inspector(
         context,
         view,
-        steerId,
         inbox.workerAskFor(host, workerAsk, sessionId: sessionId),
       ),
     );
@@ -5400,7 +5451,6 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
   Widget _inspector(
     BuildContext context,
     WorkItemView view,
-    String? steerId,
     inbox.Ask? workerAsk,
   ) {
     final order = widget.order;
@@ -5408,13 +5458,34 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
     final item = order.item;
     final store = widget.factory;
     final inbox = widget.inbox;
-    return FloorInspector(
+    // The item's worker, for the transcript and the TUI handoff: the item's own
+    // record names it, and a view that names none falls back to no control
+    // rather than to an item id that is not a session.
+    final worker = item.workers.isEmpty ? null : item.workers.first;
+    final attachId = worker == null
+        ? ''
+        : (worker.agentID.trim().isEmpty
+              ? worker.sessionID.trim()
+              : worker.agentID.trim());
+    final attachCommand = attachId.isEmpty
+        ? null
+        : tuiAttachCommand(agentId: attachId, host: host);
+    return FloorItemView(
       order: order,
-      node: widget.node,
+      status: widget.status,
       now: widget.now,
+      pinned: widget.pinned,
+      twoColumns: widget.twoColumns,
+      scrollToAsk: widget.scrollToAsk,
+      showTitle: widget.showTitle,
       itemView: view,
       models: _models,
       workerAsk: workerAsk,
+      workerAskRole: order.workerAsk?.role ?? '',
+      attachCommand: attachCommand,
+      onOpenItem: widget.onOpenItem,
+      onTogglePin: widget.onTogglePin,
+      onClose: widget.onClose,
       onAnswerWorkerAsk: inbox == null
           ? null
           : (ask, action, {reply, answers}) {
@@ -5428,6 +5499,7 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       outcome: store?.outcomeOf(host, item.id),
       onAttachTui: widget.onAttachTui,
       onOpenTranscript: widget.onOpenTranscript,
+      onOpenFullPage: widget.onOpenFullPage,
       onApprove: store == null
           ? null
           : () => _command(() => store.approve(host, item.id)),
@@ -5493,9 +5565,6 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       onProposeChange: store == null
           ? null
           : () => unawaited(_propose(context, host, view)),
-      onSteerPlanner: steerId == null
-          ? null
-          : (text) => widget.steerWorker(steerId, text),
     );
   }
 }

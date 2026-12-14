@@ -52,6 +52,25 @@ class FloorItemTimeline {
 /// The stages a floor item's strip draws, in the assembly line's order.
 const _stageLabels = ['Plan', 'Implement', 'Checks', 'Review', 'Ready'];
 
+/// Builds one item's view for the Floor, told how it is being shown
+/// (floor-attention D5, D6).
+///
+/// The screen decides *where* an item opens — a modal, a pinned panel or the
+/// phone's sheet — and the host supplies the store and the commands, so the
+/// view itself takes no width decision and reaches for no model.
+typedef FloorItemWidgetBuilder =
+    Widget Function(
+      FloorOrderSummary order, {
+      required FloorWaitGroup status,
+      required bool pinned,
+      required bool twoColumns,
+      required bool scrollToAsk,
+      required bool showTitle,
+      required void Function(String host, String id)? onOpenItem,
+      VoidCallback? onTogglePin,
+      VoidCallback? onClose,
+    });
+
 /// One work item, drawn in the order floor-attention D5 sets: the ask first,
 /// then the stage, Now, the actions, the timeline, its needs and the latest
 /// activity.
@@ -65,11 +84,12 @@ class FloorItemView extends StatefulWidget {
   const FloorItemView({
     super.key,
     required this.order,
-    required this.group,
+    required this.status,
     required this.now,
     required this.pinned,
     this.onTogglePin,
     this.onClose,
+    this.showTitle = true,
     this.twoColumns = false,
     this.scrollToAsk = false,
     this.timeline,
@@ -108,7 +128,11 @@ class FloorItemView extends StatefulWidget {
   /// Who has the item's next move, as plan 3's row worked it out: the header's
   /// status word and its colour come from here, never from the thread's own
   /// status.
-  final FloorWaitGroup group;
+  final FloorWaitGroup status;
+
+  /// Whether the header draws the item's title. A sheet passes false, because
+  /// its own title is the item's title and the item would say it twice.
+  final bool showTitle;
 
   /// What a relative age is measured against.
   final DateTime now;
@@ -281,21 +305,84 @@ class _FloorItemViewState extends State<FloorItemView> {
   /// which is the sheet's case: its Close sits in its title and its pin beside
   /// it.
   List<Widget> _headerBlock(BuildContext context) {
+    final e = Ember.of(context);
     final pin = widget.onTogglePin;
     final close = widget.onClose;
-    if (pin == null && close == null) return const [];
+    final status = waitStatus(widget.status);
+    final programme = floorProgrammeLine(widget.order);
+    final title = widget.order.item.title.trim().isEmpty
+        ? widget.order.code
+        : widget.order.item.title.trim();
     return [
+      // D5's header: the status word in its colour, the title, and the
+      // programme line under it. In a sheet the title is the sheet's own, so
+      // [showTitle] leaves it out here rather than saying it twice.
       Row(
-        mainAxisAlignment: MainAxisAlignment.end,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          if (pin != null) FloorPinButton(pinned: widget.pinned, onTap: pin),
-          if (pin != null && close != null) const SizedBox(width: Space.s8),
-          if (close != null)
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Dot(status, tooltip: status.word),
+                    const SizedBox(width: Space.s6),
+                    Expanded(
+                      child: Text(
+                        status.word,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: e.small.tint(_statusColour(e, widget.status)),
+                      ),
+                    ),
+                  ],
+                ),
+                if (widget.showTitle && title.isNotEmpty) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.strong,
+                  ),
+                ],
+                if (programme.isNotEmpty) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    programme,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.small.tint(e.faint),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (pin != null) ...[
+            const SizedBox(width: Space.s8),
+            FloorPinButton(pinned: widget.pinned, onTap: pin),
+          ],
+          if (close != null) ...[
+            const SizedBox(width: Space.s8),
             IconBtn(Glyphs.xmark, tooltip: 'Close', onTap: close),
+          ],
         ],
       ),
     ];
   }
+
+  /// The colour of the waiting party's word: the same one its dot takes, so a
+  /// row and the item it opens say who has the next move the same way.
+  static Color _statusColour(Ember e, FloorWaitGroup group) => switch (group) {
+    FloorWaitGroup.you => e.warn,
+    FloorWaitGroup.working => e.active,
+    FloorWaitGroup.ready ||
+    FloorWaitGroup.checks ||
+    FloorWaitGroup.queued ||
+    FloorWaitGroup.merged => e.muted,
+  };
 
   /// The ask, when there is one, then anything else the item stops on (D5's
   /// first body item). It is the same `ItemAsks` the work item page draws, so
@@ -382,7 +469,7 @@ class _FloorItemViewState extends State<FloorItemView> {
       StageStrip(
         labels: _stageLabels,
         current: widget.order.stage.index,
-        status: waitStatus(widget.group),
+        status: waitStatus(widget.status),
         endWord: view?.endWord,
       ),
       const SizedBox(height: Space.s16),

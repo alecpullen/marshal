@@ -6,6 +6,7 @@ import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -319,7 +320,7 @@ void main() {
   );
 
   testWidgets(
-    'tapping an order card at 800px selects it and opens the inspector Sheet',
+    'tapping an order card at 800px selects it and opens the item as a modal',
     (tester) async {
       final floor = sampleFloor();
       (String, String)? selected;
@@ -331,6 +332,7 @@ void main() {
           now: now,
           onSelectOrder: (host, id) => selected = (host, id),
           onAttachTui: (_) {},
+          itemBuilder: floorItemBuilder(now: now),
         ),
         width: 800,
         height: 900,
@@ -347,6 +349,7 @@ void main() {
 
       expect(selected, ('studio-box', 'wo-plan'));
       expect(find.byType(Sheet), findsOneWidget);
+      expect(find.byType(FloorItemView), findsOneWidget);
     },
   );
 
@@ -364,6 +367,7 @@ void main() {
           foldOverrides: const {'queued': false, 'merged': false},
           onSelectOrder: (_, _) {},
           onAttachTui: (_) {},
+          itemBuilder: floorItemBuilder(now: now),
         ),
         width: 390,
         height: 844,
@@ -380,6 +384,12 @@ void main() {
 
       expect(find.byType(Sheet), findsOneWidget);
       expect(find.byType(StageStrip), findsWidgets);
+      // The phone's sheet fills the height under the safe area (task 1, D10).
+      final sheet = tester.getRect(find.byType(Sheet));
+      expect(sheet.top, closeTo(Space.s32, 2));
+      expect(sheet.bottom, closeTo(844, 2));
+      // Below Layout.medium there is no side to pin to (D6).
+      expect(find.byType(FloorPinButton), findsNothing);
     },
   );
 
@@ -1267,6 +1277,10 @@ void main() {
         ),
         now: now,
         onNewWorkOrder: () {},
+        // The item is the pinned panel, which is where the held step's word
+        // is drawn now (floor-attention D5, D6).
+        pinned: true,
+        itemBuilder: floorItemBuilder(now: now),
       ),
       width: 1440,
       height: 900,

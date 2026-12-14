@@ -86,7 +86,7 @@ void main() {
     final target = all.firstWhere((each) => each.id == id);
     return FloorItemView(
       order: orderOf(all, id),
-      group: FloorWaitGroup.you,
+      status: FloorWaitGroup.you,
       now: now,
       pinned: false,
       twoColumns: twoColumns,

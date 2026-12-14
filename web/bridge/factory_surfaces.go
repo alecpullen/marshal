@@ -58,15 +58,22 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	"discard": {Tool: factoryToolDiscard},
 
 	// The run controls, all through factory_act: retry, stop, drop a need,
-	// adopt a head, reconcile, recover (design D4). What an item admits now is
-	// its status's `actions`, so one tool with one action argument is the whole
-	// surface.
-	"retry":      {Tool: factoryToolAct},
-	"stop":       {Tool: factoryToolAct},
-	"drop_need":  {Tool: factoryToolAct},
-	"adopt_head": {Tool: factoryToolAct},
-	"reconcile":  {Tool: factoryToolAct},
-	"recover":    {Tool: factoryToolAct},
+	// adopt a head, reconcile, recover, answer a continued run's delivery
+	// decision, and stop a stuck worker's runtime (design D4). What an item
+	// admits now is its status's `actions`, so one tool with one action
+	// argument is the whole surface. The set is factoryRunControls', which is
+	// also that tool's own `action` enum, so the two cannot disagree about how
+	// many controls there are. The last two arrived with the commands
+	// themselves (#416, #421) and this record was not brought with them, which
+	// is the drift TestEveryCommandKindHasASurface exists to catch.
+	"retry":           {Tool: factoryToolAct},
+	"stop":            {Tool: factoryToolAct},
+	"drop_need":       {Tool: factoryToolAct},
+	"adopt_head":      {Tool: factoryToolAct},
+	"delivery_choice": {Tool: factoryToolAct},
+	"reconcile":       {Tool: factoryToolAct},
+	"recover":         {Tool: factoryToolAct},
+	"stop_worker":     {Tool: factoryToolAct},
 
 	// The queue's order and its edges. Two commands a person makes about how
 	// work is ordered, each with the tool named for it.

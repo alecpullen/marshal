@@ -73,7 +73,10 @@ class FloorInspector extends StatefulWidget {
   final Future<void> Function(RecoveryChoice choice)? onRetryWork;
   final Future<void> Function({bool stopped})? onReconcile;
   final Future<void> Function()? onComplete;
-  final Future<void> Function()? onMergeAndComplete;
+
+  /// Merges the reviewed pull request and completes the item, carrying the run
+  /// choice the person picked while the run is active.
+  final Future<void> Function(String runChoice)? onMergeAndComplete;
   final Future<void> Function()? onReopen;
   final VoidCallback? onProposeChange;
   final Future<void> Function(String text)? onSteerPlanner;

@@ -13,6 +13,7 @@ import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/factory/adopt_head_sheet.dart';
 import 'package:marshal_app/src/ui/factory/delivery_choice_sheet.dart';
 import 'package:marshal_app/src/ui/factory/item_asks.dart';
+import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/pulls_tab.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart';
 import 'package:marshal_app/src/ui/factory/revision_sheet.dart';
@@ -165,7 +166,11 @@ void main() {
     await store.stopItem('local', subject.id);
     expect(lastCommand(started.fixture)['kind'], 'stop');
 
-    await store.mergeAndComplete('local', subject.id);
+    await store.mergeAndComplete(
+      'local',
+      subject.id,
+      runChoice: mergeRunContinue,
+    );
     body = lastCommand(started.fixture);
     expect(body['kind'], 'merge_and_complete');
     final completion = body['completion'] as Map<String, dynamic>;
@@ -183,6 +188,54 @@ void main() {
       completion['runChoice'],
       'continue',
       reason: 'the item\u2019s run is active, so the bridge demands a choice',
+    );
+  });
+
+  test('a merge of an active run names no choice until the person picks one '
+      'and posts nothing', () async {
+    final subject = item(
+      state: 'ready',
+      prs: [factoryPR()],
+      workers: [factoryWorker()],
+      effects: [factoryEffect('implement')],
+    );
+    final started = await start(subject);
+
+    expect(
+      () => started.store.mergeAndComplete('local', subject.id),
+      throwsA(isA<StateError>()),
+      reason: 'the run is working, and nothing was said about it',
+    );
+    expect(
+      started.fixture.requests('local').where((r) => r.method == 'POST'),
+      isEmpty,
+      reason: 'the bridge answers an undecided run with 409, so nothing is sent',
+    );
+  });
+
+  test('a merge with no run in flight names no run choice', () async {
+    // The December 14 shape: the reviewed item's workers are parked and its
+    // only open steps are park and set_ready, so the merge is not asked to
+    // decide about a run and sends no choice (factory reliability, finding 3).
+    final subject = item(
+      state: 'ready',
+      prs: [factoryPR()],
+      workers: [factoryWorker(parked: true)],
+      effects: [
+        factoryEffect('park', status: 'prepared'),
+        factoryEffect('set_ready', status: 'prepared'),
+      ],
+    );
+    final started = await start(subject);
+
+    await started.store.mergeAndComplete('local', subject.id);
+
+    final completion =
+        lastCommand(started.fixture)['completion'] as Map<String, dynamic>;
+    expect(
+      completion.containsKey('runChoice'),
+      isFalse,
+      reason: 'no run is in a turn, so there is nothing to decide about',
     );
   });
 
@@ -1075,7 +1128,7 @@ void main() {
         ),
         now: now,
         onComplete: () async => calls.add('complete'),
-        onMergeAndComplete: () async => calls.add('merge'),
+        onMergeAndComplete: (runChoice) async => calls.add('merge'),
         onReopen: () async => calls.add('reopen'),
       ),
       width: 1000,
@@ -1089,6 +1142,146 @@ void main() {
     expect(calls, ['merge']);
   });
 
+  testWidgets('a merge of an active run asks, stopping first, and sends the '
+      'answer the person picked', (tester) async {
+    final choices = <String>[];
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            prs: [factoryPR()],
+            workers: [factoryWorker()],
+            effects: [factoryEffect('implement')],
+          ),
+        ),
+        now: now,
+        onComplete: () async {},
+        onMergeAndComplete: (runChoice) async => choices.add(runChoice),
+        onReopen: () async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    await tester.tap(find.text('Merge and complete'));
+    await tester.pumpAndSettle();
+
+    // The item's run is in a turn, so the merge asks what happens to it rather
+    // than deciding (factory reliability, finding 3).
+    expect(find.text(mergeRunSheetTitle), findsOneWidget);
+    expect(choices, isEmpty, reason: 'nothing is sent before the answer');
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, mergeRunStopLabel)).primary,
+      isTrue,
+      reason: 'stopping is offered first',
+    );
+
+    await tester.tap(find.text(mergeRunStopLabel));
+    await tester.pumpAndSettle();
+    expect(choices, [mergeRunStop]);
+  });
+
+  testWidgets('keeping the run going sends continue', (tester) async {
+    final choices = <String>[];
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            prs: [factoryPR()],
+            workers: [factoryWorker()],
+            effects: [factoryEffect('implement')],
+          ),
+        ),
+        now: now,
+        onComplete: () async {},
+        onMergeAndComplete: (runChoice) async => choices.add(runChoice),
+        onReopen: () async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    await tester.tap(find.text('Merge and complete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(mergeRunKeepGoingLabel));
+    await tester.pumpAndSettle();
+
+    expect(choices, [mergeRunContinue]);
+  });
+
+  testWidgets('closing the merge confirmation sends nothing', (tester) async {
+    final choices = <String>[];
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            prs: [factoryPR()],
+            workers: [factoryWorker()],
+            effects: [factoryEffect('implement')],
+          ),
+        ),
+        now: now,
+        onComplete: () async {},
+        onMergeAndComplete: (runChoice) async => choices.add(runChoice),
+        onReopen: () async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    await tester.tap(find.text('Merge and complete'));
+    await tester.pumpAndSettle();
+    // The sheet is dismissed the way a person dismisses it: a tap outside it.
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+
+    expect(choices, isEmpty, reason: 'a merge nobody answered is not sent');
+    expect(find.text(mergeRunSheetTitle), findsNothing);
+  });
+
+  testWidgets('a merge with no run in flight asks nothing', (tester) async {
+    // The December 14 shape: workers parked, and only park and set_ready open.
+    final choices = <String>[];
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            prs: [factoryPR()],
+            workers: [factoryWorker(parked: true)],
+            effects: [
+              factoryEffect('park', status: 'prepared'),
+              factoryEffect('set_ready', status: 'prepared'),
+            ],
+          ),
+        ),
+        now: now,
+        onComplete: () async {},
+        onMergeAndComplete: (runChoice) async => choices.add(runChoice),
+        onReopen: () async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    await tester.tap(find.text('Merge and complete'));
+    await tester.pumpAndSettle();
+
+    expect(find.text(mergeRunSheetTitle), findsNothing);
+    expect(choices, ['']);
+  });
+
   testWidgets('a merge with no reviewed pull request is disabled, with the '
       'reason, and takes no action', (tester) async {
     var merges = 0;
@@ -1098,7 +1291,7 @@ void main() {
         item: WorkItemView.of('local', item(state: 'ready')),
         now: now,
         onComplete: () async {},
-        onMergeAndComplete: () async => merges++,
+        onMergeAndComplete: (_) async => merges++,
         onReopen: () async {},
       ),
       width: 1000,
@@ -1772,7 +1965,7 @@ void main() {
         ),
         now: now,
         onComplete: () async => calls++,
-        onMergeAndComplete: () async => calls++,
+        onMergeAndComplete: (_) async => calls++,
         onReopen: () async => calls++,
       ),
       width: 1000,

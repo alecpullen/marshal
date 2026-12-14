@@ -118,8 +118,9 @@ class WorkItemScreen extends StatefulWidget {
   /// Says the work counts as done.
   final Future<void> Function()? onComplete;
 
-  /// Merges the reviewed pull request and completes the item.
-  final Future<void> Function()? onMergeAndComplete;
+  /// Merges the reviewed pull request and completes the item, carrying the run
+  /// choice the person picked while the run is active.
+  final Future<void> Function(String runChoice)? onMergeAndComplete;
 
   /// Reopens a completed item.
   final Future<void> Function()? onReopen;

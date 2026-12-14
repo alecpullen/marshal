@@ -162,6 +162,7 @@ import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
+import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
@@ -2352,6 +2353,17 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // The merge of a reviewed item whose own run is still in a turn: the
+  // confirmation asks what happens to that run, and stopping it is offered
+  // first, because a merge finishes the item (factory reliability, finding 3).
+  ScreenCase(
+    name: 'work item · merge with an active run',
+    ready: () => _mergeRunSheet(),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(state: state, activeRun: true),
+    },
+  ),
   // An ownership conflict: the pull request's head moved outside the factory's
   // journal, so the card offers adopting the head the forge reports beside its
   // retry (web/bridge/factory_adopt_head.go).
@@ -3524,11 +3536,17 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 /// [delivery] is the record of the choice the person made once the delivery
 /// pull request merged: the choice, when, the brief they gave, and for a new
 /// pull request the branch the work continues on.
+///
+/// [activeRun] leaves a worker in a turn — an implement step dispatched — so
+/// the item's merge asks what happens to that run (factory reliability,
+/// finding 3). It holds an open pull request too, since a merge with nothing to
+/// merge is not offered.
 contract.FactoryItem _workItem({
   String itemState = 'needs_input',
   String? decisionKind = 'question',
   bool pull = false,
   bool legible = false,
+  bool activeRun = false,
   bool reviewingBesideChecks = false,
   contract.FactoryDeliveryRecord? delivery,
 }) => contract.FactoryItem.fromJson({
@@ -3655,22 +3673,36 @@ contract.FactoryItem _workItem({
           },
         ]
       : <Object?>[],
-  'effects': legible
-      ? <Object?>[
-          {
-            'id': 'effect-implementer',
-            'kind': 'implement',
-            'status': 'completed',
-            'workerRole': 'implementer',
-            'round': 1,
-            'approvalRevision': 1,
-            'worker': null,
-            'expectedHead': 'head-1',
-            'expectedBase': 'base-1',
-            'createdAt': '2026-11-17T03:50:00Z',
-          },
-        ]
-      : <Object?>[],
+  'effects': <Object?>[
+    if (legible)
+      {
+        'id': 'effect-implementer',
+        'kind': 'implement',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T03:50:00Z',
+      },
+    // A step that starts a turn, dispatched: the run is working, so the item's
+    // merge asks what happens to it (factory reliability, finding 3).
+    if (activeRun)
+      {
+        'id': 'effect-run',
+        'kind': 'implement',
+        'status': 'dispatched',
+        'workerRole': 'implementer',
+        'round': 2,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-2',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T04:10:00Z',
+      },
+  ],
   'decision': decisionKind == null
       ? null
       : {
@@ -3805,6 +3837,9 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
 ///
 /// [deliveryChoice] is the host's answer to a delivery choice, which a host
 /// that cannot send one draws none of, as it draws no adoption.
+///
+/// [activeRun] leaves a worker in a turn and an open pull request, so the merge
+/// control asks what happens to that run (factory reliability, finding 3).
 Widget _workItemScreen({
   StateKind? state,
   String itemState = 'needs_input',
@@ -3814,6 +3849,7 @@ Widget _workItemScreen({
   bool deliveryChoice = false,
   bool stopWorker = false,
   bool legible = false,
+  bool activeRun = false,
   contract.FactoryDeliveryRecord? delivery,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
@@ -3821,8 +3857,9 @@ Widget _workItemScreen({
     _workItem(
       itemState: itemState,
       decisionKind: decisionKind,
-      pull: adoptHead,
+      pull: adoptHead || activeRun,
       legible: legible,
+      activeRun: activeRun,
       delivery: delivery,
     ),
     status: status,
@@ -5488,6 +5525,16 @@ Widget _edgesSheet({StateKind? state}) => SingleChildScrollView(
     staleAge: state == StateKind.stale ? '3m' : null,
     onRetry: () {},
   ),
+);
+
+/// The merge confirmation's fixture: the question a reviewed item's merge asks
+/// while its own run is still in a turn (factory reliability, finding 3), with
+/// stopping the run offered first.
+Widget _mergeRunSheet() => mergeRunSheet(
+  number: 412,
+  base: 'main',
+  onStop: () {},
+  onKeepGoing: () {},
 );
 
 /// The approve-together sheet's fixture: one submission of two drafts and one

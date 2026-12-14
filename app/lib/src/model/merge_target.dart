@@ -5,15 +5,23 @@ import '../client/contract.g.dart';
 const noMergeTargetNote =
     'This work item has no open pull request at a reviewed head to merge yet';
 
-/// The run choice a merge records when the item's own run is still active.
+/// The run choices a merge can record about the item's own run, in the bridge's
+/// words (web/bridge/factory_completion_batch.go).
 ///
-/// Completing is the person's decision about the work, recorded separately
-/// from what the run is doing, so the app never asks a run to stop on their
-/// behalf: stopping has its own confirmed control in the header. The bridge
-/// refuses a batch that leaves an active run undecided
-/// (web/bridge/factory_completion_batch.go), and `continue` is that decision
-/// said without cancelling work nobody asked to cancel.
-const mergeRunChoice = 'continue';
+/// The item page asks which one the person means whenever the run is active at
+/// the moment of Merge, and offers stopping first: a merge finishes a reviewed
+/// item, so a run that keeps going is the answer that has to be chosen rather
+/// than assumed (factory reliability, finding 3). The bridge refuses a batch
+/// that leaves an active run undecided, so a merge with no active run records
+/// none at all.
+const mergeRunStop = 'request_stop';
+const mergeRunContinue = 'continue';
+
+/// Why a merge of an item whose run is still working is not sent: the person
+/// has not said what happens to that run, and the bridge refuses a batch that
+/// leaves an active run undecided.
+const noMergeRunChoiceNote =
+    'This work item\u2019s run is still working: say whether the merge stops it';
 
 /// The reviewed pull request a work item's merge names (F6 decision 5).
 ///

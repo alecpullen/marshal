@@ -1449,15 +1449,25 @@ class FactoryStore extends ChangeNotifier {
   /// on — never a value the surface assembled (F6 decision 5). The bridge
   /// refuses a blank node id (400) and a merge that leaves the item's active
   /// run undecided (409), so both are resolved here: [mergeTargetOf] finds the
-  /// identity and [runActiveOfItem] decides whether a run choice must be named.
+  /// identity, and [runActiveOfItem] says whether one of [mergeRunStop] or
+  /// [mergeRunContinue] has to be named with it.
+  ///
+  /// [runChoice] is the person's own answer, asked by the item page while the
+  /// run is active: a merge finishes a reviewed item, so a run that keeps going
+  /// is chosen rather than assumed (factory reliability, finding 3). A merge
+  /// that names no choice while the run is active is not sent at all: it is a
+  /// command the bridge answers 409.
   Future<FactoryItem> mergeAndComplete(
     String host,
     String id, {
     String strategy = 'squash',
+    String runChoice = '',
   }) {
     final item = byId(host, id);
     final target = item == null ? null : mergeTargetOf(item);
     if (target == null) throw StateError(noMergeTargetNote);
+    final active = runActiveOfItem(item!);
+    if (active && runChoice.isEmpty) throw StateError(noMergeRunChoiceNote);
     return command(
       host,
       id,
@@ -1475,7 +1485,9 @@ class FactoryStore extends ChangeNotifier {
           ],
           'strategy': strategy,
           'completeAfter': true,
-          if (runActiveOfItem(item!)) 'runChoice': mergeRunChoice,
+          // Only a run that is still working has a choice to record: nothing
+          // is asked, and nothing is cancelled, for an item between turns.
+          if (active) 'runChoice': runChoice,
         },
       }),
     );

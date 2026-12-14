@@ -2133,6 +2133,7 @@ class WorkItemView {
     required this.proposals,
     this.convergence,
     this.merge,
+    this.runActive = false,
     this.activeMerge,
     this.completionReceipt,
     this.decisionNeedID = '',
@@ -2225,6 +2226,7 @@ class WorkItemView {
       asks: asksOf(host, item, held: held, status: status),
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
+      runActive: runActiveOfItem(item),
       activeMerge: activeMergeOf(item),
       completionReceipt: completionReceiptOf(item),
       decisionNeedID: item.decision?.needID ?? '',
@@ -2351,6 +2353,12 @@ class WorkItemView {
   /// no open one. A merge with no identity is drawn disabled rather than
   /// offered and refused (F6 decision 5).
   final MergeTarget? merge;
+
+  /// Whether the item's own run still has a worker in a turn, judged from the
+  /// item the way the bridge judges it ([runActiveOfItem]). A merge asks what
+  /// happens to that run, and offers stopping it first; with none in flight the
+  /// merge finishes the item and asks nothing (factory reliability, finding 3).
+  final bool runActive;
 
   /// The merge batch currently running on the bridge, or null when none is
   /// active.

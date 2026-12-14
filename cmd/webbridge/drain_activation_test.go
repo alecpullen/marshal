@@ -537,6 +537,10 @@ type activationInstance struct {
 	store     *drainstate.Store
 	pair      drainstate.Target
 	gen       *generation
+	// stopped is the log of the generation stop() ended. stop() detaches the
+	// generation so nothing watches it afterwards, and a failure between that
+	// stop and the next start must still be able to say what it wrote.
+	stopped string
 }
 
 // generation is one webbridge subprocess the fixture started: the process, the
@@ -813,11 +817,13 @@ func (inst *activationInstance) serveWithin() (bridge.DaemonInfo, error) {
 	}
 }
 
-// output is what the running generation has written so far. A generation that
-// has ended keeps its log, so a failure after it exited still reports it.
+// output is what the generation has written: the running one, or the one
+// stop() ended if none is running. A generation that has ended keeps its log,
+// so a failure after it exited — by itself, like die(), or on a stop() — still
+// reports what it said.
 func (inst *activationInstance) output() string {
 	if inst.gen == nil {
-		return ""
+		return inst.stopped
 	}
 	return inst.gen.logs.String()
 }
@@ -879,7 +885,8 @@ func (inst *activationInstance) die() {
 }
 
 // stop asks the running generation to shut down, as a service manager that
-// restarts it does.
+// restarts it does. What it wrote is kept for output(), so a failure between
+// this stop and the next start is as diagnosable as one after die().
 func (inst *activationInstance) stop() {
 	t := inst.t
 	t.Helper()
@@ -896,6 +903,7 @@ func (inst *activationInstance) stop() {
 		<-gen.done
 		t.Fatalf("the generation did not stop within 30s:\n%s", gen.logs.String())
 	}
+	inst.stopped = gen.logs.String()
 }
 
 // client dials the instance's socket.

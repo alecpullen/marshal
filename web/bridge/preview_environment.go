@@ -123,7 +123,7 @@ func previewFix(state DiscoveryCapabilityState, forgeDeclared bool) string {
 		return "the forge could not answer right now; retry later"
 	case DiscoveryCapabilityUnsupported:
 		if !forgeDeclared {
-			return "declare github or gitea for this repository"
+			return "declare github, gitea or forgejo for this repository"
 		}
 		// An instance fact, not an adapter gap: the adapter exists and the
 		// instance answered. Never promise that adapter support would help.

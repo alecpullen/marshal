@@ -1296,9 +1296,16 @@ func (c *Controller) Run(ctx context.Context) error {
 			last = cp
 		}
 		// A gate is restored only when the run actually stopped at it — the
-		// last checkpoint is a blocked gate. If the run progressed past the
-		// gate (the answer was given and a later checkpoint was written), the
-		// gate must not be re-opened.
+		// last checkpoint is a blocked gate. That never holds today: Run
+		// appends a fresh run_started checkpoint above, before this replay,
+		// and Replay returns checkpoints in append order, so `last` is always
+		// that checkpoint, much as it always carries zero usage. This branch
+		// is therefore dead, and a run cancelled at a human gate loses its
+		// pending question on resume: it re-dispatches the incomplete work and
+		// asks again, spending what it already spent. The condition and its
+		// restore are kept as the shape a sequence-ordered replay would need.
+		// The usage restore below is deliberately order-insensitive so that it
+		// does not share this branch's fate.
 		if last.Phase == PhaseBlocked && last.GateQuestion != "" {
 			c.pendingQuestion = last.GateQuestion
 			c.nextTask = last.TaskN

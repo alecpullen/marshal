@@ -102,6 +102,10 @@ type SynthesizeReportResult struct {
 	Question string `json:"question,omitempty"`
 	// Reason explains a needs_input or incomplete outcome.
 	Reason string `json:"reason,omitempty"`
+	// Choices are the ways forward a needs_input turn offered the person, in
+	// the order the worker gave them. A completed turn carries none: choices
+	// describe a question nobody was asked (factory-question-choices C1).
+	Choices []SynthesizeChoice `json:"choices,omitempty"`
 	// InputsAccessible is a reviewer's report of whether it could read every
 	// input it needed. Nil for every other role.
 	InputsAccessible *bool `json:"inputsAccessible,omitempty"`
@@ -118,6 +122,15 @@ type SynthesizeReportResult struct {
 	// attempts the bounded repair retry took.
 	Model    string `json:"model,omitempty"`
 	Attempts int    `json:"attempts,omitempty"`
+}
+
+// SynthesizeChoice is one way forward a worker offered with its question: a
+// label the person taps, an optional one-sentence detail, and whether it is the
+// worker's own pick.
+type SynthesizeChoice struct {
+	Label       string `json:"label"`
+	Detail      string `json:"detail,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
 }
 
 // SynthesizeFinding is one reviewer finding, preserving the severity the

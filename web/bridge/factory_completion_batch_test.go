@@ -40,10 +40,20 @@ type batchForge struct {
 	mergeErr   error
 	landAnyway bool
 	readErr    error
+	ciHeads    []string
+	ci         *FactoryCI
+	ciErr      error
 }
 
-func (f *batchForge) ObserveFactoryCI(context.Context, Repo, string, Credential) (FactoryCI, error) {
-	return FactoryCI{}, errors.New("merge batches do not observe CI")
+func (f *batchForge) ObserveFactoryCI(_ context.Context, _ Repo, head string, _ Credential) (FactoryCI, error) {
+	f.ciHeads = append(f.ciHeads, head)
+	if f.ciErr != nil {
+		return FactoryCI{}, f.ciErr
+	}
+	if f.ci != nil {
+		return *f.ci, nil
+	}
+	return *passedCI(head), nil
 }
 
 func (f *batchForge) FindFactoryPR(context.Context, Repo, string, string, Credential) (*FactoryPR, error) {

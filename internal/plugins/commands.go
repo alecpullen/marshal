@@ -29,8 +29,7 @@ var commandNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // ^[a-z0-9][a-z0-9-]*$, and empty bodies are skipped, matching the skill
 // loader's philosophy. A missing commands/ directory yields nil, nil.
 func parseCommandSpecs(dir string) ([]CommandSpec, error) {
-	commandsDir := filepath.Join(dir, "commands")
-	entries, err := os.ReadDir(commandsDir)
+	entries, err := readPluginDir(dir, "commands")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -42,7 +41,7 @@ func parseCommandSpecs(dir string) ([]CommandSpec, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(commandsDir, entry.Name()))
+		raw, err := readPluginFile(dir, filepath.Join("commands", entry.Name()))
 		if err != nil {
 			continue
 		}

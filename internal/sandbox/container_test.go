@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,9 +45,9 @@ done
 # image name, then exec the remaining positional args as argv.
 while [ $# -gt 0 ]; do
     case "$1" in
-        --network|--memory|-v|-w|--user|--security-opt|-e)
+        --network|--memory|-v|-w|--user|--security-opt|-e|--cidfile|--mount)
             shift 2 ;;
-        --cap-drop=*|--read-only|--rm)
+        --cap-drop=*|--read-only|--rm|--init)
             shift ;;
         -*)
             shift ;;
@@ -771,7 +772,7 @@ func TestContainerCaptureSeparatesShellAndLauncher(t *testing.T) {
 	// later ambient change must not swap the value the command was prepared
 	// with.
 	t.Setenv("PATH", "/ambient/bin")
-	args, err := c.buildArgsWithEnv("echo hi", "alpine:latest", "/workspace", env)
+	args, err := c.buildArgsWithEnv("echo hi", "alpine:latest", "/workspace", env, "")
 	if err != nil {
 		t.Fatalf("buildArgsWithEnv: %v", err)
 	}
@@ -825,4 +826,153 @@ type noCapabilityRunner struct{}
 
 func (noCapabilityRunner) Run(context.Context, native.CommandRequest) (native.CommandResult, error) {
 	return native.CommandResult{}, nil
+}
+
+// writeCleanupRuntime writes a fake container runtime that records the
+// container ID it was asked to run into the --cidfile, drops a "started"
+// marker beside logPath once it has done so, logs every `rm` invocation to
+// logPath, and otherwise executes the command like the shared fake runtime.
+// The marker is what lets a test cancel only after the cidfile exists instead
+// of guessing with a sleep.
+func writeCleanupRuntime(t *testing.T, logPath string) (runtimePath, startedPath string) {
+	t.Helper()
+	startedPath = logPath + ".started"
+	path := filepath.Join(t.TempDir(), "fake-runtime-cleanup")
+	content := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "rm" ]; then
+    printf '%%s\n' "$*" >> %q
+    exit 0
+fi
+cid=
+prev=
+for arg; do
+    if [ "$prev" = "--cidfile" ]; then
+        cid="$arg"
+    fi
+    prev="$arg"
+done
+if [ -n "$cid" ]; then
+    printf 'fakecid123\n' > "$cid"
+fi
+printf 'started\n' > %q
+prev=
+for arg; do
+    if [ "$prev" = "-lc" ]; then
+        exec /bin/sh -c "$arg"
+    fi
+    prev="$arg"
+done
+exit 1
+`, logPath, startedPath)
+	if err := os.WriteFile(path, []byte(content), 0755); err != nil {
+		t.Fatalf("writeCleanupRuntime: %v", err)
+	}
+	return path, startedPath
+}
+
+// TestContainerRunCleansUpContainerOnCancel is the regression test for an
+// orphaned container: killing the `docker run` client on cancel only detaches
+// from the container, which keeps running and keeps writing to the :rw
+// workspace mount. Run must instead force-remove it by the ID the cidfile
+// recorded.
+func TestContainerRunCleansUpContainerOnCancel(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.log")
+	runtimePath, startedPath := writeCleanupRuntime(t, logPath)
+
+	c := &Container{
+		cfg:         Config{},
+		runtime:     "fake",
+		runtimePath: runtimePath,
+		envDenySet:  make(map[string]bool),
+	}
+
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = c.Run(ctx, native.CommandRequest{Command: "sleep 30", Dir: dir})
+	}()
+
+	// Cancel only once the fake runtime has recorded the container ID. A fixed
+	// sleep raced it: on a loaded machine the cancel could arrive before the
+	// cidfile existed, leaving nothing to remove, so the test failed for a
+	// timing reason rather than a real one.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, statErr := os.Stat(startedPath); statErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("fake runtime never recorded the container ID; the cleanup path cannot be tested")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Container.Run did not return after cancellation")
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("cancelled run left the container behind (no rm invocation recorded): %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "rm -f fakecid123" {
+		t.Fatalf("cleanup invocation = %q, want %q", got, "rm -f fakecid123")
+	}
+}
+
+// TestContainerBuildArgsHandlesColonInWorkdir pins the mount form: -v splits
+// its argument on ':', so a workspace path containing a colon was mounted
+// somewhere else (or rejected). --mount takes the path verbatim.
+func TestContainerBuildArgsHandlesColonInWorkdir(t *testing.T) {
+	c := &Container{
+		cfg:         Config{},
+		runtime:     "fake",
+		runtimePath: "/usr/bin/fake",
+		envDenySet:  make(map[string]bool),
+	}
+	const workdir = "/tmp/odd:dir/ws"
+	const cidFile = "/tmp/sbx/cid"
+
+	args, err := c.buildArgsWithEnv("echo hi", "alpine:latest", workdir, nil, cidFile)
+	if err != nil {
+		t.Fatalf("buildArgsWithEnv: %v", err)
+	}
+
+	var hasInit, hasCid bool
+	mount := ""
+	for i, a := range args {
+		switch a {
+		case "-v":
+			t.Fatalf("legacy -v mount used for a path containing ':': %v", args)
+		case "--init":
+			hasInit = true
+		case "--cidfile":
+			if i+1 >= len(args) || args[i+1] != cidFile {
+				t.Fatalf("--cidfile not followed by the cid path: %v", args)
+			}
+			hasCid = true
+		case "--mount":
+			if i+1 >= len(args) {
+				t.Fatalf("--mount with no value: %v", args)
+			}
+			mount = args[i+1]
+		}
+	}
+	if !hasInit {
+		t.Fatalf("--init missing from %v", args)
+	}
+	if !hasCid {
+		t.Fatalf("--cidfile %s missing from %v", cidFile, args)
+	}
+	want := "type=bind,src=" + mountSource(workdir) + ",dst=" + workdir
+	if mount != want {
+		t.Fatalf("mount = %q, want %q", mount, want)
+	}
 }

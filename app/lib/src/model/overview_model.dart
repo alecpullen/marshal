@@ -364,7 +364,7 @@ Future<HostReading<List<AuditEvent>>> _readAudit(
 /// whether the host answered.
 Future<String> _instanceOf(Host host) async {
   try {
-    return (await host.client.daemon()).instanceID ?? '';
+    return await host.daemonIdentity();
   } catch (_) {
     return '';
   }

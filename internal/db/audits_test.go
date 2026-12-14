@@ -701,7 +701,7 @@ func TestGetToolCalls_LegacyRowLacksNotice(t *testing.T) {
 		t.Fatalf("Migrate failed: %v", err)
 	}
 
-	cols, err := db.tableColumns("tool_calls")
+	cols, err := tableColumns(db.sqlDB, "tool_calls")
 	if err != nil {
 		t.Fatalf("tableColumns failed: %v", err)
 	}

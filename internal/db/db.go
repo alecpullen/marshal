@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 
@@ -43,6 +44,77 @@ func (db *DB) Close() error {
 	if db.sqlDB != nil {
 		return db.sqlDB.Close()
 	}
+	return nil
+}
+
+// queryer is the querying subset of *sql.Tx and the connection adapter below.
+type queryer interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+// execer is the statement subset a schema check or migration needs. *sql.Tx
+// satisfies it as it stands, which is why the migration functions take it: the
+// same function body runs inside Migrate's explicit BEGIN IMMEDIATE
+// transaction and inside a test's own *sql.Tx.
+type execer interface {
+	queryer
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// connExecer adapts one *sql.Conn to execer, binding a context that the
+// context-free interface has nowhere to carry.
+type connExecer struct {
+	ctx  context.Context
+	conn *sql.Conn
+}
+
+func (c connExecer) Exec(query string, args ...any) (sql.Result, error) {
+	return c.conn.ExecContext(c.ctx, query, args...)
+}
+
+func (c connExecer) Query(query string, args ...any) (*sql.Rows, error) {
+	return c.conn.QueryContext(c.ctx, query, args...)
+}
+
+func (c connExecer) QueryRow(query string, args ...any) *sql.Row {
+	return c.conn.QueryRowContext(c.ctx, query, args...)
+}
+
+// withImmediateTx runs fn inside one `BEGIN IMMEDIATE` transaction on the
+// writer connection and commits it, rolling back on any error or panic.
+//
+// IMMEDIATE rather than the default deferred BEGIN is the point: it takes
+// SQLite's write lock at BEGIN, so two processes (and two goroutines) doing
+// read-then-write work serialize at the start instead of both reading stale
+// state and then failing to upgrade their read lock — which busy_timeout
+// cannot rescue, because both sides hold the lock the other needs.
+func (db *DB) withImmediateTx(ctx context.Context, what string, fn func(execer) error) (err error) {
+	conn, err := db.sqlDB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: acquire connection: %w", what, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("%s: begin immediate transaction: %w", what, err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			// Roll back on the same connection, with a fresh context: the
+			// caller's may be what failed.
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+
+	if err := fn(connExecer{ctx: ctx, conn: conn}); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("%s: commit: %w", what, err)
+	}
+	committed = true
 	return nil
 }
 
@@ -117,83 +189,89 @@ var migrationColumns = []columnAdd{
 }
 
 func (db *DB) Migrate() error {
-	_, err := db.sqlDB.Exec(schema)
-	if err != nil {
-		return fmt.Errorf("execute database schema migrations: %w", err)
-	}
+	// One BEGIN IMMEDIATE transaction for the whole sequence. IMMEDIATE takes
+	// SQLite's write lock at BEGIN, so a second process opening the same
+	// project database waits for this one instead of reading pre-migration
+	// state and then colliding ("duplicate column name", a duplicate
+	// schema_migrations row, UNIQUE constraint failed). A deferred transaction
+	// would read first and then fail on the lock upgrade with SQLITE_BUSY,
+	// which busy_timeout cannot resolve.
+	return db.withImmediateTx(context.Background(), "migrate database", func(tx execer) error {
+		if _, err := tx.Exec(schema); err != nil {
+			return fmt.Errorf("execute database schema migrations: %w", err)
+		}
 
-	// Backward-compatible schema extensions: add any columns introduced
-	// after the initial table creation. New databases already contain
-	// these columns, so the additions are no-ops in that case. Each table
-	// is introspected once.
-	checked := map[string]map[string]bool{}
-	// The parent_id backfill is a one-time migration for legacy databases
-	// that existed before the column was added. It must run exactly once,
-	// because a rewind-to-root deliberately stores NULL parent_id for new
-	// roots and re-running the backfill would re-attach them (B-04).
-	addedParentID := false
-	for _, c := range migrationColumns {
-		cols, ok := checked[c.table]
-		if !ok {
-			var err error
-			cols, err = db.tableColumns(c.table)
-			if err != nil {
-				return fmt.Errorf("inspect %s columns: %w", c.table, err)
+		// Backward-compatible schema extensions: add any columns introduced
+		// after the initial table creation. New databases already contain
+		// these columns, so the additions are no-ops in that case. Each table
+		// is introspected once.
+		checked := map[string]map[string]bool{}
+		// The parent_id backfill is a one-time migration for legacy databases
+		// that existed before the column was added. It must run exactly once,
+		// because a rewind-to-root deliberately stores NULL parent_id for new
+		// roots and re-running the backfill would re-attach them (B-04).
+		addedParentID := false
+		for _, c := range migrationColumns {
+			cols, ok := checked[c.table]
+			if !ok {
+				var err error
+				cols, err = tableColumns(tx, c.table)
+				if err != nil {
+					return fmt.Errorf("inspect %s columns: %w", c.table, err)
+				}
+				checked[c.table] = cols
 			}
-			checked[c.table] = cols
+			if cols[c.name] {
+				continue
+			}
+			query := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", c.table, c.name, c.def)
+			if _, err := tx.Exec(query); err != nil {
+				return fmt.Errorf("add column %s to %s: %w", c.name, c.table, err)
+			}
+			cols[c.name] = true
+			if c.table == "messages" && c.name == "parent_id" {
+				addedParentID = true
+			}
 		}
-		if cols[c.name] {
-			continue
-		}
-		query := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", c.table, c.name, c.def)
-		if _, err := db.sqlDB.Exec(query); err != nil {
-			return fmt.Errorf("add column %s to %s: %w", c.name, c.table, err)
-		}
-		cols[c.name] = true
-		if c.table == "messages" && c.name == "parent_id" {
-			addedParentID = true
-		}
-	}
 
-	// Backfill existing linear rows: parent = previous row in the same session.
-	if addedParentID {
-		if _, err := db.sqlDB.Exec(`
-			UPDATE messages SET parent_id = (
-				SELECT m2.id FROM messages m2
-				WHERE m2.session_id = messages.session_id AND m2.id < messages.id
-				ORDER BY m2.id DESC LIMIT 1
-			) WHERE parent_id IS NULL
+		// Backfill existing linear rows: parent = previous row in the same session.
+		if addedParentID {
+			if _, err := tx.Exec(`
+				UPDATE messages SET parent_id = (
+					SELECT m2.id FROM messages m2
+					WHERE m2.session_id = messages.session_id AND m2.id < messages.id
+					ORDER BY m2.id DESC LIMIT 1
+				) WHERE parent_id IS NULL
+			`); err != nil {
+				return fmt.Errorf("backfill parent_id: %w", err)
+			}
+		}
+		// Set each session's leaf to its max message id. branch_emptied = 0 keeps
+		// this away from a session whose branch was explicitly rewound to the
+		// empty root (AUD-09): the backfill runs on every startup, so without the
+		// guard it would resurrect the branch the user rewound away from.
+		if _, err := tx.Exec(`
+			UPDATE agent_sessions SET leaf_message_id = (
+				SELECT MAX(id) FROM messages WHERE messages.session_id = agent_sessions.id
+			) WHERE leaf_message_id IS NULL AND branch_emptied = 0 AND EXISTS (
+				SELECT 1 FROM messages WHERE messages.session_id = agent_sessions.id
+			)
 		`); err != nil {
-			return fmt.Errorf("backfill parent_id: %w", err)
+			return fmt.Errorf("backfill leaf_message_id: %w", err)
 		}
-	}
-	// Set each session's leaf to its max message id. branch_emptied = 0 keeps
-	// this away from a session whose branch was explicitly rewound to the
-	// empty root (AUD-09): the backfill runs on every startup, so without the
-	// guard it would resurrect the branch the user rewound away from.
-	if _, err := db.sqlDB.Exec(`
-		UPDATE agent_sessions SET leaf_message_id = (
-			SELECT MAX(id) FROM messages WHERE messages.session_id = agent_sessions.id
-		) WHERE leaf_message_id IS NULL AND branch_emptied = 0 AND EXISTS (
-			SELECT 1 FROM messages WHERE messages.session_id = agent_sessions.id
-		)
-	`); err != nil {
-		return fmt.Errorf("backfill leaf_message_id: %w", err)
-	}
 
-	if err := db.runMigrations(); err != nil {
-		return err
-	}
-
-	return nil
+		return db.runMigrations(tx)
+	})
 }
 
 // runMigrations applies any registered migrations that have not yet been
-// recorded in schema_migrations. Each migration runs inside its own
-// transaction and is recorded only on success.
-func (db *DB) runMigrations() error {
+// recorded in schema_migrations. It runs inside the caller's transaction: the
+// versions it records and the schema it changes commit together, so a failure
+// leaves neither half applied and a concurrent process sees a consistent
+// version list.
+func (db *DB) runMigrations(tx execer) error {
 	var maxVersion int
-	err := db.sqlDB.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&maxVersion)
+	err := tx.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&maxVersion)
 	if err != nil {
 		return fmt.Errorf("check schema migrations version: %w", err)
 	}
@@ -204,23 +282,12 @@ func (db *DB) runMigrations() error {
 			continue
 		}
 
-		tx, err := db.sqlDB.Begin()
-		if err != nil {
-			return fmt.Errorf("begin migration %d: %w", version, err)
-		}
-
 		if err := m(tx); err != nil {
-			tx.Rollback()
 			return fmt.Errorf("run migration %d: %w", version, err)
 		}
 
 		if _, err := tx.Exec("INSERT INTO schema_migrations (version) VALUES (?)", version); err != nil {
-			tx.Rollback()
 			return fmt.Errorf("record migration %d: %w", version, err)
-		}
-
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit migration %d: %w", version, err)
 		}
 	}
 
@@ -241,14 +308,18 @@ var allowedTableInfo = map[string]bool{
 	"file_reads":     true,
 }
 
-// tableColumns returns the set of column names for the given table.
-func (db *DB) tableColumns(table string) (map[string]bool, error) {
+// tableColumns returns the set of column names for the given table, read
+// through q — the transaction or connection the caller holds. It takes a
+// querier rather than using db.sqlDB because with a single pooled connection,
+// a Migrate inside its own transaction must introspect through that
+// transaction; using the pool there would wait on itself.
+func tableColumns(q queryer, table string) (map[string]bool, error) {
 	if !allowedTableInfo[table] {
 		return nil, fmt.Errorf("tableColumns: table %q is not in the introspection allowlist", table)
 	}
 	// The table name is now provably constant; the Sprintf is still used
 	// for clarity but the value is no longer user-controllable.
-	rows, err := db.sqlDB.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	rows, err := q.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
 	if err != nil {
 		return nil, fmt.Errorf("pragma table_info for %s: %w", table, err)
 	}

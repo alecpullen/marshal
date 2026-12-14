@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -453,11 +454,16 @@ func (c *FactoryController) retargetForge(ctx context.Context, item FactoryItem)
 // back: that is what keeps one broken repository from stalling every other
 // item's merges. Whether a batch moved is read from the journal rather than
 // assumed, because the journal write is what authorizes every merge.
+//
+// Batches are served in queue rank order. Each merge is conditional on its
+// own reviewed head, even when a preceding merge just advanced the base.
 func (c *FactoryController) advanceCompletionBatches(ctx context.Context) error {
 	if c == nil || c.store == nil {
 		return nil
 	}
-	for _, item := range c.store.List() {
+	items := c.store.List()
+	sort.SliceStable(items, func(a, b int) bool { return factoryRankLess(items[a], items[b]) })
+	for _, item := range items {
 		completion := factoryCompletionOf(item)
 		if completion.Batch == nil || completion.Batch.State != "active" {
 			continue
@@ -560,6 +566,18 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 		// A merge that already happened at the reviewed identity is confirmed
 		// with external provenance, and no merge is sent for it.
 		return c.confirmCompletionStep(item.ID, n, pr, "external merge")
+	}
+	if factoryDeliveryStep(item, step) {
+		// Check the reviewed head, leaving conflicts and up-to-date branch
+		// requirements to the forge. Advancing the base alone costs no round.
+		ci, err := forge.ObserveFactoryCI(ctx, repo, step.HeadSHA, cred)
+		if err != nil || ci.HeadSHA != step.HeadSHA || len(item.Approvals) == 0 {
+			return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("cannot verify checks for pull request #%d at %s", step.Number, factorySeedShortSHA(step.HeadSHA)))
+		}
+		conf := item.Approvals[len(item.Approvals)-1].Config
+		if state, _ := EvaluateFactoryCI(ci, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged); state != "passed" {
+			return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("checks for pull request #%d at %s are %s", step.Number, factorySeedShortSHA(step.HeadSHA), state))
+		}
 	}
 	if wrote, err := c.setCompletionStepState(item.ID, n, "prepared", ""); err != nil || !wrote {
 		return err

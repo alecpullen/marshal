@@ -219,6 +219,47 @@ void main() {
     expect(fixture.store.setups, isEmpty);
   });
 
+  test('the first stream line starts one concurrent snapshot', () async {
+    final fixture = await fixtureWith();
+    fixture.serve('local', '/api/agents', [
+      agent().toJson(),
+    ], delay: const Duration(milliseconds: 400));
+    fixture.frames['local']!.write(': connected\n\n');
+
+    const routes = {
+      '/api/agents',
+      '/api/projects',
+      '/api/inbox',
+      '/api/budgets',
+      '/api/sessions/all',
+    };
+    List<String> snapshotRoutes() => [
+      for (final request in fixture.requests('local'))
+        if (routes.contains(request.uri)) request.uri,
+    ];
+    await eventually(() => snapshotRoutes().toSet().containsAll(routes));
+    expect(
+      fixture.store.agents(),
+      isEmpty,
+      reason: 'agents are still in flight',
+    );
+
+    await eventually(() => fixture.store.agents().isNotEmpty);
+    expect(snapshotRoutes(), unorderedEquals(routes));
+  });
+
+  test('a silent stream does not block the HTTP snapshot', () async {
+    final fixture = await fixtureWith();
+    await eventually(() => fixture.store.agents().isNotEmpty);
+    expect(fixture.store.reach('local'), HostReach.connecting);
+    expect(
+      fixture
+          .requests('local')
+          .where((request) => request.uri == '/api/agents'),
+      hasLength(1),
+    );
+  });
+
   test('an activity delta says what the agent is doing', () async {
     final fixture = await fixtureWith();
     await fixture.refresh();
@@ -677,6 +718,39 @@ void main() {
     );
   });
 
+  test('a slow snapshot does not replace a newer budget report', () async {
+    final fixture = await fixtureWith();
+    fixture.frames['local']!.write(': connected\n\n');
+    await eventually(() => fixture.store.budgets('local') != null);
+
+    fixture.serve(
+      'local',
+      '/api/budgets',
+      report().toJson(),
+      delay: const Duration(milliseconds: 300),
+    );
+    int budgetReads() => fixture
+        .requests('local')
+        .where((request) => request.uri == '/api/budgets')
+        .length;
+    final before = budgetReads();
+    final snapshot = fixture.store.refresh('local');
+    await eventually(() => budgetReads() > before);
+
+    fixture.serve('local', '/api/budgets', report(spent: 7).toJson());
+    fixture.delta('local', {
+      'kind': 'budget',
+      'sessionId': 'a-1',
+      'scope': 'daily',
+      'spentUsd': 7.0,
+      'capUsd': 10.0,
+      'action': 'warn',
+    });
+    await eventually(() => fixture.store.budgets('local')?.daily.spentUSD == 7);
+    await snapshot;
+    expect(fixture.store.budgets('local')?.daily.spentUSD, 7);
+  });
+
   test('an inbox delta replaces the queue', () async {
     final fixture = await fixtureWith();
     await fixture.refresh();
@@ -896,8 +970,11 @@ void main() {
     // Then the connection went: unreachable, and still nothing is dropped.
     // The fake bridge ends the body rather than cutting the socket mid-frame
     // (`cut()` never reaches the client), which the stream reads the same
-    // way: the connection is gone.
+    // way: the connection is gone. Silence has already canceled the old
+    // attempt; the stale state survives its backoff, and the next attempt
+    // announces the host as unreachable.
     await fixture.frames['local']!.end();
+    fixture.clock.advance(const Duration(milliseconds: 500));
     await eventually(
       () => fixture.store.reach('local') == HostReach.unreachable,
       reason: 'the connection died',
@@ -1373,6 +1450,31 @@ void main() {
       describeFailure(StateError('the gate is not a list')),
       'Bad state: the gate is not a list',
     );
+  });
+
+  test('a factory item frame leaves the fleet listeners alone', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    // Let the first stream contact finish before counting notifications: that
+    // contact reads the snapshot, which does wake listeners.
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+    await settle();
+
+    var notices = 0;
+    void counted() => notices++;
+    fixture.store.addListener(counted);
+    addTearDown(() => fixture.store.removeListener(counted));
+
+    fixture.delta('local', {
+      'kind': 'factory_item',
+      'itemId': 'item-1',
+      'version': 9,
+      'sessionId': 'a-1',
+    });
+    await settle();
+
+    expect(notices, 0);
   });
 }
 

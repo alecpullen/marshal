@@ -9,6 +9,7 @@ import (
 	"marshal/internal/interaction"
 	"marshal/internal/pathutil"
 	"marshal/internal/permissions"
+	"marshal/internal/tools/registry"
 )
 
 // snapshot returns the live config, session rules, session permission grants
@@ -93,15 +94,23 @@ func (pe *PolicyEngine) evaluateNonShell(in Input, cfg config.Config, grants []s
 		return Evaluation{Decision: DecisionAllow}
 	}
 
-	// Ask admits only positively read-only operations. A rule cannot widen the
-	// capability: an Ask actor is denied a write tool even if a rule allows it.
-	// This gate runs before every other branch, including MCP, so no explicit
-	// classification can lift the Ask ceiling.
+	// Ask admits only positively read-only operations, plus shared-workspace
+	// agent.run delegation (whose child strictly inherits Ask mode and never
+	// creates a worktree or branch). A rule cannot widen the capability: an Ask
+	// actor is denied a write tool — and isolated/omitted agent.run — even if
+	// a rule allows it. This gate runs before every other branch, including
+	// MCP, so no explicit classification can lift the Ask ceiling.
 	if in.ActorState.Mode == interaction.ModeAsk && risk != "read_only" {
-		return Evaluation{
-			Decision: DecisionDeny,
-			Required: CapabilityRequirement{Act: true},
-			Reasons:  []PolicyReason{{Code: ReasonRequiresAct, Message: "this tool requires Act"}},
+		if in.ToolName != "agent.run" || !isSharedSubagentRun(in.Args) {
+			msg := "this tool requires Act"
+			if in.ToolName == "agent.run" {
+				msg = `this tool requires Act (in Ask mode, pass "workspace": "shared" for read-only delegation)`
+			}
+			return Evaluation{
+				Decision: DecisionDeny,
+				Required: CapabilityRequirement{Act: true},
+				Reasons:  []PolicyReason{{Code: ReasonRequiresAct, Message: msg}},
+			}
 		}
 	}
 
@@ -167,6 +176,36 @@ func (pe *PolicyEngine) evaluateNonShell(in Input, cfg config.Config, grants []s
 			Reasons:  []PolicyReason{{Code: ReasonToolApproval, Message: "tool execution"}},
 		}
 	}
+}
+
+// ToolAvailableInAsk reports whether a tool can ever be admitted in Ask mode
+// without unconditionally failing with "this tool requires Act". Tools that
+// depend on arguments or shell analysis to qualify (shell.run for read-only
+// commands, agent.run for "workspace": "shared" delegation) return true so the
+// model can still invoke their read-only forms.
+func ToolAvailableInAsk(tool registry.Tool) bool {
+	if tool.Risk == registry.RiskReadOnly {
+		return true
+	}
+	switch tool.Name {
+	case "todo.write", "shell.run", "agent.run":
+		return true
+	}
+	return false
+}
+
+// isSharedSubagentRun reports whether an agent.run call explicitly selects
+// shared-workspace mode ("workspace": "shared"). Omitted or isolated
+// workspaces create a git worktree/branch and therefore require Act.
+func isSharedSubagentRun(args map[string]any) bool {
+	if args == nil {
+		return false
+	}
+	raw, ok := args["workspace"].(string)
+	if !ok {
+		return false
+	}
+	return strings.TrimSpace(raw) == "shared"
 }
 
 // writesOutsideWorkspace reports whether a non-shell write targets a path that

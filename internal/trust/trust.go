@@ -4,10 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -113,7 +116,39 @@ func (s *Store) Save(records map[string]Record) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, data, 0600)
+	// Write-then-rename so a crash, a full disk or a concurrent reader never
+	// observes a half-written store — the whole trusted-project list would be
+	// lost or unreadable. The temp file lives in the same directory so the
+	// rename stays atomic.
+	tmp, err := os.CreateTemp(dir, filepath.Base(s.path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create trust store temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return fmt.Errorf("secure trust store temp file: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fmt.Errorf("write trust store: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("sync trust store: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close trust store: %w", err)
+	}
+	if err := os.Rename(tmpName, s.path); err != nil {
+		return fmt.Errorf("replace trust store: %w", err)
+	}
+	committed = true
+	return nil
 }
 
 func (s *Store) IsTrusted(absPath string) (bool, error) {
@@ -168,14 +203,79 @@ func workspaceFiles(workingDir string) ([]string, error) {
 	return files, nil
 }
 
+// pluginFiles lists the repo-scoped plugin state a trusted project can
+// execute: .marshal/plugins-lock.json when it exists, and every regular file
+// under .marshal/plugins/, sorted by slash-normalized relative path.
+//
+// A symlink or a non-regular file anywhere under the store is an error rather
+// than something silently skipped: the plugin store is loaded and can run
+// hooks, MCP servers and commands, so a link that resolves outside it would
+// let content the hash never saw become executable.
+func pluginFiles(workingDir string) ([]string, error) {
+	base := filepath.Join(workingDir, ".marshal")
+	lock := filepath.Join(base, "plugins-lock.json")
+
+	var files []string
+	info, err := os.Lstat(lock)
+	switch {
+	case err == nil:
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("plugin lockfile is not a regular file: %s", lock)
+		}
+		files = append(files, lock)
+	case !os.IsNotExist(err):
+		return nil, fmt.Errorf("stat plugin lockfile: %w", err)
+	}
+
+	storeDir := filepath.Join(base, "plugins")
+	walkErr := filepath.WalkDir(storeDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("plugin store contains a symlink: %s", path)
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("plugin store contains a non-regular file: %s", path)
+		}
+		files = append(files, path)
+		return nil
+	})
+	if walkErr != nil && !os.IsNotExist(walkErr) {
+		return nil, fmt.Errorf("list plugin store: %w", walkErr)
+	}
+	return files, nil
+}
+
+// pluginHashEntries returns the plugin files as slash-normalized paths
+// relative to workingDir, sorted, so the digest depends only on identity and
+// contents — never on mtimes, inodes or filesystem iteration order.
+func pluginHashEntries(workingDir string, files []string) ([]string, error) {
+	entries := make([]string, 0, len(files))
+	for _, f := range files {
+		rel, err := filepath.Rel(workingDir, f)
+		if err != nil {
+			rel = f
+		}
+		entries = append(entries, filepath.ToSlash(rel))
+	}
+	sort.Strings(entries)
+	return entries, nil
+}
+
 // ConfigHashFor returns the SHA-256 hex digest of the project config at
 // workingDir/.marshal/config.toml together with every repo workspace file
-// under .marshal/workspaces/*.toml. With no workspace files the digest is
-// that of config.toml alone, so trust records made before workspace files
-// existed stay valid. Returns an empty string (not an error) when neither
-// config.toml nor a workspace file exists, since the absence of project
-// config means no trust-gated sections are loaded. A read error returns an
-// error so callers can distinguish "no config" from "couldn't read config".
+// under .marshal/workspaces/*.toml and every repo-scoped plugin file
+// (.marshal/plugins-lock.json and .marshal/plugins/**). With no workspace and
+// no plugin files the digest is that of config.toml alone, so trust records
+// made before those existed stay valid. Returns an empty string (not an
+// error) when config.toml, workspace files and plugin files are all absent,
+// since the absence of project config means no trust-gated sections are
+// loaded. A read error returns an error so callers can distinguish "no
+// config" from "couldn't read config".
 func ConfigHashFor(workingDir string) (string, error) {
 	path := filepath.Join(workingDir, ".marshal", "config.toml")
 	data, err := os.ReadFile(path)
@@ -191,7 +291,11 @@ func ConfigHashFor(workingDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("hash project config: %w", err)
 	}
-	if len(files) == 0 {
+	plugFiles, err := pluginFiles(workingDir)
+	if err != nil {
+		return "", fmt.Errorf("hash project config: %w", err)
+	}
+	if len(files) == 0 && len(plugFiles) == 0 {
 		if missing {
 			return "", nil
 		}
@@ -208,6 +312,20 @@ func ConfigHashFor(workingDir string) (string, error) {
 			return "", fmt.Errorf("hash workspace file %s: %w", filepath.Base(f), err)
 		}
 		h.Write([]byte(filepath.Base(f)))
+		h.Write([]byte{0})
+		h.Write(content)
+		h.Write([]byte{0})
+	}
+	entries, err := pluginHashEntries(workingDir, plugFiles)
+	if err != nil {
+		return "", fmt.Errorf("hash project config: %w", err)
+	}
+	for _, rel := range entries {
+		content, err := os.ReadFile(filepath.Join(workingDir, filepath.FromSlash(rel)))
+		if err != nil {
+			return "", fmt.Errorf("hash plugin file %s: %w", rel, err)
+		}
+		h.Write([]byte(rel))
 		h.Write([]byte{0})
 		h.Write(content)
 		h.Write([]byte{0})
@@ -263,7 +381,13 @@ func (s *Store) SetTrust(absPath string, permanent bool, configHash string) erro
 	}
 	records, err := s.Load()
 	if err != nil {
-		// If the store is corrupted, start fresh rather than failing to record trust.
+		// A store that exists but does not decode is not an empty store: it
+		// may hold every other project's trust decision. Rewriting it from an
+		// empty map would silently untrust all of them, so refuse and let the
+		// operator repair the file. Only a genuinely absent store starts empty.
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("record trust: %w", err)
+		}
 		records = map[string]Record{}
 	}
 	records[absPath] = Record{Trusted: true, ConfigHash: configHash, TrustedAt: time.Now()}
@@ -306,7 +430,10 @@ func Evaluate(store *Store, workingDir string) (decision Decision, needsPrompt b
 }
 
 // HasProjectConfig reports whether workingDir has trust-gated project
-// config: .marshal/config.toml or any .marshal/workspaces/*.toml.
+// config: .marshal/config.toml, any .marshal/workspaces/*.toml, or
+// repo-scoped plugin state (.marshal/plugins-lock.json or .marshal/plugins/).
+// Plugin state counts because a project's plugins can run hooks, MCP servers
+// and commands, so trusting the project is what lets them load.
 func HasProjectConfig(workingDir string) bool {
 	if _, err := os.Stat(filepath.Join(workingDir, ".marshal", "config.toml")); err == nil {
 		return true
@@ -314,5 +441,12 @@ func HasProjectConfig(workingDir string) bool {
 	// A listing error counts as config present: trust then re-prompts
 	// instead of silently ignoring workspace files.
 	files, err := workspaceFiles(workingDir)
-	return err != nil || len(files) > 0
+	if err != nil || len(files) > 0 {
+		return true
+	}
+	// A plugin store we cannot list (a symlink, an unreadable directory) is
+	// likewise treated as present, so the prompt path surfaces it rather than
+	// quietly dropping the project's plugins.
+	plugFiles, err := pluginFiles(workingDir)
+	return err != nil || len(plugFiles) > 0
 }

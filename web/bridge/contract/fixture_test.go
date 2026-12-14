@@ -353,6 +353,7 @@ var fixtureTypes = map[string]reflect.Type{
 	"FactoryPR":             reflect.TypeOf(FactoryPR{}),
 	"FactoryCheckKey":       reflect.TypeOf(FactoryCheckKey{}),
 	"FactoryCheck":          reflect.TypeOf(FactoryCheck{}),
+	"FactoryChoice":         reflect.TypeOf(FactoryChoice{}),
 	"FactoryCI":             reflect.TypeOf(FactoryCI{}),
 	"FactoryRound":          reflect.TypeOf(FactoryRound{}),
 	"FactoryReport":         reflect.TypeOf(FactoryReport{}),

@@ -85,6 +85,15 @@ class TrippedWatch {
   final String age;
 
   @override
+  bool operator ==(Object other) =>
+      other is TrippedWatch &&
+      (host, name, agent, action, age) ==
+          (other.host, other.name, other.agent, other.action, other.age);
+
+  @override
+  int get hashCode => Object.hash(host, name, agent, action, age);
+
+  @override
   String toString() => 'TrippedWatch($host/$name, $agent)';
 }
 

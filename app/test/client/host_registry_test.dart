@@ -120,12 +120,18 @@ void main() {
     await pumpEventQueue();
     expect(host.reach, HostReach.stale);
 
-    // The connection dies: the stream is reconnecting, so nothing is
-    // reachable, and the host keeps the time it was last seen.
+    // The watchdog has already ended that connection. The host stays stale
+    // through backoff, keeps the time it was last seen, and only reads
+    // unreachable when the retry actually starts.
     await transport.last.close();
     await pumpEventQueue();
-    expect(host.reach, HostReach.unreachable);
+    expect(host.reach, HostReach.stale);
     expect(host.lastContact, clock.now().subtract(const Duration(seconds: 10)));
+
+    clock.advance(const Duration(milliseconds: 500));
+    await pumpEventQueue();
+    expect(transport.requests, hasLength(2));
+    expect(host.reach, HostReach.unreachable);
   });
 
   test('a returning daemon becomes live', () async {

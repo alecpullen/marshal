@@ -1380,6 +1380,12 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		},
 	}
 	parentPricing := pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger())
+	// Whether that rate was actually stated. The parent's zero rate alone does
+	// not mean "free": a model absent from the built-in table with no
+	// [.pricing] override is unpriced (every model of a flat-fee subscription
+	// provider, ollama-cloud included), and the subagent cost gate must not
+	// read that as a free parent.
+	parentPricingKnown := pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing)
 	// The conversation's one owned-workspace service and the backend's own
 	// linked-worktree capability. Both are instance-scoped wiring: a config
 	// reload borrows the same service (and its records) rather than starting a
@@ -1425,13 +1431,14 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	// writes must serialize on the same gate. The lock is the caller's
 	// (buildAgentRunnerWithLock passes the runtime's stable lock so a config
 	// reload reuses the same gate in-flight children already hold).
-	subagentFactory, subagentResolver := buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, parentPricing, writeLock, nativeOpts, watchManager, commandService)
+	subagentFactory, subagentResolver := buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, parentPricing, parentPricingKnown, writeLock, nativeOpts, watchManager, commandService)
 	if err := reg.Register(agent.NewSubagentTool(
 		subagentFactory,
 		subagentResolver,
 		reg,
 		state,
 		agent.WithSubagentParentModel(route.Preset.Model, parentPricing),
+		agent.WithSubagentParentPricingKnown(parentPricingKnown),
 		agent.WithSubagentParentProvider(resolvedProvider.Name()),
 		agent.WithSubagentWorkspaceService(workspaceService),
 		agent.WithIsolatedWorktreeSupport(isolatedSupported),
@@ -1778,7 +1785,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		desktopCloser = closer
 	}
 
-	subagentFactory, _ = buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger()), writeLock, nativeOpts, watchManager, commandService)
+	subagentFactory, _ = buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger()), pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing), writeLock, nativeOpts, watchManager, commandService)
 	pipelineFactory := func(planPath string, overrides map[routing.AgentRole]string) PipelineRunner {
 		controller := buildPipelineController(cfg, state, reg, pol, resolver, database, projectID, skillIndex, commandRunner, planPath, modelProbe, overrides, commandService, images)
 		// A plan the controller cannot build must come back as a true nil
@@ -2473,7 +2480,7 @@ func roleToolIterations(cfg config.Config, role agent.AgentRole) int {
 // children fall back to a filtered view of the parent registry (no native
 // command tools of their own), and those tests never execute a tool.
 func buildSubagentFactory(cfg config.Config, parentState *session.State, parentProvider provider.Provider, parentReg *registry.Registry, pol *policy.PolicyEngine, defaultModel string, router *routing.StaticRouter, resolver *routedProviderResolver, database *db.DB, projectID int64, parentPricing pricing.ModelPricing) (agent.SubagentRunnerFactory, agent.SubagentModelResolver) {
-	return buildSubagentFactoryWithLock(cfg, parentState, parentProvider, parentReg, pol, defaultModel, router, resolver, database, projectID, parentPricing, &swarm.WriteLock{}, native.Options{}, nil, nil)
+	return buildSubagentFactoryWithLock(cfg, parentState, parentProvider, parentReg, pol, defaultModel, router, resolver, database, projectID, parentPricing, false, &swarm.WriteLock{}, native.Options{}, nil, nil)
 }
 
 // buildSubagentFactoryWithLock returns a closure that constructs a fresh
@@ -2536,7 +2543,7 @@ func builtinRoleForAgentParam(req agent.SubagentRequest) (agent.AgentRole, bool)
 	return builtinSubagentRole(req.Agent)
 }
 
-func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State, parentProvider provider.Provider, parentReg *registry.Registry, pol *policy.PolicyEngine, defaultModel string, router *routing.StaticRouter, resolver *routedProviderResolver, database *db.DB, projectID int64, parentPricing pricing.ModelPricing, writeLock *swarm.WriteLock, baseNativeOpts native.Options, watchTransferrer agent.WatchTransferrer, commandService *conversationCommandService) (agent.SubagentRunnerFactory, agent.SubagentModelResolver) {
+func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State, parentProvider provider.Provider, parentReg *registry.Registry, pol *policy.PolicyEngine, defaultModel string, router *routing.StaticRouter, resolver *routedProviderResolver, database *db.DB, projectID int64, parentPricing pricing.ModelPricing, parentPricingKnown bool, writeLock *swarm.WriteLock, baseNativeOpts native.Options, watchTransferrer agent.WatchTransferrer, commandService *conversationCommandService) (agent.SubagentRunnerFactory, agent.SubagentModelResolver) {
 	// A child tool ceiling is opt-in. An unset value, like an explicit zero,
 	// leaves the child unlimited. Negative values are treated as unset.
 	subtaskIters := cfg.Agent.SubtaskIterations
@@ -2565,17 +2572,19 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 				return agent.SubagentModelPreview{}, fmt.Errorf("agent.run: %w", err)
 			}
 			return agent.SubagentModelPreview{
-				Model:    eroute.Preset.Model,
-				Provider: eroute.Preset.Provider,
-				Pricing:  pricing.Lookup(eroute.Preset.Provider, eroute.Preset.Model, eroute.Preset.Pricing, parentState.Logger()),
+				Model:        eroute.Preset.Model,
+				Provider:     eroute.Preset.Provider,
+				Pricing:      pricing.Lookup(eroute.Preset.Provider, eroute.Preset.Model, eroute.Preset.Pricing, parentState.Logger()),
+				PricingKnown: pricing.Known(eroute.Preset.Provider, eroute.Preset.Model, eroute.Preset.Pricing),
 			}, nil
 		}
 		if req.Role != "" && req.Agent == "" && router != nil {
 			if route, ok := router.ResolveRoleIfBound(routing.AgentRole(req.Role)); ok {
 				return agent.SubagentModelPreview{
-					Model:    route.Preset.Model,
-					Provider: route.Preset.Provider,
-					Pricing:  pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
+					Model:        route.Preset.Model,
+					Provider:     route.Preset.Provider,
+					Pricing:      pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
+					PricingKnown: pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing),
 				}, nil
 			}
 		}
@@ -2586,9 +2595,10 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 			case err == nil:
 				if req.Model == "" {
 					return agent.SubagentModelPreview{
-						Model:    route.Preset.Model,
-						Provider: route.Preset.Provider,
-						Pricing:  pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
+						Model:        route.Preset.Model,
+						Provider:     route.Preset.Provider,
+						Pricing:      pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
+						PricingKnown: pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing),
 					}, nil
 				}
 			case builtinRoleMatches:
@@ -2599,9 +2609,10 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 				if req.Model == "" {
 					if roleRoute, bound := router.ResolveRoleIfBound(roleName); bound {
 						return agent.SubagentModelPreview{
-							Model:    roleRoute.Preset.Model,
-							Provider: roleRoute.Preset.Provider,
-							Pricing:  pricing.Lookup(roleRoute.Preset.Provider, roleRoute.Preset.Model, roleRoute.Preset.Pricing, parentState.Logger()),
+							Model:        roleRoute.Preset.Model,
+							Provider:     roleRoute.Preset.Provider,
+							Pricing:      pricing.Lookup(roleRoute.Preset.Provider, roleRoute.Preset.Model, roleRoute.Preset.Pricing, parentState.Logger()),
+							PricingKnown: pricing.Known(roleRoute.Preset.Provider, roleRoute.Preset.Model, roleRoute.Preset.Pricing),
 						}, nil
 					}
 				}
@@ -2609,13 +2620,24 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 				return agent.SubagentModelPreview{}, fmt.Errorf("agent.run: %w", err)
 			}
 		}
-		return agent.SubagentModelPreview{Model: model, Provider: providerName, Pricing: parentPricing}, nil
+		// No explicit model, bound role or named agent: the child uses the
+		// parent's own route, so its price is the parent's — knownness included.
+		// Leaving it unknown would be wrong for an operator who stated a rate,
+		// and reading zero as free would be wrong for everyone else.
+		return agent.SubagentModelPreview{Model: model, Provider: providerName, Pricing: parentPricing, PricingKnown: parentPricingKnown}, nil
 	})
 
 	return func(req agent.SubagentRequest) (*agent.Runner, *session.State, error) {
 		// A named custom agent may narrow the child's immutable ceiling. Its
 		// Mode/Auto are restrictions only; the live owner tuple still decides.
 		childCeiling := interaction.Ceiling{Act: true, Auto: true, System: true}
+		if parentState.InteractionState().Mode == interaction.ModeAsk {
+			// A child spawned under Ask (e.g. a shared-workspace read-only
+			// delegation) must stay read-only for its lifetime and never
+			// escalate to Act even if the parent later switches modes.
+			childCeiling.Act = false
+			childCeiling.Auto = false
+		}
 		if req.Agent != "" && router != nil {
 			if route, err := router.ResolveCustomAgent(req.Agent, agent.RoleSubtask); err == nil {
 				childCeiling = narrowAgentCeiling(childCeiling, route.CustomAgent)
@@ -3158,14 +3180,19 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	oldWatchMgr := rt.WatchManager
 	oldDesktopCloser := rt.DesktopCloser
 
+	// Wire the hook runner onto the rebuilt runner *before* it is adopted or
+	// copied from. Doing it only in the adoption branch meant a reload of a
+	// live session (the common case) carried the old runner's HookRunner over
+	// via CopyFrom — or a nil one — so hooks added, removed or retargeted by a
+	// config reload never took effect until a restart.
+	if rt.State.Trusted() && len(cfg.Hooks.Entries) > 0 {
+		newRunner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
+	}
 	// Copy in-place fields. When the startup provider build failed there is
 	// no live runner to mutate — adopt the rebuilt one wholesale (mirroring
 	// the startRuntime hook wiring) so the session can recover via /connect
 	// or /settings without a restart.
 	if rt.Runner == nil {
-		if rt.State.Trusted() && len(cfg.Hooks.Entries) > 0 {
-			newRunner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
-		}
 		rt.Runner = newRunner
 	} else {
 		rt.Runner.CopyFrom(newRunner)

@@ -592,6 +592,16 @@ class _EntrySheetState extends State<_EntrySheet> {
     open(draft);
   }
 
+  /// Opens the item an entry's link names. The sheet holds the entry and the
+  /// item opens in the screen beneath it, so the sheet closes first, exactly as
+  /// a start does before it opens the draft it made (§8).
+  void _openItem(String itemRef) {
+    final open = widget.onOpenItem;
+    if (open == null) return;
+    Navigator.of(context).maybePop();
+    open(itemRef);
+  }
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -673,10 +683,7 @@ class _EntrySheetState extends State<_EntrySheet> {
           runSpacing: Space.s8,
           children: [
             if (itemRef != null && widget.onOpenItem != null)
-              Btn(
-                'Open the item',
-                onTap: () => widget.onOpenItem!(itemRef!),
-              ),
+              Btn('Open the item', onTap: () => _openItem(itemRef!)),
             if (open)
               Btn(
                 'Start it',

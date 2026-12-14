@@ -9,9 +9,10 @@ import (
 )
 
 // reviewedItem is an item with one reviewed round whose review carries the
-// findings a test names.
+// findings a test names. It is repairing, which is where a reviewed round that
+// still has work to do leaves it.
 func reviewedItem(findings ...ReviewFinding) FactoryItem {
-	item := FactoryItem{ID: "item-1", ProjectRoot: backlogTestRoot, Title: "Reliable session recovery"}
+	item := FactoryItem{ID: "item-1", ProjectRoot: backlogTestRoot, Title: "Reliable session recovery", State: "repairing"}
 	item.Rounds = []FactoryRound{{Number: 1, HeadSHA: "head-1", Review: &FactoryReport{Outcome: "needs_input", Findings: findings}}}
 	return item
 }
@@ -246,5 +247,107 @@ func TestBacklogReviewsKeepsADeletedEntryDeleted(t *testing.T) {
 
 	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 0 {
 		t.Fatalf("titles = %v, want the deleted entry to stay deleted", got)
+	}
+}
+
+func TestBacklogReviewsSkipsAnItemThatEnded(t *testing.T) {
+	stopped := reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"})
+	stopped.State = "stopped"
+	discarded := reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"})
+	discarded.State = "discarded"
+	exhausted := reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"})
+	exhausted.State = "needs_input"
+	exhausted.Decision = &FactoryDecision{ID: "decision-1", Kind: "exhausted", Reason: "implementation round allowance exhausted"}
+
+	for _, tc := range []struct {
+		name string
+		item FactoryItem
+	}{
+		{"stopped", stopped},
+		{"discarded", discarded},
+		{"exhausted on its round allowance", exhausted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newBacklogReconcileEnv(t)
+			env.item(tc.item)
+
+			env.follow.Observe(tc.item)
+
+			if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 0 {
+				t.Fatalf("titles = %v, want an item that ended to file nothing", got)
+			}
+			if err := env.follow.Reconcile(); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 0 {
+				t.Fatalf("titles = %v, want the start-up pass to file nothing either", got)
+			}
+		})
+	}
+}
+
+func TestBacklogReviewsFilesAClosedItem(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	// A closed item delivered its work: its nits are exactly the ones that
+	// would otherwise be lost with it.
+	item := reviewedItem(ReviewFinding{Severity: "nit", Title: "name it plainly"})
+	item.State = "closed"
+	env.item(item)
+
+	env.follow.Observe(item)
+
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 1 || got[0] != "name it plainly" {
+		t.Fatalf("titles = %v, want the closed item's nit filed", got)
+	}
+}
+
+func TestBacklogReviewsFilesOnceTheDecisionIsAnswered(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	// An item parked on its round allowance files nothing while it waits; an
+	// acceptance answers that decision, clears it, and files what it accepted.
+	item := reviewedItem(
+		ReviewFinding{Severity: "nit", Title: "name it plainly"},
+		ReviewFinding{Severity: "blocking", Title: "the retry loop"},
+	)
+	item.State = "needs_input"
+	item.Decision = &FactoryDecision{ID: "decision-1", Kind: "exhausted", Reason: "implementation round allowance exhausted"}
+	env.item(item)
+	env.follow.Observe(item)
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 0 {
+		t.Fatalf("titles = %v, want nothing filed while the decision waits", got)
+	}
+
+	item.Decision = nil
+	item.State = "checking"
+	item.Rounds[0].Acceptance = &contract.FactoryAcceptance{
+		DecisionID: "decision-1", HeadSHA: "head-1", Reason: "read it, it can ship",
+		Findings: item.Rounds[0].Review.Findings,
+	}
+	env.item(item)
+	env.follow.Observe(item)
+
+	byTitle := map[string]BacklogEntry{}
+	for _, e := range filedEntries(t, env) {
+		byTitle[e.Title] = e
+	}
+	if _, ok := byTitle["name it plainly"]; !ok {
+		t.Fatal("the answered item's nit was not filed")
+	}
+	if _, ok := byTitle["the retry loop"]; !ok {
+		t.Fatal("the accepted finding of the answered item was not filed")
+	}
+}
+
+// A title is cut to the store's limit exactly, with no ellipsis to carry it
+// over (truncateRunes would add one and the store would refuse the entry).
+func TestBacklogCutRunesStaysWithinTheTitleLimit(t *testing.T) {
+	exact := strings.Repeat("a", backlogTitleRunes)
+	if got := backlogCutRunes(exact, backlogTitleRunes); got != exact {
+		t.Fatalf("a title of exactly the limit was cut to %d runes", len(got))
+	}
+	long := strings.Repeat("é", backlogTitleRunes+40)
+	got := backlogCutRunes(long, backlogTitleRunes)
+	if n := len([]rune(got)); n != backlogTitleRunes {
+		t.Fatalf("cut title is %d runes, want %d", n, backlogTitleRunes)
 	}
 }

@@ -53,8 +53,14 @@ should-fix findings the person accepted. The nits in that copy were filed when
 the review was recorded and are not filed again.
 
 Nothing else is filed: not a review's blocking and should-fix findings, which a
-repair answers, and not the findings of an item that was stopped, exhausted on
-a blocker or discarded.
+repair answers, and not the findings of an item that ended without delivering
+its work. That exclusion is `backlogReviewFiles`: an item whose state is
+`stopped` or `discarded` files nothing, and neither does one parked on an
+unanswered `exhausted` decision — "exhausted on a blocker" is that decision
+kind, not a state. An item that ended `closed` did deliver, so its findings are
+filed; and a parked item files as soon as a person answers its decision, with a
+retry that continues it or with an acceptance, which files the findings it
+accepted.
 
 ### 3. The entry
 
@@ -95,7 +101,10 @@ Before filing, the pass lists the project's entries once and collects the
 references of their `finding` links. A finding whose reference is already there
 — the Studio's "Add to backlog" wrote it, or an earlier pass did — is not filed.
 The Studio's fallback reference for a finding whose round it could not read,
-`<itemId>/<index>`, is not recognised; such a finding is filed once more.
+`<itemId>/<index>`, is recognised too, by the title rule below rather than by
+its exact reference: the Studio titles that entry with the finding's own title,
+and the title rule treats every reference starting with `<itemId>/` as one of
+the item's, so that finding is not filed again either.
 
 A finding whose title, trimmed and case-folded, equals the title of a finding
 already filed from the same item is not filed again. "Already filed" means a

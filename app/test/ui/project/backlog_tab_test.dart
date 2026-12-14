@@ -443,7 +443,11 @@ void main() {
           tags: ['review', 'nit'],
           source: {'kind': 'factory'},
           links: [
-            {'kind': 'finding', 'ref': 'item-1/1/0', 'title': 'Name it plainly'},
+            {
+              'kind': 'finding',
+              'ref': 'item-1/1/0',
+              'title': 'Name it plainly',
+            },
             {'kind': 'item', 'ref': 'item-1', 'title': 'Draft the intake'},
           ],
         ),
@@ -461,8 +465,49 @@ void main() {
     // The row's description and the sheet's heading both carry the source words.
     expect(find.textContaining('From a review'), findsWidgets);
     await tester.tap(find.text('Open the item'));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(opened, ['item-1']);
+    // The item opens in the screen under the sheet, so the sheet is gone: one
+    // left on top would cover the thing the tap opened.
+    expect(find.text('Backlog entry'), findsNothing);
+  });
+
+  testWidgets('"Open the item" needs an item link and somewhere to open it', (
+    tester,
+  ) async {
+    final bridge = _Backlog(
+      entries: [
+        entry(
+          id: 'entry-1',
+          title: 'Name it plainly',
+          links: [
+            {
+              'kind': 'finding',
+              'ref': 'item-1/1/0',
+              'title': 'Name it plainly',
+            },
+          ],
+        ),
+        entry(id: 'entry-2', title: 'Tidy the note'),
+      ],
+    );
+    final model = _model(bridge);
+    addTearDown(model.dispose);
+
+    // A tab with nowhere to open an item draws no button, whatever the entry
+    // links.
+    await _pump(tester, model);
+    await tester.tap(find.text('Name it plainly'));
+    await tester.pumpAndSettle();
+    expect(find.text('Open the item'), findsNothing);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // A tab that can open items draws none for an entry that names no item.
+    await _pump(tester, model, onOpenItem: (_) {});
+    await tester.tap(find.text('Tidy the note'));
+    await tester.pumpAndSettle();
+    expect(find.text('Open the item'), findsNothing);
   });
 }

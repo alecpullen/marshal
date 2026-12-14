@@ -164,6 +164,22 @@ func backlogReviewCreate(item FactoryItem, c backlogReviewCandidate) BacklogEntr
 	}
 }
 
+// backlogReviewFiles reports whether an item's review findings are the ones the
+// pass files. The findings of an item a person stopped or discarded stay on the
+// item, and so do those of one parked on an exhausted round allowance until a
+// person answers that decision — with a retry that continues the work, or with
+// an acceptance, which files the findings it accepted when it lands
+// (docs/factory-backlog/design.md §2). An item that ended because its pull
+// request was closed or merged is filed: the findings of delivered work are
+// exactly the ones that would otherwise be lost.
+func backlogReviewFiles(item FactoryItem) bool {
+	switch item.State {
+	case "stopped", "discarded":
+		return false
+	}
+	return item.Decision == nil || item.Decision.Kind != "exhausted"
+}
+
 // fileReviews files the review findings of one item the factory will not act
 // on. A finding already linked by an entry of the project — the Studio's "Add
 // to backlog" wrote it, or an earlier pass did — is not filed again, and
@@ -173,7 +189,7 @@ func backlogReviewCreate(item FactoryItem, c backlogReviewCandidate) BacklogEntr
 // round files nothing a second time. A finding the store refuses is skipped
 // and the others are filed; the errors are joined for the caller to log.
 func (r *backlogReconciler) fileReviews(item FactoryItem) error {
-	if r == nil || r.store == nil {
+	if r == nil || r.store == nil || !backlogReviewFiles(item) {
 		return nil
 	}
 	candidates := backlogReviewCandidates(item)

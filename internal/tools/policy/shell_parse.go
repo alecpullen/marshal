@@ -83,12 +83,30 @@ func (a *shellAnalyzer) walkStmt(stmt *syntax.Stmt, depth int) {
 		return
 	}
 	if len(a.ops) > before {
+		a.recordRedirectWrites(stmt.Redirs)
 		a.ops[len(a.ops)-1].Effects |= ShellWrite
 		return
 	}
 	// The statement is only a redirect. It writes its target, so it must not
 	// analyze to nothing.
 	a.addRedirectWrites(stmt.Redirs)
+}
+
+// recordRedirectWrites attaches a statement's write-redirect targets to the
+// operation it writes from. Without it a command's own redirect would be
+// invisible to the write-target check: `go test ./... > out.txt` writes out.txt
+// even though the only operand is the package it reads.
+func (a *shellAnalyzer) recordRedirectWrites(redirs []*syntax.Redirect) {
+	if len(a.ops) == 0 {
+		return
+	}
+	op := &a.ops[len(a.ops)-1]
+	for _, r := range redirs {
+		if r == nil || r.Word == nil || !isWriteRedirect(r) || a.isNullRedirectTarget(r.Word) {
+			continue
+		}
+		op.WriteTargets = append(op.WriteTargets, ShellTarget{Word: a.decodeWord(r.Word), Effect: ShellWrite})
+	}
 }
 
 // addRedirectWrites records a write operation for each write redirect of a
@@ -424,7 +442,49 @@ func (a *shellAnalyzer) addCall(call *syntax.CallExpr, depth int) {
 	for _, w := range call.Args {
 		a.walkWordExecutables(w, depth)
 	}
+	before := len(a.ops)
 	a.addOperation(argv, depth)
+	// An UPDATE_* (or *_UPDATE) assignment is D2's second side-effect write: it
+	// asks the command it prefixes to rewrite its fixtures. The assignment is
+	// not an operation of its own, so it is recorded on what it prefixes — and
+	// also when it arrives through an `env` wrapper, whose prefix words are
+	// still in argv here.
+	if callUpdatesOnDisk(call, argv) {
+		for i := before; i < len(a.ops); i++ {
+			a.ops[i].SideEffectWrite = true
+		}
+	}
+}
+
+// callUpdatesOnDisk reports whether a call is prefixed with an environment
+// assignment that names an update switch: `UPDATE_STUDIO_REQUESTS=1 flutter
+// test` and `env REGEN_UPDATE=1 make` both rewrite what they test or build.
+func callUpdatesOnDisk(call *syntax.CallExpr, argv []ShellWord) bool {
+	for _, as := range call.Assigns {
+		if as != nil && isUpdateEnvName(as.Name.Value) {
+			return true
+		}
+	}
+	for _, w := range argv {
+		if !w.Known {
+			continue
+		}
+		name, _, found := strings.Cut(w.Value, "=")
+		if found && isUpdateEnvName(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// isUpdateEnvName reports whether an environment variable name is one of the
+// update switches D2 names: an UPDATE_* or *_UPDATE name.
+func isUpdateEnvName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	return strings.HasPrefix(name, "UPDATE_") || strings.HasSuffix(name, "_UPDATE")
 }
 
 func (a *shellAnalyzer) addOperation(argv []ShellWord, depth int) {

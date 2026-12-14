@@ -86,6 +86,13 @@ const (
 	factoryToolActivity   = "factory_activity"
 	factoryToolTranscript = "factory_transcript"
 	factoryToolTimeline   = "factory_timeline"
+	// The business-outcome tools (factory-manager design D6). Merging a
+	// reviewed set and stating the outcome are the person's decisions, so each
+	// keeps a tool of its own and they share one capability, merge, with its
+	// own authority. Both are admitted by the bridge: a receipt for this exact
+	// item and head, or a standing grant recorded for merge itself.
+	factoryToolMerge    = "factory_merge"
+	factoryToolComplete = "factory_complete"
 )
 
 // Bounds on what a manager read answers. A status list is a navigation
@@ -105,6 +112,15 @@ const (
 // grant's approval authority: it names the delegation capability instead, and
 // it is the only client-supplied value that selects a different check.
 const factoryAuthorityDelegated = "delegated"
+
+// factoryBuiltinInlineLimit is the most inline plan and spec text one built-in
+// session may carry in a submission. A built-in session works in a project's
+// checkout, so its plans are files named by a ref, and a call that carries them
+// inline instead is the failure the authoring flow exists to prevent: a
+// submission this large is truncated, or cut down to placeholders, and nobody
+// sees what was stored until it runs (factory-manager design D7). External
+// clients are unaffected — one may have no checkout to commit from.
+const factoryBuiltinInlineLimit = 64 << 10
 
 // Domain failure codes. The envelope carries no other detail than a code and a
 // fixed message, so no failure names a project, an item, a path or a version.
@@ -169,6 +185,16 @@ type factoryToolFailure struct {
 	Summary string `json:"summary,omitempty"`
 }
 
+// marshalDeniedCapability is the capability a capability denial carries, or
+// "" for any other error.
+func marshalDeniedCapability(err error) string {
+	var denied marshalCapabilityDeniedError
+	if errors.As(err, &denied) {
+		return denied.capability
+	}
+	return ""
+}
+
 // factoryFailureOf classifies one service error into the domain failure a
 // client sees. Unauthorised access and a nonexistent indirect id are the same
 // answer on purpose: no failure may be used to learn which ids exist.
@@ -199,6 +225,13 @@ func factoryFailureOf(err error) factoryToolFailure {
 			failure.Summary = challenge.Summary
 		}
 		return failure
+	case errors.Is(err, errMarshalCapabilityDenied):
+		return factoryToolFailure{
+			Code: factoryCodeDenied,
+			Message: "this session's Studio access does not allow " +
+				marshalCapabilityWords(marshalDeniedCapability(err)) +
+				"; a person can change it in the Studio's Library under Sessions",
+		}
 	case errors.Is(err, errFactoryDenied), errors.Is(err, ErrFactoryNotFound):
 		return factoryToolFailure{Code: factoryCodeNotFound, Message: "not found"}
 	case errors.Is(err, errFactoryToolAuthority):
@@ -234,7 +267,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		factoryToolRevisionClaim, factoryToolRevisionAssess, factoryToolBacklogList,
 		factoryToolBacklogAdd, factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank,
 		factoryToolSetEdges, factoryToolDiscard, factoryToolAct, factoryToolStatus, factoryToolHealth,
-		factoryToolActivity, factoryToolTranscript, factoryToolTimeline:
+		factoryToolActivity, factoryToolTranscript, factoryToolTimeline,
+		factoryToolMerge, factoryToolComplete:
 	default:
 		return false
 	}
@@ -297,6 +331,10 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolTranscript(w, r, c, id, args)
 	case factoryToolTimeline:
 		s.factoryToolTimeline(w, r, c, id, args)
+	case factoryToolMerge:
+		s.factoryToolMerge(w, r, c, id, args)
+	case factoryToolComplete:
+		s.factoryToolComplete(w, r, c, id, args)
 	}
 	return true
 }
@@ -981,6 +1019,10 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// A create that names a submission joins it as its last member. On a create
+	// the id is part of the request, so it is part of the replay identity: the
+	// draft a create makes is the one that call described (decision 4).
+	req.SubmissionID = strings.TrimSpace(a.SubmissionID)
 	if err := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID}, req.Needs, req.NotAlongside); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -1060,6 +1102,34 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 	writeFactoryToolResult(w, id, factoryToolStored(a.ProjectID, s.factoryToolLink(item.ID), item))
 }
 
+// factorySubmissionIsInline reports whether a submission carries its own text:
+// no plan names a source and the call names no submission-level spec source. A
+// call that names any source is a sourced call, and the built-in inline guard
+// does not apply to it — its text is read from a ref, which is the flow the
+// guard exists to point at.
+func factorySubmissionIsInline(a factoryToolSubmitArgs) bool {
+	if a.SpecSource != nil {
+		return false
+	}
+	for _, plan := range a.Plans {
+		if plan.PlanSource != nil || plan.SpecSource != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// factorySubmissionInlineBytes is how much plan and spec text a submission
+// carries as arguments, in bytes. It is measured on what the call sent, not on
+// what a source would read: the guard is about text the caller wrote.
+func factorySubmissionInlineBytes(a factoryToolSubmitArgs) int {
+	total := len(a.Spec)
+	for _, plan := range a.Plans {
+		total += len(plan.Plan) + len(plan.Spec)
+	}
+	return total
+}
+
 // factoryToolSubmitPlans writes one feature's plans as drafts in a single call.
 // The order is a create's, carried out for the whole set: decode and normalise
 // each plan outside the policy lock, refuse the call whole unless its shape is
@@ -1089,6 +1159,18 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 	if a.ExpectedPlans != nil && *a.ExpectedPlans != len(a.Plans) {
 		writeFactoryToolFailure(w, id, factoryFailureOf(factoryInputRefusal("plans",
 			fmt.Sprintf("the submission names %d plans and expected %d", len(a.Plans), *a.ExpectedPlans))))
+		return
+	}
+	// A built-in session submits by reference, and a call that carries its plans
+	// inline instead is refused once the text is too large to be the text it
+	// meant to send (design D7). The check is an input check, so it comes before
+	// any source is read and before anything is written, and it applies to this
+	// bridge's own sessions only: an external client may have no checkout to
+	// commit from.
+	if s.toolPrincipal(c).Builtin && factorySubmissionIsInline(a) &&
+		factorySubmissionInlineBytes(a) > factoryBuiltinInlineLimit {
+		writeFactoryToolFailure(w, id, factoryFailureOf(factoryInputRefusal("plans",
+			"submit plans by reference (planSource/specSource) from a pushed branch; inline text this large is refused for built-in sessions")))
 		return
 	}
 	authority := ""
@@ -1121,8 +1203,13 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 	// The work answers, per plan, whether that plan's request already committed:
 	// a repeat of the call is replayed by what each plan sent, so its sources are
 	// not read again (spec 4 D3). A plan's journal identity is the scoped call id
-	// and the plan's key, exactly as the store derives it.
+	// and the plan's key, exactly as the store derives it — and a call that grows
+	// an existing submission keys its plans under that submission too, so the
+	// question is asked of the identity the store will use (decision 2).
 	scopedCall := s.factoryToolJournalRequest(c, a.ProjectID, a.RequestID)
+	if submissionID := strings.TrimSpace(a.SubmissionID); submissionID != "" {
+		scopedCall = factorySubmissionAppendRequest(submissionID, scopedCall)
+	}
 	work := &factoryToolSubmissionWork{root: root, spent: func(key string) bool {
 		return s.factoryToolSpentJournal(factorySubmissionPlanRequest(scopedCall, key))
 	}}
@@ -1139,6 +1226,17 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		starts[at] = prepared.Start
 	}
 	sub := factorySubmission{RequestID: a.RequestID, Title: a.Title, Plans: plans}
+	// A call that names a submission grows it instead of starting one: its plans
+	// follow that submission's last member, and it keeps the submission's own id
+	// and title (spec 4 D5).
+	planCall := a.RequestID
+	if submissionID := strings.TrimSpace(a.SubmissionID); submissionID != "" {
+		sub.ID, sub.Append = submissionID, true
+		// The identities derived from this call's own request id are namespaced by
+		// the submission too, so one request id used against two submissions is
+		// two calls here as it is in the journal.
+		planCall = factorySubmissionAppendRequest(submissionID, planCall)
+	}
 	// The shape is checked before any store is touched, so a call that names a
 	// key twice, needs a plan that has not run yet, or names no plan at all is
 	// refused whole and writes nothing.
@@ -1180,7 +1278,7 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		}
 		// A start rides the submission the plan was written in, so a repeat of
 		// the call replays it by the same derived request identity.
-		request := backlogItemStartRequestID(factorySubmissionPlanRequest(a.RequestID, plans[at].Key))
+		request := backlogItemStartRequestID(factorySubmissionPlanRequest(planCall, plans[at].Key))
 		if _, err := work.store.Start(entry.ID, request, entry.Version, BacklogStart{ItemID: items[at].ID}); err != nil {
 			writeFactoryToolFailure(w, id, factoryFailureOf(err))
 			return
@@ -1215,7 +1313,7 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 			FactoryContentDigest: factoryDigestOf(item.Draft.Plan, item.Draft.Spec),
 		}
 		if authority != "" && !stopped && item.State == "draft" {
-			request := factorySubmissionPlanRequest(a.RequestID, plans[at].Key) + ":approve"
+			request := factorySubmissionPlanRequest(planCall, plans[at].Key) + ":approve"
 			saved, err := s.factoryToolSubmissionApprove(r, c, a.ProjectID, item, request, authority)
 			if err != nil {
 				// The refusal is reported on the plan it stopped at, and nothing
@@ -1360,10 +1458,20 @@ func (s *Server) factoryToolSubmissionPlan(work *factoryToolSubmissionWork, a fa
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
+	// A plan that states neither a spec nor a source for one inherits the
+	// submission's own (spec 4 D4). The inheritance happens here, before
+	// resolution, so the reader a source goes through runs once for every plan
+	// that inherits it — and every draft still stores the text it ended up
+	// with, so a draft read alone is complete. The repeated reads are cheap:
+	// the mirror holds the commit after the first.
+	planSpec, planSpecSource := plan.Spec, plan.SpecSource
+	if strings.TrimSpace(planSpec) == "" && planSpecSource == nil {
+		planSpec, planSpecSource = a.Spec, a.SpecSource
+	}
 	// The plan's request identity is the call's and its key, so a repeat of the
 	// call names the drafts the first attempt wrote (plan 6, finding 2).
 	req, err := s.factoryToolProposal(a.ProjectID, factorySubmissionPlanRequest(a.RequestID, key),
-		plan.Title, plan.Plan, plan.Spec, plan.PlanSource, plan.SpecSource, config, plan.Needs, plan.NotAlongside)
+		plan.Title, plan.Plan, planSpec, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside)
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
@@ -1824,7 +1932,7 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 				return FactoryItem{}, err
 			}
 			p.RequestID = a.RequestID
-			saved, err := s.factory.ReplaceDraftAuthorized(a.ItemID, sent, resolved, a.ExpectedVersion, p)
+			saved, err := s.factory.ReplaceDraftAuthorized(a.ItemID, sent, resolved, a.ExpectedVersion, a.SubmissionID, p)
 			if err != nil {
 				return FactoryItem{}, err
 			}
@@ -2812,6 +2920,21 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: message})
 		return
 	}
+	routeCall := FactoryCommand{ImplementerRouting: a.ImplementerRouting, ReviewerRouting: a.ReviewerRouting, FollowUpReviewerRouting: a.FollowUpReviewerRouting}
+	routes, err := factoryRouteSelectionOf(routeCall)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: strings.TrimPrefix(err.Error(), errFactoryInput.Error()+": ")})
+		return
+	}
+	named := routes.hasImplementer || routes.hasReviewer || routes.hasFollowUpReviewer
+	switch {
+	case action == "set_route" && !named:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "set_route names no route; give implementerRouting, reviewerRouting or followUpReviewerRouting"})
+		return
+	case action != "set_route" && named:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "implementerRouting, reviewerRouting and followUpReviewerRouting are the arguments a set_route takes"})
+		return
+	}
 	root, err := s.factoryToolMutationRoot(a.ProjectID)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -2872,11 +2995,25 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 			writeFactoryToolFailure(w, id, failure)
 			return
 		}
-		commands = append(commands, factoryActCommand(action, entry, item, a.Reason, a.RequestID))
+		cmd := factoryActCommand(action, entry, item, a.Reason, a.RequestID)
+		if action == "set_route" {
+			cmd.ImplementerRouting, cmd.ReviewerRouting, cmd.FollowUpReviewerRouting = a.ImplementerRouting, a.ReviewerRouting, a.FollowUpReviewerRouting
+			cmd.Reason = factoryActReason(strings.TrimSpace(a.Reason), action)
+		}
+		commands = append(commands, cmd)
 		items = append(items, item)
 		if !seenRepo[item.RepoID] {
 			seenRepo[item.RepoID] = true
 			repos = append(repos, item.RepoID)
+		}
+	}
+
+	if action == "set_route" {
+		// The route rules read the model configuration, which is the fleet's to
+		// answer, so they run here, before the policy lock the apply holds.
+		if err := s.factoryToolValidateRoutes(r.Context(), items, commands, a.Items); err != nil {
+			writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+			return
 		}
 	}
 
@@ -2899,6 +3036,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	if len(a.Items) == 1 {
 		summaryArgs = factorySummaryArgs{Rounds: a.Items[0].Rounds, Head: a.Items[0].Head, Choice: a.Items[0].Choice}
 	}
+	summaryArgs.Routes = factoryRouteWords(routes)
 	summary := factoryActSummary(action, items, summaryArgs)
 	apply := func(p factoryPrincipal) ([]FactoryItem, error) {
 		return s.factoryToolActApply(r.Context(), action, a, items, commands, p)
@@ -2972,6 +3110,67 @@ func (s *Server) factoryToolActApply(ctx context.Context, action string, a facto
 		out = append(out, saved)
 	}
 	return out, nil
+}
+
+// factoryRouteValidator is the part of the factory service that checks a
+// configuration's routes against the provider and model configuration the fleet
+// serves. It is its own interface because it reaches the fleet, which the
+// transport-free service interface does not.
+type factoryRouteValidator interface {
+	ValidateRoutes(ctx context.Context, conf FactoryConfig) error
+}
+
+// factoryToolValidateRoutes runs the route rules over the configuration each
+// item of a set_route call would be left with, once per distinct
+// configuration of routes: moving forty items to one model reads the model
+// configuration once, not forty times.
+//
+// An item whose version has moved is a repeat of a call already journalled, or
+// a stale one the journal answers itself, so it is not checked here — the same
+// rule the admission check follows.
+func (s *Server) factoryToolValidateRoutes(ctx context.Context, items []FactoryItem, commands []FactoryCommand, entries []factoryToolActItemArg) error {
+	validator, ok := s.factory.(factoryRouteValidator)
+	if !ok {
+		return fmt.Errorf("%w: the model configuration cannot be read here", ErrFactoryUnavailable)
+	}
+	checked := make(map[string]bool, len(items))
+	for n, item := range items {
+		if item.Version != entries[n].ExpectedVersion {
+			continue
+		}
+		candidate, named, err := factoryRouteCandidate(item, commands[n])
+		if err != nil {
+			return err
+		}
+		if !named {
+			continue
+		}
+		key := string(candidate.ImplementerRouting) + "\x00" + string(candidate.ReviewerRouting) + "\x00" + string(candidate.FollowUpReviewerRouting)
+		if checked[key] {
+			continue
+		}
+		if err := validator.ValidateRoutes(ctx, candidate); err != nil {
+			return err
+		}
+		checked[key] = true
+	}
+	return nil
+}
+
+// factoryRouteWords says which routes a selection moves and to what, as a
+// person reads it in a confirmation: "reviewer ollama-cloud/glm-5.3-flash".
+func factoryRouteWords(sel factoryRouteSelection) string {
+	parts := []string{}
+	if sel.hasImplementer {
+		parts = append(parts, "implementer "+factoryRouteLabel(sel.implementer))
+	}
+	if sel.hasReviewer {
+		parts = append(parts, "reviewer "+factoryRouteLabel(sel.reviewer))
+	}
+	if sel.hasFollowUpReviewer {
+		parts = append(parts, "follow-up reviewer "+factoryRouteLabel(sel.followUpReviewer))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // factoryActRefusal is why an item does not take one run control now, in the
@@ -3120,8 +3319,9 @@ func factoryActRequestID(callRequestID, itemID string) string {
 // rounds is no evidence for five, nor for another head, so the arguments the
 // confirmation words are the arguments the receipt covers (design D5).
 func factoryActTargetArguments(action string, a factoryToolActArgs) []string {
-	out := make([]string, 0, 2+5*len(a.Items))
-	out = append(out, action, strings.TrimSpace(a.Reason))
+	out := make([]string, 0, 5+5*len(a.Items))
+	out = append(out, action, strings.TrimSpace(a.Reason),
+		string(bytes.TrimSpace(a.ImplementerRouting)), string(bytes.TrimSpace(a.ReviewerRouting)), string(bytes.TrimSpace(a.FollowUpReviewerRouting)))
 	for _, entry := range a.Items {
 		out = append(out,
 			strconv.Itoa(entry.Rounds),
@@ -4356,6 +4556,10 @@ type factoryToolCreateArgs struct {
 	// request option, never part of the draft, so it does not reach the replay
 	// identity (factory-authoring 2 D5).
 	DryRun bool `json:"dryRun"`
+	// SubmissionID names an existing submission this draft joins as its last
+	// member (spec 4 D5). It is optional and, unlike an update's, part of the
+	// request: the draft a create makes is the one that call described.
+	SubmissionID string `json:"submissionId,omitempty"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -4387,6 +4591,12 @@ type factoryToolUpdateArgs struct {
 	// a request option, never part of the candidate, so it does not reach the
 	// replay identity (factory-authoring 2 D5).
 	DryRun bool `json:"dryRun"`
+	// SubmissionID moves the draft between submissions: an existing submission's
+	// id joins it as that submission's last member, "" takes the draft out of its
+	// submission, and an absent field leaves the ref where it is (spec 4 D5). It
+	// is a pointer because those three are different requests, and it is a request
+	// option outside the replacement's hashed content (decision 4).
+	SubmissionID *string `json:"submissionId,omitempty"`
 }
 
 type factoryToolRankArgs struct {
@@ -4450,6 +4660,14 @@ type factoryToolActArgs struct {
 	Action    string                  `json:"action"`
 	Reason    string                  `json:"reason"`
 	Items     []factoryToolActItemArg `json:"items"`
+	// ImplementerRouting, ReviewerRouting and FollowUpReviewerRouting are the
+	// routes a set_route moves every item of the call to. They belong to the
+	// call, not to an item, because moving a set of items to one model is what
+	// the action is for. A route a call does not name stays as it is on every
+	// item; an action other than set_route takes none of them.
+	ImplementerRouting      json.RawMessage `json:"implementerRouting,omitempty"`
+	ReviewerRouting         json.RawMessage `json:"reviewerRouting,omitempty"`
+	FollowUpReviewerRouting json.RawMessage `json:"followUpReviewerRouting,omitempty"`
 }
 
 // factoryToolActItemArg is one item of a factory_act call, at the version the
@@ -4526,6 +4744,18 @@ type factoryToolSubmitArgs struct {
 	Defaults  json.RawMessage             `json:"defaults"`
 	Plans     []factoryToolSubmitPlanArgs `json:"plans"`
 	Approve   *factoryToolSubmitApprove   `json:"approve,omitempty"`
+	// Spec and SpecSource are the submission's own specification: a plan that
+	// states neither a spec nor a source for one inherits it, so a feature's
+	// design document is sent once instead of once per plan (spec 4 D4). They
+	// are optional, and a submission with neither leaves a plan that states
+	// none exactly as a single create leaves it.
+	Spec       string            `json:"spec,omitempty"`
+	SpecSource *FactorySourceRef `json:"specSource,omitempty"`
+	// SubmissionID names an existing submission to grow: the call's plans join it
+	// after its last member instead of starting one of their own, and the call's
+	// title is ignored in favour of the submission's (spec 4 D5). It is optional,
+	// so a call that starts a submission is exactly the request it always was.
+	SubmissionID string `json:"submissionId,omitempty"`
 	// ExpectedPlans is how many plans the caller believes it is sending. It is
 	// a pointer because "not stated" and "stated as zero" are different
 	// requests: a call that states a count is refused when the count is wrong,
@@ -4739,6 +4969,244 @@ func writeFactoryToolFailure(w http.ResponseWriter, id json.RawMessage, failure 
 		"content": []map[string]any{{"type": "text", "text": string(raw)}},
 		"isError": true,
 	}, nil)
+}
+
+// The business-outcome tools (factory-manager design D6).
+//
+// factory_merge and factory_complete state the person's decision about the
+// work, so they are admitted exactly as approval is: the store's merge
+// authority, read under the policy lock, with a receipt this bridge minted for
+// the exact item and heads under user-directed authority, or a standing grant
+// the bridge recorded for merge itself. The factory's own gates — required
+// checks, review evidence, readiness, order — run unchanged underneath, so a
+// standing merge is refused exactly where the Studio's button is.
+
+// factoryToolMergeArgs is one factory_merge call: the item, the version it was
+// read at, and the reviewed pull requests in the order they merge.
+type factoryToolMergeArgs struct {
+	ProjectID       string                  `json:"projectId"`
+	ItemID          string                  `json:"itemId"`
+	ExpectedVersion uint64                  `json:"expectedVersion"`
+	RequestID       string                  `json:"requestId"`
+	PullRequests    []factoryToolMergePRArg `json:"pullRequests"`
+	Strategy        string                  `json:"strategy"`
+	Complete        bool                    `json:"complete"`
+	RunChoice       string                  `json:"runChoice"`
+	Authority       string                  `json:"authority"`
+}
+
+// factoryToolMergePRArg is one reviewed pull request: the identity the item's
+// link recorded, at the head and base the person reviewed.
+type factoryToolMergePRArg struct {
+	RepoID  string `json:"repoId"`
+	Number  int    `json:"number"`
+	NodeID  string `json:"nodeId"`
+	HeadSHA string `json:"headSha"`
+	BaseRef string `json:"baseRef"`
+}
+
+// factoryToolMerge merges one item's reviewed pull requests, and completes the
+// item when the call asks for it.
+func (s *Server) factoryToolMerge(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolMergeArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.ProjectID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "projectId is required"})
+		return
+	case strings.TrimSpace(a.ItemID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "itemId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case a.ExpectedVersion == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
+		return
+	case len(a.PullRequests) == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "pullRequests is required: name the reviewed pull requests in the order they merge"})
+		return
+	}
+	root, err := s.factoryToolMutationRoot(a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	if err := s.factoryToolOwned(a.ItemID, root); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	item, err := s.factory.Get(a.ItemID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	prs := make([]FactoryCompletionPR, 0, len(a.PullRequests))
+	for at, pr := range a.PullRequests {
+		if pr.Number <= 0 || strings.TrimSpace(pr.NodeID) == "" ||
+			strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
+			writeFactoryToolFailure(w, id, factoryToolFailure{
+				Code:  factoryCodeInvalidInput,
+				Field: fmt.Sprintf("pullRequests[%d]", at),
+				Message: "every reviewed pull request names its number, node, head and base",
+			})
+			return
+		}
+		prs = append(prs, FactoryCompletionPR{
+			RepoID: pr.RepoID, Number: pr.Number, NodeID: pr.NodeID,
+			HeadSHA: pr.HeadSHA, BaseRef: pr.BaseRef,
+		})
+	}
+	kind := "merge_pr"
+	if a.Complete {
+		kind = "merge_and_complete"
+	}
+	// The factory's own gates decide the refusal, and they live in one place:
+	// the journal's apply checks the reviewed set, the heads, the order, the
+	// strategy and the run choice, and answers with the reason the Studio's
+	// button shows. A coarser pre-check here would replace that reason.
+	cmd := FactoryCommand{
+		RequestID: a.RequestID, Kind: kind, ExpectedVersion: a.ExpectedVersion,
+		Completion: &FactoryCompletionCommand{
+			PRs:      prs,
+			Strategy: strings.TrimSpace(a.Strategy),
+			// The kind decides the intent, so the flag must agree with it.
+			CompleteAfter: a.Complete,
+			RunChoice:     strings.TrimSpace(a.RunChoice),
+		},
+	}
+	// The receipt covers the exact heads: a confirmation given for one head is
+	// no evidence for a merge of another (design D6).
+	parts := []string{kind, cmd.Completion.Strategy, strconv.FormatBool(a.Complete), cmd.Completion.RunChoice}
+	for _, pr := range prs {
+		parts = append(parts, pr.NodeID, pr.HeadSHA)
+	}
+	target := marshalUserDirectionListTarget([]string{item.ID}, []uint64{a.ExpectedVersion}, parts...)
+	saved, err := s.factoryBusinessOutcome(r, c, a.ProjectID, item, a.RequestID, a.Authority, target,
+		factoryMergeSummary(item, a.Complete, len(prs)), cmd)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+		return
+	}
+	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: kind,
+		Items: []factoryToolCommandedItem{factoryToolCommandedItemOf(s.factoryToolLink(saved.ID), saved)}}
+	writeFactoryToolResult(w, id, result)
+}
+
+// factoryToolCompleteArgs is one factory_complete call.
+type factoryToolCompleteArgs struct {
+	ProjectID       string `json:"projectId"`
+	ItemID          string `json:"itemId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+	RequestID       string `json:"requestId"`
+	Reopen          bool   `json:"reopen"`
+	Authority       string `json:"authority"`
+}
+
+// factoryToolComplete declares one item's business outcome: complete it, or
+// reopen a completed one.
+func (s *Server) factoryToolComplete(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolCompleteArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.ProjectID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "projectId is required"})
+		return
+	case strings.TrimSpace(a.ItemID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "itemId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case a.ExpectedVersion == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
+		return
+	}
+	root, err := s.factoryToolMutationRoot(a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	if err := s.factoryToolOwned(a.ItemID, root); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	item, err := s.factory.Get(a.ItemID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	kind := "complete"
+	if a.Reopen {
+		kind = "reopen"
+	}
+	// As with a merge, the journal's own check answers "already complete" or
+	// "not complete" in the item's words; a coarser pre-check here would hide it.
+	cmd := FactoryCommand{RequestID: a.RequestID, Kind: kind, ExpectedVersion: a.ExpectedVersion}
+	target := marshalUserDirectionListTarget([]string{item.ID}, []uint64{a.ExpectedVersion}, kind)
+	saved, err := s.factoryBusinessOutcome(r, c, a.ProjectID, item, a.RequestID, a.Authority, target,
+		factoryCompleteSummary(item, a.Reopen), cmd)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+		return
+	}
+	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: kind,
+		Items: []factoryToolCommandedItem{factoryToolCommandedItemOf(s.factoryToolLink(saved.ID), saved)}}
+	writeFactoryToolResult(w, id, result)
+}
+
+// factoryBusinessOutcome admits and runs one business-outcome command — a merge
+// or a completion — under the merge capability.
+//
+// A built-in session is admitted against the store's own merge authority and,
+// for a user-directed one, a receipt this bridge minted for exactly this item,
+// heads and call. An MCP client states the authority it believes it holds and
+// is refused when that is not the configured one, exactly as approval is; the
+// grant is re-read under the policy lock, so a revocation a moment earlier
+// refuses the merge.
+func (s *Server) factoryBusinessOutcome(r *http.Request, c MCPClient, projectID string, item FactoryItem, requestID, authority, target, summary string, cmd FactoryCommand) (FactoryItem, error) {
+	apply := func(p factoryPrincipal) (FactoryItem, error) {
+		return s.factory.CommandAuthorized(r.Context(), item.ID, cmd, p)
+	}
+	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
+		if projectID != principal.Binding.ProjectID {
+			// A session is scoped by the project its binding names; an argument
+			// may not move it to another one.
+			return FactoryItem{}, errFactoryDenied
+		}
+		return s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,
+			factoryCapabilityMerge, marshalUserDirectionReceiptID(r), target, requestID, summary, apply)
+	}
+	claimed := strings.TrimSpace(authority)
+	saved, err := s.factoryAuth.WithAuthorizedListMutation(c.ID, projectID, []string{item.RepoID}, factoryCapabilityMerge,
+		func(stored string) ([]FactoryItem, error) {
+			// The outcome is journalled under the authority that admitted it, so
+			// the client's assertion has to be the configured authority. A
+			// mismatch is a denial, not a silent downgrade.
+			if stored != claimed {
+				return nil, errFactoryToolAuthority
+			}
+			p := factoryToolPrincipal(c.ID, projectID, factoryCapabilityMerge, requestID, stored)
+			p.MergeStanding = s.factoryAuth.mergeStandingLocked(c.ID, projectID)
+			out, err := apply(p)
+			if err != nil {
+				return nil, err
+			}
+			return []FactoryItem{out}, nil
+		})
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	if len(saved) == 0 {
+		return FactoryItem{}, ErrFactoryNotFound
+	}
+	return saved[0], nil
 }
 
 // factoryMCPToolDefinitions returns the ten factory tools. Each accepts only
@@ -4993,6 +5461,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"needs": draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
+					"submissionId":   map[string]any{"type": "string", "description": "An existing submission's id: this draft joins it as its last member"},
 					"dryRun":         dryRunArg,
 				},
 				"required":             []string{"projectId", "requestId", "title", "config"},
@@ -5001,7 +5470,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolSubmitPlans,
-			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Call factory_defaults first to see which fields this project fills and which you must send. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included, without writing anything.",
+			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Call factory_defaults first to see which fields this project fills and which you must send. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Give the feature's spec once at the top level and every plan inherits it; a plan that states its own uses that one. A plan with no spec at all is allowed but gives its worker only the plan, with nothing to check the work against. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included, without writing anything.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -5009,10 +5478,28 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"title":    map[string]any{"type": "string", "description": "The feature the plans belong to"},
 					"defaults": defaultsConfig,
 					"plans":    map[string]any{"type": "array", "items": submitPlanConfig, "description": "The plans, in the order they run"},
+					"spec": map[string]any{
+						"type":        "string",
+						"description": "The design document every plan of this submission inherits; a plan that gives neither spec nor specSource takes this one. Send it once here rather than once per plan",
+					},
+					"specSource": map[string]any{
+						"type":                 "object",
+						"description":          "A file in this item's repository to read the submission's spec from, instead of sending it; a plan that gives neither spec nor specSource takes this one",
+						"additionalProperties": false,
+						"properties": map[string]any{
+							"ref":  map[string]any{"type": "string", "description": "A branch on the forge, or a full commit id"},
+							"path": map[string]any{"type": "string", "description": "A path relative to the repository root"},
+						},
+						"required": []string{"ref", "path"},
+					},
 					"expectedPlans": map[string]any{
 						"type":        "integer",
 						"minimum":     0,
 						"description": "How many plans this call means to send; a different number is refused before anything is written",
+					},
+					"submissionId": map[string]any{
+						"type":        "string",
+						"description": "An existing submission's id from a previous call: these plans join it after its last member, in this order. The call's title is ignored and the submission keeps its own, and its edges may name the call's own earlier plans as key:<key> or a member by item id",
 					},
 					"dryRun": dryRunArg,
 					"approve": map[string]any{
@@ -5043,6 +5530,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"needs":          draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
+					"submissionId":   map[string]any{"type": "string", "description": "An existing submission's id: this draft joins it as its last member, or an empty string takes it out of its submission; omit to leave the draft where it is"},
 					"dryRun":         dryRunArg,
 				},
 				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion", "title", "config"},
@@ -5149,7 +5637,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolBacklogList,
-			"description": "List one project's backlog entries in rank order: work that is not a plan yet. Requires the backlog capability.",
+			"description": "List one project's backlog entries in rank order: work that is not a plan yet. Entries the bridge filed from a review — the nits it did not repair and the findings a person accepted — carry the review tag, a finding link and source kind factory. Requires the backlog capability.",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{"projectId": projectID},
@@ -5236,7 +5724,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolAct,
-			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker or discard. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
+			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker, discard or set_route. set_route moves the implementer, reviewer or follow-up reviewer route of approved items that are not waiting on a decision (queued, checking, reviewing, implementing, repairing, recovering, ready) without a retry or any rounds: pass the new route(s) once on the call and list every item to move. A worker that is running keeps its model; the next worker the factory starts for the role uses the new route. Items that are over, drafts and items with an authorized plan amendment waiting are refused, which refuses the whole call, so leave them out. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Requires the operate capability. Approve, answer and accept have tools of their own.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -5247,6 +5735,18 @@ func factoryMCPToolDefinitions() []map[string]any {
 						"description": "The control to run, named by the item's actions",
 					},
 					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and journalled"},
+					"implementerRouting": map[string]any{
+						"type":        "object",
+						"description": "set_route only: the route new implementer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"}; omit to leave the implementer route as it is",
+					},
+					"reviewerRouting": map[string]any{
+						"type":        "object",
+						"description": "set_route only: the route new reviewer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"}; omit to leave the reviewer route as it is",
+					},
+					"followUpReviewerRouting": map[string]any{
+						"type":        "object",
+						"description": "set_route only: the route reviewers of later rounds start on; omit to leave it as it is",
+					},
 					"items": map[string]any{
 						"type":        "array",
 						"description": "The items to act on, each at the version it was read at; all of them are checked before any is written",
@@ -5293,6 +5793,80 @@ func factoryMCPToolDefinitions() []map[string]any {
 					},
 				},
 				"required":             []string{"projectId", "requestId", "items"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolMerge,
+			"description": "Merge one item's reviewed pull requests, in the order given, and optionally complete the item afterwards. The pull requests must be the ones the item linked, at exactly the heads and bases reviewed: a head that moved is refused with a conflict and needs a fresh review and a fresh confirmation. The factory's own gates are unchanged — required checks, review evidence, readiness, order and conflicts are all rechecked, so this refuses exactly as the Studio's button does. Requires the merge capability. Under user_directed it needs a confirmation for this exact item and set of heads; under standing merge authority it runs without one.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId":       projectID,
+					"itemId":          itemID,
+					"requestId":       requestID,
+					"expectedVersion": expectedVersion,
+					"pullRequests": map[string]any{
+						"type":        "array",
+						"description": "The reviewed pull requests, in the order they merge",
+						"items": map[string]any{
+							"type":                 "object",
+							"additionalProperties": false,
+							"properties": map[string]any{
+								"repoId":  map[string]any{"type": "string", "description": "The repository id the pull request is in"},
+								"number":  map[string]any{"type": "integer", "minimum": 1},
+								"nodeId":  map[string]any{"type": "string", "description": "The pull request's node id, as the item's link recorded it"},
+								"headSha": map[string]any{"type": "string", "description": "The head that was reviewed"},
+								"baseRef": map[string]any{"type": "string", "description": "The base that was reviewed"},
+							},
+							"required": []string{"repoId", "number", "nodeId", "headSha", "baseRef"},
+						},
+					},
+					"strategy": map[string]any{
+						"type":        "string",
+						"enum":        []string{"merge", "squash", "rebase"},
+						"description": "The reviewed merge strategy; required, and the factory applies nothing else",
+					},
+					"complete": map[string]any{
+						"type":        "boolean",
+						"description": "Complete the item once every reviewed merge confirms",
+					},
+					"runChoice": map[string]any{
+						"type":        "string",
+						"enum":        []string{"continue", "request_stop"},
+						"description": "What happens to the item's own run while the batch merges: required when the item's run is active, refused when it names neither",
+					},
+					"authority": map[string]any{
+						"type":        "string",
+						"enum":        []string{factoryAuthorityUserDirected, factoryAuthorityStanding},
+						"description": "The authority this call believes it holds; ignored for a built-in session, and checked against the configured grant for an MCP client",
+					},
+				},
+				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion", "pullRequests", "strategy"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolComplete,
+			"description": "Declare one item's business outcome: complete it, or reopen a completed item. Completion snapshots the goal, the criteria the latest approval bound it to, and the assessment and pull-request links the item carries, into an append-only record; it neither starts nor stops the item's run. Reopening retires that record without rewriting it. Requires the merge capability, with the same authority as merging: a confirmation for this exact item, or a standing grant recorded for merge itself.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId":       projectID,
+					"itemId":          itemID,
+					"requestId":       requestID,
+					"expectedVersion": expectedVersion,
+					"reopen": map[string]any{
+						"type":        "boolean",
+						"description": "Reopen a completed item instead of completing it",
+					},
+					"authority": map[string]any{
+						"type":        "string",
+						"enum":        []string{factoryAuthorityUserDirected, factoryAuthorityStanding},
+						"description": "The authority this call believes it holds; ignored for a built-in session, and checked against the configured grant for an MCP client",
+					},
+				},
+				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion"},
 				"additionalProperties": false,
 			},
 		},

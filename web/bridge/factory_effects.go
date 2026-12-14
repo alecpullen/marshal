@@ -267,7 +267,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 					o.TargetHead = sha
 				}
 			}
-			o.BaseAdvance = f.baseAdvance(ctx, item, p, o.RemoteHead)
+			o.BaseAdvance, o.BaseUnproven = f.baseAdvance(ctx, item, p, o.RemoteHead)
 		}
 	} else if item.Branch != "" {
 		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)
@@ -301,19 +301,27 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 // item that is stopped on nothing and has no step in flight, which is the only
 // state advanceFactory reads the pull request's base in. Once the base is
 // recorded the candidate no longer holds, and nothing is asked again until the
-// target moves under another publish.
-func (f *factoryEffects) baseAdvance(ctx context.Context, item FactoryItem, p FactoryPR, remoteHead string) *FactoryBaseAdvance {
+// target moves under another publish. An answer git could not give (a refresh
+// that failed, a commit the mirror lacks) is reported as unproven, which is not
+// the same as disproved: the controller waits on it.
+func (f *factoryEffects) baseAdvance(ctx context.Context, item FactoryItem, p FactoryPR, remoteHead string) (advance *FactoryBaseAdvance, unproven bool) {
 	if f.git == nil || item.Decision != nil {
-		return nil
+		return nil, false
 	}
 	if n := len(item.Effects); n > 0 && item.Effects[n-1].Status != "completed" {
-		return nil
+		return nil, false
 	}
 	from, ok := factoryBaseAdvanceCandidate(item, p, remoteHead)
-	if !ok || !f.git.BaseAdvanced(ctx, item, from, p.BaseSHA) {
-		return nil
+	if !ok {
+		return nil, false
 	}
-	return &FactoryBaseAdvance{From: from, To: p.BaseSHA}
+	switch f.git.BaseDescent(ctx, item, from, p.BaseSHA) {
+	case factoryBaseDescends:
+		return &FactoryBaseAdvance{From: from, To: p.BaseSHA}, false
+	case factoryBaseUnknown:
+		return nil, true
+	}
+	return nil, false
 }
 
 // targetHead reads the head of the item's approved target branch from the

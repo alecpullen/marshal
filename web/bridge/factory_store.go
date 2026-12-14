@@ -1984,6 +1984,16 @@ func (s *FactoryStore) appendDraft(req, resolved FactoryCreate, id, hash string,
 	// draft holds is the text they named and the record of where it came from.
 	draft := factoryStoredDraft(resolved)
 	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draft, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
+	// A create that names a submission joins it as its last member: the ref is
+	// taken under this lock, so no other write can slip between the position this
+	// draft is given and the member it follows (spec 4 D5).
+	if submissionID := strings.TrimSpace(resolved.SubmissionID); submissionID != "" {
+		ref, e := s.factorySubmissionJoin(submissionID, resolved.Config.ProjectRoot)
+		if e != nil {
+			return FactoryItem{}, e
+		}
+		i.Submission = ref
+	}
 	// A draft's edges are checked against the journal under the lock that
 	// admits it, so a create cannot name an item that does not exist, one in
 	// another repository, or one that would close a cycle — and it copies them
@@ -2167,14 +2177,25 @@ type factoryReplaceIdentity struct {
 // over req, exactly as a create's is: a replacement that named a source is
 // replayed by what it sent, so a repeat after the branch moved is answered with
 // the item the first call made instead of a conflict (spec 4 D3).
-func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64, req, resolved FactoryCreate, p factoryPrincipal, now time.Time) (FactoryItem, error) {
+//
+// submission is the submission the replacement moves the draft to: nil leaves
+// the ref where it is, "" takes the draft out of its submission, and an id moves
+// it to that submission's next position (spec 4 D5). It is a request option
+// outside the hashed identity, so a repeat of one request id is answered by the
+// item the first call made whether or not it names a submission.
+func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64, req, resolved FactoryCreate, submission *string, p factoryPrincipal, now time.Time) (FactoryItem, error) {
 	// The request names the journal's request identity, so two clients that
 	// sent one request ID are two operations, and the version the caller read
 	// is part of what is hashed.
 	sent := req
 	sent.RequestID = requestID
+	// A create's submission id is part of its request and its identity; a
+	// replacement's is a request option, so it is kept out of the bytes the
+	// hash is taken over (decision 4).
+	sent.SubmissionID = ""
 	c := resolved
 	c.RequestID = requestID
+	c.SubmissionID = ""
 	// The identity is hashed before the candidate is normalised, exactly as a
 	// create's is: a request that already committed is answered by what it sent,
 	// so a retry is replayed without the text a source would have to be read
@@ -2197,7 +2218,12 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		// create's do: the replacement stores the text and the record of where
 		// it came from.
 		draft := factoryStoredDraft(c)
+		// Only a draft moves between submissions, and the refusal says so: an
+		// approved item stays where it was approved (decision 4).
 		if i.State != "draft" {
+			if submission != nil {
+				return fmt.Errorf("%w: only a draft can move between submissions", ErrFactoryConflict)
+			}
 			return fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, i.State)
 		}
 		// What the work item is about, and which project and repository it
@@ -2210,6 +2236,20 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		// item: the item's fields are what the scheduler reads.
 		if e := factoryCheckEdges(view, *i, c.Needs, c.NotAlongside); e != nil {
 			return e
+		}
+		// The submission ref moves in the same append as the content, so a draft
+		// never reads with one and not the other. An id this project does not
+		// hold is refused as not found, as an append to it would be.
+		if submission != nil {
+			if strings.TrimSpace(*submission) == "" {
+				i.Submission = nil
+			} else {
+				ref, e := s.factorySubmissionJoin(strings.TrimSpace(*submission), i.ProjectRoot)
+				if e != nil {
+					return e
+				}
+				i.Submission = ref
+			}
 		}
 		// The item's title and its draft's title are one field reported
 		// twice, so a replacement moves both: a stale Draft.Title would be
@@ -2231,6 +2271,45 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		return nil
 	}, now)
 }
+// RefreshDraftSources writes the text a draft's recorded sources now hold
+// (factory-authoring 4 D2). refreshed is the draft the reads produced: the same
+// item with the plan and the spec replaced where their files moved, and the
+// record of where each came from moved with them.
+//
+// The identity is the refresh itself — the item, the version the caller read and
+// nothing else — and not the text the files hold. A retry after a branch moved
+// again therefore replays the append the first call made, instead of writing a
+// second replacement the caller never saw (spec 4 D3). The text that was read is
+// not part of what the request said, so it cannot be part of what identifies it.
+func (s *FactoryStore) RefreshDraftSources(id, requestID string, expectedVersion uint64, refreshed FactoryCreate, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
+	c := refreshed
+	c.RequestID = requestID
+	command, e := json.Marshal(struct {
+		Kind    string
+		Version uint64
+	}{Kind: "sources_refresh", Version: expectedVersion})
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	return s.UpdateWithView(id, requestID, expectedVersion, command, func(i *FactoryItem, _ factoryItemView, _ factoryItems) error {
+		// The request-only source fields stay out of the journal, exactly as a
+		// create's and a replacement's do.
+		draft := factoryStoredDraft(c)
+		if i.State != "draft" {
+			return fmt.Errorf("%w: the item is %s, and only a draft can be refreshed", ErrFactoryConflict, i.State)
+		}
+		// Only the text and the record of where it came from move: a refresh
+		// reads the files the draft already names and changes nothing else
+		// about it, so its title, configuration and edges stay as they were.
+		i.Draft.Plan = draft.Plan
+		i.Draft.Spec = draft.Spec
+		i.Draft.PlanFrom = draft.PlanFrom
+		i.Draft.SpecFrom = draft.SpecFrom
+		i.History = append(i.History, p.event("sources", "sources refreshed", "", now))
+		return nil
+	}, now)
+}
+
 func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem, error) {
 	// The journal holds exactly what the store will hold: a log bounded here
 	// is the same after the copy below, so replay never meets one it refuses.

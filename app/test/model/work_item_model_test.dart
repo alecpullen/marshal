@@ -24,6 +24,10 @@ void main() {
       'stopping': (Stage.plan, ThreadStatus.running, 'Stopping'),
       'stopped': (Stage.plan, ThreadStatus.idle, 'Stopped'),
       'closed': (Stage.plan, ThreadStatus.idle, 'Closed'),
+      // A draft thrown away before it was approved: terminal, at the end
+      // stage, and idle because nothing will run for it (factory-authoring 1
+      // D1).
+      'discarded': (Stage.plan, ThreadStatus.idle, 'Discarded'),
     };
     for (final MapEntry(key: state, value: want) in table.entries) {
       final item = factoryItem(state: state);
@@ -664,6 +668,7 @@ void main() {
     String cause = '',
     String next = '',
     int nextRound = 0,
+    int continuing = 0,
     bool retryNeedsRounds = false,
     int unpushed = 0,
     bool unpushedKnown = false,
@@ -675,6 +680,7 @@ void main() {
     cause: cause,
     next: next,
     nextRound: nextRound,
+    continuing: continuing,
     retryNeedsRounds: retryNeedsRounds,
     unpushed: unpushed,
     unpushedKnown: unpushedKnown,
@@ -766,6 +772,35 @@ void main() {
       );
       expect(rows[3].description, 'The implementer');
       expect(rows[3].value, 'parked');
+    });
+
+    test('a continuation says how much of the plan is left', () {
+      final item = factoryItem(effects: [effectOf(status: 'dispatched')]);
+      final rows = nowOf(
+        item,
+        statusOf(next: 'implement', nextRound: 2, continuing: 2),
+        now,
+      );
+
+      final row = rows.singleWhere((each) => each.name == 'Continuing');
+      expect(
+        row.description,
+        'continuing: 2 items left',
+        reason: 'a hand-back under way says how many pieces of work remain',
+      );
+      expect(
+        rows.singleWhere((each) => each.name == 'Next').description,
+        'Starts implementation round 2',
+      );
+
+      // One item left reads in the singular, and a finished plan says nothing.
+      final single = nowOf(item, statusOf(continuing: 1), now);
+      expect(
+        single.singleWhere((each) => each.name == 'Continuing').description,
+        'continuing: 1 item left',
+      );
+      final finished = nowOf(item, statusOf(), now);
+      expect(finished.any((each) => each.name == 'Continuing'), isFalse);
     });
 
     test('a live worker is said to have its runtime up, not to be running', () {
@@ -1318,6 +1353,77 @@ void main() {
         expect(stageOf(factoryItem(state: 'repairing')), Stage.implement);
       },
     );
+
+    test('a reviewer reading a head whose checks still run says both', () {
+      final running = factoryItem(
+        state: 'reviewing',
+        rounds: [
+          factoryRound(
+            number: 1,
+            ci: factoryCI(
+              checks: [
+                factoryCheck(name: 'test'),
+                factoryCheck(
+                  name: 'build',
+                  status: 'in_progress',
+                  conclusion: '',
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+      expect(stageOf(running), Stage.review);
+      expect(checksRunBesideReview(running), isTrue);
+      expect(
+        WorkItemView.of('local', running).stageWords,
+        'Reviewing · checks running',
+      );
+      expect(
+        threadOfItem('local', running).headline,
+        'Reviewing · checks running',
+      );
+
+      // Every check of the head finished: the item is only reviewing.
+      final finished = factoryItem(
+        state: 'reviewing',
+        rounds: [
+          factoryRound(number: 1, ci: factoryCI(checks: [factoryCheck()])),
+        ],
+      );
+      expect(checksRunBesideReview(finished), isFalse);
+      expect(WorkItemView.of('local', finished).stageWords, 'Reviewing');
+
+      // A round with no CI evidence says nothing about checks, and neither does
+      // a state that is not reviewing.
+      expect(
+        checksRunBesideReview(
+          factoryItem(state: 'reviewing', rounds: [factoryRound()]),
+        ),
+        isFalse,
+      );
+      expect(
+        checksRunBesideReview(
+          factoryItem(
+            state: 'checking',
+            rounds: [
+              factoryRound(
+                ci: factoryCI(
+                  checks: [
+                    factoryCheck(
+                      name: 'build',
+                      status: 'in_progress',
+                      conclusion: '',
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        isFalse,
+      );
+    });
 
     test('an interrupted item keeps the Checks stage when it was recorded', () {
       expect(

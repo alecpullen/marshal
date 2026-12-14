@@ -379,6 +379,12 @@ class FloorModel {
 String departureWords(String code, FactoryItem? item) {
   if (item == null) return '$code is no longer on the floor';
   if (item.state == 'stopped') return '$code stopped and left the floor';
+  // A discarded draft never ran and has no pull request, so it did not "close":
+  // it was thrown away, and saying which it was is the whole point of the
+  // separate state (factory-authoring 1 D1).
+  if (item.state == 'discarded') {
+    return '$code was discarded and left the floor';
+  }
   final complete = item.completion?.status == 'complete';
   return complete
       ? '$code is complete and closed. It left the floor'
@@ -921,7 +927,10 @@ String _summaryLabel(
       checksWaitIsLong(item)
           ? checksWaitLongWords
           : ChecksProgress.of(item).words,
-    Stage.review => 'Reviewing',
+    // The reviewer starts when the factory pushes, so the checks of the head it
+    // reads may still be running: the card says both (design C3, decision 5).
+    Stage.review =>
+      checksRunBesideReview(item) ? reviewingWithChecksWords : 'Reviewing',
     Stage.ready => 'Ready',
   };
 }

@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
@@ -502,6 +504,82 @@ void main() {
       }
     });
   }
+
+  // A floor that could not be read is one error, in plain words. Its empty
+  // model counts nothing, and "Nothing on the floor" beside the error claimed
+  // the floor was read and found empty.
+  for (final width in const [1440.0, 390.0]) {
+    testWidgets('a floor that could not be read says only so at $width', (
+      tester,
+    ) async {
+      var retries = 0;
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: buildFloorModel(
+            items: const [],
+            independentAgents: const [],
+            hosts: const [],
+            needsYouCount: 0,
+            readyPullCount: 0,
+          ),
+          now: now,
+          state: StateKind.error,
+          stateDetail:
+              'The Studio could not reach the daemon to load the factory.',
+          onRetry: () => retries++,
+          onNewWorkOrder: () {},
+        ),
+        width: width,
+        height: 900,
+      );
+
+      expect(find.text('Nothing on the floor'), findsNothing);
+      final messages = tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind)
+          .toList();
+      expect(messages, [StateKind.error]);
+      expect(
+        find.text('The Studio could not reach the daemon to load the factory.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('TypeError'), findsNothing);
+      await tester.tap(find.text('Try again'));
+      expect(retries, 1);
+    });
+  }
+
+  testWidgets('a floor with orders keeps them under a stale mark', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: sampleFloor(),
+        now: now,
+        state: StateKind.stale,
+        staleAge: '4m',
+        stateDetail:
+            'The Studio could not reach the daemon to load the factory.',
+        onRetry: () {},
+        onNewWorkOrder: () {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // The orders are still the list's rows while the mark is stale: the rows
+    // say what the last read held, and the mark says it may have moved on.
+    expect(find.byType(FloorList), findsOneWidget);
+    expect(find.text('Stacked PR DAG & conduits'), findsWidgets);
+    final messages = tester
+        .widgetList<StateMessage>(find.byType(StateMessage))
+        .map((m) => m.kind)
+        .toList();
+    expect(messages, contains(StateKind.stale));
+    expect(messages, isNot(contains(StateKind.error)));
+  });
 
   FloorModel idleFloor({bool withRack = false}) => buildFloorModel(
     items: const [],
@@ -1196,4 +1274,218 @@ void main() {
     // reading as a running item: the step is journalled and not started.
     expect(find.text('Waiting for the daemon update'), findsWidgets);
   });
+
+  testWidgets('selected order moves from Implement to Review', (tester) async {
+    final workers = [
+      factoryWorker(
+        agentId: 'ag-impl',
+        sessionId: 's-impl',
+        role: 'implementer',
+      ),
+    ];
+    final implementing = factoryItem(
+      id: 'wo-impl',
+      title: 'Stacked PR DAG & conduits',
+      state: 'implementing',
+      project: '/home/u/marshal',
+      workers: workers,
+    );
+    final reviewing = factoryItem(
+      id: 'wo-impl',
+      title: 'Stacked PR DAG & conduits',
+      state: 'reviewing',
+      project: '/home/u/marshal',
+      version: 2,
+      workers: workers,
+    );
+    late final ModelFixture fixture;
+    late final FactoryStore factory;
+    await tester.runAsync(() async {
+      fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [implementing],
+          factoryStatuses: {
+            'wo-impl': FactoryItemStatus(
+              itemID: 'wo-impl',
+              retryNeedsRounds: false,
+              unpushed: 0,
+              unpushedKnown: false,
+              observedAt: '2026-11-17T09:45:00Z',
+              waitingSince: '2026-11-17T09:45:00Z',
+              held: const FactoryHold(reason: 'daemon_update', step: 'review'),
+            ),
+          },
+        ),
+      ]);
+      factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    });
+    addTearDown(factory.dispose);
+    await tester.runAsync(() => factory.refresh('local'));
+
+    // The fake bridge accepts the SSE connection in the real I/O zone. Once
+    // it is listening, a heartbeat puts the shared stream live; the frame is
+    // written only after that, so it cannot be lost to a buffering reader.
+    await tester.runAsync(() async {
+      await eventually(
+        () => fixture.requests('local').any((r) => r.uri == '/api/events'),
+      );
+      fixture.frames['local']!.write(': hb\n\n');
+      await eventually(() => fixture.store.reach('local') == HostReach.live);
+    });
+    await tester.pump();
+
+    // The bridge answers the next list with the item moved on, as its summary,
+    // and the item by id (the order is selected, so the floor holds it open)
+    // as the whole record.
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factorySummaryJson(reviewing)],
+    });
+    fixture.serve('local', '/api/factory/items/wo-impl', {
+      'item': reviewing.toJson(),
+    });
+    await pumpKit(
+      tester,
+      _LiveFactoryFloor(store: factory, now: now, selectedItemId: 'wo-impl'),
+      width: 1440,
+      height: 900,
+    );
+
+    FloorListRow rowOf() => tester
+        .widget<FloorList>(find.byType(FloorList))
+        .groups
+        .expand((group) => group.rows)
+        .singleWhere((row) => row.order.item.id == 'wo-impl');
+
+    // One row, in Implement, and the daemon-update hold does not hide it: the
+    // list says who has the next move, so a held item still has a row.
+    expect(rowOf().order.stage.name, 'implement');
+    expect(factory.isHeld('local', 'wo-impl'), isTrue);
+
+    final listBefore = fixture
+        .requests('local')
+        .where((request) => request.uri.startsWith('/api/factory/items?'))
+        .length;
+    await tester.runAsync(() async {
+      fixture.delta('local', {
+        'kind': 'factory_item',
+        'itemId': 'wo-impl',
+        'version': 2,
+      });
+      await eventually(
+        () =>
+            fixture
+                .requests('local')
+                .where(
+                  (request) => request.uri.startsWith('/api/factory/items?'),
+                )
+                .length >
+            listBefore,
+        reason:
+            'the FakeStream frame asked for the list again, as the item is not '
+            'held open; requests '
+            '${fixture.requests('local').map((request) => request.uri).toList()}, '
+            '${factory.byId('local', 'wo-impl')}, state ${fixture.store.reach('local')}',
+      );
+      await eventually(
+        () => factory.byId('local', 'wo-impl')?.version == 2,
+        reason: 'the list answered the item that moved',
+      );
+      await settle();
+    });
+    await tester.pump();
+
+    // The store answered the item that moved, so the one row is now in Review.
+    expect(rowOf().order.stage.name, 'review');
+    // A daemon-update hold makes the item wait, but does not gate its row.
+    expect(factory.isHeld('local', 'wo-impl'), isTrue);
+    expect(
+      tester
+          .widget<FloorList>(find.byType(FloorList))
+          .groups
+          .expand((group) => group.rows)
+          .where((row) => row.order.item.id == 'wo-impl'),
+      hasLength(1),
+    );
+  });
+}
+
+/// A Floor over a live [FactoryStore]: the screen rebuilds as the store does,
+/// so a bridge update is what moves a row from one stage to the next.
+class _LiveFactoryFloor extends StatefulWidget {
+  const _LiveFactoryFloor({
+    required this.store,
+    required this.now,
+    required this.selectedItemId,
+  });
+
+  final FactoryStore store;
+  final DateTime now;
+  final String selectedItemId;
+
+  @override
+  State<_LiveFactoryFloor> createState() => _LiveFactoryFloorState();
+}
+
+class _LiveFactoryFloorState extends State<_LiveFactoryFloor> {
+  @override
+  void initState() {
+    super.initState();
+    widget.store.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = [
+      for (final item in widget.store.items(host: 'local'))
+        (host: 'local', item: item),
+    ];
+    final model = buildFloorModel(
+      items: items,
+      independentAgents: const [],
+      hosts: [
+        HostCapacity(
+          host: 'local',
+          reach: HostReach.live,
+          lastContact: widget.now,
+          threads: 1,
+          needsYou: 0,
+        ),
+      ],
+      needsYouCount: 1,
+      readyPullCount: 1,
+      selectedItemId: widget.selectedItemId,
+      heldItems: widget.store.heldItems,
+      now: widget.now,
+    );
+    // Who has each item's next move, exactly as the shell reads it.
+    final statuses = {
+      for (final entry in items)
+        ('local', entry.item.id): ?widget.store.statusOf(
+          'local',
+          entry.item.id,
+        ),
+    };
+    return FloorScreen(
+      model: model,
+      now: widget.now,
+      groups: floorListGroups(
+        model.allOrders,
+        statuses,
+        FloorGrouping.waitingOn,
+        widget.now,
+      ),
+      onNewWorkOrder: () {},
+    );
+  }
 }

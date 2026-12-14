@@ -41,6 +41,9 @@ String _stateWords(FactoryItem item) {
   return switch (item.state) {
     'closed' => merged ? 'It was merged and closed.' : 'It was closed.',
     'stopped' => 'It was stopped.',
+    // A discarded draft did not close and was not stopped: it never ran, and
+    // the person threw it away (factory-authoring 1 D1).
+    'discarded' => 'It was discarded.',
     'stopping' => 'It is stopping.',
     'ready' => 'It is ready to finish.',
     'checking' => 'It moved to checks.',

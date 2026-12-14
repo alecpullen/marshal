@@ -453,6 +453,48 @@ void main() {
     expect(find.text('Settings at studio'), findsOneWidget);
   });
 
+  testWidgets('the switcher moves a place that pins its host', (tester) async {
+    // A place the Overview's setup card (or a composer's "Set up a model")
+    // opened names the host whose provider is missing, and reads it ahead of
+    // the switcher. Choosing another host there must move the page, or the
+    // switcher would name a host the page ignores until the person left it.
+    final (shell, opened) = shellAt(
+      const Place(PlaceKind.settings, section: 'connections', host: 'studio'),
+      settingsFor: (host, section, state) => Text('Connections at $host'),
+    );
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+    expect(find.text('Connections at studio'), findsOneWidget);
+
+    await chooseHost(tester, 'local');
+
+    // The shell asks for the same place on the host that was chosen; the
+    // parent is what rebuilds the page from it.
+    expect(opened.last.host, 'local');
+    expect(opened.last.section, 'connections');
+    expect(opened.last.kind, PlaceKind.settings);
+  });
+
+  testWidgets('the switcher leaves a place that names no host alone', (
+    tester,
+  ) async {
+    // A place that pins no host reads the scope, so the switcher narrows what
+    // it shows without rewriting the address: the page is the same place.
+    final (shell, opened) = shellAt(
+      const Place(PlaceKind.settings, section: 'connections'),
+      settingsFor: (host, section, state) => Text('Connections at $host'),
+    );
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    await chooseHost(tester, 'studio');
+
+    expect(opened, isEmpty);
+    expect(find.text('Connections at studio'), findsOneWidget);
+  });
+
   testWidgets('under all hosts the builder receives the first live host', (
     tester,
   ) async {
@@ -1491,6 +1533,117 @@ void main() {
           hosts: [host('local', HostReach.live)],
         ),
         StateKind.loading,
+      );
+    });
+  });
+
+  group('the Floor state (§7)', () {
+    HostView host(HostReach reach) => HostView(
+      name: 'local',
+      kind: HostKind.local,
+      reach: reach,
+      lastContact: shellNow,
+    );
+
+    Future<(FactoryStore, List<HostView>)> factoryOver({
+      required bool loadFirst,
+      required bool failNow,
+    }) async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      if (loadFirst) await factory.refresh('local');
+      if (failNow) {
+        fixture.bridges['local']!.reply(
+          'GET',
+          '/api/factory/items',
+          const FakeReply(
+            502,
+            headers: {'content-type': 'application/json'},
+            body: '{"error":"the daemon is not answering"}',
+          ),
+        );
+        await factory.refresh('local');
+      }
+      return (factory, [host(HostReach.live)]);
+    }
+
+    test(
+      'a first read that failed is one error, never empty or stale',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: false,
+          failNow: true,
+        );
+        final (state, detail) = floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: false,
+        );
+        expect(state, StateKind.error);
+        expect(detail, 'the daemon is not answering');
+      },
+    );
+
+    test(
+      'even a fleet that reads as stale gives a first failure as an error',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: false,
+          failNow: true,
+        );
+        final (state, _) = floorStateKind(
+          fleet: StateKind.stale,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: false,
+        );
+        expect(state, StateKind.error);
+      },
+    );
+
+    test(
+      'a refresh that failed over orders keeps them, marked stale',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: true,
+          failNow: true,
+        );
+        expect(factory.byId('local', 'item-1'), isNotNull);
+        final (state, detail) = floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: true,
+        );
+        expect(state, StateKind.stale);
+        expect(detail, 'the daemon is not answering');
+      },
+    );
+
+    test('a read that worked draws the floor as it is', () async {
+      final (factory, hosts) = await factoryOver(
+        loadFirst: true,
+        failNow: false,
+      );
+      expect(
+        floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: true,
+        ),
+        (null, null),
       );
     });
   });

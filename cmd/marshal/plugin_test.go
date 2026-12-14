@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,7 +94,14 @@ func TestPluginListAndRemove(t *testing.T) {
 // helpers do not cross package boundaries, so it is duplicated here.
 func initPluginRepo(t *testing.T) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "repo")
+	// The source repo lives inside the workspace: a local clone source is
+	// validated for containment (so a tampered lockfile cannot clone an
+	// arbitrary directory), and this is the supported local install flow.
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	dir := filepath.Join(wd, "plugin-src")
 	if err := os.MkdirAll(filepath.Join(dir, "skills", "alpha"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -469,6 +477,109 @@ func TestPluginInstallShowsExecutableContent(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("confirmation missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestPluginRemoveRejectsInvalidEntryName: the name is joined onto the store
+// directory, so "remove ../outside" would delete a path outside the store.
+func TestPluginRemoveRejectsInvalidEntryName(t *testing.T) {
+	work := chdirProject(t)
+	outside := filepath.Join(work, ".marshal", "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lf := &plugins.Lockfile{}
+	lf.Upsert(plugins.LockEntry{Name: "../outside", Source: "https://github.com/acme/x.git", Commit: "abc123", ContentHash: "sha256:x"})
+	if err := lf.Write(plugins.ProjectLockPath(work)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runPluginCmd(t, "", "remove", "--project", "../outside"); err == nil {
+		t.Fatal("remove should reject an invalid plugin name")
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("remove deleted a directory outside the plugin store: %v", err)
+	}
+}
+
+// TestPluginUpdateRejectsInvalidEntryName: the same name arrives from the
+// lockfile on update, where nobody typed it.
+func TestPluginUpdateRejectsInvalidEntryName(t *testing.T) {
+	work := chdirProject(t)
+	lf := &plugins.Lockfile{}
+	lf.Upsert(plugins.LockEntry{Name: "../outside", Source: "https://github.com/acme/x.git", Commit: "abc123", ContentHash: "sha256:x"})
+	if err := lf.Write(plugins.ProjectLockPath(work)); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := runPluginCmd(t, "", "update", "--project")
+	if err == nil {
+		t.Fatal("update should reject an invalid plugin name")
+	}
+	if !strings.Contains(err.Error(), "invalid plugin name") {
+		t.Fatalf("error = %v, want an invalid-name error", err)
+	}
+}
+
+// TestPluginUpdateUnsortedLockfileVisitsEveryEntry: Lockfile.Write sorts
+// l.Plugins in place, so iterating the lockfile's own slice while updating
+// makes the sort mutate the loop's backing array — the next iteration then
+// re-reads an entry already handled and silently skips another. The lockfile
+// here is written by hand in an order Write would change.
+func TestPluginUpdateUnsortedLockfileVisitsEveryEntry(t *testing.T) {
+	work := chdirProject(t)
+	repo := initPluginRepo(t)
+	for _, name := range []string{"zebra", "alpha"} {
+		if _, err := runPluginCmd(t, "y\n", "install", "--project", "--name", name, repo); err != nil {
+			t.Fatalf("install %s: %v", name, err)
+		}
+	}
+
+	lf, err := plugins.ReadLockfile(plugins.ProjectLockPath(work))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]string{}
+	for _, name := range []string{"zebra", "alpha"} {
+		entry, ok := lf.Find(name)
+		if !ok {
+			t.Fatalf("lockfile missing %s", name)
+		}
+		before[name] = entry.Commit
+	}
+
+	// Rewrite the lockfile with zebra first — the reverse of Write's order.
+	zebra, _ := lf.Find("zebra")
+	alpha, _ := lf.Find("alpha")
+	raw, err := json.Marshal(struct {
+		Plugins []plugins.LockEntry `json:"plugins"`
+	}{Plugins: []plugins.LockEntry{zebra, alpha}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plugins.ProjectLockPath(work), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both plugins have a new upstream commit to take.
+	commitToRepo(t, repo, "NEW.md", "new content")
+
+	if _, err := runPluginCmd(t, "y\ny\n", "update", "--project"); err != nil {
+		t.Fatalf("update all: %v", err)
+	}
+
+	after, err := plugins.ReadLockfile(plugins.ProjectLockPath(work))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"zebra", "alpha"} {
+		entry, ok := after.Find(name)
+		if !ok {
+			t.Fatalf("lockfile lost %s after update", name)
+		}
+		if entry.Commit == before[name] {
+			t.Fatalf("update all skipped %s: commit stayed %s", name, entry.Commit)
 		}
 	}
 }

@@ -70,6 +70,9 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	"recover":         {Tool: factoryToolAct},
 	"delivery_choice": {Tool: factoryToolAct},
 	"stop_worker":     {Tool: factoryToolAct},
+	// set_route changes an approved item's routes without a retry, so it
+	// is a run control too, offered wherever the item is not over.
+	"set_route": {Tool: factoryToolAct},
 
 	// The queue's order and its edges. Two commands a person makes about how
 	// work is ordered, each with the tool named for it.
@@ -107,22 +110,14 @@ var factoryCommandSurfaces = map[string]factorySurface{
 		StudioOnly: "retrying an assessment attempt is the planner's own bookkeeping of an attempt it claimed; a client claims a fresh assessment instead",
 	},
 
-	// The business outcome. Declaring an item done, reopening it, or merging its
-	// pull request is a statement about the work rather than an action on the
-	// run, and the code says so where it refuses a client. The two evidence
-	// commands are here for a different reason, which is written beside them.
-	"complete": {
-		StudioOnly: "declaring the business outcome is a person's decision about work they reviewed; an MCP client's grant is over named actions of a run, and this is not one of them",
-	},
-	"reopen": {
-		StudioOnly: "reopening retires a declared outcome, which is the same person's decision in reverse",
-	},
-	"merge_pr": {
-		StudioOnly: "merging a pull request is the business outcome itself, and a client may not declare it",
-	},
-	"merge_and_complete": {
-		StudioOnly: "merging and completing states the business outcome, and a client may not declare it",
-	},
+	// The business outcome (factory-manager design D6, plan 6). Merging a
+	// reviewed set and declaring the outcome are one capability with its own
+	// authority: a receipt for the exact item and head, or a standing grant the
+	// bridge recorded for merge itself. Nothing else implies either.
+	"complete":           {Tool: factoryToolComplete},
+	"reopen":             {Tool: factoryToolComplete},
+	"merge_pr":           {Tool: factoryToolMerge},
+	"merge_and_complete": {Tool: factoryToolMerge},
 	// link_pr and refresh_pr_evidence do not depend on Studio-only state — the
 	// forge evidence is resolved by the controller for whoever asks. They are
 	// deliberately not run controls, and the reason is the served action list:
@@ -220,6 +215,10 @@ var factoryToolCapability = map[string]string{
 	// The run controls share one authority (design D4).
 	factoryToolAct: factoryCapabilityOperate,
 
+	// The business outcome shares one authority of its own (design D6).
+	factoryToolMerge:    factoryCapabilityMerge,
+	factoryToolComplete: factoryCapabilityMerge,
+
 	// Assessments and the backlog keep their own capabilities.
 	factoryToolRevisionPending: factoryCapabilityAssessPlanChanges,
 	factoryToolRevisionClaim:   factoryCapabilityAssessPlanChanges,
@@ -235,6 +234,7 @@ var factoryListedCapabilities = []string{
 	factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
 	factoryCapabilityAnswerQuestion, factoryCapabilityApproveAndQueue,
 	factoryCapabilityAssessPlanChanges, factoryCapabilityBacklog, factoryCapabilityOperate,
+	factoryCapabilityMerge,
 }
 
 // factoryToolsFor returns the factory tools this principal may call on at least

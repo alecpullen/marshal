@@ -275,8 +275,11 @@ func TestBuiltinSessionListIsItsAccess(t *testing.T) {
 	// The built-in path resolves authority from the binding, not from a client
 	// record: this id is the fixture's registered client and nothing more.
 	const clientID = "c1"
-	yes := true
-	readOnly := newMarshalUserDirectionFixture(t, MarshalFactoryAccess{Read: &yes})
+	yes, no := true, false
+	// Read-only is an explicit off: the built-in default itself grants draft
+	// creation (docs/studio-session-access/design.md §1), so leaving createDraft
+	// unset here would inherit it on.
+	readOnly := newMarshalUserDirectionFixture(t, MarshalFactoryAccess{Read: &yes, CreateDraft: &no})
 	listed := factoryListedNamesFor(t, readOnly.srv,
 		mcpPrincipal{Client: MCPClient{ID: clientID}, Binding: readOnly.binding, Builtin: true})
 	if !listed[factoryToolList] || !listed[factoryToolStatus] {
@@ -361,9 +364,15 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 }
 
 // managerToolListTokens is the budget TestManagerToolListSize holds the manager
-// set to: the size at the time of writing plus ten percent (D8). The manager set
-// measured 6859 tokens (27436 bytes) when this plan landed, so the budget is
-// 7545.
+// set to: the size at the time of writing plus ten percent (D8).
+//
+// It was set at 7545 when the set measured 6859 tokens (27436 bytes). The set
+// now measures 8142 tokens (32567 bytes): 1283 more, all of it from work other
+// than this plan, which adds nothing to the measured set (merge's grant is
+// separate, and factory_merge and factory_complete sit outside it). What grew
+// is factory_act's arguments and their descriptions — the delivery choice's
+// `choice` and `brief` fields and the stop worker's kind. Ten percent over 8142
+// is 8956, so that is the budget.
 //
 // Raised to 8956 on 2026-12-14: four changes that were in review beside this
 // plan extended the tools before it merged — delivery_choice's choice and brief

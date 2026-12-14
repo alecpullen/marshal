@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -26,15 +27,18 @@ import (
 // raises, and is offered for that decision alone.
 var factoryRunControls = []string{
 	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "stop_worker", "discard",
+	"set_route",
 }
 
 // factoryActionKinds is every kind a status may offer, in the fixed order it
 // serves them: the run controls in factoryRunControls' order, then the three
-// kinds that keep a tool of their own. A client renders them in this order
-// rather than rediscovering one.
+// kinds that keep a tool of their own, then the business outcome's four
+// (factory-manager design D6). A client renders them in this order rather than
+// rediscovering one.
 var factoryActionKinds = []string{
 	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "stop_worker", "discard",
-	"approve", "answer", "accept",
+	"set_route", "approve", "answer", "accept",
+	"merge_pr", "merge_and_complete", "complete", "reopen",
 }
 
 // The arguments a probe sends where the kind demands one. They are never
@@ -64,6 +68,10 @@ func factoryActionToolOf(kind string) string {
 		return factoryToolAnswerQuestion
 	case "accept":
 		return factoryToolAccept
+	case "merge_pr", "merge_and_complete":
+		return factoryToolMerge
+	case "complete", "reopen":
+		return factoryToolComplete
 	}
 	return ""
 }
@@ -149,6 +157,31 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		// that takes one, so the placeholder never reaches a journal.
 		cmd.Answer = factoryActionProbeText
 		cmd.Reason = factoryActionProbeText
+	case "merge_pr", "merge_and_complete":
+		// A merge is probed with the evidence the item's own journal holds: the
+		// pull requests it linked, at the heads it recorded. No forge call is
+		// made, which is what lets a status offer a merge without one
+		// (legibility D1). An item that links nothing has nothing to merge and
+		// is offered none.
+		prs := factoryMergeProbePRs(i)
+		if len(prs) == 0 {
+			return FactoryCommand{}, false
+		}
+		cmd.Completion = &FactoryCompletionCommand{
+			PRs:      prs,
+			Strategy: "squash",
+			// The kind decides the completion intent, and the run choice is the
+			// caller's when the item's run is active; the probe only asks whether
+			// the item admits the merge at all.
+			CompleteAfter: kind == "merge_and_complete",
+			RunChoice:     "continue",
+		}
+	case "set_route":
+		// Whether the item takes a route change does not depend on which model
+		// the person will name, so the probe names one of its own. It is never
+		// journalled: the probe runs on a copy of the item.
+		cmd.ReviewerRouting = json.RawMessage(`{"model":"probe/probe"}`)
+		cmd.Reason = factoryActionProbeText
 	case "delivery_choice":
 		// The choice is the person's, and the default one is probed: it is the
 		// one that asks the forge for nothing, and a status makes no forge call
@@ -157,6 +190,30 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		cmd.Delivery = &FactoryDeliveryChoice{Choice: "finish"}
 	}
 	return cmd, true
+}
+
+// factoryMergeProbePRs is the reviewed set a merge probe carries: the pull
+// requests the item's journal links, at the heads it recorded, in link order.
+//
+// It is the evidence the bridge already holds rather than a fresh forge read
+// (design D6, decision 9), so the served `actions` can report a merge without
+// the status making a forge call. A link that names no number, node, head or
+// base is skipped rather than filled in: a probe must not invent what a review
+// would check.
+func factoryMergeProbePRs(i FactoryItem) []FactoryCompletionPR {
+	completion := factoryCompletionOf(i)
+	out := make([]FactoryCompletionPR, 0, len(completion.Links))
+	for _, link := range completion.Links {
+		pr := link.PR
+		if pr.Number <= 0 || strings.TrimSpace(pr.NodeID) == "" || strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
+			continue
+		}
+		out = append(out, FactoryCompletionPR{
+			RepoID: link.RepoID, Number: pr.Number, NodeID: pr.NodeID,
+			HeadSHA: pr.HeadSHA, BaseRef: pr.BaseRef,
+		})
+	}
+	return out
 }
 
 // factoryActionOutsideApply admits the kinds the controller settles before the
@@ -246,6 +303,9 @@ type factorySummaryArgs struct {
 	// Choice is the delivery choice a delivery_choice makes, when the caller
 	// named one.
 	Choice string
+	// Routes says which routes a set_route moves and to what, in the words a
+	// person reads: "reviewer ollama-cloud/glm-5.3-flash".
+	Routes string
 }
 
 // factoryActSummary words one operation for the person who confirms it
@@ -266,6 +326,9 @@ func factoryActSummary(action string, items []FactoryItem, args factorySummaryAr
 	choice := ""
 	if action == "delivery_choice" {
 		choice = strings.TrimSpace(args.Choice)
+	}
+	if action == "set_route" {
+		choice = strings.TrimSpace(args.Routes)
 	}
 	if len(items) > 1 {
 		names := make([]string, 0, len(items))
@@ -293,12 +356,36 @@ func factoryActSummary(action string, items []FactoryItem, args factorySummaryAr
 			return fmt.Sprintf("Adopt head %s for %s", factorySeedShortSHA(head), title)
 		}
 		return "Adopt the pull request's head for " + title
-	case "delivery_choice":
+	case "delivery_choice", "set_route":
 		if choice != "" {
 			return fmt.Sprintf("%s %s: %s", verb, title, choice)
 		}
 	}
 	return verb + " " + title
+}
+
+// factoryMergeSummary words a merge for the person who confirms it: what
+// merges, for which item, and whether the item is called done afterwards. The
+// bridge words it, as it words factory_act's (design D5), so the confirmation
+// says what it does whichever client shows it.
+func factoryMergeSummary(item FactoryItem, complete bool, count int) string {
+	prs := "its reviewed pull request"
+	if count != 1 {
+		prs = fmt.Sprintf("its %d reviewed pull requests", count)
+	}
+	title := "*" + item.Title + "*"
+	if complete {
+		return fmt.Sprintf("Merge %s for %s and complete it", prs, title)
+	}
+	return fmt.Sprintf("Merge %s for %s", prs, title)
+}
+
+// factoryCompleteSummary words a completion or a reopening.
+func factoryCompleteSummary(item FactoryItem, reopen bool) string {
+	if reopen {
+		return "Reopen *" + item.Title + "*"
+	}
+	return "Complete *" + item.Title + "*"
 }
 
 // factoryActionWords is how one action is said: the verb a sentence starts
@@ -323,6 +410,8 @@ func factoryActionWords(action string) (verb, noun string) {
 		return "Stop the worker's runtime and record it stopped for", "work items"
 	case "discard":
 		return "Discard", "drafts"
+	case "set_route":
+		return "Change the model route of", "work items"
 	case "approve":
 		return "Approve and queue", "drafts"
 	case "answer":

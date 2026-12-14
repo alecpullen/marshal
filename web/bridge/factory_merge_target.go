@@ -227,6 +227,9 @@ var factoryMergeCarryKeeps = map[string]bool{
 	"revision_assess_retry":   true,
 	"revision_reject":         true,
 	"revision_supersede":      true,
+	// A route change moves which model a worker starts on and nothing the
+	// person decided about the item's work.
+	"set_route": true,
 }
 
 // factoryMergeRequestStart is the history index of the person's newest merge
@@ -303,7 +306,7 @@ func factoryMergeCarry(i FactoryItem) (FactoryMergeBatch, string, bool) {
 		return FactoryMergeBatch{}, "", false
 	}
 	authorizedAt := i.History[start].At
-	if i.Approvals[len(i.Approvals)-1].ApprovedAt.After(authorizedAt) {
+	if factoryLatestWorkApproval(i).ApprovedAt.After(authorizedAt) {
 		// A new approval revision after the person asked: they asked for a
 		// merge of other work.
 		return FactoryMergeBatch{}, "", false
@@ -357,7 +360,7 @@ func factoryMergeCarry(i FactoryItem) (FactoryMergeBatch, string, bool) {
 	}
 	last := i.Effects[len(i.Effects)-1]
 	head := i.PRs[len(i.PRs)-1].HeadSHA
-	if mechanical == nil || last.Kind != "set_ready" || !last.Outcome.Confirmed || head == "" || head != mechanical.Outcome.HeadSHA || last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
+	if mechanical == nil || last.Kind != "set_ready" || !last.Outcome.Confirmed || head == "" || head != mechanical.Outcome.HeadSHA || !factoryRevisionCurrent(i, last.ApprovalRevision) {
 		return FactoryMergeBatch{}, "", false
 	}
 	old := factoryCompletionOf(i).Batch

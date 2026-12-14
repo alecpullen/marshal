@@ -47,8 +47,13 @@ func ReadLockfile(path string) (*Lockfile, error) {
 
 // Write persists the lockfile, creating parent directories as needed.
 // Entries are sorted by name for stable diffs when the file is committed.
+// The file is written to a temporary sibling and renamed into place, so a
+// crash or a concurrent reader never sees a half-written lockfile — which
+// would either fail to parse (skipping the whole store) or, worse, describe
+// plugins whose files were never written.
 func (l *Lockfile) Write(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create lockfile directory: %w", err)
 	}
 	sort.Slice(l.Plugins, func(i, j int) bool { return l.Plugins[i].Name < l.Plugins[j].Name })
@@ -57,9 +62,31 @@ func (l *Lockfile) Write(path string) error {
 		return fmt.Errorf("encode lockfile: %w", err)
 	}
 	raw = append(raw, '\n')
-	if err := os.WriteFile(path, raw, 0o644); err != nil {
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create lockfile temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o644); err != nil {
+		return fmt.Errorf("chmod lockfile temp file: %w", err)
+	}
+	if _, err := tmp.Write(raw); err != nil {
 		return fmt.Errorf("write lockfile: %w", err)
 	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close lockfile temp file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("replace lockfile: %w", err)
+	}
+	committed = true
 	return nil
 }
 

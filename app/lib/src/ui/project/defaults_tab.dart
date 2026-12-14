@@ -302,6 +302,16 @@ class DefaultsTab extends StatelessWidget {
               onReset: () => model.reset(ProjectField.reviewerInstructions),
             ),
           ),
+          RowItem(
+            name: 'Answer its own recommendations',
+            description:
+                'Whether a worker\'s recommended choice is taken instead of '
+                'waiting for you, unless it says only you can decide',
+            value: draft.answerRecommendation ? 'On' : 'Off',
+            onTap: () => model.setAnswerRecommendation(
+              !draft.answerRecommendation,
+            ),
+          ),
         ]),
         const SizedBox(height: Space.s20),
         Label('Planning'),

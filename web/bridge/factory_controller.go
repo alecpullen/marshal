@@ -288,6 +288,74 @@ func factoryDecision(i *FactoryItem, kind, reason string, now time.Time) {
 	i.History = append(i.History, FactoryEvent{At: now, Kind: kind, Message: reason})
 }
 
+// factoryApplyAnswer applies a person's answer to the item's open question.
+func factoryApplyAnswer(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
+	return factoryAnswerQuestion(i, c.DecisionID, c.Answer, factoryAnswerKind, p, now)
+}
+
+// factoryAnswerQuestion applies one answer to the question the item is parked
+// on, whichever side gave it: a person's typed or tapped answer, and the
+// factory's own policy taking the recommendation the worker offered.
+//
+// It is the one body both paths run, so an answer is answered exactly alike
+// however it was reached: the decision must still be the one named, it must be
+// a question whose report is in the journal, and the answer resolves it into a
+// repairing item with a journal entry naming the effect that asked. The kind
+// the entry carries is the only difference — `answer` for a person and
+// `answer_by_policy` for the factory — so a reader can tell the two apart while
+// the step the answer unblocks is shown both the same way.
+func factoryAnswerQuestion(i *FactoryItem, decisionID, answer, kind string, p *factoryPrincipal, now time.Time) error {
+	if i.Decision == nil {
+		return fmt.Errorf("%w: the decision was already answered; the item is %s and asks nothing now", ErrFactoryConflict, i.State)
+	}
+	if i.Decision.ID != decisionID {
+		return fmt.Errorf("%w: the decision you answered was already answered; the item now asks a %s decision", ErrFactoryConflict, i.Decision.Kind)
+	}
+	if i.Decision.Kind != "question" {
+		return fmt.Errorf("%w: the decision is a %s decision, and only a question takes an answer", ErrFactoryConflict, i.Decision.Kind)
+	}
+	if strings.TrimSpace(answer) == "" {
+		return fmt.Errorf("%w: an answer needs text", ErrFactoryConflict)
+	}
+	if len(i.Effects) == 0 || i.Decision.EffectID == "" {
+		return fmt.Errorf("%w: the decision names no step that asked the question", ErrFactoryConflict)
+	}
+	// The question is the effect the decision names, which need not be the
+	// newest one: an item waiting for the person parks its worker, and that
+	// park is journalled after the report the question came from (spec §3.3).
+	var e *FactoryEffect
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		if i.Effects[n].ID == i.Decision.EffectID {
+			e = &i.Effects[n]
+			break
+		}
+	}
+	if e == nil || e.Status != "completed" || e.Outcome == nil || e.Outcome.Report == nil || e.Outcome.Report.Outcome != "needs_input" {
+		return fmt.Errorf("%w: the worker's report that asked the question cannot be found in the journal", ErrFactoryConflict)
+	}
+	// The answer's own event carries the attribution and names the decision it
+	// resolved: a nil principal writes the entry unchanged. The event names the
+	// effect that asked, so the prompt of the step the answer unblocks can carry
+	// the question and this answer (factoryAnsweredQuestionSection).
+	answered := p.event(kind, answer, decisionID, now)
+	answered.EffectID = e.ID
+	i.History = append(i.History, answered)
+	i.Decision = nil
+	i.State = "repairing"
+	return nil
+}
+
+// factoryAnswerKind is the journal entry a person's answer writes, and the one
+// the step the answer unblocks is shown (factoryAnsweredQuestionSection).
+const factoryAnswerKind = "answer"
+
+// factoryAnswerPolicyKind is the journal entry the factory's own policy writes
+// when it answers a worker's question with the worker's in-scope
+// recommendation. It is a distinct kind so a reader can tell what the factory
+// decided itself from what a person decided, while the step it unblocks is
+// shown both the same way.
+const factoryAnswerPolicyKind = "answer_by_policy"
+
 // factoryQuestionDecision parks the item on a worker's needs_input report. The
 // decision carries the worker's question and, apart from it, the worker's own
 // reason for asking, so the person reads both. A journal written before this
@@ -2769,6 +2837,90 @@ func (c *FactoryController) autoAssess(projectRoot string) bool {
 	}
 	return autoAssessPlanChanges(ps)
 }
+
+// answersRecommendation reports whether the item's project lets the factory
+// answer a worker's question with the worker's own in-scope recommendation.
+// Without a lookup seam there is no override to consult, so the default
+// holds, which is on (factory reliability finding 9).
+func (c *FactoryController) answersRecommendation(projectRoot string) bool {
+	var ps ProjectSettings
+	if c.projectSettings != nil {
+		if got, ok := c.projectSettings(projectRoot); ok {
+			ps = got
+		}
+	}
+	return factoryAnswersRecommendation(ps.FactoryDefaults)
+}
+
+// factoryRecommendedChoice is the way forward the worker marked as its own
+// pick: the choice the factory takes when it answers the question itself. A
+// list with nothing marked, or a mark on a label that says nothing, answers
+// false, and the question stays the person's.
+func factoryRecommendedChoice(choices []FactoryChoice) (string, bool) {
+	for _, choice := range choices {
+		if choice.Recommended && strings.TrimSpace(choice.Label) != "" {
+			return choice.Label, true
+		}
+	}
+	return "", false
+}
+
+// answerRecommendedQuestion settles the question the item is parked on with the
+// worker's own recommendation, when the project's policy allows it and the
+// worker did not say only a person can decide. It reports whether it answered.
+//
+// The answer is applied through the same body a person's answer runs
+// (factoryAnswerQuestion), so the item moves exactly as it does when somebody
+// taps the choice: the decision is cleared, the item goes back to repairing,
+// and the step the answer unblocks is shown what was chosen. Only the journal
+// entry's kind tells the two apart — `answer_by_policy` here, `answer` for a
+// person — and the message is the choice's own label, so the history names
+// what the factory took.
+func (c *FactoryController) answerRecommendedQuestion(i FactoryItem) (bool, error) {
+	if i.Decision == nil || i.Decision.Kind != "question" || i.Decision.PersonOnly {
+		return false, nil
+	}
+	label, ok := factoryRecommendedChoice(i.Decision.Choices)
+	if !ok || !c.answersRecommendation(i.ProjectRoot) {
+		return false, nil
+	}
+	if _, err := c.internalUpdate(i, "answer_recommendation", func(dst *FactoryItem) error {
+		// The decision must still be the one this pass read: a person who
+		// answered first, or a newer question, is a conflict the caller
+		// swallows and the next pass reads again.
+		return factoryAnswerQuestion(dst, i.Decision.ID, label, factoryAnswerPolicyKind, nil, c.now())
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// answerRecommendedQuestions answers every question this pass may settle
+// itself, through answerRecommendedQuestion. One item's conflict is not the
+// pass's failure: the journal moved under the read, and the next pass reads it
+// again. Any other error is that item's and is logged the way the scheduler
+// logs its own, so a question that cannot be answered does not stop the items
+// behind it.
+func (c *FactoryController) answerRecommendedQuestions(ctx context.Context) error {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	for _, item := range c.store.List() {
+		if item.Decision == nil || !factoryOwnsState(item.State) {
+			continue
+		}
+		if _, err := c.answerRecommendedQuestion(item); err != nil {
+			if errors.Is(err, ErrFactoryConflict) {
+				continue
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			c.logItemError(item.ID, err)
+		}
+	}
+	return nil
+}
 func (c *FactoryController) Wake() {
 	select {
 	case c.wake <- struct{}{}:
@@ -3454,6 +3606,14 @@ func (c *FactoryController) tick(ctx context.Context) error {
 		return err
 	}
 	if err := c.activateRevisionAtSafeBoundary(ctx); err != nil {
+		return err
+	}
+	// A question the project lets the factory answer is answered here, before
+	// any other pass visits the item, so the item carries on instead of
+	// stopping for a person who would have taken the same choice (factory
+	// reliability finding 9). It runs before the journal is listed below, so
+	// the rest of this pass reads the answered item.
+	if err := c.answerRecommendedQuestions(ctx); err != nil {
 		return err
 	}
 	// A merge declined for a moved target goes ahead on the updated head once
@@ -5331,44 +5491,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		factoryApplyDiscardState(i, reason, p, now)
 	case "answer":
-		if i.Decision == nil {
-			return fmt.Errorf("%w: the decision was already answered; the item is %s and asks nothing now", ErrFactoryConflict, i.State)
-		}
-		if i.Decision.ID != c.DecisionID {
-			return fmt.Errorf("%w: the decision you answered was already answered; the item now asks a %s decision", ErrFactoryConflict, i.Decision.Kind)
-		}
-		if i.Decision.Kind != "question" {
-			return fmt.Errorf("%w: the decision is a %s decision, and only a question takes an answer", ErrFactoryConflict, i.Decision.Kind)
-		}
-		if strings.TrimSpace(c.Answer) == "" {
-			return fmt.Errorf("%w: an answer needs text", ErrFactoryConflict)
-		}
-		if len(i.Effects) == 0 || i.Decision.EffectID == "" {
-			return fmt.Errorf("%w: the decision names no step that asked the question", ErrFactoryConflict)
-		}
-		// The question is the effect the decision names, which need not be the
-		// newest one: an item waiting for the person parks its worker, and that
-		// park is journalled after the report the question came from (spec §3.3).
-		var e *FactoryEffect
-		for n := len(i.Effects) - 1; n >= 0; n-- {
-			if i.Effects[n].ID == i.Decision.EffectID {
-				e = &i.Effects[n]
-				break
-			}
-		}
-		if e == nil || e.Status != "completed" || e.Outcome == nil || e.Outcome.Report == nil || e.Outcome.Report.Outcome != "needs_input" {
-			return fmt.Errorf("%w: the worker's report that asked the question cannot be found in the journal", ErrFactoryConflict)
-		}
-		// The answer's own event carries the attribution and names the
-		// decision it resolved: a nil principal writes the entry unchanged.
-		// The event names the effect that asked, so the prompt of the step the
-		// answer unblocks can carry the question and this answer
-		// (factoryAnsweredQuestionSection).
-		answered := p.event("answer", c.Answer, c.DecisionID, now)
-		answered.EffectID = e.ID
-		i.History = append(i.History, answered)
-		i.Decision = nil
-		i.State = "repairing"
+		return factoryApplyAnswer(i, c, p, now)
 	case "stop":
 		// A discarded draft is terminal in the same sense a closed item is: it
 		// never ran, so it has nothing to stop. Refusing it here keeps it out of

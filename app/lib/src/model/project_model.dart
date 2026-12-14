@@ -64,6 +64,7 @@ enum ProjectField {
   expectedChecks,
   reviewerInstructions,
   plannerDelegation,
+  answerRecommendation,
 }
 
 /// One project's settings as a person is editing them.
@@ -93,6 +94,7 @@ class ProjectDraft {
     this.reviewerInstructions = '',
     this.plannerDelegation = false,
     this.designatedClient = '',
+    this.answerRecommendation = true,
   });
 
   /// Reads [settings] as the tab draws it. An absent value stays empty, which
@@ -132,6 +134,7 @@ class ProjectDraft {
       reviewerInstructions: factory?.reviewerInstructions ?? '',
       plannerDelegation: settings.plannerDelegationEnabled ?? false,
       designatedClient: settings.designatedMCPClientID ?? '',
+      answerRecommendation: factory?.autoAnswerRecommendation ?? true,
     );
   }
 
@@ -184,6 +187,11 @@ class ProjectDraft {
   final bool plannerDelegation;
   final String designatedClient;
 
+  /// Whether the factory answers a worker's question with the worker's own
+  /// in-scope recommendation instead of waiting for a person. On is the
+  /// default, so a project that says nothing gets the behaviour.
+  final bool answerRecommendation;
+
   /// This draft with the named fields replaced.
   ///
   /// The checks members take a sentinel rather than `??`, so an empty list,
@@ -207,6 +215,7 @@ class ProjectDraft {
     String? reviewerInstructions,
     bool? plannerDelegation,
     String? designatedClient,
+    bool? answerRecommendation,
   }) => ProjectDraft(
     agentRoute: agentRoute ?? this.agentRoute,
     implementerRoute: implementerRoute ?? this.implementerRoute,
@@ -232,6 +241,7 @@ class ProjectDraft {
     reviewerInstructions: reviewerInstructions ?? this.reviewerInstructions,
     plannerDelegation: plannerDelegation ?? this.plannerDelegation,
     designatedClient: designatedClient ?? this.designatedClient,
+    answerRecommendation: answerRecommendation ?? this.answerRecommendation,
   );
 
   /// What the implementer pass runs on right now: its own route, or the
@@ -295,6 +305,13 @@ class ProjectDraft {
         ];
     }
     _putOrRemove(factory, 'reviewerInstructions', reviewerInstructions.trim());
+    // On is the bridge's own default, so a project that leaves it on stores
+    // nothing; only turning it off is a value worth carrying.
+    if (answerRecommendation) {
+      factory.remove('autoAnswerRecommendation');
+    } else {
+      factory['autoAnswerRecommendation'] = false;
+    }
     if (factory.isEmpty) {
       json.remove('factoryDefaults');
     } else {
@@ -893,6 +910,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         draft.reviewerInstructions != base.reviewerInstructions,
       ProjectField.plannerDelegation =>
         draft.plannerDelegation != base.plannerDelegation,
+      ProjectField.answerRecommendation =>
+        draft.answerRecommendation != base.answerRecommendation,
     };
     return overridden ? FieldSource.overridden : FieldSource.inherited;
   }
@@ -1134,6 +1153,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _edit((draft) => draft.copyWith(plannerDelegation: enabled));
   void setDesignatedClient(String client) =>
       _edit((draft) => draft.copyWith(designatedClient: client));
+  void setAnswerRecommendation(bool enabled) =>
+      _edit((draft) => draft.copyWith(answerRecommendation: enabled));
 
   /// Puts one pass back on the project's agent default: its own route is
   /// removed, so it follows the project again.
@@ -1178,6 +1199,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         ProjectField.plannerDelegation => draft.copyWith(
           plannerDelegation: base.plannerDelegation,
           designatedClient: base.designatedClient,
+        ),
+        ProjectField.answerRecommendation => draft.copyWith(
+          answerRecommendation: base.answerRecommendation,
         ),
       },
     );

@@ -1001,12 +1001,23 @@ func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) stri
 			return ""
 		}
 		for h := len(item.History) - 1; h >= 0; h-- {
-			if ev := item.History[h]; ev.Kind == "answer" && ev.EffectID == asker.ID {
+			ev := item.History[h]
+			if ev.EffectID != asker.ID {
+				continue
+			}
+			// A person's answer and the factory's own are both answers to this
+			// question, and the step the answer unblocks is shown either one;
+			// only the words differ, because they say who decided (factory
+			// reliability finding 9).
+			if ev.Kind == factoryAnswerKind {
 				// The choices come from the report that asked, never from the
 				// item's decision: the answer command clears i.Decision, so by
 				// the time this section is built the decision is already gone
 				// (design C5).
-				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message)
+				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, false)
+			}
+			if ev.Kind == factoryAnswerPolicyKind {
+				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, true)
 			}
 		}
 		return ""
@@ -1063,13 +1074,18 @@ func factoryDeliveryBriefSection(item FactoryItem, effect FactoryEffect) string 
 
 // factoryAnsweredQuestionText renders the answer section: the question, the
 // choices the worker offered one per line with the worker's own pick marked,
-// and the person's reply. A reply that is one of the offered labels is reported
+// and what was decided. A reply that is one of the offered labels is reported
 // as the choice, named by the stored label rather than the person's typed
 // casing, because that is the label the report and the record carry; anything
 // else is the person's own words, reported as an answer (design C5). A report
 // with no choices, or a free answer, renders exactly the text the section
 // always had.
-func factoryAnsweredQuestionText(report *FactoryReport, answer string) string {
+//
+// byPolicy is the factory having taken its own recommendation instead of a
+// person deciding (factory reliability finding 9). The two read the same way —
+// the question, the options, the one taken — and differ only in who is named,
+// so a worker is never told a person chose something nobody saw.
+func factoryAnsweredQuestionText(report *FactoryReport, answer string, byPolicy bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You asked: %s\n", report.Question)
 	for _, choice := range report.Choices {
@@ -1079,8 +1095,16 @@ func factoryAnsweredQuestionText(report *FactoryReport, answer string) string {
 		}
 		fmt.Fprintf(&b, "- %s\n", choice.Label)
 	}
+	decided := func(label string) string {
+		if byPolicy {
+			return "The factory took your recommendation: " + label + "\n"
+		}
+		return "The person chose: " + label + "\n"
+	}
 	if label, ok := factoryChosenChoice(report.Choices, answer); ok {
-		fmt.Fprintf(&b, "The person chose: %s\n", label)
+		b.WriteString(decided(label))
+	} else if byPolicy {
+		fmt.Fprintf(&b, "The factory answered: %s\n", answer)
 	} else {
 		fmt.Fprintf(&b, "The person answered: %s\n", answer)
 	}

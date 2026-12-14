@@ -19040,6 +19040,7 @@ class FactoryDefaults {
     this.implementerSubagents,
     this.reviewerSubagents,
     this.followUpReviewerRouting,
+    this.autoAnswerRecommendation,
   });
 
   final String? targetBranch;
@@ -19055,6 +19056,12 @@ class FactoryDefaults {
   final FactorySubagentOverrides? implementerSubagents;
   final FactorySubagentOverrides? reviewerSubagents;
   final Object? followUpReviewerRouting;
+  /// AutoAnswerRecommendation lets the factory answer a worker's question
+  /// with the worker's own in-scope recommendation instead of waiting for a
+  /// person. A question the worker marked person-only is never answered this
+  /// way. Nil means the default, which is on, so a project that says nothing
+  /// gets the behaviour and can still turn it off.
+  final bool? autoAnswerRecommendation;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -19080,6 +19087,7 @@ class FactoryDefaults {
         FactorySubagentOverrides.fromJson,
       ),
       followUpReviewerRouting: json['followUpReviewerRouting'],
+      autoAnswerRecommendation: json['autoAnswerRecommendation'] as bool?,
     );
   }
 
@@ -19125,6 +19133,9 @@ class FactoryDefaults {
     }
     if (followUpReviewerRouting != null) {
       json['followUpReviewerRouting'] = followUpReviewerRouting;
+    }
+    if (autoAnswerRecommendation != null) {
+      json['autoAnswerRecommendation'] = autoAnswerRecommendation;
     }
     return json;
   }

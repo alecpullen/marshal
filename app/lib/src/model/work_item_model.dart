@@ -352,6 +352,15 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
       return 'The worker was parked while the item waits';
     case 'operator_attestation':
       return 'You said the worker had stopped';
+    case 'answer_by_policy':
+      // The factory took the worker's own in-scope recommendation instead of
+      // waiting (factory reliability finding 9). The bridge's message is the
+      // choice's label, so the entry names what was decided; the person can
+      // still steer the item with a retry.
+      final chosen = event.message.trim();
+      return chosen.isEmpty
+          ? 'The factory took its own recommendation'
+          : 'The factory took its own recommendation: $chosen';
     case 'provider_limited':
       return _providerLimitedSentence(
         event.message,
@@ -547,6 +556,11 @@ String exactTimeLabel(DateTime at) {
 
 /// Who a history entry is attributed to, in words (F6 decision 4).
 String whoActed(FactoryItem item, FactoryEvent event) {
+  // The factory answering a question is its own policy deciding, not the
+  // worker that asked and not the person: it is named before the effect the
+  // entry points at, which would otherwise read as the worker's own move
+  // (factory reliability finding 9).
+  if (event.kind == 'answer_by_policy') return 'The factory';
   for (final effect in item.effects) {
     if (effect.id == event.effectID && effect.workerRole.isNotEmpty) {
       return roleWords(effect.workerRole);

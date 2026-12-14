@@ -42,6 +42,13 @@ func (r *Runner) summarizeAndContinue(ctx context.Context, p provider.Provider, 
 		schema.ChatMessage{Role: schema.RoleAssistant, Content: "Progress summary (earlier transcript was compacted to fit the context budget):\n\n" + summary},
 		schema.ChatMessage{Role: schema.RoleUser, Content: continueInstruction(r.hasTool("transcript_read"))},
 	)
+	// The rebuilt slice REPLACES the wire the archival cursor indexes into, so
+	// a cursor left over from the discarded window sits past the end of the new
+	// one and the rest of the turn goes unarchived. Restart at the beginning of
+	// the window that is now live.
+	if r.Rollover != nil {
+		r.Rollover.Cursor = 0
+	}
 
 	r.State.AddMessage(session.RoleSystem, "Context compacted mid-turn; continuing from a progress summary.", session.ContentTypePlain)
 	return fresh, nil

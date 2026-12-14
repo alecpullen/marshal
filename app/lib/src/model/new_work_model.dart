@@ -4,7 +4,6 @@
 // ignore_for_file: prefer_initializing_formals
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -1274,21 +1273,12 @@ class NewWorkModel extends ChangeNotifier {
 
   /// The code a refusal carries beside its words, when the bridge sent one.
   ///
-  /// A refusal's body is `{error, code}`, and the client's failure keeps the
-  /// body as it arrived, which is what tells one refusal from another without
-  /// reading prose.
+  /// A refusal's body is `{error, code}`, and the transport keeps the code
+  /// typed on the failure, which is what tells one refusal from another without
+  /// reading prose (factory-authoring 2 §D2).
   static String? _codeOf(Object error) {
     if (error is! BridgeFailure) return null;
-    try {
-      final decoded = jsonDecode(error.message);
-      if (decoded is Map<String, dynamic>) {
-        final code = decoded['code'];
-        if (code is String) return code;
-      }
-    } catch (_) {
-      // Not JSON: the body is the message, and carries no code.
-    }
-    return null;
+    return error.code;
   }
 
   /// Whether a failed start was definitely refused, so nothing was created.

@@ -906,7 +906,8 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 	// transport that only serves the journal routes still answers the default
 	// list.
 	s.mux.HandleFunc("GET /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
-		include := strings.TrimSpace(r.URL.Query().Get("include"))
+		query := r.URL.Query()
+		include := strings.TrimSpace(query.Get("include"))
 		items := api.List()
 		switch include {
 		case "":
@@ -918,7 +919,43 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			factoryWriteError(w, fmt.Errorf("%w: include takes discarded", errFactoryInput), "", 0)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": items})
+		// `view=summary` is the list the Studio's surfaces read: each item
+		// reduced to what a list draws, closed items left out (they are asked for
+		// a page at a time with `state=closed`). Without it the route answers the
+		// whole records, as it always has, so a client that has not moved keeps
+		// working. Both answers carry a validator, so an unchanged poll is a
+		// 304 with no body.
+		switch view := strings.TrimSpace(query.Get("view")); view {
+		case "":
+			if query.Has("state") || query.Has("before") || query.Has("limit") {
+				factoryWriteError(w, fmt.Errorf("%w: state, before and limit belong to view=summary", errFactoryInput), "", 0)
+				return
+			}
+			writeJSONConditional(w, r, map[string]any{"items": items})
+		case "summary":
+			closedOnly := false
+			switch state := strings.TrimSpace(query.Get("state")); state {
+			case "":
+			case "closed":
+				closedOnly = true
+			default:
+				factoryWriteError(w, fmt.Errorf("%w: state takes closed", errFactoryInput), "", 0)
+				return
+			}
+			limit, err := factoryListLimit(query.Get("limit"))
+			if err != nil {
+				factoryWriteError(w, err, "", 0)
+				return
+			}
+			page, err := factorySummaryList(items, closedOnly, query.Get("before"), limit)
+			if err != nil {
+				factoryWriteError(w, err, "", 0)
+				return
+			}
+			writeJSONConditional(w, r, page)
+		default:
+			factoryWriteError(w, fmt.Errorf("%w: view takes summary", errFactoryInput), "", 0)
+		}
 	})
 	// Several drafts end in one request, all or nothing: a feature's whole plan
 	// set that went wrong is thrown away together, and a refusal writes nothing
@@ -988,6 +1025,68 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			return
 		}
 		writeJSON(w, http.StatusOK, FactorySetPriorityResult{Items: items})
+	})
+	// A draft holds the text its sources gave it when it was written, and a
+	// person refreshes it on purpose (factory-authoring 4 D2). This is that
+	// refresh for the Studio: the files the draft records are read again at the
+	// refs they recorded, and the text is replaced where one moved. It is the
+	// same re-read factory_update_draft does for refreshSources, with no other
+	// part of the draft to restate.
+	//
+	// A refresh that finds every file unchanged writes nothing: there is no
+	// new text, so there is no record to keep, and the answer says so with an
+	// empty refreshed list.
+	s.mux.HandleFunc("POST /api/factory/items/{id}/sources/refresh", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		var body FactorySourcesRefreshRequest
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		if strings.TrimSpace(body.RequestID) == "" || body.ExpectedVersion == 0 {
+			factoryWriteError(w, fmt.Errorf("%w: requestId and expectedVersion required", errFactoryInput), id, 0)
+			return
+		}
+		item, err := api.Get(id)
+		if err != nil {
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		// The state is checked before the repository is touched: refreshing a
+		// run or a finished item is refused in the store's own words, and a
+		// refusal about state must not cost a fetch.
+		if item.State != "draft" {
+			factoryWriteError(w, fmt.Errorf("%w: the item is %s, and only a draft can be refreshed", ErrFactoryConflict, item.State), id, item.Version)
+			return
+		}
+		if item.Draft.PlanFrom == nil && item.Draft.SpecFrom == nil {
+			factoryWriteError(w, fmt.Errorf("%w: the draft records no source, so there is nothing to refresh", errFactoryInput), id, item.Version)
+			return
+		}
+		refresher, ok := api.(factorySourceRefresher)
+		if !ok {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		fresh, refreshed, err := refresher.RefreshSources(r.Context(), item.Draft)
+		if err != nil {
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		if len(refreshed) == 0 {
+			writeJSON(w, http.StatusOK, FactorySourcesRefreshResult{Item: item, Refreshed: []FactorySourceRefresh{}})
+			return
+		}
+		saved, err := concrete.store.RefreshDraftSources(id, body.RequestID, body.ExpectedVersion, fresh, nil, time.Now().UTC())
+		if err != nil {
+			factoryWriteError(w, err, id, item.Version)
+			return
+		}
+		writeJSON(w, http.StatusOK, FactorySourcesRefreshResult{Item: saved, Refreshed: refreshed})
 	})
 	s.mux.HandleFunc("POST /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
 		var body FactoryCreate

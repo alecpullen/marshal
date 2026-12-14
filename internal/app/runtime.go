@@ -1401,8 +1401,12 @@ func (rt *Runtime) Quiesce(ctx context.Context) error {
 			} else {
 				shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), jobShutdownTimeout)
 			}
-			defer shutdownCancel()
+			// Cancelled as soon as Shutdown returns rather than deferred: the
+			// timeout bounds the shutdown, and the rest of Quiesce — the join and
+			// the retries below — does not need it. Deferring it inside this
+			// block also kept the timer alive for the whole once-body.
 			jobErr = jm.Shutdown(shutdownCtx)
+			shutdownCancel()
 		}
 
 		// The join after the service's own shutdown is the terminal one: the
@@ -2099,6 +2103,11 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 			_ = database.Close()
 			return nil, fmt.Errorf("load existing session state: %w", loadErr)
 		}
+		// Restore the generation the transcript was last written under, so the
+		// builder attaches to that row instead of opening a duplicate seq=0 one
+		// and moving the replay boundary onto the newest message (which would
+		// drop the whole conversation from the next turn's history).
+		restoreResumedGeneration(database, state, logger)
 	}
 
 	autoloadSkills(cfg, skillIndex, state, logger)
@@ -3025,15 +3034,21 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	if oldMCP != nil {
 		_ = oldMCP.Close()
 	}
-	if oldCommandService != nil && oldCommandService.manager != nil && oldCommandService != rt.CommandService {
-		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = oldCommandService.manager.Shutdown(sc)
-	}
+	// Close the replaced conversation's watch manager BEFORE its command
+	// supervisor: watches may depend on jobs, so their goroutines must be
+	// joined first. This is the order Quiesce documents and uses. Each timeout
+	// context is cancelled as soon as its call returns rather than deferred, so
+	// a blocked close cannot leave a live timer behind for the rest of the
+	// function.
 	if oldWatchMgr != nil {
 		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
 		_ = oldWatchMgr.Close(sc)
+		cancel()
+	}
+	if oldCommandService != nil && oldCommandService.manager != nil && oldCommandService != rt.CommandService {
+		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = oldCommandService.manager.Shutdown(sc)
+		cancel()
 	}
 	if oldDesktopCloser != nil {
 		oldDesktopCloser()
@@ -4805,6 +4820,47 @@ func lastLine(s string) string {
 }
 
 // ── Bounded display boundaries ──────────────────────────────────────────────
+
+// restoreResumedGeneration attaches a resumed session's State to the rollover
+// generation its transcript was last written under.
+//
+// The generation row is the only durable record of where the current context
+// window begins. Without it the builder would open a fresh seq=0 row and put
+// the replay boundary on the newest message, leaving a resumed session with no
+// history and a duplicate generation alongside the real one.
+//
+// The boundary is reconstructed from the row's start time: every message
+// written before it belongs to an earlier generation and the row's seed digest
+// summarises them. Seq 0 spans the whole transcript, so it has no boundary.
+// A session with no rows at all (rollover newly enabled on an older session)
+// restores nothing, which the builder reads as "start at 0 and hide nothing".
+func restoreResumedGeneration(database *db.DB, state *session.State, logger *slog.Logger) {
+	if database == nil || state == nil {
+		return
+	}
+	generations, err := database.GenerationsForSession(state.SessionID())
+	if err != nil {
+		if logger != nil {
+			logger.Warn("resume: load generations failed; history will replay in full",
+				"error", err, "session_id", state.SessionID())
+		}
+		return
+	}
+	if len(generations) == 0 {
+		return
+	}
+	last := generations[len(generations)-1]
+
+	var startMsgID int64
+	if last.Seq > 0 {
+		for _, m := range state.Messages() {
+			if m.CreatedAt.Before(last.StartedAt) {
+				startMsgID = m.ID
+			}
+		}
+	}
+	state.RestoreGeneration(last.ID, last.Seq, last.SeedDigest, startMsgID)
+}
 
 func cleanWorkLabel(s string) string    { return progress.Clean(s, workLabelRunes, false) }
 func cleanWorkOwner(s string) string    { return progress.Clean(s, workOwnerRunes, false) }

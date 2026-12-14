@@ -1233,7 +1233,7 @@ class _Settings {
        network = NetworkModel(client),
        usage = UsageModel(client),
        notifications = NotificationsModel(client),
-       access = AccessModel(client),
+       access = AccessModel(client, viaWebListener: kIsWeb),
        agents = AgentsModel(client),
        factory = FactorySettingsModel(client),
        general = GeneralModel(

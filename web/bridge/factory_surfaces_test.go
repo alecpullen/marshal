@@ -362,15 +362,14 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 
 // managerToolListTokens is the budget TestManagerToolListSize holds the manager
 // set to: the size at the time of writing plus ten percent (D8). The manager set
-// measured 6859 tokens (27436 bytes) when this plan landed, so the budget was
+// measured 6859 tokens (27436 bytes) when this plan landed, so the budget is
 // 7545.
 //
-// It was raised to 8956 for the factory-manager parity work: the two run
-// controls that reached the controller without a surface, delivery_choice and
-// stop_worker, and the tool descriptions the rest of that work added, took the
-// manager set to 8142 tokens (32567 bytes). 8142 plus ten percent is 8956. This
-// branch adds no tool of its own — starting the reviewer beside the checks is a
-// controller derivation, not a surface — so none of that growth is its.
+// Raised to 8956 on 2026-12-14: four changes that were in review beside this
+// plan extended the tools before it merged — delivery_choice's choice and brief
+// (#416), stop_worker (#421), the workers waiting on a person in status (#429),
+// and plans and specs by reference (#324) — and main measured 8142 tokens
+// (32567 bytes). The budget is that plus ten percent.
 //
 // Raising it is a deliberate edit, and the commit that raises it says what grew
 // and why. The design's rule is that a local model must be able to hold this

@@ -443,7 +443,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           for (final (index, view) in widget.workerAsks.indexed) ...[
             if (index > 0) const SizedBox(height: Space.s8),
             WorkerAskCard(
-              key: ValueKey('item-worker-ask/${view.ask.id}'),
+              key: ValueKey(workerAskKey(view.ask)),
               role: view.role,
               ask: view.ask,
               now: _now,

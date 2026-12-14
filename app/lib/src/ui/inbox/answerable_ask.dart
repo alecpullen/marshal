@@ -408,6 +408,15 @@ class _AnswerableAskState extends State<AnswerableAsk> {
 /// ask itself (factory reliability finding 7).
 typedef WorkerAskView = ({String role, model.Ask ask});
 
+/// The key of one worker's request card, where several are drawn together.
+///
+/// A request's id is unique only within its session — most agents' first call
+/// is `ollama-0` — so two workers parked at once can report the same id. The
+/// host and session are what an answer names too, so they disambiguate the
+/// cards as they disambiguate the answers.
+String workerAskKey(model.Ask ask) =>
+    'worker-ask/${ask.host}/${ask.sessionId}/${ask.id}';
+
 /// A worker's own request, drawn where the item is shown — the item's page and
 /// the Floor's inspector alike.
 ///
@@ -440,7 +449,9 @@ class WorkerAskCard extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(left: Space.s4),
           child: Text(
-            words.isEmpty ? 'A worker is waiting on you' : '$words is waiting on you',
+            words.isEmpty
+                ? 'A worker is waiting on you'
+                : '$words is waiting on you',
             style: e.small.tint(e.muted),
           ),
         ),

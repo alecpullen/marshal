@@ -304,3 +304,108 @@ func TestStatusCarriesTheWorkersRequest(t *testing.T) {
 		t.Fatalf("the request was answered and the status still carries %+v", got.Asks)
 	}
 }
+
+// TestStatusCarriesEveryParkedWorkerNewestFirst: an implementer and a reviewer
+// can both be live on one item and both be parked, so the status carries a
+// request for each, newest worker first, and leaves out a worker that is parked
+// or retired and therefore holds no runtime.
+func TestStatusCarriesEveryParkedWorkerNewestFirst(t *testing.T) {
+	s := openVisibilityStore(t)
+	now := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	pending := map[string]FactoryWorkerAsk{
+		"agent-implementer": {Kind: contract.PendingQuestion, SessionID: "session-implementer", RequestID: "q-1", Text: "Which branch?"},
+		"agent-reviewer":    {Kind: contract.PendingApproval, SessionID: "session-reviewer", RequestID: "tc-9", Text: "Approve the subagent?"},
+		"agent-parked":      {Kind: contract.PendingApproval, SessionID: "session-parked", RequestID: "tc-9", Text: "Parked"},
+	}
+	c.SetWorkerAsk(func(agentID string) (FactoryWorkerAsk, bool) {
+		ask, ok := pending[agentID]
+		return ask, ok
+	})
+	item := FactoryItem{
+		ID: "item-1",
+		Workers: []FactoryWorker{
+			{AgentID: "agent-implementer", Role: "implementer", SessionID: "session-implementer"},
+			{AgentID: "agent-reviewer", Role: "reviewer", SessionID: "session-reviewer"},
+			{AgentID: "agent-parked", Role: "reviewer", SessionID: "session-parked", Parked: true},
+		},
+	}
+
+	asks := c.factoryWorkersAsking(item)
+	if len(asks) != 2 {
+		t.Fatalf("two live workers are parked and the status names %d asks: %+v", len(asks), asks)
+	}
+	if asks[0].AgentID != "agent-reviewer" || asks[0].Role != "reviewer" {
+		t.Fatalf("asks are not newest worker first: %+v", asks)
+	}
+	if asks[1].AgentID != "agent-implementer" || asks[1].Kind != contract.PendingQuestion {
+		t.Fatalf("the implementer's question was lost or reordered: %+v", asks[1])
+	}
+}
+
+// TestStatusWithAHeldDecisionCarriesNoWorkerAsk: a worker's request is carried
+// only while the item holds no decision of its own. With one, the decision is
+// what the item waits on and what the page answers, so the request is not also
+// offered beside it.
+func TestStatusWithAHeldDecisionCarriesNoWorkerAsk(t *testing.T) {
+	s := openVisibilityStore(t)
+	now := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	item := runningReviewer(t, s, "reviewer", "agent-reviewer", now)
+	item, err := s.Update(item.ID, "decision", item.Version, json.RawMessage(`{"decision":true}`), func(dst *FactoryItem) error {
+		dst.Decision = &FactoryDecision{ID: "decision-1", Kind: "question", Question: "Which scope?", Reason: "the plan names two"}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.admitAfterRecovery()
+	api := &factoryAPI{store: s, controller: c}
+	c.SetWorkerAsk(func(agentID string) (FactoryWorkerAsk, bool) {
+		return FactoryWorkerAsk{Kind: contract.PendingApproval, SessionID: "session-reviewer", RequestID: "tc-9", Text: "Approve?"}, true
+	})
+
+	if got := api.Statuses(t.Context()).Statuses[item.ID]; len(got.Asks) != 0 {
+		t.Fatalf("an item holding its own decision also carries a worker ask: %+v", got.Asks)
+	}
+}
+
+// TestWorkerAskQuestionsReadsTheAgentsOptions: a question's own options travel
+// with the request so a card offers the choice the agent framed, in both shapes
+// an option may take, rather than a free-text box for a choice it already
+// named.
+func TestWorkerAskQuestionsReadsTheAgentsOptions(t *testing.T) {
+	req := contract.PendingRequest{
+		Kind: contract.PendingQuestion,
+		Params: json.RawMessage(`{"questions":[{"question":"Which branch?","multi":true,` +
+			`"options":[{"label":"release/next","description":"The release branch"},"main"]}]}`),
+	}
+
+	questions := factoryWorkerAskQuestions(req)
+	if len(questions) != 1 {
+		t.Fatalf("one question was sent and %d were read: %+v", len(questions), questions)
+	}
+	question := questions[0]
+	if question.Text != "Which branch?" || !question.Multi {
+		t.Fatalf("the question lost its words or its multi flag: %+v", question)
+	}
+	if len(question.Options) != 2 {
+		t.Fatalf("the question lost its options: %+v", question.Options)
+	}
+	first, second := question.Options[0], question.Options[1]
+	if first.Label != "release/next" || first.Value != "release/next" || first.Description != "The release branch" {
+		t.Fatalf("an object option was misread: %+v", first)
+	}
+	if second.Label != "main" || second.Value != "main" || second.Description != "" {
+		t.Fatalf("a bare-string option was misread: %+v", second)
+	}
+
+	// An approval asks no questions, and an unreadable payload degrades to the
+	// agent's words rather than failing the queue.
+	if got := factoryWorkerAskQuestions(contract.PendingRequest{Kind: contract.PendingApproval, Params: req.Params}); got != nil {
+		t.Fatalf("an approval carried questions: %+v", got)
+	}
+	if got := factoryWorkerAskQuestions(contract.PendingRequest{Kind: contract.PendingQuestion, Params: json.RawMessage(`{`)}); got != nil {
+		t.Fatalf("an unreadable payload carried questions: %+v", got)
+	}
+}

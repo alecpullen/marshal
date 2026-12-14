@@ -4492,23 +4492,20 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// The requests this item's workers are parked on, as asks a person answers
   /// here (factory reliability finding 7).
   ///
-  /// The bridge's derived status says which workers are parked; the inbox knows
-  /// how to answer one, and refuses a request it cannot name a session for.
-  List<WorkerAskView> _workerAsks(String host) {
+  /// The work item model already carries them from the bridge's derived
+  /// status, with the role and the session an answer names; the inbox knows how
+  /// to answer one, and refuses a request it cannot name a session for.
+  List<WorkerAskView> _workerAsks(String host, WorkItemView view) {
     final inbox = widget.inbox;
     if (inbox == null) return const [];
-    final item = widget.factory.byId(host, widget.thread.id);
-    if (item == null) return const [];
-    final parked = widget.factory.statusOf(host, item.id)?.asks ?? const [];
     final asks = <WorkerAskView>[];
-    for (final worker in parked) {
-      if (worker == null) continue;
+    for (final worker in view.workerAsks) {
       final ask = inbox.workerAskFor(
         host,
-        worker,
-        sessionId: workerSessionOf(item, worker),
+        worker.request,
+        sessionId: worker.sessionID,
       );
-      if (ask != null) asks.add((role: worker.role ?? '', ask: ask));
+      if (ask != null) asks.add((role: worker.role, ask: ask));
     }
     return asks;
   }
@@ -4713,7 +4710,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       // A worker's request is answered where the item is shown: the bridge's
       // status names each parked worker, and the inbox owns the ask (factory
       // reliability finding 7).
-      workerAsks: _workerAsks(host),
+      workerAsks: _workerAsks(host, view),
       onAnswerWorkerAsk: widget.inbox == null
           ? null
           : (ask, action, {reply, answers}) {

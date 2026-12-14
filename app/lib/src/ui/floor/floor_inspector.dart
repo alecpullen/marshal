@@ -174,7 +174,7 @@ class _FloorInspectorState extends State<FloorInspector> {
               ),
               const SizedBox(height: Space.s16),
               if (widget.workerAsk != null && order.workerAsk != null) ...[
-                _workerAsk(e, order.workerAsk!.role ?? '', widget.workerAsk!),
+                _workerAsk(order.workerAsk!.role ?? '', widget.workerAsk!),
                 const SizedBox(height: Space.s16),
               ],
               if (itemView != null &&
@@ -339,7 +339,7 @@ class _FloorInspectorState extends State<FloorInspector> {
   /// What the order's worker is waiting on: who asks, then the inbox's own card
   /// for the request, so an approval or a question is answered here as it is
   /// there.
-  Widget _workerAsk(Ember e, String role, model.Ask ask) {
+  Widget _workerAsk(String role, model.Ask ask) {
     return WorkerAskCard(
       key: const ValueKey('floor-worker-ask'),
       role: role,

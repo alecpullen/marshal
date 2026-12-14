@@ -44,9 +44,10 @@ func (c *FactoryController) factoryWorkerAsking(i FactoryItem) *FactoryWorkerAsk
 }
 
 // factoryWorkersAsking reports every request the item's live workers are parked
-// on, in the order the item lists them (its newest worker first), or none. An
-// implementer and a reviewer can both be live on an item at once, so an item
-// page draws a card for each rather than naming one and hiding the rest.
+// on, newest worker first — the reverse of the order the item lists them — or
+// none. An implementer and a reviewer can both be live on an item at once, so
+// an item page draws a card for each rather than naming one and hiding the
+// rest.
 func (c *FactoryController) factoryWorkersAsking(i FactoryItem) []*FactoryWorkerAsk {
 	if c == nil || len(i.Workers) == 0 {
 		return nil

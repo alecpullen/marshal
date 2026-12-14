@@ -958,6 +958,12 @@ class InboxModel extends ChangeNotifier {
   /// The inbox's ask matches only when it is the same agent's, on the same
   /// session when the fleet reported one. Only the bridge's own words are
   /// used: nothing is derived here that it did not say.
+  ///
+  /// [sessionId] is [workerSessionOf]'s answer: the worker record's session,
+  /// used only when the request named none. The card is built with the
+  /// request's own session, never the caller's parameter, so a caller that
+  /// passes the record's session beside a request that named another cannot
+  /// answer the wrong one.
   Ask? workerAskFor(
     String host,
     FactoryWorkerAsk worker, {
@@ -986,7 +992,7 @@ class InboxModel extends ChangeNotifier {
       Ask(
         host: host,
         id: worker.requestID,
-        sessionId: sessionId,
+        sessionId: session,
         kind: approval ? AskKind.approval : AskKind.question,
         thread: null,
         title: text,
@@ -1010,13 +1016,15 @@ class InboxModel extends ChangeNotifier {
     String text,
   ) {
     final asked = <AskQuestion>[
-      for (final question in worker.questions ?? const <FactoryWorkerAskQuestion>[])
+      for (final question
+          in worker.questions ?? const <FactoryWorkerAskQuestion>[])
         if (question.text.trim().isNotEmpty)
           AskQuestion(
             text: question.text,
             multi: question.multi ?? false,
             options: [
-              for (final option in question.options ?? const <FactoryWorkerAskOption>[])
+              for (final option
+                  in question.options ?? const <FactoryWorkerAskOption>[])
                 AskOption(
                   option.label,
                   value: option.value,
@@ -1149,12 +1157,22 @@ class InboxModel extends ChangeNotifier {
       }
       for (final item
           in factory?.items(host: host.name) ?? const <FactoryItem>[]) {
-        for (final ask in _factoryAsks(
-          host.name,
-          item,
-          status: factory?.statusOf(host.name, item.id),
-        )) {
+        final status = factory?.statusOf(host.name, item.id);
+        for (final ask in _factoryAsks(host.name, item, status: status)) {
           if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
+        }
+        // A worker's request is drawn where the item is shown, not in this
+        // list, so it has no row here to put in [seen]. Its key is added all
+        // the same, or an answer in flight would lose its sending or failed
+        // overlay on the next notification: the card would look untouched and
+        // a second press would post a second answer (factory reliability
+        // finding 7).
+        for (final worker in status?.asks ?? const <FactoryWorkerAsk?>[]) {
+          if (worker == null) continue;
+          final session = workerSessionOf(item, worker);
+          if (session.isEmpty) continue;
+          // The same shape [Ask.key] takes, so it matches the card's overlay.
+          seen.add('${host.name}|$session|${worker.requestID}');
         }
       }
     }

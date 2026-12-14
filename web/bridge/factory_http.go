@@ -874,7 +874,8 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 	// transport that only serves the journal routes still answers the default
 	// list.
 	s.mux.HandleFunc("GET /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
-		include := strings.TrimSpace(r.URL.Query().Get("include"))
+		query := r.URL.Query()
+		include := strings.TrimSpace(query.Get("include"))
 		items := api.List()
 		switch include {
 		case "":
@@ -886,7 +887,43 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			factoryWriteError(w, fmt.Errorf("%w: include takes discarded", errFactoryInput), "", 0)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": items})
+		// `view=summary` is the list the Studio's surfaces read: each item
+		// reduced to what a list draws, closed items left out (they are asked for
+		// a page at a time with `state=closed`). Without it the route answers the
+		// whole records, as it always has, so a client that has not moved keeps
+		// working. Both answers carry a validator, so an unchanged poll is a
+		// 304 with no body.
+		switch view := strings.TrimSpace(query.Get("view")); view {
+		case "":
+			if query.Has("state") || query.Has("before") || query.Has("limit") {
+				factoryWriteError(w, fmt.Errorf("%w: state, before and limit belong to view=summary", errFactoryInput), "", 0)
+				return
+			}
+			writeJSONConditional(w, r, map[string]any{"items": items})
+		case "summary":
+			closedOnly := false
+			switch state := strings.TrimSpace(query.Get("state")); state {
+			case "":
+			case "closed":
+				closedOnly = true
+			default:
+				factoryWriteError(w, fmt.Errorf("%w: state takes closed", errFactoryInput), "", 0)
+				return
+			}
+			limit, err := factoryListLimit(query.Get("limit"))
+			if err != nil {
+				factoryWriteError(w, err, "", 0)
+				return
+			}
+			page, err := factorySummaryList(items, closedOnly, query.Get("before"), limit)
+			if err != nil {
+				factoryWriteError(w, err, "", 0)
+				return
+			}
+			writeJSONConditional(w, r, page)
+		default:
+			factoryWriteError(w, fmt.Errorf("%w: view takes summary", errFactoryInput), "", 0)
+		}
 	})
 	// Several drafts end in one request, all or nothing: a feature's whole plan
 	// set that went wrong is thrown away together, and a refusal writes nothing

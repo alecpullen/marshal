@@ -94,6 +94,7 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/factory/items` | createFactoryItem |  |
 | GET | `/api/factory/items/X` | factoryItem |  |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
+| POST | `/api/factory/discard` | factoryDiscard | several drafts ended in one all-or-nothing request |
 | GET | `/api/factory/items/X/progress` | factoryWorkerProgress | which plan tasks the implementer's commits name; read-only git |
 | GET | `/api/factory/workers/X/transcript` | factoryWorkerTranscript | a worker with no running agent: its stored transcript, read without a runtime |
 | GET | `/api/factory/backlog?project=X` | backlog | one project's entries, in rank order |

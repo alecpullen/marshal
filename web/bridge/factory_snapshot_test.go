@@ -659,7 +659,7 @@ func (f *recordingFactory) PrepareDraft(req FactoryCreate) (FactoryCreate, error
 func (f *recordingFactory) CreateDraftAuthorized(req, _ FactoryCreate, _ factoryPrincipal) (FactoryItem, error) {
 	return f.store.Create(req, time.Now().UTC())
 }
-func (f *recordingFactory) ReplaceDraftAuthorized(string, FactoryCreate, uint64, factoryPrincipal) (FactoryItem, error) {
+func (f *recordingFactory) ReplaceDraftAuthorized(string, FactoryCreate, FactoryCreate, uint64, factoryPrincipal) (FactoryItem, error) {
 	return FactoryItem{}, ErrFactoryUnavailable
 }
 func (f *recordingFactory) CommandAuthorized(context.Context, string, FactoryCommand, factoryPrincipal) (FactoryItem, error) {

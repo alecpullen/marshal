@@ -4403,6 +4403,10 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   @override
   void initState() {
     super.initState();
+    // The list holds summaries. The item's own page reads its rounds, plan and
+    // journal, so it holds the item open: the store fetches the whole record
+    // and keeps it current while this page is up.
+    widget.factory.open(widget.thread.host, widget.thread.id);
     _syncTrackedItem();
     widget.factory.addListener(_factoryChanged);
     widget.pulls?.addListener(_changed);
@@ -4428,13 +4432,17 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       widget.pulls?.addListener(_changed);
     }
     if (oldWidget.thread.host != widget.thread.host ||
-        oldWidget.thread.id != widget.thread.id) {
+        oldWidget.thread.id != widget.thread.id ||
+        !identical(oldWidget.factory, widget.factory)) {
+      oldWidget.factory.close(oldWidget.thread.host, oldWidget.thread.id);
+      widget.factory.open(widget.thread.host, widget.thread.id);
       _syncTrackedItem();
     }
   }
 
   @override
   void dispose() {
+    widget.factory.close(widget.thread.host, widget.thread.id);
     widget.factory.removeListener(_factoryChanged);
     widget.pulls?.removeListener(_changed);
     _backlog?.dispose();
@@ -4470,7 +4478,12 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   Widget build(BuildContext context) {
     final host = widget.thread.host;
     final item = widget.factory.byId(host, widget.thread.id);
-    if (item == null) return _missing(context, host);
+    // The page reads what a summary leaves out, so it draws once the item's
+    // whole record has arrived: loading until then, and the bridge's words if
+    // it could not be read.
+    if (item == null || !widget.factory.isFull(host, widget.thread.id)) {
+      return _missing(context, host);
+    }
     final pulls = widget.pulls?.forThread(widget.thread) ?? const <PullView>[];
     // The host's items go with the item, so a need's state and "Needed by" are
     // read from the items themselves rather than guessed (factory-queue
@@ -4656,9 +4669,14 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   Widget _missing(BuildContext context, String host) {
     final retry = StateAction(
       'Read the factory again',
-      onTap: widget.onRetry ?? () {},
+      onTap: () {
+        widget.onRetry?.call();
+        widget.factory.reread(host, widget.thread.id);
+      },
     );
-    final failure = widget.factory.failure(host);
+    final failure =
+        widget.factory.failure(host) ??
+        widget.factory.detailFailure(host, widget.thread.id);
     return PageBody(
       title: widget.thread.title,
       children: [
@@ -5096,6 +5114,9 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
   @override
   void initState() {
     super.initState();
+    // The Floor lists summaries; the inspector shows more of the order than a
+    // card does, so the order it shows is held open and read whole.
+    widget.factory?.open(widget.order.host, widget.order.item.id);
     if (widget.factory != null) {
       unawaited(
         widget.readModels().then((models) {
@@ -5103,6 +5124,23 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
         }),
       );
     }
+  }
+
+  @override
+  void didUpdateWidget(_FloorInspectorHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final was = (oldWidget.order.host, oldWidget.order.item.id);
+    final now = (widget.order.host, widget.order.item.id);
+    if (was != now || !identical(oldWidget.factory, widget.factory)) {
+      oldWidget.factory?.close(was.$1, was.$2);
+      widget.factory?.open(now.$1, now.$2);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.factory?.close(widget.order.host, widget.order.item.id);
+    super.dispose();
   }
 
   Future<void> _command(Future<Object?> Function() action) async {

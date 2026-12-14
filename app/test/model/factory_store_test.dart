@@ -349,6 +349,8 @@ void main() {
       });
 
       await factory.refresh('local');
+      factory.open('local', 'item-1');
+      await eventually(() => factory.isFull('local', 'item-1'));
       await eventually(
         () => factory.progressOf('local', 'item-1')?.tasksDone?.single == 1,
       );
@@ -590,13 +592,15 @@ void main() {
       factory: factory,
     );
 
-    // The item is what the row lists; the agent is still the factory's, so it
-    // is not an independent agent row of its own.
-    final row = nav.projects.single;
-    expect(row.current.map((thread) => thread.id), ['item-1']);
-    expect(row.current.single.kind, ThreadKind.workItem);
-    expect(row.current.single.status, ThreadStatus.idle);
+    // The summary list leaves a closed item out, so the row does not list it;
+    // the agent is still the factory's, which the list says beside the items
+    // (closedWorkerIds), so it is not an independent agent row of its own.
+    expect(factory.items(host: 'local'), isEmpty);
     expect(factory.workerAgentIds, {'agent-1'});
+    expect(
+      nav.projects.expand((row) => row.current).map((thread) => thread.id),
+      isNot(contains('agent-1')),
+    );
   });
 
   test('a version conflict reloads the item and keeps the action', () async {
@@ -1230,7 +1234,7 @@ void main() {
   /// How many times the fixture's item list has been read for [host].
   int itemReads(ModelFixture fixture, String host) => fixture
       .requests(host)
-      .where((request) => request.uri == '/api/factory/items')
+      .where((request) => request.uri.startsWith('/api/factory/items?'))
       .length;
 
   /// How many times one item's detail route has been read for [host].
@@ -2545,6 +2549,11 @@ void main() {
     addTearDown(factory.dispose);
 
     await factory.refresh();
+
+    // A change to an item a screen holds open reads its whole record; any
+    // other change is read as a summary in the next list.
+    factory.open('local', 'shared');
+    await eventually(() => factory.isFull('local', 'shared'));
     final localReads = itemReads(fixture, 'local');
     final studioReads = itemReads(fixture, 'studio');
     final localDetails = detailReads(fixture, 'local', 'shared');
@@ -2704,6 +2713,9 @@ void main() {
     expect(fixture.registry.hosts.single, isNot(same(oldHost)));
     await factory.refresh();
     expect(factory.byId('local', 'item-1')?.version, 3);
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 3));
+    factory.open('local', 'item-1');
+    await eventually(() => factory.isFull('local', 'item-1'));
     final afterReplace = itemReads(fixture, 'local');
 
     final afterReplaceDetails = detailReads(fixture, 'local', 'item-1');
@@ -2738,6 +2750,11 @@ void main() {
     addTearDown(factory.dispose);
 
     await factory.refresh();
+
+    // A change to an item a screen holds open reads its whole record; any
+    // other change is read as a summary in the next list.
+    factory.open('local', 'item-1');
+    await eventually(() => factory.isFull('local', 'item-1'));
     final localReads = itemReads(fixture, 'local');
     final localDetails = detailReads(fixture, 'local', 'item-1');
     final studioReads = itemReads(fixture, 'studio');
@@ -2797,6 +2814,11 @@ void main() {
     addTearDown(factory.dispose);
 
     await factory.refresh();
+
+    // A change to an item a screen holds open reads its whole record; any
+    // other change is read as a summary in the next list.
+    factory.open('local', 'item-1');
+    await eventually(() => factory.isFull('local', 'item-1'));
     final before = itemReads(fixture, 'local');
     final details = detailReads(fixture, 'local', 'item-1');
 
@@ -2850,31 +2872,23 @@ void main() {
     final before = itemReads(fixture, 'local');
     final details = detailReads(fixture, 'local', 'item-1');
 
-    // The detail answer is held until after the authoritative list has
-    // discarded the item. It must not add the row back when it finally lands.
-    serveDetail(
-      fixture,
-      'local',
-      factoryItem(id: 'item-1', version: 10),
-      delay: const Duration(milliseconds: 120),
-    );
+    // The item is not held open, so a change to it is read as the list. The
+    // authoritative list has discarded it: the row goes and no whole record is
+    // read to bring it back.
+    serveDetail(fixture, 'local', factoryItem(id: 'item-1', version: 10));
     fixture.serve('local', '/api/factory/items', {'items': []});
     fixture.delta('local', {
       'kind': 'factory_item',
       'itemId': 'item-1',
       'version': 10,
     });
-    await eventually(
-      () => detailReads(fixture, 'local', 'item-1') == details + 1,
-    );
-    await factory.refresh('local');
     await eventually(() => factory.byId('local', 'item-1') == null);
     await Future<void>.delayed(const Duration(milliseconds: 180));
     await settle();
 
     expect(factory.byId('local', 'item-1'), isNull);
     expect(factory.items(host: 'local'), isEmpty);
-    expect(detailReads(fixture, 'local', 'item-1'), details + 1);
+    expect(detailReads(fixture, 'local', 'item-1'), details);
     expect(itemReads(fixture, 'local'), greaterThan(before));
   });
 }

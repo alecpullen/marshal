@@ -51,6 +51,10 @@ class Response {
 
   /// Whether the status is a success.
   bool get ok => status >= 200 && status < 300;
+
+  /// Whether the bridge says the copy the request's `If-None-Match` named is
+  /// still current: a 304, with no body.
+  bool get notModified => status == 304;
 }
 
 /// A bridge answered with a failure status.

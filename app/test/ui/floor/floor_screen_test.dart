@@ -1678,6 +1678,12 @@ void main() {
     });
     await tester.pump();
 
+    // The bridge answers the next list with the item moved on, as its summary,
+    // and the item by id (the order is selected, so the floor holds it open)
+    // as the whole record.
+    fixture.serve('local', '/api/factory/items', {
+      'items': [factorySummaryJson(reviewing)],
+    });
     fixture.serve('local', '/api/factory/items/wo-impl', {
       'item': reviewing.toJson(),
     });
@@ -1702,9 +1708,9 @@ void main() {
     );
     expect(factory.isHeld('local', 'wo-impl'), isTrue);
 
-    final detailBefore = fixture
+    final listBefore = fixture
         .requests('local')
-        .where((request) => request.uri == '/api/factory/items/wo-impl')
+        .where((request) => request.uri.startsWith('/api/factory/items?'))
         .length;
     await tester.runAsync(() async {
       fixture.delta('local', {
@@ -1716,17 +1722,20 @@ void main() {
         () =>
             fixture
                 .requests('local')
-                .where((request) => request.uri == '/api/factory/items/wo-impl')
+                .where(
+                  (request) => request.uri.startsWith('/api/factory/items?'),
+                )
                 .length >
-            detailBefore,
+            listBefore,
         reason:
-            'the FakeStream frame asked for the one changed item; requests '
+            'the FakeStream frame asked for the list again, as the item is not '
+            'held open; requests '
             '${fixture.requests('local').map((request) => request.uri).toList()}, '
             '${factory.byId('local', 'wo-impl')}, state ${fixture.store.reach('local')}',
       );
       await eventually(
         () => factory.byId('local', 'wo-impl')?.version == 2,
-        reason: 'the detail answered the one changed item',
+        reason: 'the list answered the item that moved',
       );
       await settle();
     });

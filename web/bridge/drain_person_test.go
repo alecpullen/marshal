@@ -98,14 +98,13 @@ func TestDrainReportCountsAParkedTurnAsWaitingOnAPerson(t *testing.T) {
 	parkPermission(t, rt.reg, rt.sessionID, "skillgate-review")
 
 	d := newFleetDrain(nil, "inst-1", "boot-1")
-	d.parked = f.parkedRequestsFor
 	owner := f.drainOwnerForAgent(id)
 	report := []byte(`{"drainId":"op","epoch":1,"gate":"draining","members":[` +
 		`{"kind":"a turn","sessionId":"` + rt.sessionID + `"},` +
 		`{"kind":"a subagent","sessionId":"` + rt.sessionID + `"},` +
 		`{"kind":"a watch","sessionId":"other"}],` +
 		`"blockers":["a turn in ` + rt.sessionID + `"]}`)
-	d.record(owner, report)
+	d.record(owner, report, rt.reg)
 
 	m := d.owners[owner]
 	if m == nil {
@@ -126,7 +125,7 @@ func TestDrainReportCountsAParkedTurnAsWaitingOnAPerson(t *testing.T) {
 	if err := f.ResolvePermission(rt.sessionID, "skillgate-review", Decision{Approved: true}); err != nil {
 		t.Fatal(err)
 	}
-	d.record(owner, report)
+	d.record(owner, report, rt.reg)
 	if m.running != 3 || m.waiting != 0 || m.needsPerson != 0 || m.work != nil {
 		t.Fatalf("after the answer: running/waiting/needsPerson = %d/%d/%d work %+v, want 3/0/0 nil",
 			m.running, m.waiting, m.needsPerson, m.work)

@@ -1281,7 +1281,7 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 		restarted := child.OnRestart
 		child.OnRestart = func() {
 			drain.bind(owner, "agent "+a.ID, child.Generation())
-			drain.install(context.Background(), owner, child)
+			drain.install(context.Background(), owner, child, reg)
 			if restarted != nil {
 				restarted()
 			}
@@ -1292,7 +1292,7 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 		f.checkAgentVersion(ctx, rt)
 		// The gate is installed before the runtime is published, so nothing can
 		// submit work to this owner before the coordinator knows about it.
-		drain.install(ctx, owner, child)
+		drain.install(ctx, owner, child, reg)
 	}
 
 	f.mu.Lock()
@@ -3510,10 +3510,6 @@ type fleetDrain struct {
 	inst   string
 	bootID string
 	owners map[string]*drainMember
-	// parked reports the approvals and questions parked for an owner's
-	// sessions. It reads the fleet, so it is never called with mu held. Nil
-	// reports none.
-	parked func(owner string) []contract.PendingRequest
 	// closing is set once this process has decided to restart: admission stays
 	// shut from that decision until the process is replaced, whatever phase the
 	// durable record then settles at.
@@ -3536,36 +3532,7 @@ func (f *Fleet) SetDrainCoordinator(c *drainCoordinator) {
 		inst, boot := c.identity()
 		d = newFleetDrain(c, inst, boot)
 	}
-	if d != nil {
-		d.parked = f.parkedRequestsFor
-	}
 	f.drain.Store(d)
-}
-
-// parkedRequestsFor is every approval and question parked on the sessions one
-// drain owner serves: an agent's own runtime, or a project's shared child.
-func (f *Fleet) parkedRequestsFor(owner string) []contract.PendingRequest {
-	var reg *Registry
-	if id, ok := strings.CutPrefix(owner, drainOwnerAgentPrefix); ok {
-		f.mu.Lock()
-		if rt := f.runtimes[id]; rt != nil {
-			reg = rt.reg
-		}
-		f.mu.Unlock()
-	} else if root, ok := strings.CutPrefix(owner, drainOwnerProjectPrefix); ok {
-		f.projMu.Lock()
-		pc := f.projects[root]
-		f.projMu.Unlock()
-		if pc != nil {
-			pc.mu.Lock()
-			reg = pc.reg
-			pc.mu.Unlock()
-		}
-	}
-	if reg == nil {
-		return nil
-	}
-	return reg.ParkedRequests()
 }
 
 // drainOwners returns the fleet's drain account, nil when no coordinator is
@@ -4040,7 +4007,13 @@ func (d *fleetDrain) generationOf(owner string) uint64 {
 // waiting to reopen, and the daemon would admit work its children refuse. The one
 // exception is a fleet that has already decided to restart — `closing` — where
 // admission stays shut through teardown whatever phase the record settled at.
-func (d *fleetDrain) install(ctx context.Context, owner string, child *Child) {
+//
+// reg is the owner's registry, the one its sessions park approvals and
+// questions on: the report counts work parked there as waiting on a person. It
+// is handed in rather than looked up because every caller already holds it, and
+// some hold the owner's own lock while they install (a project child's
+// handshake runs under pc.mu), so a lookup through the fleet would deadlock.
+func (d *fleetDrain) install(ctx context.Context, owner string, child *Child, reg *Registry) {
 	if d == nil || owner == "" || child == nil {
 		return
 	}
@@ -4075,7 +4048,7 @@ func (d *fleetDrain) install(ctx context.Context, owner string, child *Child) {
 		d.mu.Unlock()
 		return
 	}
-	d.record(owner, raw)
+	d.record(owner, raw, reg)
 }
 
 // reopen asks an owner's process to withdraw the operation the daemon this one
@@ -4120,7 +4093,7 @@ func (d *fleetDrain) reopen(ctx context.Context, owner string, child *Child) {
 // record stores one owner's answer about its gate. The counts it reports are
 // display only: what the coordinator decides on is the gate, and the fleet adds
 // its own holds to it.
-func (d *fleetDrain) record(owner string, raw json.RawMessage) {
+func (d *fleetDrain) record(owner string, raw json.RawMessage, reg *Registry) {
 	if d == nil || owner == "" {
 		return
 	}
@@ -4139,11 +4112,11 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return
 	}
-	// The parked requests are read before the lock: they come from the fleet,
-	// which takes its own locks.
+	// The parked requests are read before d.mu, from the owner's registry, which
+	// takes only its own locks. A nil registry reports none.
 	var parked []contract.PendingRequest
-	if d.parked != nil {
-		parked = d.parked(owner)
+	if reg != nil {
+		parked = reg.ParkedRequests()
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -4391,32 +4364,39 @@ func (d *fleetDrain) ackLocked(owner string, o *drainMember) {
 // recycling, disconnected or gone, which the coordinator reads as a blocker
 // until it is reconciled or proven gone.
 func (f *Fleet) drainChildFor(owner string) *Child {
+	child, _ := f.drainOwnerFor(owner)
+	return child
+}
+
+// drainOwnerFor is drainChildFor with the owner's registry beside its child,
+// read under the same locks, for an install that counts parked requests.
+func (f *Fleet) drainOwnerFor(owner string) (*Child, *Registry) {
 	if id, ok := strings.CutPrefix(owner, drainOwnerAgentPrefix); ok {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if rt := f.runtimes[id]; rt != nil && rt.child != nil && !rt.child.ended() {
-			return rt.child
+			return rt.child, rt.reg
 		}
-		return nil
+		return nil, nil
 	}
 	root, ok := strings.CutPrefix(owner, drainOwnerProjectPrefix)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	f.projMu.Lock()
 	pc := f.projects[root]
 	f.projMu.Unlock()
 	if pc == nil {
-		return nil
+		return nil, nil
 	}
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 	// A child whose supervisor has finished is a process that is not coming
 	// back: asking it can only fail, and a failure is not an answer.
-	if pc.child != nil && pc.child.ended() {
-		return nil
+	if pc.child == nil || pc.child.ended() {
+		return nil, nil
 	}
-	return pc.child
+	return pc.child, pc.reg
 }
 
 // InstallDrainGates asks every live owner's process to enter the operation that
@@ -4434,8 +4414,8 @@ func (f *Fleet) InstallDrainGates(ctx context.Context) []string {
 	}
 	var asked []string
 	for _, owner := range d.ownerIDs() {
-		if child := f.drainChildFor(owner); child != nil {
-			d.install(ctx, owner, child)
+		if child, reg := f.drainOwnerFor(owner); child != nil {
+			d.install(ctx, owner, child, reg)
 		} else {
 			f.drainOwnerUnreachable(owner)
 		}

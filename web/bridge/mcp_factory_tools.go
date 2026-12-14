@@ -4024,10 +4024,35 @@ func (s *Server) factoryToolSpentJournal(request string) bool {
 	return used
 }
 
-// factoryToolLink is the Studio URL for one item: the operator's view of this
-// same bridge, and it names nothing on disk.
+// factoryFloorLink is the Studio link that opens one work item on the Floor
+// (factory-manager design D10): `/floor?item=<id>`, or `/floor?item=<host>/<id>`
+// for another host.
+//
+// It is the same string the Studio's `Place.floorWithItem`/`Place.floorItem`
+// build and read — one link format with a test on each side of it, pinned
+// against a shared fixture — so "every item Marshal mentions is a link that
+// opens it on the Floor" is a property of the format rather than of two
+// writers agreeing by hand.
+//
+// The value is one query value, encoded once: the Studio splits the decoded
+// value at its first slash, so the host and the id stay separable for an id the
+// journal mints (hex, with no slash of its own).
+func factoryFloorLink(host, id string) string {
+	value := id
+	if host != "" && host != occurrenceLocalHost {
+		value = host + "/" + id
+	}
+	return "/floor?" + factoryFloorLinkItemKey + "=" + url.QueryEscape(value)
+}
+
+// factoryFloorLinkItemKey is the query key a Floor link names its item under,
+// which is the Studio's linkItemKey.
+const factoryFloorLinkItemKey = "item"
+
+// factoryToolLink is the Studio URL for one item: the Floor link, on the
+// operator's view of this same bridge, and it names nothing on disk.
 func (s *Server) factoryToolLink(itemID string) string {
-	return s.publicURL("/#factory/" + url.PathEscape(itemID))
+	return s.publicURL(factoryFloorLink("", itemID))
 }
 
 // factoryToolItemSummary is the list view of one item: no plan, no

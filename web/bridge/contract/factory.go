@@ -401,6 +401,18 @@ type FactoryReport struct {
 	// bridge (design C1, C2). It is omitted when empty and appended last, so a
 	// report journalled before it existed replays unchanged.
 	Choices []FactoryChoice `json:"choices,omitempty"`
+	// PersonOnly says that only a person can decide the question the report
+	// asked. It is set for a question whose answer changes what the work is
+	// rather than how it is done: product intent, a change to the approved
+	// scope, a conflict between the plan and the spec, access the worker does
+	// not have, or an edit to another feature's files. It is absent — the
+	// factory's own default — for a question the worker could settle itself by
+	// taking its recommended choice, which is what lets the factory carry on
+	// with that choice instead of stopping for a person (factory reliability
+	// finding 9). A report with no recommendation and no choices is unaffected:
+	// there is nothing for the factory to take, so the question waits whatever
+	// this says.
+	PersonOnly bool `json:"personOnly,omitempty"`
 	// Remaining is what a partial implementer turn says is left of the plan:
 	// one entry per piece of plan work, in the turn's own words. It is present
 	// only on the `partial` outcome, which is an implementer's deliberate
@@ -621,6 +633,12 @@ type FactoryDecision struct {
 	// decision journalled before it existed, so replay is unchanged and a
 	// reader that meets none draws the free reply alone.
 	Choices []FactoryChoice `json:"choices,omitempty"`
+	// PersonOnly is the asking report's own flag, copied here with the choices:
+	// true means only a person can decide, so the factory never answers this
+	// question with a recommendation of its own. It is absent on every other
+	// kind, and on every decision journalled before it existed, so replay is
+	// unchanged and an absent flag reads as "the factory may answer it".
+	PersonOnly bool `json:"personOnly,omitempty"`
 }
 
 // FactoryProvenance attributes one journaled factory mutation to the MCP
@@ -1240,12 +1258,22 @@ type FactoryHostSettings struct {
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
 // stored settings, the host's agent-slot limit, the lanes actually in use —
-// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+// min(lanes, slotLimit / the workers one item can hold) — and the ETag naming
+// the exact stored bytes.
 type FactoryHostSettingsState struct {
 	Settings  FactoryHostSettings `json:"settings"`
 	SlotLimit int                 `json:"slotLimit"`
-	Effective int                 `json:"effective"` // min(lanes, slotLimit)
-	ETag      string              `json:"etag"`
+	Effective int                 `json:"effective"` // min(lanes, laneCeiling)
+	// LaneCeiling is the most lanes this host's slots can run: one item per
+	// lane, and one item per the workers it can hold at once. A client caps a
+	// lane count at it without having to know that rule.
+	LaneCeiling int `json:"laneCeiling"`
+	// EffectiveReason says why Effective is below Settings.Lanes — the host's
+	// slot count and the workers one work item can hold at once — so a person
+	// who stored more lanes than the host can run is told what happened to
+	// them. It is empty when nothing capped the count.
+	EffectiveReason string `json:"effectiveReason,omitempty"`
+	ETag            string `json:"etag"`
 }
 
 // FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
@@ -1259,9 +1287,13 @@ type FactoryQueueStatus struct {
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 // by, whether it holds a lane, and why it is waiting when it is not running.
 //
-// Waiting is one of lane, disk, need, not_alongside, provider, ci or person,
-// and empty when the item is not waiting. On names the items a need or a
-// not_alongside wait refers to; every other reason names none.
+// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
+// person, and empty when the item is not waiting. On names the items a need or
+// a not_alongside wait refers to; every other reason names none.
+//
+// A slot wait is a step that needs an agent slot and found none: its lane is
+// free behind the question, and a slot comes back when a worker elsewhere
+// finishes. It is neither a lane wait nor a person's move.
 //
 // A provider wait is an item the scheduler holds back because the model
 // provider its next turn runs on is paused after a limit (HTTP 429, usage or
@@ -1276,7 +1308,7 @@ type FactoryQueueEntry struct {
 	ItemID   string            `json:"itemId"`
 	Rank     string            `json:"rank,omitempty"`
 	Lane     bool              `json:"lane"`
-	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | provider | ci | person
+	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | provider | slot | ci | person
 	On       []string          `json:"on,omitempty"`       // the items a need or not_alongside wait names
 	Provider string            `json:"provider,omitempty"` // the paused provider a provider wait names
 	Until    *time.Time        `json:"until,omitempty"`    // when that provider's pause lifts

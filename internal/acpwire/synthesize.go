@@ -117,6 +117,14 @@ type SynthesizeReportResult struct {
 	// the order the worker gave them. A completed turn carries none: choices
 	// describe a question nobody was asked (factory-question-choices C1).
 	Choices []SynthesizeChoice `json:"choices,omitempty"`
+	// PersonOnly says that only a person can decide the question a needs_input
+	// turn asked. The synthesizer sets it when the turn said so in its own
+	// words — product intent, a change to the approved scope, a conflict
+	// between plan and spec, access the worker does not have, or an edit to
+	// another feature's files. Absent means the turn left a question it could
+	// have settled itself, which is what lets the factory take the
+	// recommendation and carry on (factory reliability finding 9).
+	PersonOnly *bool `json:"personOnly,omitempty"`
 	// InputsAccessible is a reviewer's report of whether it could read every
 	// input it needed. Nil for every other role.
 	InputsAccessible *bool `json:"inputsAccessible,omitempty"`

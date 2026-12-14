@@ -1299,7 +1299,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	// startup barrier. A journal or ownership failure stops startup here;
 	// reconciliation itself waits until the listeners are up.
 	factoryOpenStart := time.Now()
-	factoryStore, factoryController, err := openFactory(cfg.stateDir, fleet, effectsFor(fleet))
+	factoryStore, factoryController, err := openFactory(cfg.stateDir, ws, fleet, effectsFor(fleet))
 	if err != nil {
 		fleet.Close()
 		return err
@@ -1852,12 +1852,21 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	return nil
 }
 
-func openFactory(stateDir string, fleet *bridge.Fleet, effects bridge.FactoryEffects) (*bridge.FactoryStore, *bridge.FactoryController, error) {
+func openFactory(stateDir string, ws *bridge.Workspace, fleet *bridge.Fleet, effects bridge.FactoryEffects) (*bridge.FactoryStore, *bridge.FactoryController, error) {
 	store, err := bridge.OpenFactoryStore(filepath.Join(stateDir, "factory", "v1"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("open factory: %w", err)
 	}
 	controller := bridge.NewFactoryController(store, effects, nil)
+	// The Factory's project preferences are the ones the Studio's project
+	// settings write: whether a proposed plan is assessed automatically,
+	// whether plan revisions are delegated to a planner client, and whether it
+	// answers a worker's own in-scope recommendation. The workspace is that
+	// document's store, so the controller reads it through the same snapshot
+	// the settings routes serve. It is installed here, with the controller, so
+	// there is no build of the Factory that holds the seam and forgets to
+	// attach it.
+	controller.SetProjectSettings(bridge.ProjectSettingsLookup(ws))
 	fleet.SetFactoryController(controller)
 	return store, controller, nil
 }

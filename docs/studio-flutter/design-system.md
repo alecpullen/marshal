@@ -230,7 +230,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`) |
 | `Menu` | A popover of choices | Each item is a name and one line of explanation |
 | `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
-| `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most |
+| `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most. Below `Layout.narrow` it sits along the bottom edge and takes its own height; with `fullHeightNarrow` it takes the height under the safe area less `Space.s32`, draws a 40 × 5 handle in `faint` above its title, and a swipe down on that handle past a quarter of its height closes it. A swipe anywhere else scrolls the body and never closes it, and its Close button is always drawn (§9) |
 | `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
 | `Rail` | A 52px desktop vertical icon navigation rail | `RailItem` icons carry required tooltips, an active accent bar, an optional count badge, and a trailing footer slot |
@@ -482,6 +482,15 @@ rebuilds never reaches it:
   and a tip inside a pressable row would take the row's tap. A caller whose
   target does not act opts into the tap with `onTapOwned: false`. A tap
   anywhere else closes it and the tip never draws a second bubble.
+- **A full-height sheet keeps its Close button.** A `Sheet` with
+  `fullHeightNarrow` below `Layout.narrow` is a whole screen's worth of
+  content — an item opened from a list on a phone — so it is the height of the
+  screen rather than a card that grows. Only a swipe down on its handle closes
+  it as well: a swipe on the body scrolls, so scrolling a long ask cannot lose
+  the sheet, and the Close button is drawn however far the body has scrolled.
+  A narrow sheet is lifted above the on-screen keyboard, because the keyboard
+  is not part of the safe area: an answer typed at the bottom of the sheet and
+  the actions under it stay reachable.
 - **Keyboard.** Everything reachable by mouse is reachable by keyboard, with
   one visible focus ring in `accent`. Shortcuts are listed in one place and
   shown in tooltips.

@@ -209,7 +209,8 @@ void main() {
     expect(
       started.fixture.requests('local').where((r) => r.method == 'POST'),
       isEmpty,
-      reason: 'the bridge answers an undecided run with 409, so nothing is sent',
+      reason:
+          'the bridge answers an undecided run with 409, so nothing is sent',
     );
   });
 

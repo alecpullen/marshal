@@ -4229,22 +4229,6 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
   },
 ];
 
-/// The work item's thread, or one of its §7 states.
-///
-/// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
-/// the ownership-conflict case offers one and its item holds a pull request
-/// whose head could be adopted (web/bridge/factory_adopt_head.go).
-///
-/// [deliveryChoice] is the host's answer to a delivery choice, which a host
-/// that cannot send one draws none of, as it draws no adoption.
-///
-/// [activeRun] leaves a worker in a turn and an open pull request, so the merge
-/// control asks what happens to that run (factory reliability, finding 3).
-///
-/// [deliveryMerged] is the item its delivery choice is asked on: its delivery
-/// pull request merged, so the item reads as a merge waiting on the person
-/// rather than as work still going (factory reliability, finding 3).
-
 /// Where the sourced-spec fixture's text was read from (factory-authoring 4
 /// D2): a file at a commit on a branch, which the Plan tab names above the
 /// text and offers to re-read.
@@ -4266,6 +4250,21 @@ Widget _discardSheet() => discardSheetFor(
   ],
 );
 
+/// The work item's thread, or one of its §7 states.
+///
+/// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
+/// the ownership-conflict case offers one and its item holds a pull request
+/// whose head could be adopted (web/bridge/factory_adopt_head.go).
+///
+/// [deliveryChoice] is the host's answer to a delivery choice, which a host
+/// that cannot send one draws none of, as it draws no adoption.
+///
+/// [activeRun] leaves a worker in a turn and an open pull request, so the merge
+/// control asks what happens to that run (factory reliability, finding 3).
+///
+/// [deliveryMerged] is the item its delivery choice is asked on: its delivery
+/// pull request merged, so the item reads as a merge waiting on the person
+/// rather than as work still going (factory reliability, finding 3).
 Widget _workItemScreen({
   StateKind? state,
   String itemState = 'needs_input',
@@ -6351,12 +6350,8 @@ Widget _edgesSheet({StateKind? state}) => SingleChildScrollView(
 /// The merge confirmation's fixture: the question a reviewed item's merge asks
 /// while its own run is still in a turn (factory reliability, finding 3), with
 /// stopping the run offered first.
-Widget _mergeRunSheet() => mergeRunSheet(
-  number: 412,
-  base: 'main',
-  onStop: () {},
-  onKeepGoing: () {},
-);
+Widget _mergeRunSheet() =>
+    mergeRunSheet(number: 412, base: 'main', onStop: () {}, onKeepGoing: () {});
 
 /// The approve-together sheet's fixture: one submission of two drafts and one
 /// draft made alone (queue spec §5.3, §5.4).

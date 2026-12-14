@@ -93,11 +93,12 @@ const turnEffectKinds = {'spawn', 'resume', 'implement', 'review'};
 /// so the app names the run choice the bridge will demand instead of posting a
 /// command it answers 409.
 ///
-/// A run is active while a worker is in a turn: a step that starts or continues
-/// its turn is dispatched, and the worker is not parked. A step merely prepared
-/// is not a turn — the merge of a reviewed item usually finds the park and
-/// set_ready steps that follow its review prepared, and neither is work a
-/// person has to decide about (factory reliability, finding 3).
+/// A run is active while a worker is in a turn, judged by the effects alone:
+/// one of [turnEffectKinds] is dispatched. A step merely prepared waits for the
+/// scheduler and is nobody's turn yet — the merge of a reviewed item usually
+/// finds the park and set_ready steps that follow its review prepared, and
+/// neither is work a person has to decide about (factory reliability, finding
+/// 3).
 bool runActiveOfItem(FactoryItem item) {
   if (item.state == 'draft' ||
       item.state == 'discarded' ||

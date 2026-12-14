@@ -5491,11 +5491,7 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       onMergeAndComplete: store == null
           ? null
           : (runChoice) => _command(
-              () => store.mergeAndComplete(
-                host,
-                item.id,
-                runChoice: runChoice,
-              ),
+              () => store.mergeAndComplete(host, item.id, runChoice: runChoice),
             ),
       onReopen: store == null
           ? null

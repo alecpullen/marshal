@@ -49,9 +49,8 @@ Stage stageOf(FactoryItem item) => switch (item.state) {
   'checking' => Stage.checks,
   'reviewing' => Stage.review,
   'ready' => Stage.ready,
-  'needs_input' || 'recovering' => waitsOnDeliveryChoice(item)
-      ? Stage.ready
-      : _interruptedStage(item),
+  'needs_input' || 'recovering' =>
+    waitsOnDeliveryChoice(item) ? Stage.ready : _interruptedStage(item),
   // An ending item keeps the stage it reached: the end itself is a word
   // beside the strip, not a fifth stage.
   'stopping' || 'stopped' || 'closed' || 'discarded' => _endStage(item),

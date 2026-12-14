@@ -12,6 +12,210 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import '../../model/support.dart';
 import '../../support/kit.dart';
 
+typedef _CardKey = (String host, String itemId);
+
+_CardKey _cardKey(OrderCard card) => (card.key! as ValueKey).value as _CardKey;
+
+Map<String, PipelineBay> _baysByLabel(WidgetTester tester) => {
+  for (final bay in tester.widgetList<PipelineBay>(find.byType(PipelineBay)))
+    bay.label: bay,
+};
+
+List<_CardKey> _orderIds(PipelineBay bay) => [
+  for (final child in bay.children) _cardKey(child as OrderCard),
+];
+
+int _replacedBayCount(
+  Map<String, PipelineBay> before,
+  Map<String, PipelineBay> after,
+) => after.entries
+    .where((entry) => !identical(before[entry.key], entry.value))
+    .length;
+
+Future<Map<String, PipelineBay>> _pumpBays(
+  WidgetTester tester,
+  FloorModel model,
+) async {
+  await pumpKit(
+    tester,
+    FloorScreen(
+      model: model,
+      now: DateTime.utc(2026, 11, 17, 12),
+      onSelectOrder: (_, _) {},
+      onAttachTui: (_) {},
+    ),
+    width: 1440,
+    height: 900,
+  );
+  return _baysByLabel(tester);
+}
+
+FloorModel fiveStageFloor({
+  String implementState = 'implementing',
+  bool holdChecks = false,
+}) {
+  const host = 'studio-box';
+  const project = '/home/u/marshal';
+  final now = DateTime.utc(2026, 11, 17, 12);
+  FactoryItem item(String id, String title, String state, DateTime updatedAt) =>
+      factoryItem(
+        id: id,
+        title: title,
+        state: state,
+        project: project,
+        updatedAt: updatedAt,
+      );
+  return buildFloorModel(
+    items: [
+      (
+        host: host,
+        item: item(
+          'wo-plan',
+          'Plan item',
+          'draft',
+          now.subtract(const Duration(minutes: 40)),
+        ),
+      ),
+      (
+        host: host,
+        item: item(
+          'wo-impl',
+          'Implement item',
+          implementState,
+          now.subtract(const Duration(minutes: 30)),
+        ),
+      ),
+      (
+        host: host,
+        item: item(
+          'wo-check',
+          'Checks item',
+          'checking',
+          now.subtract(const Duration(minutes: 20)),
+        ),
+      ),
+      (
+        host: host,
+        item: item(
+          'wo-rev',
+          'Review item',
+          'reviewing',
+          now.subtract(const Duration(minutes: 10)),
+        ),
+      ),
+      (host: host, item: item('wo-ready', 'Ready item', 'ready', now)),
+    ],
+    independentAgents: const [],
+    hosts: [
+      HostCapacity(
+        host: host,
+        reach: HostReach.live,
+        lastContact: now,
+        threads: 1,
+        needsYou: 0,
+      ),
+    ],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    selectedItemId: 'wo-impl',
+    heldItems: holdChecks
+        ? const {(host, 'wo-check')}
+        : const <(String, String)>{},
+  );
+}
+
+Future<Map<_CardKey, OrderCard>> _pumpCards(
+  WidgetTester tester,
+  FloorModel model, {
+  void Function(String host, String itemId)? onSelectOrder,
+}) async {
+  await pumpKit(
+    tester,
+    FloorScreen(
+      model: model,
+      now: DateTime.utc(2026, 11, 17, 12),
+      onSelectOrder: onSelectOrder,
+      onAttachTui: (_) {},
+    ),
+    width: 1440,
+    height: 900,
+  );
+  return {
+    for (final card in tester.widgetList<OrderCard>(find.byType(OrderCard)))
+      _cardKey(card): card,
+  };
+}
+
+FloorModel twoOrderFloor(String firstAsk) => buildFloorModel(
+  items: [
+    (
+      host: 'host-a',
+      item: factoryItem(
+        id: 'wo-a',
+        title: 'Alpha',
+        state: 'needs_input',
+        project: '/home/u/a',
+        decision: FactoryDecision.fromJson({
+          'id': 'dec-a',
+          'kind': 'recovery',
+          'question': firstAsk,
+          'reason': '',
+          'effectId': 'effect-a',
+          'createdAt': '2026-11-17T11:30:00Z',
+        }),
+      ),
+    ),
+    (
+      host: 'host-b',
+      item: factoryItem(
+        id: 'wo-b',
+        title: 'Neighbour',
+        state: 'ready',
+        project: '/home/u/b',
+      ),
+    ),
+  ],
+  independentAgents: const [],
+  hosts: const [],
+  needsYouCount: 0,
+  readyPullCount: 2,
+  selectedItemId: 'wo-b',
+);
+
+FloorModel duplicateIdFloor({required String newerHost}) => buildFloorModel(
+  items: [
+    (
+      host: 'host-a',
+      item: factoryItem(
+        id: 'wo-shared',
+        title: 'Shared item',
+        state: 'ready',
+        project: '/home/u/shared',
+        updatedAt: newerHost == 'host-a'
+            ? DateTime.utc(2026, 11, 17, 12)
+            : DateTime.utc(2026, 11, 17, 11),
+      ),
+    ),
+    (
+      host: 'host-b',
+      item: factoryItem(
+        id: 'wo-shared',
+        title: 'Shared item',
+        state: 'ready',
+        project: '/home/u/shared',
+        updatedAt: newerHost == 'host-b'
+            ? DateTime.utc(2026, 11, 17, 12)
+            : DateTime.utc(2026, 11, 17, 11),
+      ),
+    ),
+  ],
+  independentAgents: const [],
+  hosts: const [],
+  needsYouCount: 0,
+  readyPullCount: 2,
+  selectedItemId: 'wo-shared',
+);
+
 /// The smallest live-store wiring the Floor needs: rebuild its immutable
 /// model from the store whenever the store answers a read. The two counts are
 /// the inbox and pull counts a caller owns; membership changes never reset
@@ -166,6 +370,124 @@ void main() {
       health: health,
     );
   }
+
+  testWidgets('one update keeps neighbouring cards', (tester) async {
+    final floor = twoOrderFloor('First ask');
+    final first = await _pumpCards(tester, floor);
+    final repeated = await _pumpCards(tester, floor);
+
+    expect(repeated.length, 2);
+    for (final entry in first.entries) {
+      expect(repeated[entry.key], same(entry.value));
+    }
+
+    final changed = await _pumpCards(tester, twoOrderFloor('Second ask'));
+    final changedKey = ('host-a', 'wo-a');
+    final neighbourKey = ('host-b', 'wo-b');
+    expect(changed[changedKey], isNot(same(first[changedKey])));
+    expect(changed[neighbourKey], same(first[neighbourKey]));
+  });
+
+  testWidgets('move reuses untouched bays', (tester) async {
+    final baseline = await _pumpBays(tester, fiveStageFloor());
+    expect(baseline.keys, ['Plan', 'Implement', 'Checks', 'Review', 'Ready']);
+    expect(baseline['Implement']!.count, 1);
+    expect(baseline['Review']!.count, 1);
+
+    final moved = await _pumpBays(
+      tester,
+      fiveStageFloor(implementState: 'reviewing'),
+    );
+    expect(_replacedBayCount(baseline, moved), 2);
+    for (final label in ['Plan', 'Checks', 'Ready']) {
+      expect(moved[label], same(baseline[label]), reason: label);
+    }
+    for (final label in ['Implement', 'Review']) {
+      expect(moved[label], isNot(same(baseline[label])), reason: label);
+    }
+    expect(moved['Implement']!.count, 0);
+    expect(moved['Implement']!.children, isEmpty);
+    expect(moved['Review']!.count, 2);
+    expect(_orderIds(moved['Review']!), [
+      const ('studio-box', 'wo-rev'),
+      const ('studio-box', 'wo-impl'),
+    ]);
+
+    final statusChanged = await _pumpBays(
+      tester,
+      fiveStageFloor(implementState: 'reviewing', holdChecks: true),
+    );
+    expect(_replacedBayCount(moved, statusChanged), 1);
+    expect(statusChanged['Checks'], isNot(same(moved['Checks'])));
+    for (final label in ['Plan', 'Implement', 'Review', 'Ready']) {
+      expect(statusChanged[label], same(moved[label]), reason: label);
+    }
+    expect(statusChanged['Checks']!.count, 1);
+    expect(_orderIds(statusChanged['Checks']!), [
+      const ('studio-box', 'wo-check'),
+    ]);
+    expect(statusChanged['Review']!.count, 2);
+    expect(_orderIds(statusChanged['Review']!), [
+      const ('studio-box', 'wo-rev'),
+      const ('studio-box', 'wo-impl'),
+    ]);
+
+    final identical = await _pumpBays(
+      tester,
+      fiveStageFloor(implementState: 'reviewing', holdChecks: true),
+    );
+    expect(_replacedBayCount(statusChanged, identical), 0);
+    for (final label in ['Plan', 'Implement', 'Checks', 'Review', 'Ready']) {
+      expect(identical[label], same(statusChanged[label]), reason: label);
+    }
+    expect(identical['Implement']!.count, 0);
+    expect(identical['Review']!.count, 2);
+    expect(_orderIds(identical['Review']!), [
+      const ('studio-box', 'wo-rev'),
+      const ('studio-box', 'wo-impl'),
+    ]);
+  });
+
+  testWidgets('same ID on two hosts', (tester) async {
+    (String, String)? tapped;
+    final cards = await _pumpCards(
+      tester,
+      duplicateIdFloor(newerHost: 'host-a'),
+      onSelectOrder: (host, id) => tapped = (host, id),
+    );
+    final hostAKey = ('host-a', 'wo-shared');
+    final hostBKey = ('host-b', 'wo-shared');
+
+    expect(cards.length, 2);
+    expect(cards[hostAKey]!.selected, isTrue);
+    expect(cards[hostBKey]!.selected, isFalse);
+
+    final hostBCard = find.byWidgetPredicate(
+      (widget) => widget is OrderCard && _cardKey(widget) == hostBKey,
+    );
+    await tester.ensureVisible(hostBCard);
+    await tester.tap(hostBCard);
+    await tester.pump();
+    expect(tapped, ('host-b', 'wo-shared'));
+  });
+
+  testWidgets('selection invalidates both cards', (tester) async {
+    final first = await _pumpCards(
+      tester,
+      duplicateIdFloor(newerHost: 'host-a'),
+    );
+    final second = await _pumpCards(
+      tester,
+      duplicateIdFloor(newerHost: 'host-b'),
+    );
+    final hostAKey = ('host-a', 'wo-shared');
+    final hostBKey = ('host-b', 'wo-shared');
+
+    expect(second[hostAKey], isNot(same(first[hostAKey])));
+    expect(second[hostBKey], isNot(same(first[hostBKey])));
+    expect(second[hostAKey]!.selected, isFalse);
+    expect(second[hostBKey]!.selected, isTrue);
+  });
 
   testWidgets('renders all 5 pipeline bays, worker rack and inspector', (
     tester,

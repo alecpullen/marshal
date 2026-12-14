@@ -68,6 +68,7 @@ import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
 import '../factory/revision_sheet.dart';
 import '../factory/run_screen.dart';
+import '../factory/stop_confirm.dart';
 import '../factory/work_item_screen.dart';
 import '../kit/kit.dart';
 import '../marshal/marshal_place.dart';
@@ -5451,6 +5452,17 @@ class _FloorItemHostState extends State<_FloorItemHost> {
     }
   }
 
+  /// The ask's Stop, through the sheet the work item page puts in front of the
+  /// same control: the two surfaces draw one button, so they must not differ in
+  /// what a tap costs.
+  Future<void> _confirmStop(FactoryStore store) async {
+    final host = widget.order.host;
+    final id = widget.order.item.id;
+    if (!await confirmStopWork(context)) return;
+    if (!mounted) return;
+    await _command(() => store.stopItem(host, id));
+  }
+
   Future<void> _propose(
     BuildContext context,
     String host,
@@ -5487,6 +5499,11 @@ class _FloorItemHostState extends State<_FloorItemHost> {
     final view = WorkItemView.of(
       host,
       item,
+      // The host's items go with the item, so a need's state and "Needed by"
+      // are read from the items themselves rather than guessed — the same
+      // argument the work item page makes for the same view
+      // (factory-queue decision 7).
+      items: store?.items(host: host) ?? const [],
       held: order.held,
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
@@ -5594,10 +5611,9 @@ class _FloorItemHostState extends State<_FloorItemHost> {
           ? null
           : () => store.stopWorker(host, item.id, view.decisionID),
       // The ask's own Stop: the page's stop of the item (a convergence ask draws
-      // it), wired here so the control a person sees does what it says.
-      onStop: store == null
-          ? null
-          : () => _command(() => store.stopItem(host, item.id)),
+      // it), wired here so the control a person sees does what it says. It
+      // takes the page's confirmation: one tap must not end a run (§9).
+      onStop: store == null ? null : () => _confirmStop(store),
       onDropNeed: store == null
           ? null
           : (needID) => _command(() => store.dropNeed(host, item.id, needID)),

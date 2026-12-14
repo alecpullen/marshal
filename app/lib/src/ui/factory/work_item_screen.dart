@@ -14,6 +14,7 @@ import 'checks_tab.dart';
 import 'plan_tab.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
+import 'stop_confirm.dart';
 import 'pulls_tab.dart';
 
 /// The action that ends a draft before it was ever approved
@@ -557,30 +558,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   };
 
   /// Stops the work after confirming it: the run ends, and what it produced
-  /// stays. It is destructive, so the sheet names what is lost.
+  /// stays. It is destructive, so the sheet names what is lost — the same
+  /// sheet the Floor's item view puts in front of the same control.
   Future<void> _confirmStop(BuildContext context) async {
-    final stop = await Sheet.show<bool>(
-      context,
-      Sheet(
-        title: 'Stop the work?',
-        actions: [
-          Btn.primary(
-            'Stop the work',
-            onTap: () => Navigator.maybePop(context, true),
-          ),
-          Btn(
-            'Keep it running',
-            onTap: () => Navigator.maybePop(context, false),
-          ),
-        ],
-        child: Text(
-          'The run ends here. The branch, the commits and the pull request '
-          'stay, and you can reopen the item later.',
-          style: Ember.of(context).body,
-        ),
-      ),
-    );
-    if (stop != true) return;
+    if (!await confirmStopWork(context)) return;
     await widget.onStop?.call();
   }
 

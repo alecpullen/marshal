@@ -299,7 +299,7 @@ class _FloorScreenState extends State<FloorScreen> {
   /// puts it (D6). Never inside the build that turned pinning off: a route is
   /// pushed between frames.
   void _openSelectedAsSheet() {
-    if (_sheetOpen || _sheetSyncQueued) return;
+    if (_sheetOpen || _sheetSyncQueued || widget.itemBuilder == null) return;
     final order = widget.model.selectedOrder;
     if (order == null || widget.missingItem != null) return;
     _sheetSyncQueued = true;
@@ -345,7 +345,15 @@ class _FloorScreenState extends State<FloorScreen> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
+          // An open sheet reads the width from here to decide whether it
+          // offers Pin and two columns, so crossing `Layout.medium` republishes
+          // what it draws rather than leaving those decisions at the old width
+          // (D6). Only a bucket change matters: a drag inside one changes
+          // neither answer.
+          final bucketChanged =
+              (_width >= Layout.medium) != (width >= Layout.medium);
           _width = width;
+          if (bucketChanged && _sheetOpen) _publishView();
           final isNarrow = width < Layout.narrow;
           final isWide = width >= Layout.medium;
           final isEmpty =
@@ -1334,7 +1342,6 @@ class _FloorScreenState extends State<FloorScreen> {
     if (_sheetOpen) return;
     _sheetOpen = true;
     _sheetTarget = (order.host, order.item.id);
-    final code = order.code;
     final host = order.host;
     final id = order.item.id;
     // Pinning from the sheet keeps the item: it is a panel now, so the sheet
@@ -1346,7 +1353,6 @@ class _FloorScreenState extends State<FloorScreen> {
       build: (context) => _itemSheet(
         host: host,
         id: id,
-        code: code,
         scrollToAsk: scrollToAsk,
         onPinned: () => pinned = true,
       ),
@@ -1362,7 +1368,6 @@ class _FloorScreenState extends State<FloorScreen> {
   Sheet _itemSheet({
     required String host,
     required String id,
-    required String code,
     required bool scrollToAsk,
     required VoidCallback onPinned,
   }) {
@@ -1370,12 +1375,19 @@ class _FloorScreenState extends State<FloorScreen> {
     final target = _sheetTarget ?? (host, id);
     final order = _orderIn(view.model, target.$1, target.$2);
     if (order == null) {
+      // The name the sheet titles and words the departure with is the target's
+      // own: a need swaps the target without reopening the sheet, so the item
+      // that opened it is not necessarily the one that left.
+      final departed = view.model.departed[target];
+      final name = departed != null && departed.title.trim().isNotEmpty
+          ? departed.title.trim()
+          : target.$2;
       return Sheet(
-        title: code,
+        title: name,
         child: Padding(
           padding: const EdgeInsets.all(Space.s16),
           child: StateMessage.empty(
-            message: departureWords(code, view.model.departed[target]),
+            message: departureWords(name, departed),
             action: StateAction(
               'Close',
               onTap: () => Navigator.of(context).pop(),

@@ -989,14 +989,13 @@ FloorOrderSummary? _resolveSelectedOrder(
         return order;
       }
     }
-    // The host it named is not listed (a project filter, or a host the floor
-    // stopped showing): fall back to the id, exactly as a host-less selection
-    // did before item links carried one.
-    if (selectedItemHost != null) {
-      for (final order in orders) {
-        if (order.item.id == selectedItemId) return order;
-      }
-    }
+    // A selection that named its host and found nothing is the selection of an
+    // item this view does not hold: filtered out, or on a host the floor is not
+    // showing. Nothing is selected rather than another host's same-reading
+    // item — docking a twin while the address names the other host is worse
+    // than opening none — and the shell works out from the unfiltered store
+    // whether the item still exists at all.
+    if (selectedItemHost != null) return null;
   }
   for (final order in orders) {
     if (order.status == ThreadStatus.needsYou) return order;

@@ -332,7 +332,7 @@ class _FloorItemViewState extends State<FloorItemView> {
               children: [
                 Row(
                   children: [
-                    Dot(status, tooltip: status.word),
+                    Dot(status, tooltip: waitWord(widget.status)),
                     const SizedBox(width: Space.s6),
                     Expanded(
                       child: Text(
@@ -724,28 +724,6 @@ class FloorPinButton extends StatelessWidget {
     onTap: onTap,
   );
 }
-
-/// A waiting party in the kit's status vocabulary, so the item's header is
-/// coloured by who has the next move and not by the thread's own status.
-Status waitStatus(FloorWaitGroup group) => switch (group) {
-  FloorWaitGroup.you => Status.needsYou,
-  FloorWaitGroup.working => Status.running,
-  FloorWaitGroup.ready ||
-  FloorWaitGroup.checks ||
-  FloorWaitGroup.merged => Status.ready,
-  FloorWaitGroup.queued => Status.idle,
-};
-
-/// The party an item waits on, in words (D2's closed vocabulary, as a row says
-/// it).
-String waitWord(FloorWaitGroup group) => switch (group) {
-  FloorWaitGroup.ready => 'Ready to merge',
-  FloorWaitGroup.you => 'Waiting on you',
-  FloorWaitGroup.working => 'Agent working',
-  FloorWaitGroup.checks => 'Waiting on checks',
-  FloorWaitGroup.queued => 'Queued',
-  FloorWaitGroup.merged => 'Merged',
-};
 
 /// A span's kind in words, as its chip reads: "2h 10m working".
 String timeKindWords(TimeSpanKind kind) => switch (kind) {

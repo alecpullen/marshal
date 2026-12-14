@@ -58,15 +58,18 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	"discard": {Tool: factoryToolDiscard},
 
 	// The run controls, all through factory_act: retry, stop, drop a need,
-	// adopt a head, reconcile, recover (design D4). What an item admits now is
+	// adopt a head, reconcile, recover, answer a continued run's delivery
+	// decision, and stop a stuck worker (design D4). What an item admits now is
 	// its status's `actions`, so one tool with one action argument is the whole
 	// surface.
-	"retry":      {Tool: factoryToolAct},
-	"stop":       {Tool: factoryToolAct},
-	"drop_need":  {Tool: factoryToolAct},
-	"adopt_head": {Tool: factoryToolAct},
-	"reconcile":  {Tool: factoryToolAct},
-	"recover":    {Tool: factoryToolAct},
+	"retry":           {Tool: factoryToolAct},
+	"stop":            {Tool: factoryToolAct},
+	"drop_need":       {Tool: factoryToolAct},
+	"adopt_head":      {Tool: factoryToolAct},
+	"reconcile":       {Tool: factoryToolAct},
+	"recover":         {Tool: factoryToolAct},
+	"delivery_choice": {Tool: factoryToolAct},
+	"stop_worker":     {Tool: factoryToolAct},
 
 	// The queue's order and its edges. Two commands a person makes about how
 	// work is ordered, each with the tool named for it.

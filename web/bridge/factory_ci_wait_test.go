@@ -11,6 +11,10 @@ import (
 // implementer parked, but the wait was counted from the publish of a round hours
 // earlier, so the allowance was already spent when the checks of the new head
 // had not started.
+//
+// The wait now happens while the checks of the head the item pushed are still
+// running after the reviewer has reported (design C3, decision 2), and it is
+// still counted from that head's own publish or restack.
 func TestFactoryCIWaitIsCountedFromTheHeadJustPushed(t *testing.T) {
 	i, published := parkedDeliveryItem(1800)
 	restacked := published.Add(3 * time.Hour)
@@ -18,10 +22,23 @@ func TestFactoryCIWaitIsCountedFromTheHeadJustPushed(t *testing.T) {
 		FactoryEffect{ID: "restack", Kind: "restack", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, CreatedAt: restacked, Outcome: &FactoryOutcome{EffectID: "restack", Confirmed: true, HeadSHA: "head", TreeSHA: "tree", BaseSHA: "base"}},
 		i.Effects[2],
 	)
+	reviewParked(t, &i, restacked)
 	got, e, err := AdvanceFactory(i, waitingObservation(i, "clean", ""), restacked.Add(10*time.Second))
-	if err != nil || e != nil || got.Decision != nil || factoryHistoryHas(got, factoryEventCIWait) {
-		t.Fatalf("seconds after a restack: effect=%+v decision=%+v history=%+v err=%v, want the wait to have only begun", e, got.Decision, got.History, err)
+	if err != nil || e != nil || got.Decision != nil || got.State != "checking" || factoryHistoryHas(got, factoryEventCIWait) {
+		t.Fatalf("seconds after a restack: effect=%+v decision=%+v state=%s history=%+v err=%v, want the wait to have only begun", e, got.Decision, got.State, got.History, err)
 	}
+}
+
+// reviewParked makes i a round whose reviewer has reported a complete, clean
+// review and parked, so the item's next step is the join on its checks.
+func reviewParked(t *testing.T, i *FactoryItem, at time.Time) {
+	t.Helper()
+	r := &i.Rounds[len(i.Rounds)-1]
+	r.Review = &FactoryReport{Outcome: "complete", InputsAccessible: true, HeadSHA: r.HeadSHA, BaseSHA: r.BaseSHA, Findings: []ReviewFinding{}}
+	i.Effects = append(i.Effects,
+		FactoryEffect{ID: "review", Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: r.Number, ApprovalRevision: r.ApprovalRevision, CreatedAt: at},
+		FactoryEffect{ID: "review-park", Kind: "park", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: r.ApprovalRevision, CreatedAt: at},
+	)
 }
 
 // TestFactoryCIWaitIsNotAQuestionAndEndsByItself proves a long wait for checks
@@ -30,6 +47,7 @@ func TestFactoryCIWaitIsCountedFromTheHeadJustPushed(t *testing.T) {
 // anyone pressing anything.
 func TestFactoryCIWaitIsNotAQuestionAndEndsByItself(t *testing.T) {
 	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
 	now := published.Add(time.Hour)
 	pending := waitingObservation(i, "clean", "")
 	pending.CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{Key: conflictCheck, SHA: "head", Status: "in_progress"}}}
@@ -65,12 +83,19 @@ func TestFactoryCIWaitIsNotAQuestionAndEndsByItself(t *testing.T) {
 			if err != nil || e == nil || next.Decision != nil {
 				t.Fatalf("checks finished %s: effect=%+v decision=%+v err=%v", name, e, next.Decision, err)
 			}
-			if e.Kind != "spawn" || e.WorkerRole != "reviewer" {
-				t.Fatalf("checks finished %s and the item derived %+v, want the review the round goes to next", name, e)
-			}
-			if name == "red" {
-				// The review of a round whose checks failed carries them into the
-				// repair round, exactly as any failing round's does.
+			switch name {
+			case "green":
+				// Both clear on the head the round stands on: nothing is left
+				// for a repair to answer.
+				if e.Kind != "set_ready" {
+					t.Fatalf("a clear review and passed checks derived %+v, want the ready step", e)
+				}
+			case "red":
+				// The failed checks and the review go back to the implementer in
+				// one repair, which carries them both.
+				if e.Kind != "resume" || e.WorkerRole != "implementer" {
+					t.Fatalf("a clear review and failed checks derived %+v, want the repair", e)
+				}
 				ci := next.Rounds[len(next.Rounds)-1].CI
 				if ci == nil || ci.Checks[0].Conclusion != "failure" {
 					t.Fatalf("the round does not hold the failing checks: %+v", ci)

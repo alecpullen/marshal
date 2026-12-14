@@ -100,8 +100,7 @@ func TestCloseClosesTheRuntimeAndUntracks(t *testing.T) {
 	// Park a permission request on the session: Close must drain it.
 	waiter := make(chan Decision, 1)
 	reg.permMu.Lock()
-	reg.permissions["tc1"] = waiter
-	reg.permSession["tc1"] = "s-close"
+	reg.permissions[requestKey{"s-close", "tc1"}] = waiter
 	reg.permMu.Unlock()
 
 	if err := reg.Close(ctx, "s-close"); err != nil {

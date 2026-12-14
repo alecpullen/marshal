@@ -32,6 +32,143 @@ func factoryAllowance(i FactoryItem) int {
 	return n
 }
 
+// factoryRemainingMessage renders a hand-back's remaining list for the journal
+// and for the decision a person reads: one line, each item as the turn worded
+// it, so neither has to parse prose to find the work that is left. An empty
+// list says so rather than leaving a blank message behind.
+func factoryRemainingMessage(remaining []string) string {
+	if len(remaining) == 0 {
+		return "nothing named as remaining"
+	}
+	return strings.Join(remaining, "; ")
+}
+
+// factoryHandBackLatest reports whether the item's newest round handed part of
+// the plan back, which is the work the round being derived would continue.
+func factoryHandBackLatest(i FactoryItem) bool {
+	if len(i.Rounds) == 0 {
+		return false
+	}
+	impl := i.Rounds[len(i.Rounds)-1].Implementation
+	return impl != nil && impl.Outcome == "partial"
+}
+
+// factoryStateContinues reports whether an item in this state is still being
+// advanced by the factory. A stopping item's stop owns it, and a stopped,
+// closed or discarded one is no longer worked at all: none of them is
+// continuing a hand-back, however much of the plan its last finished round
+// left.
+func factoryStateContinues(state string) bool {
+	switch state {
+	case "stopping", "stopped", "closed", "discarded":
+		return false
+	}
+	return true
+}
+
+// factoryContinuing is how many pieces of plan work the item is working
+// through, and whether the item is continuing a hand-back at all.
+//
+// The count follows the continuation rather than the newest round: the round a
+// continuation runs is appended the moment its effect is derived, so a status
+// that read only the newest round said nothing while the work was in fact
+// continuing, and kept saying it after the continuation had stopped. So the
+// walk goes back from the newest round to the hand-back the continuation works
+// through, and stops at a round that finished the plan or was reviewed — that
+// round ended the continuation, and what it left is the plan's, not a list of
+// what is left.
+//
+// An item the factory no longer advances is continuing nothing and says
+// nothing. A decision covers the item stopped for a person, but not one a
+// person stopped: that leaves no decision behind, clears the one it had, and
+// keeps every round — so the state is what says the work has ended.
+func factoryContinuing(i FactoryItem) (int, bool) {
+	if i.Decision != nil || !factoryStateContinues(i.State) {
+		return 0, false
+	}
+	for n := len(i.Rounds) - 1; n >= 0; n-- {
+		r := i.Rounds[n]
+		if r.Review != nil {
+			return 0, false
+		}
+		if r.Implementation == nil {
+			continue
+		}
+		if r.Implementation.Outcome != "partial" {
+			return 0, false
+		}
+		return len(r.Implementation.Remaining), true
+	}
+	return 0, false
+}
+
+// factoryRoundBefore is the round numbered one less than n, and whether the item
+// has it.
+func factoryRoundBefore(i FactoryItem, n int) (FactoryRound, bool) {
+	if n <= 1 {
+		return FactoryRound{}, false
+	}
+	for _, r := range i.Rounds {
+		if r.Number == n-1 {
+			return r, true
+		}
+	}
+	return FactoryRound{}, false
+}
+
+// factoryNormalizeRemainingItem is one remaining item as a comparison reads it:
+// case folded and inner whitespace collapsed, so the same work worded the same
+// way twice is recognised as the same work.
+func factoryNormalizeRemainingItem(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
+}
+
+// factorySameRemaining reports whether two hand-backs named the same remaining
+// work, item by item, after normalising case and whitespace.
+func factorySameRemaining(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for n := range a {
+		if factoryNormalizeRemainingItem(a[n]) != factoryNormalizeRemainingItem(b[n]) {
+			return false
+		}
+	}
+	return true
+}
+
+// factoryPreviousHandBack is the report of the round before n, when that round
+// handed work back too: the previous turn of this same run of continuations, and
+// the list a repeat is measured against.
+func factoryPreviousHandBack(i FactoryItem, n int) (FactoryReport, bool) {
+	prev, ok := factoryRoundBefore(i, n)
+	if !ok || prev.Implementation == nil || prev.Implementation.Outcome != "partial" {
+		return FactoryReport{}, false
+	}
+	return *prev.Implementation, true
+}
+
+// factoryHandBackWithoutProgress reports whether the turn that just handed back
+// left the checkout exactly as it found it: the head its round started from, and
+// — when the journal recorded a tree — the same tree. A turn that committed
+// nothing has nothing to continue from, so the item stops rather than spending
+// another round on the same state.
+func factoryHandBackWithoutProgress(prev FactoryRound, e FactoryEffect, outcome FactoryOutcome) bool {
+	startHead := prev.HeadSHA
+	if startHead == "" {
+		startHead = e.ExpectedHead
+	}
+	if startHead == "" || outcome.HeadSHA == "" || outcome.HeadSHA != startHead {
+		return false
+	}
+	// The same commit carries the same tree, so a recorded tree is a second
+	// witness rather than the only evidence.
+	if prev.TreeSHA != "" && outcome.TreeSHA != "" && outcome.TreeSHA != prev.TreeSHA {
+		return false
+	}
+	return true
+}
+
 // factoryWorker answers the newest worker of one role that the item can still
 // drive. A worker whose checkout has been retired is skipped: its agent record
 // is gone and its tree with it, so a step that resumes it would find nothing —
@@ -228,6 +365,12 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 				AdditionalRounds: need,
 				At:               at,
 			})
+		case factoryDecisionRepeatedFailure:
+			// A retry of a repeated failure sends the step again and journals the
+			// floor the count starts from (journal-size design J3). Simulate that
+			// on the copy, or the derivation would re-raise the same stop and the
+			// retry would name no step at all.
+			factoryJournalsRepeatedFailureRetry(&cleared, now)
 		}
 	}
 	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)
@@ -437,7 +580,10 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 	i.Effects = append(i.Effects, e)
 	switch kind {
 	case "implement":
-		if round > 1 {
+		// A continuation is numbered above 1 but repairs nothing: the round
+		// before it finished part of the plan on purpose, so the item reads as
+		// implementing rather than as repairing a rejection.
+		if round > 1 && !factoryHandBackLatest(*i) {
 			i.State = "repairing"
 		} else {
 			i.State = "implementing"
@@ -604,7 +750,34 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 // and nothing about the step is: the effect must not be prepared, because a
 // prepared lane effect holds a lane (see factoryHoldsLane) and items waiting
 // for one another's phantom lanes would never start.
+//
+// It is also where a step that keeps failing the same way stops (journal-size
+// design J3): the derived step is not sent when the item's last three completed
+// steps are that step, each with the same masked error. The item stops for a
+// person with a repeated_failure decision instead, and the derivation is thrown
+// away with it, so a loop of any kind is interrupted here rather than at the
+// path that happened to be retrying.
 func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind string) bool) (FactoryItem, *FactoryEffect, error) {
+	next, e, err := deriveFactoryEffect(view, item, observed, now, stepGate)
+	if err != nil || e == nil {
+		return next, e, err
+	}
+	count, repeated := factoryRepeatedFailure(item, *e)
+	if !repeated {
+		return next, e, nil
+	}
+	// The step is not sent. The decision is raised on the item as it was before
+	// the derivation, because nothing the derivation learned is worth keeping
+	// while the item waits: the retry derives the step again from fresh
+	// evidence, and the journal never holds a prepared effect for it.
+	stopped := factoryCopy(item)
+	factoryRepeatedFailureDecision(&stopped, *e, count, now)
+	return stopped, nil, nil
+}
+
+// deriveFactoryEffect is the derivation advanceFactoryGated guards: one next
+// effect from the item's durable state and the fresh observation, or none.
+func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind string) bool) (FactoryItem, *FactoryEffect, error) {
 	i := factoryCopy(item)
 	now = now.UTC()
 	if i.State == "queued" && i.BaseSHA == "" {
@@ -897,6 +1070,13 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "needs_input" {
 				kind = "implement"
 				role = "implementer"
+			} else if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "partial" {
+				// A hand-back: the implementer said what is left and committed
+				// what it finished, so the same session continues in a new
+				// round against the unpublished checkout. Nothing is published
+				// until a turn reports the plan finished.
+				kind = "implement"
+				role = "implementer"
 			} else if last.Outcome != nil && last.Outcome.Error != "" && factoryWorker(i, "implementer") == nil {
 				// A turn that failed and left no implementer behind — the worker
 				// was refused, or its process is gone — is retried by making one
@@ -1130,30 +1310,32 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 						conflictRepair = conflictTarget
 						break
 					}
-					i.State = "checking"
 					if factoryStackedConflictPersists(i, observed) {
 						factoryDecision(&i, "restack_conflict", factoryStackedConflictReason(i, observed), now)
 						return i, nil, nil
 					}
 					// The wait is for the checks of the head the item last pushed:
-					// a publish, or a restack that published the rebased head.
+					// a publish, or a restack or update that published a new head.
 					// Counting from an earlier publish would spend the whole wait
-					// before the checks of a head pushed a moment ago could start.
-					since := r.StartedAt
-					for n := len(i.Effects) - 1; n >= 0; n-- {
-						if e := i.Effects[n]; e.Kind == "publish" || ((e.Kind == "restack" || e.Kind == "update") && !factoryRestackRepair(&e) && (e.Outcome == nil || e.Outcome.Error == "")) {
-							since = e.CreatedAt
-							break
-						}
+					// before the checks of a head pushed a moment ago could start,
+					// and the wait is the same whether or not a reviewer is already
+					// reading that head beside its checks.
+					factoryNoteChecksWait(&i, *r, conf, now)
+					if factoryReviewCarried(i) {
+						// The restack replayed the reviewed patches onto the new
+						// base, so the review the item already had describes this
+						// head and nothing is reviewed again: readiness waits on
+						// the checks alone (spec §4.3).
+						i.State = "checking"
+						return i, nil, nil
 					}
-					if !since.IsZero() && now.Sub(since) >= time.Duration(conf.CIWaitSeconds)*time.Second && !factoryCIWaitNoted(i, since) {
-						// Slow checks are a wait the factory keeps itself, reading
-						// the forge on its own cadence until they finish: nothing
-						// here is a question for a person. The journal says the
-						// wait is long, once, and the item stays in checking.
-						i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventCIWait, Message: "required checks are still pending; the factory keeps reading them and carries on when they finish"})
-					}
-					return i, nil, nil
+					// The reviewer reads the round's diff and the plan, and never
+					// the checks (design C3, finding 3), so it starts on the head
+					// the factory just pushed: from here the review's time and the
+					// checks' run beside each other rather than one after the
+					// other (design C3, decision 1).
+					kind = "spawn"
+					role = "reviewer"
 				default:
 					// The reason is shared with factoryStopCause, which classifies
 					// it as `checks_blocked`: a cancelled, skipped or timed-out
@@ -1163,21 +1345,103 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 					return i, nil, nil
 				}
 			} else {
-				if len(i.Rounds) > 0 {
-					r := i.Rounds[len(i.Rounds)-1]
-					if r.Review != nil && factoryRevisionCurrent(i, r.ApprovalRevision) && r.Review.Outcome == "complete" && factoryRoundReviewClears(i, r) && factoryRoundCIState(i, r) == "passed" {
-						kind = "set_ready"
-					} else {
-						if r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
-							kind = "spawn"
-							role = "implementer"
-						} else {
-							kind = "resume"
-							role = "implementer"
-						}
-					}
-				} else {
+				// The reviewer parked after reading a published round, and the
+				// checks that ran beside it are what this join is on: the round's
+				// review has reported, and the item continues when the forge has
+				// answered for the same head (design C3, decision 2). The revision
+				// the round ran under is read the way every other surface reads
+				// one: an approval the item has since amended supersedes both the
+				// review and the evidence, while one that only moved a route still
+				// describes the approved work (design C2 of the routing spec).
+				if len(i.Rounds) == 0 {
 					return i, nil, fmt.Errorf("factory: no round after reviewer park")
+				}
+				// The reviewer read this head while its checks were still running,
+				// so the round's evidence is copied here as it is after a publish:
+				// the join below is on what the forge says now, not on what it said
+				// when the reviewer started (design C3, decision 2).
+				r := &i.Rounds[len(i.Rounds)-1]
+				if observed.CI != nil && observed.CI.HeadSHA == r.HeadSHA {
+					c := factoryCopy(*observed.CI)
+					r.CI = &c
+				}
+				conf := i.Approvals[len(i.Approvals)-1].Config
+				if !factoryRevisionCurrent(i, r.ApprovalRevision) {
+					// The review and the checks answer the plan this round ran
+					// under, and that plan is no longer the item's: a replacement
+					// or an amendment supersedes both, so the item continues under
+					// the current approval instead of waiting on them. A revision
+					// that only moved a route leaves the approved plan and spec
+					// byte-identical (factory-recovery-routing-spec.md D6), so it
+					// supersedes neither and this join goes on.
+					if factoryImplementerRouteChanged(i) {
+						kind = "spawn"
+					} else {
+						kind = "resume"
+					}
+					role = "implementer"
+					break
+				}
+				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
+				ciState := "waiting"
+				if evidence {
+					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				}
+				// A delivery PR that conflicts with its target gets no workflow run
+				// from the forge, so the checks this join waits for would never
+				// come: the repair that merges the target is derived here, exactly
+				// as it is before the reviewer runs (spec §4.3). It is the one
+				// repair, and it carries the review's findings too.
+				if conflictTarget := factoryConflictTarget(i, observed); conflictTarget != "" {
+					kind = "resume"
+					role = "implementer"
+					conflictRepair = conflictTarget
+				} else {
+					switch ciState {
+					case "waiting":
+						if factoryStackedConflictPersists(i, observed) {
+							factoryDecision(&i, "restack_conflict", factoryStackedConflictReason(i, observed), now)
+							return i, nil, nil
+						}
+						// The review has reported and the checks have not: the item
+						// waits for them, and the one repair that follows carries both
+						// the findings and the failures (design C3, decisions 2 and 3).
+						// A repair started on the review alone would be followed by a
+						// second one answering the checks.
+						i.State = "checking"
+						factoryNoteChecksWait(&i, *r, conf, now)
+						return i, nil, nil
+					case "blocked", "unavailable":
+						// A required check that was cancelled, skipped or timed out is
+						// not a repair the implementer can make, and it is the same
+						// question it was before the reviewer ran: a person is told the
+						// one thing they can act on.
+						factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
+						return i, nil, nil
+					}
+					switch {
+					case ciState == "passed" && factoryRoundReviewed(i, *r):
+						// Both clear on the head the round stands on: nothing is left
+						// for a repair to answer.
+						kind = "set_ready"
+						role = ""
+					case factoryRoundReviewOfAnOlderHead(i, *r):
+						// The head moved while the reviewer was reading it, and no
+						// restack carried that review across: it describes a head the
+						// item has left, so it neither marks this one ready nor is
+						// repaired. The head the round stands on is reviewed instead
+						// (design C3, decision 4).
+						kind = "review"
+						role = "reviewer"
+					case r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i):
+						kind = "spawn"
+						role = "implementer"
+					default:
+						// A failed check, or findings a repair has to answer: one round
+						// answering both, exactly as the plan's repair turn always did.
+						kind = "resume"
+						role = "implementer"
+					}
 				}
 			}
 		case "review":
@@ -1350,6 +1614,12 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 				if _, repairing := factoryUpdateConflict(last); repairing {
 					reason = factoryConflictBudgetReason(i)
 				}
+				// A hand-back that has no round left to continue in is the
+				// person's question, and the list it handed back is what they
+				// need to answer it.
+				if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "partial" {
+					reason += "; still to do: " + factoryRemainingMessage(last.Outcome.Report.Remaining)
+				}
 			}
 			factoryDecision(&i, "exhausted", reason, now)
 			return i, nil, nil
@@ -1416,6 +1686,17 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
+	// A continuation is announced with the round it opens, so the history says
+	// the work was continued rather than repaired. It is written beside the
+	// effect that runs it, which is what a reader follows to the round, and the
+	// hand-back is read from the round before it rather than from the effect
+	// just completed: a parked implementer puts a resume between the two turns,
+	// and the continuation is the same continuation either way.
+	if kind == "implement" {
+		if _, ok := factoryPreviousHandBack(i, e.Round); ok {
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "continued", EffectID: e.ID, Message: fmt.Sprintf("round %d", e.Round)})
+		}
+	}
 	if conflictRepair != "" && kind == "resume" {
 		// The resume carries the commit to merge as the base it expects the
 		// repair to stand on, and the event is what marks it a conflict repair.
@@ -1758,6 +2039,31 @@ func factoryRoundReviewCovers(i FactoryItem, r FactoryRound) bool {
 	return r.CarriedReviewFrom != "" && r.Review.HeadSHA == r.CarriedReviewFrom
 }
 
+// factoryRoundReviewOfAnOlderHead reports whether the round's review is a
+// complete review of a head the round has since left, which no restack carried
+// across (spec §4.3). The reviewer read one head while the item moved to
+// another, so the review describes work the item no longer stands on: it neither
+// marks the new head ready nor is what a repair answers (design C3, decision 4).
+func factoryRoundReviewOfAnOlderHead(i FactoryItem, r FactoryRound) bool {
+	rev := r.Review
+	if rev == nil || rev.Outcome != "complete" || rev.HeadSHA == "" || r.HeadSHA == "" {
+		return false
+	}
+	if rev.HeadSHA == r.HeadSHA || r.CarriedReviewFrom == rev.HeadSHA {
+		return false
+	}
+	if !factoryRevisionCurrent(i, r.ApprovalRevision) {
+		// A review under an approval the item has since superseded is answered
+		// by the step that continues under the new one, not by reviewing the
+		// same head again. A revision that only moved a route leaves the
+		// approved plan and spec byte-identical, so it still describes this
+		// head and the review of an older one is re-reviewed
+		// (factory-recovery-routing-spec.md D6).
+		return false
+	}
+	return true
+}
+
 // factoryRoundReviewClears reports whether the round's review leaves readiness
 // possible: it carries no finding a repair has to answer, or a person accepted
 // the findings it carries at this head (design C1, C4). An acceptance never
@@ -2081,6 +2387,59 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// C3), already cleaned by the parser; a report without them leaves
 			// the decision as it has always been.
 			i.Decision.Choices = outcome.Report.Choices
+			break
+		}
+		if outcome.Report.Outcome == "partial" {
+			// A hand-back is a finished turn of a kind the factory acts on, but
+			// never as a round: the plan is not finished, so the round records
+			// the work and what is left and stays open for the continuation.
+			if e.Kind != "implement" {
+				// A review is given or it is not. Half a verdict resumes
+				// nothing, so it is the invalid result it always was.
+				factoryDecision(&i, "invalid_result", "invalid worker report", now)
+				break
+			}
+			if len(i.Rounds) == 0 {
+				return item, fmt.Errorf("factory: missing round")
+			}
+			r := &i.Rounds[len(i.Rounds)-1]
+			report := *outcome.Report
+			// The range and the head are the bridge's own evidence: the base
+			// the round stands on, and the commit the turn left behind. The
+			// model supplies neither, and the round's head is what a
+			// continuation starts from.
+			if r.BaseSHA != "" {
+				report.BaseSHA = r.BaseSHA
+			} else if report.BaseSHA == "" {
+				report.BaseSHA = e.ExpectedBase
+			}
+			// The end head is the commit the turn left in the checkout, which is
+			// what the continuation starts from and where the commits so far end.
+			if outcome.HeadSHA != "" {
+				report.HeadSHA = outcome.HeadSHA
+			}
+			r.Implementation = &report
+			factoryRoundMovesTo(r, outcome.HeadSHA)
+			r.TreeSHA = outcome.TreeSHA
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "handed_back", EffectID: e.ID, Message: factoryRemainingMessage(report.Remaining)})
+			// A continuation that changed nothing has nothing to continue from:
+			// the same checkout and the same list would be handed back again,
+			// so the item stops instead of spending another round on it. Both
+			// lists go into the decision — what the round before it left and
+			// what this one still leaves — because that is what the person
+			// reads to decide what happens next.
+			if prev, ok := factoryRoundBefore(i, r.Number); ok && factoryHandBackWithoutProgress(prev, *e, outcome) {
+				reason := "the continuation made no new commit; still to do: " + factoryRemainingMessage(report.Remaining)
+				if prev.Implementation != nil && prev.Implementation.Outcome == "partial" {
+					reason += "; the round before it left: " + factoryRemainingMessage(prev.Implementation.Remaining)
+				}
+				factoryDecision(&i, "no_progress", reason, now)
+				break
+			}
+			if prev, ok := factoryPreviousHandBack(i, r.Number); ok && factorySameRemaining(prev.Remaining, report.Remaining) {
+				factoryDecision(&i, "no_progress", "the continuation handed back the same remaining work twice; previous: "+factoryRemainingMessage(prev.Remaining)+"; now: "+factoryRemainingMessage(report.Remaining), now)
+				break
+			}
 			break
 		}
 		if outcome.Report.Outcome != "complete" {
@@ -5090,8 +5449,16 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			}
 		}
 		attested := factoryLastAttested(*i)
+		// A retry of a step that failed the same way three times sends that step
+		// again, and the count starts from the step it sends (journal-size design
+		// J3): without the floor the same three failures would stop the item on
+		// the very next derivation and the person's retry would do nothing.
+		repeatedFailureRetry := i.Decision.Kind == factoryDecisionRepeatedFailure
 		i.Decision = nil
 		i.State = "repairing"
+		if repeatedFailureRetry {
+			factoryJournalsRepeatedFailureRetry(i, now)
+		}
 		if attested {
 			// The retry resumes the worker the attestation released, which is
 			// the wait a park handed to the person ending: the event the tick

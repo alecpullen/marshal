@@ -447,6 +447,48 @@ void main() {
     expect(find.text('Settings at studio'), findsOneWidget);
   });
 
+  testWidgets('the switcher moves a place that pins its host', (tester) async {
+    // A place the Overview's setup card (or a composer's "Set up a model")
+    // opened names the host whose provider is missing, and reads it ahead of
+    // the switcher. Choosing another host there must move the page, or the
+    // switcher would name a host the page ignores until the person left it.
+    final (shell, opened) = shellAt(
+      const Place(PlaceKind.settings, section: 'connections', host: 'studio'),
+      settingsFor: (host, section, state) => Text('Connections at $host'),
+    );
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+    expect(find.text('Connections at studio'), findsOneWidget);
+
+    await chooseHost(tester, 'local');
+
+    // The shell asks for the same place on the host that was chosen; the
+    // parent is what rebuilds the page from it.
+    expect(opened.last.host, 'local');
+    expect(opened.last.section, 'connections');
+    expect(opened.last.kind, PlaceKind.settings);
+  });
+
+  testWidgets('the switcher leaves a place that names no host alone', (
+    tester,
+  ) async {
+    // A place that pins no host reads the scope, so the switcher narrows what
+    // it shows without rewriting the address: the page is the same place.
+    final (shell, opened) = shellAt(
+      const Place(PlaceKind.settings, section: 'connections'),
+      settingsFor: (host, section, state) => Text('Connections at $host'),
+    );
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    await chooseHost(tester, 'studio');
+
+    expect(opened, isEmpty);
+    expect(find.text('Connections at studio'), findsOneWidget);
+  });
+
   testWidgets('under all hosts the builder receives the first live host', (
     tester,
   ) async {

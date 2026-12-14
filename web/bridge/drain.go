@@ -191,6 +191,8 @@ type drainOwnerAck struct {
 	// many other admitted operations it has not crossed a safe boundary with.
 	Running int
 	Waiting int
+	// NeedsPerson is how many of Waiting are parked on an approval or question.
+	NeedsPerson int
 	// Detail is what is still holding it, in the operator's terms.
 	Detail string
 	// Work names an existing session, approval or item the report belongs to.
@@ -280,8 +282,10 @@ type drainOwner struct {
 	gate       drainGate
 	running    int
 	waiting    int
-	detail     string
-	work       *contract.WorkRef
+	// needsPerson is how many of waiting are parked on a person's answer.
+	needsPerson int
+	detail      string
+	work        *contract.WorkRef
 }
 
 // drainCoordinator is one daemon instance's admission coordinator.
@@ -648,7 +652,7 @@ func (c *drainCoordinator) adoptLocked(rec drainstate.Record, effects drainCommi
 func (c *drainCoordinator) applyStartLocked(drainstate.Record) {
 	for _, o := range c.owners {
 		o.gate = drainGateInstalling
-		o.running, o.waiting = 0, 0
+		o.running, o.waiting, o.needsPerson = 0, 0, 0
 		o.detail, o.work = "", nil
 	}
 }
@@ -662,7 +666,7 @@ func (c *drainCoordinator) applyWithdrawingLocked(drainstate.Record) {
 			continue
 		}
 		o.gate = drainGateThawing
-		o.running, o.waiting = 0, 0
+		o.running, o.waiting, o.needsPerson = 0, 0, 0
 		o.detail, o.work = "withdrawal: the gate has not thawed yet", nil
 	}
 }
@@ -861,14 +865,15 @@ func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
 			continue
 		}
 		out = append(out, contract.DrainBlocker{
-			Owner:      o.id,
-			Name:       o.name,
-			Generation: o.generation,
-			Running:    o.running,
-			Waiting:    o.waiting,
-			Installing: o.gate == drainGateInstalling,
-			Detail:     o.detail,
-			Work:       o.work,
+			Owner:       o.id,
+			Name:        o.name,
+			Generation:  o.generation,
+			Running:     o.running,
+			Waiting:     o.waiting,
+			NeedsPerson: o.needsPerson,
+			Installing:  o.gate == drainGateInstalling,
+			Detail:      o.detail,
+			Work:        o.work,
 		})
 	}
 	// A reservation is visible as its owner's count once that owner is
@@ -1229,7 +1234,7 @@ func (c *drainCoordinator) RegisterOwner(instanceID, owner, name, process string
 	} else {
 		o.gate = drainGateThawed
 	}
-	o.running, o.waiting = 0, 0
+	o.running, o.waiting, o.needsPerson = 0, 0, 0
 	o.detail, o.work = "", nil
 	return o.generation, c.statusLocked(), nil
 }
@@ -1272,6 +1277,7 @@ func (c *drainCoordinator) AcknowledgeOwner(instanceID string, ack drainOwnerAck
 	}
 	o.gate = ack.Gate
 	o.running, o.waiting = nonNegative(ack.Running), nonNegative(ack.Waiting)
+	o.needsPerson = min(nonNegative(ack.NeedsPerson), o.waiting)
 	o.detail, o.work = ack.Detail, ack.Work
 
 	switch c.rec.Phase {

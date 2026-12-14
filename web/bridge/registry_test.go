@@ -33,19 +33,16 @@ func TestRegistryPendingReportsParkedKind(t *testing.T) {
 		t.Fatalf("Pending on idle session = %q, want empty", got)
 	}
 	r.permMu.Lock()
-	r.permissions["tc1"] = make(chan Decision, 1)
-	r.permSession["tc1"] = "s1"
+	r.permissions[requestKey{"s1", "tc1"}] = make(chan Decision, 1)
 	r.permMu.Unlock()
 	if got := r.Pending("s1"); got != "approval" {
 		t.Fatalf("Pending with pending permission = %q", got)
 	}
 	r.permMu.Lock()
-	delete(r.permissions, "tc1")
-	delete(r.permSession, "tc1")
+	delete(r.permissions, pk(r.permissions, "tc1"))
 	r.permMu.Unlock()
 	r.quesMu.Lock()
-	r.questions["q1"] = make(chan Answers, 1)
-	r.quesSession["q1"] = "s1"
+	r.questions[requestKey{"s1", "q1"}] = make(chan Answers, 1)
 	r.quesMu.Unlock()
 	if got := r.Pending("s1"); got != "question" {
 		t.Fatalf("Pending with pending question = %q", got)
@@ -230,10 +227,10 @@ func TestRegistryPermissionRoundTrip(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); err != nil {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); err != nil {
 		t.Fatalf("ResolvePermission: %v", err)
 	}
 	// The trigger request should complete successfully once resolved.
@@ -246,7 +243,7 @@ func TestRegistryPermissionRoundTrip(t *testing.T) {
 		t.Fatal("trigger did not return after resolve")
 	}
 	// Duplicate resolve must report ErrGone.
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
 		t.Fatalf("duplicate resolve: want ErrGone, got %v", err)
 	}
 }
@@ -269,7 +266,7 @@ func TestRegistryPermissionWaitsForDecision(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
 	// The pending permission must survive short sleeps; there is no
@@ -277,12 +274,12 @@ func TestRegistryPermissionWaitsForDecision(t *testing.T) {
 	// cancellation.
 	time.Sleep(200 * time.Millisecond)
 	r.permMu.Lock()
-	_, stillPending := r.permissions["tc-1"]
+	_, stillPending := r.permissions[pk(r.permissions, "tc-1")]
 	r.permMu.Unlock()
 	if !stillPending {
 		t.Fatal("pending permission was dropped without a decision")
 	}
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); err != nil {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); err != nil {
 		t.Fatalf("ResolvePermission: %v", err)
 	}
 	select {
@@ -294,7 +291,7 @@ func TestRegistryPermissionWaitsForDecision(t *testing.T) {
 		t.Fatal("trigger did not return after resolve")
 	}
 	// A late resolve now reports ErrGone.
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
 		t.Fatalf("late resolve: want ErrGone, got %v", err)
 	}
 }
@@ -326,7 +323,7 @@ func TestRegistryPermissionWaitsForeverWhenAbandoned(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
 
@@ -335,7 +332,7 @@ func TestRegistryPermissionWaitsForeverWhenAbandoned(t *testing.T) {
 	// present after a short sleep.
 	time.Sleep(300 * time.Millisecond)
 	r.permMu.Lock()
-	_, stillPending := r.permissions["tc-1"]
+	_, stillPending := r.permissions[pk(r.permissions, "tc-1")]
 	r.permMu.Unlock()
 	if !stillPending {
 		t.Fatal("pending permission was dropped without a decision")
@@ -348,7 +345,7 @@ func TestRegistryPermissionWaitsForeverWhenAbandoned(t *testing.T) {
 	waitFor(t, 2*time.Second, "permission drained on cancel", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return !ok
 	})
 	// The child should have received the denied result and returned from
@@ -386,11 +383,11 @@ func TestRegistryQuestionRoundTrip(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending question", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return ok
 	})
 	ans := Answers{Answers: []Answer{{Question: "proceed?", Answer: "yes"}}}
-	if err := r.ResolveQuestion("q-1", ans); err != nil {
+	if err := r.ResolveQuestion("", "q-1", ans); err != nil {
 		t.Fatalf("ResolveQuestion: %v", err)
 	}
 	// The trigger request should complete successfully once resolved.
@@ -402,7 +399,7 @@ func TestRegistryQuestionRoundTrip(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("trigger did not return after resolve")
 	}
-	if err := r.ResolveQuestion("q-1", ans); !errors.Is(err, ErrGone) {
+	if err := r.ResolveQuestion("", "q-1", ans); !errors.Is(err, ErrGone) {
 		t.Fatalf("duplicate resolve: want ErrGone, got %v", err)
 	}
 }
@@ -425,7 +422,7 @@ func TestRegistryQuestionWaitsForAnswer(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending question", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return ok
 	})
 	// The pending question must survive short sleeps; there is no
@@ -433,13 +430,13 @@ func TestRegistryQuestionWaitsForAnswer(t *testing.T) {
 	// cancellation.
 	time.Sleep(200 * time.Millisecond)
 	r.quesMu.Lock()
-	_, stillPending := r.questions["q-1"]
+	_, stillPending := r.questions[pk(r.questions, "q-1")]
 	r.quesMu.Unlock()
 	if !stillPending {
 		t.Fatal("pending question was dropped without an answer")
 	}
 	ans := Answers{Answers: []Answer{{Question: "proceed?", Answer: "yes"}}}
-	if err := r.ResolveQuestion("q-1", ans); err != nil {
+	if err := r.ResolveQuestion("", "q-1", ans); err != nil {
 		t.Fatalf("ResolveQuestion: %v", err)
 	}
 	select {
@@ -450,7 +447,7 @@ func TestRegistryQuestionWaitsForAnswer(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("trigger did not return after resolve")
 	}
-	if err := r.ResolveQuestion("q-1", ans); !errors.Is(err, ErrGone) {
+	if err := r.ResolveQuestion("", "q-1", ans); !errors.Is(err, ErrGone) {
 		t.Fatalf("late resolve: want ErrGone, got %v", err)
 	}
 }
@@ -482,7 +479,7 @@ func TestRegistryQuestionWaitsForeverWhenAbandoned(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending question", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return ok
 	})
 
@@ -491,7 +488,7 @@ func TestRegistryQuestionWaitsForeverWhenAbandoned(t *testing.T) {
 	// present after a short sleep.
 	time.Sleep(300 * time.Millisecond)
 	r.quesMu.Lock()
-	_, stillPending := r.questions["q-1"]
+	_, stillPending := r.questions[pk(r.questions, "q-1")]
 	r.quesMu.Unlock()
 	if !stillPending {
 		t.Fatal("pending question was dropped without an answer")
@@ -504,7 +501,7 @@ func TestRegistryQuestionWaitsForeverWhenAbandoned(t *testing.T) {
 	waitFor(t, 2*time.Second, "question drained on cancel", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return !ok
 	})
 	// The child should have received the declined result and returned from
@@ -540,7 +537,7 @@ func TestRegistryCancelDrainsPendingPermission(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
 
@@ -551,10 +548,10 @@ func TestRegistryCancelDrainsPendingPermission(t *testing.T) {
 	waitFor(t, 2*time.Second, "permission drained on cancel", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return !ok
 	})
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
 		t.Fatalf("resolve after cancel: want ErrGone, got %v", err)
 	}
 	select {
@@ -585,7 +582,7 @@ func TestRegistryCancelDrainsPendingQuestion(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending question", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return ok
 	})
 
@@ -595,10 +592,10 @@ func TestRegistryCancelDrainsPendingQuestion(t *testing.T) {
 	waitFor(t, 2*time.Second, "question drained on cancel", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return !ok
 	})
-	if err := r.ResolveQuestion("q-1", Answers{Declined: true}); !errors.Is(err, ErrGone) {
+	if err := r.ResolveQuestion("", "q-1", Answers{Declined: true}); !errors.Is(err, ErrGone) {
 		t.Fatalf("resolve after cancel: want ErrGone, got %v", err)
 	}
 	select {
@@ -631,7 +628,7 @@ func TestRegistryCancelDoesNotPoisonFutureRequests(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
 	if err := r.Cancel(ctx, "s-1"); err != nil {
@@ -640,7 +637,7 @@ func TestRegistryCancelDoesNotPoisonFutureRequests(t *testing.T) {
 	waitFor(t, 2*time.Second, "permission drained on cancel", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return !ok
 	})
 
@@ -661,7 +658,7 @@ func TestRegistryCancelDoesNotPoisonFutureRequests(t *testing.T) {
 	waitFor(t, 2*time.Second, "permission rejected after cancel", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return !ok
 	})
 
@@ -678,10 +675,10 @@ func TestRegistryCancelDoesNotPoisonFutureRequests(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission in next turn", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); err != nil {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); err != nil {
 		t.Fatalf("ResolvePermission after next turn: %v", err)
 	}
 	select {
@@ -724,10 +721,10 @@ func TestRegistryLateRequestFromCancelledTurnIsRejected(t *testing.T) {
 	waitFor(t, 2*time.Second, "late permission drained", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return !ok
 	})
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
 		t.Fatalf("resolve late permission: want ErrGone, got %v", err)
 	}
 	select {
@@ -750,10 +747,10 @@ func TestRegistryLateRequestFromCancelledTurnIsRejected(t *testing.T) {
 	waitFor(t, 2*time.Second, "late question drained", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return !ok
 	})
-	if err := r.ResolveQuestion("q-1", Answers{Declined: true}); !errors.Is(err, ErrGone) {
+	if err := r.ResolveQuestion("", "q-1", Answers{Declined: true}); !errors.Is(err, ErrGone) {
 		t.Fatalf("resolve late question: want ErrGone, got %v", err)
 	}
 	select {
@@ -783,7 +780,7 @@ func TestRegistryUntrackedSessionRequestIsRejected(t *testing.T) {
 	waitFor(t, 2*time.Second, "untracked permission drained", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return !ok
 	})
 	select {
@@ -806,7 +803,7 @@ func TestRegistryUntrackedSessionRequestIsRejected(t *testing.T) {
 	waitFor(t, 2*time.Second, "untracked question drained", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return !ok
 	})
 	select {
@@ -837,7 +834,7 @@ func TestRegistryDrainSessionUnblocksWaiters(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
 
@@ -851,7 +848,7 @@ func TestRegistryDrainSessionUnblocksWaiters(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending question", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return ok
 	})
 
@@ -859,18 +856,18 @@ func TestRegistryDrainSessionUnblocksWaiters(t *testing.T) {
 	// both waiters and remove the entries.
 	r.DrainSession("s-1")
 	r.permMu.Lock()
-	_, permOK := r.permissions["tc-1"]
+	_, permOK := r.permissions[pk(r.permissions, "tc-1")]
 	r.permMu.Unlock()
 	r.quesMu.Lock()
-	_, quesOK := r.questions["q-1"]
+	_, quesOK := r.questions[pk(r.questions, "q-1")]
 	r.quesMu.Unlock()
 	if permOK || quesOK {
 		t.Fatal("DrainSession left stale pending entries")
 	}
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
 		t.Fatalf("resolve permission after drain: want ErrGone, got %v", err)
 	}
-	if err := r.ResolveQuestion("q-1", Answers{Declined: true}); !errors.Is(err, ErrGone) {
+	if err := r.ResolveQuestion("", "q-1", Answers{Declined: true}); !errors.Is(err, ErrGone) {
 		t.Fatalf("resolve question after drain: want ErrGone, got %v", err)
 	}
 	select {
@@ -950,7 +947,7 @@ func TestRegistryRestartClearsPending(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
 
@@ -966,12 +963,12 @@ func TestRegistryRestartClearsPending(t *testing.T) {
 		t.Fatal("trigger did not return after clear")
 	}
 	r.permMu.Lock()
-	_, ok := r.permissions["tc-1"]
+	_, ok := r.permissions[pk(r.permissions, "tc-1")]
 	r.permMu.Unlock()
 	if ok {
 		t.Fatal("clearPending left stale permission entry")
 	}
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
 		t.Fatalf("resolve after clear: want ErrGone, got %v", err)
 	}
 }
@@ -1328,7 +1325,7 @@ func TestPermissionDecisionPreservesModeAccess(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-9"]
+		_, ok := r.permissions[pk(r.permissions, "tc-9")]
 		return ok
 	})
 
@@ -1370,7 +1367,7 @@ func TestPermissionDecisionPreservesModeAccess(t *testing.T) {
 		Current: AccessState{Mode: "ask", Revision: 2},
 		Mode:    "act",
 	}
-	if err := r.ResolvePermission("tc-9", Decision{Approved: true, ModeAccess: choice}); err != nil {
+	if err := r.ResolvePermission("", "tc-9", Decision{Approved: true, ModeAccess: choice}); err != nil {
 		t.Fatalf("ResolvePermission: %v", err)
 	}
 	select {
@@ -1406,10 +1403,10 @@ func TestPermissionDecisionPreservesModeAccess(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending ordinary permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-10"]
+		_, ok := r.permissions[pk(r.permissions, "tc-10")]
 		return ok
 	})
-	if err := r.ResolvePermission("tc-10", Decision{Approved: true, Edited: "rm -rf ./build"}); err != nil {
+	if err := r.ResolvePermission("", "tc-10", Decision{Approved: true, Edited: "rm -rf ./build"}); err != nil {
 		t.Fatalf("ResolvePermission: %v", err)
 	}
 	select {
@@ -1448,7 +1445,7 @@ func TestACancelledPermissionStopsBeingPending(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
 	if got := r.Pending("s-1"); got != "approval" {
@@ -1461,7 +1458,7 @@ func TestACancelledPermissionStopsBeingPending(t *testing.T) {
 	waitFor(t, 2*time.Second, "the cancel to stop the permission being pending", func() bool {
 		return r.Pending("s-1") == ""
 	})
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); !errors.Is(err, ErrGone) {
 		t.Fatalf("resolve after the cancel: want ErrGone, got %v", err)
 	}
 }
@@ -1482,7 +1479,7 @@ func TestACancelledQuestionStopsBeingPending(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending question", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return ok
 	})
 	if got := r.Pending("s-1"); got != "question" {
@@ -1496,7 +1493,7 @@ func TestACancelledQuestionStopsBeingPending(t *testing.T) {
 		return r.Pending("s-1") == ""
 	})
 	ans := Answers{Answers: []Answer{{Question: "proceed?", Answer: "yes"}}}
-	if err := r.ResolveQuestion("q-1", ans); !errors.Is(err, ErrGone) {
+	if err := r.ResolveQuestion("", "q-1", ans); !errors.Is(err, ErrGone) {
 		t.Fatalf("resolve after the cancel: want ErrGone, got %v", err)
 	}
 }
@@ -1603,7 +1600,7 @@ func TestAFollowedRunsApprovalIsBrokered(t *testing.T) {
 	waitFor(t, 2*time.Second, "the followed run's approval parked", func() bool {
 		return r.Pending("s-1") == "approval"
 	})
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); err != nil {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); err != nil {
 		t.Fatalf("ResolvePermission: %v", err)
 	}
 	// The decision the bridge sends back is the one the child receives: the
@@ -1959,4 +1956,17 @@ func TestQuietSince(t *testing.T) {
 			}
 		})
 	}
+}
+
+// pk finds the parked key that carries id, whichever session issued it, so a
+// test that parks one request can look it up by the id it chose. A request
+// that is not parked yields a key that is not in the map. Tests with two
+// requests on one id name the key themselves.
+func pk[V any](parked map[requestKey]V, id string) requestKey {
+	for key := range parked {
+		if key.ID == id {
+			return key
+		}
+	}
+	return requestKey{ID: id}
 }

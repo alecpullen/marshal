@@ -54,6 +54,15 @@
   "ProviderKey": {
     "key": "sk-test-only"
   },
+  "ProviderTemplate": {
+    "id": "lmstudio",
+    "label": "LM Studio (local)",
+    "type": "openai_compatible",
+    "baseUrl": "http://localhost:1234/v1",
+    "local": true,
+    "toolCalling": true,
+    "models": ["qwen3-8b"]
+  },
   "ProbeRequest": {
     "name": "local"
   },

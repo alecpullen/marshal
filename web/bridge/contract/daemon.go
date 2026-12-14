@@ -598,6 +598,12 @@ type DrainBlocker struct {
 	// is written as zero: a client must not read a missing count as none.
 	Running int `json:"running"`
 	Waiting int `json:"waiting,omitempty"`
+	// NeedsPerson is how many of the Waiting operations are parked on an
+	// approval or question only a person can answer. They are not running and
+	// will not finish by themselves: the drain waits until someone answers
+	// (or stops the work), and Detail names which request and where. Work, when
+	// set for such a blocker, is the session holding the first of them.
+	NeedsPerson int `json:"needsPerson,omitempty"`
 	// Installing is true while the owner has not installed its gate yet: it is
 	// still admitting new work, rather than waiting for the work it has. Status
 	// distinguishes the two because they need different things from the reader.

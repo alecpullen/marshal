@@ -275,8 +275,11 @@ func TestBuiltinSessionListIsItsAccess(t *testing.T) {
 	// The built-in path resolves authority from the binding, not from a client
 	// record: this id is the fixture's registered client and nothing more.
 	const clientID = "c1"
-	yes := true
-	readOnly := newMarshalUserDirectionFixture(t, MarshalFactoryAccess{Read: &yes})
+	yes, no := true, false
+	// Read-only is an explicit off: the built-in default itself grants draft
+	// creation (docs/studio-session-access/design.md §1), so leaving createDraft
+	// unset here would inherit it on.
+	readOnly := newMarshalUserDirectionFixture(t, MarshalFactoryAccess{Read: &yes, CreateDraft: &no})
 	listed := factoryListedNamesFor(t, readOnly.srv,
 		mcpPrincipal{Client: MCPClient{ID: clientID}, Binding: readOnly.binding, Builtin: true})
 	if !listed[factoryToolList] || !listed[factoryToolStatus] {

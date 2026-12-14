@@ -1,0 +1,263 @@
+// The Floor's Timeline view (floor-attention D7, D8): the bridge's journalled
+// spans on each item, grouped into the same programmes as the attention list.
+//
+// A timeline that has not arrived still has a row. The alternative — adding a
+// row when its read finishes — makes the programme list move underneath the
+// person just as they are about to open an item.
+
+import 'package:flutter/foundation.dart';
+
+import '../client/contract.g.dart';
+import '../ui/kit/time_track.dart';
+import 'age.dart';
+import 'floor_list_model.dart';
+import 'floor_model.dart' show FloorOrderSummary;
+import 'work_item_model.dart' show completionReceiptOf, lastActiveOfItem;
+
+/// The shared time windows, so the range control and every track agree on the
+/// part of an item's journal being shown.
+enum FloorRange {
+  /// A short window keeps the current round's changes visible in detail.
+  twoHours,
+
+  /// Half a day shows a working session without making short spans vanish.
+  twelveHours,
+
+  /// Three days covers a whole submission, including a long wait on a person.
+  threeDays,
+}
+
+/// One item's row on the Timeline: its existing Floor order and the spans the
+/// bridge has read for it.
+@immutable
+class FloorTimelineRow {
+  /// A row carries its opener so a title's tap does not need a new closure in
+  /// every widget build.
+  const FloorTimelineRow({
+    required this.order,
+    required this.spans,
+    required this.onTap,
+  });
+
+  /// The order supplies the item's identity, title and programme to the view.
+  final FloorOrderSummary order;
+
+  /// Empty while the item's timeline is unread, keeping its row in place.
+  final List<TimeSpanData> spans;
+
+  /// Opens this row's item on its own host.
+  final VoidCallback onTap;
+}
+
+/// The item timelines as programme-labelled rows (D4, D7).
+///
+/// Programme names and ranks come from the attention list itself: a programme
+/// is ranked by its first open item, and ungrouped work comes last in *Other
+/// work items*. Within each programme the rows use the list's Waiting on
+/// order, rather than introducing a third ordering for the same work.
+///
+/// [timelineOf] answers the last read for a host and item id, or null when
+/// there has been no read. [range] and [now] bound the merge markers; [open]
+/// is carried by each row for its title's tap.
+List<(String programme, List<FloorTimelineRow> rows)> floorTimelineRows(
+  List<FloorOrderSummary> orders,
+  FactoryTimeline? Function(String host, String id) timelineOf,
+  FloorRange range,
+  DateTime now,
+  void Function(String host, String id) open,
+) {
+  final waitingRows = floorListGroups(
+    orders,
+    const {},
+    FloorGrouping.waitingOn,
+    now,
+  ).expand((group) => group.rows).toList();
+  final waitingOrder = <(String, String), int>{
+    for (final (index, row) in waitingRows.indexed)
+      (row.order.host, row.order.item.id): index,
+  };
+  final since = floorRangeSince(range, now);
+
+  return [
+    for (final group in floorListGroups(
+      orders,
+      const {},
+      FloorGrouping.programme,
+      now,
+    ))
+      (
+        group.title,
+        List<FloorTimelineRow>.unmodifiable([
+          for (final row in _inWaitingOrder(group.rows, waitingOrder))
+            _timelineRow(row.order, timelineOf, since, now, open),
+        ]),
+      ),
+  ];
+}
+
+/// The beginning of [range] at [now], for both the timeline read and its axis.
+/// Keeping the calculation beside the enum prevents the control and the
+/// request from naming different windows.
+DateTime floorRangeSince(FloorRange range, DateTime now) => switch (range) {
+  FloorRange.twoHours => now.subtract(const Duration(hours: 2)),
+  FloorRange.twelveHours => now.subtract(const Duration(hours: 12)),
+  FloorRange.threeDays => now.subtract(const Duration(days: 3)),
+};
+
+/// A span as one sentence, e.g. "Waiting on you, 04:42 to now, 8h 23m".
+///
+/// An empty or zero [FactoryTimelineSpan.end] is the contract's open span, so
+/// its words and duration run to [now]. Times read as the viewer's local wall
+/// clock, while the duration remains the exact elapsed time between instants.
+String spanLabel(FactoryTimelineSpan span, DateTime now) {
+  final start = DateTime.parse(span.start).toLocal();
+  final end = _spanEnd(span)?.toLocal();
+  return _spanLabel(span.kind, start, end, now);
+}
+
+/// Where this device keeps the Timeline range, so a reload does not reset the
+/// window the person was reading.
+const floorRangePreference = 'floor.range';
+
+List<FloorListRow> _inWaitingOrder(
+  List<FloorListRow> rows,
+  Map<(String, String), int> waitingOrder,
+) {
+  final ordered = [...rows]
+    ..sort((a, b) {
+      final byOrder =
+          (waitingOrder[(a.order.host, a.order.item.id)] ?? rows.length)
+              .compareTo(
+                waitingOrder[(b.order.host, b.order.item.id)] ?? rows.length,
+              );
+      if (byOrder != 0) return byOrder;
+      final byID = a.order.item.id.compareTo(b.order.item.id);
+      if (byID != 0) return byID;
+      return a.order.host.compareTo(b.order.host);
+    });
+  return ordered;
+}
+
+FloorTimelineRow _timelineRow(
+  FloorOrderSummary order,
+  FactoryTimeline? Function(String host, String id) timelineOf,
+  DateTime since,
+  DateTime now,
+  void Function(String host, String id) open,
+) {
+  final spans = <TimeSpanData>[];
+  for (final span
+      in timelineOf(order.host, order.item.id)?.spans ??
+          const <FactoryTimelineSpan>[]) {
+    final data = _spanData(span, now);
+    // An unreadable timestamp is not evidence for a span at the epoch.
+    if (data != null) spans.add(data);
+  }
+
+  final mergedAt = _mergedAt(order.item);
+  if (mergedAt != null && !mergedAt.isBefore(since) && !mergedAt.isAfter(now)) {
+    final at = mergedAt.toLocal();
+    spans.add(
+      TimeSpanData(
+        kind: TimeSpanKind.merged,
+        start: at,
+        // A merge is a moment. TimeTrack gives zero-width spans their minimum
+        // visible width and paints this one's diamond at its start.
+        end: at,
+        label: 'Merged, ${_clockLabel(at)}',
+      ),
+    );
+  }
+
+  return FloorTimelineRow(
+    order: order,
+    spans: List<TimeSpanData>.unmodifiable(spans),
+    onTap: () => open(order.host, order.item.id),
+  );
+}
+
+TimeSpanData? _spanData(FactoryTimelineSpan span, DateTime now) {
+  final parsed = DateTime.tryParse(span.start);
+  if (parsed == null) return null;
+  final start = parsed.toLocal();
+  final end = _spanEnd(span)?.toLocal();
+  return TimeSpanData(
+    kind: _timeSpanKind(span.kind),
+    start: start,
+    end: end,
+    label: _spanLabel(span.kind, start, end, now),
+  );
+}
+
+TimeSpanKind _timeSpanKind(String kind) => switch (kind) {
+  'working' => TimeSpanKind.working,
+  'reviewing' => TimeSpanKind.reviewing,
+  'checks' => TimeSpanKind.checks,
+  'person' => TimeSpanKind.person,
+  'lost' => TimeSpanKind.lost,
+  'queued' => TimeSpanKind.queued,
+  // The contract deliberately allows a newer bridge to add a kind. Keep that
+  // time visible as lost rather than dropping work the Studio cannot explain.
+  _ => TimeSpanKind.lost,
+};
+
+String _spanLabel(String kind, DateTime start, DateTime? end, DateTime now) {
+  final words = switch (kind) {
+    'working' => 'Working',
+    'reviewing' => 'Reviewing',
+    'checks' => 'Checks',
+    'person' => 'Waiting on you',
+    'queued' => 'Queued',
+    'lost' => 'Lost: the factory could not tell what happened',
+    _ => 'Lost: the factory could not tell what happened',
+  };
+  return '$words, ${_clockLabel(start)} to '
+      '${end == null ? 'now' : _clockLabel(end)}, '
+      '${_spanDuration(start, end ?? now)}';
+}
+
+DateTime? _spanEnd(FactoryTimelineSpan span) {
+  final raw = span.end.trim();
+  if (raw.isEmpty) return null;
+  final end = DateTime.tryParse(raw);
+  // Go's zero time is year one; an empty string is its hand-written fixture
+  // equivalent. Neither says that work ended at the beginning of the calendar.
+  if (end == null || end.year <= 1) return null;
+  return end;
+}
+
+String _spanDuration(DateTime start, DateTime end) {
+  final elapsed = end.difference(start);
+  if (elapsed.inDays > 0) {
+    // relativeAge intentionally reduces an old age to whole days. A span still
+    // names its remaining hours, because "2d" and "2d 23h" are different waits.
+    final hours = elapsed.inHours.remainder(24);
+    return hours == 0 ? '${elapsed.inDays}d' : '${elapsed.inDays}d ${hours}h';
+  }
+  // A duration is not an age: a just-started span is "0m", not another "now".
+  if (elapsed.inMinutes < 1) return '0m';
+  return relativeAge(start, end);
+}
+
+String _clockLabel(DateTime at) {
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${two(at.hour)}:${two(at.minute)}';
+}
+
+/// The merge moment only when the item's own record says it merged; an open
+/// item with an old update time never acquires a marker by accident.
+DateTime? _mergedAt(FactoryItem item) {
+  final receipt = completionReceiptOf(item);
+  final merged = receipt == null
+      ? item.pRs.any((pr) => pr.state == 'merged')
+      : receipt.merged;
+  if (!merged) return null;
+
+  DateTime? latest;
+  for (final record in item.completion?.records ?? const []) {
+    final at = DateTime.tryParse(record.at);
+    if (at == null) continue;
+    if (latest == null || at.isAfter(latest)) latest = at;
+  }
+  return latest ?? lastActiveOfItem(item);
+}

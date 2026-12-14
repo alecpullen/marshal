@@ -393,6 +393,18 @@ type FactoryReport struct {
 	// bridge (design C1, C2). It is omitted when empty and appended last, so a
 	// report journalled before it existed replays unchanged.
 	Choices []FactoryChoice `json:"choices,omitempty"`
+	// PersonOnly says that only a person can decide the question the report
+	// asked. It is set for a question whose answer changes what the work is
+	// rather than how it is done: product intent, a change to the approved
+	// scope, a conflict between the plan and the spec, access the worker does
+	// not have, or an edit to another feature's files. It is absent — the
+	// factory's own default — for a question the worker could settle itself by
+	// taking its recommended choice, which is what lets the factory carry on
+	// with that choice instead of stopping for a person (factory reliability
+	// finding 9). A report with no recommendation and no choices is unaffected:
+	// there is nothing for the factory to take, so the question waits whatever
+	// this says.
+	PersonOnly bool `json:"personOnly,omitempty"`
 	// Remaining is what a partial implementer turn says is left of the plan:
 	// one entry per piece of plan work, in the turn's own words. It is present
 	// only on the `partial` outcome, which is an implementer's deliberate
@@ -609,6 +621,12 @@ type FactoryDecision struct {
 	// decision journalled before it existed, so replay is unchanged and a
 	// reader that meets none draws the free reply alone.
 	Choices []FactoryChoice `json:"choices,omitempty"`
+	// PersonOnly is the asking report's own flag, copied here with the choices:
+	// true means only a person can decide, so the factory never answers this
+	// question with a recommendation of its own. It is absent on every other
+	// kind, and on every decision journalled before it existed, so replay is
+	// unchanged and an absent flag reads as "the factory may answer it".
+	PersonOnly bool `json:"personOnly,omitempty"`
 }
 
 // FactoryProvenance attributes one journaled factory mutation to the MCP

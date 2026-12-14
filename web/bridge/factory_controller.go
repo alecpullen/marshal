@@ -2385,8 +2385,11 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			i.Decision.EffectID = e.ID
 			// The choices the worker offered travel with the question (design
 			// C3), already cleaned by the parser; a report without them leaves
-			// the decision as it has always been.
+			// the decision as it has always been. The person-only flag travels
+			// with them, because it is what says the factory may not answer this
+			// question with a recommendation of its own.
 			i.Decision.Choices = outcome.Report.Choices
+			i.Decision.PersonOnly = outcome.Report.PersonOnly
 			break
 		}
 		if outcome.Report.Outcome == "partial" {

@@ -9371,6 +9371,7 @@ class FactoryReport {
     required this.findings,
     this.narration,
     this.choices,
+    this.personOnly,
     this.remaining,
   });
 
@@ -9389,6 +9390,18 @@ class FactoryReport {
   /// bridge (design C1, C2). It is omitted when empty and appended last, so a
   /// report journalled before it existed replays unchanged.
   final List<FactoryChoice>? choices;
+  /// PersonOnly says that only a person can decide the question the report
+  /// asked. It is set for a question whose answer changes what the work is
+  /// rather than how it is done: product intent, a change to the approved
+  /// scope, a conflict between the plan and the spec, access the worker does
+  /// not have, or an edit to another feature's files. It is absent — the
+  /// factory's own default — for a question the worker could settle itself by
+  /// taking its recommended choice, which is what lets the factory carry on
+  /// with that choice instead of stopping for a person (factory reliability
+  /// finding 9). A report with no recommendation and no choices is unaffected:
+  /// there is nothing for the factory to take, so the question waits whatever
+  /// this says.
+  final bool? personOnly;
   /// Remaining is what a partial implementer turn says is left of the plan:
   /// one entry per piece of plan work, in the turn's own words. It is present
   /// only on the `partial` outcome, which is an implementer's deliberate
@@ -9419,6 +9432,7 @@ class FactoryReport {
         json['choices'],
         (value) => _object(value, FactoryChoice.fromJson),
       ),
+      personOnly: json['personOnly'] as bool?,
       remaining: _listOrNull(
         json['remaining'],
         (value) => value as String,
@@ -9446,6 +9460,9 @@ class FactoryReport {
       json['choices'] = [
         for (final value in choices!) value.toJson(),
       ];
+    }
+    if (personOnly != null) {
+      json['personOnly'] = personOnly;
     }
     if (remaining != null) {
       json['remaining'] = remaining!;
@@ -10001,6 +10018,7 @@ class FactoryDecision {
     this.needID,
     required this.createdAt,
     this.choices,
+    this.personOnly,
   });
 
   final String id;
@@ -10020,6 +10038,12 @@ class FactoryDecision {
   /// decision journalled before it existed, so replay is unchanged and a
   /// reader that meets none draws the free reply alone.
   final List<FactoryChoice>? choices;
+  /// PersonOnly is the asking report's own flag, copied here with the choices:
+  /// true means only a person can decide, so the factory never answers this
+  /// question with a recommendation of its own. It is absent on every other
+  /// kind, and on every decision journalled before it existed, so replay is
+  /// unchanged and an absent flag reads as "the factory may answer it".
+  final bool? personOnly;
 
   factory FactoryDecision.fromJson(Map<String, dynamic> json) {
     return FactoryDecision(
@@ -10034,6 +10058,7 @@ class FactoryDecision {
         json['choices'],
         (value) => _object(value, FactoryChoice.fromJson),
       ),
+      personOnly: json['personOnly'] as bool?,
     );
   }
 
@@ -10052,6 +10077,9 @@ class FactoryDecision {
       json['choices'] = [
         for (final value in choices!) value.toJson(),
       ];
+    }
+    if (personOnly != null) {
+      json['personOnly'] = personOnly;
     }
     return json;
   }

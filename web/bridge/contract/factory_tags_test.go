@@ -33,7 +33,7 @@ var factoryJSONTags = map[reflect.Type]map[string]string{
 	reflect.TypeOf(BacklogStart{}):               {"DraftID": "draftId,omitempty", "ItemID": "itemId,omitempty"},
 	reflect.TypeOf(EditSnapshot{}):               {"BaseCommit": "baseCommit", "Files": "files", "SHA256": "sha256"},
 	reflect.TypeOf(FactoryAcceptance{}):          {"AcceptedAt": "acceptedAt", "DecisionID": "decisionId", "Findings": "findings", "HeadSHA": "headSha", "Provenance": "provenance,omitempty", "Reason": "reason"},
-	reflect.TypeOf(FactoryApproval{}):            {"ApprovedAt": "approvedAt", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "ImplementerSubagents": "implementerSubagents", "Plan": "plan", "PlanFrom": "planFrom,omitempty", "PlanHash": "planHash", "ReviewerSubagents": "reviewerSubagents", "Revision": "revision", "Spec": "spec", "SpecFrom": "specFrom,omitempty"},
+	reflect.TypeOf(FactoryApproval{}):            {"ApprovedAt": "approvedAt", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "ImplementerSubagents": "implementerSubagents", "Plan": "plan", "PlanFrom": "planFrom,omitempty", "PlanHash": "planHash", "ReviewerSubagents": "reviewerSubagents", "Revision": "revision", "RouteOnly": "routeOnly,omitempty", "Spec": "spec", "SpecFrom": "specFrom,omitempty"},
 	reflect.TypeOf(FactoryAssessment{}):          {"Fresh": "fresh", "InputDigest": "inputDigest", "ObservedAt": "observedAt", "Source": "source,omitempty", "Status": "status", "Summary": "summary,omitempty"},
 	reflect.TypeOf(FactoryCI{}):                  {"Checks": "checks", "Complete": "complete", "HeadSHA": "headSha", "ObservedAt": "observedAt"},
 	reflect.TypeOf(FactoryCheck{}):               {"Conclusion": "conclusion", "ID": "id", "Key": "key", "LogTail": "logTail", "ObservedAt": "observedAt", "SHA": "sha", "Status": "status", "URL": "url"},
@@ -89,7 +89,7 @@ var factoryJSONTags = map[reflect.Type]map[string]string{
 	reflect.TypeOf(WorkingDraftCreateRequest{}):  {"Content": "content", "ProjectRoot": "projectRoot", "RequestID": "requestId"},
 	reflect.TypeOf(WorkingDraftDeleteRequest{}):  {"ExpectedVersion": "expectedVersion", "RequestID": "requestId"},
 	reflect.TypeOf(WorkingDraftSaveRequest{}):    {"Content": "content", "ExpectedVersion": "expectedVersion", "RequestID": "requestId"},
-	reflect.TypeOf(legacyFactoryApproval{}):      {"ApprovedAt": "approvedAt", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "Plan": "plan", "PlanHash": "planHash", "Revision": "revision", "Spec": "spec"},
+	reflect.TypeOf(legacyFactoryApproval{}):      {"ApprovedAt": "approvedAt", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "Plan": "plan", "PlanHash": "planHash", "Revision": "revision", "RouteOnly": "routeOnly,omitempty", "Spec": "spec"},
 	reflect.TypeOf(legacyFactoryWorker{}):        {"AgentID": "agentId", "Parked": "parked", "Role": "role", "SessionID": "sessionId", "SpawnEffectID": "spawnEffectId"},
 }
 

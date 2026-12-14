@@ -34,9 +34,26 @@ var atomicTempSeq atomic.Uint64
 // mode is the destination's current mode when exists, else the mode a new file
 // should get. The caller has already resolved path against the workspace roots.
 func writeFileAtomic(path string, data []byte, mode os.FileMode, exists bool) error {
+	return writeFileAtomicContained(path, data, mode, exists, nil)
+}
+
+// writeFileAtomicContained is writeFileAtomic with a containment requirement:
+// after symlink resolution the target must stay inside one of allowedRoots, or
+// nothing is staged and nothing is renamed.
+//
+// The path check at admission judges the path the tool was given, and that path
+// is symlink-resolved at that moment. A symlink planted between admission and
+// the commit — or one whose target changes — would otherwise redirect the write
+// outside the workspace through a path that passed every check. A nil or empty
+// allowedRoots keeps the unchecked behaviour for callers that are not scoped to
+// a workspace (a session with system access, and tests).
+func writeFileAtomicContained(path string, data []byte, mode os.FileMode, exists bool, allowedRoots []string) error {
 	target, err := resolveWriteTarget(path)
 	if err != nil {
 		return fmt.Errorf("write file %s: %w", path, err)
+	}
+	if err := requireContainedTarget(path, target, allowedRoots); err != nil {
+		return err
 	}
 
 	if exists {
@@ -110,6 +127,42 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode, exists bool) er
 	// committed, so a failure here is logged and never fails the tool.
 	syncDir(filepath.Dir(target))
 	return nil
+}
+
+// requireContainedTarget verifies that target (already symlink-resolved) stays
+// inside one of allowedRoots. Roots are resolved through symlinks too, because
+// a workspace reached through a symlinked path would otherwise compare its real
+// location against the link's name and refuse every write inside it. An
+// unjudgeable pair — a path that cannot be made absolute — fails closed.
+func requireContainedTarget(path, target string, allowedRoots []string) error {
+	if len(allowedRoots) == 0 {
+		return nil
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return fmt.Errorf("write file %s: %w", path, err)
+	}
+	if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
+		abs = resolved
+	} else if parent, perr := filepath.EvalSymlinks(filepath.Dir(abs)); perr == nil {
+		// A file that does not exist yet: resolve the directory it will land in.
+		abs = filepath.Join(parent, filepath.Base(abs))
+	}
+	for _, root := range allowedRoots {
+		if root == "" {
+			continue
+		}
+		resolvedRoot, rerr := filepath.EvalSymlinks(root)
+		if rerr != nil {
+			if resolvedRoot, rerr = filepath.Abs(root); rerr != nil {
+				continue
+			}
+		}
+		if containsPath(resolvedRoot, abs) {
+			return nil
+		}
+	}
+	return fmt.Errorf("write file %s: resolved target %s is outside every writable root", path, abs)
 }
 
 // resolveWriteTarget follows a symlinked destination so the write changes the

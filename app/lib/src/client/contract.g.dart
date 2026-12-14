@@ -2446,6 +2446,8 @@ class MCPFactoryProjectGrant {
     this.assessPlanChanges,
     this.approveRoutineRevision,
     this.backlog,
+    this.operate,
+    this.operateAuthority,
     this.rawEnums = const {},
   });
 
@@ -2465,6 +2467,15 @@ class MCPFactoryProjectGrant {
   /// optional for the same reason: a grant written before it existed round
   /// trips unchanged, and absent grants nothing.
   final bool? backlog;
+  /// Operate admits the run controls — retry, stop, reconcile, drop a need,
+  /// adopt a head, recover and discard — through factory_act
+  /// (factory-manager design D4), and OperateAuthority is its own authority
+  /// choice, separate from approval's on purpose: a grant that may approve
+  /// work may not thereby restart or stop what is already running. Both are
+  /// optional, so a grant written before them round trips unchanged and an
+  /// absent one grants nothing.
+  final bool? operate;
+  final ApprovalAuthority? operateAuthority;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -2477,6 +2488,11 @@ class MCPFactoryProjectGrant {
     if (approvalAuthority == ApprovalAuthority.unknown) {
       rawEnums['approvalAuthority'] = approvalAuthorityWire;
     }
+    final operateAuthorityWire = json['operateAuthority'] as String?;
+    final operateAuthority = _enumOrNull(operateAuthorityWire, ApprovalAuthority.fromWire);
+    if (operateAuthority == ApprovalAuthority.unknown) {
+      rawEnums['operateAuthority'] = operateAuthorityWire!;
+    }
     return MCPFactoryProjectGrant(
       projectID: json['projectId'] as String,
       read: json['read'] as bool,
@@ -2488,6 +2504,8 @@ class MCPFactoryProjectGrant {
       assessPlanChanges: json['assessPlanChanges'] as bool?,
       approveRoutineRevision: json['approveRoutineRevision'] as bool?,
       backlog: json['backlog'] as bool?,
+      operate: json['operate'] as bool?,
+      operateAuthority: operateAuthority,
       rawEnums: rawEnums,
     );
   }
@@ -2509,6 +2527,12 @@ class MCPFactoryProjectGrant {
     }
     if (backlog != null) {
       json['backlog'] = backlog;
+    }
+    if (operate != null) {
+      json['operate'] = operate;
+    }
+    if (operateAuthority != null) {
+      json['operateAuthority'] = rawEnums['operateAuthority'] ?? operateAuthority!.wire;
     }
     return json;
   }
@@ -8926,6 +8950,7 @@ class FactoryApproval {
     required this.implementerSubagents,
     required this.reviewerSubagents,
     required this.approvedAt,
+    this.routeOnly,
   });
 
   final int revision;
@@ -8952,6 +8977,13 @@ class FactoryApproval {
   final FactorySubagentSettings implementerSubagents;
   final FactorySubagentSettings reviewerSubagents;
   final String approvedAt;
+  /// RouteOnly marks a revision a set_route command appended: it differs from
+  /// the revision before it in its routes alone, so the review, the checks and
+  /// the amendment base written against that earlier revision still describe
+  /// the approved work. A revision a retry or an amendment appended never
+  /// carries it, and an approval written before it existed decodes to false
+  /// and keeps its bytes.
+  final bool? routeOnly;
 
   factory FactoryApproval.fromJson(Map<String, dynamic> json) {
     return FactoryApproval(
@@ -8984,6 +9016,7 @@ class FactoryApproval {
         FactorySubagentSettings.fromJson,
       ),
       approvedAt: json['approvedAt'] as String,
+      routeOnly: json['routeOnly'] as bool?,
     );
   }
 
@@ -9006,6 +9039,9 @@ class FactoryApproval {
     json['implementerSubagents'] = implementerSubagents.toJson();
     json['reviewerSubagents'] = reviewerSubagents.toJson();
     json['approvedAt'] = approvedAt;
+    if (routeOnly != null) {
+      json['routeOnly'] = routeOnly;
+    }
     return json;
   }
 }
@@ -12608,7 +12644,8 @@ class FactoryItemStatus {
   /// never refused for the item's state, and an action absent here is one the
   /// item does not take. The vocabulary is closed and shared with the
   /// controller: retry, stop, reconcile, drop_need, adopt_head,
-  /// delivery_choice, recover, stop_worker, discard, approve, answer, accept.
+  /// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
+  /// accept.
   final List<String>? actions;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {

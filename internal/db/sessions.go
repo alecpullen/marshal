@@ -488,9 +488,9 @@ func (db *DB) WorkReport(sessionID string, messageID int64) (string, error) {
 
 // DeleteSession deletes a session and its messages (via CASCADE). It also
 // removes session-scoped rows in tables that do not declare an FK back to
-// agent_sessions: snapshots, file_reads, file_writes, and session_state.
-// FTS rows for generation turns are removed by the AFTER DELETE trigger on
-// generation_turns (see migrations.go).
+// agent_sessions: snapshots, file_reads, file_writes, session_state, and
+// scratchpad_entries. FTS rows for generation turns are removed by the AFTER
+// DELETE trigger on generation_turns (see migrations.go).
 func (db *DB) DeleteSession(ctx context.Context, sessionID string) (bool, error) {
 	tx, err := db.sqlDB.BeginTx(ctx, nil)
 	if err != nil {
@@ -511,6 +511,12 @@ func (db *DB) DeleteSession(ctx context.Context, sessionID string) (bool, error)
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM session_state WHERE session_id = ?", sessionID); err != nil {
 		return false, fmt.Errorf("delete session state: %w", err)
+	}
+	// The scratchpad has no FK either, so a deleted session's notes would stay
+	// behind for the lifetime of the database and keep resurfacing under the
+	// same session id.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM scratchpad_entries WHERE session_id = ?", sessionID); err != nil {
+		return false, fmt.Errorf("delete session scratchpad: %w", err)
 	}
 
 	res, err := tx.ExecContext(ctx, "DELETE FROM agent_sessions WHERE id = ?", sessionID)

@@ -16385,6 +16385,97 @@ class ProviderKey {
   }
 }
 
+/// ProviderTemplate is one entry of the provider catalog a client offers when
+/// someone adds a provider: GET /api/models/templates' answer, one per entry.
+/// The fields and their JSON are the agent's own (acpwire.ProviderTemplate), so
+/// a template the TUI would fill a form from fills the Studio's the same way.
+/// Auth is "" for an API key or "oauth" for a browser sign-in; Local marks a
+/// server on this machine, which is listed first.
+class ProviderTemplate {
+  const ProviderTemplate({
+    required this.id,
+    required this.label,
+    required this.type,
+    this.baseURL,
+    this.local,
+    this.toolCalling,
+    this.structuredOutput,
+    this.temperatureLocked,
+    this.auth,
+    this.keyEnv,
+    this.keyHint,
+    this.models,
+  });
+
+  final String id;
+  final String label;
+  final String type;
+  final String? baseURL;
+  final bool? local;
+  final bool? toolCalling;
+  final bool? structuredOutput;
+  final bool? temperatureLocked;
+  final String? auth;
+  final String? keyEnv;
+  final String? keyHint;
+  final List<String>? models;
+
+  factory ProviderTemplate.fromJson(Map<String, dynamic> json) {
+    return ProviderTemplate(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      type: json['type'] as String,
+      baseURL: json['baseUrl'] as String?,
+      local: json['local'] as bool?,
+      toolCalling: json['toolCalling'] as bool?,
+      structuredOutput: json['structuredOutput'] as bool?,
+      temperatureLocked: json['temperatureLocked'] as bool?,
+      auth: json['auth'] as String?,
+      keyEnv: json['keyEnv'] as String?,
+      keyHint: json['keyHint'] as String?,
+      models: _listOrNull(
+        json['models'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['label'] = label;
+    json['type'] = type;
+    if (baseURL != null) {
+      json['baseUrl'] = baseURL;
+    }
+    if (local != null) {
+      json['local'] = local;
+    }
+    if (toolCalling != null) {
+      json['toolCalling'] = toolCalling;
+    }
+    if (structuredOutput != null) {
+      json['structuredOutput'] = structuredOutput;
+    }
+    if (temperatureLocked != null) {
+      json['temperatureLocked'] = temperatureLocked;
+    }
+    if (auth != null) {
+      json['auth'] = auth;
+    }
+    if (keyEnv != null) {
+      json['keyEnv'] = keyEnv;
+    }
+    if (keyHint != null) {
+      json['keyHint'] = keyHint;
+    }
+    if (models != null) {
+      json['models'] = models!;
+    }
+    return json;
+  }
+}
+
 /// ProbeRequest is POST /api/models/probe's body.
 class ProbeRequest {
   const ProbeRequest({

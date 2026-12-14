@@ -972,6 +972,12 @@ class BridgeClient {
   Future<void> setModelOverrides(ModelOverridesUpdate update) =>
       _put('/api/models/overrides', update);
 
+  /// GET /api/models/templates: the agent's provider catalog, the local
+  /// servers first. An agent too old to hold the method answers an empty
+  /// list, which a client reads as "offer the blank form".
+  Future<List<ProviderTemplate>> providerTemplates() =>
+      _listOf('/api/models/templates', ProviderTemplate.fromJson);
+
   /// POST /api/models/probe: lists the models a provider answers with. A probe
   /// that fails is its answer, not a refusal.
   Future<ProbeResult> probeProvider(String name) => _objectOf(

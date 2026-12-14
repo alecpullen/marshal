@@ -275,6 +275,7 @@ var fixtureTypes = map[string]reflect.Type{
 	"ProbeRequest":         reflect.TypeOf(ProbeRequest{}),
 	"ProbeResult":          reflect.TypeOf(ProbeResult{}),
 	"ProviderKey":          reflect.TypeOf(ProviderKey{}),
+	"ProviderTemplate":     reflect.TypeOf(ProviderTemplate{}),
 	"ProviderView":         reflect.TypeOf(ProviderView{}),
 	"ProviderWrite":        reflect.TypeOf(ProviderWrite{}),
 	"ProvidersUpdate":      reflect.TypeOf(ProvidersUpdate{}),

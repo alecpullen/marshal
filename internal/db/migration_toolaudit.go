@@ -11,7 +11,7 @@ import (
 // to the assistant message DB id that contains the call. Best-effort
 // persistence: the caller (Runner / session.State) is expected to
 // log-and-continue on failure, never to break the turn.
-func migrationToolAudit(tx *sql.Tx) error {
+func migrationToolAudit(tx execer) error {
 	_, err := tx.Exec(`
 		CREATE TABLE IF NOT EXISTS turn_tool_audit (
 			session_id    TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
@@ -37,7 +37,7 @@ func init() {
 // turn_tool_audit table so the full text of agent.run results can be
 // replayed across turns. It checks whether the column already exists so
 // re-running the migration is a no-op rather than an error.
-func migrationToolAuditAddContent(tx *sql.Tx) error {
+func migrationToolAuditAddContent(tx execer) error {
 	// Check if the column already exists before running ALTER TABLE.
 	// This makes the migration idempotent.
 	rows, err := tx.Query("PRAGMA table_info(turn_tool_audit)")

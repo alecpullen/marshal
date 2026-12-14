@@ -95,6 +95,34 @@ void main() {
     expect(fake.requests.single.uri, '/api/hosts');
   });
 
+  test('providerTemplates reads the catalog as a list', () async {
+    fake.reply(
+      'GET',
+      '/api/models/templates',
+      const FakeReply(
+        200,
+        body:
+            '[{"id":"lmstudio","label":"LM Studio","type":"openai",'
+            '"baseUrl":"http://localhost:1234/v1","local":true,'
+            '"toolCalling":true,"models":["qwen3-8b"]},'
+            '{"id":"openai","label":"OpenAI","type":"openai",'
+            '"keyEnv":"OPENAI_API_KEY","keyHint":"sk-..."}]',
+      ),
+    );
+
+    final templates = await client.providerTemplates();
+
+    expect(templates, hasLength(2));
+    expect(templates.first.id, 'lmstudio');
+    expect(templates.first.local, isTrue);
+    expect(templates.first.baseURL, 'http://localhost:1234/v1');
+    expect(templates.first.models, ['qwen3-8b']);
+    expect(templates.last.keyEnv, 'OPENAI_API_KEY');
+    expect(templates.last.local, isNull);
+    expect(fake.requests.single.method, 'GET');
+    expect(fake.requests.single.uri, '/api/models/templates');
+  });
+
   test('addHost posts the host and reads the list', () async {
     fake.reply(
       'POST',
@@ -325,7 +353,7 @@ void main() {
     );
 
     final view = await client.putMarshalAccessDefault(
-      MarshalAccessDefaultWrite(
+      PutMarshalAccessDefaultRequest(
         projectID: 'p-alpha',
         access: MarshalFactoryAccess(createDraft: true),
         version: 'v1',
@@ -400,6 +428,30 @@ void main() {
     expect(request.method, 'POST');
     expect(request.uri, '/api/permissions/tc-1');
     expect(request.body, '{"approved":true,"edited":"rm -rf ./build"}');
+  });
+
+  test('answerPermission names the session when it has one', () async {
+    fake.reply('POST', '/api/permissions/tc-1', const FakeReply(200));
+
+    await client.answerPermission(
+      'tc-1',
+      Decision(approved: true),
+      sessionId: 'sess 1',
+    );
+
+    expect(fake.requests.single.uri, '/api/permissions/tc-1?sessionId=sess+1');
+  });
+
+  test('answerQuestion names the session when it has one', () async {
+    fake.reply('POST', '/api/questions/q-1', const FakeReply(200));
+
+    await client.answerQuestion(
+      'q-1',
+      Answers(declined: true),
+      sessionId: 'sess_1',
+    );
+
+    expect(fake.requests.single.uri, '/api/questions/q-1?sessionId=sess_1');
   });
 
   test('answerQuestion posts the answers to its question', () async {

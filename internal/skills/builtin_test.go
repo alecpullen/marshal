@@ -157,6 +157,7 @@ func TestBuiltInSkillsAllLoad(t *testing.T) {
 	want := []string{
 		"brainstorming",
 		"dispatching-parallel-agents",
+		"factory-authoring",
 		"marshal-executing-plans",
 		"marshal-sdd-plan-authoring",
 		"marshal-writing-plans",
@@ -294,5 +295,47 @@ func TestBuiltInSkillWorkflowContracts(t *testing.T) {
 		if !strings.Contains(usingSkills, want) {
 			t.Errorf("using-skills body missing %q", want)
 		}
+	}
+}
+
+// TestFactoryAuthoringSkillNamesTheFlow pins the authoring flow's load-bearing
+// parts: the submission is dry-run first, plans and the spec travel as sources,
+// the count is stated, a missed plan joins its submission, and nothing is
+// approved as part of the authoring (factory-manager design D7).
+func TestFactoryAuthoringSkillNamesTheFlow(t *testing.T) {
+	idx := NewIndex()
+	if err := loadBuiltIns(idx); err != nil {
+		t.Fatalf("loadBuiltIns: %v", err)
+	}
+	skill, ok := idx.Load("factory-authoring")
+	if !ok {
+		t.Fatal("built-in factory-authoring skill is missing")
+	}
+	if !strings.Contains(skill.Description, "submitting plans to the factory") {
+		t.Errorf("description does not say when to load it: %q", skill.Description)
+	}
+	body := strings.ToLower(skill.Body)
+	for _, want := range []string{
+		"factory_submit_plans",
+		"dryrun",
+		"expectedplans",
+		"plansource",
+		"specsource",
+		"submissionid",
+		"factory_defaults",
+		"factory_approve_and_queue",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("factory-authoring body missing %q", want)
+		}
+	}
+	// The dry run comes before the submission, and the person's yes sits
+	// between them: a skill that names both in the wrong order teaches the
+	// failure the flow exists to prevent.
+	dry := strings.Index(body, "dryrun")
+	wait := strings.Index(body, "wait for the person")
+	submit := strings.Index(body, "submit the same call")
+	if !(dry < wait && wait < submit) {
+		t.Errorf("the flow is out of order: dry run at %d, waiting at %d, submitting at %d", dry, wait, submit)
 	}
 }

@@ -103,6 +103,7 @@ func EvaluateFactoryCI(ci FactoryCI, expected []FactoryCheckKey, acknowledged bo
 	seen := map[FactoryCheckKey]bool{}
 	state := "passed"
 	var actionable []FactoryCheck
+	var skippedRequired []FactoryCheck
 	rank := map[string]int{"passed": 0, "waiting": 1, "failed": 2, "blocked": 3, "unavailable": 4}
 	mark := func(s string, c FactoryCheck) {
 		if rank[s] > rank[state] {
@@ -126,11 +127,28 @@ func EvaluateFactoryCI(ci FactoryCI, expected []FactoryCheckKey, acknowledged bo
 			mark("failed", c)
 		case "skipped", "neutral":
 			if required[c.Key] {
-				mark("blocked", c)
+				skippedRequired = append(skippedRequired, c)
 			}
 		case "cancelled", "timed_out", "action_required", "stale", "startup_failure":
 			mark("blocked", c)
 		default:
+			mark("blocked", c)
+		}
+	}
+	// A required check that was skipped while another check on this head
+	// failed is that failure's consequence, not a block of its own: a job that
+	// needs a failed job is skipped by the forge. The failure is what a repair
+	// round fixes, and the skipped job runs again on the next head. Only a
+	// required check skipped with nothing failed blocks the item.
+	failed := false
+	for _, c := range actionable {
+		if c.SHA == ci.HeadSHA && (c.Conclusion == "failure" || c.Conclusion == "error") {
+			failed = true
+			break
+		}
+	}
+	if !failed {
+		for _, c := range skippedRequired {
 			mark("blocked", c)
 		}
 	}

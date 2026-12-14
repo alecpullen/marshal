@@ -152,8 +152,14 @@ class MarshalTask {
 }
 
 /// What one attention entry is (contract `CoordinatorAttentionEntry.kind`): an
-/// ask that needs a decision, or a review that is ready.
-enum MarshalEntryKind { ask, review }
+/// ask that needs a decision, a review that is ready, or a factory item whose
+/// next move is the person's (factory-manager design D1).
+enum MarshalEntryKind { ask, review, decision }
+
+/// What a row calls a factory decision's kind: the entry came from the
+/// factory rather than from an agent's thread, and the two are answered in
+/// different places, so the row says which one it is.
+const factoryDecisionLabel = 'Factory decision';
 
 /// One source an entry points at: the project it belongs to and what kind of
 /// thing it is. The project is the daemon's opaque id, which is what an access
@@ -207,6 +213,7 @@ class MarshalEntry {
   String get kindLabel => switch (kind) {
     MarshalEntryKind.ask => 'Ask',
     MarshalEntryKind.review => 'Review',
+    MarshalEntryKind.decision => factoryDecisionLabel,
   };
 
   /// What opening it does, for the row's tooltip: the place it goes to, in the
@@ -1410,10 +1417,17 @@ class MarshalModel extends ChangeNotifier {
     entries: List.unmodifiable([
       for (final entry in attention.entries)
         MarshalEntry(
-          kind:
-              entry.kind == CoordinatorAttentionKind.coordinatorAttentionReview
-              ? MarshalEntryKind.review
-              : MarshalEntryKind.ask,
+          kind: switch (entry.kind) {
+            CoordinatorAttentionKind.coordinatorAttentionReview =>
+              MarshalEntryKind.review,
+            // A factory item whose next move is the person's is drawn as an
+            // ask — the same card, the same link — but named for where it
+            // came from, because it is answered on the Floor rather than in
+            // the thread it stands beside (factory-manager design D1).
+            CoordinatorAttentionKind.coordinatorAttentionDecision =>
+              MarshalEntryKind.decision,
+            _ => MarshalEntryKind.ask,
+          },
           text: entry.text,
           age: Duration(seconds: entry.ageSeconds),
           source: MarshalSourceRef(

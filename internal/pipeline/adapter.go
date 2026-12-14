@@ -31,6 +31,20 @@ func (a *ControllerAdapter) Run(ctx context.Context, goal string) error {
 	if a.c == nil {
 		return errors.New("pipeline: no controller")
 	}
+	// A controller panic — a nil deref in a child report parser, an
+	// out-of-range index in a malformed plan — would otherwise leave the TUI
+	// reporting a run that is live forever: the spinner keeps turning, the
+	// input stays dimmed, and no gate can be answered. Convert the panic into
+	// a failed run first, then re-raise it so the stack still reaches whoever
+	// dispatched the run.
+	defer func() {
+		if r := recover(); r != nil {
+			err := fmt.Errorf("pipeline: run panicked: %v", r)
+			a.state.FinishSDDRun(false, time.Now(), err)
+			a.state.AddMessage(session.RoleSystem, err.Error(), session.ContentTypePlain)
+			panic(r)
+		}
+	}()
 	if _, err := a.c.ResolveTargetBranch(); err != nil {
 		return err
 	}

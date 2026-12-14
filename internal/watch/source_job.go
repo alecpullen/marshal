@@ -43,15 +43,22 @@ func isTerminal(s native.JobStatus) bool {
 
 // checkJobTerminal performs the synchronous initial state check at job-watch
 // goroutine start. It returns true when the watch is done (the job was already
-// terminal and fired, or the lookup failed).
+// terminal and fired, or the job is gone).
+//
+// A missing lookup or a vanished job retires the watch through autoStop rather
+// than a single sample error: a job watch can never recover from either, and
+// an error-budget stop needs three consecutive failures this source never
+// produces. Left registered, the watch would hold one of the MaxWatches slots
+// for the life of the manager while waiting on events for a job that no longer
+// exists.
 func (m *Manager) checkJobTerminal(w *watch) bool {
 	if m.deps.JobLookup == nil {
-		m.handleSampleError(w, fmt.Errorf("job watch %q: job lookup not configured", w.name))
+		m.autoStop(w, fmt.Sprintf("job watch %q: job lookup not configured", w.name))
 		return true
 	}
 	info, ok := m.deps.JobLookup(w.jobID)
 	if !ok {
-		m.handleSampleError(w, fmt.Errorf("job watch %q: unknown job ID %q", w.name, w.jobID))
+		m.autoStop(w, fmt.Sprintf("job watch %q: unknown job ID %q", w.name, w.jobID))
 		return true
 	}
 	if isTerminal(info.Status) {

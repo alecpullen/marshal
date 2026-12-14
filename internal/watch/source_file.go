@@ -25,9 +25,20 @@ func (s sourceSampler) sampleFile(ctx context.Context, w *watch) (Sample, error)
 	if w.path == "" {
 		return Sample{}, fmt.Errorf("file watch %q: path is required", w.name)
 	}
-	matches, err := filepath.Glob(w.path)
+	// A relative path is a project path, not a process-cwd path: resolve it
+	// against the session's working directory the same way command samples
+	// do, otherwise the glob silently matches nothing (or, worse, something
+	// in whatever directory the daemon happens to have been started in) and
+	// the watch never fires on the file the caller meant.
+	path := w.path
+	if !filepath.IsAbs(path) && s.deps.DirFn != nil {
+		if dir := s.deps.DirFn(); dir != "" {
+			path = filepath.Join(dir, path)
+		}
+	}
+	matches, err := filepath.Glob(path)
 	if err != nil {
-		return Sample{}, fmt.Errorf("file watch %q: bad glob %q: %v", w.name, w.path, err)
+		return Sample{}, fmt.Errorf("file watch %q: bad glob %q: %v", w.name, path, err)
 	}
 	if len(matches) == 0 {
 		return Sample{Exists: false, Hash: ""}, nil

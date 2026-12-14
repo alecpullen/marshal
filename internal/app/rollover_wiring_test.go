@@ -11,6 +11,7 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/db"
 	"marshal/internal/rollover"
+	"marshal/internal/trust"
 )
 
 func TestRolloverPolicyFromConfig(t *testing.T) {
@@ -466,5 +467,232 @@ func TestBuildAgentRunnerDefaultsToLLMSummaryProvider(t *testing.T) {
 	}
 	if _, ok := runner.Rollover.Controller.Digest.(*rollover.LLMSummaryProvider); !ok {
 		t.Fatalf("Digest = %T, want *rollover.LLMSummaryProvider (default)", runner.Rollover.Controller.Digest)
+	}
+}
+
+// newRolloverWiringDB opens a migrated project database with one session row,
+// which is what the rollover controller archives into.
+func newRolloverWiringDB(t *testing.T, sessionID string, now time.Time) (*db.DB, int64, string) {
+	t.Helper()
+	tmp := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tmp, ".marshal"), 0755); err != nil {
+		t.Fatalf("mkdir .marshal: %v", err)
+	}
+	database, err := db.Open(db.Path(tmp))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := database.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	projectID, err := database.GetOrCreateProject(tmp, "test")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject: %v", err)
+	}
+	if err := database.CreateSession(sessionID, projectID, "", now); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	return database, projectID, tmp
+}
+
+// TestReloadPreservesHistoryAndGenerationWithRolloverEnabled pins the invariant
+// that a config reload is not a new conversation: the live rollover generation
+// keeps its row and its boundary, and the transcript the user can see survives.
+//
+// Before this, every reload built a fresh controller, called Start (inserting a
+// second seq=0 row beside the live one) and recorded the newest message as the
+// generation boundary — so the very next turn replayed an empty history.
+func TestReloadPreservesHistoryAndGenerationWithRolloverEnabled(t *testing.T) {
+	ctx := context.Background()
+	cfg := rolloverTestConfig()
+	cfg.Session.Rollover.Enabled = true
+	cfg.Session.Rollover.Policy = "context_percent"
+
+	now := time.Unix(100, 0)
+	database, projectID, tmp := newRolloverWiringDB(t, "sess_test", now)
+
+	state := session.New(cfg, tmp, now, session.Persistence{DB: database, SessionID: "sess_test"})
+	// Messages the user can already see. They are written before the runner is
+	// built, so generation 0 must span all of them.
+	state.AddMessage(session.RoleUser, "first question", session.ContentTypePlain)
+	state.AddMessage(session.RoleAssistant, "first answer", session.ContentTypeMarkdown)
+
+	runner, reg, swarmRunner, _, _, jobMgr, _, _, _, _, _, _, err := buildAgentRunner(ctx, cfg, state, database, projectID, nil, "", nil, nil, nil, "")
+	if err != nil {
+		t.Fatalf("buildAgentRunner: %v", err)
+	}
+	if runner.Rollover == nil || runner.Rollover.Controller == nil {
+		t.Fatal("rollover controller not wired")
+	}
+	t.Cleanup(func() { _ = jobMgr.Shutdown(context.Background()) })
+
+	before := state.Generation()
+	if before.ID == "" {
+		t.Fatal("generation was not recorded on session state")
+	}
+	if before.StartMsgID != 0 {
+		t.Fatalf("fresh generation StartMsgID = %d, want 0 so existing history replays", before.StartMsgID)
+	}
+	msgsBefore := len(state.Messages())
+
+	rt := &Runtime{
+		Runner:       runner,
+		ToolRegistry: reg,
+		SwarmRunner:  swarmRunner,
+		JobManager:   jobMgr,
+		State:        state,
+		DB:           database,
+		ProjectID:    projectID,
+		workCtx:      ctx,
+	}
+
+	if err := reloadAgentRuntime(ctx, cfg, rt); err != nil {
+		t.Fatalf("reloadAgentRuntime: %v", err)
+	}
+
+	after := rt.State.Generation()
+	if after != before {
+		t.Fatalf("generation after reload = %+v, want the live one %+v", after, before)
+	}
+	if got := len(rt.State.Messages()); got != msgsBefore {
+		t.Fatalf("messages after reload = %d, want %d (a reload must not drop the transcript)", got, msgsBefore)
+	}
+	if got := rt.State.Generation().StartMsgID; got != 0 {
+		t.Fatalf("StartMsgID after reload = %d, want 0 so prior messages stay in history", got)
+	}
+
+	// The rebuilt runner must be attached to the same generation, not a new one.
+	if rt.Runner.Rollover == nil || rt.Runner.Rollover.Controller == nil {
+		t.Fatal("rolled-over runner lost its controller across the reload")
+	}
+	genID, genSeq, genSeed := rt.Runner.Rollover.Controller.Current()
+	if genID != before.ID || genSeq != before.Seq || genSeed != before.SeedDigest {
+		t.Fatalf("live controller generation = (%q, %d, %q), want (%q, %d, %q)",
+			genID, genSeq, genSeed, before.ID, before.Seq, before.SeedDigest)
+	}
+
+	// A reload must never insert a second seq=0 row beside the live one.
+	generations, err := database.GenerationsForSession("sess_test")
+	if err != nil {
+		t.Fatalf("GenerationsForSession: %v", err)
+	}
+	if len(generations) != 1 {
+		t.Fatalf("session has %d generation rows after one reload, want 1", len(generations))
+	}
+	if generations[0].ID != before.ID || generations[0].Seq != 0 {
+		t.Fatalf("persisted generation = (%q, seq %d), want (%q, seq 0)", generations[0].ID, generations[0].Seq, before.ID)
+	}
+}
+
+// TestResumeExistingSessionRestoresGenerationAndHistory pins the resume path: a
+// session reopened from SQLite must come back under the generation its
+// transcript was written in, with the generation's own boundary rather than one
+// advanced past the loaded messages.
+func TestResumeExistingSessionRestoresGenerationAndHistory(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(100, 0)
+	const sessionID = "sess_resume"
+	database, _, tmp := newRolloverWiringDB(t, sessionID, now)
+
+	// Two persisted messages, then a generation row that opened after them.
+	firstID, err := database.SaveMessageWithImages(sessionID, string(session.RoleUser), "first question", string(session.ContentTypePlain), time.Unix(100, 0), "", 0, false, 0, 0, "")
+	if err != nil {
+		t.Fatalf("SaveMessageWithImages(first): %v", err)
+	}
+	secondID, err := database.SaveMessageWithImages(sessionID, string(session.RoleAssistant), "first answer", string(session.ContentTypeMarkdown), time.Unix(200, 0), "", 0, true, firstID, 0, "")
+	if err != nil {
+		t.Fatalf("SaveMessageWithImages(second): %v", err)
+	}
+	if err := database.SetBranchLeaf(sessionID, secondID); err != nil {
+		t.Fatalf("SetBranchLeaf: %v", err)
+	}
+	const genID = "gen-row-1"
+	if err := database.BeginGeneration(db.Generation{
+		ID:           genID,
+		SessionID:    sessionID,
+		Seq:          1,
+		StartedAt:    time.Unix(300, 0),
+		SeedDigest:   "seed-1",
+		DigestSource: "minimal",
+	}); err != nil {
+		t.Fatalf("BeginGeneration: %v", err)
+	}
+	_ = database.Close()
+
+	cfg := rolloverTestConfig()
+	cfg.Session.Rollover.Enabled = true
+	cfg.Session.Rollover.Policy = "context_percent"
+
+	rt, err := StartRuntime(ctx,
+		WithWorkingDir(tmp),
+		WithHomeDir(t.TempDir()),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
+		WithConfigLoader(func(config.LoadOptions) (config.Config, error) { return cfg, nil }),
+		WithExistingSession(sessionID),
+	)
+	if err != nil {
+		t.Fatalf("StartRuntime with WithExistingSession: %v", err)
+	}
+	defer rt.Close(ctx)
+
+	// The loaded transcript is intact. autoloadSkills appends a system message
+	// carrying the active skill body after the restore, so the conversation
+	// messages are identified by role rather than by total count.
+	var conversation []session.Message
+	for _, m := range rt.State.Messages() {
+		if m.Role == session.RoleUser || m.Role == session.RoleAssistant {
+			conversation = append(conversation, m)
+		}
+	}
+	if len(conversation) != 2 {
+		t.Fatalf("resumed conversation messages = %d, want 2", len(conversation))
+	}
+	if conversation[0].Content != "first question" || conversation[1].Content != "first answer" {
+		t.Fatalf("resumed conversation = %q / %q, want the persisted pair", conversation[0].Content, conversation[1].Content)
+	}
+
+	gen := rt.State.Generation()
+	if gen.ID != genID {
+		t.Fatalf("resumed generation ID = %q, want %q (the persisted row)", gen.ID, genID)
+	}
+	if gen.Seq != 1 {
+		t.Fatalf("resumed generation Seq = %d, want 1", gen.Seq)
+	}
+	if gen.SeedDigest != "seed-1" {
+		t.Fatalf("resumed generation SeedDigest = %q, want %q", gen.SeedDigest, "seed-1")
+	}
+	// Both messages predate the generation row, so the boundary is the newest
+	// message that the row's digest summarises — not 0 (which would replay
+	// archived turns) and not a value past the loaded messages. The boundary is
+	// computed before skill autoload appends its system message, so it must be
+	// the last conversation message, not the tail of the whole transcript.
+	if want := conversation[len(conversation)-1].ID; gen.StartMsgID != want {
+		t.Fatalf("resumed StartMsgID = %d, want %d (last message before the generation)", gen.StartMsgID, want)
+	}
+
+	// The controller must be attached to the persisted row, not a fresh one.
+	if rt.Runner == nil || rt.Runner.Rollover == nil || rt.Runner.Rollover.Controller == nil {
+		t.Fatal("resumed session has no rollover controller")
+	}
+	if gotID, gotSeq, gotSeed := rt.Runner.Rollover.Controller.Current(); gotID != genID || gotSeq != 1 || gotSeed != "seed-1" {
+		t.Fatalf("controller generation = (%q, %d, %q), want (%q, 1, %q)", gotID, gotSeq, gotSeed, genID, "seed-1")
+	}
+
+	// Resuming must not append a duplicate generation row beside the restored one.
+	countDB, err := db.Open(db.Path(tmp))
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	defer countDB.Close()
+	generations, err := countDB.GenerationsForSession(sessionID)
+	if err != nil {
+		t.Fatalf("GenerationsForSession: %v", err)
+	}
+	if len(generations) != 1 {
+		t.Fatalf("session has %d generation rows after resume, want 1", len(generations))
+	}
+	if generations[0].ID != genID {
+		t.Fatalf("persisted generation = %q, want %q", generations[0].ID, genID)
 	}
 }

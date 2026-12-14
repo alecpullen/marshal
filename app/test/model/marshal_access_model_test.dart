@@ -8,13 +8,13 @@ import 'package:marshal_app/src/model/marshal_access_model.dart';
 /// conflict kept rather than swallowed.
 void main() {
   /// A model over closures, recording every write it is asked to make.
-  ({MarshalAccessModel model, List<MarshalAccessDefaultWrite> writes}) fixture({
+  ({MarshalAccessModel model, List<PutMarshalAccessDefaultRequest> writes}) fixture({
     MarshalFactoryAccess? stored,
     bool editable = true,
     String projectId = 'p-1',
-    Object? Function(MarshalAccessDefaultWrite write)? refuse,
+    Object? Function(PutMarshalAccessDefaultRequest write)? refuse,
   }) {
-    final writes = <MarshalAccessDefaultWrite>[];
+    final writes = <PutMarshalAccessDefaultRequest>[];
     final model = MarshalAccessModel(
       projectId: projectId,
       read: () async =>
@@ -99,7 +99,7 @@ void main() {
 
   test('applying a kept choice writes against the version that won', () async {
     var refused = false;
-    final writes = <MarshalAccessDefaultWrite>[];
+    final writes = <PutMarshalAccessDefaultRequest>[];
     final model = MarshalAccessModel(
       projectId: 'p-1',
       read: () async => marshalAccessFixture(version: refused ? 'v2' : 'v1'),

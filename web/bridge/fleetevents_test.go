@@ -41,8 +41,7 @@ func TestSnapshotDerivesIdleAndPending(t *testing.T) {
 	}
 	reg := rt.reg
 	reg.permMu.Lock()
-	reg.permissions["tc1"] = make(chan Decision, 1)
-	reg.permSession["tc1"] = rt.sessionID
+	reg.permissions[requestKey{rt.sessionID, "tc1"}] = make(chan Decision, 1)
 	reg.permMu.Unlock()
 	if got := f.Snapshot()[0].Status; got != "awaiting-approval" {
 		t.Fatalf("status = %q", got)
@@ -66,8 +65,7 @@ func TestSnapshotCarriesPendingApprovalPayload(t *testing.T) {
 
 	// Park a permission, exactly as awaitPermission does.
 	rt.reg.permMu.Lock()
-	rt.reg.permissions["tc-7"] = make(chan Decision, 1)
-	rt.reg.permSession["tc-7"] = rt.sessionID
+	rt.reg.permissions[requestKey{rt.sessionID, "tc-7"}] = make(chan Decision, 1)
 	rt.reg.permMu.Unlock()
 	rt.reg.emitEvent(rt.sessionID, map[string]any{
 		"type":       "permission_request",
@@ -113,8 +111,7 @@ func TestSnapshotDropsPendingPayloadOnceResolved(t *testing.T) {
 	}
 
 	rt.reg.permMu.Lock()
-	rt.reg.permissions["tc-7"] = make(chan Decision, 1)
-	rt.reg.permSession["tc-7"] = rt.sessionID
+	rt.reg.permissions[requestKey{rt.sessionID, "tc-7"}] = make(chan Decision, 1)
 	rt.reg.permMu.Unlock()
 	rt.reg.emitEvent(rt.sessionID, map[string]any{
 		"type": "permission_request", "toolCallId": "tc-7",
@@ -125,12 +122,11 @@ func TestSnapshotDropsPendingPayloadOnceResolved(t *testing.T) {
 	}
 
 	// Resolve it the way the HTTP layer does.
-	if err := rt.reg.ResolvePermission("tc-7", Decision{Approved: true}); err != nil {
+	if err := rt.reg.ResolvePermission("", "tc-7", Decision{Approved: true}); err != nil {
 		t.Fatalf("ResolvePermission: %v", err)
 	}
 	rt.reg.permMu.Lock()
-	delete(rt.reg.permissions, "tc-7")
-	delete(rt.reg.permSession, "tc-7")
+	delete(rt.reg.permissions, pk(rt.reg.permissions, "tc-7"))
 	rt.reg.permMu.Unlock()
 
 	snap := f.Snapshot()
@@ -156,8 +152,7 @@ func TestSnapshotCarriesPendingQuestionPayload(t *testing.T) {
 	}
 
 	rt.reg.quesMu.Lock()
-	rt.reg.questions["q-3"] = make(chan Answers, 1)
-	rt.reg.quesSession["q-3"] = rt.sessionID
+	rt.reg.questions[requestKey{rt.sessionID, "q-3"}] = make(chan Answers, 1)
 	rt.reg.quesMu.Unlock()
 	rt.reg.emitEvent(rt.sessionID, map[string]any{
 		"type": "question_request", "questionId": "q-3",
@@ -330,8 +325,7 @@ func TestSnapshotPendingCarriesWhenItWasParked(t *testing.T) {
 	}
 
 	rt.reg.quesMu.Lock()
-	rt.reg.questions["q-3"] = make(chan Answers, 1)
-	rt.reg.quesSession["q-3"] = rt.sessionID
+	rt.reg.questions[requestKey{rt.sessionID, "q-3"}] = make(chan Answers, 1)
 	rt.reg.quesMu.Unlock()
 	before := time.Now().UnixMilli()
 	rt.reg.emitEvent(rt.sessionID, map[string]any{

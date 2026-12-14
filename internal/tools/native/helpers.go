@@ -402,6 +402,31 @@ func (t *toolSet) grantedRoots() []pathutil.RootGrant {
 	return grants
 }
 
+// writeRoots returns the roots a resolved write target must stay inside, or nil
+// when the session may write anywhere (system access), which disables the
+// post-resolution containment check in writeFileAtomicContained.
+//
+// The set is exactly what admission resolves against: the primary root, every
+// grant that permits writing (which already includes the scratch roots), and
+// nothing that is merely readable. A root omitted here would refuse a write the
+// session is entitled to make, so this derives from grantedRoots rather than
+// restating the policy.
+func (t *toolSet) writeRoots() []string {
+	if t.systemAccess() {
+		return nil
+	}
+	roots := make([]string, 0, 4)
+	if root := t.activeRoot(); root != "" {
+		roots = append(roots, root)
+	}
+	for _, g := range t.grantedRoots() {
+		if g.Write && g.Path != "" {
+			roots = append(roots, g.Path)
+		}
+	}
+	return roots
+}
+
 // explicitRoots returns the roots the caller granted on purpose: the
 // additional roots, the named aliases, the project checkout of an active
 // worktree (a read-only reference) and the registration's own PathGrants.

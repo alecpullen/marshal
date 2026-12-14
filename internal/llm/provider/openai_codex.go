@@ -140,7 +140,7 @@ func NewOpenAICodex(opts CodexOptions) (*OpenAICodex, error) {
 	caps.TemperatureLocked = true
 	models := make([]schema.ModelInfo, 0, len(opts.StaticModels))
 	for _, id := range opts.StaticModels {
-		models = append(models, schema.ModelInfo{ID: id, OwnedBy: opts.Name})
+		models = append(models, schema.ModelInfo{ID: id, OwnedBy: opts.Name, Fallback: true})
 	}
 	return &OpenAICodex{
 		name:             opts.Name,
@@ -267,6 +267,10 @@ func (p *OpenAICodex) Chat(ctx context.Context, req schema.ChatRequest) (<-chan 
 	}
 
 	quota := quotaFromHeaders(resp.Header)
+	// The quota headers are also the response reading: each answer updates the
+	// process's newest reading for this provider, so an idle session still has
+	// something to report and the status line keeps its own copy untouched.
+	recordResponseUsage(p.name, quota)
 	events := make(chan schema.ChatEvent)
 	capture := newWireCapture(p.name)
 	go p.stream(capture.wrap(resp.Body), capture, events, quota)

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -1041,6 +1042,79 @@ func (m *Manager) restoreSnapshotToWorkTree(ctx context.Context, loc *SnapshotLo
 	if err != nil {
 		return err
 	}
+	// Validate the whole tree before the first write. A snapshot with one
+	// unsupported mode, one path that escapes the workspace, one destination
+	// that is a symlink or one object the repository no longer has used to be
+	// discovered mid-loop, after earlier entries had already been written —
+	// leaving a workspace that is neither the snapshot nor what it was.
+	if err := m.validateRestoreEntries(ctx, loc, root, entries); err != nil {
+		return err
+	}
+
+	// Keep each destination's previous state as it is overwritten, so a failure
+	// partway through can put the workspace back instead of leaving a mixture of
+	// the snapshot and the old tree.
+	undo := make([]restoreUndo, 0, len(entries))
+	undoBytes := 0
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return m.undoRestore(root, err, undo)
+		}
+		rec, err := captureRestoreUndo(root, e, &undoBytes)
+		if err != nil {
+			return m.undoRestore(root, err, undo)
+		}
+		// Recorded BEFORE the write. restoreTreeEntry opens the destination with
+		// O_TRUNC and then streams the blob into it, so a failure inside it — a
+		// cancelled cat-file, a git fault, ENOSPC on close — leaves this very
+		// file truncated or partly written. Appending only on success dropped
+		// the record for exactly the file most likely to be damaged, and the
+		// undo then reported a clean rollback over a half-restored workspace.
+		undo = append(undo, rec)
+		if err := restoreTreeEntry(ctx, m, loc, root, e); err != nil {
+			return m.undoRestore(root, err, undo)
+		}
+	}
+	return nil
+}
+
+// maxRestoreUndoBytes bounds how much previous content a restore keeps so a
+// mid-restore failure can be undone. The budget is cumulative across one
+// restore, not per file: snapshots are source trees, so it is far above any
+// realistic total, and an entry that does not fit is reported by the undo
+// rather than silently dropped.
+const maxRestoreUndoBytes = 64 << 20
+
+// restoreUndo is one destination's previous state, captured immediately before
+// the restore overwrites it. saved means the previous state is known and can be
+// put back — including "there was nothing here", which the undo restores by
+// removing whatever the restore left. A destination that existed but could not
+// be kept carries the reason, so the undo names the real cause instead of
+// pretending it restored every file.
+type restoreUndo struct {
+	name    string
+	saved   bool
+	existed bool
+	reason  string // why an existing destination's contents could not be kept
+	link    string // previous symlink target, when the destination was a link
+	content []byte
+	mode    os.FileMode
+	// createdDirs are the directories leading to name that did not exist when
+	// the destination was captured, deepest first. The restore creates them with
+	// MkdirAll; taking the file back would leave them behind, so the undo removes
+	// the ones still empty.
+	createdDirs []string
+}
+
+// validateRestoreEntries performs every check a restore can make without
+// touching the workspace: a restorable mode per entry, a contained path, a
+// destination that is not a symlink, and every object the tree names still
+// present in the repository. Objects are checked with batched `cat-file
+// --batch-check` calls, so this costs one git invocation per batch, not one per
+// file.
+func (m *Manager) validateRestoreEntries(ctx context.Context, loc *SnapshotLocation, root *os.Root, entries []indexEntry) error {
+	var hashes []string
+	seen := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1053,11 +1127,202 @@ func (m *Manager) restoreSnapshotToWorkTree(ctx context.Context, loc *SnapshotLo
 				"snapshot %s contains %s with mode %o, which cannot be restored as a workspace file",
 				loc.Hash, e.path, e.mode)
 		}
-		if err := restoreTreeEntry(ctx, m, loc, root, e); err != nil {
+		name, err := containedWorkspacePath(e.path)
+		if err != nil {
+			return err
+		}
+		if existing, lerr := root.Lstat(name); lerr == nil && existing.Mode()&os.ModeSymlink != 0 {
+			return storeError(ReasonSymlinkEscape,
+				fmt.Errorf("refusing to restore %s: the workspace path is a symlink, so writing it could escape the workspace", e.path))
+		} else if lerr != nil && !errors.Is(lerr, fs.ErrNotExist) {
+			// A directory component that is a symlink surfaces here too.
+			return storeError(ReasonSymlinkEscape, fmt.Errorf("inspect workspace path %s: %w", e.path, lerr))
+		}
+		if e.hash != "" && !seen[e.hash] {
+			seen[e.hash] = true
+			hashes = append(hashes, e.hash)
+		}
+	}
+	if len(hashes) == 0 {
+		return nil
+	}
+	// The batch is sized from the reply bound, not from the tree: one call for a
+	// snapshot naming more objects than that bound can carry used to be refused
+	// outright, which took restore away from exactly the large workspaces it
+	// matters for. A batch costs one git invocation, so this stays cheap.
+	batch := normalizeMaxOutput(m.maxOutputBytes) / restoreVerifyReplyBytes
+	if batch < 1 {
+		batch = 1
+	}
+	for start := 0; start < len(hashes); start += batch {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := min(start+batch, len(hashes))
+		if err := m.verifyRestoreObjects(ctx, loc, hashes[start:end]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// restoreVerifyReplyBytes bounds how much of a `cat-file --batch-check` reply one
+// call is sized to produce. A reply line is "<oid> <type> <size>", about 55 bytes
+// for a SHA-1 object; 128 leaves room for a SHA-256 id and a twenty-digit size.
+const restoreVerifyReplyBytes = 128
+
+// verifyRestoreObjects checks one batch of object ids for presence. A reply that
+// still hits the command-output bound is split rather than refused, so the reply
+// size stays a performance choice and never a reason a restore cannot run; only
+// a single object whose description alone overflows the bound is an error.
+func (m *Manager) verifyRestoreObjects(ctx context.Context, loc *SnapshotLocation, hashes []string) error {
+	stdin := []byte(strings.Join(hashes, "\n") + "\n")
+	out, truncated, err := m.gitOutputStdin(ctx, loc.GitDir, stdin, "cat-file", "--batch-check")
+	if err != nil {
+		return fmt.Errorf("verify the objects of snapshot %s: %w", loc.Hash, err)
+	}
+	if truncated {
+		if len(hashes) == 1 {
+			return storeErrorf(ReasonUnreadableFile,
+				"snapshot %s: the description of object %s exceeds the %d byte command output bound",
+				loc.Hash, hashes[0], normalizeMaxOutput(m.maxOutputBytes))
+		}
+		mid := len(hashes) / 2
+		if err := m.verifyRestoreObjects(ctx, loc, hashes[:mid]); err != nil {
+			return err
+		}
+		return m.verifyRestoreObjects(ctx, loc, hashes[mid:])
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[1] == "missing" {
+			return storeError(ReasonUnreadableFile,
+				fmt.Errorf("snapshot %s references an object the repository no longer has: %s", loc.Hash, line))
+		}
+	}
+	return nil
+}
+
+// captureRestoreUndo records the destination's state before the restore writes
+// it. A destination that is absent is recorded as a state the undo can restore
+// — "nothing was here", put back by removing whatever the restore leaves. One
+// that exists but cannot be kept carries the reason, which the undo reports.
+func captureRestoreUndo(root *os.Root, e indexEntry, budget *int) (restoreUndo, error) {
+	name, err := containedWorkspacePath(e.path)
+	if err != nil {
+		return restoreUndo{}, err
+	}
+	rec := restoreUndo{name: name}
+	info, err := root.Lstat(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			rec.saved = true
+			// The restore creates the missing parents with MkdirAll. Remember
+			// which ones, so the undo takes them back with the file instead of
+			// leaving directories the workspace did not have.
+			rec.createdDirs = missingParentDirs(root, name)
+			return rec, nil
+		}
+		return restoreUndo{}, fmt.Errorf("inspect workspace path %s before restoring: %w", e.path, err)
+	}
+	rec.existed = true
+	rec.mode = info.Mode().Perm()
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, lerr := root.Readlink(name)
+		if lerr != nil {
+			return restoreUndo{}, fmt.Errorf("read workspace symlink %s before restoring: %w", e.path, lerr)
+		}
+		rec.link = target
+		rec.saved = true
+		return rec, nil
+	}
+	if !info.Mode().IsRegular() {
+		// A directory or a device cannot be captured as bytes. The restore
+		// replaces it and the undo cannot put it back, so it is reported rather
+		// than silently claimed as restored.
+		rec.reason = "the workspace path was not a regular file, so its previous state could not be kept"
+		return rec, nil
+	}
+	if *budget+int(info.Size()) > maxRestoreUndoBytes {
+		rec.reason = fmt.Sprintf("its previous %d bytes exceed the %d-byte undo budget", info.Size(), maxRestoreUndoBytes)
+		return rec, nil
+	}
+	f, oerr := root.Open(name)
+	if oerr != nil {
+		return restoreUndo{}, fmt.Errorf("open workspace file %s before restoring: %w", e.path, oerr)
+	}
+	data, rerr := io.ReadAll(f)
+	closeErr := f.Close()
+	if rerr != nil {
+		return restoreUndo{}, fmt.Errorf("read workspace file %s before restoring: %w", e.path, rerr)
+	}
+	if closeErr != nil {
+		return restoreUndo{}, fmt.Errorf("read workspace file %s before restoring: %w", e.path, closeErr)
+	}
+	*budget += len(data)
+	rec.content = data
+	rec.saved = true
+	return rec, nil
+}
+
+// undoRestore puts the destinations back in reverse order and returns the
+// restore's own error. A failure to undo is folded into the returned error,
+// naming what could not be put back, so the caller never reports a clean
+// failure over a half-restored workspace.
+func (m *Manager) undoRestore(root *os.Root, cause error, undo []restoreUndo) error {
+	var failed []string
+	for i := len(undo) - 1; i >= 0; i-- {
+		rec := undo[i]
+		if err := restoreUndoEntry(root, rec); err != nil {
+			failed = append(failed, rec.name)
+		}
+	}
+	if len(failed) == 0 {
+		return cause
+	}
+	return fmt.Errorf("%w (the partial restore could not be undone for: %s)", cause, strings.Join(failed, ", "))
+}
+
+// restoreUndoEntry puts one destination back the way captureRestoreUndo found
+// it.
+func restoreUndoEntry(root *os.Root, rec restoreUndo) error {
+	if !rec.saved {
+		// Only a destination that existed and could not be captured reaches
+		// here: an absent one is saved as "nothing was here", which the branch
+		// below puts back by removing what the restore left.
+		return fmt.Errorf("%s: %s", rec.name, rec.reason)
+	}
+	if !rec.existed {
+		if err := root.Remove(rec.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		removeCreatedDirs(root, rec.createdDirs)
+		return nil
+	}
+	if rec.link != "" {
+		if err := root.Remove(rec.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return root.Symlink(rec.link, rec.name)
+	}
+	if err := root.MkdirAll(parentDir(rec.name), 0o755); err != nil {
+		return err
+	}
+	f, err := root.OpenFile(rec.name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|openNoFollowFlag, rec.mode)
+	if err != nil {
+		return err
+	}
+	if _, werr := f.Write(rec.content); werr != nil {
+		f.Close()
+		return werr
+	}
+	if cerr := f.Close(); cerr != nil {
+		return cerr
+	}
+	return root.Chmod(rec.name, rec.mode)
 }
 
 // restorableGitMode reports whether a tree entry's mode names something restore
@@ -1098,6 +1363,14 @@ func restoreTreeEntry(ctx context.Context, m *Manager, loc *SnapshotLocation, ro
 		out, err := m.gitOutput(ctx, loc.GitDir, "cat-file", "blob", e.hash)
 		if err != nil {
 			return fmt.Errorf("read symlink %s from snapshot %s: %w", e.path, loc.Hash, err)
+		}
+		// The directory holding the link may itself be new: a tree that adds
+		// dir/link has no dir in the workspace yet, and Symlink fails with
+		// ENOENT rather than creating it. The regular-file branch below makes
+		// its parents the same way; without this, restoring such a tree failed
+		// outright.
+		if err := root.MkdirAll(parentDir(name), 0o755); err != nil {
+			return storeError(ReasonUnreadableFile, fmt.Errorf("create workspace directory for %s: %w", e.path, err))
 		}
 		if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return storeError(ReasonUnreadableFile, fmt.Errorf("clear workspace path %s: %w", e.path, err))
@@ -1169,6 +1442,36 @@ func parentDir(name string) string {
 		return name[:i]
 	}
 	return "."
+}
+
+// missingParentDirs names the directories leading to name that do not exist
+// yet, deepest first: exactly the ones restoreTreeEntry's MkdirAll will create.
+// An undo removes them again, so a rollback does not leave the workspace with
+// directories it did not have. Anything that is not a plain missing path — a
+// permission error, say — stops the walk, so the undo only ever removes what it
+// is sure it created.
+func missingParentDirs(root *os.Root, name string) []string {
+	var missing []string
+	for dir := parentDir(name); dir != "." && dir != ""; dir = parentDir(dir) {
+		if _, err := root.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		missing = append(missing, dir)
+	}
+	return missing
+}
+
+// removeCreatedDirs removes the directories a restore created, deepest first.
+// The first one that will not go — because something else now lives in it, or
+// it is already gone — ends the walk: its parents hold it, so they cannot be
+// removed either. Directories are cosmetic (git does not track empty ones), so
+// a failure here is not worth failing the undo over.
+func removeCreatedDirs(root *os.Root, dirs []string) {
+	for _, dir := range dirs {
+		if err := root.Remove(dir); err != nil {
+			return
+		}
+	}
 }
 
 // gitModeSymlink and gitModeExecutable are the two non-regular modes a snapshot

@@ -153,6 +153,11 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 			hasRealUsage *atomic.Bool
 		}
 		jobs := make([]scoutJob, 0, len(focuses))
+		// Parallel scouts report independently, so the roster row needs a
+		// running sum rather than the last reporter's figure:
+		// UpdateSwarmRoleTokens assigns, and three scouts writing their own
+		// spend to one row leaves it showing roughly a third of the phase.
+		var scoutTokens atomic.Int64
 		for _, focus := range focuses {
 			runner, err := o.NewRunner(agent.RoleRepoScout, ScopeReadOnly)
 			if err != nil {
@@ -164,6 +169,19 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 			runner.UsageObserver = func(usage schema.TokenUsage) {
 				hasRealUsage.Store(true)
 				meter.Observe(agent.RoleRepoScout, usage)
+				// Scouts spend real tokens too: publish them to the roster so
+				// the total and the scout row reflect the parallel phase
+				// instead of lagging behind an estimate computed later.
+				o.State.UpdateSwarmTokens(meter.Total(), o.MaxTotalTokens)
+				// The roster names this row "scouts", not the runner's
+				// "repo_scout" role, so the name is spelled out rather than
+				// derived: UpdateSwarmRoleTokens matches the row name exactly
+				// and silently does nothing when it does not match.
+				spent := usage.TotalTokens
+				if spent == 0 {
+					spent = usage.PromptTokens + usage.CompletionTokens
+				}
+				o.State.UpdateSwarmRoleTokens("scouts", int(scoutTokens.Add(int64(spent))))
 			}
 			jobs = append(jobs, scoutJob{
 				focus:        focus,
@@ -179,6 +197,21 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 			wg.Add(1)
 			go func(j scoutJob) {
 				defer wg.Done()
+				// One scout panicking (a provider, a tool adapter, a
+				// malformed response path) must not take down the whole
+				// run: convert it into a failed scout result, exactly as a
+				// returned error is handled, and let the other scouts and
+				// the remaining roles proceed.
+				defer func() {
+					if r := recover(); r != nil {
+						ts.AddFinding(Finding{Agent: "repo_scout", Area: j.focus.Area, Content: fmt.Sprintf("scout failed: panic: %v", r)})
+						atomic.AddInt32(&scoutErrors, 1)
+						o.State.Logger().Warn("repo scout panicked; recording a failed scout result",
+							"area", j.focus.Area, "panic", r)
+					}
+					n := atomic.AddInt32(&done, 1)
+					o.setRole(meter, "scouts", session.SwarmRoleActive, fmt.Sprintf("%d/%d", n, len(jobs)))
+				}()
 				task, err := j.runner.RunTask(ctx, j.prompt)
 				if err != nil {
 					ts.AddFinding(Finding{Agent: "repo_scout", Area: j.focus.Area, Content: "scout failed: " + err.Error()})
@@ -187,10 +220,14 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 					ts.AddFinding(Finding{Agent: "repo_scout", Area: j.focus.Area, Content: task.Summary})
 					if !j.hasRealUsage.Load() {
 						o.observe(meter, agent.RoleRepoScout, j.prompt, task.Summary)
+						// observe attributes the estimate to the runner's role
+						// name, which is not a roster row; add it to the scouts
+						// row's running sum so a mixed phase (some scouts
+						// reporting real usage, some estimated) still totals.
+						est := EstimateText(j.prompt) + EstimateText(task.Summary)
+						o.State.UpdateSwarmRoleTokens("scouts", int(scoutTokens.Add(int64(est))))
 					}
 				}
-				n := atomic.AddInt32(&done, 1)
-				o.setRole(meter, "scouts", session.SwarmRoleActive, fmt.Sprintf("%d/%d", n, len(jobs)))
 			}(job)
 		}
 		wg.Wait()
@@ -209,6 +246,7 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 	// 3. Implementer/tester loop. The implementer is the only writer; the
 	// tester gets the read + command registry scope.
 	rounds := o.maxRounds()
+	implRounds := 0
 	for round := 1; round <= rounds; round++ {
 		if o.overBudget(meter) {
 			break
@@ -221,6 +259,7 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 			o.announce("Swarm aborted: implementer failed.")
 			return err
 		}
+		implRounds++
 		if o.overBudget(meter) {
 			break
 		}
@@ -231,8 +270,16 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 		testPrompt := testerPrompt(ts)
 		testTask, err := o.runRole(ctx, meter, agent.RoleTester, ScopeTester, testPrompt)
 		if err != nil {
-			ts.AddFinding(Finding{Agent: "tester", Area: "tests", Content: "tester failed: " + err.Error()})
 			o.setRole(meter, "tester", session.SwarmRoleFailed, "")
+			if ctx.Err() != nil {
+				// The run was cancelled: the tester's error is the
+				// cancellation, not a test failure. Recording a synthetic
+				// finding and falling through would start the reviewer with
+				// a dead context and misreport the abort as a test result.
+				o.announce("Swarm aborted: run cancelled during testing.")
+				return ctx.Err()
+			}
+			ts.AddFinding(Finding{Agent: "tester", Area: "tests", Content: "tester failed: " + err.Error()})
 			break
 		}
 		if o.overBudget(meter) {
@@ -252,16 +299,33 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 	}
 
 	// 4. Reviewer (read-only). A reviewer failure is reported, not fatal:
-	// the implementer's work is already in the working tree.
-	o.setRole(meter, "reviewer", session.SwarmRoleActive, "")
-	reviewPrompt := reviewerPrompt(ts)
-	reviewTask, err := o.runRole(ctx, meter, agent.RoleReviewer, ScopeReadOnly, reviewPrompt)
-	if err != nil {
-		ts.SetFinalSummary("Reviewer failed: " + err.Error())
-		o.setRole(meter, "reviewer", session.SwarmRoleFailed, "")
+	// the implementer's work is already in the working tree. Starting it with
+	// no budget left, though, would bill another role past the ceiling, so it
+	// is skipped instead — the work is complete and tested by this point, so
+	// the run still finishes with its summary rather than reporting a failed
+	// run for a missing review. overBudget already treats a zero ceiling as
+	// unlimited.
+	if o.overBudget(meter) {
+		o.setRole(meter, "reviewer", session.SwarmRoleDone, "skipped (budget)")
+		o.announce("Swarm stopped before the reviewer: token budget exhausted.")
+		if implRounds == 0 {
+			// Nothing was implemented, so there is no completed work to
+			// report: finishing "Swarm complete" over an empty run would
+			// claim success for a task that never started.
+			return fmt.Errorf("swarm token budget exhausted before any implementation round: ~%d / %d tokens used", meter.Total(), o.MaxTotalTokens)
+		}
+		ts.SetFinalSummary(fmt.Sprintf("Reviewer skipped: the token budget was exhausted (~%d / %d tokens used).", meter.Total(), o.MaxTotalTokens))
 	} else {
-		ts.SetFinalSummary(reviewTask.Summary)
-		o.setRole(meter, "reviewer", session.SwarmRoleDone, "")
+		o.setRole(meter, "reviewer", session.SwarmRoleActive, "")
+		reviewPrompt := reviewerPrompt(ts)
+		reviewTask, err := o.runRole(ctx, meter, agent.RoleReviewer, ScopeReadOnly, reviewPrompt)
+		if err != nil {
+			ts.SetFinalSummary("Reviewer failed: " + err.Error())
+			o.setRole(meter, "reviewer", session.SwarmRoleFailed, "")
+		} else {
+			ts.SetFinalSummary(reviewTask.Summary)
+			o.setRole(meter, "reviewer", session.SwarmRoleDone, "")
+		}
 	}
 
 	summary := ts.Render()
@@ -352,6 +416,17 @@ func roleStatus(p session.SwarmProgress, name string) session.SwarmRoleStatus {
 
 // parseTestFailures extracts the TEST_FAILURES_JSON: [...] block from
 // the tester's output. Returns nil on parse error or empty input.
+//
+// Two payload shapes are accepted, because a model reliably emits one or the
+// other and a strict parser silently drops the failures of the other:
+//
+//	[{"test": "TestFoo", "file": "a.go", "line": 12, "message": "boom"}]
+//	["TestFoo", "TestBar"]
+//
+// A bare string is mapped onto the structured form's test name, which is the
+// field the implementer needs to run the failing test again. testerPrompt
+// documents the structured shape as the contract; the string slice stays
+// accepted so a terser answer is not thrown away.
 func parseTestFailures(s string) []TestFailure {
 	idx := strings.Index(s, "TEST_FAILURES_JSON:")
 	if idx < 0 {
@@ -367,10 +442,18 @@ func parseTestFailures(s string) []TestFailure {
 		return nil
 	}
 	var failures []TestFailure
-	if err := json.Unmarshal([]byte(payload), &failures); err != nil {
-		return nil
+	if err := json.Unmarshal([]byte(payload), &failures); err == nil {
+		return failures
 	}
-	return failures
+	var names []string
+	if err := json.Unmarshal([]byte(payload), &names); err == nil {
+		out := make([]TestFailure, 0, len(names))
+		for _, name := range names {
+			out = append(out, TestFailure{Test: name})
+		}
+		return out
+	}
+	return nil
 }
 
 // planLines splits the planner's final answer into trimmed non-empty lines.

@@ -71,7 +71,8 @@ class MarshalAccessModel extends ChangeNotifier {
   final Future<MarshalAccessView> Function() read;
 
   /// PUT /api/marshal/access/default.
-  final Future<MarshalAccessView> Function(MarshalAccessDefaultWrite) write;
+  final Future<MarshalAccessView> Function(PutMarshalAccessDefaultRequest)
+  write;
 
   MarshalAccessView? _view;
   String? _failure;
@@ -180,6 +181,9 @@ class MarshalAccessModel extends ChangeNotifier {
         approvalAuthority: authorityValue,
         operate: base.operate,
         operateAuthority: base.operateAuthority,
+        merge: base.merge,
+        mergeAuthority: base.mergeAuthority,
+        mergeStanding: base.mergeStanding,
       ),
     );
   }
@@ -213,7 +217,7 @@ class MarshalAccessModel extends ChangeNotifier {
     try {
       _apply(
         await write(
-          MarshalAccessDefaultWrite(
+          PutMarshalAccessDefaultRequest(
             projectID: projectId,
             access: access,
             version: current.default_.version,
@@ -294,6 +298,9 @@ class MarshalAccessModel extends ChangeNotifier {
     approvalAuthority: base.approvalAuthority,
     operate: field == 'operate' ? value : base.operate,
     operateAuthority: base.operateAuthority,
+    merge: base.merge,
+    mergeAuthority: base.mergeAuthority,
+    mergeStanding: base.mergeStanding,
   );
 }
 
@@ -332,4 +339,7 @@ MarshalFactoryAccess _resolved(MarshalFactoryAccess stored) =>
       approvalAuthority: stored.approvalAuthority ?? 'none',
       operate: stored.operate ?? false,
       operateAuthority: stored.operateAuthority ?? 'none',
+      merge: stored.merge ?? false,
+      mergeAuthority: stored.mergeAuthority ?? 'none',
+      mergeStanding: stored.mergeStanding,
     );

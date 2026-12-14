@@ -1,4 +1,4 @@
-# Trusted roots for a path that does not exist yet
+# Trusted roots for a path that does not exist yet, and the other Mac-only test failures
 
 **Goal**: a new project's root that does not exist yet is accepted when it would sit under a trusted root, even when that trusted root is reached through a symlink.
 
@@ -26,6 +26,15 @@ This is why six tests in `web/bridge/newproject_test.go` fail on a Mac (for exam
 ## Task 2: the Mac-only failures pass
 
 - [ ] Run `go test ./web/bridge -run 'TestABlankProject|TestAClone|TestAFailedClone|TestANewProject|TestAnExistingFolder|TestARootBeingMade'` on macOS with the default `TMPDIR` and confirm they pass. If any still fails, find out why and fix it in this plan only if the cause is the same trusted-root check.
+
+## Task 3: a socket test that fits macOS's path limit
+
+**Files**: `cmd/marshal/main_test.go`, near the test's listen call.
+
+`TestTheCommandResolvesOverARealSocket` fails on main on macOS before it tests anything. It binds a unix socket under the test's temporary home, and that path is longer than macOS's 104-byte limit for socket paths, so the bind fails with "invalid argument".
+
+- [ ] Bind the test's socket in a short directory the test creates and removes, in the same way other socket tests in the repository already keep their paths short. Search for an existing helper before writing one. Point the code under test at that socket through whatever override it already accepts.
+- [ ] Confirm the test passes on macOS with the default `TMPDIR` and on Linux.
 
 ## Verify
 

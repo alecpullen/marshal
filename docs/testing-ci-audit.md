@@ -369,10 +369,11 @@ Both fixes above are in this measurement section's own terms: a test that assert
 
 The serial group is unchanged by this run: both failures were in the parallel
 phase, so the second phase never started, and neither failing package is a
-candidate for it on this evidence. Serializing `internal/app/tui` would cost
-about two minutes of every run and could still miss a cause that lives inside
-the package's own scheduling — that trade needs a person's decision, so it is
-recorded here rather than taken.
+candidate for it on this evidence. Serializing `internal/app/tui` would cost the
+package's own duration on every run — 38 s in the pinned local run, 192 s on the
+first hosted one — and could still miss a cause that lives inside the package's
+own scheduling. That trade needs a person's decision, so it is recorded here
+rather than taken.
 
 
 ## Performance and security

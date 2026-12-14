@@ -165,7 +165,15 @@ class AccessModel extends SectionModel<AccessRow> {
     final client = _client;
     if (client == null) return _rows();
     _links = await client.statusLinks();
-    _identity = await client.identity();
+    // Who you are is a nicety the section can lose: a daemon older than the
+    // route answers 404, and Access still lists the links it always did
+    // (who-did-what D2). A read that fails for any other reason is not
+    // swallowed here — only this one line's absence is.
+    try {
+      _identity = await client.identity();
+    } on Object {
+      _identity = null;
+    }
     return _rows();
   }
 

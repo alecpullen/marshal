@@ -295,8 +295,10 @@ func TestFactoryBaseAdvanceKeepsForeignChangesAConflict(t *testing.T) {
 	}
 }
 
-// TestFactoryBaseAdvanceCandidateSkipsAStack keeps a stacked item on its own
-// rules: its base is a branch its needs move, which the stack explains.
+// TestFactoryBaseAdvanceCandidateSkipsAStack keeps an item stacked on a branch
+// its needs move on its own rules: its base is a branch the journal moves,
+// which the stack explains. An item stacked on the target is an unstacked
+// item's equal, because its base is the target and the target moves.
 func TestFactoryBaseAdvanceCandidateSkipsAStack(t *testing.T) {
 	d := newRepairDriver(t)
 	obs := advancedObservation(d, "main-tip")
@@ -304,8 +306,14 @@ func TestFactoryBaseAdvanceCandidateSkipsAStack(t *testing.T) {
 		t.Fatal("an unstacked pull request moved only in its base is not a candidate")
 	}
 	d.i.Stack = &FactoryStack{Kind: factoryStackTarget, BaseBranch: "main"}
-	if _, ok := factoryBaseAdvanceCandidate(d.i, *obs.PR, obs.RemoteHead); ok {
-		t.Fatal("a stacked item was offered the target-advance rule")
+	if _, ok := factoryBaseAdvanceCandidate(d.i, *obs.PR, obs.RemoteHead); !ok {
+		t.Fatal("an item stacked on the target was refused the target-advance rule")
+	}
+	for _, kind := range []string{factoryStackNeed, factoryStackIntegration} {
+		d.i.Stack = &FactoryStack{Kind: kind, BaseBranch: "marshal/factory/need"}
+		if _, ok := factoryBaseAdvanceCandidate(d.i, *obs.PR, obs.RemoteHead); ok {
+			t.Fatalf("an item stacked on a %s branch was offered the target-advance rule", kind)
+		}
 	}
 }
 

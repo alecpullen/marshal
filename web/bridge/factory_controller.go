@@ -489,7 +489,7 @@ func factoryRepairBaseUnrecorded(i FactoryItem, recorded, observed FactoryPR) bo
 // (factoryStackExplainsBase), and a pull request somebody else pushed to,
 // retargeted or closed never qualifies.
 func factoryBaseAdvanceCandidate(i FactoryItem, observed FactoryPR, remoteHead string) (string, bool) {
-	if i.Stack != nil || len(i.PRs) == 0 || !factoryPRMatches(i, observed) || observed.State != "open" {
+	if !factoryStandsOnTarget(i) || len(i.PRs) == 0 || !factoryPRMatches(i, observed) || observed.State != "open" {
 		return "", false
 	}
 	recorded := i.PRs[len(i.PRs)-1]
@@ -534,15 +534,33 @@ func factoryPRBaseAdvanced(i FactoryItem, o FactoryObservation) bool {
 // recorded for the pull request when it opened or linked it is what the forge
 // keeps reporting, and an observation that names any other commit already stops
 // the item before it reaches the ready step (the moved check in
-// advanceFactory). A stacked item keeps its own rule (factoryStackExplainsBase).
+// advanceFactory). An item stacked on a branch its needs move keeps its own rule
+// (factoryStackExplainsBase); one stacked on the target is read as an unstacked
+// item is (factoryStandsOnTarget).
 func factoryRoundPRBase(i FactoryItem, r FactoryRound) string {
 	if len(i.PRs) > 0 {
 		recorded := i.PRs[len(i.PRs)-1].BaseSHA
-		if factoryRoundMovedOffBase(i, r) || i.Stack == nil && recorded != "" {
+		if factoryRoundMovedOffBase(i, r) || factoryStandsOnTarget(i) && recorded != "" {
 			return recorded
 		}
 	}
 	return r.BaseSHA
+}
+
+// factoryStandsOnTarget reports whether the item's pull request is made against
+// the target branch itself: an item with no stack, and an item whose stack is
+// the target because every need it was built on has merged. Both are in the same
+// position, and a forge reports the same thing for both: the target's tip as it
+// stood when the pull request was last synchronised, which moves whenever the
+// factory merges something else. A stack onto a need's branch or an integration
+// branch is a base the journal moves itself, and keeps its own rule
+// (factoryStackExplainsBase).
+//
+// An item that had needs is in the second case for the rest of its life, and
+// the factory builds a great many of those, so a rule that read only the first
+// would stop them on every move of the target after review.
+func factoryStandsOnTarget(i FactoryItem) bool {
+	return i.Stack == nil || i.Stack.Kind == factoryStackTarget
 }
 
 // factoryRoundMovedOffBase reports whether round r stands on a commit other
@@ -1653,6 +1671,18 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			return i, nil, nil
 		}
 		if !factoryReadyEvidence(i, observed) {
+			// A pull request whose base only advanced is not a revision changed
+			// after review, and it never reaches this conflict: the observe step
+			// records the advanced base (pr_base_advanced) and the ready step
+			// reads it back (factoryRoundPRBase), for an item stacked on the
+			// target as for an unstacked one (factoryStandsOnTarget). Recording
+			// it and going on, rather than bringing the branch up to date and
+			// running the checks again, is what the completion path decided in
+			// #411: CI is verified on the reviewed head, and the forge enforces
+			// base freshness when the merge is made, so a base that moved after
+			// review is not this step's to refuse. What still conflicts here is
+			// a changed head, another pull request, a retarget, and a base the
+			// bridge's git did not prove descends from the recorded one.
 			if observed.PR != nil && len(i.Rounds) > 0 && (!factoryPRMatches(i, *observed.PR) || observed.PR.HeadSHA != i.Rounds[len(i.Rounds)-1].HeadSHA || observed.PR.BaseSHA != factoryRoundPRBase(i, i.Rounds[len(i.Rounds)-1])) {
 				factoryDecision(&i, "conflict", "PR revision changed after review", now)
 			} else {

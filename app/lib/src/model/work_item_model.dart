@@ -510,6 +510,12 @@ String roleWords(String role) => switch (role) {
   _ => role.isEmpty ? 'A worker' : 'The ${role.toLowerCase()}',
 };
 
+/// Whether the bridge offers to stop the item's worker and record it stopped:
+/// it names `stop_worker` among the actions the item admits now, which it does
+/// only while a runtime is live for one of the item's workers.
+bool offersStopWorker(FactoryItemStatus? status) =>
+    status?.actions?.contains('stop_worker') ?? false;
+
 /// The last worker's agent id, or "": what an attestation names, because the
 /// worker that was running is the one a person says has stopped.
 String workerIDOf(FactoryItem item) =>
@@ -772,6 +778,12 @@ const retryLabel = 'Retry';
 const checkAgainLabel = 'Check again';
 const continueLabel = 'Continue';
 const workerStoppedLabel = 'The worker has stopped';
+
+/// The answer an unknown outcome offers in place of [workerStoppedLabel] while
+/// the bridge says a worker's runtime is still live: the attestation would be
+/// refused for it, and the factory is what stops a worker it owns
+/// (`web/bridge/factory_stop_worker.go`).
+const stopWorkerLabel = 'Stop the worker and confirm';
 const failedAskTitle = 'The work stopped';
 const recoveryAskTitle = 'What happened is not known';
 const deliveryAskTitle = 'A change waits for a delivery choice';
@@ -1092,9 +1104,18 @@ List<Ask> asksOf(
         actions: switch (decision.kind) {
           // The outcome is not known, so the person either reads it again or
           // attests the worker stopped and the next attempt may start.
+          //
+          // While a worker's runtime is still live the attestation is refused,
+          // so the card offers the one the bridge admits instead: the factory
+          // stops the runtime and then records it (stop_worker). Either way
+          // the two are never offered together.
           'recovery' => [
             const AskAction(checkAgainLabel, primary: true),
-            if (stopped.isNotEmpty) const AskAction(workerStoppedLabel),
+            if (stopped.isNotEmpty)
+              if (offersStopWorker(status))
+                const AskAction(stopWorkerLabel)
+              else
+                const AskAction(workerStoppedLabel),
           ],
           // The completion merged the delivery pull request, and the person
           // says what the continued run does next (web/bridge/

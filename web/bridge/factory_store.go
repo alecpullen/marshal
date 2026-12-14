@@ -19,12 +19,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 const (
 	factoryRequestLimit = 2 << 20
 	factoryImportLimit  = 1 << 20
 	factoryRecordLimit  = 16 << 20
+	// factoryLivePendingLimit is how many distinct items may be coalesced
+	// before the live change sink asks readers to reconcile instead.
+	factoryLivePendingLimit = 256
 )
 
 var (
@@ -137,6 +142,13 @@ type FactoryStore struct {
 	seq         uint64
 	unavailable bool
 	closed      bool
+	// liveWake and livePending carry committed changes to the host's fleet
+	// stream. Both are installed only when a sink attaches; liveDone closes
+	// when the one drain goroutine exits.
+	liveWake    chan struct{}
+	livePending map[string]uint64
+	liveResync  bool
+	liveDone    chan struct{}
 	// size is the journal's length after the last append that was written and
 	// synced, or after replay: the only length the in-memory state describes.
 	size int64
@@ -162,6 +174,71 @@ type FactoryStore struct {
 	// compactFloor overrides the 64 MiB size below which compaction is not
 	// worth it, for a test that cannot write a journal that large.
 	compactFloor int64
+}
+
+// attachLiveSink installs the one live-change sink a store serves. Repeated
+// registration is ignored, so a store never starts a second drain.
+func (s *FactoryStore) attachLiveSink(sink func(any)) {
+	if sink == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.liveWake != nil {
+		return
+	}
+	wake := make(chan struct{}, 1)
+	done := make(chan struct{})
+	s.liveWake = wake
+	s.livePending = make(map[string]uint64)
+	s.liveResync = false
+	s.liveDone = done
+	go s.drainLive(sink, wake, done)
+}
+
+// enqueueLive records one committed change. The caller holds s.mu and has
+// already installed the record and the request index entry.
+func (s *FactoryStore) enqueueLive(id string, version uint64) {
+	if s.liveWake == nil || s.closed || s.liveResync {
+		return
+	}
+	if _, ok := s.livePending[id]; !ok && len(s.livePending) >= factoryLivePendingLimit {
+		s.livePending = make(map[string]uint64)
+		s.liveResync = true
+	} else if previous, ok := s.livePending[id]; !ok || version > previous {
+		s.livePending[id] = version
+	}
+	select {
+	case s.liveWake <- struct{}{}:
+	default:
+	}
+}
+
+// drainLive publishes what the journal committed. It swaps the pending set
+// under the store lock and calls the sink only after unlocking, so a slow
+// reader can never stall a write. Closing the wake channel terminates it.
+func (s *FactoryStore) drainLive(sink func(any), wake <-chan struct{}, done chan struct{}) {
+	defer close(done)
+	for range wake {
+		s.mu.Lock()
+		pending := s.livePending
+		resync := s.liveResync
+		s.livePending = make(map[string]uint64)
+		s.liveResync = false
+		s.mu.Unlock()
+		if resync {
+			sink(contract.FactoryItemDelta{Kind: contract.DeltaFactoryItem, Resync: true})
+			continue
+		}
+		ids := make([]string, 0, len(pending))
+		for id := range pending {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			sink(contract.FactoryItemDelta{Kind: contract.DeltaFactoryItem, ItemID: id, Version: pending[id]})
+		}
+	}
 }
 
 // factoryReplayPhase is how far replay has moved through a compacted journal's
@@ -1116,6 +1193,9 @@ func (s *FactoryStore) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.liveWake != nil {
+		close(s.liveWake)
+	}
 	var e error
 	if s.file != nil {
 		e = s.file.Close()
@@ -2152,5 +2232,6 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	s.seq = p.Sequence
 	s.items[i.ID] = factoryCopy(i)
 	s.requests[request] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: at, Length: int64(len(line))}
+	s.enqueueLive(i.ID, i.Version)
 	return factoryCopy(i), nil
 }

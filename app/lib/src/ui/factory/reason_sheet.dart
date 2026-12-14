@@ -17,7 +17,7 @@ class ReasonSheet extends StatefulWidget {
     required this.intro,
     required this.hint,
     required this.primary,
-    required this.required,
+    this.required,
     this.detail,
     this.reason = '',
   });
@@ -31,8 +31,13 @@ class ReasonSheet extends StatefulWidget {
   /// The one primary action's label.
   final String primary;
 
-  /// Why the primary is drawn disabled while there are no words.
-  final String required;
+  /// Why the primary is drawn disabled while there are no words, or null when
+  /// the reason is optional.
+  ///
+  /// A discard takes a reason it does not need (factory-authoring 1 §4.3), so
+  /// the same shape answers an empty one rather than refusing it: the primary
+  /// is never disabled and an empty reason is sent.
+  final String? required;
 
   /// What the command leaves as it is, when one line cannot carry it.
   final String? detail;
@@ -58,7 +63,9 @@ class _ReasonSheetState extends State<ReasonSheet> {
   String get _words => _reason.text.trim();
 
   void _send() {
-    if (_words.isEmpty) return;
+    // A required reason cannot be sent empty; an optional one is sent as the
+    // empty string, which is what "no reason given" travels as.
+    if (_words.isEmpty && widget.required != null) return;
     Navigator.maybePop(context, _words);
   }
 
@@ -98,9 +105,14 @@ class _ReasonSheetState extends State<ReasonSheet> {
   }
 
   /// The one primary action: drawn disabled, with its reason, until there are
-  /// words to send (§7, §9).
+  /// words to send (§7, §9). An optional reason is never disabled.
   Widget _primary(bool ready) {
-    final button = Btn.primary(widget.primary, onTap: ready ? _send : null);
-    return ready ? button : Tip(message: widget.required, child: button);
+    final why = widget.required;
+    final button = Btn.primary(
+      widget.primary,
+      onTap: why == null || ready ? _send : null,
+    );
+    if (why == null || ready) return button;
+    return Tip(message: why, child: button);
   }
 }

@@ -9,8 +9,36 @@ import 'agents_tab.dart';
 import 'item_asks.dart';
 import 'checks_tab.dart';
 import 'plan_tab.dart';
+import 'reason_sheet.dart';
 import 'recovery_form.dart';
 import 'pulls_tab.dart';
+
+/// The action that ends a draft before it was ever approved
+/// (factory-authoring 1 §4.3). It is destructive and cannot be undone, so it
+/// is drawn beside the approval and confirmed in a sheet.
+const discardDraftLabel = 'Discard draft';
+
+/// What the discard sheet says sending it does: one line, because the sheet's
+/// reason field and its detail carry the rest.
+const discardDraftIntro =
+    'Discard this draft? It leaves the Floor and the queue, and cannot be '
+    'undone.';
+
+/// The discard sheet's reason field: a discard takes a note it does not need.
+const discardDraftReasonHint = 'Why (optional)';
+
+/// Why a discard is drawn disabled: one of the drafts that needs this one is
+/// not itself a draft, so it cannot be thrown away in the same request.
+const discardBlockedWords =
+    'A draft that is not a draft needs this one; drop its need first';
+
+/// What the action's tooltip says: what pressing it opens, not what it does,
+/// because the sheet is where the consequence is spelled out.
+const discardDraftTip = 'Discard this draft, and the drafts that need it';
+
+/// One item that names a draft being discarded in its edges, as the sheet lists
+/// it: whether it is a draft decides whether it can go in the same request.
+typedef DiscardDependent = ({String id, String title, bool isDraft});
 
 /// A work item's thread (F6 decisions 4–6): its stage, what it waits on, the
 /// pull request it reached, its activity, and its five inspector tabs.
@@ -52,6 +80,8 @@ class WorkItemScreen extends StatefulWidget {
     this.onMergeAndComplete,
     this.onReopen,
     this.onStop,
+    this.onDiscard,
+    this.dependents = const [],
     this.onDropNeed,
     this.onOpenItem,
     this.onOpenWorker,
@@ -126,6 +156,16 @@ class WorkItemScreen extends StatefulWidget {
 
   /// Stops the work, after the confirmation the header's menu opens.
   final Future<void> Function()? onStop;
+
+  /// Discards drafts: this item alone, or the whole chain of drafts that need
+  /// it, in one all-or-nothing request (factory-authoring 1 §4.3). Null leaves
+  /// the action off, which is what every item that is not a draft gets.
+  final Future<void> Function(List<String> ids, String reason)? onDiscard;
+
+  /// The live items that name this one in their edges, as the discard sheet
+  /// lists them: the drafts go with it, and anything else disables the discard
+  /// until its need is dropped ([liveDependentsOf] answers it from the store).
+  final List<DiscardDependent> dependents;
 
   /// Drops one of the item's needs: what a failed need, a base the needs no
   /// longer share, or a pull request the forge cannot move is answered with
@@ -234,10 +274,47 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     if (state != null && state != StateKind.stale) {
       return PageBody(title: item.title, children: [_stateMessage(state)]);
     }
+    // A discarded draft is readable by its id for ever, but it is over: the
+    // page says when and by whom, keeps the plan and the spec as they were,
+    // and offers nothing to press (factory-authoring 1 D4).
+    if (item.state == 'discarded') {
+      final discard = item.discarded;
+      return PageBody(
+        title: item.title,
+        subtitle: 'Discarded',
+        children: [
+          if (discard != null) ...[
+            Notice(text: _discardedLine(discard)),
+            if (discard.reason.isNotEmpty) ...[
+              const SizedBox(height: Space.s8),
+              Text(discard.reason, style: Ember.of(context).body),
+            ],
+          ],
+          const SizedBox(height: Space.s16),
+          Tabs(
+            tabs: [for (final label in _tabs) TabItem(label)],
+            index: _tab,
+            onChanged: (index) => setState(() => _tab = index),
+          ),
+          const SizedBox(height: Space.s12),
+          _tabContent(context),
+        ],
+      );
+    }
     return PageBody(
       title: item.title,
       subtitle: item.stageWords,
       actions: [
+        // A draft that was never approved is the one item a discard ends
+        // (factory-authoring 1 D1), so the action appears on no other state.
+        if (widget.onDiscard != null && item.state == 'draft')
+          Tip(
+            message: discardDraftTip,
+            child: Btn(
+              discardDraftLabel,
+              onTap: () => _confirmDiscard(context),
+            ),
+          ),
         if (widget.onSetEdges != null)
           Btn('Set needs', icon: Glyphs.arrow_branch, onTap: widget.onSetEdges),
         if (widget.onStop != null)
@@ -467,6 +544,67 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     );
     if (stop != true) return;
     await widget.onStop?.call();
+  }
+
+  /// Discards a draft after confirming it, together with the drafts that need
+  /// it (factory-authoring 1 §4.3).
+  ///
+  /// The set is this item plus every dependent that is itself a draft, so a
+  /// chain goes in one all-or-nothing request (spec 1 D3). A dependent that is
+  /// not a draft cannot travel with it: the sheet names it, and the primary is
+  /// disabled with that reason, because an item left pointing at a discarded
+  /// draft fails the moment it is approved (D2).
+  Future<void> _confirmDiscard(BuildContext context) async {
+    final drafts = [
+      for (final each in widget.dependents)
+        if (each.isDraft) each,
+    ];
+    final blocked = [
+      for (final each in widget.dependents)
+        if (!each.isDraft) each,
+    ];
+    final ids = [widget.item.id, for (final each in drafts) each.id];
+    final many = ids.length > 1;
+    final reason = await Sheet.show<String>(
+      context,
+      Sheet(
+        title: many ? 'Discard ${ids.length} drafts?' : 'Discard this draft?',
+        child: ReasonSheet(
+          intro: discardDraftIntro,
+          hint: discardDraftReasonHint,
+          primary: many ? 'Discard ${ids.length} drafts' : discardDraftLabel,
+          required: blocked.isEmpty ? null : discardBlockedWords,
+          detail: _discardDetail(drafts, blocked),
+        ),
+      ),
+    );
+    // null is the sheet being closed; '' is a discard with no note, which is
+    // allowed because the reason is optional.
+    if (reason == null) return;
+    await widget.onDiscard?.call(ids, reason);
+  }
+
+  /// What the discard sheet lists under its field: the drafts that go with this
+  /// one, and anything that stops them going together.
+  static String? _discardDetail(
+    List<DiscardDependent> drafts,
+    List<DiscardDependent> blocked,
+  ) {
+    final lines = [
+      for (final each in drafts) 'Also discards ${each.title}',
+      for (final each in blocked)
+        '${each.title} is not a draft; drop its need first',
+    ];
+    return lines.isEmpty ? null : lines.join('\n');
+  }
+
+  /// The line a discarded item's page leads with (factory-authoring 1 D4). The
+  /// person's note is drawn under it rather than as a second line of the same
+  /// notice, which the kit keeps behind a toggle.
+  static String _discardedLine(FactoryDiscard discard) {
+    final at = discard.at;
+    final when = at == null ? '' : ' on ${exactTimeLabel(at)}';
+    return 'Discarded$when by ${discard.who}';
   }
 
   Widget _stateMessage(StateKind state) {

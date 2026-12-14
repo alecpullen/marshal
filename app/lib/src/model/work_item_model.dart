@@ -2061,6 +2061,40 @@ bool isNeedDecision(String kind) =>
     kind == 'need_conflict' ||
     kind == 'retarget_unavailable';
 
+/// What ended an item as a discarded draft: when, by whom, and the note the
+/// person left when they gave one.
+///
+/// The bridge journals a `discarded` event whose message is the reason, or its
+/// own "draft discarded" when none was given (factory-authoring 1 D1), so the
+/// two are told apart here rather than shown as the person's words.
+@immutable
+class FactoryDiscard {
+  const FactoryDiscard({this.at, required this.who, required this.reason});
+
+  final DateTime? at;
+
+  /// Who discarded it, in the words the activity list uses.
+  final String who;
+
+  /// The person's note, or '' when they gave none.
+  final String reason;
+}
+
+/// The discard that ended [item], or null when it never was one.
+FactoryDiscard? _discardedOf(FactoryItem item) {
+  for (final event in item.history.reversed) {
+    if (event.kind != 'discarded') continue;
+    final message = event.message.trim();
+    return FactoryDiscard(
+      at: DateTime.tryParse(event.at),
+      who: whoActed(item, event),
+      // The bridge's own fill-in is not the person's note.
+      reason: message == 'draft discarded' ? '' : message,
+    );
+  }
+  return null;
+}
+
 /// A work item as its screen draws it: everything the thread needs, read from
 /// the wire once here.
 ///
@@ -2106,11 +2140,17 @@ class WorkItemView {
     this.stack,
     this.targetBranch = '',
     this.conflict,
+    this.discarded,
   });
 
   /// The conflict with the base the factory found and has not finished
   /// answering, or null: repairing when the factory is resolving it itself.
   final ConflictView? conflict;
+
+  /// What ended this item as a discarded draft, or null when it never was one.
+  /// The page a link opens reads it: "Discarded on {date} by {who}", with the
+  /// person's note under it (factory-authoring 1 §D4).
+  final FactoryDiscard? discarded;
 
   /// Reads [item] as [host]'s screen draws it.
   ///
@@ -2141,6 +2181,7 @@ class WorkItemView {
       host: host,
       id: item.id,
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
+      discarded: _discardedOf(item),
       title: item.title.trim().isEmpty ? item.id : item.title.trim(),
       state: item.state,
       stage: stageOf(item),

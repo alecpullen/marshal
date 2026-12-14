@@ -814,6 +814,11 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	var b strings.Builder
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\n", effect.ID, item.Title, a.Plan)
 	b.WriteString(factorySourcePrompt("Plan", a.PlanFrom))
+	// A review is built from the approved plan, the spec, the round's base and
+	// head, the reviewer's instructions and this approval's earlier findings —
+	// and from nothing the checks produce. No CI state, check name or log tail
+	// reaches it (design C3, finding 3), which is what lets the factory start a
+	// reviewer on the pushed head while those checks are still running.
 	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
 	b.WriteString(factorySourcePrompt("Spec", a.SpecFrom))
 	if effect.Kind == "review" {

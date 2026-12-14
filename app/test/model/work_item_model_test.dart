@@ -1319,6 +1319,77 @@ void main() {
       },
     );
 
+    test('a reviewer reading a head whose checks still run says both', () {
+      final running = factoryItem(
+        state: 'reviewing',
+        rounds: [
+          factoryRound(
+            number: 1,
+            ci: factoryCI(
+              checks: [
+                factoryCheck(name: 'test'),
+                factoryCheck(
+                  name: 'build',
+                  status: 'in_progress',
+                  conclusion: '',
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+      expect(stageOf(running), Stage.review);
+      expect(checksRunBesideReview(running), isTrue);
+      expect(
+        WorkItemView.of('local', running).stageWords,
+        'Reviewing · checks running',
+      );
+      expect(
+        threadOfItem('local', running).headline,
+        'Reviewing · checks running',
+      );
+
+      // Every check of the head finished: the item is only reviewing.
+      final finished = factoryItem(
+        state: 'reviewing',
+        rounds: [
+          factoryRound(number: 1, ci: factoryCI(checks: [factoryCheck()])),
+        ],
+      );
+      expect(checksRunBesideReview(finished), isFalse);
+      expect(WorkItemView.of('local', finished).stageWords, 'Reviewing');
+
+      // A round with no CI evidence says nothing about checks, and neither does
+      // a state that is not reviewing.
+      expect(
+        checksRunBesideReview(
+          factoryItem(state: 'reviewing', rounds: [factoryRound()]),
+        ),
+        isFalse,
+      );
+      expect(
+        checksRunBesideReview(
+          factoryItem(
+            state: 'checking',
+            rounds: [
+              factoryRound(
+                ci: factoryCI(
+                  checks: [
+                    factoryCheck(
+                      name: 'build',
+                      status: 'in_progress',
+                      conclusion: '',
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        isFalse,
+      );
+    });
+
     test('an interrupted item keeps the Checks stage when it was recorded', () {
       expect(
         stageOf(factoryItem(state: 'needs_input', stage: 'checks')),

@@ -50,8 +50,14 @@ func TestFactoryBaseAdvancedAlongTheTargetIsRecorded(t *testing.T) {
 	if got.BaseSHA != "base" || got.Rounds[0].BaseSHA != "base" {
 		t.Fatalf("the item's base %q and round base %q moved; only the PR's base may", got.BaseSHA, got.Rounds[0].BaseSHA)
 	}
-	if e != nil || got.State != "checking" {
-		t.Fatalf("the item did not go on waiting for its checks: effect=%+v state=%s", e, got.State)
+	// The item carries on: the recorded base is kept, and the round's reviewer
+	// starts on the head the item published, beside the checks rather than after
+	// them (design C3, decision 1).
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("the item did not carry on into a review of its head: effect=%+v state=%s", e, got.State)
+	}
+	if e.ExpectedHead != "head" {
+		t.Fatalf("the reviewer was started on %q, want the head the round published", e.ExpectedHead)
 	}
 
 	// The next read reports the same base, which is now the record: nothing is
@@ -222,13 +228,22 @@ func TestFactoryRetryRecoversAnItemStoppedOnAnAdvancedBase(t *testing.T) {
 	if got.PRs[0].BaseSHA != "main-tip" || !factoryHistoryHas(got, "pr_base_advanced") {
 		t.Fatalf("the advanced base was not recorded after the retry: %+v", got.PRs[0])
 	}
-	if e != nil || got.State != "checking" {
-		t.Fatalf("the retried item does not wait for its checks: effect=%+v state=%s", e, got.State)
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("the retried item did not carry on into a review of its head: effect=%+v state=%s", e, got.State)
 	}
+	if e.ExpectedHead != "merged-main-head" {
+		t.Fatalf("the reviewer was started on %q, want the head the retry published", e.ExpectedHead)
+	}
+	// The reviewer is already reading that head when the checks pass: the item
+	// waits for the review, and nothing stops it (design C3, decision 2).
 	d.i = got
 	passed := d.observe("clean", "main-tip", "")
 	passed.CI = passedCI("merged-main-head")
-	d.step("spawn", passed)
+	again, next, err := AdvanceFactory(d.i, passed, d.now)
+	if err != nil || next != nil || again.Decision != nil {
+		t.Fatalf("the checks passing beside the review: effect=%+v decision=%+v err=%v", next, again.Decision, err)
+	}
+	d.i = again
 	d.noDecision()
 }
 

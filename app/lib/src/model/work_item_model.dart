@@ -259,7 +259,10 @@ String _headline(FactoryItem item, bool held) {
     'implementing' || 'repairing' => 'Implementing',
     'checking' =>
       checksWaitIsLong(item) ? checksWaitLongWords : stageWordsOfChecks,
-    'reviewing' => 'Reviewing',
+    // The reviewer starts when the factory pushes, so its checks can still be
+    // running: the item says both rather than one (design C3, decision 5).
+    'reviewing' =>
+      checksRunBesideReview(item) ? reviewingWithChecksWords : 'Reviewing',
     'ready' => 'Ready for review',
     'stopped' => 'Stopped',
     'closed' => 'Closed',
@@ -1574,6 +1577,35 @@ enum WorkItemCheckState { passed, failed, running, pending }
 /// words: the item is waiting on CI, not being reviewed.
 const stageWordsOfChecks = 'Waiting for checks';
 
+/// What a reviewing item is called when the forge is still running the checks
+/// of the head being reviewed (design C3, decision 5): the reviewer starts when
+/// the factory pushes, so the two run beside each other and the item says both.
+const reviewingWithChecksWords = 'Reviewing · checks running';
+
+/// Whether the item's reviewer is reading the head while the forge still runs
+/// that head's checks (design C3, decision 5). The round's CI evidence is what
+/// the factory recorded when it started the reviewer, so a round with no
+/// evidence at all says nothing about checks rather than claiming they run.
+bool checksRunBesideReview(FactoryItem item) {
+  if (item.state != 'reviewing' || item.rounds.isEmpty) return false;
+  final checks = item.rounds.last.ci?.checks;
+  if (checks == null) return false;
+  return checksRunBesideReviewOf(item.state, checks.map(checkStateOf));
+}
+
+/// [checksRunBesideReview] over states already classified, which is how the
+/// work item's view reads them: it keeps the classified checks, not the wire.
+bool checksRunBesideReviewOf(
+  String state,
+  Iterable<WorkItemCheckState> checks,
+) =>
+    state == 'reviewing' &&
+    checks.any(
+      (state) =>
+          state == WorkItemCheckState.running ||
+          state == WorkItemCheckState.pending,
+    );
+
 /// What a wait that outlasted its allowance says: still the factory's, and not
 /// the person's.
 const checksWaitLongWords = 'Checks are taking a while; still waiting';
@@ -2377,7 +2409,12 @@ class WorkItemView {
       Stage.plan => 'Planning',
       Stage.implement => 'Implementing',
       Stage.checks => stageWordsOfChecks,
-      Stage.review => 'Reviewing',
+      // The reviewer runs while the checks of the head it reads may still be
+      // running, so the strip says both (design C3, decision 5).
+      Stage.review =>
+        checksRunBesideReviewOf(state, checks.map((check) => check.state))
+            ? reviewingWithChecksWords
+            : 'Reviewing',
       Stage.ready => 'Ready for review',
     };
     final end = endWord;

@@ -3428,12 +3428,13 @@ contract.FactoryItem _workItem({
   String? decisionKind = 'question',
   bool pull = false,
   bool legible = false,
+  bool reviewingBesideChecks = false,
   contract.FactoryDeliveryRecord? delivery,
 }) => contract.FactoryItem.fromJson({
   'id': 'item-8',
   'title': 'Work item thread',
-  'state': itemState,
-  'stage': 'implement',
+  'state': reviewingBesideChecks ? 'reviewing' : itemState,
+  'stage': reviewingBesideChecks ? 'review' : 'implement',
   'repoId': 'repo-1',
   'projectRoot': '/home/u/alpha',
   'hostId': 'local',
@@ -3486,29 +3487,44 @@ contract.FactoryItem _workItem({
             'logTail': '',
             'observedAt': '2026-11-17T04:00:00Z',
           },
+          // The reviewer starts when the factory pushes, so the checks of the
+          // head it reads can still be running (design C3, decision 5).
+          if (reviewingBesideChecks)
+            {
+              'key': {'kind': 'check_run', 'name': 'build', 'appId': 7},
+              'id': 'check-build',
+              'sha': 'head-1',
+              'status': 'in_progress',
+              'conclusion': '',
+              'url': '',
+              'logTail': '',
+              'observedAt': '2026-11-17T04:00:00Z',
+            },
         ],
         'complete': true,
         'observedAt': '2026-11-17T04:00:00Z',
       },
       'implementation': null,
-      'review': {
-        'operationId': 'effect-reviewer',
-        'outcome': 'approved',
-        'summary': 'One finding.',
-        'question': '',
-        'reason': '',
-        'baseSha': 'base-1',
-        'headSha': 'head-1',
-        'inputsAccessible': true,
-        'findings': <Object?>[
-          {
-            'severity': 'minor',
-            'path': 'app/lib/src/ui/factory/work_item_screen.dart',
-            'line': 42,
-            'title': 'Name the stage in words',
-          },
-        ],
-      },
+      'review': reviewingBesideChecks
+          ? null
+          : {
+              'operationId': 'effect-reviewer',
+              'outcome': 'approved',
+              'summary': 'One finding.',
+              'question': '',
+              'reason': '',
+              'baseSha': 'base-1',
+              'headSha': 'head-1',
+              'inputsAccessible': true,
+              'findings': <Object?>[
+                {
+                  'severity': 'minor',
+                  'path': 'app/lib/src/ui/factory/work_item_screen.dart',
+                  'line': 42,
+                  'title': 'Name the stage in words',
+                },
+              ],
+            },
       'startedAt': '2026-11-17T03:50:00Z',
       'finishedAt': '2026-11-17T04:00:00Z',
     },
@@ -3606,6 +3622,12 @@ contract.FactoryItem _workItem({
   'approvedAt': '2026-11-17T03:45:00Z',
   'updatedAt': '2026-11-17T04:05:00Z',
 });
+
+/// A work order whose reviewer reads the head while the forge still runs that
+/// head's checks (design C3, decision 5): the item says both, because the
+/// factory starts the reviewer when it pushes.
+contract.FactoryItem reviewingBesideChecksItem() =>
+    _workItem(reviewingBesideChecks: true);
 
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep

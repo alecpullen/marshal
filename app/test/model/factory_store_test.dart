@@ -2942,5 +2942,181 @@ void main() {
       // A chain goes in one request, so neither of its members blocks it.
       expect(factory.liveDependentsOf('local', {'item-1', 'item-2'}), isEmpty);
     });
+
+    test('a discarded item is read by its id and in no list', () async {
+      final (fixture, factory) = await started([
+        factoryItem(id: 'item-1', state: 'draft', version: 3),
+        factoryItem(id: 'item-2', state: 'draft', version: 3),
+      ]);
+      fixture.bridges['local']!.reply(
+        'POST',
+        '/api/factory/items/item-1/commands',
+        itemReply(factoryItem(id: 'item-1', state: 'discarded', version: 4)),
+      );
+
+      await factory.discard('local', 'item-1');
+
+      // Its own page still answers, which is what a link to it needs
+      // (factory-authoring 1 D4)...
+      expect(factory.byId('local', 'item-1')?.state, 'discarded');
+      // ...and it is in no list, so the Floor and the queue stop drawing it.
+      expect(factory.items(host: 'local').map((item) => item.id), ['item-2']);
+    });
+
+    test('a list read does not drop a discarded item from its page', () async {
+      final (fixture, factory) = await started([factoryItem(id: 'item-2')]);
+      // The list leaves it out — the bridge does — but a link opened the page
+      // by its id, so the page must not dissolve at the next poll.
+      fixture.bridges['local']!.reply(
+        'GET',
+        '/api/factory/items/item-1',
+        itemReply(factoryItem(id: 'item-1', state: 'discarded')),
+      );
+      final read = await factory.read('local', 'item-1');
+      expect(read.state, 'discarded');
+
+      await factory.refresh('local');
+
+      expect(factory.byId('local', 'item-1')?.state, 'discarded');
+      // And the list still carries only the live item: the detached row is
+      // never drawn by the Floor or the queue.
+      expect(factory.items(host: 'local').map((item) => item.id), ['item-2']);
+    });
+  });
+
+  group('refreshing a draft’s sources', () {
+    test('refresh sends the request and answers what moved', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          factoryItems: [
+            factoryItem(
+              id: 'item-1',
+              state: 'draft',
+              version: 3,
+              planFrom: {
+                'ref': 'docs/x',
+                'path': 'plans/7.md',
+                'commit': '1a2b3c4d',
+                'blob': 'blob-1',
+              },
+              specFrom: {
+                'ref': 'docs/x',
+                'path': 'docs/spec.md',
+                'commit': '9f8e7d6c',
+                'blob': 'blob-2',
+              },
+            ),
+          ],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      await factory.refresh('local');
+
+      fixture.bridges['local']!.reply(
+        'POST',
+        '/api/factory/items/item-1/sources/refresh',
+        FakeReply(
+          200,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({
+            'item': factoryItem(
+              id: 'item-1',
+              state: 'draft',
+              version: 4,
+              planFrom: {
+                'ref': 'docs/x',
+                'path': 'plans/7.md',
+                'commit': '5e6f7a8b',
+                'blob': 'blob-3',
+              },
+            ).toJson(),
+            'refreshed': [
+              {
+                'field': 'plan',
+                'oldCommit': '1a2b3c4d',
+                'newCommit': '5e6f7a8b',
+              },
+            ],
+          }),
+        ),
+      );
+
+      final moved = await factory.refreshSources('local', 'item-1');
+
+      // The answer names the field that moved and both commits, so a tab says
+      // what changed rather than only that something did (spec 4 D2).
+      expect(moved.map((each) => each.field), ['plan']);
+      expect(moved.single.oldCommit, '1a2b3c4d');
+      expect(moved.single.newCommit, '5e6f7a8b');
+      expect(refreshNoticeWords(moved), 'Plan updated to 5e6f7a8');
+      // The item the bridge answered is what the tab now draws.
+      expect(factory.byId('local', 'item-1')?.version, 4);
+
+      final post = fixture
+          .requests('local')
+          .lastWhere((request) => request.method == 'POST');
+      expect(post.uri, '/api/factory/items/item-1/sources/refresh');
+      final body = jsonDecode(post.body) as Map<String, dynamic>;
+      expect(body['requestId'], isNotEmpty);
+      // The version this store read, so a draft approved meanwhile is refused
+      // rather than rewritten.
+      expect(body['expectedVersion'], 3);
+    });
+
+    test('a refresh that moved nothing says so', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          factoryItems: [
+            factoryItem(
+              id: 'item-1',
+              state: 'draft',
+              planFrom: {
+                'ref': 'docs/x',
+                'path': 'plans/7.md',
+                'commit': '1a2b3c4d',
+                'blob': 'blob-1',
+              },
+            ),
+          ],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      await factory.refresh('local');
+
+      fixture.bridges['local']!.reply(
+        'POST',
+        '/api/factory/items/item-1/sources/refresh',
+        FakeReply(
+          200,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({
+            'item': factoryItem(
+              id: 'item-1',
+              state: 'draft',
+              planFrom: {
+                'ref': 'docs/x',
+                'path': 'plans/7.md',
+                'commit': '1a2b3c4d',
+                'blob': 'blob-1',
+              },
+            ).toJson(),
+            'refreshed': <Object?>[],
+          }),
+        ),
+      );
+
+      final moved = await factory.refreshSources('local', 'item-1');
+
+      // Every file still held what the draft recorded, and the bridge wrote
+      // nothing: the tab says exactly that instead of claiming an update.
+      expect(moved, isEmpty);
+      expect(refreshNoticeWords(moved), 'Already current');
+    });
   });
 }

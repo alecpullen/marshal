@@ -2231,6 +2231,45 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		return nil
 	}, now)
 }
+// RefreshDraftSources writes the text a draft's recorded sources now hold
+// (factory-authoring 4 D2). refreshed is the draft the reads produced: the same
+// item with the plan and the spec replaced where their files moved, and the
+// record of where each came from moved with them.
+//
+// The identity is the refresh itself — the item, the version the caller read and
+// nothing else — and not the text the files hold. A retry after a branch moved
+// again therefore replays the append the first call made, instead of writing a
+// second replacement the caller never saw (spec 4 D3). The text that was read is
+// not part of what the request said, so it cannot be part of what identifies it.
+func (s *FactoryStore) RefreshDraftSources(id, requestID string, expectedVersion uint64, refreshed FactoryCreate, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
+	c := refreshed
+	c.RequestID = requestID
+	command, e := json.Marshal(struct {
+		Kind    string
+		Version uint64
+	}{Kind: "sources_refresh", Version: expectedVersion})
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	return s.UpdateWithView(id, requestID, expectedVersion, command, func(i *FactoryItem, _ factoryItemView, _ factoryItems) error {
+		// The request-only source fields stay out of the journal, exactly as a
+		// create's and a replacement's do.
+		draft := factoryStoredDraft(c)
+		if i.State != "draft" {
+			return fmt.Errorf("%w: the item is %s, and only a draft can be refreshed", ErrFactoryConflict, i.State)
+		}
+		// Only the text and the record of where it came from move: a refresh
+		// reads the files the draft already names and changes nothing else
+		// about it, so its title, configuration and edges stay as they were.
+		i.Draft.Plan = draft.Plan
+		i.Draft.Spec = draft.Spec
+		i.Draft.PlanFrom = draft.PlanFrom
+		i.Draft.SpecFrom = draft.SpecFrom
+		i.History = append(i.History, p.event("sources", "sources refreshed", "", now))
+		return nil
+	}, now)
+}
+
 func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem, error) {
 	// The journal holds exactly what the store will hold: a log bounded here
 	// is the same after the copy below, so replay never meets one it refuses.

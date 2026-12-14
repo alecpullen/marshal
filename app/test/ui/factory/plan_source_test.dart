@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/model/work_item_model.dart' show WorkItemView;
+import 'package:marshal_app/src/model/work_item_model.dart'
+    show WorkItemSourceRefresh, WorkItemView;
 import 'package:marshal_app/src/ui/factory/plan_tab.dart';
 
 import '../../model/support.dart';
@@ -43,5 +44,89 @@ void main() {
     // A plan and a spec sent as text are the whole of what was approved, so
     // there is no file to point at.
     expect(find.textContaining('From '), findsNothing);
+  });
+
+  testWidgets('refresh sends the update and says what changed', (tester) async {
+    var refreshes = 0;
+    final item = factoryItem(
+      id: 'item-1',
+      state: 'draft',
+      specFrom: source('docs/spec.md', '9f8e7d6c5b4a3210'),
+    );
+    await pumpKit(
+      tester,
+      SingleChildScrollView(
+        child: PlanTab(
+          item: WorkItemView.of('local', item),
+          onRefreshSources: () async {
+            refreshes++;
+            return const [
+              WorkItemSourceRefresh(
+                field: 'spec',
+                oldCommit: '9f8e7d6c5b4a3210',
+                newCommit: '5e6f7a8b1c2d3e4f',
+              ),
+            ];
+          },
+        ),
+      ),
+    );
+
+    // The action names the ref the draft recorded: refreshing reads that
+    // branch, not whichever one a person happens to have checked out.
+    await tester.tap(find.text('Refresh from docs/x'));
+    await tester.pumpAndSettle();
+
+    expect(refreshes, 1);
+    // The answer says which field moved and to what, so the person learns
+    // whether anything changed without comparing the text by eye.
+    expect(find.text('Specification updated to 5e6f7a8'), findsOneWidget);
+  });
+
+  testWidgets('a refresh that moved nothing says it is current', (
+    tester,
+  ) async {
+    final item = factoryItem(
+      id: 'item-1',
+      state: 'draft',
+      planFrom: source('plans/7.md', '1a2b3c4d5e6f7a8b'),
+    );
+    await pumpKit(
+      tester,
+      SingleChildScrollView(
+        child: PlanTab(
+          item: WorkItemView.of('local', item),
+          onRefreshSources: () async => const [],
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Refresh from docs/x'));
+    await tester.pumpAndSettle();
+
+    // Nothing was written: the bridge compared every recorded file and found
+    // each one unchanged, and the tab says so rather than claiming an update.
+    expect(find.text('Already current'), findsOneWidget);
+  });
+
+  testWidgets('an approved item offers no refresh', (tester) async {
+    final item = factoryItem(
+      id: 'item-1',
+      state: 'implementing',
+      planFrom: source('plans/7.md', '1a2b3c4d5e6f7a8b'),
+    );
+    await pumpKit(
+      tester,
+      SingleChildScrollView(
+        child: PlanTab(
+          item: WorkItemView.of('local', item),
+          onRefreshSources: () async => const [],
+        ),
+      ),
+    );
+
+    // The approved bytes are what the worker was given: re-reading the file
+    // would rewrite the plan the person approved.
+    expect(find.textContaining('Refresh from'), findsNothing);
   });
 }

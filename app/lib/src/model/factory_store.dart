@@ -13,7 +13,7 @@ import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'plan_progress.dart';
-import 'work_item_model.dart' show commandOutcomeOf;
+import 'work_item_model.dart' show WorkItemSourceRefresh, commandOutcomeOf;
 
 /// The three reads a refresh asks of one host.
 ///
@@ -118,6 +118,11 @@ class FactoryStore extends ChangeNotifier {
   // version clears it: the line is about that answer, not about the item for
   // ever.
   final _outcomes = <String, ({int version, String text})>{};
+  // Items read by their id and in no list, per host. A discarded draft leaves
+  // every list (factory-authoring 1 D4) but stays readable by its id, so the
+  // page a link opened is drawn from here: `byId` answers it, `items` never
+  // lists it.
+  final _detached = <String, Map<String, FactoryItem>>{};
 
   /// One generation per host object and route. A response carrying an older
   /// generation belongs to a read that a newer command or host lifetime has
@@ -243,11 +248,15 @@ class FactoryStore extends ChangeNotifier {
   }
 
   /// One item, or null when no host has it.
+  ///
+  /// A discarded draft is in no list (factory-authoring 1 D4) but is readable
+  /// by its id, so the rows this store read by id are answered too: that is what
+  /// makes a link to a discarded item's page resolve.
   FactoryItem? byId(String host, String id) {
     for (final item in _items[host] ?? const <FactoryItem>[]) {
       if (item.id == id) return item;
     }
-    return null;
+    return _detached[host]?[id];
   }
 
   /// What [host]'s bridge derived about one item, or null when it said nothing
@@ -1486,6 +1495,45 @@ class FactoryStore extends ChangeNotifier {
     return items;
   }
 
+  /// Re-reads the files a draft records, at the refs it recorded, and replaces
+  /// its text where one moved (factory-authoring 4 D2).
+  ///
+  /// A draft keeps the text it read, so the file moving on its branch changes
+  /// nothing until someone asks for the new text. It answers the fields that
+  /// moved, each with the commit it recorded and the commit it reads now; an
+  /// empty list means every file still held what the draft recorded, and the
+  /// bridge then wrote nothing at all.
+  Future<List<WorkItemSourceRefresh>> refreshSources(
+    String host,
+    String id,
+  ) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    final held = byId(host, id);
+    if (held == null) throw StateError('no work item named $id');
+    final generation = _nextCommandGeneration(owner);
+    final answer = await owner.client.factoryRefreshSources(
+      id,
+      FactorySourcesRefreshRequest(
+        requestID: _requestID(),
+        // The version the store read it at, so a draft approved between the read
+        // and the request is refused rather than rewritten.
+        expectedVersion: held.version,
+      ),
+    );
+    if (_apply(host, answer.item, owner: owner, generation: generation)) {
+      notifyListeners();
+    }
+    return [
+      for (final moved in answer.refreshed)
+        WorkItemSourceRefresh(
+          field: moved.field,
+          oldCommit: moved.oldCommit,
+          newCommit: moved.newCommit,
+        ),
+    ];
+  }
+
   /// The live items on [host] that name one of [ids] in their needs or
   /// not-alongside edges, and are not themselves in [ids]: the drafts a discard
   /// of that set would be refused for (factory-authoring 1 D2).
@@ -1579,13 +1627,22 @@ class FactoryStore extends ChangeNotifier {
   /// What a version conflict says (F6 plan 1): not an error the person made.
   static const conflictWords = 'This changed while you were deciding';
 
-  /// Reads one item again, for the screen that opened it: the list route is
+  /// Reads one item by its id, for the screen a link opened: the list route is
   /// small, and the drill-in needs the whole item.
+  ///
+  /// A discarded item is held apart rather than in the list, so the list reads
+  /// that follow never draw it in a queue or on the Floor while its own page
+  /// still answers (factory-authoring 1 D4).
   Future<FactoryItem> read(String host, String id) async {
     final owner = _ownerOf(host);
     if (owner == null) throw StateError('no host named $host');
     final generation = _nextCommandGeneration(owner);
     final item = await owner.client.factoryItem(id);
+    if (item.state == 'discarded') {
+      (_detached[host] ??= <String, FactoryItem>{})[id] = item;
+      notifyListeners();
+      return item;
+    }
     if (_apply(host, item, owner: owner, generation: generation)) {
       notifyListeners();
     }
@@ -1611,6 +1668,32 @@ class FactoryStore extends ChangeNotifier {
         item.version < _knownVersion(holdingOwner, item.id)) {
       return false;
     }
+    // A discarded item is in no list at all (factory-authoring 1 D4): it is
+    // held apart, so `items` never draws it in a queue or on the Floor, while
+    // `byId` still answers it and its own page stays reachable by its link.
+    final detached = _detached[host];
+    if (item.state == 'discarded') {
+      final known = detached?[item.id];
+      if (known != null && known.version > item.version) return false;
+      if (detached != null) {
+        detached[item.id] = item;
+      } else {
+        _detached[host] = {item.id: item};
+      }
+      if (at >= 0) {
+        final rest = [...held]..removeAt(at);
+        _items[host] = List.unmodifiable(rest);
+      }
+      _rememberVersion(owner ?? _ownerOf(host), item.id, item.version);
+      _loaded.add(host);
+      _lastRead[host] = _now();
+      _failure.remove(host);
+      _invalidateFlights(owner ?? _ownerOf(host));
+      return true;
+    }
+    // An item that is live again leaves the held-apart set: the list is where
+    // it belongs, and two copies would be two answers for one id.
+    detached?.remove(item.id);
     final next = at < 0
         ? [...held, item]
         : [for (var i = 0; i < held.length; i++) i == at ? item : held[i]];

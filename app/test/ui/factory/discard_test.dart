@@ -1,7 +1,9 @@
+import 'package:flutter/widgets.dart' show EditableText;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' show WorkItemView;
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart' show Sheet;
 
 import '../../model/support.dart';
 import '../../support/kit.dart';
@@ -146,6 +148,38 @@ void main() {
 
     await tester.tap(find.text(discardDraftLabel).last);
     await tester.pumpAndSettle();
+    expect(calls, 0);
+  });
+
+  testWidgets('a note does not unlock a blocked discard', (tester) async {
+    var calls = 0;
+    await pump(
+      tester,
+      factoryItem(id: 'item-1', state: 'draft'),
+      dependents: const [
+        (id: 'item-2', title: 'The running work', isDraft: false),
+      ],
+      onDiscard: (_, _) => calls++,
+    );
+
+    await tester.tap(find.text(discardDraftLabel));
+    await tester.pumpAndSettle();
+
+    // The blocker is the request, not the note: the reason is optional, so a
+    // person may type one, and it must not turn the send on. Reusing the
+    // reason's gate for the blocker made any words re-enable a send the bridge
+    // would refuse (spec 1 D2).
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(Sheet),
+        matching: find.byType(EditableText),
+      ),
+      'the plan was wrong',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(discardDraftLabel).last);
+    await tester.pumpAndSettle();
+
     expect(calls, 0);
   });
 

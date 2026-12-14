@@ -2126,6 +2126,45 @@ WorkItemSource? _sourceOf(FactorySource? source) => source == null
     ? null
     : WorkItemSource(path: source.path, commit: source.commit, ref: source.ref);
 
+/// One field a source refresh re-read, as the Plan tab words it
+/// (factory-authoring 4 D2).
+///
+/// It names the field, the commit the draft recorded and the commit it reads
+/// now, so the tab says what changed rather than only that something did.
+@immutable
+class WorkItemSourceRefresh {
+  const WorkItemSourceRefresh({
+    required this.field,
+    required this.oldCommit,
+    required this.newCommit,
+  });
+
+  /// The field the bridge names: `plan` or `spec`.
+  final String field;
+  final String oldCommit;
+  final String newCommit;
+
+  /// The commit as a person reads it: the short form git prints.
+  String get shortCommit =>
+      newCommit.length <= 7 ? newCommit : newCommit.substring(0, 7);
+
+  /// The field in the words the tab heads its sections with.
+  String get fieldWords => field == 'spec' ? 'Specification' : 'Plan';
+
+  /// What the answer says about this field: "Specification updated to 1a2b3c4".
+  String get line => '$fieldWords updated to $shortCommit';
+}
+
+/// What a refresh's whole answer says: one line per field that moved, or that
+/// nothing had (factory-authoring 4 D2).
+///
+/// An empty list is not a failure: the bridge compared every recorded file and
+/// found each one still holding what the draft stored, so nothing was written.
+String refreshNoticeWords(List<WorkItemSourceRefresh> refreshed) =>
+    refreshed.isEmpty
+    ? 'Already current'
+    : [for (final each in refreshed) each.line].join('. ');
+
 /// A work item as its screen draws it: everything the thread needs, read from
 /// the wire once here.
 ///

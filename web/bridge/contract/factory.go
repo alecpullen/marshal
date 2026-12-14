@@ -870,6 +870,30 @@ type FactoryDiscardResult struct {
 	Items []FactoryItem `json:"items"`
 }
 
+// FactorySourcesRefreshRequest is POST
+// /api/factory/items/{id}/sources/refresh's body: the request id the journal
+// records and the version the caller read.
+//
+// It names no text and no source. The draft's own record already says which
+// files it was built from, so "refresh" is the whole request: re-read those
+// files at the refs they recorded and replace the text where one moved
+// (factory-authoring 4 D2).
+type FactorySourcesRefreshRequest struct {
+	RequestID       string `json:"requestId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+}
+
+// FactorySourcesRefreshResult is that route's answer: the draft as the refresh
+// left it, and one entry per field whose file had moved.
+//
+// Refreshed is empty when every file still holds what the draft recorded, and
+// no record is written in that case at all: a refresh that changes nothing is
+// not an event in the journal.
+type FactorySourcesRefreshResult struct {
+	Item      FactoryItem            `json:"item"`
+	Refreshed []FactorySourceRefresh `json:"refreshed"`
+}
+
 // FactoryContentDigest is the size and SHA-256 of one item's plan and
 // specification. It is what a dry run answers instead of the text, and what a
 // real create, replacement or submission answers beside each item it stored,

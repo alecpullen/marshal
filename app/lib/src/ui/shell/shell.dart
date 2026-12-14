@@ -1301,6 +1301,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         drafts: draftsNow(),
         approve: queue.approveTogether,
         initialSubmission: submissionID,
+        // A submission that went wrong together is thrown away together
+        // (factory-authoring 1 §4.3): the same all-or-nothing request the item
+        // page's own action sends, and the Floor says how many went. A refusal
+        // is rethrown to the sheet, which keeps the drafts and shows why.
+        onDiscard: (ids, reason) async {
+          final ended = await factory.discardMany(host, ids, reason: reason);
+          if (!mounted || ended.isEmpty) return;
+          setState(() {
+            _notice = ended.length == 1
+                ? 'Discarded 1 draft'
+                : 'Discarded ${ended.length} drafts';
+          });
+        },
         // The edges sheet answers ids; a row shows the titles, so the draft
         // comes back with its edges in the words the list reads.
         onEditEdges: (id) async {
@@ -4455,6 +4468,12 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+      // The files this draft was built from, re-read at the refs it recorded
+      // (factory-authoring 4 D2). Only a draft with a recorded source offers it,
+      // which the tab decides from the item it draws.
+      onRefreshSources: item.state == 'draft'
+          ? () => store.refreshSources(host, item.id)
+          : null,
       // A review finding can be sent to the item's project backlog (queue spec
       // §6.4). Null when the host wired no backlog: the finding stays a fact.
       onAddToBacklog: switch (_backlogFor(host, item.projectRoot)) {

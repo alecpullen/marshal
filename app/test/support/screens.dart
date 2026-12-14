@@ -2176,6 +2176,62 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // A draft with the action that ends it (factory-authoring 1 §4.3): the
+  // control is offered on a draft alone, and a host that wired no action draws
+  // a page that only reads.
+  ScreenCase(
+    name: 'work item · a draft to discard',
+    ready: () => _workItemScreen(itemState: 'draft', discardable: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _workItemScreen(state: kind, itemState: 'draft', discardable: true),
+    },
+  ),
+  // The confirmation that action opens, with the drafts that go with it: a
+  // dependent that cannot travel is named with what to do about it. Its state
+  // cases are the page it is opened from, which is where a state is shown — a
+  // sheet has no data of its own to be loading.
+  ScreenCase(
+    name: 'work item · the discard confirmation',
+    ready: _discardSheet,
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _workItemScreen(state: kind, itemState: 'draft', discardable: true),
+    },
+  ),
+  // The page a discarded draft is left as: it says who ended it and why, keeps
+  // its plan, and offers no actions (factory-authoring 1 D4).
+  ScreenCase(
+    name: 'work item · discarded',
+    ready: () => _workItemScreen(
+      itemState: 'discarded',
+      discardedReason: 'the plan was written for the wrong repository',
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'discarded',
+          discardedReason: 'the plan was written for the wrong repository',
+        ),
+    },
+  ),
+  // A draft built from files, whose Plan tab says where each came from and
+  // offers to re-read them (factory-authoring 4 D2).
+  ScreenCase(
+    name: 'work item · a sourced spec',
+    ready: () => _workItemScreen(itemState: 'draft', specFrom: _specSource),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'draft',
+          specFrom: _specSource,
+        ),
+    },
+  ),
   // What a work item waits for, one case per decision kind (factory decision
   // 7): a failure it retries, and an outcome nobody knows that it reconciles.
   // The question it answers is the case above.
@@ -3420,6 +3476,9 @@ contract.FactoryItem _workItem({
   bool pull = false,
   bool legible = false,
   contract.FactoryDeliveryRecord? delivery,
+  Map<String, Object?>? planFrom,
+  Map<String, Object?>? specFrom,
+  String? discardedReason,
 }) => contract.FactoryItem.fromJson({
   'id': 'item-8',
   'title': 'Work item thread',
@@ -3436,6 +3495,10 @@ contract.FactoryItem _workItem({
     'title': 'Work item thread',
     'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
     'spec': 'Ship the work item thread.',
+    // Where the text was read from, when the draft was built from a file
+    // (factory-authoring 4 D2): the Plan tab says so above the text.
+    'planFrom': ?planFrom,
+    'specFrom': ?specFrom,
     'config': {
       'repoId': 'repo-1',
       'projectRoot': '/home/u/alpha',
@@ -3592,6 +3655,17 @@ contract.FactoryItem _workItem({
             'message': 'the implementer started',
             'effectId': 'effect-implementer',
           },
+          // The event that ends a draft (factory-authoring 1 D1): the page a
+          // discarded item is left as reads who ended it, when, and why from
+          // here rather than from a field of its own.
+          if (discardedReason != null)
+            {
+              'sequence': 3,
+              'at': '2026-11-17T04:10:00Z',
+              'kind': 'discarded',
+              'message': discardedReason,
+              'effectId': '',
+            },
         ],
   'createdAt': '2026-11-17T03:40:00Z',
   'approvedAt': '2026-11-17T03:45:00Z',
@@ -3673,6 +3747,27 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
 ///
 /// [deliveryChoice] is the host's answer to a delivery choice, which a host
 /// that cannot send one draws none of, as it draws no adoption.
+/// Where the sourced-spec fixture's text was read from (factory-authoring 4
+/// D2): a file at a commit on a branch, which the Plan tab names above the
+/// text and offers to re-read.
+const _specSource = <String, Object?>{
+  'ref': 'docs/x',
+  'path': 'docs/spec.md',
+  'commit': '9f8e7d6c5b4a3210',
+  'blob': 'blob-1',
+};
+
+/// The confirmation a discard of a draft with dependents is asked in
+/// (factory-authoring 1 §4.3): the two drafts that go with it, and the note
+/// nobody has to write.
+Widget _discardSheet() => discardSheetFor(
+  itemID: 'item-8',
+  dependents: const [
+    (id: 'item-9', title: 'Plan nine', isDraft: true),
+    (id: 'item-10', title: 'Plan ten', isDraft: true),
+  ],
+);
+
 Widget _workItemScreen({
   StateKind? state,
   String itemState = 'needs_input',
@@ -3683,6 +3778,11 @@ Widget _workItemScreen({
   bool stopWorker = false,
   bool legible = false,
   contract.FactoryDeliveryRecord? delivery,
+  Map<String, Object?>? planFrom,
+  Map<String, Object?>? specFrom,
+  bool discardable = false,
+  List<DiscardDependent> dependents = const [],
+  String? discardedReason,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -3692,11 +3792,21 @@ Widget _workItemScreen({
       pull: adoptHead,
       legible: legible,
       delivery: delivery,
+      planFrom: planFrom,
+      specFrom: specFrom,
+      discardedReason: discardedReason,
     ),
     status: status,
   ),
   state: state,
   now: shellNow,
+  // The drafts a discard would carry with it, and the action itself: a host
+  // that wired none gets a page that only reads (factory-authoring 1 §4.3).
+  dependents: dependents,
+  onDiscard: discardable ? (_, _) async {} : null,
+  onRefreshSources: specFrom == null && planFrom == null
+      ? null
+      : () async => const <wmodel.WorkItemSourceRefresh>[],
   // The models a retry may route the implementer to, as its host serves
   // them (factory decision 7).
   models: [

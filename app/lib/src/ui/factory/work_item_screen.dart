@@ -27,10 +27,11 @@ const discardDraftIntro =
 /// The discard sheet's reason field: a discard takes a note it does not need.
 const discardDraftReasonHint = 'Why (optional)';
 
-/// Why a discard is drawn disabled: one of the drafts that needs this one is
-/// not itself a draft, so it cannot be thrown away in the same request.
+/// Why a discard is drawn disabled: one of the items that needs this one is
+/// not itself a draft, so it cannot be thrown away in the same request and the
+/// bridge would refuse the whole call.
 const discardBlockedWords =
-    'A draft that is not a draft needs this one; drop its need first';
+    'A plan that is not a draft needs it; drop that need first';
 
 /// What the action's tooltip says: what pressing it opens, not what it does,
 /// because the sheet is where the consequence is spelled out.
@@ -39,6 +40,66 @@ const discardDraftTip = 'Discard this draft, and the drafts that need it';
 /// One item that names a draft being discarded in its edges, as the sheet lists
 /// it: whether it is a draft decides whether it can go in the same request.
 typedef DiscardDependent = ({String id, String title, bool isDraft});
+
+/// The ids a discard of [itemID] sends: the draft itself, plus every dependent
+/// that is itself a draft (factory-authoring 1 §4.3).
+///
+/// A dependent that is not a draft cannot travel with it — the bridge refuses
+/// the whole request — so it is named in the sheet and left out of the set.
+List<String> discardIdsOf(String itemID, List<DiscardDependent> dependents) => [
+  itemID,
+  for (final each in dependents)
+    if (each.isDraft) each.id,
+];
+
+/// The confirmation a discard is asked in (factory-authoring 1 §4.3): what it
+/// ends, the drafts that go with it, anything that blocks it, and an optional
+/// note.
+///
+/// It is one named builder rather than a sheet assembled where it is shown, so
+/// the screen and the gallery fixture open the same confirmation.
+Sheet discardSheetFor({
+  required String itemID,
+  List<DiscardDependent> dependents = const [],
+}) {
+  final drafts = [
+    for (final each in dependents)
+      if (each.isDraft) each,
+  ];
+  final blocked = [
+    for (final each in dependents)
+      if (!each.isDraft) each,
+  ];
+  final count = 1 + drafts.length;
+  final many = count > 1;
+  return Sheet(
+    title: many ? 'Discard $count drafts?' : 'Discard this draft?',
+    child: ReasonSheet(
+      intro: discardDraftIntro,
+      hint: discardDraftReasonHint,
+      primary: many ? 'Discard $count drafts' : discardDraftLabel,
+      // A dependent that is not a draft stops the request whatever the person
+      // types, so it is the sheet's blocker and not its reason gate: words
+      // must not unlock a send the bridge would refuse.
+      blocked: blocked.isEmpty ? null : discardBlockedWords,
+      detail: discardDetailOf(drafts, blocked),
+    ),
+  );
+}
+
+/// What the discard sheet lists under its field: the drafts that go with this
+/// one, and anything that stops them going together.
+String? discardDetailOf(
+  List<DiscardDependent> drafts,
+  List<DiscardDependent> blocked,
+) {
+  final lines = [
+    for (final each in drafts) 'Also discards ${each.title}',
+    for (final each in blocked)
+      '${each.title} is not a draft; drop its need first',
+  ];
+  return lines.isEmpty ? null : lines.join('\n');
+}
 
 /// A work item's thread (F6 decisions 4–6): its stage, what it waits on, the
 /// pull request it reached, its activity, and its five inspector tabs.
@@ -86,6 +147,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onOpenItem,
     this.onOpenWorker,
     this.onProposeChange,
+    this.onRefreshSources,
     this.onSetEdges,
     this.onAddToBacklog,
     this.pullActionsFor,
@@ -181,6 +243,11 @@ class WorkItemScreen extends StatefulWidget {
 
   /// Opens the revision sheet (F6 plan 1, task 5).
   final VoidCallback? onProposeChange;
+
+  /// Re-reads the files this draft records, and answers the fields that moved
+  /// (factory-authoring 4 D2). Null leaves the Plan tab's *Refresh* action off:
+  /// a host that wired none, and every item that is not a draft.
+  final Future<List<WorkItemSourceRefresh>> Function()? onRefreshSources;
 
   /// Opens the edges sheet: what this order needs, and what it may not run
   /// alongside (queue spec §5.1). Null leaves the action off.
@@ -283,6 +350,14 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         title: item.title,
         subtitle: 'Discarded',
         children: [
+          // The read-only page is drawn from what the store holds, so a stale
+          // read says so rather than passing the last copy off as current
+          // (design-system.md §7). The states that replace content are handled
+          // above, before this page is drawn at all.
+          if (state == StateKind.stale) ...[
+            _stateMessage(StateKind.stale),
+            const SizedBox(height: Space.s8),
+          ],
           if (discard != null) ...[
             Notice(text: _discardedLine(discard)),
             if (discard.reason.isNotEmpty) ...[
@@ -483,6 +558,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       item: widget.item,
       onProposeChange: widget.onProposeChange,
       onOpenItem: widget.onOpenItem,
+      onRefreshSources: widget.onRefreshSources,
     ),
     1 => AgentsTab(item: widget.item, onOpen: widget.onOpenWorker),
     2 => ChecksTab(item: widget.item, onAddToBacklog: widget.onAddToBacklog),
@@ -555,47 +631,15 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// disabled with that reason, because an item left pointing at a discarded
   /// draft fails the moment it is approved (D2).
   Future<void> _confirmDiscard(BuildContext context) async {
-    final drafts = [
-      for (final each in widget.dependents)
-        if (each.isDraft) each,
-    ];
-    final blocked = [
-      for (final each in widget.dependents)
-        if (!each.isDraft) each,
-    ];
-    final ids = [widget.item.id, for (final each in drafts) each.id];
-    final many = ids.length > 1;
+    final ids = discardIdsOf(widget.item.id, widget.dependents);
     final reason = await Sheet.show<String>(
       context,
-      Sheet(
-        title: many ? 'Discard ${ids.length} drafts?' : 'Discard this draft?',
-        child: ReasonSheet(
-          intro: discardDraftIntro,
-          hint: discardDraftReasonHint,
-          primary: many ? 'Discard ${ids.length} drafts' : discardDraftLabel,
-          required: blocked.isEmpty ? null : discardBlockedWords,
-          detail: _discardDetail(drafts, blocked),
-        ),
-      ),
+      discardSheetFor(itemID: widget.item.id, dependents: widget.dependents),
     );
     // null is the sheet being closed; '' is a discard with no note, which is
     // allowed because the reason is optional.
     if (reason == null) return;
     await widget.onDiscard?.call(ids, reason);
-  }
-
-  /// What the discard sheet lists under its field: the drafts that go with this
-  /// one, and anything that stops them going together.
-  static String? _discardDetail(
-    List<DiscardDependent> drafts,
-    List<DiscardDependent> blocked,
-  ) {
-    final lines = [
-      for (final each in drafts) 'Also discards ${each.title}',
-      for (final each in blocked)
-        '${each.title} is not a draft; drop its need first',
-    ];
-    return lines.isEmpty ? null : lines.join('\n');
   }
 
   /// The line a discarded item's page leads with (factory-authoring 1 D4). The

@@ -243,6 +243,25 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
         if (!_isApproved(draft.id)) draft.id,
   ];
 
+  /// The drafts *Discard these drafts* would end: the selection, or the group
+  /// the sheet was opened on when nothing is selected.
+  ///
+  /// It is deliberately not "every unapproved draft the sheet lists": the
+  /// action belongs to one submission (factory-authoring 1 §4.3), and reaching
+  /// across the other groups and the loose stack would end work the person was
+  /// not looking at. A sheet opened on no group and holding no selection offers
+  /// nothing to discard.
+  List<String> get _discardTargets {
+    final selected = _selectedInOrder;
+    if (selected.isNotEmpty) return selected;
+    final open = widget.initialSubmission;
+    if (open == null) return const [];
+    return [
+      for (final draft in _drafts)
+        if (draft.submission?.id == open && !_isApproved(draft.id)) draft.id,
+    ];
+  }
+
   /// The selected unapproved ids in the order the sheet lists them.
   List<String> get _selectedInOrder => [
     for (final group in _groups)
@@ -480,11 +499,9 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
               // (factory-authoring 1 §4.3).
               Btn(
                 discardTogetherLabel,
-                onTap: _running || (selected.isEmpty && unapproved.isEmpty)
+                onTap: _running || _discardTargets.isEmpty
                     ? null
-                    : () => _discard(
-                        (selected.isEmpty ? unapproved : selected).toList(),
-                      ),
+                    : () => _discard(_discardTargets),
               ),
             Btn(
               'Close',

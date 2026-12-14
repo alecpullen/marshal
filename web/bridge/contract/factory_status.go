@@ -78,6 +78,12 @@ const (
 	FactoryWaitingForge  = "forge"
 	FactoryWaitingNeed   = "need"
 	FactoryWaitingLane   = "lane"
+	// FactoryWaitingSlot is a step that needs an agent slot and found every one
+	// taken: the lanes were free, but the host's slots were held by this
+	// factory's own workers or by agents it did not start. Nobody has to act —
+	// a slot comes free when a worker finishes — so it is a scheduler wait, not
+	// the person's (factory reliability finding 2).
+	FactoryWaitingSlot = "slot"
 	// FactoryWaitingDisk is a factory spawn the host's free space held back:
 	// the state directory's filesystem is below the host's disk floor, so no
 	// new checkout is made until it is above it again.

@@ -436,6 +436,25 @@ void main() {
       expect(waitsOnScheduler('provider'), isTrue);
     });
 
+    // The strix pass that took every agent slot: the item's lane was free and
+    // its resume had nowhere to run, so it waited with nothing running for it.
+    // "Waiting for a lane" would send a reader looking for the wrong thing.
+    test('an order waiting for an agent slot says so and is idle', () {
+      final waiting = queued('item-1', title: 'Reap inherited children');
+      final model = project([
+        row(waiting, rank: 'a0', lane: true, waiting: 'slot'),
+      ]);
+
+      final order = model.allOrders.single;
+      expect(order.status, ThreadStatus.idle);
+      expect(model.queue.single.reason, 'Waiting for an agent slot');
+      expect(waitsOnScheduler('slot'), isTrue);
+      expect(
+        order.dag.nodes.where((n) => n.status == ThreadStatus.running),
+        isEmpty,
+      );
+    });
+
     // The strix reviewers parked ten hours on the subagent model consent: the
     // item held its lane, its effect stayed dispatched, and nothing said a
     // person was needed.

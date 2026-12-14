@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // slotEffects is the factory's effects double with an agent-slot pool behind it.
@@ -142,6 +144,65 @@ func TestFactoryPassNeverWaitsForAnAgentSlot(t *testing.T) {
 	r.tick()
 	if got := effectByID(t, r.s, gamma.ID, waiting.ID).Status; got == "prepared" {
 		t.Fatalf("gamma's resume is still prepared after a slot came free")
+	}
+}
+
+// TestFactoryQueueNamesTheSlotWait is task 3 of the factory reliability plan:
+// the queue says an item waits for an agent slot rather than for a lane or for a
+// person, and the status route's closed vocabulary says the same. A person
+// reading "waiting for a lane" would look for lanes to free; what they need to
+// know is that the host's slots are full (finding 2).
+func TestFactoryQueueNamesTheSlotWait(t *testing.T) {
+	r, pool := newSlotRig(t, 3, 6)
+	item := scheduleFixture(t, r.c, r.s, "waiting", r.clock.advance(time.Minute), scheduleParkedImplementer)
+	// Every slot is taken by agents the factory did not start, so its lane is
+	// free and its step still cannot run.
+	for n := 0; n < 6; n++ {
+		if !pool.tryAcquire() {
+			t.Fatalf("slot %d of 6 was not free", n)
+		}
+	}
+	awaitTick(t, r.c)
+
+	if last := lastEffectOf(t, r.s, item.ID); last.Kind != "resume" || last.Status != "prepared" {
+		t.Fatalf("newest effect is %s/%s, want its resume left prepared", last.Kind, last.Status)
+	}
+
+	// The queue says the slot is what it waits for, and says it once: a lane
+	// wait would send a reader looking for the wrong thing.
+	var entry *FactoryQueueEntry
+	for _, got := range r.c.Queue().Items {
+		if got.ItemID == item.ID {
+			entry = &got
+		}
+	}
+	if entry == nil {
+		t.Fatalf("the queue does not list %s", item.ID)
+	}
+	if entry.Waiting != factoryWaitSlot {
+		t.Fatalf("queue entry waits for %q, want %q", entry.Waiting, factoryWaitSlot)
+	}
+	// The item holds its lane while it waits — its resume is prepared, and a
+	// prepared lane effect holds one from the moment it is prepared. That is
+	// exactly why the reason has to be its own: a reader told "waiting for a
+	// lane" would look for a lane to free, and this item's lane is not what it
+	// is missing.
+	if !entry.Lane {
+		t.Fatal("a prepared resume stopped holding its lane")
+	}
+
+	// The status route's closed vocabulary names the same wait, so a client
+	// switches on one reason rather than parsing prose.
+	if on, _ := r.c.factoryWaitingOn(r.get(item.ID), r.clock.at); on != contract.FactoryWaitingSlot {
+		t.Fatalf("waitingOn = %q, want %q", on, contract.FactoryWaitingSlot)
+	}
+
+	// A slot comes free: the wait is gone and the step runs.
+	pool.release()
+	r.clock.advance(time.Second)
+	r.tick()
+	if entry := r.queueEntryOf(item.ID); entry.Waiting == factoryWaitSlot {
+		t.Fatalf("queue entry still waits for a slot after one came free: %+v", entry)
 	}
 }
 

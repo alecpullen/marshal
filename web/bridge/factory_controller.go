@@ -3256,6 +3256,13 @@ func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string
 	if c.factoryQueueDiskBlocked(i) {
 		return "disk", nil
 	}
+	// A step that needs an agent slot and finds none waits for the host's slots,
+	// never for a lane and never for a person: its lane is free behind the
+	// question, and a slot comes back when a worker finishes (factory
+	// reliability finding 2).
+	if c.factoryQueueSlotBlocked(i) {
+		return "slot", nil
+	}
 	// A item that holds a lane is running, so it is not waiting for CI even
 	// while it is checking: spec §3.1 has a waiting item hold no lane.
 	//
@@ -3327,6 +3334,13 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 	if _, _, held := c.factoryProviderHold(i); held {
 		return contract.FactoryWaitingProvider, since
 	}
+	// A prepared spawn or resume that found no agent slot is the scheduler's
+	// move, not the worker's: the effect holds its lane from the moment it is
+	// prepared, but nothing runs until a slot frees, so the worker cannot move
+	// on it (factory reliability finding 2).
+	if c != nil && c.factoryQueueSlotBlocked(i) {
+		return contract.FactoryWaitingSlot, since
+	}
 	if e := factoryLastEffect(i); e != nil {
 		// A prepared lane effect holds the item's lane from the moment it is
 		// prepared, so the worker has the next move then too; a prepared
@@ -3342,6 +3356,8 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 			return contract.FactoryWaitingNeed, since
 		case "lane":
 			return contract.FactoryWaitingLane, since
+		case "slot":
+			return contract.FactoryWaitingSlot, since
 		case "disk":
 			return contract.FactoryWaitingDisk, since
 		case "provider":
@@ -3385,6 +3401,30 @@ func (c *FactoryController) factoryQueueNotAlongsideBlocked(i FactoryItem) []str
 		return []string{id}
 	}
 	return nil
+}
+
+// factoryQueueSlotBlocked reports whether the item's next step is a spawn or a
+// resume that stays prepared because every agent slot is taken: its lane was
+// free and the host had no slot behind it (factory reliability finding 2). It is
+// the dispatcher's own check read back (dispatch), so the queue and the
+// scheduler can never disagree about what the item waits for.
+//
+// A lane wait and a slot wait are different answers even though both come from
+// one step: a freed lane would not let a slot wait run, and a freed slot would
+// not let a lane wait start.
+func (c *FactoryController) factoryQueueSlotBlocked(i FactoryItem) bool {
+	if e := factoryLastEffect(i); e != nil {
+		if e.Status == "prepared" && factoryLaneEffects[e.Kind] {
+			return c.factoryLaneFree(i.ID) && !c.factorySlotFree()
+		}
+		// A started item whose derivation found no slot is known to be waiting
+		// for one although it has nothing prepared.
+		return c.factorySlotWanted(i)
+	}
+	if i.State != "queued" {
+		return false
+	}
+	return c.factoryLaneFree(i.ID) && !c.factorySlotFree()
 }
 
 // factoryQueueLaneBlocked reports whether the item's next step is a spawn or a

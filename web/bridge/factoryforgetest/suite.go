@@ -121,11 +121,62 @@ func checkAppID(kind string) int64 {
 	return 0
 }
 
+// Unarranged is optional: the states a server cannot arrange for the suite,
+// each with the reason, keyed by the behaviour name the suite reports under
+// (the constants below).
+//
+// A recorded fake arranges every state and does not implement it. A live driver
+// cannot arrange a few, because it drives a real server rather than a fake:
+// something that claims more evidence than it holds, a page list that points
+// back at itself, a merge answer the network loses. Those behaviours are
+// skipped with that reason rather than failed — the forge was never given the
+// state to show — and the reason is printed by `go test -v` and by the by-hand
+// report, so nothing is skipped silently.
+type Unarranged interface {
+	Unarranged(behaviour string) (reason string, ok bool)
+}
+
+// unarranged reports why the server behind this suite cannot arrange a
+// behaviour, or that it can.
+func unarranged(s Server, behaviour string) (string, bool) {
+	if v, ok := s.(Unarranged); ok {
+		return v.Unarranged(behaviour)
+	}
+	return "", false
+}
+
 // checkKey is the key a forge reports one check under, for the kind's own
 // identity.
 func checkKey(kind, name string) bridge.FactoryCheckKey {
 	return bridge.FactoryCheckKey{Kind: kind, Name: name, AppID: checkAppID(kind)}
 }
+
+// The behaviours, by the name the suite reports each under. A server that
+// cannot arrange one names it to Unarranged with the same string, so a
+// driver's declaration and the suite's table cannot drift apart.
+const (
+	behaviourFindPullRequest    = "finds a pull request by head and base"
+	behaviourDraftRoundTrip     = "sets a draft and clears it again"
+	behaviourCIEvidence         = "reports every CI report, newest per check"
+	behaviourCITruncated        = "never calls truncated evidence complete"
+	behaviourFailedCheck        = "offers a failed check a log or says where to look"
+	behaviourMergeability       = "reports mergeability"
+	behaviourRetarget           = "retargets a pull request"
+	behaviourMergeMovedHead     = "refuses a merge at a moved head"
+	behaviourMergeAmbiguous     = "reports an ambiguous merge as uncertain"
+	behaviourDeleteBranch       = "deletes a branch it is asked to delete"
+	behaviourPaginationCycle    = "refuses a pagination cycle"
+	behaviourUnsupportedRefused = "refuses what it does not implement"
+)
+
+// mergeableStates are the three answers the factory acts on (design F4), in the
+// order the suite asks for them. Each is its own subtest so a server that can
+// arrange two of them is held to those two rather than to none.
+var mergeableStates = []string{"clean", "conflicting", "unknown"}
+
+// mergeabilityKey is the name one mergeability state is reported and asked
+// under: the behaviour's own name and the state.
+func mergeabilityKey(state string) string { return behaviourMergeability + "/" + state }
 
 // Suite is one forge under test: the forge, the repository it serves, the
 // credential the factory would use, and the server behind it.
@@ -139,6 +190,10 @@ type Suite struct {
 // Run holds the forge to every behaviour a factory forge must show. Each
 // behaviour starts from a reset server, so no behaviour can depend on what
 // another left behind.
+//
+// A behaviour the server behind the forge cannot arrange is skipped with the
+// reason the server gives (Unarranged), never failed and never passed: a live
+// instance is held to what a live instance can be given.
 func Run(t *testing.T, s Suite) {
 	t.Helper()
 	if s.Forge == nil || s.Server == nil {
@@ -148,21 +203,24 @@ func Run(t *testing.T, s Suite) {
 		name string
 		run  func(*testing.T, Suite)
 	}{
-		{"finds a pull request by head and base", findPullRequest},
-		{"sets a draft and clears it again", draftRoundTrip},
-		{"reports every CI report, newest per check", ciEvidence},
-		{"never calls truncated evidence complete", ciTruncated},
-		{"offers a failed check a log or says where to look", failedCheckEvidence},
-		{"reports mergeability", mergeability},
-		{"retargets a pull request", retarget},
-		{"refuses a merge at a moved head", mergeMovedHead},
-		{"reports an ambiguous merge as uncertain", mergeAmbiguous},
-		{"deletes a branch it is asked to delete", deleteBranch},
-		{"refuses a pagination cycle", paginationCycle},
-		{"refuses what it does not implement", unsupportedRefused},
+		{behaviourFindPullRequest, findPullRequest},
+		{behaviourDraftRoundTrip, draftRoundTrip},
+		{behaviourCIEvidence, ciEvidence},
+		{behaviourCITruncated, ciTruncated},
+		{behaviourFailedCheck, failedCheckEvidence},
+		{behaviourMergeability, mergeability},
+		{behaviourRetarget, retarget},
+		{behaviourMergeMovedHead, mergeMovedHead},
+		{behaviourMergeAmbiguous, mergeAmbiguous},
+		{behaviourDeleteBranch, deleteBranch},
+		{behaviourPaginationCycle, paginationCycle},
+		{behaviourUnsupportedRefused, unsupportedRefused},
 	} {
 		b := b
 		t.Run(b.name, func(t *testing.T) {
+			if reason, ok := unarranged(s.Server, b.name); ok {
+				t.Skipf("this server cannot arrange it: %s", reason)
+			}
 			s.Server.Reset()
 			b.run(t, s)
 		})
@@ -387,18 +445,28 @@ func failedCheckEvidence(t *testing.T, s Suite) {
 
 // mergeability: what the forge says about merging reaches the factory as one of
 // three answers, and "not computed yet" is never read as a conflict.
+//
+// Each state is its own subtest: a server that can arrange a clean merge and a
+// conflicting one, but not the window where an instance has not computed it
+// yet, is held to the two it can.
 func mergeability(t *testing.T, s Suite) {
-	forge := factoryForge(t, s)
 	number, _ := s.Server.Open("marshal/factory/item", "main", "head-1")
-	for _, want := range []string{"clean", "conflicting", "unknown"} {
-		s.Server.Mergeable(number, want)
-		pr, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred)
-		if err != nil {
-			t.Fatalf("%s: read the pull request: %v", want, err)
-		}
-		if pr.Mergeable != want {
-			t.Fatalf("the server computes %q, the forge said %q", want, pr.Mergeable)
-		}
+	for _, want := range mergeableStates {
+		want := want
+		t.Run(want, func(t *testing.T) {
+			if reason, ok := unarranged(s.Server, mergeabilityKey(want)); ok {
+				t.Skipf("this server cannot arrange it: %s", reason)
+			}
+			forge := factoryForge(t, s)
+			s.Server.Mergeable(number, want)
+			pr, err := forge.GetFactoryPR(context.Background(), s.Repo, number, s.Cred)
+			if err != nil {
+				t.Fatalf("%s: read the pull request: %v", want, err)
+			}
+			if pr.Mergeable != want {
+				t.Fatalf("the server computes %q, the forge said %q", want, pr.Mergeable)
+			}
+		})
 	}
 }
 

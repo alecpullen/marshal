@@ -764,11 +764,6 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     'steer',
     () => c.steer('session-1', const SteerRequest(text: 'hi')),
   );
-  await r.call('commands', () => c.commands('session-1'));
-  await r.call(
-    'runCommand',
-    () => c.runCommand('session-1', 'status', const []),
-  );
   await r.call(
     'recordPrompt',
     () => c.recordPrompt(
@@ -796,6 +791,11 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('access', () => c.access('session-1'));
   await r.call('sessionRoster', () => c.sessionRoster('session-1'));
+  await r.call('commands', () => c.commands('session-1'));
+  await r.call(
+    'runCommand',
+    () => c.runCommand('session-1', 'review', const ['--all']),
+  );
   await r.call('sessionIndex', c.sessionIndex);
   await r.call('sessions', () => c.sessions(root));
   await r.call('openSession', () => c.openSession('session-1'));
@@ -900,7 +900,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call(
     'factoryClosedItems',
-    () => c.factoryClosedItems(before: 'cursor-1'),
+    () => c.factoryClosedItems(before: 'cursor-1', limit: 20),
   );
   await r.call('factoryStatuses', c.factoryStatuses);
   await r.call('factoryHealth', c.factoryHealth);

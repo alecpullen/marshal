@@ -604,6 +604,14 @@ func (s *Server) SocketHandler() http.Handler {
 			s.serveCoordinatorPeer(w, r)
 			return
 		}
+		if r.URL.Path == trustOwnerPath {
+			// A project's trust, and the owner action that settles it: the
+			// socket's caller is the owner, so this is served unconditionally.
+			// The mux arm is the network listener's, gated on provisioning
+			// having enabled it; a socket client must not meet that gate.
+			s.trustOwnerRoute(w, r)
+			return
+		}
 		s.route(s.mux, w, r)
 	})
 }

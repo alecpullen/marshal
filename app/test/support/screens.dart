@@ -2241,6 +2241,24 @@ final screens = <ScreenCase>[
         kind: () => _floorAttention(state: kind),
     },
   ),
+  // The Ready to merge group above Waiting on you, with an item stacked on
+  // another that has to merge first, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · attention list · ready to merge',
+    ready: () => _floorAttention(withReady: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorAttention(withReady: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · attention list · ready to merge (narrow)',
+    ready: () => _floorAttention(withReady: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorAttention(withReady: true, state: kind),
+    },
+  ),
   // The factory itself unwell (legibility plan 4): a stopped scheduler and a
   // new build waiting to load, above the assembly line.
   ScreenCase(
@@ -5539,7 +5557,11 @@ FactoryItem _submittedDraft({
 /// The folded groups are the width's own defaults, resolved by the screen: the
 /// narrow registration is drawn narrower, so it opens what a phone opens.
 /// [state] draws the §7 data state around the list.
-Widget _floorAttention({StateKind? state}) {
+///
+/// [withReady] adds two ready items, one stacked on the other, which make the
+/// *Ready to merge* group: the stacked one has waited longest and sorts after
+/// the base it stands on.
+Widget _floorAttention({StateKind? state, bool withReady = false}) {
   FactoryItem decided(
     String id,
     String title,
@@ -5625,6 +5647,36 @@ Widget _floorAttention({StateKind? state}) {
           needs: const ['wo-answer'],
         ),
       ),
+      if (withReady) ...[
+        (
+          host: 'strix',
+          item: factoryItem(
+            id: 'wo-top',
+            title: 'Show the capture mode',
+            state: 'ready',
+            project: '/home/u/marshal',
+            repo: 'acme/marshal',
+            stack: contract.FactoryStack.fromJson({
+              'baseBranch': 'factory/wo-base',
+              'kind': 'need',
+              'state': 'stacked',
+              'needs': [
+                {'itemId': 'wo-base', 'headSha': 'sha-base', 'merged': false},
+              ],
+            }),
+          ),
+        ),
+        (
+          host: 'strix',
+          item: factoryItem(
+            id: 'wo-base',
+            title: 'Add the capture mode',
+            state: 'ready',
+            project: '/home/u/marshal',
+            repo: 'acme/marshal',
+          ),
+        ),
+      ],
       (
         host: 'strix',
         item: mergedToday('wo-merged-1', 'Capture the shim', 288),
@@ -5660,6 +5712,18 @@ Widget _floorAttention({StateKind? state}) {
       waitingOn: 'need',
       since: shellNow.subtract(const Duration(hours: 4)),
     ),
+    if (withReady) ...{
+      ('strix', 'wo-top'): factoryStatusOf(
+        'wo-top',
+        waitingOn: 'person',
+        since: shellNow.subtract(const Duration(hours: 3)),
+      ),
+      ('strix', 'wo-base'): factoryStatusOf(
+        'wo-base',
+        waitingOn: 'person',
+        since: shellNow.subtract(const Duration(hours: 1)),
+      ),
+    },
     ('strix', 'wo-merged-1'): factoryStatusOf('wo-merged-1', waitingOn: 'none'),
     ('strix', 'wo-merged-2'): factoryStatusOf('wo-merged-2', waitingOn: 'none'),
   };

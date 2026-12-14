@@ -13,13 +13,23 @@ import '../client/contract.g.dart';
 import 'floor_model.dart' show FloorOrderSummary;
 import 'thread_ref.dart';
 import 'work_item_model.dart'
-    show Stage, completionReceiptOf, isNeedDecision, lastActiveOfItem;
+    show
+        Stage,
+        activeMergeOf,
+        completeLabel,
+        completionReceiptOf,
+        isNeedDecision,
+        lastActiveOfItem;
 
 /// How the Floor's attention list is grouped (D4).
 enum FloorGrouping { waitingOn, programme, stage }
 
 /// Who has an item's next move, as a group of the attention list (D3).
-enum FloorWaitGroup { you, working, checks, queued, merged }
+///
+/// [ready] is an item whose pull request is reviewed and green and only waits
+/// for the person to merge it: the person's move, but one with no decision to
+/// answer, so it is its own group above [you].
+enum FloorWaitGroup { ready, you, working, checks, queued, merged }
 
 /// One row of the attention list: a work item, the group it belongs to, and
 /// the three lines the row draws.
@@ -48,8 +58,8 @@ class FloorListRow {
   /// `"<programme> · <n of m> · #<pr>"`, parts left out when unknown.
   final String programmeLine;
 
-  /// The row's primary action, only for items waiting on you: "Answer",
-  /// "Review plans", "Retry"…
+  /// The row's primary action, only for items waiting on you or ready to
+  /// merge: "Answer", "Review plans", "Retry", "Complete"…
   final String? action;
 
   /// When the item began waiting on [group], when the bridge said.
@@ -222,6 +232,7 @@ bool _foldsByDefault(FloorListGroup group, {required bool narrow}) {
 
 /// The keys the Waiting on grouping gives its groups, and the prefix a
 /// programme's key carries.
+const floorReadyGroupKey = 'ready';
 const floorYouGroupKey = 'you';
 const floorWorkingGroupKey = 'working';
 const floorChecksGroupKey = 'checks';
@@ -322,7 +333,11 @@ List<FloorListRow> _rows(
         forLabel: _forLabel(group, since, now),
         nowLine: _nowLine(order, status, group, titles),
         programmeLine: _programmeLine(order),
-        action: group == FloorWaitGroup.you ? _actionOf(order.item) : null,
+        action: switch (group) {
+          FloorWaitGroup.you => _actionOf(order.item),
+          FloorWaitGroup.ready => completeLabel,
+          _ => null,
+        },
         since: since,
       ),
     );
@@ -351,6 +366,7 @@ FloorWaitGroup? _waitGroupOf(
     return switch (order.status) {
       ThreadStatus.needsYou => FloorWaitGroup.you,
       ThreadStatus.running => FloorWaitGroup.working,
+      ThreadStatus.ready when _readyToMerge(order.item) => FloorWaitGroup.ready,
       _ => FloorWaitGroup.queued,
     };
   }
@@ -359,7 +375,11 @@ FloorWaitGroup? _waitGroupOf(
     return merged && mergedToday ? FloorWaitGroup.merged : null;
   }
   return switch (waiting) {
-    'person' => FloorWaitGroup.you,
+    // A ready item the bridge says waits on the person has no decision to
+    // answer, only the finish ask; one that holds a decision, such as a failed
+    // merge, is answered before it is merged, so it stays in Waiting on you.
+    'person' =>
+      _readyToMerge(order.item) ? FloorWaitGroup.ready : FloorWaitGroup.you,
     'worker' => FloorWaitGroup.working,
     // D3 puts a forge the factory cannot read in Waiting on checks: the item
     // is waiting on the forge's answer like it waits on CI's.
@@ -370,6 +390,14 @@ FloorWaitGroup? _waitGroupOf(
     _ => merged && mergedToday ? FloorWaitGroup.merged : FloorWaitGroup.queued,
   };
 }
+
+/// Whether [item] is ready and nothing but the person's merge is left: no
+/// decision to answer and no merge already running. A merge in flight is the
+/// bridge's to finish, so it is drawn as the work it is.
+bool _readyToMerge(FactoryItem item) =>
+    item.state == 'ready' &&
+    item.decision == null &&
+    activeMergeOf(item) == null;
 
 /// When [status] says the item began waiting on its party, or null when it
 /// said nothing: the bridge's zero time and an unreadable one are both "not
@@ -447,6 +475,13 @@ String _nowLine(
 ) {
   final item = order.item;
   switch (group) {
+    case FloorWaitGroup.ready:
+      final need = _unmergedNeedOf(item);
+      if (need == null) return 'Ready to merge';
+      final title = titles[need.itemID];
+      return title == null
+          ? 'Ready to merge after a need'
+          : 'Ready to merge after ${_lower(title)}';
     case FloorWaitGroup.you:
       final decision = item.decision;
       final question = _firstLine(decision?.question ?? '');
@@ -474,6 +509,15 @@ String _nowLine(
       final pr = item.pRs.where((pr) => pr.state == 'merged').lastOrNull;
       return pr == null ? 'Merged' : 'Merged #${pr.number}';
   }
+}
+
+/// The first need [item] is stacked on that has not merged, or null when it
+/// stands on none: the branch it has to wait for before it can merge.
+FactoryStackNeed? _unmergedNeedOf(FactoryItem item) {
+  for (final need in item.stack?.needs ?? const <FactoryStackNeed>[]) {
+    if (need.merged != true) return need;
+  }
+  return null;
 }
 
 /// What a queued item waits for, in the bridge's own words (D3).
@@ -568,6 +612,7 @@ bool _retryable(String kind) => switch (kind) {
 /// The Waiting on grouping (D3): you, agents working, checks, queued, merged.
 List<FloorListGroup> _byWaitingOn(List<FloorListRow> rows) {
   const headings = [
+    (FloorWaitGroup.ready, floorReadyGroupKey, 'Ready to merge'),
     (FloorWaitGroup.you, floorYouGroupKey, 'Waiting on you'),
     (FloorWaitGroup.working, floorWorkingGroupKey, 'Agents working'),
     (FloorWaitGroup.checks, floorChecksGroupKey, 'Waiting on checks'),
@@ -598,6 +643,9 @@ List<FloorListRow> _ordered(Iterable<FloorListRow> rows) {
   final list = rows.toList();
   if (list.isEmpty) return list;
   switch (list.first.group) {
+    case FloorWaitGroup.ready:
+      list.sort(_byOldestWait);
+      return _afterNeeds(list);
     case FloorWaitGroup.queued:
       list.sort((a, b) {
         final byRank = compareQueueRank(a.order, b.order);
@@ -614,18 +662,45 @@ List<FloorListRow> _ordered(Iterable<FloorListRow> rows) {
         return a.order.item.id.compareTo(b.order.item.id);
       });
     case FloorWaitGroup.you || FloorWaitGroup.working || FloorWaitGroup.checks:
-      list.sort((a, b) {
-        final at = a.since;
-        final bt = b.since;
-        // An item with no time cannot be said to be the longest wait: it goes
-        // after the ones that can.
-        if (at != null && bt != null && at != bt) return at.compareTo(bt);
-        if (at == null && bt != null) return 1;
-        if (at != null && bt == null) return -1;
-        return a.order.item.id.compareTo(b.order.item.id);
-      });
+      list.sort(_byOldestWait);
   }
   return list;
+}
+
+/// The longest wait first. An item with no time cannot be said to be the
+/// longest wait: it goes after the ones that can.
+int _byOldestWait(FloorListRow a, FloorListRow b) {
+  final at = a.since;
+  final bt = b.since;
+  if (at != null && bt != null && at != bt) return at.compareTo(bt);
+  if (at == null && bt != null) return 1;
+  if (at != null && bt == null) return -1;
+  return a.order.item.id.compareTo(b.order.item.id);
+}
+
+/// [rows], already oldest first, with each stacked item moved after the
+/// unmerged need it stands on when that need is in the list too: the need has
+/// to merge first, so it comes first even when it became ready later.
+List<FloorListRow> _afterNeeds(List<FloorListRow> rows) {
+  final byKey = {
+    for (final row in rows) (row.order.host, row.order.item.id): row,
+  };
+  final placed = <FloorListRow>[];
+  final seen = <FloorListRow>{};
+  void place(FloorListRow row) {
+    // A row seen is placed or being placed, so a cycle of needs ends here.
+    if (!seen.add(row)) return;
+    for (final need
+        in row.order.item.stack?.needs ?? const <FactoryStackNeed>[]) {
+      if (need.merged == true) continue;
+      final before = byKey[(row.order.host, need.itemID)];
+      if (before != null) place(before);
+    }
+    placed.add(row);
+  }
+
+  rows.forEach(place);
+  return placed;
 }
 
 /// The queue's own order between two items: the rank the scheduler holds, and

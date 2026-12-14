@@ -97,6 +97,11 @@ type terminal struct {
 	bytesIn         int64
 	bytesOut        int64
 	once            sync.Once
+	// closed is set once finishTerminal has closed the recording and dropped
+	// the terminal's key from the event log. The output pump reads it under mu
+	// so a chunk arriving after killTerminal's timeout cannot write to a closed
+	// file or re-create a TerminalLog entry nothing will ever read.
+	closed bool
 	// rmTTY removes the PTY record file the wrapper left behind. It is
 	// nil for a test shell, whose container is thrown away.
 	rmTTY func()
@@ -410,14 +415,21 @@ func (f *Fleet) pumpTerminal(t *terminal) {
 			chunk := buf[:n]
 			t.mu.Lock()
 			t.bytesOut += int64(n)
-			if t.log != nil {
+			// A terminal finished by killTerminal's timeout has already closed
+			// its recording and dropped its key from the event log. Writing
+			// past that point is a write to a closed file and a fresh entry
+			// nothing will ever read.
+			closed := t.closed
+			if !closed && t.log != nil {
 				_, _ = t.log.Write(chunk)
 			}
 			t.mu.Unlock()
 			if first.Len() < 512 {
 				first.Write(chunk)
 			}
-			_, _ = log.Append(t.key, contract.TerminalChunk{Data: base64.StdEncoding.EncodeToString(chunk)})
+			if !closed {
+				_, _ = log.Append(t.key, contract.TerminalChunk{Data: base64.StdEncoding.EncodeToString(chunk)})
+			}
 		}
 		if err != nil {
 			break
@@ -430,7 +442,12 @@ func (f *Fleet) pumpTerminal(t *terminal) {
 			ev.Error = msg
 		}
 	}
-	_, _ = log.Append(t.key, ev)
+	t.mu.Lock()
+	closed := t.closed
+	t.mu.Unlock()
+	if !closed {
+		_, _ = log.Append(t.key, ev)
+	}
 	f.finishTerminal(t)
 }
 
@@ -476,7 +493,12 @@ func (f *Fleet) finishTerminal(t *terminal) {
 		t.mu.Lock()
 		if t.log != nil {
 			_ = t.log.Close()
+			// The file is gone, so nothing may write to it again: a pump chunk
+			// that arrives after killTerminal's timeout would write to a closed
+			// file. closed is what it checks.
+			t.log = nil
 		}
+		t.closed = true
 		in, out := t.bytesIn, t.bytesOut
 		t.mu.Unlock()
 		st := f.terminals()
@@ -702,7 +724,14 @@ func (f *Fleet) TerminalInput(owner, tid string, data []byte) error {
 	if startHold {
 		go f.syncHold(t)
 	}
-	if _, err := t.proc.Stdin().Write(data); err != nil {
+	// The stream's stdin can be gone: a killed process, or a container whose
+	// attach has not been set up. Writing to a nil writer panics, so a terminal
+	// whose input is closed answers an error the caller can report instead.
+	in := t.proc.Stdin()
+	if in == nil {
+		return fmt.Errorf("%w: terminal stdin unavailable", errTerminalInput)
+	}
+	if _, err := in.Write(data); err != nil {
 		return err
 	}
 	t.mu.Lock()

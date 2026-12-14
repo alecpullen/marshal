@@ -1431,9 +1431,11 @@
   {
     "method": "runCommand",
     "http": "POST",
-    "path": "/api/sessions/session-1/commands/status",
+    "path": "/api/sessions/session-1/commands/review",
     "query": [],
-    "body": []
+    "body": [
+      "args"
+    ]
   },
   {
     "method": "runRecipe",

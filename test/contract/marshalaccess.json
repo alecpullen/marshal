@@ -1,0 +1,57 @@
+{
+  "MarshalFactoryAccess": {
+    "read": true,
+    "createDraft": true,
+    "editDraft": false,
+    "answerQuestion": false,
+    "approveAndQueue": false,
+    "approvalAuthority": "none",
+    "operate": false,
+    "operateAuthority": "none"
+  },
+  "MarshalAccessLayer": {
+    "access": {"read": true, "createDraft": false},
+    "version": "v1"
+  },
+  "MarshalAccessView": {
+    "state": "connected",
+    "instanceId": "/run/user/501/marshal/daemon.sock",
+    "generation": "4242:1700000000000",
+    "projectId": "p-1",
+    "sessionId": "s-1",
+    "candidates": ["p-1"],
+    "selectionVersion": "sel-1",
+    "default": {"access": {}, "version": "d-1"},
+    "overrideVersion": "o-1",
+    "effective": {
+      "read": true,
+      "createDraft": true,
+      "editDraft": false,
+      "answerQuestion": false,
+      "approveAndQueue": false,
+      "approvalAuthority": "none",
+      "operate": false,
+      "operateAuthority": "none"
+    },
+    "source": {"project": "default"},
+    "editable": true,
+    "credentialIssuedAt": "2026-12-13T07:00:00Z"
+  },
+  "PutMarshalAccessDefaultRequest": {
+    "projectId": "p-1",
+    "access": {"createDraft": false},
+    "version": "d-1"
+  },
+  "PutMarshalAccessOverrideRequest": {
+    "projectId": "p-1",
+    "sessionId": "s-1",
+    "workerId": "",
+    "access": {"createDraft": false},
+    "version": "o-1"
+  },
+  "PutMarshalSelectionRequest": {
+    "sessionId": "s-1",
+    "projectId": "p-1",
+    "version": "sel-1"
+  }
+}

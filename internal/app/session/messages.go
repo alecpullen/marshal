@@ -385,9 +385,18 @@ func (s *State) appendMessageStepped(role Role, content string, contentType Cont
 		// persisted — same degrade semantics as before.
 		id = s.nextMsgID
 	}
-	// Always advance the transient-ID counter so a failed SaveMessage can
-	// never reuse the id of the previous leaf (B-21).
-	s.nextMsgID++
+	// In-memory IDs must stay strictly above every ID already issued, because
+	// msgByID/parentOf/childrenOf are keyed by them. A persisted message takes
+	// its id from SQLite, and a rowid can land at or below the transient
+	// counter: a failed insert does not consume a rowid, so the next successful
+	// insert can return an id this counter has already handed to an unpersisted
+	// message. Keeping the in-memory id above the counter (and DBID as the real
+	// row reference) is what stops that collision — and the self-loop
+	// parentOf[id] == id it would create when the colliding message is the leaf.
+	if id < s.nextMsgID {
+		id = s.nextMsgID
+	}
+	s.nextMsgID = id + 1
 
 	// Task 3/A1: flush the per-turn tool audit ledger into SQLite when
 	// this message is an assistant final turn. Best-effort: log and

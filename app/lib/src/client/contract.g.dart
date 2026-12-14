@@ -1926,15 +1926,15 @@ class BacklogLink {
   }
 }
 
-/// BacklogSource is who asked for an entry: the person, or an MCP client by its
-/// id.
+/// BacklogSource is who asked for an entry: the person, an MCP client by its
+/// id, or the bridge itself for an entry it filed from a review finding.
 class BacklogSource {
   const BacklogSource({
     required this.kind,
     this.clientID,
   });
 
-  /// person | client
+  /// person | client | factory
   final String kind;
   final String? clientID;
 
@@ -2448,6 +2448,9 @@ class MCPFactoryProjectGrant {
     this.backlog,
     this.operate,
     this.operateAuthority,
+    this.merge,
+    this.mergeAuthority,
+    this.mergeStanding,
     this.rawEnums = const {},
   });
 
@@ -2476,6 +2479,13 @@ class MCPFactoryProjectGrant {
   /// absent one grants nothing.
   final bool? operate;
   final ApprovalAuthority? operateAuthority;
+  /// Merge is the business-outcome capability — merging an item's reviewed
+  /// pull requests, completing it and reopening it — with an authority of its
+  /// own (factory-manager design D6). Nothing implies it: not standing
+  /// approval, not standing operate, not Autonomous.
+  final bool? merge;
+  final ApprovalAuthority? mergeAuthority;
+  final MergeStandingGrant? mergeStanding;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -2493,6 +2503,11 @@ class MCPFactoryProjectGrant {
     if (operateAuthority == ApprovalAuthority.unknown) {
       rawEnums['operateAuthority'] = operateAuthorityWire!;
     }
+    final mergeAuthorityWire = json['mergeAuthority'] as String?;
+    final mergeAuthority = _enumOrNull(mergeAuthorityWire, ApprovalAuthority.fromWire);
+    if (mergeAuthority == ApprovalAuthority.unknown) {
+      rawEnums['mergeAuthority'] = mergeAuthorityWire!;
+    }
     return MCPFactoryProjectGrant(
       projectID: json['projectId'] as String,
       read: json['read'] as bool,
@@ -2506,6 +2521,12 @@ class MCPFactoryProjectGrant {
       backlog: json['backlog'] as bool?,
       operate: json['operate'] as bool?,
       operateAuthority: operateAuthority,
+      merge: json['merge'] as bool?,
+      mergeAuthority: mergeAuthority,
+      mergeStanding: _objectOrNull(
+        json['mergeStanding'],
+        MergeStandingGrant.fromJson,
+      ),
       rawEnums: rawEnums,
     );
   }
@@ -2533,6 +2554,47 @@ class MCPFactoryProjectGrant {
     }
     if (operateAuthority != null) {
       json['operateAuthority'] = rawEnums['operateAuthority'] ?? operateAuthority!.wire;
+    }
+    if (merge != null) {
+      json['merge'] = merge;
+    }
+    if (mergeAuthority != null) {
+      json['mergeAuthority'] = rawEnums['mergeAuthority'] ?? mergeAuthority!.wire;
+    }
+    if (mergeStanding != null) {
+      json['mergeStanding'] = mergeStanding!.toJson();
+    }
+    return json;
+  }
+}
+
+/// MergeStandingGrant is the record a standing merge authority is made of: which
+/// surface granted it and when. A stored `standing` with no record is treated as
+/// user-directed, so this record is what makes standing mean standing.
+class MergeStandingGrant {
+  const MergeStandingGrant({
+    this.grantedAt,
+    this.grantedBy,
+  });
+
+  final String? grantedAt;
+  /// studio | tui
+  final String? grantedBy;
+
+  factory MergeStandingGrant.fromJson(Map<String, dynamic> json) {
+    return MergeStandingGrant(
+      grantedAt: json['grantedAt'] as String?,
+      grantedBy: json['grantedBy'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (grantedAt != null) {
+      json['grantedAt'] = grantedAt;
+    }
+    if (grantedBy != null) {
+      json['grantedBy'] = grantedBy;
     }
     return json;
   }
@@ -10951,6 +11013,76 @@ class FactoryDiscardResult {
   }
 }
 
+/// FactorySourcesRefreshRequest is POST
+/// /api/factory/items/{id}/sources/refresh's body: the request id the journal
+/// records and the version the caller read.
+///
+/// It names no text and no source. The draft's own record already says which
+/// files it was built from, so "refresh" is the whole request: re-read those
+/// files at the refs they recorded and replace the text where one moved
+/// (factory-authoring 4 D2).
+class FactorySourcesRefreshRequest {
+  const FactorySourcesRefreshRequest({
+    required this.requestID,
+    required this.expectedVersion,
+  });
+
+  final String requestID;
+  final int expectedVersion;
+
+  factory FactorySourcesRefreshRequest.fromJson(Map<String, dynamic> json) {
+    return FactorySourcesRefreshRequest(
+      requestID: json['requestId'] as String,
+      expectedVersion: (json['expectedVersion'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['expectedVersion'] = expectedVersion;
+    return json;
+  }
+}
+
+/// FactorySourcesRefreshResult is that route's answer: the draft as the refresh
+/// left it, and one entry per field whose file had moved.
+///
+/// Refreshed is empty when every file still holds what the draft recorded, and
+/// no record is written in that case at all: a refresh that changes nothing is
+/// not an event in the journal.
+class FactorySourcesRefreshResult {
+  const FactorySourcesRefreshResult({
+    required this.item,
+    required this.refreshed,
+  });
+
+  final FactoryItem item;
+  final List<FactorySourceRefresh> refreshed;
+
+  factory FactorySourcesRefreshResult.fromJson(Map<String, dynamic> json) {
+    return FactorySourcesRefreshResult(
+      item: _object(
+        json['item'],
+        FactoryItem.fromJson,
+      ),
+      refreshed: _list(
+        json['refreshed'],
+        (value) => _object(value, FactorySourceRefresh.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['item'] = item.toJson();
+    json['refreshed'] = [
+      for (final value in refreshed) value.toJson(),
+    ];
+    return json;
+  }
+}
+
 /// FactoryContentDigest is the size and SHA-256 of one item's plan and
 /// specification. It is what a dry run answers instead of the text, and what a
 /// real create, replacement or submission answers beside each item it stored,
@@ -15929,6 +16061,383 @@ class MemoryConfidence {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['confidence'] = confidence;
+    return json;
+  }
+}
+
+/// MarshalFactoryAccess is a built-in principal's factory authority, in the
+/// shape both the store and the connection status report it. Every field is a
+/// pointer because "unset" and an explicit false are different answers: an
+/// unset field inherits the layer beneath it, while an explicit false is a
+/// denial that stays one until it is reset.
+class MarshalFactoryAccess {
+  const MarshalFactoryAccess({
+    this.read,
+    this.createDraft,
+    this.editDraft,
+    this.answerQuestion,
+    this.approveAndQueue,
+    this.approvalAuthority,
+    this.operate,
+    this.operateAuthority,
+    this.merge,
+    this.mergeAuthority,
+    this.mergeStanding,
+  });
+
+  final bool? read;
+  final bool? createDraft;
+  final bool? editDraft;
+  final bool? answerQuestion;
+  final bool? approveAndQueue;
+  /// none, user_directed, standing
+  final String? approvalAuthority;
+  final bool? operate;
+  /// none, user_directed, standing
+  final String? operateAuthority;
+  /// Merge is the business-outcome capability — merging an item's reviewed
+  /// pull requests, completing it and reopening it — with an authority of its
+  /// own (factory-manager design D6). MergeStanding is the record a standing
+  /// authority is made of: it is read only from a layer that also names
+  /// MergeAuthority, so a layer naming none drops it and takes the one
+  /// beneath, and the zero record is what a layer naming a non-standing
+  /// authority holds.
+  final bool? merge;
+  /// none, user_directed, standing
+  final String? mergeAuthority;
+  final MergeStandingGrant? mergeStanding;
+
+  factory MarshalFactoryAccess.fromJson(Map<String, dynamic> json) {
+    return MarshalFactoryAccess(
+      read: json['read'] as bool?,
+      createDraft: json['createDraft'] as bool?,
+      editDraft: json['editDraft'] as bool?,
+      answerQuestion: json['answerQuestion'] as bool?,
+      approveAndQueue: json['approveAndQueue'] as bool?,
+      approvalAuthority: json['approvalAuthority'] as String?,
+      operate: json['operate'] as bool?,
+      operateAuthority: json['operateAuthority'] as String?,
+      merge: json['merge'] as bool?,
+      mergeAuthority: json['mergeAuthority'] as String?,
+      mergeStanding: _objectOrNull(
+        json['mergeStanding'],
+        MergeStandingGrant.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (read != null) {
+      json['read'] = read;
+    }
+    if (createDraft != null) {
+      json['createDraft'] = createDraft;
+    }
+    if (editDraft != null) {
+      json['editDraft'] = editDraft;
+    }
+    if (answerQuestion != null) {
+      json['answerQuestion'] = answerQuestion;
+    }
+    if (approveAndQueue != null) {
+      json['approveAndQueue'] = approveAndQueue;
+    }
+    if (approvalAuthority != null) {
+      json['approvalAuthority'] = approvalAuthority;
+    }
+    if (operate != null) {
+      json['operate'] = operate;
+    }
+    if (operateAuthority != null) {
+      json['operateAuthority'] = operateAuthority;
+    }
+    if (merge != null) {
+      json['merge'] = merge;
+    }
+    if (mergeAuthority != null) {
+      json['mergeAuthority'] = mergeAuthority;
+    }
+    if (mergeStanding != null) {
+      json['mergeStanding'] = mergeStanding!.toJson();
+    }
+    return json;
+  }
+}
+
+/// MarshalAccessLayer is one level's stored built-in access and the opaque
+/// version a write to it must name. A level is the project's defaults when it
+/// carries no session, and one session's (or worker's) override when it does.
+class MarshalAccessLayer {
+  const MarshalAccessLayer({
+    required this.access,
+    required this.version,
+  });
+
+  final MarshalFactoryAccess access;
+  final String version;
+
+  factory MarshalAccessLayer.fromJson(Map<String, dynamic> json) {
+    return MarshalAccessLayer(
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['access'] = access.toJson();
+    json['version'] = version;
+    return json;
+  }
+}
+
+/// MarshalAccessView is one session's Studio connection and effective built-in
+/// access, as the user-side surface reads it and as every write answers. State
+/// is connected, ambiguous, unavailable, unsupported or unauthorized.
+class MarshalAccessView {
+  const MarshalAccessView({
+    required this.state,
+    this.instanceID,
+    this.generation,
+    this.projectID,
+    this.sessionID,
+    this.workerID,
+    this.candidates,
+    this.selectedProjectID,
+    this.selectionVersion,
+    required this.default_,
+    this.override,
+    this.overrideVersion,
+    required this.effective,
+    this.source,
+    required this.editable,
+    this.credentialIssuedAt,
+    this.credentialPresentedAt,
+  });
+
+  final String state;
+  final String? instanceID;
+  final String? generation;
+  final String? projectID;
+  final String? sessionID;
+  final String? workerID;
+  final List<String>? candidates;
+  final String? selectedProjectID;
+  final String? selectionVersion;
+  final MarshalAccessLayer default_;
+  final MarshalAccessLayer? override;
+  final String? overrideVersion;
+  final MarshalFactoryAccess effective;
+  final Map<String, String>? source;
+  final bool editable;
+  final String? credentialIssuedAt;
+  final String? credentialPresentedAt;
+
+  factory MarshalAccessView.fromJson(Map<String, dynamic> json) {
+    return MarshalAccessView(
+      state: json['state'] as String,
+      instanceID: json['instanceId'] as String?,
+      generation: json['generation'] as String?,
+      projectID: json['projectId'] as String?,
+      sessionID: json['sessionId'] as String?,
+      workerID: json['workerId'] as String?,
+      candidates: _listOrNull(
+        json['candidates'],
+        (value) => value as String,
+      ),
+      selectedProjectID: json['selectedProjectId'] as String?,
+      selectionVersion: json['selectionVersion'] as String?,
+      default_: _object(
+        json['default'],
+        MarshalAccessLayer.fromJson,
+      ),
+      override: _objectOrNull(
+        json['override'],
+        MarshalAccessLayer.fromJson,
+      ),
+      overrideVersion: json['overrideVersion'] as String?,
+      effective: _object(
+        json['effective'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      source: _mapOrNull(
+        json['source'],
+        (value) => value as String,
+      ),
+      editable: json['editable'] as bool,
+      credentialIssuedAt: json['credentialIssuedAt'] as String?,
+      credentialPresentedAt: json['credentialPresentedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['state'] = state;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    if (workerID != null) {
+      json['workerId'] = workerID;
+    }
+    if (candidates != null) {
+      json['candidates'] = candidates!;
+    }
+    if (selectedProjectID != null) {
+      json['selectedProjectId'] = selectedProjectID;
+    }
+    if (selectionVersion != null) {
+      json['selectionVersion'] = selectionVersion;
+    }
+    json['default'] = default_.toJson();
+    if (override != null) {
+      json['override'] = override!.toJson();
+    }
+    if (overrideVersion != null) {
+      json['overrideVersion'] = overrideVersion;
+    }
+    json['effective'] = effective.toJson();
+    if (source != null) {
+      json['source'] = source!;
+    }
+    json['editable'] = editable;
+    if (credentialIssuedAt != null) {
+      json['credentialIssuedAt'] = credentialIssuedAt;
+    }
+    if (credentialPresentedAt != null) {
+      json['credentialPresentedAt'] = credentialPresentedAt;
+    }
+    return json;
+  }
+}
+
+/// PutMarshalAccessDefaultRequest is the body of PUT /api/marshal/access/default.
+class PutMarshalAccessDefaultRequest {
+  const PutMarshalAccessDefaultRequest({
+    required this.projectID,
+    required this.access,
+    required this.version,
+    this.surface,
+  });
+
+  final String projectID;
+  final MarshalFactoryAccess access;
+  final String version;
+  /// Surface names the screen that made the change: "tui" or "studio". A
+  /// standing merge authority is recorded with it, so a grant can say
+  /// afterwards who enabled it (factory-manager design D6). It is optional:
+  /// a body that omits it is the Studio's.
+  final String? surface;
+
+  factory PutMarshalAccessDefaultRequest.fromJson(Map<String, dynamic> json) {
+    return PutMarshalAccessDefaultRequest(
+      projectID: json['projectId'] as String,
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+      surface: json['surface'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['projectId'] = projectID;
+    json['access'] = access.toJson();
+    json['version'] = version;
+    if (surface != null) {
+      json['surface'] = surface;
+    }
+    return json;
+  }
+}
+
+/// PutMarshalAccessOverrideRequest is the body of PUT /api/marshal/access/override.
+class PutMarshalAccessOverrideRequest {
+  const PutMarshalAccessOverrideRequest({
+    required this.projectID,
+    required this.sessionID,
+    required this.workerID,
+    required this.access,
+    required this.version,
+    this.surface,
+  });
+
+  final String projectID;
+  final String sessionID;
+  final String workerID;
+  final MarshalFactoryAccess access;
+  final String version;
+  /// Surface names the screen that made the change, as in the default
+  /// route: "tui" or "studio".
+  final String? surface;
+
+  factory PutMarshalAccessOverrideRequest.fromJson(Map<String, dynamic> json) {
+    return PutMarshalAccessOverrideRequest(
+      projectID: json['projectId'] as String,
+      sessionID: json['sessionId'] as String,
+      workerID: json['workerId'] as String,
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+      surface: json['surface'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['projectId'] = projectID;
+    json['sessionId'] = sessionID;
+    json['workerId'] = workerID;
+    json['access'] = access.toJson();
+    json['version'] = version;
+    if (surface != null) {
+      json['surface'] = surface;
+    }
+    return json;
+  }
+}
+
+/// PutMarshalSelectionRequest is the body of PUT /api/marshal/access/selection.
+class PutMarshalSelectionRequest {
+  const PutMarshalSelectionRequest({
+    required this.sessionID,
+    required this.projectID,
+    required this.version,
+  });
+
+  final String sessionID;
+  final String projectID;
+  final String version;
+
+  factory PutMarshalSelectionRequest.fromJson(Map<String, dynamic> json) {
+    return PutMarshalSelectionRequest(
+      sessionID: json['sessionId'] as String,
+      projectID: json['projectId'] as String,
+      version: json['version'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['projectId'] = projectID;
+    json['version'] = version;
     return json;
   }
 }

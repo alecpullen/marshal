@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -380,4 +381,38 @@ func TestFactoryGrantWithoutBacklogRoundTrips(t *testing.T) {
 	if err := fx.s.factoryAuth.AuthorizeBacklog("c1", fx.projectID); err != nil {
 		t.Fatalf("a grant carrying backlog was refused: %v", err)
 	}
+}
+
+func TestMCPBacklogListDescribesReviewEntries(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, backlogGrant())
+
+	out := callMCPRaw(t, f.srv, f.token, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if out.Error != nil {
+		t.Fatalf("tools/list: %s", out.Error.Message)
+	}
+	raw, err := json.Marshal(out.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range listed.Tools {
+		if tool.Name != factoryToolBacklogList {
+			continue
+		}
+		for _, want := range []string{"review", "finding", "factory"} {
+			if !strings.Contains(tool.Description, want) {
+				t.Fatalf("%s description %q does not say %q", tool.Name, tool.Description, want)
+			}
+		}
+		return
+	}
+	t.Fatalf("tools/list is missing %s", factoryToolBacklogList)
 }

@@ -20,8 +20,14 @@ enum ItemFilter { current, needsYou, ready, history }
 
 /// Whether [item] is finished as far as a list is concerned: it leaves the
 /// current work for history.
+///
+/// `discarded` is one of them: it is a draft thrown away before it was ever
+/// approved, so it is over as surely as a closed or stopped item (factory-
+/// authoring 1 D1).
 bool isHistoricalItem(FactoryItem item) =>
-    item.state == 'closed' || item.state == 'stopped';
+    item.state == 'closed' ||
+    item.state == 'stopped' ||
+    item.state == 'discarded';
 
 /// The stage [item] is at.
 ///
@@ -41,7 +47,7 @@ Stage stageOf(FactoryItem item) => switch (item.state) {
   'needs_input' || 'recovering' => _interruptedStage(item),
   // An ending item keeps the stage it reached: the end itself is a word
   // beside the strip, not a fifth stage.
-  'stopping' || 'stopped' || 'closed' => _endStage(item),
+  'stopping' || 'stopped' || 'closed' || 'discarded' => _endStage(item),
   _ => Stage.plan,
 };
 
@@ -79,6 +85,7 @@ String? endStateWord(FactoryItem item, {bool held = false}) =>
       'stopping' => 'Stopping',
       'stopped' => 'Stopped',
       'closed' => 'Closed',
+      'discarded' => 'Discarded',
       _ => held ? heldForUpdateWords : null,
     };
 
@@ -155,7 +162,12 @@ ThreadStatus statusOfItem(
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
-  if (item.state == 'closed' || stopped || paused) return ThreadStatus.idle;
+  if (item.state == 'closed' ||
+      item.state == 'discarded' ||
+      stopped ||
+      paused) {
+    return ThreadStatus.idle;
+  }
   return ThreadStatus.running;
 }
 
@@ -266,6 +278,7 @@ String _headline(FactoryItem item, bool held) {
     'ready' => 'Ready for review',
     'stopped' => 'Stopped',
     'closed' => 'Closed',
+    'discarded' => 'Discarded',
     _ => '',
   };
 }
@@ -641,7 +654,7 @@ ConflictView? conflictOfItem(FactoryItem item) {
   }
   if (found < 0) return null;
   switch (item.state) {
-    case 'draft' || 'stopped' || 'stopping' || 'closed':
+    case 'draft' || 'stopped' || 'stopping' || 'closed' || 'discarded':
       return null;
     case 'ready':
       var merge = -1;
@@ -2076,7 +2089,7 @@ NeedState needStateOf(FactoryItem? need, {bool merged = false}) {
   }
   return switch (need.state) {
     'ready' => NeedState.ready,
-    'stopped' || 'closed' => NeedState.failed,
+    'stopped' || 'closed' || 'discarded' => NeedState.failed,
     _ => NeedState.waiting,
   };
 }
@@ -2095,6 +2108,110 @@ bool isNeedDecision(String kind) =>
     kind == 'need_failed' ||
     kind == 'need_conflict' ||
     kind == 'retarget_unavailable';
+
+/// What ended an item as a discarded draft: when, by whom, and the note the
+/// person left when they gave one.
+///
+/// The bridge journals a `discarded` event whose message is the reason, or its
+/// own "draft discarded" when none was given (factory-authoring 1 D1), so the
+/// two are told apart here rather than shown as the person's words.
+@immutable
+class FactoryDiscard {
+  const FactoryDiscard({this.at, required this.who, required this.reason});
+
+  final DateTime? at;
+
+  /// Who discarded it, in the words the activity list uses.
+  final String who;
+
+  /// The person's note, or '' when they gave none.
+  final String reason;
+}
+
+/// The discard that ended [item], or null when it never was one.
+FactoryDiscard? _discardedOf(FactoryItem item) {
+  for (final event in item.history.reversed) {
+    if (event.kind != 'discarded') continue;
+    final message = event.message.trim();
+    return FactoryDiscard(
+      at: DateTime.tryParse(event.at),
+      who: whoActed(item, event),
+      // The bridge's own fill-in is not the person's note.
+      reason: message == 'draft discarded' ? '' : message,
+    );
+  }
+  return null;
+}
+
+/// Where a draft's or an approval's plan or spec was read from
+/// (factory-authoring 4 D2): the path in the repository, the commit the ref
+/// resolved to when it was read, and the ref itself.
+///
+/// The text is stored beside it, so the line is information about bytes that
+/// are already here — the Plan tab shows what was read and where it came from.
+@immutable
+class WorkItemSource {
+  const WorkItemSource({
+    required this.path,
+    required this.commit,
+    required this.ref,
+  });
+
+  final String path;
+  final String commit;
+  final String ref;
+
+  /// The commit as a person reads it: the short form git prints.
+  String get shortCommit =>
+      commit.length <= 7 ? commit : commit.substring(0, 7);
+
+  /// The one line both places show: "From {path} at {short commit} on {ref}".
+  String get line => 'From $path at $shortCommit on $ref';
+}
+
+/// [source] as the screen reads it, or null when nothing was recorded.
+WorkItemSource? _sourceOf(FactorySource? source) => source == null
+    ? null
+    : WorkItemSource(path: source.path, commit: source.commit, ref: source.ref);
+
+/// One field a source refresh re-read, as the Plan tab words it
+/// (factory-authoring 4 D2).
+///
+/// It names the field, the commit the draft recorded and the commit it reads
+/// now, so the tab says what changed rather than only that something did.
+@immutable
+class WorkItemSourceRefresh {
+  const WorkItemSourceRefresh({
+    required this.field,
+    required this.oldCommit,
+    required this.newCommit,
+  });
+
+  /// The field the bridge names: `plan` or `spec`.
+  final String field;
+  final String oldCommit;
+  final String newCommit;
+
+  /// The commit as a person reads it: the short form git prints.
+  String get shortCommit =>
+      newCommit.length <= 7 ? newCommit : newCommit.substring(0, 7);
+
+  /// The field in the words the tab heads its sections with.
+  String get fieldWords => field == 'spec' ? 'Specification' : 'Plan';
+
+  /// What the answer says about this field: "Specification updated to 1a2b3c4".
+  String get line => '$fieldWords updated to $shortCommit';
+}
+
+/// What a refresh's whole answer says: one line per field that moved, or that
+/// nothing had (factory-authoring 4 D2).
+///
+/// An empty list is not a failure: the bridge compared every recorded file and
+/// found each one still holding what the draft stored, so nothing was written.
+String refreshNoticeWords(List<WorkItemSourceRefresh> refreshed) =>
+    refreshed.isEmpty
+    ? 'Already current'
+    : [for (final each in refreshed) each.line].join('. ');
 
 /// A work item as its screen draws it: everything the thread needs, read from
 /// the wire once here.
@@ -2141,11 +2258,25 @@ class WorkItemView {
     this.stack,
     this.targetBranch = '',
     this.conflict,
+    this.discarded,
+    this.planFrom,
+    this.specFrom,
   });
 
   /// The conflict with the base the factory found and has not finished
   /// answering, or null: repairing when the factory is resolving it itself.
   final ConflictView? conflict;
+
+  /// What ended this item as a discarded draft, or null when it never was one.
+  /// The page a link opens reads it: "Discarded on {date} by {who}", with the
+  /// person's note under it (factory-authoring 1 §D4).
+  final FactoryDiscard? discarded;
+
+  /// Where the plan and the spec were read from, when the request named a file
+  /// instead of sending text (factory-authoring 4 D2). Null on every draft and
+  /// approval composed from inline text, which shows no source line.
+  final WorkItemSource? planFrom;
+  final WorkItemSource? specFrom;
 
   /// Reads [item] as [host]'s screen draws it.
   ///
@@ -2176,6 +2307,11 @@ class WorkItemView {
       host: host,
       id: item.id,
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
+      discarded: _discardedOf(item),
+      // An approved item reads its approval's record; a draft reads its own.
+      // Both were copied from the request when the text was read.
+      planFrom: _sourceOf(approval?.planFrom ?? item.draft.planFrom),
+      specFrom: _sourceOf(approval?.specFrom ?? item.draft.specFrom),
       title: item.title.trim().isEmpty ? item.id : item.title.trim(),
       state: item.state,
       stage: stageOf(item),

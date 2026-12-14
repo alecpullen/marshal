@@ -100,6 +100,7 @@ import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/setup_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
+import 'package:marshal_app/src/model/session_access_model.dart';
 import 'package:marshal_app/src/model/source_state.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
@@ -126,6 +127,7 @@ import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
 import 'package:marshal_app/src/ui/library/plugins_tab.dart';
+import 'package:marshal_app/src/ui/library/sessions_tab.dart';
 import 'package:marshal_app/src/ui/library/skills_tab.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
@@ -874,12 +876,47 @@ Widget _library({StateKind? state, int tab = 0}) {
       ),
     ],
   );
+  final sessions = SessionAccessModel.fixture(
+    const [
+      contract.ProjectStatus(
+        root: '/home/u/marshal',
+        available: true,
+        trust: contract.TrustState.trustTrusted,
+        isolation: 'available',
+        mcpProjectID: '111986a217d85cb5',
+      ),
+    ],
+    projectView: contract.MarshalAccessView(
+      state: 'connected',
+      projectID: '111986a217d85cb5',
+      default_: contract.MarshalAccessLayer(
+        access: contract.MarshalFactoryAccess(),
+        version: 'v1',
+      ),
+      effective: const contract.MarshalFactoryAccess(
+        read: true,
+        createDraft: true,
+        editDraft: false,
+        answerQuestion: false,
+        approveAndQueue: false,
+        approvalAuthority: 'none',
+        operate: false,
+        operateAuthority: 'none',
+      ),
+      editable: true,
+    ),
+    sessions: const [
+      contract.SessionSummary(sessionID: 'sess_1', title: 'A session'),
+    ],
+  );
   return LibraryPlace(
     skills: (tabs, state) => SkillsTab(model: skills, tabs: tabs, state: state),
     plugins: (tabs, state) =>
         PluginsTab(model: plugins, tabs: tabs, state: state),
     mcp: (tabs, state) => McpTab(model: clients, tabs: tabs, state: state),
     memory: (tabs, state) => MemoryTab(model: memory, tabs: tabs, state: state),
+    sessions: (tabs, state) =>
+        SessionsTab(model: sessions, tabs: tabs, state: state),
     tab: tab,
     state: state,
   );
@@ -2232,6 +2269,62 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // A draft with the action that ends it (factory-authoring 1 §4.3): the
+  // control is offered on a draft alone, and a host that wired no action draws
+  // a page that only reads.
+  ScreenCase(
+    name: 'work item · a draft to discard',
+    ready: () => _workItemScreen(itemState: 'draft', discardable: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _workItemScreen(state: kind, itemState: 'draft', discardable: true),
+    },
+  ),
+  // The confirmation that action opens, with the drafts that go with it: a
+  // dependent that cannot travel is named with what to do about it. Its state
+  // cases are the page it is opened from, which is where a state is shown — a
+  // sheet has no data of its own to be loading.
+  ScreenCase(
+    name: 'work item · the discard confirmation',
+    ready: _discardSheet,
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _workItemScreen(state: kind, itemState: 'draft', discardable: true),
+    },
+  ),
+  // The page a discarded draft is left as: it says who ended it and why, keeps
+  // its plan, and offers no actions (factory-authoring 1 D4).
+  ScreenCase(
+    name: 'work item · discarded',
+    ready: () => _workItemScreen(
+      itemState: 'discarded',
+      discardedReason: 'the plan was written for the wrong repository',
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'discarded',
+          discardedReason: 'the plan was written for the wrong repository',
+        ),
+    },
+  ),
+  // A draft built from files, whose Plan tab says where each came from and
+  // offers to re-read them (factory-authoring 4 D2).
+  ScreenCase(
+    name: 'work item · a sourced spec',
+    ready: () => _workItemScreen(itemState: 'draft', specFrom: _specSource),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'draft',
+          specFrom: _specSource,
+        ),
+    },
+  ),
   // What a work item waits for, one case per decision kind (factory decision
   // 7): a failure it retries, and an outcome nobody knows that it reconciles.
   // The question it answers is the case above.
@@ -2626,6 +2719,14 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _library(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'library · sessions',
+    ready: () => _library(tab: 4),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _library(tab: 4, state: kind),
     },
   ),
   ScreenCase(
@@ -3486,6 +3587,9 @@ contract.FactoryItem _workItem({
   bool legible = false,
   bool reviewingBesideChecks = false,
   contract.FactoryDeliveryRecord? delivery,
+  Map<String, Object?>? planFrom,
+  Map<String, Object?>? specFrom,
+  String? discardedReason,
 }) => contract.FactoryItem.fromJson({
   'id': 'item-8',
   'title': 'Work item thread',
@@ -3502,6 +3606,10 @@ contract.FactoryItem _workItem({
     'title': 'Work item thread',
     'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
     'spec': 'Ship the work item thread.',
+    // Where the text was read from, when the draft was built from a file
+    // (factory-authoring 4 D2): the Plan tab says so above the text.
+    'planFrom': ?planFrom,
+    'specFrom': ?specFrom,
     'config': {
       'repoId': 'repo-1',
       'projectRoot': '/home/u/alpha',
@@ -3673,6 +3781,17 @@ contract.FactoryItem _workItem({
             'message': 'the implementer started',
             'effectId': 'effect-implementer',
           },
+          // The event that ends a draft (factory-authoring 1 D1): the page a
+          // discarded item is left as reads who ended it, when, and why from
+          // here rather than from a field of its own.
+          if (discardedReason != null)
+            {
+              'sequence': 3,
+              'at': '2026-11-17T04:10:00Z',
+              'kind': 'discarded',
+              'message': discardedReason,
+              'effectId': '',
+            },
         ],
   'createdAt': '2026-11-17T03:40:00Z',
   'approvedAt': '2026-11-17T03:45:00Z',
@@ -3760,6 +3879,27 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
 ///
 /// [deliveryChoice] is the host's answer to a delivery choice, which a host
 /// that cannot send one draws none of, as it draws no adoption.
+/// Where the sourced-spec fixture's text was read from (factory-authoring 4
+/// D2): a file at a commit on a branch, which the Plan tab names above the
+/// text and offers to re-read.
+const _specSource = <String, Object?>{
+  'ref': 'docs/x',
+  'path': 'docs/spec.md',
+  'commit': '9f8e7d6c5b4a3210',
+  'blob': 'blob-1',
+};
+
+/// The confirmation a discard of a draft with dependents is asked in
+/// (factory-authoring 1 §4.3): the two drafts that go with it, and the note
+/// nobody has to write.
+Widget _discardSheet() => discardSheetFor(
+  itemID: 'item-8',
+  dependents: const [
+    (id: 'item-9', title: 'Plan nine', isDraft: true),
+    (id: 'item-10', title: 'Plan ten', isDraft: true),
+  ],
+);
+
 Widget _workItemScreen({
   StateKind? state,
   String itemState = 'needs_input',
@@ -3770,6 +3910,11 @@ Widget _workItemScreen({
   bool stopWorker = false,
   bool legible = false,
   contract.FactoryDeliveryRecord? delivery,
+  Map<String, Object?>? planFrom,
+  Map<String, Object?>? specFrom,
+  bool discardable = false,
+  List<DiscardDependent> dependents = const [],
+  String? discardedReason,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -3779,11 +3924,21 @@ Widget _workItemScreen({
       pull: adoptHead,
       legible: legible,
       delivery: delivery,
+      planFrom: planFrom,
+      specFrom: specFrom,
+      discardedReason: discardedReason,
     ),
     status: status,
   ),
   state: state,
   now: shellNow,
+  // The drafts a discard would carry with it, and the action itself: a host
+  // that wired none gets a page that only reads (factory-authoring 1 §4.3).
+  dependents: dependents,
+  onDiscard: discardable ? (_, _) async {} : null,
+  onRefreshSources: specFrom == null && planFrom == null
+      ? null
+      : () async => const <wmodel.WorkItemSourceRefresh>[],
   // The models a retry may route the implementer to, as its host serves
   // them (factory decision 7).
   models: [
@@ -4770,7 +4925,8 @@ ProjectModel _projectModel() => ProjectModel(
 );
 
 /// The bridge's answer for the fixture's backlog, as JSON: two entries the
-/// person and a client added, one started and one finished.
+/// person and a client added, one started, one finished, and one the bridge
+/// filed from a review finding.
 const _backlogEntries =
     '{"entries":['
     '{"id":"entry-1","projectRoot":"/home/u/alpha","title":"Tidy the docs",'
@@ -4787,7 +4943,15 @@ const _backlogEntries =
     '"createdAt":"2026-11-15T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
     '{"id":"entry-4","projectRoot":"/home/u/alpha","title":"Ship the intake",'
     '"rank":"a3","state":"done","source":{"kind":"person"},"version":3,'
-    '"createdAt":"2026-11-14T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"}'
+    '"createdAt":"2026-11-14T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
+    '{"id":"entry-5","projectRoot":"/home/u/alpha","title":"Name it plainly",'
+    '"notes":"call it done\\n\\n- Where: internal/x.go:42\\n- Severity: nit\\n'
+    '- Item: Draft the intake (item-1)\\n- Round: 1, head head-1",'
+    '"tags":["review","nit"],"rank":"a4","state":"open",'
+    '"links":[{"kind":"finding","ref":"item-1/1/0","title":"Name it plainly"},'
+    '{"kind":"item","ref":"item-1","title":"Draft the intake"}],'
+    '"source":{"kind":"factory"},"version":1,'
+    '"createdAt":"2026-11-16T06:00:00Z","updatedAt":"2026-11-16T06:00:00Z"}'
     ']}';
 
 /// A transport that answers the backlog route and nothing else: the fixture's

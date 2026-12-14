@@ -911,6 +911,75 @@ class BridgeClient {
     return FactoryGrantState.fromJson(_object(response));
   }
 
+  /// GET /api/marshal/access: a project's default layer, or with [sessionId]
+  /// (and [workerId]) one session's override and connection state.
+  Future<MarshalAccessView> marshalAccess({
+    String? projectId,
+    String? sessionId,
+    String? workerId,
+  }) => _objectOf(
+    '/api/marshal/access',
+    MarshalAccessView.fromJson,
+    query: {
+      'projectId': ?projectId,
+      'sessionId': ?sessionId,
+      'workerId': ?workerId,
+    },
+  );
+
+  /// PUT /api/marshal/access/default: the whole project-default layer plus
+  /// the version it was edited from. A 409 carries the layer that won.
+  Future<MarshalAccessView> putMarshalAccessDefault(
+    PutMarshalAccessDefaultRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/default',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// PUT /api/marshal/access/override: one session's (or worker's) override
+  /// plus the version it was edited from. A 409 carries the layer that won.
+  Future<MarshalAccessView> putMarshalAccessOverride(
+    PutMarshalAccessOverrideRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/override',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// PUT /api/marshal/access/selection: the project a person chose for an
+  /// ambiguous session. An empty projectId clears the choice.
+  Future<MarshalAccessView> putMarshalSelection(
+    PutMarshalSelectionRequest request,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/marshal/access/selection',
+        body: request,
+      ),
+    );
+    return MarshalAccessView.fromJson(_object(response));
+  }
+
+  /// GET /api/sessions with `cwd` set to the project root: one project's
+  /// sessions.
+  Future<List<SessionSummary>> sessions(String cwd) async => (await _objectOf(
+    '/api/sessions',
+    SessionList.fromJson,
+    query: {'cwd': cwd},
+  )).sessions;
+
   /// GET /api/repos: every registered repository, with the forge and the
   /// credential it is reached with.
   Future<List<Repo>> repos() => _listOf('/api/repos', Repo.fromJson);
@@ -1774,6 +1843,46 @@ class BridgeClient {
       body: json,
     );
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
+  }
+
+  /// POST /api/factory/discard: ends a set of drafts in one all-or-nothing
+  /// request (factory-authoring 1 §4.1). The answer carries the items in the
+  /// state the discard left them, in the request's order.
+  ///
+  /// A refusal answers 409 naming the item that blocked it, so a surface can
+  /// say which draft to drop or include instead.
+  Future<List<FactoryItem>> factoryDiscard(
+    FactoryDiscardRequest request,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/discard',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return FactoryDiscardResult.fromJson(body).items;
+  }
+
+  /// POST /api/factory/items/{id}/sources/refresh: re-reads the files the draft
+  /// records, at the refs they recorded, and replaces the text where one moved
+  /// (factory-authoring 4 D2). Nothing but the request id and the version is
+  /// sent — the draft itself says which files it was built from.
+  ///
+  /// The answer carries the draft as the refresh left it and one entry per field
+  /// that moved, so a screen can say what changed. An empty `refreshed` list
+  /// means every file still held what the draft recorded, and in that case the
+  /// bridge wrote nothing.
+  Future<FactorySourcesRefreshResult> factoryRefreshSources(
+    String id,
+    FactorySourcesRefreshRequest request,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/items/${Uri.encodeComponent(id)}/sources/refresh',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return FactorySourcesRefreshResult.fromJson(body);
   }
 
   /// GET /api/factory/host-settings: the host's factory settings — how many

@@ -857,6 +857,79 @@ void main() {
     });
   }
 
+  // A floor that could not be read is one error, in plain words. Its empty
+  // model counts nothing, and "Nothing on the floor" beside the error claimed
+  // the floor was read and found empty.
+  for (final width in const [1440.0, 390.0]) {
+    testWidgets('a floor that could not be read says only so at $width', (
+      tester,
+    ) async {
+      var retries = 0;
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: buildFloorModel(
+            items: const [],
+            independentAgents: const [],
+            hosts: const [],
+            needsYouCount: 0,
+            readyPullCount: 0,
+          ),
+          now: now,
+          state: StateKind.error,
+          stateDetail:
+              'The Studio could not reach the daemon to load the factory.',
+          onRetry: () => retries++,
+          onNewWorkOrder: () {},
+        ),
+        width: width,
+        height: 900,
+      );
+
+      expect(find.text('Nothing on the floor'), findsNothing);
+      final messages = tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind)
+          .toList();
+      expect(messages, [StateKind.error]);
+      expect(
+        find.text('The Studio could not reach the daemon to load the factory.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('TypeError'), findsNothing);
+      await tester.tap(find.text('Try again'));
+      expect(retries, 1);
+    });
+  }
+
+  testWidgets('a floor with orders keeps them under a stale mark', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: sampleFloor(),
+        now: now,
+        state: StateKind.stale,
+        staleAge: '4m',
+        stateDetail:
+            'The Studio could not reach the daemon to load the factory.',
+        onRetry: () {},
+        onNewWorkOrder: () {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.byType(OrderCard), findsWidgets);
+    final messages = tester
+        .widgetList<StateMessage>(find.byType(StateMessage))
+        .map((m) => m.kind)
+        .toList();
+    expect(messages, contains(StateKind.stale));
+    expect(messages, isNot(contains(StateKind.error)));
+  });
+
   FloorModel idleFloor({bool withRack = false}) => buildFloorModel(
     items: const [],
     independentAgents: withRack

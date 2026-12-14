@@ -111,6 +111,13 @@ type (
 	FactoryDiscardRequest = contract.FactoryDiscardRequest
 	// FactoryDiscardResult is contract.FactoryDiscardResult.
 	FactoryDiscardResult = contract.FactoryDiscardResult
+	// FactorySourcesRefreshRequest is contract.FactorySourcesRefreshRequest:
+	// what a refresh of a draft's recorded sources says, which is the request id
+	// and the version the caller read.
+	FactorySourcesRefreshRequest = contract.FactorySourcesRefreshRequest
+	// FactorySourcesRefreshResult is contract.FactorySourcesRefreshResult: the
+	// draft as the refresh left it, and the fields whose file moved.
+	FactorySourcesRefreshResult = contract.FactorySourcesRefreshResult
 	// FactoryContentDigest is contract.FactoryContentDigest: the size and
 	// digest of one item's plan and specification. A real create, replacement
 	// or submission answers it beside each item and a dry run answers it
@@ -345,6 +352,12 @@ type factoryPrincipal struct {
 	WorkerID        string
 	Role            string
 	AuthorityOrigin string
+	// MergeStanding is the record the standing merge authority this operation
+	// ran under was made of, when it ran under one. The journal words it into
+	// the merge's history entry, so a standing merge can be told apart from a
+	// confirmed one afterwards (factory-manager design D6, decision 6). It is
+	// set by the admission, never by a caller.
+	MergeStanding *MergeStandingGrant
 }
 
 // provenance renders the attribution a journal entry carries. decisionID names
@@ -408,7 +421,7 @@ func marshalScopedRequestID(instanceID, projectID, sessionID, workerID, requestI
 // holds that authority.
 func (b MarshalSessionBinding) principal(capability string, access MarshalFactoryAccess) factoryPrincipal {
 	authority := ""
-	if chosen := access.authorityFor(capability); chosen != nil {
+	if chosen := marshalAuthorityFor(access, capability); chosen != nil {
 		authority = *chosen
 	}
 	return factoryPrincipal{

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -740,8 +741,18 @@ func (s *Server) factoryToolChanges(w http.ResponseWriter, c MCPClient, id json.
 		writeFactoryToolResult(w, id, map[string]any{"unavailable": "factory changes are not available"})
 		return
 	}
-	first := strings.TrimSpace(a.Cursor) == ""
-	seq, since, err := factoryCursorDecode(a.Cursor)
+	// A conversation keeps its cursor with its task (factory-manager design D9,
+	// decision 4): a built-in session bound to one that asks with no cursor
+	// resumes from the task's, and the cursor this answer carries is stored back
+	// on it. A cursor the caller states is its own, and is stored on nothing.
+	task, tasks := s.factoryToolCursorTask(c)
+	explicit := strings.TrimSpace(a.Cursor) != ""
+	cursor := a.Cursor
+	if !explicit && task.ID != "" {
+		cursor = task.FactoryCursor
+	}
+	first := strings.TrimSpace(cursor) == ""
+	seq, since, err := factoryCursorDecode(cursor)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -766,12 +777,44 @@ func (s *Server) factoryToolChanges(w http.ResponseWriter, c MCPClient, id json.
 		}
 		changes = append(changes, s.factoryToolChangeOf(item, since))
 	}
+	nextCursor := factoryCursorEncode(next, at)
+	if !explicit && tasks != nil && task.ID != "" && nextCursor != "" {
+		// The read already happened, so bookkeeping that failed must not lose
+		// the answer: a person's catch-up is worth more than the write, and the
+		// next call re-establishes the cursor from the journal anyway.
+		if _, _, err := tasks.SetTaskFactoryCursor(task.ID, nextCursor); err != nil {
+			slog.Warn("factory changes: recording the task's cursor", "task", task.ID, "error", err)
+		}
+	}
 	writeFactoryToolResult(w, id, map[string]any{
 		"projectId": a.ProjectID,
-		"cursor":    factoryCursorEncode(next, at),
+		"cursor":    nextCursor,
 		"changes":   changes,
 		"total":     len(changes),
 	})
+}
+
+// factoryToolCursorTask is the coordinator task, and the store holding it, that
+// the calling built-in session carries its catch-up for (factory-manager design
+// D9, decision 4).
+//
+// An external client, a built-in session no task names, and a bridge with no
+// coordinator store all answer none: their cursor is the caller's own to keep,
+// and nothing here invents a task to write it under.
+func (s *Server) factoryToolCursorTask(c MCPClient) (contract.CoordinatorTask, *coordinatorStore) {
+	binding, ok := s.marshalBindingFor(c.ID)
+	if !ok {
+		return contract.CoordinatorTask{}, nil
+	}
+	svc, err := s.coordinatorAvailable()
+	if err != nil {
+		return contract.CoordinatorTask{}, nil
+	}
+	task, ok := svc.store.BySession(binding.SessionID)
+	if !ok {
+		return contract.CoordinatorTask{}, nil
+	}
+	return task, svc.store
 }
 
 // factoryToolChangeOf is one changed item: what it is now, and the journal

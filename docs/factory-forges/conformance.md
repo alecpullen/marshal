@@ -157,6 +157,23 @@ What the suite always covers, runner or not: a failed commit status carries the
 status's own evidence — its description and its link — which is the degradation
 F2 asks for on an instance whose Actions API is absent.
 
+Both ways have now been run. With no runner, the log check reports itself
+uncovered and names the runner route. With a registered `act_runner` against a
+Gitea container, it reports **covered**: the failed check `conformance / build
+(push)` carried 3754 bytes of the job's own log, including the line the workflow
+prints. A runner needs three things to get there, which is what the job sets up:
+
+- the registration token from
+  `POST /api/v1/admin/actions/runners/registration-token`;
+- the label the workflow's `runs-on` asks for — `GITEA_RUNNER_LABELS` is honoured
+  only when the runner writes its own config, so a pre-written config file wins
+  over it;
+- a Docker API to start job containers. A runner pointed at a socket that is not
+  Docker's own (`/var/run/docker.sock`) must set `container.docker_host: "-"`,
+  or it tries to bind its socket into every job container and the job fails at
+  container creation — with a log that arrives correctly and holds no step
+  output at all.
+
 ## Findings from the first live runs
 
 Live runs are for finding things. These came out of the first ones (Gitea

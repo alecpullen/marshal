@@ -226,6 +226,33 @@ void main() {
       );
     });
 
+    test('a provider limit says which provider stopped which turn', () {
+      final entry = entryOf(
+        'provider_limited',
+        'provider "ollama-cloud" limited the review turn, so the factory '
+            'paused the provider until 2026-12-14T01:10:00Z and sends the '
+            'turn again then: HTTP 429: weekly usage limit',
+      );
+      expect(
+        entry.text,
+        startsWith(
+          'Ollama Cloud’s limit stopped the review '
+          'turn; the factory sends the turn again at ',
+        ),
+      );
+      expect(entry.text, isNot(contains('provider "')));
+      expect(entry.detail, contains('HTTP 429'));
+      expect(
+        entryOf(
+          'provider_limit_settled',
+          'provider "ollama-cloud" refused the implement turn with a limit, '
+              'so the turn ended without an outcome to confirm',
+        ).text,
+        'Ollama Cloud had refused the implement turn with a limit; it is sent '
+        'again',
+      );
+    });
+
     test('an unknown kind keeps the bridge’s words', () {
       final entry = entryOf(
         'a_kind_from_a_newer_bridge',
@@ -516,6 +543,50 @@ void main() {
       const AskAction(checkAgainLabel, primary: true),
       const AskAction(workerStoppedLabel),
     ], reason: 'a recovery is read again or attested, never retried');
+  });
+
+  test('a live runtime is stopped by the factory, not attested away', () {
+    final item = factoryItem(
+      state: 'recovering',
+      decision: decisionOf('recovery'),
+      workers: [factoryWorker(agentId: 'agent-1')],
+    );
+    final live = asksOf(
+      'local',
+      item,
+      status: FactoryItemStatus(
+        itemID: 'item-1',
+        retryNeedsRounds: false,
+        unpushed: 0,
+        unpushedKnown: false,
+        observedAt: '2026-11-17T09:45:00Z',
+        waitingSince: '2026-11-17T09:45:00Z',
+        actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
+      ),
+    ).single;
+    // The attestation is refused while a runtime is live, so it is not drawn
+    // beside the action that stops the runtime first.
+    expect(live.actions, [
+      const AskAction(checkAgainLabel, primary: true),
+      const AskAction(stopWorkerLabel),
+    ]);
+    final gone = asksOf(
+      'local',
+      item,
+      status: FactoryItemStatus(
+        itemID: 'item-1',
+        retryNeedsRounds: false,
+        unpushed: 0,
+        unpushedKnown: false,
+        observedAt: '2026-11-17T09:45:00Z',
+        waitingSince: '2026-11-17T09:45:00Z',
+        actions: const ['retry', 'stop', 'reconcile', 'recover'],
+      ),
+    ).single;
+    expect(gone.actions, [
+      const AskAction(checkAgainLabel, primary: true),
+      const AskAction(workerStoppedLabel),
+    ], reason: 'with no runtime the attestation stands on its own');
   });
 
   test('an attestation is offered only where a worker is named', () {

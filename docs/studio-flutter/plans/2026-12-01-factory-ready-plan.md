@@ -552,8 +552,12 @@ reconciled, each from the item's own ask.
    reason as its body, and no ask when the state is `stopping`:
    - `recovery` → title `What happened is not known`; actions `Check again`
      (primary) and `The worker has stopped`, the second only with a `workerID`.
-   - `delivery_decision` → title `A change waits for a delivery choice`, no
-     action, and the body ends `The Studio cannot answer this yet.`
+   - `delivery_decision` → title `A change waits for a delivery choice`, the
+     bridge's reason as its body alone, and three actions in order: `Finish
+     here` (the one primary), `Keep going in a new pull request` and `Hand
+     over to a new item`, the last two opening a sheet for an optional brief.
+     Each sends the `delivery_choice` command
+     (`web/bridge/factory_controller.go`).
    - any other → title `The work stopped`; action `Retry` (primary).
    The ask built today for `needs_input` with no decision stays.
 3. `RecoveryForm` becomes the retry's fields: a profile menu whose first choice

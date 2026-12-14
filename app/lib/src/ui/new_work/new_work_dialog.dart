@@ -26,7 +26,7 @@ Sheet newWorkDialog(
 }) {
   final isWorkOrder = model.kind == NewWorkKind.workItem;
   return Sheet(
-    title: isWorkOrder ? 'New work order' : 'Start a new agent',
+    title: isWorkOrder ? 'New work item' : 'Start a new agent',
     actions: [
       Btn.primary(
         isWorkOrder ? 'Review handoff' : 'Start',

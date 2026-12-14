@@ -358,6 +358,28 @@ func TestCoordinatorUnconfirmedAssignmentStaysPending(t *testing.T) {
 	}
 }
 
+// TestCoordinatorWorkerAssignmentWaitsByDefault proves the built-in default
+// lets a coordinator assign a worker into a project it reads: the assignment
+// is stored pending, because the default does not let that session start
+// work. The empty layer inherits the default, whatever the fixture stored.
+func TestCoordinatorWorkerAssignmentWaitsByDefault(t *testing.T) {
+	fx := newAssignmentFixture(t)
+	fx.grant(fx.projectA, MarshalFactoryAccess{})
+	task := fx.createTask("req-default", fx.projectA)
+
+	out := fx.dispatch(task, contract.CoordinatorAssignRequest{
+		RequestID: "dispatch-default",
+		Targets:   []contract.CoordinatorAssignTarget{{ProjectID: fx.projectA, Instruction: "Ship the parser fix"}},
+	})
+	got := out.Assignments[0]
+	if got.State != contract.CoordinatorAssignmentPending {
+		t.Fatalf("assignment = %s, want pending: %s", got.State, got.Reason)
+	}
+	if got.Worker != nil {
+		t.Fatalf("a pending assignment carries a worker: %+v", got.Worker)
+	}
+}
+
 // TestCoordinatorWithdrawnSubmissionReadsAsWithdrawn pins the machine-readable
 // side of a denied submission: the assignment reads failed with the withdrawn
 // failure — the ask was taken away, which is nothing wrong with the target

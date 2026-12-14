@@ -108,14 +108,14 @@ void main() {
         height: 900,
       );
       await tester.pump();
-      expect(find.textContaining('The order was not moved'), findsNothing);
+      expect(find.textContaining('The work item was not moved'), findsNothing);
 
       await tester.runAsync(() => queue.move('item-2', before: 'item-1'));
       await tester.pump();
 
       expect(
         find.text(
-          'The order was not moved: item-2 moved while you were deciding',
+          'The work item was not moved: item-2 moved while you were deciding',
         ),
         findsOneWidget,
       );
@@ -129,7 +129,7 @@ void main() {
       await tester.runAsync(() => queue.move('item-2', before: 'item-1'));
       await tester.pump();
 
-      expect(find.textContaining('The order was not moved'), findsNothing);
+      expect(find.textContaining('The work item was not moved'), findsNothing);
     },
   );
 }

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -84,57 +85,71 @@ func (db *DB) SnapshotBefore(sessionID string, turnIndex int) (hash string, err 
 	return hash, nil
 }
 
+// snapshotDeleteBatch bounds how many snapshot ids one DELETE names. SQLite's
+// SQLITE_MAX_VARIABLE_NUMBER is 999 on older builds, and a project that has
+// accumulated a few thousand expired snapshots would otherwise build one
+// statement with more bound parameters than SQLite accepts — the whole prune
+// failed instead of pruning. Batches keep the statement small and the work
+// linear.
+const snapshotDeleteBatch = 200
+
 func (db *DB) PruneSnapshotsOlderThan(days int) error {
 	if days < 0 {
 		return fmt.Errorf("prune snapshots: days must be >= 0, got %d", days)
 	}
 	cutoff := time.Now().AddDate(0, 0, -days)
-	// Load all snapshots and compare parsed timestamps, not RFC3339 strings.
-	// String comparison breaks with non-UTC timezone offsets.
-	rows, err := db.sqlDB.Query(`SELECT id, created_at FROM snapshots`)
-	if err != nil {
-		return fmt.Errorf("prune snapshots: query: %w", err)
-	}
-	defer rows.Close()
-
-	var toDelete []int64
-	for rows.Next() {
-		var id int64
-		var createdAt string
-		if err := rows.Scan(&id, &createdAt); err != nil {
-			return fmt.Errorf("prune snapshots: scan: %w", err)
-		}
-		parsed, err := time.Parse(time.RFC3339, createdAt)
+	return db.withImmediateTx(context.Background(), "prune snapshots", func(tx execer) error {
+		// Load all snapshots and compare parsed timestamps, not RFC3339 strings.
+		// String comparison breaks with non-UTC timezone offsets.
+		rows, err := tx.Query(`SELECT id, created_at FROM snapshots`)
 		if err != nil {
-			// Skip unparseable timestamps with a warning rather than
-			// failing the entire prune.
-			slog.Warn("prune snapshots: skipping unparseable timestamp", "value", createdAt, "id", id)
-			continue
+			return fmt.Errorf("prune snapshots: query: %w", err)
 		}
-		if parsed.Before(cutoff) {
-			toDelete = append(toDelete, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("prune snapshots: iterate: %w", err)
-	}
+		defer rows.Close()
 
-	if len(toDelete) == 0 {
+		var toDelete []int64
+		for rows.Next() {
+			var id int64
+			var createdAt string
+			if err := rows.Scan(&id, &createdAt); err != nil {
+				return fmt.Errorf("prune snapshots: scan: %w", err)
+			}
+			parsed, err := time.Parse(time.RFC3339, createdAt)
+			if err != nil {
+				// Skip unparseable timestamps with a warning rather than
+				// failing the entire prune.
+				slog.Warn("prune snapshots: skipping unparseable timestamp", "value", createdAt, "id", id)
+				continue
+			}
+			if parsed.Before(cutoff) {
+				toDelete = append(toDelete, id)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("prune snapshots: iterate: %w", err)
+		}
+
+		if len(toDelete) == 0 {
+			return nil
+		}
+
+		// Delete in bounded batches inside the one transaction, so the prune is
+		// atomic (an error leaves nothing pruned) without any single statement
+		// naming more ids than SQLite will accept.
+		for start := 0; start < len(toDelete); start += snapshotDeleteBatch {
+			end := min(start+snapshotDeleteBatch, len(toDelete))
+			batch := toDelete[start:end]
+			placeholders := make([]string, len(batch))
+			args := make([]any, len(batch))
+			for i, id := range batch {
+				placeholders[i] = "?"
+				args[i] = id
+			}
+			stmt := `DELETE FROM snapshots WHERE id IN (` + strings.Join(placeholders, ",") + `)`
+			if _, err := tx.Exec(stmt, args...); err != nil {
+				return fmt.Errorf("prune snapshots: delete %d snapshots: %w", len(batch), err)
+			}
+		}
 		return nil
-	}
-
-	// Delete every pruned snapshot in a single statement so the prune is
-	// atomic: an error cannot leave a partially-pruned set, and we avoid
-	// one DELETE round-trip per snapshot.
-	placeholders := make([]string, len(toDelete))
-	args := make([]any, len(toDelete))
-	for i, id := range toDelete {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	stmt := `DELETE FROM snapshots WHERE id IN (` + strings.Join(placeholders, ",") + `)`
-	if _, err := db.sqlDB.Exec(stmt, args...); err != nil {
-		return fmt.Errorf("prune snapshots: delete %d snapshots: %w", len(toDelete), err)
-	}
-	return nil
+	})
 }

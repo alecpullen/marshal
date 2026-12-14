@@ -210,6 +210,13 @@ func (s *Server) drainStatusOf(d *fleetDrain) contract.DrainStatus {
 		st.Running = st.Target
 	}
 	st.Reason, st.Action = drainWords(st)
+	if st.Phase == contract.DrainPhaseInstalling || st.Phase == contract.DrainPhaseDraining {
+		// Work parked on a person is the one hold that only a person ends, so
+		// the next step says so and where, instead of "let the work finish".
+		if action := drainPersonAction(st); action != "" {
+			st.Action = action
+		}
+	}
 	if len(st.Blockers) == 0 && (st.Phase == contract.DrainPhaseInstalling || st.Phase == contract.DrainPhaseDraining) {
 		// An empty blocker list is not an empty hold: drainWords points at "the
 		// work named below", and nothing is below. Name the condition itself.

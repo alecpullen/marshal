@@ -1449,7 +1449,7 @@ void main() {
         headers: {'etag': '"settings-7"'},
         body:
             '{"settings":{"lanes":3},"slotLimit":8,"effective":3,'
-            '"etag":"settings-7"}',
+            '"laneCeiling":4,"etag":"settings-7"}',
       ),
     );
 
@@ -1458,6 +1458,7 @@ void main() {
     expect(state.settings.lanes, 3);
     expect(state.slotLimit, 8);
     expect(state.effective, 3);
+    expect(state.laneCeiling, 4);
     expect(state.eTag, 'settings-7');
     expect(fake.requests.single.method, 'GET');
     expect(fake.requests.single.uri, '/api/factory/host-settings');
@@ -1470,8 +1471,8 @@ void main() {
       const FakeReply(
         200,
         body:
-            '{"settings":{"lanes":5},"slotLimit":8,"effective":5,'
-            '"etag":"settings-8"}',
+            '{"settings":{"lanes":5},"slotLimit":16,"effective":5,'
+            '"laneCeiling":8,"etag":"settings-8"}',
       ),
     );
 
@@ -1481,6 +1482,7 @@ void main() {
     );
 
     expect(state.settings.lanes, 5);
+    expect(state.laneCeiling, 8);
     expect(state.eTag, 'settings-8');
     final request = fake.requests.single;
     expect(request.method, 'PUT');

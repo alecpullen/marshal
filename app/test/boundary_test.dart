@@ -236,6 +236,67 @@ void main() {
     );
   });
 
+  // Native apps 1, task 3: the address transport is held to the same rules as
+  // the unix socket's and the browser's, with no exception.
+  test('the native transports are files named for the platform they need', () {
+    // A native build reaches a daemon down a unix socket and at the address its
+    // proxy publishes (native apps D1). Each is a `client/*_io.dart` file — the
+    // dart:io rule above is what holds them — so this asserts that rule sees
+    // the newer one rather than passing quietly over it.
+    final files = dartFilesUnder(client);
+    for (final name in ['transport_io.dart', 'transport_https_io.dart']) {
+      final found = [
+        for (final file in files)
+          if (file.name == name) file,
+      ];
+      expect(
+        found,
+        hasLength(1),
+        reason: '$name is a native transport, and it has moved',
+      );
+      expect(
+        found.single.directiveUris,
+        contains('dart:io'),
+        reason:
+            '${found.single.path} is a native transport, so it imports '
+            'dart:io and is named for it',
+      );
+    }
+  });
+
+  test('a transport is chosen in client/ and named nowhere else', () {
+    // One interface picks the transport through a conditional import, so
+    // nothing above this lane knows which one a build got. A screen or a model
+    // that named one would be a second way in — the seam the TUI rule exists to
+    // keep — so it is refused here rather than found in review.
+    const transports = ['unixTransport', 'httpsTransport', 'WebTransport'];
+    final found = [
+      for (final file in lib)
+        if (!file.isUnder(client))
+          for (final name in transports)
+            if (RegExp('\\b$name\\b').hasMatch(file.code))
+              '${file.path}: $name',
+    ];
+    expect(
+      found,
+      isEmpty,
+      reason:
+          'transports are chosen in $client, behind the one interface:\n'
+          '${found.join('\n')}',
+    );
+    // The rule must see the transports the app has, or it would pass over a
+    // tree that lost them.
+    for (final name in transports) {
+      expect(
+        dartFilesUnder(client).any(
+          (file) => RegExp('\\b$name\\b').hasMatch(file.code),
+        ),
+        isTrue,
+        reason: '$name is a transport this app has, and the rule must read it',
+      );
+    }
+  });
+
   test('every exemption points at something that exists', () {
     // Without this, renaming or deleting what a rule exempts would turn the
     // rule into a no-op that still passes.

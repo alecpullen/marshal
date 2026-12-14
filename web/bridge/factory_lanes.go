@@ -65,10 +65,21 @@ func factoryLaneStarted(i FactoryItem) bool {
 	return i.State != "queued" || len(i.Workers) > 0 || len(i.Rounds) > 0 || len(i.PRs) > 0
 }
 
-// factoryLaneBefore reports whether a has priority over b for a lane: a
-// started item before a fresh one, and within each group the item the queue
-// reads first.
-func factoryLaneBefore(a, b FactoryItem) bool {
+// factoryLaneBefore reports whether a has priority over b for a lane: the
+// better effective priority first, then a started item before a fresh one, then
+// within each group the item the queue reads first (priority design D3).
+//
+// Priority is the outermost key on purpose. A high or urgent item whose needs
+// are met takes a freed lane ahead of a normal or low item that already started
+// and is waiting to resume review or CI repair — which is what makes a drop-in
+// fix land without pre-empting anything: the started item keeps its lane until
+// it finishes its current step, and only the next freed lane is rationed.
+// Within one tier, started work still goes first, which is what keeps the work
+// already in flight moving.
+func factoryLaneBefore(a, b FactoryItem, eff map[string]factoryEffectivePriority) bool {
+	if pa, pb := eff[a.ID].weight(), eff[b.ID].weight(); pa != pb {
+		return pa < pb // urgent(0) < high(1) < normal(2) < low(3)
+	}
 	if sa, sb := factoryLaneStarted(a), factoryLaneStarted(b); sa != sb {
 		return sa
 	}
@@ -246,8 +257,14 @@ func (c *FactoryController) factoryLaneFree(itemID string) bool {
 }
 
 // factoryLaneWaitersAhead counts the items that hold no lane, are known to be
-// waiting for one, and have priority over self. An item whose not-alongside
-// partner holds a lane could not use a free lane, so it does not hold one back.
+// waiting for one, and have priority over self — by the same comparator the
+// scheduler visits items in, so a lane gate and a visit order can never
+// disagree about who is next.
+//
+// An item whose not-alongside partner holds a lane could not use a free lane, so
+// it does not hold one back. So does a fresh queued item that gained an unmet
+// need after it recorded its want: it will be refused by the needs gate on its
+// next pass, and it must not hold a lane back until its want expires.
 func (c *FactoryController) factoryLaneWaitersAhead(self FactoryItem, items []FactoryItem) int {
 	c.obsMu.Lock()
 	wants := make(map[string]factoryLaneWant, len(c.obs.laneWants))
@@ -259,12 +276,26 @@ func (c *FactoryController) factoryLaneWaitersAhead(self FactoryItem, items []Fa
 	if len(wants) == 0 {
 		return 0
 	}
+	eff := factoryEffectivePriorities(items)
+	view := func(id string) (FactoryItem, bool) {
+		for _, item := range items {
+			if item.ID == id {
+				return item, true
+			}
+		}
+		return FactoryItem{}, false
+	}
 	now := c.now()
 	ahead := 0
 	for _, other := range items {
 		w, ok := wants[other.ID]
-		if !ok || other.ID == self.ID || !c.factoryLaneWantStands(w, other, now, pause) || !factoryLaneBefore(other, self) {
+		if !ok || other.ID == self.ID || !c.factoryLaneWantStands(w, other, now, pause) || !factoryLaneBefore(other, self, eff) {
 			continue
+		}
+		if other.State == "queued" && len(other.Needs) > 0 {
+			if met, _, _ := factoryNeedsMet(view, other); !met {
+				continue
+			}
 		}
 		blocked := false
 		for _, partner := range items {

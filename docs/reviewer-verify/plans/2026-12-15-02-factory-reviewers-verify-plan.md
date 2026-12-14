@@ -1,8 +1,8 @@
 # Reviewer verify 2: factory reviewers run with verify
 
-**Goal**: factory reviewers start in Ask with the verify grant. Their prompt tells them they may run targeted checks and render screens, but cannot edit. Their requests for Act are refused by the factory rather than parked on a person. After each review the factory checks the reviewer's checkout, records any change it finds, and resets it.
+**Goal**: factory reviewers start in Ask with the verify grant. Their children run only on the approved model. Their prompt tells them they may run targeted checks and render screens, but cannot edit. Their requests for Act are refused by the factory rather than parked on a person. After each review the factory checks the reviewer's checkout, records any change it finds, and resets it.
 
-**Base**: current `origin/main`, after [plan 1](2026-12-15-01-verify-grant-plan.md). **Design**: [Reviewers may run commands, never edit](../design.md), D3 to D5.
+**Base**: current `origin/main`, after [plan 1](2026-12-15-01-verify-grant-plan.md). **Design**: [Reviewers may run commands, never edit](../design.md), D3 to D7.
 
 **Scope and assumptions**:
 
@@ -41,6 +41,22 @@
   - an ignored build directory, left behind, is not reported.
 - [ ] Run the check where the review effect completes, before the park. Use git's own porcelain status in the reviewer's checkout, whether it is on the host or in a container. Reset with git, to the reviewed head, and remove untracked, non-ignored files.
 - [ ] Word the event in `activitySentence` in the Studio if the timeline would otherwise show its kind raw. Read how the timeline words unknown kinds first.
+
+## Task 5: children on the approved model
+
+- [ ] Write the failing tests first:
+  - a factory worker's subagent model-cost consent for a model other than the one its approval allows is refused by the factory within one pass, with the allowed model named in the reason, and the item does not wait on the person;
+  - a child on the allowed model raises no consent at all;
+  - with `FactorySubagentSettings.Model` empty, the allowed model is the worker's own route;
+  - a person's own session still gets the consent prompt as today.
+- [ ] Find where the consent is raised (`internal/agent/subagent.go`, the `model-cost-consent` risk) and where the factory reads a worker's pending request. Answer the consent where Task 3 answers a mode request, by the same path.
+- [ ] Tell the worker in its delegation section which model its children run on, so it does not ask for another.
+
+## Task 6: the review skill's scope
+
+- [ ] The skill's description and the AGENTS.md paragraph already say the procedure is for a review a person asks for (they changed with this design). Read them, and keep the prompt's sentence consistent with them.
+- [ ] Add one sentence to the review prompt saying the same, and test that it is there.
+- [ ] Check with the skill index's own tests that the skill still loads and its description still parses.
 
 ## Verify
 

@@ -1,6 +1,6 @@
 ---
 name: marshal-reviewing-work
-description: Use when a substantial change in this repository is ready for review — before marking a pull request ready, after finishing a plan, or when asked to review a branch or completed work. Covers both lanes this repo reviews in — parallel subagent reviewers over disjoint areas, and a visual pass over rendered screenshots of the actual UI. The visual lane needs a model that sees images: the lead, or a child whose model route carries them.
+description: Use when a person asks for a review of a substantial change in this repository — before marking a pull request ready, after finishing a plan, or when asked to review a branch or completed work. Covers both lanes this repo reviews in — parallel subagent reviewers over disjoint areas, and a visual pass over rendered screenshots of the actual UI. The visual lane needs a model that sees images: the lead, or a child whose model route carries them. Not for a factory reviewer, which follows its own review prompt.
 risk: workspace_write
 ---
 

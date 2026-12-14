@@ -463,10 +463,11 @@ change — reviewers should not flag them as violations.
 Historical specs, scratch execution plans, and drafts that are not meant to be
 published go in `.docs-archive/` (gitignored).
 
-When asked to review code or completed work in this repository, dispatch a
-reviewer subagent with `agent.run` instead of reviewing inline, unless the
+When a person asks you to review code or completed work in this repository,
+dispatch a reviewer subagent with `agent.run` instead of reviewing inline, unless the
 change is trivially small. `.marshal/skills/marshal-reviewing-work.md` is the
 procedure for it: one reviewer per area with disjoint paths, then a visual
 pass over the PNGs `scripts/ui-shots.sh` renders. That lane needs a model that
 sees images: the lead, or a child on a vision-capable route (a child on a
-text-only model is not offered `image.view`).
+text-only model is not offered `image.view`). A factory reviewer is not
+asked by a person: it follows its own review prompt, not this procedure.

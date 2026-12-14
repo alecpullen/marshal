@@ -343,6 +343,34 @@ agreed as Decision 1's measurement, with the hosted twenty-run measurement
 running after merge. If either `test/daemon` cause shows up there, the fix
 belongs in that fixture, not in a longer serial list.
 
+### The first hosted run of the step (2026-12-14)
+
+The pull request's first hosted run of `scripts/test.sh ci --go-only`
+([job 151442910355](https://github.com/alecpullen/marshal/actions/runs/49227376644/job/151442910355),
+on the merge of the branch into `3c66f908c`) reached the step and failed on two
+tests. Both are in packages this work does not touch, and neither had failed in
+the thirty-eight emulated runs above.
+
+The suite phase took **5 m 46 s** (346 s) before failing, down from the 533 s
+the serialized step took, but less of a gain than the emulation's 2.5–3×. The
+difference is the hosted runner's build: the emulation reused a warm `GOCACHE`
+and measured test time, while the runner compiles the whole tree with cgo
+first. `ci` runs `go vet ./...` after the suite, so a run that fails the suite
+never reaches vet; a warm-cache run is what the twenty-run measurement will
+report.
+
+| Test | Cause, and what changed |
+| --- | --- |
+| `internal/tools/native` `TestExecRunnerRetainOutputTailTimeoutStillApplies` | **Fixed.** Its 50 ms deadline bounds a `bash -lc 'printf started; sleep 30'`, and it asserts the observer saw `started` before the kill. A login shell reaches its first command in a few milliseconds idle, but the same wrapper measured p90 79 ms and a worst case of 88 ms with four CPUs saturated, so under load the deadline fired before `printf` ran at all and the observer correctly saw nothing. The deadline is now 2 s: the timeout still kills the 30-second sleep, the kill is still reported as a timeout, and the elapsed assertion still proves the bound is enforced. Ten of ten runs pass with four CPUs saturated. |
+| `internal/app/tui` `TestSendNowComposerRoutesSuspendedAsyncResultsOnce` | **Open, not reproduced.** In its expiry section the model opens the composer over an open access panel, and the composer did not open because the dock was already empty — the reconcile that runs on every update had closed the panel. That reconcile closes the panel when `ReconcileAccess` reports no pending request, and this seam reports a failed or not-yet-settled mirror read the same way (`acpclient/rpc` returns `(AccessRequest{}, false)` on a read error, and the first `session/pending` read is a call that can fail when the runner is at capacity). If that is the mechanism, a transient read failure closes a pending approval, which is a product weakness rather than a test's. Not reproduced locally: ten runs under four saturated CPUs, and twelve runs of every `SendNow` test beside a whole `web/bridge` package, all green. |
+
+The serial group is unchanged by this run: both failures were in the parallel
+phase, so the second phase never started, and neither failing package is a
+candidate for it on this evidence. Serializing `internal/app/tui` would cost
+about two minutes of every run and could still miss a cause that lives inside
+the package's own scheduling — that trade needs a person's decision, so it is
+recorded here rather than taken.
+
 
 ## Performance and security
 

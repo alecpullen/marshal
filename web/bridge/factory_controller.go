@@ -2218,6 +2218,9 @@ type FactoryController struct {
 	// without filling a disk, and so a platform that cannot answer reports
 	// unknown rather than zero. Nil is the platform default.
 	diskSpace func(path string) (free, total int64, ok bool)
+	// workerAsk reads the request a worker's agent is parked on, from the fleet
+	// (factory_worker_ask.go). It is guarded by obsMu. Nil reports none.
+	workerAsk func(agentID string) (FactoryWorkerAsk, bool)
 }
 
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
@@ -2740,6 +2743,18 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			status.Held++
 		}
 		entry.Waiting, entry.On = c.factoryQueueWaiting(i)
+		switch entry.Waiting {
+		case "provider":
+			if provider, until, ok := c.factoryProviderHold(i); ok {
+				entry.Provider, entry.Until = provider, &until
+			}
+		case "person":
+			// A person wait with no decision is a request the item's worker
+			// agent is parked on; the queue says what it asks.
+			if i.Decision == nil {
+				entry.Ask = c.factoryWorkerAsking(i)
+			}
+		}
 		status.Items = append(status.Items, entry)
 	}
 	return status
@@ -2755,6 +2770,13 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 // wait the factory controls.
 func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string) {
 	if i.Decision != nil {
+		return "person", nil
+	}
+	// A worker parked on a request only a person answers — a subagent's
+	// model-cost consent, an approval, a question — is waiting for the person
+	// although the item's own record says its turn is running. The item holds
+	// its lane meanwhile (factory_worker_ask.go).
+	if c.factoryWorkerAsking(i) != nil {
 		return "person", nil
 	}
 	// A queued item starts only when every need is met, which is the gate the
@@ -2774,6 +2796,12 @@ func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string
 	}
 	if on := c.factoryQueueNotAlongsideBlocked(i); len(on) > 0 {
 		return "not_alongside", on
+	}
+	// An item the scheduler holds back for a paused model provider is waiting
+	// for the pause to lift, which nobody has to do. It gives its lane back, so
+	// it is neither waiting for a lane nor running (factory_provider_limits.go).
+	if _, _, ok := c.factoryProviderHold(i); ok {
+		return "provider", nil
 	}
 	// A spawn the host's disk floor holds back is waiting for room, not for a
 	// lane: the scheduler records which gate refused it (factory_disk.go).
@@ -2821,6 +2849,15 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 	if i.Decision != nil {
 		return contract.FactoryWaitingPerson, i.Decision.CreatedAt
 	}
+	// A worker parked on a request a person answers has the next move taken
+	// from the worker: it is the person's, since the worker asked.
+	if ask := c.factoryWorkerAsking(i); ask != nil {
+		since := ask.Since
+		if since.IsZero() {
+			since = i.UpdatedAt
+		}
+		return contract.FactoryWaitingPerson, since
+	}
 	if c != nil {
 		c.obsMu.Lock()
 		failing := c.obs.failing[i.ID]
@@ -2829,19 +2866,25 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 			return contract.FactoryWaitingForge, failing.since
 		}
 	}
+	since := i.ApprovedAt
+	for n := len(i.History) - 1; n >= 0; n-- {
+		if i.History[n].Kind == "effect_completed" {
+			since = i.History[n].At
+			break
+		}
+	}
+	// A step the scheduler holds for a paused provider is not the worker's to
+	// run even while its prepared effect still holds the lane: nothing is sent
+	// until the pause lifts.
+	if _, _, held := c.factoryProviderHold(i); held {
+		return contract.FactoryWaitingProvider, since
+	}
 	if e := factoryLastEffect(i); e != nil {
 		// A prepared lane effect holds the item's lane from the moment it is
 		// prepared, so the worker has the next move then too; a prepared
 		// effect with no lane is waiting for the scheduler, below.
 		if e.Status == "dispatched" || e.Status == "prepared" && factoryHoldsLane(i) {
 			return contract.FactoryWaitingWorker, e.CreatedAt
-		}
-	}
-	since := i.ApprovedAt
-	for n := len(i.History) - 1; n >= 0; n-- {
-		if i.History[n].Kind == "effect_completed" {
-			since = i.History[n].At
-			break
 		}
 	}
 	if c != nil {
@@ -2853,6 +2896,8 @@ func (c *FactoryController) factoryWaitingOn(i FactoryItem, now time.Time) (stri
 			return contract.FactoryWaitingLane, since
 		case "disk":
 			return contract.FactoryWaitingDisk, since
+		case "provider":
+			return contract.FactoryWaitingProvider, since
 		case "ci":
 			return contract.FactoryWaitingChecks, since
 		}

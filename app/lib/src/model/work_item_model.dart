@@ -7,6 +7,7 @@ import 'attention.dart';
 import 'inbox_model.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
+import 'provider_words.dart';
 import 'thread_ref.dart';
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
@@ -124,9 +125,12 @@ bool checksWaitIsLong(FactoryItem item) {
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
 /// it is idle, never running, however its state reads. So is one the queue says
-/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside` or `disk`,
-/// [waitsOnScheduler]): its next step is derived and has not started, so no
-/// worker is running for it, even while its state still reads reviewing.
+/// is [waiting] on the scheduler (`lane`, `need`, `not_alongside`, `disk` or
+/// `provider`, [waitsOnScheduler]): its next step is derived and has not
+/// started, so no worker is running for it, even while its state still reads
+/// reviewing. An item the queue says waits on `person` is needs you even with
+/// no decision: its worker agent is parked on a request only a person answers
+/// ([waitsOnPerson]).
 ThreadStatus statusOfItem(
   FactoryItem item, {
   bool held = false,
@@ -138,6 +142,7 @@ ThreadStatus statusOfItem(
     return paused ? ThreadStatus.idle : ThreadStatus.running;
   }
   if (item.decision != null ||
+      waitsOnPerson(waiting) ||
       item.state == 'draft' ||
       item.state == 'needs_input') {
     return ThreadStatus.needsYou;
@@ -157,12 +162,20 @@ ThreadStatus statusOfItem(
 /// Whether a queue reason ([QueueRow.waiting], the bridge's
 /// `FactoryQueueEntry.waiting`) means the item's next step waits on the
 /// scheduler rather than on a worker: a lane, a need, a not-alongside partner
-/// holding a lane, or the host's disk floor. `ci` and `person` are not: checks
-/// run, and a decision is drawn as one.
+/// holding a lane, the host's disk floor, or a model provider the factory has
+/// paused after a usage limit (`provider`: it is not a person's move, it lifts
+/// by itself, and no worker runs for the item meanwhile). `ci` and `person` are
+/// not: checks run, and a decision is drawn as one.
 bool waitsOnScheduler(String? waiting) => switch ((waiting ?? '').trim()) {
-  'lane' || 'need' || 'not_alongside' || 'disk' => true,
+  'lane' || 'need' || 'not_alongside' || 'disk' || 'provider' => true,
   _ => false,
 };
+
+/// Whether a queue reason says the item waits on a person. An item holding a
+/// decision always does; one with none does when its worker agent is parked on
+/// a request — the consent a subagent asks for, an approval, a question — that
+/// the person answers in the inbox.
+bool waitsOnPerson(String? waiting) => (waiting ?? '').trim() == 'person';
 
 /// Whether [item] belongs in [filter]. An unknown filter falls back to the
 /// current list rather than emptying it.
@@ -336,11 +349,45 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
       return 'The worker was parked while the item waits';
     case 'operator_attestation':
       return 'You said the worker had stopped';
+    case 'provider_limited':
+      return _providerLimitedSentence(
+        event.message,
+        DateTime.tryParse(event.at),
+      );
+    case 'provider_limit_settled':
+      final settled = _providerLimitFacts.firstMatch(event.message);
+      return settled == null
+          ? 'A model provider had refused the turn with a limit; it is sent '
+                'again'
+          : '${providerDisplayName(settled.group(1)!)} had refused the '
+                '${settled.group(2)} turn with a limit; it is sent again';
   }
   // A decision's kind reads as the title its card gives it (D3). One the table
   // does not name has no words of its own and keeps the bridge's.
   final copy = stopCopyOf(kind, '');
   return copy.title == failedAskTitle ? null : copy.title;
+}
+
+/// The provider and step a provider-limit history message names
+/// (`provider "ollama-cloud" limited the review turn, ...`).
+final _providerLimitFacts = RegExp(
+  r'provider "([^"]+)"[^"]*?(?:limited|refused) the (\w+) turn',
+);
+
+/// A turn a model provider's limit ended, in a sentence: which provider, which
+/// step, and until when the factory holds it. The bridge's own message stays
+/// beside it as the entry's detail.
+String _providerLimitedSentence(String message, DateTime? reference) {
+  final facts = _providerLimitFacts.firstMatch(message);
+  final until = RegExp(r'paused the provider until (\S+?) ')
+      .firstMatch(message);
+  final at = until == null ? null : DateTime.tryParse(until.group(1)!);
+  final tail = at == null
+      ? 'the factory sends the turn again when the limit lifts'
+      : 'the factory sends the turn again at ${localClockLabel(at, reference ?? at)}';
+  if (facts == null) return 'A model provider’s limit stopped the turn; $tail';
+  return '${providerDisplayName(facts.group(1)!)}’s limit stopped the '
+      '${facts.group(2)} turn; $tail';
 }
 
 /// The branch [item]'s pull request lands on, as its approved revision froze

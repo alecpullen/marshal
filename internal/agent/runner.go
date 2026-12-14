@@ -525,12 +525,44 @@ type Runner struct {
 
 	forceClassMu   sync.Mutex
 	promptAccessMu sync.Mutex
-	promptAccess   interaction.State
-	approvalMu     sync.Mutex
-	tracker        *progressTracker
-	trackerMu      sync.Mutex
-	stats          *turnStats
-	statsMu        sync.Mutex
+	// reloadMu guards the reloadable configuration adopted by CopyFrom and
+	// InstallReload. A turn holds it for reading from RunTaskWithImages entry to
+	// its return, so a config reload writes those fields only between turns and
+	// never while a turn or its parallel tool goroutines are reading them. It is
+	// an RWMutex rather than a snapshot because the reads are spread across
+	// execute.go/chat.go/finalize.go, which the turn reaches through the same
+	// runner value.
+	//
+	// Nothing may wait for the write side while holding a lock a turn needs in
+	// order to finish. A turn can block for an access decision, and the resolver
+	// for that decision takes runtime locks, so a reload that waited here while
+	// holding them would deadlock with the prompt still on screen. Reloads
+	// therefore install through InstallReload, which adopts the rebuilt fields
+	// at a turn boundary and never waits for the turn.
+	reloadMu sync.RWMutex
+	// reloadApplyMu serialises an install. It is never held across a turn:
+	// applyPendingReload takes reloadMu by TryLock only.
+	reloadApplyMu sync.Mutex
+	// reloadPendingMu guards the install waiting for the turn in flight to end:
+	// the adoption itself, the generation it will archive into, and the
+	// retirement signals its callers hold.
+	//
+	// reloadLanded holds one channel per install that has not been adopted yet,
+	// closed together when an adoption lands. A superseded install is closed with
+	// its replacement rather than left waiting: the newer configuration is built
+	// from the newer config and carries the whole field set, so nothing ever
+	// adopts the superseded one, and a caller waiting on it would wait for a
+	// boundary that no longer changes anything.
+	reloadPendingMu  sync.Mutex
+	reloadPending    func()
+	reloadPendingGen string
+	reloadLanded     []chan struct{}
+	promptAccess     interaction.State
+	approvalMu       sync.Mutex
+	tracker          *progressTracker
+	trackerMu        sync.Mutex
+	stats            *turnStats
+	statsMu          sync.Mutex
 
 	// steeringOutcomeMu guards steeringOutcomes, the per-operation ledger of
 	// what the user's steering actually settled while a tool batch ran. It is
@@ -577,6 +609,14 @@ type Runner struct {
 	// Rollover manages context-window archival and cross-turn generation
 	// rollover. When nil, all rollover operations are no-ops.
 	Rollover *Rollover
+	// liveRollover mirrors Rollover for readers outside a turn that must not take
+	// reloadMu. GenerationIsInUse answers which generation the conversation
+	// archives into now, and a failing reload asks it while already holding the
+	// runtime gates a turn needs: taking the read side there would wait for the
+	// turn, and a turn can be blocked on the approval those gates are holding up.
+	// The pointer is published atomically instead; the controller behind it is
+	// internally synchronized, so Current and Progress stay consistent.
+	liveRollover atomic.Pointer[Rollover]
 
 	// CloseRolloverOnDone, when true, tells RunTask to close the rollover
 	// controller after the task finishes. Used for ephemeral child-session
@@ -719,10 +759,180 @@ func (r *Runner) getTurnFinishReason() string {
 // human gates; this is a no-op.
 func (r *Runner) AnswerGate(string) {}
 
+// CopyFrom adopts other's reloadable configuration, waiting for the turn in
+// flight to finish. It is the direct form, for a caller that is certain it holds
+// no lock a turn needs in order to end.
+//
+// A caller that may run while a turn is in flight — a config reload, which holds
+// the runtime gates a turn's access decision needs — uses InstallReload instead.
+// Waiting here while holding one of those gates deadlocks against a turn that is
+// blocked on an approval the reload itself is preventing.
 func (r *Runner) CopyFrom(other *Runner) {
 	if other == nil {
 		return
 	}
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+	r.copyReloadable(other)
+}
+
+// InstallReload adopts other's reloadable configuration at a turn boundary
+// without ever waiting for a turn. When no turn is in flight the fields are
+// adopted before it returns; when one is, they are adopted when it ends or when
+// the next turn starts, so the turn in flight finishes under one consistent
+// configuration and the change applies to the next one.
+//
+// adopt, when non-nil, runs under the same write lock immediately after the
+// field copy, for the caller's re-assertions that the copy itself does not
+// carry (the session's force class, the policy engine's config source).
+//
+// A reload must use this rather than CopyFrom: a turn can sit waiting for an
+// access decision, and resolving that decision takes the runtime gates the
+// reload holds, so a reload that waited for the turn would deadlock with the
+// prompt still on screen.
+//
+// The returned channel is closed once the install has actually been adopted —
+// immediately, when no turn was in flight — and is what a caller retiring the
+// resources the previous configuration owned waits on. Those resources include
+// the MCP clients the previous registry's tool handlers dial: the turn in flight
+// still looks tools up in that registry, so closing them at reload time rather
+// than at the boundary fails every such call the turn makes after the reload.
+func (r *Runner) InstallReload(other *Runner, adopt func()) <-chan struct{} {
+	landed := make(chan struct{})
+	if r == nil || other == nil {
+		close(landed)
+		return landed
+	}
+	// Capture the generation the waiting install archives into, so a later
+	// reload's rollback can tell a candidate it is discarding from a generation
+	// the conversation is about to adopt. other is a fresh rebuild that no turn
+	// reads, so this read needs no lock of its own.
+	genID := ""
+	if other.Rollover != nil && other.Rollover.Controller != nil {
+		genID, _, _ = other.Rollover.Controller.Current()
+	}
+	r.reloadApplyMu.Lock()
+	defer r.reloadApplyMu.Unlock()
+	// A rebuild that arrives before an earlier one was adopted replaces it: the
+	// newest configuration is built from the newest config and carries the whole
+	// set of fields, so the superseded install loses nothing — and its retirement
+	// signal closes with this one, because nothing waits for fields it would have
+	// installed.
+	r.reloadPendingMu.Lock()
+	r.reloadPending = func() {
+		r.copyReloadable(other)
+		if adopt != nil {
+			adopt()
+		}
+	}
+	r.reloadPendingGen = genID
+	r.reloadLanded = append(r.reloadLanded, landed)
+	r.reloadPendingMu.Unlock()
+	r.applyPendingReloadLocked()
+	return landed
+}
+
+// PendingReloadGeneration reports the generation the configuration waiting to be
+// installed will archive into, and "" when no install is waiting.
+func (r *Runner) PendingReloadGeneration() string {
+	if r == nil {
+		return ""
+	}
+	r.reloadPendingMu.Lock()
+	defer r.reloadPendingMu.Unlock()
+	return r.reloadPendingGen
+}
+
+// GenerationIsInUse reports whether genID names a generation this conversation
+// still archives into: the one the runner is live on, or the one a rebuilt
+// configuration waiting to be installed will adopt.
+//
+// A reload that fails after its candidate build opens generation rows has to end
+// the ones nobody else will use — and spare the ones they will. A candidate
+// shares the live generation when it resumed it, and it shares the waiting
+// install's generation when an earlier reload handed that rebuild over: a reload
+// that turned rollover on started the row, and a later failing reload is built on
+// top of it. Ending that row would leave the conversation archiving into an ended
+// generation.
+func (r *Runner) GenerationIsInUse(genID string) bool {
+	if r == nil || genID == "" {
+		return false
+	}
+	// The live controller through the atomic mirror, never the plain field: a
+	// turn boundary assigns Rollover under reloadMu, and this reader is called
+	// from a failing reload that cannot take that lock (it holds what a turn
+	// needs to finish). See liveRollover.
+	if roll := r.liveRollover.Load(); roll != nil && roll.Controller != nil {
+		if live, _, _ := roll.Controller.Current(); live == genID {
+			return true
+		}
+	}
+	return r.PendingReloadGeneration() == genID
+}
+
+// SetRollover publishes the generation store this runner archives into, and the
+// session state it reports to. Reload adoption and every build that installs a
+// controller go through it so GenerationIsInUse can read the live generation
+// without the reload lock; assigning Rollover directly would leave that view
+// stale.
+func (r *Runner) SetRollover(roll *Rollover) {
+	// Stored before the plain assignment: a reader outside the lock then always
+	// sees the controller the runner is adopting, never a window with neither
+	// pointer reachable.
+	r.liveRollover.Store(roll)
+	r.Rollover = roll
+}
+
+// applyPendingReload adopts a waiting install if no turn holds the runner for
+// reading. It is called at turn boundaries, the only points at which the
+// reloadable fields may change.
+func (r *Runner) applyPendingReload() {
+	r.reloadApplyMu.Lock()
+	defer r.reloadApplyMu.Unlock()
+	r.applyPendingReloadLocked()
+}
+
+// applyPendingReloadLocked is applyPendingReload with reloadApplyMu held by the
+// caller.
+func (r *Runner) applyPendingReloadLocked() {
+	// TryLock, never Lock: waiting for the write side is the wait this handoff
+	// exists to avoid. A turn that holds the read side adopts the install when it
+	// ends, and the next turn adopts it at entry.
+	if !r.reloadMu.TryLock() {
+		return
+	}
+	defer r.reloadMu.Unlock()
+	r.reloadPendingMu.Lock()
+	adopt := r.reloadPending
+	landed := r.reloadLanded
+	r.reloadPendingMu.Unlock()
+	if adopt != nil {
+		adopt()
+	}
+	// Cleared after the adoption, never before. Until the copy has assigned the
+	// new controller, the pending generation is the only record of the row this
+	// runner is about to archive into, and a failing reload's rollback asks
+	// GenerationIsInUse which rows nobody will use. InstallReload publishes under
+	// reloadApplyMu, which the caller holds here, so no new install can replace
+	// what is being cleared.
+	r.reloadPendingMu.Lock()
+	r.reloadPending = nil
+	r.reloadPendingGen = ""
+	r.reloadLanded = nil
+	r.reloadPendingMu.Unlock()
+	// Signalled after the adoption, never before: a caller retiring what the
+	// previous configuration owned waits on these channels, and the whole point
+	// is that no turn can still be reading the replaced fields when it closes
+	// them.
+	for _, ch := range landed {
+		close(ch)
+	}
+}
+
+// copyReloadable assigns the fields CopyFrom and InstallReload adopt. The caller
+// holds reloadMu for writing, so neither the turn nor its parallel tool workers
+// are reading them.
+func (r *Runner) copyReloadable(other *Runner) {
 	r.Provider = other.Provider
 	r.Registry = other.Registry
 	r.Policy = other.Policy
@@ -744,7 +954,11 @@ func (r *Runner) CopyFrom(other *Runner) {
 	r.NativeTools = other.NativeTools
 	r.MaxParallelActions = other.MaxParallelActions
 	r.MaxToolResultChars = other.MaxToolResultChars
+	// ForceClass is read under its own mutex by an in-flight turn, so it is
+	// written under that mutex too rather than as a plain assignment.
+	r.forceClassMu.Lock()
 	r.ForceClass = other.ForceClass
+	r.forceClassMu.Unlock()
 	r.SkillIndex = other.SkillIndex
 	r.ModelProbe = other.ModelProbe
 	r.Role = other.Role
@@ -763,6 +977,37 @@ func (r *Runner) CopyFrom(other *Runner) {
 	r.Pricing = other.Pricing
 	r.SystemPromptAddendum = other.SystemPromptAddendum
 	r.VerificationGate = other.VerificationGate
+
+	// Reload-owned state that a rebuild is expected to reconfigure, and that a
+	// turn reads: the rollover controller (so archival and the generation
+	// boundary follow the reloaded policy), the learned vision-capability
+	// record, the provider fingerprint it is keyed by, the image source the
+	// wire's refs resolve through, and the two route overrides.
+	//
+	// The controller is adopted at the LIVE generation and archive position, not
+	// at the position the rebuild captured. A rebuild is built while a turn may
+	// still be running, and that turn can archive into the generation or roll it
+	// over before this adoption happens; carrying the captured position would
+	// restart the archive numbering at a sequence the generation has already
+	// used, and generation_turns has no uniqueness to catch it.
+	prevTurns, prevNextSeq, carried := 0, 0, false
+	if r.Rollover != nil && r.Rollover.Controller != nil {
+		prevTurns, prevNextSeq = r.Rollover.Controller.Progress()
+		carried = true
+	}
+	r.SetRollover(other.Rollover)
+	if carried && r.Rollover != nil && r.Rollover.Controller != nil && r.Rollover.State != nil {
+		if gen := r.Rollover.State.Generation(); gen.ID != "" {
+			r.Rollover.Controller.Resume(gen.ID, gen.Seq, gen.SeedDigest, prevTurns, prevNextSeq)
+		}
+	}
+	r.VisionOverrides = other.VisionOverrides
+	r.SaveVisionOverrides = other.SaveVisionOverrides
+	r.ProviderConfigHash = other.ProviderConfigHash
+	r.ImageSource = other.ImageSource
+	r.SuppressParseRepairFeedback = other.SuppressParseRepairFeedback
+	r.TemperatureOverride = other.TemperatureOverride
+	r.ThinkingOverride = other.ThinkingOverride
 
 	// Refresh session-scoped hooks from the rebuilt runner so a config
 	// reload picks up routing/role changes. CopyFrom is the only path that
@@ -1140,6 +1385,25 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	if r.RunTaskFunc != nil {
 		return r.RunTaskFunc(ctx, goal)
 	}
+	// Adopt a configuration a reload handed over while this runner was busy: the
+	// previous turn ended without the write side being free, or an install
+	// arrived between turns.
+	r.applyPendingReload()
+	// Hold the reload lock for reading for the whole turn. Every reloadable
+	// field this turn reads — here, in chat.go, in execute.go, in finalize.go
+	// and from the parallel tool goroutines — is written only by the reload
+	// install, which takes this lock for writing, so a config reload applies at
+	// the turn boundary instead of racing the turn in flight. The alternative (a
+	// turn-start snapshot read through every access site) cannot cover the
+	// execution path without rewriting those files.
+	r.reloadMu.RLock()
+	defer func() {
+		// Release before adopting a waiting install: it takes the write side,
+		// and this turn is the boundary it was waiting for. A turn that starts
+		// while the install runs adopts it at its own entry instead.
+		r.reloadMu.RUnlock()
+		r.applyPendingReload()
+	}()
 	// Start before any startup work or cancellation exit. Emission is the
 	// outermost defer so elapsed time includes this turn's cleanup as well.
 	startedAt := r.Now()
@@ -1448,6 +1712,17 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	}
 	phases.end()
 	markCacheAnchor(messages)
+	// Each turn rebuilds the wire from scratch (system prompt, context pack,
+	// skills, replayed history, goal), so a cursor carried over from the
+	// previous turn points into the middle of THIS turn's wire — or past its
+	// end, where flushArchive silently archives nothing and every message the
+	// turn produces is lost to the transcript. Restart it at the first message
+	// this turn actually adds: everything up to here was already archived by
+	// the turn that produced it, so resuming at that index archives exactly
+	// this turn's output and never a duplicate of replayed history.
+	if r.Rollover != nil {
+		r.Rollover.Cursor = len(messages)
+	}
 	messages = append(messages, schema.ChatMessage{Role: schema.RoleUser, Content: goal})
 
 	// The prompt is complete: freeze the preflight breakdown here, the last
@@ -1481,6 +1756,12 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 		if r.Rollover != nil {
 			if _, err := r.Rollover.flushArchive(ctx, messages); err != nil {
 				r.State.Logger().Warn("end-of-turn flush archive failed", "error", err)
+			}
+			// One completed user turn, however many wire messages it produced.
+			// The turn-count policy reads this counter, so charging it per
+			// archived message made a single tool-heavy turn look like dozens.
+			if r.Rollover.Controller != nil {
+				r.Rollover.Controller.EndTurn()
 			}
 			if _, err := r.Rollover.maybeRollover(ctx, messages, turnThreshold); err != nil {
 				r.State.Logger().Warn("end-of-turn maybe rollover failed", "error", err)

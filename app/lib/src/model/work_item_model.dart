@@ -453,6 +453,18 @@ List<NowRow> nowOf(FactoryItem item, FactoryItemStatus? status, DateTime now) {
     if (note != null) rows.add(NowRow('Next', note));
   }
 
+  final continuing = status?.continuing ?? 0;
+  if (continuing > 0) {
+    // A hand-back is still under way: the item says how much of the plan is
+    // left rather than reading as a round that finished.
+    rows.add(
+      NowRow(
+        'Continuing',
+        'continuing: $continuing item${continuing == 1 ? '' : 's'} left',
+      ),
+    );
+  }
+
   if (item.pRs.isNotEmpty) {
     final pull = item.pRs.last;
     final target = _targetBranchOf(item);

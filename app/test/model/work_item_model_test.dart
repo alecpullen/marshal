@@ -664,6 +664,7 @@ void main() {
     String cause = '',
     String next = '',
     int nextRound = 0,
+    int continuing = 0,
     bool retryNeedsRounds = false,
     int unpushed = 0,
     bool unpushedKnown = false,
@@ -675,6 +676,7 @@ void main() {
     cause: cause,
     next: next,
     nextRound: nextRound,
+    continuing: continuing,
     retryNeedsRounds: retryNeedsRounds,
     unpushed: unpushed,
     unpushedKnown: unpushedKnown,
@@ -766,6 +768,35 @@ void main() {
       );
       expect(rows[3].description, 'The implementer');
       expect(rows[3].value, 'parked');
+    });
+
+    test('a continuation says how much of the plan is left', () {
+      final item = factoryItem(effects: [effectOf(status: 'dispatched')]);
+      final rows = nowOf(
+        item,
+        statusOf(next: 'implement', nextRound: 2, continuing: 2),
+        now,
+      );
+
+      final row = rows.singleWhere((each) => each.name == 'Continuing');
+      expect(
+        row.description,
+        'continuing: 2 items left',
+        reason: 'a hand-back under way says how many pieces of work remain',
+      );
+      expect(
+        rows.singleWhere((each) => each.name == 'Next').description,
+        'Starts implementation round 2',
+      );
+
+      // One item left reads in the singular, and a finished plan says nothing.
+      final single = nowOf(item, statusOf(continuing: 1), now);
+      expect(
+        single.singleWhere((each) => each.name == 'Continuing').description,
+        'continuing: 1 item left',
+      );
+      final finished = nowOf(item, statusOf(), now);
+      expect(finished.any((each) => each.name == 'Continuing'), isFalse);
     });
 
     test('a live worker is said to have its runtime up, not to be running', () {

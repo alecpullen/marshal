@@ -32,6 +32,143 @@ func factoryAllowance(i FactoryItem) int {
 	return n
 }
 
+// factoryRemainingMessage renders a hand-back's remaining list for the journal
+// and for the decision a person reads: one line, each item as the turn worded
+// it, so neither has to parse prose to find the work that is left. An empty
+// list says so rather than leaving a blank message behind.
+func factoryRemainingMessage(remaining []string) string {
+	if len(remaining) == 0 {
+		return "nothing named as remaining"
+	}
+	return strings.Join(remaining, "; ")
+}
+
+// factoryHandBackLatest reports whether the item's newest round handed part of
+// the plan back, which is the work the round being derived would continue.
+func factoryHandBackLatest(i FactoryItem) bool {
+	if len(i.Rounds) == 0 {
+		return false
+	}
+	impl := i.Rounds[len(i.Rounds)-1].Implementation
+	return impl != nil && impl.Outcome == "partial"
+}
+
+// factoryStateContinues reports whether an item in this state is still being
+// advanced by the factory. A stopping item's stop owns it, and a stopped,
+// closed or discarded one is no longer worked at all: none of them is
+// continuing a hand-back, however much of the plan its last finished round
+// left.
+func factoryStateContinues(state string) bool {
+	switch state {
+	case "stopping", "stopped", "closed", "discarded":
+		return false
+	}
+	return true
+}
+
+// factoryContinuing is how many pieces of plan work the item is working
+// through, and whether the item is continuing a hand-back at all.
+//
+// The count follows the continuation rather than the newest round: the round a
+// continuation runs is appended the moment its effect is derived, so a status
+// that read only the newest round said nothing while the work was in fact
+// continuing, and kept saying it after the continuation had stopped. So the
+// walk goes back from the newest round to the hand-back the continuation works
+// through, and stops at a round that finished the plan or was reviewed — that
+// round ended the continuation, and what it left is the plan's, not a list of
+// what is left.
+//
+// An item the factory no longer advances is continuing nothing and says
+// nothing. A decision covers the item stopped for a person, but not one a
+// person stopped: that leaves no decision behind, clears the one it had, and
+// keeps every round — so the state is what says the work has ended.
+func factoryContinuing(i FactoryItem) (int, bool) {
+	if i.Decision != nil || !factoryStateContinues(i.State) {
+		return 0, false
+	}
+	for n := len(i.Rounds) - 1; n >= 0; n-- {
+		r := i.Rounds[n]
+		if r.Review != nil {
+			return 0, false
+		}
+		if r.Implementation == nil {
+			continue
+		}
+		if r.Implementation.Outcome != "partial" {
+			return 0, false
+		}
+		return len(r.Implementation.Remaining), true
+	}
+	return 0, false
+}
+
+// factoryRoundBefore is the round numbered one less than n, and whether the item
+// has it.
+func factoryRoundBefore(i FactoryItem, n int) (FactoryRound, bool) {
+	if n <= 1 {
+		return FactoryRound{}, false
+	}
+	for _, r := range i.Rounds {
+		if r.Number == n-1 {
+			return r, true
+		}
+	}
+	return FactoryRound{}, false
+}
+
+// factoryNormalizeRemainingItem is one remaining item as a comparison reads it:
+// case folded and inner whitespace collapsed, so the same work worded the same
+// way twice is recognised as the same work.
+func factoryNormalizeRemainingItem(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
+}
+
+// factorySameRemaining reports whether two hand-backs named the same remaining
+// work, item by item, after normalising case and whitespace.
+func factorySameRemaining(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for n := range a {
+		if factoryNormalizeRemainingItem(a[n]) != factoryNormalizeRemainingItem(b[n]) {
+			return false
+		}
+	}
+	return true
+}
+
+// factoryPreviousHandBack is the report of the round before n, when that round
+// handed work back too: the previous turn of this same run of continuations, and
+// the list a repeat is measured against.
+func factoryPreviousHandBack(i FactoryItem, n int) (FactoryReport, bool) {
+	prev, ok := factoryRoundBefore(i, n)
+	if !ok || prev.Implementation == nil || prev.Implementation.Outcome != "partial" {
+		return FactoryReport{}, false
+	}
+	return *prev.Implementation, true
+}
+
+// factoryHandBackWithoutProgress reports whether the turn that just handed back
+// left the checkout exactly as it found it: the head its round started from, and
+// — when the journal recorded a tree — the same tree. A turn that committed
+// nothing has nothing to continue from, so the item stops rather than spending
+// another round on the same state.
+func factoryHandBackWithoutProgress(prev FactoryRound, e FactoryEffect, outcome FactoryOutcome) bool {
+	startHead := prev.HeadSHA
+	if startHead == "" {
+		startHead = e.ExpectedHead
+	}
+	if startHead == "" || outcome.HeadSHA == "" || outcome.HeadSHA != startHead {
+		return false
+	}
+	// The same commit carries the same tree, so a recorded tree is a second
+	// witness rather than the only evidence.
+	if prev.TreeSHA != "" && outcome.TreeSHA != "" && outcome.TreeSHA != prev.TreeSHA {
+		return false
+	}
+	return true
+}
+
 // factoryWorker answers the newest worker of one role that the item can still
 // drive. A worker whose checkout has been retired is skipped: its agent record
 // is gone and its tree with it, so a step that resumes it would find nothing —
@@ -443,7 +580,10 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 	i.Effects = append(i.Effects, e)
 	switch kind {
 	case "implement":
-		if round > 1 {
+		// A continuation is numbered above 1 but repairs nothing: the round
+		// before it finished part of the plan on purpose, so the item reads as
+		// implementing rather than as repairing a rejection.
+		if round > 1 && !factoryHandBackLatest(*i) {
 			i.State = "repairing"
 		} else {
 			i.State = "implementing"
@@ -928,6 +1068,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			role = "implementer"
 		case "implement":
 			if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "needs_input" {
+				kind = "implement"
+				role = "implementer"
+			} else if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "partial" {
+				// A hand-back: the implementer said what is left and committed
+				// what it finished, so the same session continues in a new
+				// round against the unpublished checkout. Nothing is published
+				// until a turn reports the plan finished.
 				kind = "implement"
 				role = "implementer"
 			} else if last.Outcome != nil && last.Outcome.Error != "" && factoryWorker(i, "implementer") == nil {
@@ -1467,6 +1614,12 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				if _, repairing := factoryUpdateConflict(last); repairing {
 					reason = factoryConflictBudgetReason(i)
 				}
+				// A hand-back that has no round left to continue in is the
+				// person's question, and the list it handed back is what they
+				// need to answer it.
+				if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "partial" {
+					reason += "; still to do: " + factoryRemainingMessage(last.Outcome.Report.Remaining)
+				}
 			}
 			factoryDecision(&i, "exhausted", reason, now)
 			return i, nil, nil
@@ -1533,6 +1686,17 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
+	// A continuation is announced with the round it opens, so the history says
+	// the work was continued rather than repaired. It is written beside the
+	// effect that runs it, which is what a reader follows to the round, and the
+	// hand-back is read from the round before it rather than from the effect
+	// just completed: a parked implementer puts a resume between the two turns,
+	// and the continuation is the same continuation either way.
+	if kind == "implement" {
+		if _, ok := factoryPreviousHandBack(i, e.Round); ok {
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "continued", EffectID: e.ID, Message: fmt.Sprintf("round %d", e.Round)})
+		}
+	}
 	if conflictRepair != "" && kind == "resume" {
 		// The resume carries the commit to merge as the base it expects the
 		// repair to stand on, and the event is what marks it a conflict repair.
@@ -2223,6 +2387,59 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// C3), already cleaned by the parser; a report without them leaves
 			// the decision as it has always been.
 			i.Decision.Choices = outcome.Report.Choices
+			break
+		}
+		if outcome.Report.Outcome == "partial" {
+			// A hand-back is a finished turn of a kind the factory acts on, but
+			// never as a round: the plan is not finished, so the round records
+			// the work and what is left and stays open for the continuation.
+			if e.Kind != "implement" {
+				// A review is given or it is not. Half a verdict resumes
+				// nothing, so it is the invalid result it always was.
+				factoryDecision(&i, "invalid_result", "invalid worker report", now)
+				break
+			}
+			if len(i.Rounds) == 0 {
+				return item, fmt.Errorf("factory: missing round")
+			}
+			r := &i.Rounds[len(i.Rounds)-1]
+			report := *outcome.Report
+			// The range and the head are the bridge's own evidence: the base
+			// the round stands on, and the commit the turn left behind. The
+			// model supplies neither, and the round's head is what a
+			// continuation starts from.
+			if r.BaseSHA != "" {
+				report.BaseSHA = r.BaseSHA
+			} else if report.BaseSHA == "" {
+				report.BaseSHA = e.ExpectedBase
+			}
+			// The end head is the commit the turn left in the checkout, which is
+			// what the continuation starts from and where the commits so far end.
+			if outcome.HeadSHA != "" {
+				report.HeadSHA = outcome.HeadSHA
+			}
+			r.Implementation = &report
+			factoryRoundMovesTo(r, outcome.HeadSHA)
+			r.TreeSHA = outcome.TreeSHA
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "handed_back", EffectID: e.ID, Message: factoryRemainingMessage(report.Remaining)})
+			// A continuation that changed nothing has nothing to continue from:
+			// the same checkout and the same list would be handed back again,
+			// so the item stops instead of spending another round on it. Both
+			// lists go into the decision — what the round before it left and
+			// what this one still leaves — because that is what the person
+			// reads to decide what happens next.
+			if prev, ok := factoryRoundBefore(i, r.Number); ok && factoryHandBackWithoutProgress(prev, *e, outcome) {
+				reason := "the continuation made no new commit; still to do: " + factoryRemainingMessage(report.Remaining)
+				if prev.Implementation != nil && prev.Implementation.Outcome == "partial" {
+					reason += "; the round before it left: " + factoryRemainingMessage(prev.Implementation.Remaining)
+				}
+				factoryDecision(&i, "no_progress", reason, now)
+				break
+			}
+			if prev, ok := factoryPreviousHandBack(i, r.Number); ok && factorySameRemaining(prev.Remaining, report.Remaining) {
+				factoryDecision(&i, "no_progress", "the continuation handed back the same remaining work twice; previous: "+factoryRemainingMessage(prev.Remaining)+"; now: "+factoryRemainingMessage(report.Remaining), now)
+				break
+			}
 			break
 		}
 		if outcome.Report.Outcome != "complete" {

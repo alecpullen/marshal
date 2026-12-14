@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/model/age.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/provider_words.dart';
@@ -658,6 +659,7 @@ void main() {
       int failures = 0,
       String lastError = '',
       String lastErrorAt = '2026-11-17T09:56:00Z',
+      String? passStartedAt,
       String forgePausedTil = '',
       int failingItems = 0,
       String waitingFor = '',
@@ -667,6 +669,7 @@ void main() {
       providerPauses: providerPauses,
       scheduler: scheduler,
       lastPassAt: '2026-11-17T09:55:00Z',
+      passStartedAt: passStartedAt,
       failures: failures,
       lastError: lastError,
       lastErrorAt: lastErrorAt,
@@ -699,6 +702,53 @@ void main() {
       expect(rows.single.description, contains('has stopped on studio'));
       expect(rows.single.description, contains('Nothing moves'));
       expect(rows.single.value, isNull);
+    });
+
+    // A pass that never returns (reliability finding 2): the scheduler is
+    // inside one pass, so nothing is being started. The Floor says so once the
+    // pass is older than the bridge's own threshold, and not before.
+    test('a pass that has run past the threshold is called stuck', () {
+      final started = now.subtract(factoryPassStuckAfter);
+      final rows = factoryHealthRows(
+        'studio',
+        health(passStartedAt: started.toIso8601String()),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Scheduler');
+      expect(
+        rows.single.description,
+        'The scheduler has been in one pass since '
+        '${exactTimeLabel(started)}, so no work is being started.',
+      );
+      expect(rows.single.value, relativeAge(started, now));
+    });
+
+    test('a pass one second inside the threshold is not called stuck', () {
+      final started = now.subtract(
+        factoryPassStuckAfter - const Duration(seconds: 1),
+      );
+      expect(
+        factoryHealthRows(
+          'studio',
+          health(passStartedAt: started.toIso8601String()),
+          now,
+        ),
+        isEmpty,
+      );
+    });
+
+    // A pass that finished is not in progress: the bridge omits the start, and
+    // an old pass that did not return is the only thing the row is about.
+    test('a finished pass has no start and no stuck row', () {
+      expect(
+        factoryHealthRows('studio', health(passStartedAt: null), now),
+        isEmpty,
+      );
+      expect(
+        factoryHealthRows('studio', health(passStartedAt: ''), now),
+        isEmpty,
+      );
     });
 
     test('a forge pause names the time', () {

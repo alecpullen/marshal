@@ -2222,6 +2222,17 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
     },
   ),
+  // One scheduling pass has not returned (factory reliability finding 2): the
+  // scheduler is inside it, so no work is being started, and the Floor says so
+  // past the threshold the bridge warns at.
+  ScreenCase(
+    name: 'floor · a pass is stuck',
+    ready: () => _floorPassStuck(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorPassStuck(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'edges sheet',
     ready: () => _edgesSheet(),
@@ -5416,6 +5427,32 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
         'Daemon',
         'A new build is waiting to load (waiting for: a running turn). '
             'Run `marshal daemon restart` on studio-box to load it now.',
+      ),
+    ],
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+);
+
+/// The Floor while one scheduling pass has run far past the time a pass takes
+/// (factory reliability finding 2, the pass of 14 December): the scheduler is
+/// inside that pass, so no work is being started.
+Widget _floorPassStuck({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: const [
+      HealthRow(
+        'Scheduler',
+        'The scheduler has been in one pass since 01:50 UTC, so no work is '
+            'being started.',
+        value: '21m',
       ),
     ],
   ),

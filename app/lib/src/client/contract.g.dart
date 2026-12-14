@@ -1006,6 +1006,7 @@ class PendingRequest {
   const PendingRequest({
     required this.kind,
     required this.id,
+    this.sessionID,
     this.params,
     this.at,
     this.rawEnums = const {},
@@ -1015,6 +1016,10 @@ class PendingRequest {
   final PendingKind kind;
   /// ID is the toolCallId or questionId to POST the resolution to.
   final String id;
+  /// SessionID is the session that issued the request. An id is only
+  /// unique within its session (two agents can both park "skillgate-x"), so
+  /// the resolution is POSTed with it as the sessionId query parameter.
+  final String? sessionID;
   /// Params is the original request payload, verbatim.
   final Object? params;
   /// At is when the bridge first saw the request parked, in Unix
@@ -1035,6 +1040,7 @@ class PendingRequest {
     return PendingRequest(
       kind: kind,
       id: json['id'] as String,
+      sessionID: json['sessionId'] as String?,
       params: json['params'],
       at: (json['at'] as num?)?.toInt(),
       rawEnums: rawEnums,
@@ -1045,6 +1051,9 @@ class PendingRequest {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
     json['id'] = id;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
     if (params != null) {
       json['params'] = params;
     }
@@ -6198,6 +6207,7 @@ class DrainBlocker {
     this.generation,
     required this.running,
     this.waiting,
+    this.needsPerson,
     this.installing,
     this.detail,
     this.work,
@@ -6219,6 +6229,12 @@ class DrainBlocker {
   /// is written as zero: a client must not read a missing count as none.
   final int running;
   final int? waiting;
+  /// NeedsPerson is how many of the Waiting operations are parked on an
+  /// approval or question only a person can answer. They are not running and
+  /// will not finish by themselves: the drain waits until someone answers
+  /// (or stops the work), and Detail names which request and where. Work, when
+  /// set for such a blocker, is the session holding the first of them.
+  final int? needsPerson;
   /// Installing is true while the owner has not installed its gate yet: it is
   /// still admitting new work, rather than waiting for the work it has. Status
   /// distinguishes the two because they need different things from the reader.
@@ -6236,6 +6252,7 @@ class DrainBlocker {
       generation: (json['generation'] as num?)?.toInt(),
       running: (json['running'] as num).toInt(),
       waiting: (json['waiting'] as num?)?.toInt(),
+      needsPerson: (json['needsPerson'] as num?)?.toInt(),
       installing: json['installing'] as bool?,
       detail: json['detail'] as String?,
       work: _objectOrNull(
@@ -6257,6 +6274,9 @@ class DrainBlocker {
     json['running'] = running;
     if (waiting != null) {
       json['waiting'] = waiting;
+    }
+    if (needsPerson != null) {
+      json['needsPerson'] = needsPerson;
     }
     if (installing != null) {
       json['installing'] = installing;
@@ -8800,6 +8820,7 @@ class FactoryCreate {
     this.planFrom,
     this.specFrom,
     this.refreshSources,
+    this.submissionID,
     this.priority,
   });
 
@@ -8836,6 +8857,12 @@ class FactoryCreate {
   /// at the ref each recorded, and replace the text where it moved. It is a
   /// request option only, like the two sources above.
   final bool? refreshSources;
+  /// SubmissionID names the submission this draft belongs to. On a create it is
+  /// part of the request, so it is part of the replay identity, and the draft
+  /// joins that submission at its next position. On a replace it is a request
+  /// option that the journal's identity does not hash: the item's own ref moves,
+  /// and an absent field leaves it where it is.
+  final String? submissionID;
   /// Priority is the tier the item is authored at: urgent, high, normal or
   /// low. It is optional, so a draft written before priorities existed keeps
   /// its bytes, and "" means normal — the canonical shape a draft authored at
@@ -8882,6 +8909,7 @@ class FactoryCreate {
         FactorySource.fromJson,
       ),
       refreshSources: json['refreshSources'] as bool?,
+      submissionID: json['submissionId'] as String?,
       priority: json['priority'] as String?,
     );
   }
@@ -8919,6 +8947,9 @@ class FactoryCreate {
     }
     if (refreshSources != null) {
       json['refreshSources'] = refreshSources;
+    }
+    if (submissionID != null) {
+      json['submissionId'] = submissionID;
     }
     if (priority != null) {
       json['priority'] = priority;
@@ -9350,6 +9381,7 @@ class FactoryReport {
     required this.findings,
     this.narration,
     this.choices,
+    this.remaining,
   });
 
   final String operationID;
@@ -9367,6 +9399,13 @@ class FactoryReport {
   /// bridge (design C1, C2). It is omitted when empty and appended last, so a
   /// report journalled before it existed replays unchanged.
   final List<FactoryChoice>? choices;
+  /// Remaining is what a partial implementer turn says is left of the plan:
+  /// one entry per piece of plan work, in the turn's own words. It is present
+  /// only on the `partial` outcome, which is an implementer's deliberate
+  /// hand-back — work committed, the rest named — and never a review. It is
+  /// omitted otherwise, so a report journalled before hand-backs existed
+  /// keeps its bytes.
+  final List<String>? remaining;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -9389,6 +9428,10 @@ class FactoryReport {
       choices: _listOrNull(
         json['choices'],
         (value) => _object(value, FactoryChoice.fromJson),
+      ),
+      remaining: _listOrNull(
+        json['remaining'],
+        (value) => value as String,
       ),
     );
   }
@@ -9413,6 +9456,9 @@ class FactoryReport {
       json['choices'] = [
         for (final value in choices!) value.toJson(),
       ];
+    }
+    if (remaining != null) {
+      json['remaining'] = remaining!;
     }
     return json;
   }
@@ -9946,6 +9992,9 @@ class FactoryOutcome {
 ///   - conflict, need_failed, need_conflict, ci_wait, ci_unavailable and
 ///     retarget_unavailable: the item's pull request, its needs, its checks or
 ///     its delivery target need a person;
+///   - repeated_failure: the step the factory was about to send failed the same
+///     way three times in a row, so a person either sends it again or stops the
+///     item (journal-size design J3);
 ///   - delivery_decision: a continued run's delivery pull request merged and a
 ///     person decides what the run does next.
 ///
@@ -12727,6 +12776,7 @@ class FactoryItemStatus {
     this.cause,
     this.next,
     this.nextRound,
+    this.continuing,
     required this.retryNeedsRounds,
     this.worker,
     this.checkoutHead,
@@ -12753,6 +12803,11 @@ class FactoryItemStatus {
   final String? next;
   /// NextRound is the round a Next of "implement" would run, else 0.
   final int? nextRound;
+  /// Continuing is how many pieces of plan work the item's newest hand-back
+  /// said are still to do, and 0 when the item is not continuing one. It is
+  /// derived from the round's recorded report, so a status line that reads
+  /// it never parses the bridge's prose to find what is left.
+  final int? continuing;
   /// RetryNeedsRounds is true when a retry must grant rounds: the item's
   /// round allowance is spent.
   final bool retryNeedsRounds;
@@ -12812,6 +12867,7 @@ class FactoryItemStatus {
       cause: json['cause'] as String?,
       next: json['next'] as String?,
       nextRound: (json['nextRound'] as num?)?.toInt(),
+      continuing: (json['continuing'] as num?)?.toInt(),
       retryNeedsRounds: json['retryNeedsRounds'] as bool,
       worker: _objectOrNull(
         json['worker'],
@@ -12849,6 +12905,9 @@ class FactoryItemStatus {
     }
     if (nextRound != null) {
       json['nextRound'] = nextRound;
+    }
+    if (continuing != null) {
+      json['continuing'] = continuing;
     }
     json['retryNeedsRounds'] = retryNeedsRounds;
     if (worker != null) {
@@ -16064,6 +16123,336 @@ class MemoryConfidence {
   }
 }
 
+/// MarshalFactoryAccess is a built-in principal's factory authority, in the
+/// shape both the store and the connection status report it. Every field is a
+/// pointer because "unset" and an explicit false are different answers: an
+/// unset field inherits the layer beneath it, while an explicit false is a
+/// denial that stays one until it is reset.
+class MarshalFactoryAccess {
+  const MarshalFactoryAccess({
+    this.read,
+    this.createDraft,
+    this.editDraft,
+    this.answerQuestion,
+    this.approveAndQueue,
+    this.approvalAuthority,
+    this.operate,
+    this.operateAuthority,
+  });
+
+  final bool? read;
+  final bool? createDraft;
+  final bool? editDraft;
+  final bool? answerQuestion;
+  final bool? approveAndQueue;
+  /// none, user_directed, standing
+  final String? approvalAuthority;
+  final bool? operate;
+  /// none, user_directed, standing
+  final String? operateAuthority;
+
+  factory MarshalFactoryAccess.fromJson(Map<String, dynamic> json) {
+    return MarshalFactoryAccess(
+      read: json['read'] as bool?,
+      createDraft: json['createDraft'] as bool?,
+      editDraft: json['editDraft'] as bool?,
+      answerQuestion: json['answerQuestion'] as bool?,
+      approveAndQueue: json['approveAndQueue'] as bool?,
+      approvalAuthority: json['approvalAuthority'] as String?,
+      operate: json['operate'] as bool?,
+      operateAuthority: json['operateAuthority'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (read != null) {
+      json['read'] = read;
+    }
+    if (createDraft != null) {
+      json['createDraft'] = createDraft;
+    }
+    if (editDraft != null) {
+      json['editDraft'] = editDraft;
+    }
+    if (answerQuestion != null) {
+      json['answerQuestion'] = answerQuestion;
+    }
+    if (approveAndQueue != null) {
+      json['approveAndQueue'] = approveAndQueue;
+    }
+    if (approvalAuthority != null) {
+      json['approvalAuthority'] = approvalAuthority;
+    }
+    if (operate != null) {
+      json['operate'] = operate;
+    }
+    if (operateAuthority != null) {
+      json['operateAuthority'] = operateAuthority;
+    }
+    return json;
+  }
+}
+
+/// MarshalAccessLayer is one level's stored built-in access and the opaque
+/// version a write to it must name. A level is the project's defaults when it
+/// carries no session, and one session's (or worker's) override when it does.
+class MarshalAccessLayer {
+  const MarshalAccessLayer({
+    required this.access,
+    required this.version,
+  });
+
+  final MarshalFactoryAccess access;
+  final String version;
+
+  factory MarshalAccessLayer.fromJson(Map<String, dynamic> json) {
+    return MarshalAccessLayer(
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['access'] = access.toJson();
+    json['version'] = version;
+    return json;
+  }
+}
+
+/// MarshalAccessView is one session's Studio connection and effective built-in
+/// access, as the user-side surface reads it and as every write answers. State
+/// is connected, ambiguous, unavailable, unsupported or unauthorized.
+class MarshalAccessView {
+  const MarshalAccessView({
+    required this.state,
+    this.instanceID,
+    this.generation,
+    this.projectID,
+    this.sessionID,
+    this.workerID,
+    this.candidates,
+    this.selectedProjectID,
+    this.selectionVersion,
+    required this.default_,
+    this.override,
+    this.overrideVersion,
+    required this.effective,
+    this.source,
+    required this.editable,
+    this.credentialIssuedAt,
+    this.credentialPresentedAt,
+  });
+
+  final String state;
+  final String? instanceID;
+  final String? generation;
+  final String? projectID;
+  final String? sessionID;
+  final String? workerID;
+  final List<String>? candidates;
+  final String? selectedProjectID;
+  final String? selectionVersion;
+  final MarshalAccessLayer default_;
+  final MarshalAccessLayer? override;
+  final String? overrideVersion;
+  final MarshalFactoryAccess effective;
+  final Map<String, String>? source;
+  final bool editable;
+  final String? credentialIssuedAt;
+  final String? credentialPresentedAt;
+
+  factory MarshalAccessView.fromJson(Map<String, dynamic> json) {
+    return MarshalAccessView(
+      state: json['state'] as String,
+      instanceID: json['instanceId'] as String?,
+      generation: json['generation'] as String?,
+      projectID: json['projectId'] as String?,
+      sessionID: json['sessionId'] as String?,
+      workerID: json['workerId'] as String?,
+      candidates: _listOrNull(
+        json['candidates'],
+        (value) => value as String,
+      ),
+      selectedProjectID: json['selectedProjectId'] as String?,
+      selectionVersion: json['selectionVersion'] as String?,
+      default_: _object(
+        json['default'],
+        MarshalAccessLayer.fromJson,
+      ),
+      override: _objectOrNull(
+        json['override'],
+        MarshalAccessLayer.fromJson,
+      ),
+      overrideVersion: json['overrideVersion'] as String?,
+      effective: _object(
+        json['effective'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      source: _mapOrNull(
+        json['source'],
+        (value) => value as String,
+      ),
+      editable: json['editable'] as bool,
+      credentialIssuedAt: json['credentialIssuedAt'] as String?,
+      credentialPresentedAt: json['credentialPresentedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['state'] = state;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    if (workerID != null) {
+      json['workerId'] = workerID;
+    }
+    if (candidates != null) {
+      json['candidates'] = candidates!;
+    }
+    if (selectedProjectID != null) {
+      json['selectedProjectId'] = selectedProjectID;
+    }
+    if (selectionVersion != null) {
+      json['selectionVersion'] = selectionVersion;
+    }
+    json['default'] = default_.toJson();
+    if (override != null) {
+      json['override'] = override!.toJson();
+    }
+    if (overrideVersion != null) {
+      json['overrideVersion'] = overrideVersion;
+    }
+    json['effective'] = effective.toJson();
+    if (source != null) {
+      json['source'] = source!;
+    }
+    json['editable'] = editable;
+    if (credentialIssuedAt != null) {
+      json['credentialIssuedAt'] = credentialIssuedAt;
+    }
+    if (credentialPresentedAt != null) {
+      json['credentialPresentedAt'] = credentialPresentedAt;
+    }
+    return json;
+  }
+}
+
+/// PutMarshalAccessDefaultRequest is the body of PUT /api/marshal/access/default.
+class PutMarshalAccessDefaultRequest {
+  const PutMarshalAccessDefaultRequest({
+    required this.projectID,
+    required this.access,
+    required this.version,
+  });
+
+  final String projectID;
+  final MarshalFactoryAccess access;
+  final String version;
+
+  factory PutMarshalAccessDefaultRequest.fromJson(Map<String, dynamic> json) {
+    return PutMarshalAccessDefaultRequest(
+      projectID: json['projectId'] as String,
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['projectId'] = projectID;
+    json['access'] = access.toJson();
+    json['version'] = version;
+    return json;
+  }
+}
+
+/// PutMarshalAccessOverrideRequest is the body of PUT /api/marshal/access/override.
+class PutMarshalAccessOverrideRequest {
+  const PutMarshalAccessOverrideRequest({
+    required this.projectID,
+    required this.sessionID,
+    required this.workerID,
+    required this.access,
+    required this.version,
+  });
+
+  final String projectID;
+  final String sessionID;
+  final String workerID;
+  final MarshalFactoryAccess access;
+  final String version;
+
+  factory PutMarshalAccessOverrideRequest.fromJson(Map<String, dynamic> json) {
+    return PutMarshalAccessOverrideRequest(
+      projectID: json['projectId'] as String,
+      sessionID: json['sessionId'] as String,
+      workerID: json['workerId'] as String,
+      access: _object(
+        json['access'],
+        MarshalFactoryAccess.fromJson,
+      ),
+      version: json['version'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['projectId'] = projectID;
+    json['sessionId'] = sessionID;
+    json['workerId'] = workerID;
+    json['access'] = access.toJson();
+    json['version'] = version;
+    return json;
+  }
+}
+
+/// PutMarshalSelectionRequest is the body of PUT /api/marshal/access/selection.
+class PutMarshalSelectionRequest {
+  const PutMarshalSelectionRequest({
+    required this.sessionID,
+    required this.projectID,
+    required this.version,
+  });
+
+  final String sessionID;
+  final String projectID;
+  final String version;
+
+  factory PutMarshalSelectionRequest.fromJson(Map<String, dynamic> json) {
+    return PutMarshalSelectionRequest(
+      sessionID: json['sessionId'] as String,
+      projectID: json['projectId'] as String,
+      version: json['version'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['projectId'] = projectID;
+    json['version'] = version;
+    return json;
+  }
+}
+
 /// ProviderView is one provider as clients see it. A provider's key is never
 /// part of it: HasKey and KeySource are all a client learns, and
 /// PUT /api/models/providers/{name}/key is the only way a key goes in.
@@ -16512,6 +16901,97 @@ class ProviderKey {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['key'] = key;
+    return json;
+  }
+}
+
+/// ProviderTemplate is one entry of the provider catalog a client offers when
+/// someone adds a provider: GET /api/models/templates' answer, one per entry.
+/// The fields and their JSON are the agent's own (acpwire.ProviderTemplate), so
+/// a template the TUI would fill a form from fills the Studio's the same way.
+/// Auth is "" for an API key or "oauth" for a browser sign-in; Local marks a
+/// server on this machine, which is listed first.
+class ProviderTemplate {
+  const ProviderTemplate({
+    required this.id,
+    required this.label,
+    required this.type,
+    this.baseURL,
+    this.local,
+    this.toolCalling,
+    this.structuredOutput,
+    this.temperatureLocked,
+    this.auth,
+    this.keyEnv,
+    this.keyHint,
+    this.models,
+  });
+
+  final String id;
+  final String label;
+  final String type;
+  final String? baseURL;
+  final bool? local;
+  final bool? toolCalling;
+  final bool? structuredOutput;
+  final bool? temperatureLocked;
+  final String? auth;
+  final String? keyEnv;
+  final String? keyHint;
+  final List<String>? models;
+
+  factory ProviderTemplate.fromJson(Map<String, dynamic> json) {
+    return ProviderTemplate(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      type: json['type'] as String,
+      baseURL: json['baseUrl'] as String?,
+      local: json['local'] as bool?,
+      toolCalling: json['toolCalling'] as bool?,
+      structuredOutput: json['structuredOutput'] as bool?,
+      temperatureLocked: json['temperatureLocked'] as bool?,
+      auth: json['auth'] as String?,
+      keyEnv: json['keyEnv'] as String?,
+      keyHint: json['keyHint'] as String?,
+      models: _listOrNull(
+        json['models'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['label'] = label;
+    json['type'] = type;
+    if (baseURL != null) {
+      json['baseUrl'] = baseURL;
+    }
+    if (local != null) {
+      json['local'] = local;
+    }
+    if (toolCalling != null) {
+      json['toolCalling'] = toolCalling;
+    }
+    if (structuredOutput != null) {
+      json['structuredOutput'] = structuredOutput;
+    }
+    if (temperatureLocked != null) {
+      json['temperatureLocked'] = temperatureLocked;
+    }
+    if (auth != null) {
+      json['auth'] = auth;
+    }
+    if (keyEnv != null) {
+      json['keyEnv'] = keyEnv;
+    }
+    if (keyHint != null) {
+      json['keyHint'] = keyHint;
+    }
+    if (models != null) {
+      json['models'] = models!;
+    }
     return json;
   }
 }

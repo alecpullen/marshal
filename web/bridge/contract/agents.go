@@ -255,6 +255,10 @@ type PendingRequest struct {
 	Kind PendingKind `json:"kind"`
 	// ID is the toolCallId or questionId to POST the resolution to.
 	ID string `json:"id"`
+	// SessionID is the session that issued the request. An id is only
+	// unique within its session (two agents can both park "skillgate-x"), so
+	// the resolution is POSTed with it as the sessionId query parameter.
+	SessionID string `json:"sessionId,omitempty"`
 	// Params is the original request payload, verbatim.
 	Params json.RawMessage `json:"params,omitempty"`
 	// At is when the bridge first saw the request parked, in Unix

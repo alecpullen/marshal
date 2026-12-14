@@ -389,6 +389,110 @@ func TestFactorySynthesizeIncompleteIsNeverCompleted(t *testing.T) {
 	}
 }
 
+// A hand-back is a finished turn of a kind the factory can act on: the effect
+// completes with the report, its range read from the bridge's own evidence, and
+// nothing published. It is not the invalid result an incomplete turn is.
+func TestPartialSynthesisCompletesTheImplementEffect(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, _, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+		return factorySynthResponse{
+			Outcome:   "partial",
+			Summary:   "Task 1 landed; tasks 2 and 3 remain.",
+			Remaining: []string{" Task 2: the bridge's reading ", "   ", "Task 3: continuing"},
+		}, nil
+	}
+	fx.dw.script(t, 0,
+		synthTurnStack(t, "turn:1", "do the work", nil, ""),
+		synthTurnStack(t, "turn:2", "do the work", nil, "Task 1 of 3 committed; tasks 2 and 3 remain."),
+		nil)
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base, Round: 1}
+	out, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
+	if err != nil {
+		t.Fatalf("a partial turn failed the effect: %v", err)
+	}
+	if out.Report == nil || out.Report.Outcome != "partial" {
+		t.Fatalf("report = %+v, want a partial outcome", out.Report)
+	}
+	if got, want := strings.Join(out.Report.Remaining, "|"), "Task 2: the bridge's reading|Task 3: continuing"; got != want {
+		t.Fatalf("Remaining = %q, want %q", got, want)
+	}
+	if out.Report.OperationID != effect.ID {
+		t.Fatalf("OperationID = %q, want %q", out.Report.OperationID, effect.ID)
+	}
+	// The range is the bridge's: the round's base, and never a head the model
+	// wrote. The end head is stamped when the effect completes, from the
+	// checkout the turn left, which is not this layer's to read yet.
+	if out.Report.BaseSHA != base || out.Report.HeadSHA != effect.ExpectedHead {
+		t.Fatalf("range = %q..%q, want %q..%q", out.Report.BaseSHA, out.Report.HeadSHA, base, effect.ExpectedHead)
+	}
+	if out.Report.Narration != nil {
+		t.Fatalf("a hand-back carries a narration: %+v", out.Report.Narration)
+	}
+	if !out.Confirmed {
+		t.Fatal("the hand-back was not confirmed")
+	}
+}
+
+// A worker's own final block may report a hand-back too: an older control agent
+// falls back to the parsed report, and it has to read the same fourth outcome.
+func TestParsedPartialReportIsAccepted(t *testing.T) {
+	text := "Committed task 1 and ran its tests.\n\n```json\n" +
+		`{"operationId":"op1","outcome":"partial","summary":"Task 1 landed.","remaining":["  Task 2: the bridge  ","Task 3: continuing"]}` +
+		"\n```\n"
+	report, err := ParseFactoryReport(text, "op1", "implementer", "base1", "head1")
+	if err != nil {
+		t.Fatalf("a parsed hand-back was refused: %v", err)
+	}
+	if report.Outcome != "partial" || report.Summary != "Task 1 landed." {
+		t.Fatalf("report = %+v", report)
+	}
+	if got, want := strings.Join(report.Remaining, "|"), "Task 2: the bridge|Task 3: continuing"; got != want {
+		t.Fatalf("Remaining = %q, want %q", got, want)
+	}
+	if report.BaseSHA != "base1" || report.HeadSHA != "head1" {
+		t.Fatalf("range = %q..%q, want the caller's", report.BaseSHA, report.HeadSHA)
+	}
+}
+
+// A hand-back with nothing left to do is not a hand-back: resuming a worker on
+// an empty list would be a round that cannot know what to change.
+func TestPartialWithoutRemainingIsInvalid(t *testing.T) {
+	effect := FactoryEffect{ID: "op1", Kind: "implement", ExpectedBase: "base1"}
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "did some"}, effect, "implementer"); err == nil || !strings.Contains(err.Error(), "remaining") {
+		t.Fatalf("err = %v, want the missing remaining list to be refused", err)
+	}
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "did some", Remaining: []string{"  "}}, effect, "implementer"); err == nil || !strings.Contains(err.Error(), "remaining") {
+		t.Fatalf("err = %v, want a blank remaining list to be refused", err)
+	}
+	// A review is never partial, whatever list it volunteers.
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "partial", Summary: "read half", Remaining: []string{"the rest"}}, effect, "reviewer"); err == nil || !strings.Contains(err.Error(), "never partial") {
+		t.Fatalf("err = %v, want a partial review to be refused", err)
+	}
+
+	text := "```json\n" + `{"operationId":"op1","outcome":"partial","summary":"did some","remaining":[]}` + "\n```\n"
+	if _, err := ParseFactoryReport(text, "op1", "implementer", "base1", "head1"); err == nil || !strings.Contains(err.Error(), "remaining") {
+		t.Fatalf("err = %v, want a parsed hand-back without a list to be refused", err)
+	}
+}
+
+// The fourth outcome is additive: an incomplete turn is still a refusal, so a
+// turn that was cut off still stops for a person rather than resuming anything.
+func TestIncompleteStillStopsForAPerson(t *testing.T) {
+	effect := FactoryEffect{ID: "op1", Kind: "implement", ExpectedBase: "base1"}
+	report, err := factoryReportFromSynthesis(factorySynthResponse{Outcome: "incomplete", Reason: "the turn was cut off mid-edit"}, effect, "implementer")
+	if err == nil {
+		t.Fatalf("an incomplete turn completed the effect: %+v", report)
+	}
+	if !strings.Contains(err.Error(), "the turn was cut off mid-edit") {
+		t.Fatalf("err = %v, want the synthesizer's reason", err)
+	}
+	if report.Outcome != "" || report.Remaining != nil {
+		t.Fatalf("an incomplete turn produced a report: %+v", report)
+	}
+}
+
 // TestFactorySynthesizeShortFinalTakesTheTurnTail pins the short-final fallback:
 // a worker that wrote its analysis in earlier assistant messages and ended with
 // "Done." is synthesized from those messages — and only from its own turn.

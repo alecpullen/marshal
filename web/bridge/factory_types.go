@@ -417,7 +417,7 @@ func marshalScopedRequestID(instanceID, projectID, sessionID, workerID, requestI
 // holds that authority.
 func (b MarshalSessionBinding) principal(capability string, access MarshalFactoryAccess) factoryPrincipal {
 	authority := ""
-	if chosen := access.authorityFor(capability); chosen != nil {
+	if chosen := marshalAuthorityFor(access, capability); chosen != nil {
 		authority = *chosen
 	}
 	return factoryPrincipal{

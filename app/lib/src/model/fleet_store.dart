@@ -114,10 +114,21 @@ class FleetStore extends ChangeNotifier {
   }
 
   /// Who holds [agentID] on [host], and whether it is held at all (agent
-  /// control, decision 6). A host that has sent no hold delta has nobody
-  /// holding it.
-  ({bool held, String by}) holdOf(String host, String agentID) =>
-      _state(host).holds[agentID] ?? (held: false, by: '');
+  /// control, decision 6).
+  ///
+  /// A delta is the live answer. A page that has just loaded has none yet, so
+  /// the agent listing answers instead: its own `held` is why the contract
+  /// carries it — a hold that predates the load still shows, without waiting
+  /// for the next hold delta. The listing names no holder, so `by` is empty
+  /// then; the thread draws a hold its `by` cannot attribute.
+  ({bool held, String by}) holdOf(String host, String agentID) {
+    final known = _state(host).holds[agentID];
+    if (known != null) return known;
+    for (final agent in _state(host).agents) {
+      if (agent.id == agentID) return (held: agent.held ?? false, by: '');
+    }
+    return (held: false, by: '');
+  }
 
   /// Sets the person's hold on [agentID] and answers when the bridge has it.
   ///

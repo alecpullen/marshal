@@ -158,7 +158,9 @@ void main() {
     expect(opened, [7]);
   });
 
-  testWidgets('back returns to the starting row', (tester) async {
+  testWidgets('back returns to the conversation that started the subagent', (
+    tester,
+  ) async {
     var back = 0;
     await pump(
       tester,
@@ -178,8 +180,11 @@ void main() {
     expect(find.textContaining('Subagent'), findsWidgets);
     expect(find.text('Running'), findsOneWidget);
 
+    // The tooltip names what Back does — the conversation that started the
+    // subagent, not the row itself, which the parent transcript cannot be
+    // scrolled to from here — and the screen hands the move to its caller.
     await tester.tap(
-      find.byTooltip('Back to the row that started this subagent'),
+      find.byTooltip('Back to the conversation that started this subagent'),
     );
     await tester.pump();
 

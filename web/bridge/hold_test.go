@@ -3,10 +3,12 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"marshal/web/bridge/contract"
 )
@@ -282,4 +284,192 @@ func TestHoldUnsupported(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "This agent cannot be held.") {
 		t.Fatalf("hold refusal = %s, want the sentence its screen shows", rec.Body)
 	}
+}
+
+// TestFailedResumeIsRetried pins that a resume the agent did not acknowledge is
+// tried again in the background. The person's want is cleared by the resume, so
+// no later sync has a reason to send: without the retry the agent would stay
+// paused until they pressed Resume again (agent control, decision 6 — a hold
+// lasts until they resume it).
+func TestFailedResumeIsRetried(t *testing.T) {
+	e, _ := newHoldEnv(t)
+	e.f.releaseRetry = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond, 10 * time.Millisecond}
+	var mu sync.Mutex
+	var calls []bool
+	failOnce := true
+	e.f.holdCall = func(_ context.Context, _ string, on bool) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, on)
+		if !on && failOnce {
+			failOnce = false
+			return errors.New("the agent is unreachable")
+		}
+		return nil
+	}
+
+	if held, by := personHold(t, e, true); !held || by != "person" {
+		t.Fatalf("hold on = held %v by %q, want held by person", held, by)
+	}
+	// The release call fails. The answer says what is true — still held — rather
+	// than reporting a release that has not happened.
+	if held, by := personHold(t, e, false); !held || by != "person" {
+		t.Fatalf("failed resume = held %v by %q, want still held by person", held, by)
+	}
+	waitFor(t, 5*time.Second, "the retried release to land", func() bool {
+		return !e.f.agentHeld(e.id)
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) < 3 {
+		t.Fatalf("hold calls = %v, want the hold, the failed release and a retry", calls)
+	}
+	if last := calls[len(calls)-1]; last {
+		t.Fatalf("hold calls = %v, want the retry to send a release", calls)
+	}
+}
+
+// TestATerminalsFailedHandBackYieldsToAPersonHold pins that a retried hand-back
+// does not strand its marker while someone else wants the agent held: the
+// marker outlived the hold, and agentHeld reports it first, so the fleet kept
+// saying Held long after the person resumed and the deltas said otherwise.
+func TestATerminalsFailedHandBackYieldsToAPersonHold(t *testing.T) {
+	e := newTermEnv(t, false)
+	e.f.releaseRetry = []time.Duration{100 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond}
+	var mu sync.Mutex
+	var calls []bool
+	failedRelease := false
+	failReleases := true
+	e.f.holdCall = func(_ context.Context, _ string, on bool) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, on)
+		if !on && failReleases && !failedRelease {
+			// Only the terminal's hand-back fails: the person's resume must land.
+			failedRelease = true
+			return errors.New("the agent is unreachable")
+		}
+		return nil
+	}
+
+	// A terminal holds the agent alone, then closes: its hand-back cannot land,
+	// so the agent stays held and a retry is scheduled.
+	tid := e.open(t)
+	e.input(t, tid, "a")
+	e.settled(t)
+	e.post(t, "DELETE", "/api/agents/"+e.id+"/terminal/"+tid, "")
+	// The person takes the hold while that retry is still outstanding.
+	if held, _ := personHold(t, e, true); !held {
+		t.Fatal("the person's hold was not taken")
+	}
+	// Let the retry schedule run out with the person holding.
+	time.Sleep(400 * time.Millisecond)
+
+	mu.Lock()
+	failReleases = false
+	mu.Unlock()
+	if held, _ := personHold(t, e, false); held {
+		t.Fatal("the person's resume left the agent held")
+	}
+	if e.f.agentHeld(e.id) {
+		t.Fatal("the fleet still reports the agent held after the person resumed")
+	}
+	st := e.f.terminals()
+	st.mu.Lock()
+	unreleased := st.unreleased[e.id]
+	st.mu.Unlock()
+	if unreleased {
+		t.Fatal("the hand-back marker outlived the hold")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) < 2 || calls[1] {
+		t.Fatalf("hold calls = %v, want a release attempt after the terminal's hold", calls)
+	}
+}
+
+// TestAHolderJoiningIsAnnounced pins that who holds the agent reaches the
+// Studio even when the answer does not change: the thread reads the holder set
+// from the last delta, not from the route's answer, so a terminal typing under
+// a person's hold must be announced.
+func TestAHolderJoiningIsAnnounced(t *testing.T) {
+	e, r := newHoldEnv(t)
+
+	if held, by := personHold(t, e, true); !held || by != "person" {
+		t.Fatalf("hold on = held %v by %q", held, by)
+	}
+	// A terminal types under the person's hold: the agent is already held, so
+	// nothing is sent.
+	terminalWants(t, e, "t-1")
+	if got := r.all(); len(got) != 1 {
+		t.Fatalf("hold calls = %v, want only the person's hold", got)
+	}
+	deltas := holdDeltas(e.f)
+	if last := deltas[len(deltas)-1]; last.By != "person,terminal" || last.Held == nil || !*last.Held {
+		t.Fatalf("last delta = held %v by %q, want held by person,terminal", last.Held, last.By)
+	}
+
+	// The terminal lets go under the person's hold: still nothing sent, and who
+	// holds it is announced again.
+	terminalReleases(t, e, "t-1")
+	if got := r.all(); len(got) != 1 {
+		t.Fatalf("hold calls = %v, want no release while the person holds", got)
+	}
+	deltas = holdDeltas(e.f)
+	if last := deltas[len(deltas)-1]; last.By != "person" || last.Held == nil || !*last.Held {
+		t.Fatalf("last delta = held %v by %q, want held by person", last.Held, last.By)
+	}
+}
+
+// TestTheHoldRecordIsNotHeldAcrossACall pins the lock discipline: the per-agent
+// record is not held across a session/hold call, so a keystroke's own
+// bookkeeping — which takes it briefly to start a hold — does not wait out a
+// slow or hung agent.
+func TestTheHoldRecordIsNotHeldAcrossACall(t *testing.T) {
+	e := newTermEnv(t, false)
+	inCall := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var open sync.Once
+	unblock := func() { open.Do(func() { close(release) }) }
+	// Unblock any in-flight call before the fleet's own cleanup closes it: a
+	// call that never returned would hold the agent's call lock, and the
+	// fleet's terminal teardown waits on that lock.
+	t.Cleanup(unblock)
+	e.f.holdCall = func(ctx context.Context, _ string, _ bool) error {
+		select {
+		case inCall <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = e.f.SetPersonHold(e.id, true)
+	}()
+	<-inCall // the hold call is in flight
+
+	// The keystroke's bookkeeping: a brief take of the agent's record.
+	got := make(chan struct{})
+	go func() {
+		h := e.f.holdFor(e.id)
+		h.mu.Lock()
+		h.mu.Unlock()
+		close(got)
+	}()
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		unblock()
+		<-done
+		t.Fatal("the agent's hold record was held across a session/hold call")
+	}
+	unblock()
+	<-done
 }

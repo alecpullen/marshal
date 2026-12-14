@@ -3035,6 +3035,26 @@ final screens = <ScreenCase>[
         kind: () => _threadScreen(state: kind, pull: _threadPull()),
     },
   ),
+  // The two states a hold or a budget pause puts the thread in (agent control,
+  // decisions 4 and 6): a banner above the composer, and the held line under
+  // the header.
+  ScreenCase(
+    name: 'thread · stopped at its budget',
+    ready: () => _threadScreen(asks: [_budgetAsk()]),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(state: kind, asks: [_budgetAsk()]),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · held',
+    ready: () => _threadScreen(held: true, holdBy: 'person,terminal'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _threadScreen(state: kind, held: true, holdBy: 'person,terminal'),
+    },
+  ),
   // A subagent's own screen, in each of the four states its parent's tree can
   // put it in (agent control, decisions 1–2).
   for (final childState in ChildState.values)
@@ -3445,6 +3465,9 @@ Widget _threadScreen({
   model.ThreadRef? thread,
   StackStore? store,
   Widget? composer,
+  List<model.Ask> asks = const [],
+  bool held = false,
+  String holdBy = '',
 }) => ThreadScreen(
   thread: thread ?? _threadRef,
   store: store ?? StackStore.seeded(_threadSnapshot()),
@@ -3453,6 +3476,35 @@ Widget _threadScreen({
   pull: pull,
   state: state,
   composer: composer,
+  asks: asks,
+  held: held,
+  holdBy: holdBy,
+  now: _threadNow,
+);
+
+/// The clock the thread's asks are read against, so a registered ask is
+/// waiting rather than future-dated.
+final _threadNow = DateTime.utc(2026, 11, 17, 12);
+
+/// The ask an agent stopped at its own budget raises on its thread (agent
+/// control, decision 4): the same words the Inbox shows, above the composer.
+model.Ask _budgetAsk() => model.Ask(
+  host: 'local',
+  id: model.budgetAskID(_threadRef.id),
+  kind: model.AskKind.budgetPaused,
+  thread: _threadRef,
+  title: 'Clean up the fixtures stopped at its budget',
+  body: 'Spent \$2.40 of \$2.00 per agent.',
+  actions: const [
+    model.AskAction(
+      'Continue past the budget',
+      primary: true,
+      kind: model.AskActionKind.overrideBudget,
+    ),
+  ],
+  since: DateTime.utc(2026, 11, 17, 11),
+  source: AskSource.fleet,
+  scope: AskScope.everyone,
 );
 
 /// The parent's transcript with the finished `agent.run` row that started

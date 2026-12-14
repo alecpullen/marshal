@@ -550,7 +550,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   if (widget.onBack != null) ...[
                     IconBtn(
                       Glyphs.back,
-                      tooltip: 'Back to the row that started this subagent',
+                      tooltip:
+                          'Back to the conversation that started this subagent',
                       onTap: widget.onBack,
                     ),
                     const SizedBox(width: Space.s8),
@@ -919,21 +920,50 @@ class _ThreadScreenState extends State<ThreadScreen> {
         heightFactor: 1,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: Layout.reading),
-          child: Row(
-            children: [
-              Icon(
-                Glyphs.exclamationmark_triangle,
-                size: Sizes.iconRow,
-                color: e.warn,
-              ),
-              const SizedBox(width: Space.s8),
-              Expanded(child: Text(ask.body, style: e.small)),
-              const SizedBox(width: Space.s8),
-              Btn(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final words = Row(
+                children: [
+                  Icon(
+                    Glyphs.exclamationmark_triangle,
+                    size: Sizes.iconRow,
+                    color: e.warn,
+                  ),
+                  const SizedBox(width: Space.s8),
+                  Expanded(child: Text(ask.body, style: e.small)),
+                ],
+              );
+              final action = Btn(
                 'Continue past the budget',
                 onTap: () => unawaited(_continuePastBudget(ask)),
-              ),
-            ],
+              );
+              // A narrow column stacks the action under the words: the button
+              // is as wide as its label, and at 390 with text scaled to 2 the
+              // two side by side do not fit.
+              if (constraints.maxWidth < 480) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    words,
+                    const SizedBox(height: Space.s8),
+                    SizedBox(width: double.infinity, child: action),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Icon(
+                    Glyphs.exclamationmark_triangle,
+                    size: Sizes.iconRow,
+                    color: e.warn,
+                  ),
+                  const SizedBox(width: Space.s8),
+                  Expanded(child: Text(ask.body, style: e.small)),
+                  const SizedBox(width: Space.s8),
+                  action,
+                ],
+              );
+            },
           ),
         ),
       ),

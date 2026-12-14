@@ -127,13 +127,22 @@ type terminalState struct {
 // not release one a terminal is still typing under (agent control, decision
 // 6, which is finding 7's bug).
 type agentHold struct {
-	mu sync.Mutex
+	// callMu serialises this agent's session/hold calls, so one is in flight
+	// at a time and a call wanted meanwhile is made after it. It is separate
+	// from mu because mu is never held across a call: a keystroke takes mu for
+	// its own bookkeeping, and a slow or hung agent must not delay it.
+	callMu sync.Mutex
+	mu     sync.Mutex
 	// person is the hold the Studio's route sets.
 	person bool
 	// terminals names, per terminal id, whether it wants the agent held.
 	terminals map[string]bool
 	// sent is what the agent last acknowledged.
 	sent bool
+	// sentBy is the holder set the last hold delta reported, so a holder
+	// joining or leaving under an unchanged hold — a person holding while a
+	// terminal types — still tells the Studio who holds it.
+	sentBy string
 	// unsupported is set once the agent answers hold with 501; retryAt backs
 	// off after any other failure.
 	unsupported bool
@@ -141,6 +150,10 @@ type agentHold struct {
 	// lastBy names who last changed their want, which is what a release's
 	// delta says: who let go.
 	lastBy string
+	// dead is set by forgetHold, which runs when the agent's child restarts: a
+	// call already in flight must not record what the old process
+	// acknowledged, or the replacement would be reported held.
+	dead bool
 }
 
 // wantedLocked is the combined want, and who holds it.
@@ -234,7 +247,8 @@ func (f *Fleet) forgetHold(agentID string) {
 			wasHeld = wasHeld || wants
 			h.terminals[id] = false
 		}
-		h.person, h.sent, h.lastBy = false, false, ""
+		h.person, h.sent, h.sentBy, h.lastBy = false, false, "", ""
+		h.dead = true
 		h.mu.Unlock()
 	}
 	// An open terminal believed it held the old process. Reset its own want so
@@ -675,45 +689,95 @@ func (f *Fleet) callHold(agentID string, on bool) (ok, unsupported bool) {
 // is skipped because the want is re-read each round. Only a change of the
 // combined answer is sent: a terminal that stops typing under a person's hold
 // sends nothing, and neither does a person resuming under a terminal's
-// (agent control, decision 6 — finding 7's bug).
+// (agent control, decision 6 — finding 7's bug). Who holds it is announced
+// even when the answer does not change, because the Studio's thread reads the
+// holder set from the last delta, not from the route's answer.
+//
+// mu is never held across the call: a keystroke takes it for its own
+// bookkeeping, and a slow or hung agent must not delay that.
 func (f *Fleet) syncAgentHold(agentID string) bool {
 	if agentID == "" {
 		return false
 	}
 	h := f.holdFor(agentID)
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.callMu.Lock()
+	defer h.callMu.Unlock()
 	for {
+		h.mu.Lock()
+		if h.dead {
+			h.mu.Unlock()
+			return false
+		}
 		want, by := h.wantedLocked()
 		if want == h.sent {
+			// Where they want it, but who holds it may have changed — a
+			// person holding while a terminal types, or a terminal letting go
+			// under a person's hold. Announce it, send nothing.
+			announce := by != h.sentBy
+			h.sentBy = by
+			h.mu.Unlock()
+			if announce {
+				f.emitHold(agentID, want, by)
+			}
 			return true
 		}
 		if want && (h.unsupported || f.now().Before(h.retryAt)) {
+			h.mu.Unlock()
 			return false
 		}
+		h.mu.Unlock()
+
 		ok, unsupported := f.callHold(agentID, want)
+
+		h.mu.Lock()
+		if h.dead {
+			// The child restarted while the call was in flight: what the old
+			// process acknowledged is not the replacement's state, so it is
+			// not recorded as sent. A fresh Hold sends again.
+			h.mu.Unlock()
+			return false
+		}
 		if !ok {
 			if unsupported {
 				h.unsupported = true
 			}
 			h.retryAt = f.now().Add(terminalHoldBackoff)
+			h.mu.Unlock()
 			return false
 		}
 		h.sent = want
-		held := want
-		st := f.terminals()
-		st.mu.Lock()
-		ts := append([]*terminal(nil), st.byID[agentID]...)
-		st.mu.Unlock()
-		for _, t := range ts {
-			t.mu.Lock()
-			t.held = want
-			t.mu.Unlock()
-		}
-		f.emit(fleetDelta{FleetDelta: contract.FleetDelta{
-			Kind: "hold", SessionID: agentID, AgentID: agentID, Held: &held, By: by,
-		}})
+		h.sentBy = by
+		h.mu.Unlock()
+		f.emitHold(agentID, want, by)
 	}
+}
+
+// emitHold reports what the bridge holds and who holds it, and mirrors it onto
+// every terminal for that agent: a terminal's own "held" is the agent's, since
+// the hold is the agent's.
+func (f *Fleet) emitHold(agentID string, held bool, by string) {
+	st := f.terminals()
+	st.mu.Lock()
+	ts := append([]*terminal(nil), st.byID[agentID]...)
+	st.mu.Unlock()
+	for _, t := range ts {
+		t.mu.Lock()
+		t.held = held
+		t.mu.Unlock()
+	}
+	f.emit(fleetDelta{FleetDelta: contract.FleetDelta{
+		Kind: "hold", SessionID: agentID, AgentID: agentID, Held: &held, By: by,
+	}})
+}
+
+// holdWanted reports whether any holder — the person or a terminal — wants the
+// agent held now.
+func (f *Fleet) holdWanted(agentID string) bool {
+	h := f.holdFor(agentID)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	on, _ := h.wantedLocked()
+	return on
 }
 
 // SetPersonHold sets a person's hold on one agent and answers what the bridge
@@ -740,23 +804,76 @@ func (f *Fleet) SetPersonHold(agentID string, on bool) (held bool, by string, er
 
 	ok := f.syncAgentHold(agentID)
 
+	// A resume the agent did not acknowledge is retried in the background, as
+	// a closed terminal's failed hand-back is. The person's want is already
+	// cleared, so no later sync has a reason to send: without this the agent
+	// would stay held until they pressed Resume again.
+	retry := false
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.unsupported {
+	switch {
+	case h.unsupported:
 		// The agent has no hold to give: the person's want does not stand, or
 		// a later terminal keystroke would try to send it again.
 		h.person = false
+		h.mu.Unlock()
 		return false, "", ErrUnsupported{Feature: "hold"}
-	}
-	if on && !ok && !h.sent {
+	case on && !ok && !h.sent:
 		// A hold the agent did not take clears the person's want, as a failed
 		// terminal hold clears that terminal's: left standing, a later
 		// keystroke's sync would send a hold the person never saw succeed.
 		h.person = false
+		h.mu.Unlock()
 		return false, "", errors.New("bridge: the agent could not be held")
+	case !on && !ok && h.sent:
+		retry = true
 	}
 	_, by = h.wantedLocked()
-	return h.sent, by, nil
+	held = h.sent
+	h.mu.Unlock()
+	if retry {
+		go f.retryPersonRelease(agentID)
+	}
+	return held, by, nil
+}
+
+// retryPersonRelease keeps trying to hand the agent back after a person's
+// resume was not acknowledged, on the same growing waits a closed terminal's
+// hand-back uses.
+//
+// It stops when the agent is released, is gone, or has a holder again — the
+// agent is held because it is wanted, not because a hand-back failed — or when
+// the fleet closes. Its marker is what keeps the fleet reporting the agent
+// held while the release is still outstanding.
+func (f *Fleet) retryPersonRelease(agentID string) {
+	delays := f.releaseRetry
+	if delays == nil {
+		delays = defaultReleaseRetryDelays
+	}
+	st := f.terminals()
+	st.mu.Lock()
+	st.unreleased[agentID] = true
+	st.mu.Unlock()
+	for _, d := range delays {
+		select {
+		case <-time.After(d):
+		case <-f.done:
+			return
+		}
+		if _, err := f.runtimeForAgent(agentID); err != nil {
+			f.clearUnreleased(agentID)
+			return
+		}
+		if f.holdWanted(agentID) {
+			f.clearUnreleased(agentID)
+			return
+		}
+		f.syncAgentHold(agentID)
+		if !f.holdActive(agentID) {
+			f.clearUnreleased(agentID)
+			return
+		}
+	}
+	slog.Default().Warn("webbridge: could not release the agent after a person resumed", "agent", agentID)
 }
 
 // syncHold drives the agent's hold after a terminal's own want changed, one
@@ -893,6 +1010,16 @@ func (f *Fleet) retryRelease(t *terminal) {
 			}
 			h.lastBy = "terminal"
 			h.mu.Unlock()
+			f.clearUnreleased(t.agentID)
+			return
+		}
+		if f.holdWanted(t.agentID) {
+			// Someone else wants it held — the person, while this terminal's
+			// hand-back failed. The agent is held because it is wanted, not
+			// because the release did not land, so the marker has nothing left
+			// to say. Left set, it would outlive the hold: agentHeld reports it
+			// first, so the fleet would keep saying Held long after the person
+			// resumed and the deltas said otherwise.
 			f.clearUnreleased(t.agentID)
 			return
 		}

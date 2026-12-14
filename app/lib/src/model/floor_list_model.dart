@@ -10,7 +10,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
-import 'floor_model.dart' show FloorOrderSummary;
+import 'floor_model.dart' show FloorOrderSummary, workerAskReason;
 import 'thread_ref.dart';
 import 'work_item_model.dart'
     show
@@ -334,7 +334,7 @@ List<FloorListRow> _rows(
         nowLine: _nowLine(order, status, group, titles),
         programmeLine: _programmeLine(order),
         action: switch (group) {
-          FloorWaitGroup.you => _actionOf(order.item),
+          FloorWaitGroup.you => _actionOf(order),
           FloorWaitGroup.ready => completeLabel,
           _ => null,
         },
@@ -378,8 +378,14 @@ FloorWaitGroup? _waitGroupOf(
     // A ready item the bridge says waits on the person has no decision to
     // answer, only the finish ask; one that holds a decision, such as a failed
     // merge, is answered before it is merged, so it stays in Waiting on you.
+    //
+    // A worker parked on a request is the person's move of another kind: the
+    // request is answered before anything is merged, so such an item stays in
+    // Waiting on you however its pull request reads.
     'person' =>
-      _readyToMerge(order.item) ? FloorWaitGroup.ready : FloorWaitGroup.you,
+      _readyToMerge(order.item) && order.workerAsk == null
+          ? FloorWaitGroup.ready
+          : FloorWaitGroup.you,
     'worker' => FloorWaitGroup.working,
     // D3 puts a forge the factory cannot read in Waiting on checks: the item
     // is waiting on the forge's answer like it waits on CI's.
@@ -488,6 +494,12 @@ String _nowLine(
       if (question.isNotEmpty) return question;
       final reason = _firstLine(decision?.reason ?? '');
       if (reason.isNotEmpty) return reason;
+      // An item with no decision waits on its worker agent's own request when
+      // the bridge's queue says so: the row says what is asked, in the words
+      // the queue's reason uses.
+      if ((order.workerAsk?.text ?? '').trim().isNotEmpty) {
+        return workerAskReason(order.workerAsk);
+      }
       return 'Waits for you';
     case FloorWaitGroup.working:
       // The worker's last activity, as the card already words it.
@@ -592,10 +604,11 @@ String _programmeLine(FloorOrderSummary order) {
 }
 
 /// The row's one primary action, for an item waiting on you (D3).
-String _actionOf(FactoryItem item) {
+String _actionOf(FloorOrderSummary order) {
+  final item = order.item;
   if (item.state == 'draft') return 'Review plans';
   final decision = item.decision;
-  if (decision == null) return 'Open';
+  if (decision == null) return order.workerAsk == null ? 'Open' : 'Answer';
   if (decision.kind == 'question') return 'Answer';
   if (_retryable(decision.kind)) return 'Retry';
   return 'Open';

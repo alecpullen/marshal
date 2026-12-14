@@ -74,6 +74,7 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
+import 'package:marshal_app/src/model/dag_model.dart' show FloorDagNode;
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
@@ -121,6 +122,7 @@ import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
+import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
@@ -2380,6 +2382,41 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorAttention(withReady: true, state: kind),
+    },
+  ),
+  // A factory worker parked on a request for the person (the queue's `ask`):
+  // the list's row says what is asked, and the item's panel answers it, for a
+  // tool approval and for a question, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · a reviewer asks for an approval',
+    ready: () => _floorWorkerAsk(question: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: false, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · a worker asks a question',
+    ready: () => _floorWorkerAsk(question: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item panel · a reviewer asks for an approval',
+    ready: () => _workerAskPanel(question: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: false, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor item panel · a worker asks a question',
+    ready: () => _workerAskPanel(question: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWorkerAsk(question: true, state: kind),
     },
   ),
   // The factory itself unwell (legibility plan 4): a stopped scheduler and a
@@ -5876,6 +5913,165 @@ Widget _floorAttention({StateKind? state, bool withReady = false}) {
     onSelectHost: (_) {},
     onAttachTui: (_) {},
     onOpenTranscript: (_, _) {},
+  );
+}
+
+/// "Factory reliability 2" (PR #444) with its reviewer parked on a request for
+/// the person, as the bridge's queue reports it: the attention list's row says
+/// what is asked, and the item's panel draws the request as an ask card with its
+/// actions. [question] makes the request a question rather than a tool approval.
+///
+({FloorModel model, FloorOrderSummary order}) _workerAskFloor({
+  required bool question,
+}) {
+  final item = factoryItem(
+    id: 'wo-rel2',
+    title: 'Factory reliability 2',
+    state: 'reviewing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    workers: [
+      factoryWorker(agentId: 'ag-rev', sessionId: 'sess-rev', role: 'reviewer'),
+    ],
+    prs: [
+      contract.FactoryPR.fromJson({
+        'number': 444,
+        'url': 'https://forge.test/acme/marshal/pull/444',
+        'nodeId': 'node-444',
+        'headRef': 'factory/wo-rel2',
+        'baseRef': 'main',
+        'headSha': 'sha444',
+        'baseSha': 'sha443',
+        'state': 'open',
+        'draft': false,
+      }),
+    ],
+  );
+  final model = buildFloorModel(
+    items: [(host: 'strix', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 1,
+    readyPullCount: 0,
+    lanes: 3,
+    held: 1,
+    queueHost: 'strix',
+    selectedItemId: item.id,
+    now: shellNow,
+    queueRows: [
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': item.id,
+          'rank': 'a0',
+          'lane': true,
+          'waiting': 'person',
+          'ask': {
+            'agentId': 'ag-rev',
+            'role': 'reviewer',
+            'kind': question ? 'question' : 'approval',
+            'requestId': question ? 'q-4' : 'tc-4',
+            'text': question
+                ? 'Should the capture branch keep the old shim?'
+                : 'Subagent will use glm-5.3-flash. Approve?',
+            'since': shellNow
+                .subtract(const Duration(minutes: 38))
+                .toIso8601String(),
+          },
+        }),
+        item: item,
+        on: const [],
+      ),
+    ],
+  );
+  return (model: model, order: model.allOrders.single);
+}
+
+/// The ask the inbox gives that request: the same card, actions and words an
+/// agent's own request has there.
+model.Ask _workerAskCard(FloorOrderSummary order, {required bool question}) {
+  final asked = order.workerAsk!;
+  return model.Ask(
+    host: order.host,
+    id: asked.requestID,
+    kind: question ? model.AskKind.question : model.AskKind.approval,
+    thread: null,
+    title: asked.text ?? '',
+    body: '',
+    actions: question
+        ? const [model.AskAction('Reply', kind: model.AskActionKind.reply)]
+        : const [
+            model.AskAction('Approve once', primary: true),
+            model.AskAction('Deny'),
+          ],
+    questions: question
+        ? [model.AskQuestion(text: asked.text ?? '')]
+        : const [],
+    since: DateTime.parse(asked.since),
+    source: AskSource.fleet,
+    scope: AskScope.everyone,
+  );
+}
+
+FloorInspector _workerAskInspector(
+  FloorOrderSummary order,
+  FloorDagNode node, {
+  required bool question,
+}) => FloorInspector(
+  order: order,
+  node: node,
+  now: shellNow,
+  itemView: wmodel.WorkItemView.of(order.host, order.item),
+  workerAsk: _workerAskCard(order, question: question),
+  onAnswerWorkerAsk: (ask, action, {reply, answers}) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: () {},
+);
+
+Widget _floorWorkerAsk({required bool question, StateKind? state}) {
+  final (:model, :order) = _workerAskFloor(question: question);
+  final statuses = {
+    ('strix', order.item.id): factoryStatusOf(
+      order.item.id,
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(minutes: 38)),
+    ),
+  };
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      FloorGrouping.waitingOn,
+      shellNow,
+    ),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 1,
+      lanes: 3,
+      lostRecent: Duration.zero,
+    ),
+    inspectorBuilder: (order, node) =>
+        _workerAskInspector(order, node, question: question),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
+/// The item's panel on its own, as the sheet and the pinned modal draw it. The
+/// panel reads nothing of its own, so its §7 states are the Floor's around it.
+Widget _workerAskPanel({required bool question}) {
+  final (:model, :order) = _workerAskFloor(question: question);
+  return SingleChildScrollView(
+    child: _workerAskInspector(order, model.selectedNode!, question: question),
   );
 }
 

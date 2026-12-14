@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -126,5 +127,22 @@ func TestFactoryCapabilitySetIgnoresAnOperationItWasNotGiven(t *testing.T) {
 	}
 	if set.Supports(FactoryOperationMerge) {
 		t.Fatal("an operation the report never named reads as supported")
+	}
+}
+
+// TestFactoryBranchDeleterForAsksTheInterface: branch delete is asked for
+// through the same typed helper as every other optional capability, so a forge
+// without it is refused with the sentinel rather than simulated — and the
+// behaviour suite can hold a forge to it.
+func TestFactoryBranchDeleterForAsksTheInterface(t *testing.T) {
+	if _, err := FactoryBranchDeleterFor(factoryCoreForge{}); !errors.Is(err, ErrFactoryBranchDeleteUnsupported) {
+		t.Fatalf("a forge with no branch delete answered %v, want %v", err, ErrFactoryBranchDeleteUnsupported)
+	}
+	deleter, err := FactoryBranchDeleterFor(factoryOptionalForge{})
+	if err != nil {
+		t.Fatalf("a forge that deletes branches was refused: %v", err)
+	}
+	if err := deleter.DeleteFactoryBranch(context.Background(), Repo{}, "branch", Credential{Kind: "pat"}); err != nil {
+		t.Fatalf("delete a branch: %v", err)
 	}
 }

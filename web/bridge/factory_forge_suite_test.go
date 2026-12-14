@@ -57,6 +57,7 @@ type githubFakeServer struct {
 	prs       map[int]*fakePR
 	checks    map[string][]fakeCheck
 	truncated map[string]bool
+	branches  map[string]bool
 	cycle     bool
 	merge     map[int]fakeMerge
 	next      int
@@ -76,6 +77,7 @@ func newGitHubFakeServer(t *testing.T) *githubFakeServer {
 		prs:       map[int]*fakePR{},
 		checks:    map[string][]fakeCheck{},
 		truncated: map[string]bool{},
+		branches:  map[string]bool{},
 		merge:     map[int]fakeMerge{},
 		next:      100,
 		nextID:    1,
@@ -85,14 +87,15 @@ func newGitHubFakeServer(t *testing.T) *githubFakeServer {
 	return g
 }
 
-// Reset returns the fake to one repository holding no pull requests and no
-// evidence.
+// Reset returns the fake to one repository holding no pull requests, no
+// evidence and no branches.
 func (g *githubFakeServer) Reset() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.prs = map[int]*fakePR{}
 	g.checks = map[string][]fakeCheck{}
 	g.truncated = map[string]bool{}
+	g.branches = map[string]bool{}
 	g.merge = map[int]fakeMerge{}
 	g.cycle = false
 	g.next = 100
@@ -110,7 +113,15 @@ func (g *githubFakeServer) Open(head, base, headSHA string) (int, string) {
 		state: "open", mergeable: "clean",
 	}
 	g.prs[number] = pr
+	g.branches[head] = true
 	return number, pr.node
+}
+
+// Branch reports whether the fake still holds a branch.
+func (g *githubFakeServer) Branch(name string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.branches[name]
 }
 
 // Draft reports whether the fake holds the pull request as a draft.
@@ -213,8 +224,7 @@ func (g *githubFakeServer) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(path, "/pulls"):
 		g.servePullList(w)
 	case strings.Contains(path, "/git/refs/heads/"):
-		// Deleting a branch the fake never held is the wanted state.
-		w.WriteHeader(http.StatusNoContent)
+		g.serveBranchDelete(w, r, path)
 	default:
 		http.NotFound(w, r)
 	}
@@ -400,6 +410,24 @@ func (g *githubFakeServer) serveMerge(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 	writeFakeJSON(w, map[string]any{"merged": pr.merged, "sha": pr.headSHA})
+}
+
+// serveBranchDelete removes a branch, and answers 404 for one the fake does not
+// hold: the forge reads that as "already gone", which is the wanted state, not
+// as a failure.
+func (g *githubFakeServer) serveBranchDelete(w http.ResponseWriter, r *http.Request, path string) {
+	const marker = "/git/refs/heads/"
+	name := path[strings.Index(path, marker)+len(marker):]
+	if r.Method != http.MethodDelete {
+		http.NotFound(w, r)
+		return
+	}
+	if !g.branches[name] {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	delete(g.branches, name)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // writeCycleLink answers a next page that points back at one already served,

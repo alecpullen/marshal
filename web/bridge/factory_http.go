@@ -801,7 +801,7 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 	// because nothing was asked of the forge at all.
 	forge, cred, err := a.fleet.forgeFor(ctx, repo)
 	if err != nil {
-		return factoryConfigRefusal("config.repoId", repo.Forge+" credential unavailable", nil)
+		return factoryConfigRefusal("config.repoId", factoryForgeUnavailableReason(repo.Forge, err), nil)
 	}
 	capabilities, err := FactoryCapabilities(ctx, forge, repo, cred)
 	if err != nil {
@@ -817,6 +817,19 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 		return factoryConfigRefusal("config.repoId", reason, nil)
 	}
 	return nil
+}
+
+// factoryForgeUnavailableReason says which of the two things a person has to
+// change when a repository's forge could not be resolved. A credential that
+// cannot be resolved is its own refusal (decision 2), so an entry this bridge
+// cannot build a forge from — an unknown forge kind, an API base it cannot use
+// — is reported as its own reason rather than sending the reader looking for a
+// token.
+func factoryForgeUnavailableReason(kind string, err error) string {
+	if errors.Is(err, errForgeEntry) {
+		return kind + ": forge unusable"
+	}
+	return kind + " credential unavailable"
 }
 
 func (s *Server) factoryRoutes(api FactoryAPI) {

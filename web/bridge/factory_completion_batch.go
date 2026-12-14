@@ -395,7 +395,7 @@ func (c *FactoryController) retargetDependent(ctx context.Context, r factoryReta
 // and never blocks the dependent's work.
 func (c *FactoryController) deleteRetiredBaseBranch(ctx context.Context, item FactoryItem, forge Forge, repo Repo, cred Credential, branch string) error {
 	event := FactoryEvent{At: c.now(), Kind: "integration_branch_deleted", Message: branch}
-	deleter, ok := forge.(factoryBranchDeleter)
+	deleter, ok := forge.(FactoryBranchDeleter)
 	switch {
 	case !ok:
 		event.Kind, event.Message = "integration_branch_kept", branch+": the forge cannot delete a branch"

@@ -284,6 +284,60 @@ void main() {
     expect(inbox.asks.single.state, AskState.sending);
   });
 
+  // The strix reviewers: a factory worker's agent parked ten hours on the
+  // subagent model-cost consent. It is the fleet's own approval, so it is in
+  // the needs-you list like any agent's and the same card answers it; there is
+  // no second approval path for factory workers.
+  test(
+    'a factory worker parked on the model-cost consent is answerable',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          agents: [
+            agent(
+              id: 'factory-reviewer',
+              status: AgentState.agentAwaitingApproval,
+              pending: const PendingRequest(
+                kind: PendingKind.pendingApproval,
+                id: 'subagent-model-consent',
+                params: {
+                  'toolName': 'agent.run',
+                  'risk': 'model-cost-consent',
+                  'reason':
+                      'Subagent will use glm-5.3-flash @ ollama-cloud '
+                      '(different model/provider/cost than parent glm-5.4 @ '
+                      'ollama-cloud). Approve?',
+                },
+              ),
+              lastActive: now.subtract(const Duration(hours: 10)),
+            ),
+          ],
+        ),
+      ], now: now);
+      final inbox = await inboxFor(fixture);
+      fixture.bridges['local']!.reply(
+        'POST',
+        '/api/permissions/subagent-model-consent',
+        const FakeReply(200),
+      );
+
+      final ask = inbox.asks.single;
+      expect(ask.kind, AskKind.approval);
+      expect(ask.body, contains('Subagent will use glm-5.3-flash'));
+      expect(
+        [for (final action in ask.actions) action.label],
+        ['Approve once', 'Deny'],
+      );
+
+      await inbox.answer(ask, ask.actions.first);
+      final posted = fixture.requests('local').last;
+      expect(posted.uri, '/api/permissions/subagent-model-consent');
+      expect(posted.body, '{"approved":true}');
+    },
+  );
+
   test('deny posts a denial', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

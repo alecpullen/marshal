@@ -24,6 +24,10 @@ void main() {
       'stopping': (Stage.plan, ThreadStatus.running, 'Stopping'),
       'stopped': (Stage.plan, ThreadStatus.idle, 'Stopped'),
       'closed': (Stage.plan, ThreadStatus.idle, 'Closed'),
+      // A draft thrown away before it was approved: terminal, at the end
+      // stage, and idle because nothing will run for it (factory-authoring 1
+      // D1).
+      'discarded': (Stage.plan, ThreadStatus.idle, 'Discarded'),
     };
     for (final MapEntry(key: state, value: want) in table.entries) {
       final item = factoryItem(state: state);

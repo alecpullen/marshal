@@ -1743,6 +1743,24 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  /// POST /api/factory/discard: ends a set of drafts in one all-or-nothing
+  /// request (factory-authoring 1 §4.1). The answer carries the items in the
+  /// state the discard left them, in the request's order.
+  ///
+  /// A refusal answers 409 naming the item that blocked it, so a surface can
+  /// say which draft to drop or include instead.
+  Future<List<FactoryItem>> factoryDiscard(
+    FactoryDiscardRequest request,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/discard',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return FactoryDiscardResult.fromJson(body).items;
+  }
+
   /// GET /api/factory/host-settings: the host's factory settings — how many
   /// work items it runs at once — with the host's agent-slot limit, the lanes
   /// actually in use and the ETag naming the stored bytes.

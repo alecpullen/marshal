@@ -20,8 +20,14 @@ enum ItemFilter { current, needsYou, ready, history }
 
 /// Whether [item] is finished as far as a list is concerned: it leaves the
 /// current work for history.
+///
+/// `discarded` is one of them: it is a draft thrown away before it was ever
+/// approved, so it is over as surely as a closed or stopped item (factory-
+/// authoring 1 D1).
 bool isHistoricalItem(FactoryItem item) =>
-    item.state == 'closed' || item.state == 'stopped';
+    item.state == 'closed' ||
+    item.state == 'stopped' ||
+    item.state == 'discarded';
 
 /// The stage [item] is at.
 ///
@@ -41,7 +47,7 @@ Stage stageOf(FactoryItem item) => switch (item.state) {
   'needs_input' || 'recovering' => _interruptedStage(item),
   // An ending item keeps the stage it reached: the end itself is a word
   // beside the strip, not a fifth stage.
-  'stopping' || 'stopped' || 'closed' => _endStage(item),
+  'stopping' || 'stopped' || 'closed' || 'discarded' => _endStage(item),
   _ => Stage.plan,
 };
 
@@ -79,6 +85,7 @@ String? endStateWord(FactoryItem item, {bool held = false}) =>
       'stopping' => 'Stopping',
       'stopped' => 'Stopped',
       'closed' => 'Closed',
+      'discarded' => 'Discarded',
       _ => held ? heldForUpdateWords : null,
     };
 
@@ -155,7 +162,12 @@ ThreadStatus statusOfItem(
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
-  if (item.state == 'closed' || stopped || paused) return ThreadStatus.idle;
+  if (item.state == 'closed' ||
+      item.state == 'discarded' ||
+      stopped ||
+      paused) {
+    return ThreadStatus.idle;
+  }
   return ThreadStatus.running;
 }
 
@@ -263,6 +275,7 @@ String _headline(FactoryItem item, bool held) {
     'ready' => 'Ready for review',
     'stopped' => 'Stopped',
     'closed' => 'Closed',
+    'discarded' => 'Discarded',
     _ => '',
   };
 }
@@ -626,7 +639,7 @@ ConflictView? conflictOfItem(FactoryItem item) {
   }
   if (found < 0) return null;
   switch (item.state) {
-    case 'draft' || 'stopped' || 'stopping' || 'closed':
+    case 'draft' || 'stopped' || 'stopping' || 'closed' || 'discarded':
       return null;
     case 'ready':
       var merge = -1;
@@ -2028,7 +2041,7 @@ NeedState needStateOf(FactoryItem? need, {bool merged = false}) {
   }
   return switch (need.state) {
     'ready' => NeedState.ready,
-    'stopped' || 'closed' => NeedState.failed,
+    'stopped' || 'closed' || 'discarded' => NeedState.failed,
     _ => NeedState.waiting,
   };
 }

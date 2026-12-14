@@ -696,7 +696,11 @@ class FactoryStore extends ChangeNotifier {
   /// Whether [item] has plan-task progress worth reading: it is under way, has
   /// an implementer, and its plan names tasks to count.
   bool _wantsProgress(FactoryItem item) {
-    if (item.state == 'closed' || item.state == 'stopped') return false;
+    if (item.state == 'closed' ||
+        item.state == 'stopped' ||
+        item.state == 'discarded') {
+      return false;
+    }
     if (item.state == 'draft' || item.state == 'queued') return false;
     if (!item.workers.any((w) => w.role == 'implementer')) return false;
     return planTaskNumbers(planOf(item)).isNotEmpty;
@@ -1125,6 +1129,10 @@ class FactoryStore extends ChangeNotifier {
 
   /// Whether the bridge's 409 was only the command's version being behind.
   static bool _isStale(BridgeFailure failure) {
+    // The transport reads the flag out of the body, so a 409 whose body was
+    // JSON is answered here. A body that was not JSON has no flag to read, and
+    // the decode is kept for a bridge that predates the typed member.
+    if (failure.stale) return true;
     try {
       final decoded = jsonDecode(failure.message);
       return decoded is Map<String, dynamic> && decoded['stale'] == true;
@@ -1136,6 +1144,13 @@ class FactoryStore extends ChangeNotifier {
   /// The reason a bridge's 409 gave: its `reason` field, else its `error`
   /// text without the sentinel's own words, else ''.
   static String refusalReason(BridgeFailure failure) {
+    // The transport parses a refusal's reason and field out of the body
+    // (factory-authoring 2 D2), so a factory conflict answers from the typed
+    // member and needs no second decode here.
+    final typed = failure.reason;
+    if (typed != null && typed.trim().isNotEmpty) {
+      return _sentence(typed.trim());
+    }
     try {
       final decoded = jsonDecode(failure.message);
       if (decoded is Map<String, dynamic>) {
@@ -1421,6 +1436,72 @@ class FactoryStore extends ChangeNotifier {
   /// screen confirms it first. It is not [stop], which stops the poller.
   Future<FactoryItem> stopItem(String host, String id, {String reason = ''}) =>
       command(host, id, _command({'kind': 'stop', 'reason': reason}));
+
+  /// Discards a draft: it leaves every list, the queue and the Floor, and it
+  /// can never be approved (factory-authoring 1 D1). It is not [stopItem],
+  /// which stops work that has run; a draft never did, and a discard records
+  /// its own terminal state.
+  ///
+  /// Destructive and not undoable, so the screen confirms it first. [reason] is
+  /// optional and travels with the `discarded` history event.
+  Future<FactoryItem> discard(String host, String id, {String reason = ''}) =>
+      command(host, id, _command({'kind': 'discard', 'reason': reason}));
+
+  /// Discards several drafts in one all-or-nothing request (factory-authoring 1
+  /// D3), which is how a draft that others need is thrown away together with
+  /// them: one item left pointing at a discarded draft would fail the moment it
+  /// was approved.
+  ///
+  /// Every item is checked before the first is journalled, so a refusal leaves
+  /// the journal exactly as it was, and the reason names the item that blocked
+  /// it. The answer carries the items in the state the discard left them.
+  Future<List<FactoryItem>> discardMany(
+    String host,
+    List<String> ids, {
+    String reason = '',
+  }) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    final generation = _nextCommandGeneration(owner);
+    final request = FactoryDiscardRequest(
+      requestID: _requestID(),
+      reason: reason.trim().isEmpty ? null : reason.trim(),
+      items: [
+        for (final id in ids)
+          FactoryDiscardItem(
+            id: id,
+            // The version the store read it at is what keeps the discard safe
+            // against a draft approved between the read and the request.
+            expectedVersion: byId(host, id)?.version ?? 0,
+          ),
+      ],
+    );
+    final items = await owner.client.factoryDiscard(request);
+    if (_isCurrentWrite(owner, generation)) {
+      for (final item in items) {
+        _apply(host, item, owner: owner, generation: generation);
+      }
+      notifyListeners();
+    }
+    return items;
+  }
+
+  /// The live items on [host] that name one of [ids] in their needs or
+  /// not-alongside edges, and are not themselves in [ids]: the drafts a discard
+  /// of that set would be refused for (factory-authoring 1 D2).
+  ///
+  /// A discarded item's own edges are history and block nothing, which is the
+  /// rule the bridge applies, so a dependent already discarded is not listed.
+  /// Read from what this store already holds, so naming them costs no request.
+  List<FactoryItem> liveDependentsOf(String host, Set<String> ids) {
+    final out = <FactoryItem>[];
+    for (final item in _items[host] ?? const <FactoryItem>[]) {
+      if (ids.contains(item.id) || item.state == 'discarded') continue;
+      final edges = <String>[...?item.needs, ...?item.notAlongside];
+      if (edges.any(ids.contains)) out.add(item);
+    }
+    return List.unmodifiable(out);
+  }
 
   /// Drops one of the item's needs (queue spec §4.1): how a `need_failed`
   /// decision is resolved, so the dependent stops waiting for an item that
@@ -2121,6 +2202,6 @@ bool isActiveItem(FactoryItem item) => switch (item.state) {
   'ready' =>
     item.completion?.batch?.state == 'active' ||
         (item.completion?.batch?.state == 'complete' && item.pRs.isNotEmpty),
-  'draft' || 'needs_input' || 'stopped' || 'closed' => false,
+  'draft' || 'needs_input' || 'stopped' || 'closed' || 'discarded' => false,
   _ => true,
 };

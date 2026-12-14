@@ -60,7 +60,7 @@ ExternalAgents _answer(Map<String, ExternalAgent> agents, {bool? allowed}) =>
     );
 
 /// A refusal for D5's permission, as the bridge writes one.
-final _notAllowed = BridgeFailure(
+final _notAllowed = bridgeFailure(
   409,
   '{"error":"Claude Agent may not run in /home/u/marshal yet.",'
   '"code":"agent_not_allowed"}',
@@ -129,7 +129,7 @@ class _Routes {
 
   Future<void> allowAgents(String project) async {
     allowances.add(project);
-    if (allowFails) throw BridgeFailure(500, '{"error":"not granted"}');
+    if (allowFails) throw bridgeFailure(500, '{"error":"not granted"}');
   }
 
   Future<String?> projectAgent(String project) async => defaultAgent;
@@ -298,7 +298,7 @@ _asking({bool allowFails = false, bool isolated = false}) {
     agents: (project) async => _answer({'claude': _agent('Claude Agent')}),
     allowAgents: (project) async {
       if (allowFails) {
-        throw BridgeFailure(403, '{"error":"the permission was not granted"}');
+        throw bridgeFailure(403, '{"error":"the permission was not granted"}');
       }
       permitted = true;
       allowed.add(project);

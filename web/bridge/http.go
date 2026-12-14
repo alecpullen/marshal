@@ -1516,7 +1516,16 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	log.ServeSSE(w, r)
+	// The stream is keyed by the session the id resolves to, as every other
+	// per-session route addresses it: an agent id and its ACP session id name
+	// one session, and events are appended under the latter, so a subscriber
+	// that named the agent would otherwise sit on an empty key forever while
+	// its session's stack, roster and asks all answered.
+	key := id
+	if rs, err := s.fleet.ResolveSession(id); err == nil {
+		key = rs.SessionID
+	}
+	log.ServeSSEKey(w, r, key)
 }
 
 // registryForSession resolves an id to the owning Registry, its event log, and

@@ -637,7 +637,6 @@ func TestProjectSettingsConditionalConflict(t *testing.T) {
 		"unquoted": strings.Trim(current, `"`),
 		"list":     current + `, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`,
 		"short":    `"deadbeef"`,
-		"weak":     "W/" + current,
 	} {
 		rec := doReq(t, s, http.MethodPut, path, ProjectSettings{Workspace: "svc@2"}, map[string]string{"If-Match": header})
 		if rec.Code != http.StatusBadRequest {
@@ -656,6 +655,24 @@ func TestProjectSettingsConditionalConflict(t *testing.T) {
 	}
 	if got := e.f.ws.ProjectSettingsFor(root); got.Workspace != "" {
 		t.Fatalf("a malformed If-Match wrote: %+v", got)
+	}
+
+	// The tag a GET returns arrives weak when the answer was compressed:
+	// apigzip prefixes the strong tag with W/ when it gzips the body, and a
+	// client writes with exactly what its own read returned. The weak form of
+	// the current tag therefore names the same version, and is accepted.
+	rec = doReq(t, s, http.MethodPut, path, ProjectSettings{Workspace: "svc@2"}, map[string]string{"If-Match": "W/" + current})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("weak-form If-Match = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if got := e.f.ws.ProjectSettingsFor(root); got.Workspace != "svc@2" {
+		t.Fatalf("a weak-form If-Match did not write: %+v", got)
+	}
+	// The weak form names a version like any other, so a stale one is the
+	// same conflict rather than a malformed request.
+	rec = doReq(t, s, http.MethodPut, path, ProjectSettings{Workspace: "svc@3"}, map[string]string{"If-Match": "W/" + current})
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("stale weak-form If-Match = %d %s, want 412", rec.Code, rec.Body)
 	}
 
 	// A save that fails restores the exact prior value, including for a

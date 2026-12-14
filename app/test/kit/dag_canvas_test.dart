@@ -68,7 +68,7 @@ void main() {
     );
 
     expect(
-      find.text('Select a work order to inspect its pipeline'),
+      find.text('Select a work item to inspect its pipeline'),
       findsOneWidget,
     );
     expect(find.byType(Dot), findsNothing);

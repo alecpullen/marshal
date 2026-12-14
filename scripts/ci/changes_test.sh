@@ -100,6 +100,7 @@ check 'the generated Dart contract' "$(expect true true false)" \
 
 # A script the app job and the acceptance job run.
 check 'the Studio smoke script' "$(expect false true false)" scripts/studio-smoke.sh
+check 'the Studio compression step' "$(expect false true false)" scripts/compress-studio.sh
 check 'an e2e script' "$(expect false true false)" scripts/e2e/run_e2e.py
 check 'a screenshot script' "$(expect false true false)" scripts/ui-shots.sh
 

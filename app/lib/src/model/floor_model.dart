@@ -6,6 +6,7 @@ import 'dag_model.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'plan_progress.dart' show PlanTaskProgress;
+import 'provider_words.dart';
 import 'queue_model.dart' show QueueRow;
 import 'rack_model.dart';
 import 'thread_ref.dart';
@@ -242,6 +243,23 @@ List<HealthRow> factoryHealthRows(
     );
   }
 
+  // A paused model provider: its limit holds the turns on it, not the items,
+  // so the Floor says which provider, until when and in the provider's words.
+  // Only a pause still in force is drawn, so the row goes when the pause lifts.
+  for (final pause in health.providerPauses ?? const <FactoryProviderPause>[]) {
+    final until = DateTime.tryParse(pause.until);
+    if (until == null || !until.isAfter(now)) continue;
+    final reason = providerLimitWords(pause.reason);
+    rows.add(
+      HealthRow(
+        providerDisplayName(pause.provider),
+        'Paused until ${localClockLabel(until, now)}'
+        '${reason.isEmpty ? '' : ' — $reason'}',
+        value: 'paused',
+      ),
+    );
+  }
+
   final restart = health.restart;
   if (restart != null) {
     final refused = (restart.refused ?? '').trim();
@@ -349,6 +367,42 @@ String departureWords(String code, FactoryItem? item) {
       : '$code is closed. It left the floor';
 }
 
+/// The Floor header's attention line (factory-legibility D10): counts that
+/// are not zero, joined with " · ", or "Nothing on the floor" when all are.
+///
+/// It answers "what needs me?" rather than "how many are there?": an order
+/// that needs the person, one waiting on checks and one running are each
+/// counted once, and a running order whose item is `checking` is counted as
+/// waiting on checks (its turn is over until the checks answer). Queued is the
+/// exception: it counts every item the host has queued whether or not it also
+/// needs the person, because how deep the queue is and what needs answering
+/// now are different questions.
+String attentionLine(List<FloorOrderSummary> orders) {
+  var needsYou = 0;
+  var waiting = 0;
+  var running = 0;
+  var queued = 0;
+  for (final order in orders) {
+    final checking = order.item.state == 'checking';
+    if (order.status == ThreadStatus.needsYou) {
+      needsYou++;
+    } else if (checking) {
+      waiting++;
+    }
+    if (order.status == ThreadStatus.running && !checking) {
+      running++;
+    }
+    if (order.item.state == 'queued') queued++;
+  }
+  final parts = <String>[
+    if (needsYou > 0) '$needsYou need you',
+    if (waiting > 0) '$waiting waiting on checks',
+    if (running > 0) '$running running',
+    if (queued > 0) '$queued queued',
+  ];
+  return parts.isEmpty ? 'Nothing on the floor' : parts.join(' · ');
+}
+
 /// Projects active factory items, independent agents, host capacities,
 /// selection state and the host's queue into a [FloorModel].
 ///
@@ -408,7 +462,9 @@ FloorModel buildFloorModel({
   // not-alongside partner holding a lane — by id. The rows are queueHost's.
   final waitOf = <String, QueueRow>{
     for (final row in queueRows)
-      if (waitsOnScheduler(row.waiting)) row.itemID: row,
+      if (waitsOnScheduler(row.waiting) ||
+          waitsOnPerson(row.waiting) && row.ask != null)
+        row.itemID: row,
   };
   final titles = <String, String>{
     for (final entry in items) entry.item.id: entry.item.title.trim(),
@@ -418,7 +474,7 @@ FloorModel buildFloorModel({
   String orderTitle(String id) {
     final name = titles[id] ?? '';
     if (name.isNotEmpty) return name;
-    return id.trim().isEmpty ? 'an order' : _orderCode(id);
+    return id.trim().isEmpty ? 'a work item' : _orderCode(id);
   }
 
   final allOrders = [
@@ -512,7 +568,7 @@ _QueueProjection _projectQueue(
   String title(String id) {
     final name = titleOf[id]?.trim() ?? '';
     if (name.isNotEmpty) return name;
-    return id.trim().isEmpty ? 'an order' : id;
+    return id.trim().isEmpty ? 'a work item' : id;
   }
 
   // One slot per lane: filled by the orders holding one, in rank order, and
@@ -550,7 +606,7 @@ _QueueProjection _projectQueue(
         title: row.title,
         rank: index + 1,
         reason: _queueReason(row, title),
-        status: row.lane ? ThreadStatus.running : ThreadStatus.idle,
+        status: _queueStatus(row),
       ),
   ];
 
@@ -576,7 +632,7 @@ _QueueProjection _projectQueue(
         itemID: row.itemID,
         code: _orderCode(row.itemID),
         title: row.title,
-        status: row.lane ? ThreadStatus.running : ThreadStatus.idle,
+        status: _queueStatus(row),
         layer: layer,
         index: index,
         workerLabel: row.lane ? 'lane ${laneOf[row.itemID]}' : 'waiting',
@@ -632,7 +688,7 @@ int _queueOrderOf(List<QueueRow> rows, String itemID) {
 
 /// Why a waiting order waits, in words: "Waiting for a lane", "Waiting for
 /// *title*", "Waiting for *title* to finish (not run alongside)", "Waiting for
-/// CI", "Waiting for you".
+/// disk", "Waiting for CI", "Waiting for you".
 ///
 /// A reason a newer bridge sent is shown as it names it rather than hidden.
 String _queueReason(QueueRow row, String Function(String) title) {
@@ -643,14 +699,44 @@ String _queueReason(QueueRow row, String Function(String) title) {
       names.isEmpty ? 'Waiting for a need' : 'Waiting for ${names.join(', ')}',
     'not_alongside' =>
       names.isEmpty
-          ? 'Waiting for another order to finish (not run alongside)'
+          ? 'Waiting for another work item to finish (not run alongside)'
           : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
+    'disk' => 'Waiting for disk',
+    'provider' => _providerReason(row.entry),
     'ci' => 'Waiting for CI',
-    'person' => 'Waiting for you',
+    'person' => _personReason(row.ask),
     final other when other.isNotEmpty =>
       'Waiting for ${other.replaceAll('_', ' ')}',
     _ => 'Waiting',
   };
+}
+
+/// What a queue row's dot says: running while it holds a lane, idle while it
+/// waits, and needs you when its worker agent is parked on a request only a
+/// person answers, which it does from its lane.
+ThreadStatus _queueStatus(QueueRow row) {
+  if (waitsOnPerson(row.waiting) && row.ask != null) {
+    return ThreadStatus.needsYou;
+  }
+  return row.lane ? ThreadStatus.running : ThreadStatus.idle;
+}
+
+/// A provider wait in words: "Waiting for Ollama Cloud, paused until 01:10".
+/// A pause lasts an hour at most, so the time is a clock time without a date.
+String _providerReason(FactoryQueueEntry entry) {
+  final name = providerDisplayName(entry.provider ?? '');
+  final until = DateTime.tryParse(entry.until ?? '');
+  final who = name.isEmpty ? 'a paused model provider' : name;
+  return until == null
+      ? 'Waiting for $who'
+      : 'Waiting for $who, paused until ${localClockLabel(until, until)}';
+}
+
+/// A person wait in words: what the item's worker agent is asking, when it is
+/// the worker that asks, else the plain "Waiting for you".
+String _personReason(FactoryWorkerAsk? ask) {
+  final text = (ask?.text ?? '').trim();
+  return text.isEmpty ? 'Waiting for you' : 'Waiting for you: $text';
 }
 
 /// The dependency layer of each order: one past the deepest thing it needs.
@@ -780,6 +866,9 @@ String _summaryLabel(
   // "Reviewing" on an order whose reviewer has finished and whose implementer
   // waits for a partner's lane reads as work in progress.
   if (waitWords != null && status == ThreadStatus.idle) return waitWords;
+  // A worker parked on a request says what it asks: the item is the person's
+  // although it holds no decision, and "Reviewing" would read as progress.
+  if (waitWords != null && status == ThreadStatus.needsYou) return waitWords;
   if (item.state == 'repairing' || status == ThreadStatus.failed) {
     final config = item.approvals.isEmpty
         ? item.draft.config
@@ -793,7 +882,10 @@ String _summaryLabel(
       checksWaitIsLong(item)
           ? checksWaitLongWords
           : ChecksProgress.of(item).words,
-    Stage.review => 'Reviewing',
+    // The reviewer starts when the factory pushes, so the checks of the head it
+    // reads may still be running: the card says both (design C3, decision 5).
+    Stage.review =>
+      checksRunBesideReview(item) ? reviewingWithChecksWords : 'Reviewing',
     Stage.ready => 'Ready',
   };
 }

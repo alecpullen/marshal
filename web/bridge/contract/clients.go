@@ -66,6 +66,15 @@ type MCPFactoryProjectGrant struct {
 	// optional for the same reason: a grant written before it existed round
 	// trips unchanged, and absent grants nothing.
 	Backlog bool `json:"backlog,omitempty"`
+	// Operate admits the run controls — retry, stop, reconcile, drop a need,
+	// adopt a head, recover and discard — through factory_act
+	// (factory-manager design D4), and OperateAuthority is its own authority
+	// choice, separate from approval's on purpose: a grant that may approve
+	// work may not thereby restart or stop what is already running. Both are
+	// optional, so a grant written before them round trips unchanged and an
+	// absent one grants nothing.
+	Operate          bool              `json:"operate,omitempty"`
+	OperateAuthority ApprovalAuthority `json:"operateAuthority,omitempty"`
 }
 
 // FactoryGrantState is one (client, project) pair's stored grant and the

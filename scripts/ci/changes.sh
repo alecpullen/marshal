@@ -112,6 +112,7 @@ awk -v gofiles="$scratch/go-files" '
 		if (path == "share/marshal" || path ~ /^share\/marshal\//) a = 1
 		if (path == "scripts/ui-shots.sh") a = 1
 		if (path == "scripts/studio-smoke.sh") a = 1
+		if (path == "scripts/compress-studio.sh") a = 1
 		if (path == "scripts/e2e" || path ~ /^scripts\/e2e\//) a = 1
 
 		# Files that a package tests read but no package owns: no walk-up from

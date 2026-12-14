@@ -130,10 +130,15 @@ func runStudio(ctx context.Context, args []string, stdout, stderr io.Writer) err
 // that its web listener is not listening, which is why a set-up web Studio
 // would not answer. A daemon that does not answer adds nothing — this command
 // is not the place to diagnose a stopped daemon.
-func studioListenerWarning(ctx context.Context, home string) string {
+//
+// socket is the instance's own socket, not a home directory: treating the
+// socket path as a home would resolve PathsFor(socket).Socket and probe a
+// different daemon, so `marshal studio --instance NAME` reported the default
+// instance's listener state.
+func studioListenerWarning(ctx context.Context, socket string) string {
 	infoCtx, cancel := context.WithTimeout(ctx, studioProbeTimeout)
 	defer cancel()
-	info, err := daemonClientFor(daemon.PathsFor(home).Socket).Info(infoCtx)
+	info, err := daemonClientFor(socket).Info(infoCtx)
 	if err != nil {
 		return ""
 	}

@@ -73,8 +73,9 @@ The factory adds its own serial waits on top:
   everything under it: `testdata/`, `//go:embed` sources and cgo files are
   inputs to that package's result. Nothing is classified by suffix alone.
 - The **app work** rule is the design's list plus the scripts the app and
-  acceptance jobs execute (`scripts/studio-smoke.sh`, `scripts/e2e/`): a change
-  to one of those must run the job that runs it.
+  acceptance jobs execute (`scripts/studio-smoke.sh`,
+  `scripts/compress-studio.sh`, `scripts/e2e/`): a change to one of those must
+  run the job that runs it.
 - A third rule covers **a file a test reads that no package owns**. Walking up
   from `docs/tools/*.md`, `.marshal/skills/*.md` or the generated
   `app/lib/src/client/contract.g.dart` reaches no `.go` file, yet

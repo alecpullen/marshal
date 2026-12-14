@@ -2,6 +2,7 @@ package acp
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,16 +41,18 @@ type SynthesizeReporter struct {
 	// developer's config.
 	load func() (config.Config, error)
 	// buildProvider constructs the provider the resolved route names. It
-	// defaults to provider.NewFromConfig — the same wiring config/probe_provider
-	// uses, credentials, OAuth refresh and the discovery cache included — and is
-	// injectable so a test never opens a keychain or reaches an endpoint.
-	buildProvider func(name string, pc config.ProviderConfig, dataDir string, margin int) (provider.Provider, error)
+	// defaults to provider.NewFromConfigWithSession — the same wiring
+	// config/probe_provider uses, credentials, OAuth refresh and the discovery
+	// cache included — and is injectable so a test never opens a keychain or
+	// reaches an endpoint. sessionID is the synthesis call's own conversation
+	// identifier (see synthesizeSessionID).
+	buildProvider func(name string, pc config.ProviderConfig, dataDir string, margin int, sessionID string) (provider.Provider, error)
 }
 
 // NewSynthesizeReporter builds the reporter over a ConfigManager, sharing its
 // home directory and its config loader so both read one user config.
 func NewSynthesizeReporter(m *ConfigManager) *SynthesizeReporter {
-	r := &SynthesizeReporter{buildProvider: provider.NewFromConfig}
+	r := &SynthesizeReporter{buildProvider: provider.NewFromConfigWithSession}
 	if m != nil {
 		r.home = m.home
 		r.load = m.load
@@ -83,9 +86,9 @@ func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.R
 	}
 	build := r.buildProvider
 	if build == nil {
-		build = provider.NewFromConfig
+		build = provider.NewFromConfigWithSession
 	}
-	prov, err := build(name, pc, config.DataDir(r.home), cfg.Agent.ThinkingBudgetMargin)
+	prov, err := build(name, pc, config.DataDir(r.home), cfg.Agent.ThinkingBudgetMargin, synthesizeSessionID())
 	if err != nil {
 		return nil, serverErrorf("report synthesis: build provider %q: %v", name, err)
 	}
@@ -98,6 +101,16 @@ func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.R
 	}
 	res.Model = name + "/" + modelID
 	return res, nil
+}
+
+// synthesizeSessionID names one synthesis call as a conversation of its own.
+// A synthesis is a stateless chat request, but a provider can still require a
+// conversation identifier on every chat request: OpenCode Zen refuses one
+// without x-opencode-session (HTTP 400 MissingSessionID), which failed a
+// factory implementer's finished turn at the report step. Each call gets a
+// fresh identifier, since nothing is shared between two syntheses.
+func synthesizeSessionID() string {
+	return "marshal-synthesize-" + rand.Text()
 }
 
 // validateSynthesizeParams rejects a request the engine cannot answer at all,

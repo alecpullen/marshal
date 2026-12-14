@@ -98,7 +98,9 @@ import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
+import 'package:marshal_app/src/model/setup_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
+import 'package:marshal_app/src/model/session_access_model.dart';
 import 'package:marshal_app/src/model/source_state.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
@@ -125,6 +127,7 @@ import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
 import 'package:marshal_app/src/ui/library/plugins_tab.dart';
+import 'package:marshal_app/src/ui/library/sessions_tab.dart';
 import 'package:marshal_app/src/ui/library/skills_tab.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
@@ -485,7 +488,10 @@ final List<SourceState> _staleSources = [
 
 /// The Overview's fixture: two asks, one running thread, one project, two
 /// hosts and today's spend.
-OverviewModel _overviewModel({bool stale = false}) => OverviewModel(
+OverviewModel _overviewModel({
+  bool stale = false,
+  List<HostSetup> setups = const [],
+}) => OverviewModel(
   needsYou: [
     _overviewAsk(
       'tc-1',
@@ -542,6 +548,7 @@ OverviewModel _overviewModel({bool stale = false}) => OverviewModel(
     capUSD: 10,
     blocked: false,
   ),
+  setups: setups,
 );
 
 Widget _inbox({StateKind? state}) => Inbox(
@@ -580,45 +587,46 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
-Widget _overview({StateKind? state}) => Overview(
-  overview: _overviewModel(stale: state == StateKind.stale),
-  now: shellNow,
-  hosts: shellHosts,
-  pulls: [
-    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-    _pull(
-      number: 132,
-      title: 'Fix flaky calendar test',
-      group: PullGroup.failing,
-      checkSummary: '1 failing: unit',
-      checks: const [
-        PullCheckView('build', PullCheckState.passed),
-        PullCheckView('unit', PullCheckState.failed),
+Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
+    Overview(
+      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
+      now: shellNow,
+      hosts: shellHosts,
+      pulls: [
+        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
+        _pull(
+          number: 132,
+          title: 'Fix flaky calendar test',
+          group: PullGroup.failing,
+          checkSummary: '1 failing: unit',
+          checks: const [
+            PullCheckView('build', PullCheckState.passed),
+            PullCheckView('unit', PullCheckState.failed),
+          ],
+        ),
       ],
-    ),
-  ],
-  automations: [
-    TrippedWatch(
-      host: 'local',
-      name: 'the gate',
-      agent: 'Agent a-1',
-      action: 'Reroutes default to local/deepseek',
-      age: '4m',
-    ),
-    TrippedWatch(
-      host: 'studio',
-      name: 'the queue',
-      agent: 'studio',
-      action: 'Notifies you',
-      age: '12m',
-    ),
-  ],
-  manyHosts: true,
-  state: state,
-  onRetry: () {},
-  onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
-);
+      automations: [
+        TrippedWatch(
+          host: 'local',
+          name: 'the gate',
+          agent: 'Agent a-1',
+          action: 'Reroutes default to local/deepseek',
+          age: '4m',
+        ),
+        TrippedWatch(
+          host: 'studio',
+          name: 'the queue',
+          agent: 'studio',
+          action: 'Notifies you',
+          age: '12m',
+        ),
+      ],
+      manyHosts: true,
+      state: state,
+      onRetry: () {},
+      onSelect: (_) {},
+      onAnswer: (_, _, {reply, answers}) {},
+    );
 
 /// The schedules the Automations fixture lists: one that ran, one paused.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
@@ -868,12 +876,47 @@ Widget _library({StateKind? state, int tab = 0}) {
       ),
     ],
   );
+  final sessions = SessionAccessModel.fixture(
+    const [
+      contract.ProjectStatus(
+        root: '/home/u/marshal',
+        available: true,
+        trust: contract.TrustState.trustTrusted,
+        isolation: 'available',
+        mcpProjectID: '111986a217d85cb5',
+      ),
+    ],
+    projectView: contract.MarshalAccessView(
+      state: 'connected',
+      projectID: '111986a217d85cb5',
+      default_: contract.MarshalAccessLayer(
+        access: contract.MarshalFactoryAccess(),
+        version: 'v1',
+      ),
+      effective: const contract.MarshalFactoryAccess(
+        read: true,
+        createDraft: true,
+        editDraft: false,
+        answerQuestion: false,
+        approveAndQueue: false,
+        approvalAuthority: 'none',
+        operate: false,
+        operateAuthority: 'none',
+      ),
+      editable: true,
+    ),
+    sessions: const [
+      contract.SessionSummary(sessionID: 'sess_1', title: 'A session'),
+    ],
+  );
   return LibraryPlace(
     skills: (tabs, state) => SkillsTab(model: skills, tabs: tabs, state: state),
     plugins: (tabs, state) =>
         PluginsTab(model: plugins, tabs: tabs, state: state),
     mcp: (tabs, state) => McpTab(model: clients, tabs: tabs, state: state),
     memory: (tabs, state) => MemoryTab(model: memory, tabs: tabs, state: state),
+    sessions: (tabs, state) =>
+        SessionsTab(model: sessions, tabs: tabs, state: state),
     tab: tab,
     state: state,
   );
@@ -1700,6 +1743,11 @@ Widget _settings({int section = 0, StateKind? state}) {
       total: 943718400,
       measuredAt: '2026-11-17T04:00:00Z',
       budgetMB: 4096,
+      factoryLive: 419430400,
+      factoryAwaiting: 104857600,
+      floor: 5368709120,
+      free: 21474836480,
+      freeKnown: true,
     ),
     now: () => shellNow,
   );
@@ -2073,6 +2121,56 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _overview(state: kind),
     },
   ),
+  // A first run (first-run plan, task 3): the "Getting set up" card, on a new
+  // host, on a host with a provider and no default, and on two hosts in
+  // different states.
+  ScreenCase(
+    name: 'overview · getting set up',
+    ready: () =>
+        _overview(setups: const [HostSetup(host: 'laptop', reachable: true)]),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(
+          state: kind,
+          setups: const [HostSetup(host: 'laptop', reachable: true)],
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'overview · a provider and no default',
+    ready: () => _overview(
+      setups: const [
+        HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
+      ],
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(
+          state: kind,
+          setups: const [
+            HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
+          ],
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'overview · two hosts setting up',
+    ready: () => _overview(
+      setups: const [
+        HostSetup(host: 'laptop', reachable: true),
+        HostSetup(
+          host: 'studio',
+          reachable: true,
+          providers: {'local'},
+          defaultModel: 'local/qwen3-8b',
+        ),
+      ],
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(state: kind, setups: const []),
+    },
+  ),
   ScreenCase(
     name: 'factory floor',
     ready: () => _floorScreen(),
@@ -2172,13 +2270,11 @@ final screens = <ScreenCase>[
     },
   ),
   // What a work item waits for, one case per decision kind (factory decision
-  // 7): a failure it retries, an outcome nobody knows that it reconciles, and
-  // a delivery choice it cannot answer. The question it answers is the case
-  // above.
+  // 7): a failure it retries, and an outcome nobody knows that it reconciles.
+  // The question it answers is the case above.
   for (final (name, kind) in const [
     ('a failure', 'worker_failed'),
     ('an unknown outcome', 'recovery'),
-    ('a delivery choice', 'delivery_decision'),
   ])
     ScreenCase(
       name: 'work item · $name',
@@ -2188,6 +2284,74 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // An unknown outcome whose worker's runtime is still live: the attestation
+  // would be refused, so the card offers to stop the worker and record it
+  // stopped instead (web/bridge/factory_stop_worker.go).
+  ScreenCase(
+    name: 'work item · a live worker to stop',
+    ready: () => _workItemScreen(
+      decisionKind: 'recovery',
+      stopWorker: true,
+      status: _liveWorkerStatus(),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'recovery',
+          stopWorker: true,
+          status: _liveWorkerStatus(),
+        ),
+    },
+  ),
+  // A delivery choice: the completion merged the delivery pull request, and
+  // the person says what the continued run does next — finish here, keep going
+  // in a new pull request, or hand over to a new item, the last two with a
+  // brief. A host that cannot send one draws none of the three; this one can.
+  ScreenCase(
+    name: 'work item · a delivery choice',
+    ready: () => _workItemScreen(
+      decisionKind: 'delivery_decision',
+      deliveryChoice: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'delivery_decision',
+          deliveryChoice: true,
+        ),
+    },
+  ),
+  // The run kept going in a new pull request after its delivery merged: the
+  // item holds the record of that choice and waits on nothing.
+  ScreenCase(
+    name: 'work item · a delivery chosen',
+    ready: () => _workItemScreen(
+      itemState: 'implementing',
+      decisionKind: null,
+      delivery: const contract.FactoryDeliveryRecord(
+        choice: 'new_pr',
+        brief: 'Add the docs the review asked for',
+        at: '2026-11-17T04:10:00Z',
+        branch: 'marshal/factory/item-8-r2',
+      ),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'implementing',
+          decisionKind: null,
+          delivery: const contract.FactoryDeliveryRecord(
+            choice: 'new_pr',
+            brief: 'Add the docs the review asked for',
+            at: '2026-11-17T04:10:00Z',
+            branch: 'marshal/factory/item-8-r2',
+          ),
+        ),
+    },
+  ),
   // An ownership conflict: the pull request's head moved outside the factory's
   // journal, so the card offers adopting the head the forge reports beside its
   // retry (web/bridge/factory_adopt_head.go).
@@ -2311,6 +2475,15 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _stoppedScreen(state: kind),
+    },
+  ),
+  // A step that failed the same way three times (journal-size design J3).
+  ScreenCase(
+    name: 'work item · failing repeatedly',
+    ready: () => _stoppedScreen(item: _repeatedFailureItem()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind, item: _repeatedFailureItem()),
     },
   ),
   // The plan a planning thread hands to the factory (external agents plan 5,
@@ -2490,6 +2663,14 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _library(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'library · sessions',
+    ready: () => _library(tab: 4),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _library(tab: 4, state: kind),
     },
   ),
   ScreenCase(
@@ -3263,6 +3444,19 @@ MarshalRead _marshalRead({bool clear = false}) => MarshalRead(
             ),
             place: const Place(PlaceKind.pulls),
           ),
+          // A factory item whose next move is the person's (factory-manager
+          // design D1): it draws as an ask and is named for the factory.
+          MarshalEntry(
+            kind: MarshalEntryKind.decision,
+            text: 'Work item thread stopped on a question',
+            age: const Duration(hours: 5),
+            source: const MarshalSourceRef(
+              projectId: 'p-alpha',
+              kind: 'item',
+              id: 'item-8',
+            ),
+            place: const Place(PlaceKind.thread, host: 'local', id: 'item-8'),
+          ),
         ],
   sources: const [
     MarshalSource(freshness: MarshalFreshness.fresh),
@@ -3319,20 +3513,29 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 ///
 /// [decisionKind] is the kind of decision it waits on, which decides what its
 /// ask offers (factory decision 7): a question is answered, a failure retried,
-/// an unknown outcome reconciled, and a delivery choice stated.
+/// an unknown outcome reconciled, and a delivery choice answered one of three
+/// ways. Null leaves it with no decision, as a run that went on after its
+/// delivery choice is.
 ///
 /// [pull] gives it one open pull request, which is what an adoption needs: the
 /// bridge refuses a head adoption for an item with no pull request whose head it
 /// could adopt (web/bridge/factory_adopt_head.go).
+///
+/// [delivery] is the record of the choice the person made once the delivery
+/// pull request merged: the choice, when, the brief they gave, and for a new
+/// pull request the branch the work continues on.
 contract.FactoryItem _workItem({
-  String decisionKind = 'question',
+  String itemState = 'needs_input',
+  String? decisionKind = 'question',
   bool pull = false,
   bool legible = false,
+  bool reviewingBesideChecks = false,
+  contract.FactoryDeliveryRecord? delivery,
 }) => contract.FactoryItem.fromJson({
   'id': 'item-8',
   'title': 'Work item thread',
-  'state': 'needs_input',
-  'stage': 'implement',
+  'state': reviewingBesideChecks ? 'reviewing' : itemState,
+  'stage': reviewingBesideChecks ? 'review' : 'implement',
   'repoId': 'repo-1',
   'projectRoot': '/home/u/alpha',
   'hostId': 'local',
@@ -3385,29 +3588,44 @@ contract.FactoryItem _workItem({
             'logTail': '',
             'observedAt': '2026-11-17T04:00:00Z',
           },
+          // The reviewer starts when the factory pushes, so the checks of the
+          // head it reads can still be running (design C3, decision 5).
+          if (reviewingBesideChecks)
+            {
+              'key': {'kind': 'check_run', 'name': 'build', 'appId': 7},
+              'id': 'check-build',
+              'sha': 'head-1',
+              'status': 'in_progress',
+              'conclusion': '',
+              'url': '',
+              'logTail': '',
+              'observedAt': '2026-11-17T04:00:00Z',
+            },
         ],
         'complete': true,
         'observedAt': '2026-11-17T04:00:00Z',
       },
       'implementation': null,
-      'review': {
-        'operationId': 'effect-reviewer',
-        'outcome': 'approved',
-        'summary': 'One finding.',
-        'question': '',
-        'reason': '',
-        'baseSha': 'base-1',
-        'headSha': 'head-1',
-        'inputsAccessible': true,
-        'findings': <Object?>[
-          {
-            'severity': 'minor',
-            'path': 'app/lib/src/ui/factory/work_item_screen.dart',
-            'line': 42,
-            'title': 'Name the stage in words',
-          },
-        ],
-      },
+      'review': reviewingBesideChecks
+          ? null
+          : {
+              'operationId': 'effect-reviewer',
+              'outcome': 'approved',
+              'summary': 'One finding.',
+              'question': '',
+              'reason': '',
+              'baseSha': 'base-1',
+              'headSha': 'head-1',
+              'inputsAccessible': true,
+              'findings': <Object?>[
+                {
+                  'severity': 'minor',
+                  'path': 'app/lib/src/ui/factory/work_item_screen.dart',
+                  'line': 42,
+                  'title': 'Name the stage in words',
+                },
+              ],
+            },
       'startedAt': '2026-11-17T03:50:00Z',
       'finishedAt': '2026-11-17T04:00:00Z',
     },
@@ -3453,16 +3671,38 @@ contract.FactoryItem _workItem({
           },
         ]
       : <Object?>[],
-  'decision': {
-    'id': 'decision-1',
-    'kind': decisionKind,
-    'question': 'Which inspection does the inspector show?',
-    'reason': 'the plan names both',
-    'effectId': 'effect-implementer',
-    'createdAt': '2026-11-17T04:05:00Z',
-  },
+  'decision': decisionKind == null
+      ? null
+      : {
+          'id': 'decision-1',
+          'kind': decisionKind,
+          // A delivery decision is journalled with no question, only the
+          // sentence naming the pull request that merged (factory_delivery.go).
+          'question': decisionKind == 'delivery_decision'
+              ? ''
+              : 'Which inspection does the inspector show?',
+          'reason': decisionKind == 'delivery_decision'
+              ? 'the completion merged delivery pull request #412; decide '
+                    'what the continued run does next'
+              : 'the plan names both',
+          'effectId': 'effect-implementer',
+          'createdAt': '2026-11-17T04:05:00Z',
+          // A question's choices are drawn as option buttons before the free
+          // reply (factory-question-choices C6), which the narrow-width check
+          // covers.
+          if (decisionKind == 'question')
+            'choices': <Object?>[
+              {'label': 'The tree', 'detail': 'shows where the work sits'},
+              {
+                'label': 'The activity',
+                'detail': 'shows what happened',
+                'recommended': true,
+              },
+            ],
+        },
+  if (delivery != null) 'delivery': delivery.toJson(),
   'history': legible
-      ? _legibilityHistory(decisionKind)
+      ? _legibilityHistory(decisionKind ?? '')
       : <Object?>[
           {
             'sequence': 1,
@@ -3483,6 +3723,12 @@ contract.FactoryItem _workItem({
   'approvedAt': '2026-11-17T03:45:00Z',
   'updatedAt': '2026-11-17T04:05:00Z',
 });
+
+/// A work order whose reviewer reads the head while the forge still runs that
+/// head's checks (design C3, decision 5): the item says both, because the
+/// factory starts the reviewer when it pushes.
+contract.FactoryItem reviewingBesideChecksItem() =>
+    _workItem(reviewingBesideChecks: true);
 
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep
@@ -3556,16 +3802,29 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
 /// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
 /// the ownership-conflict case offers one and its item holds a pull request
 /// whose head could be adopted (web/bridge/factory_adopt_head.go).
+///
+/// [deliveryChoice] is the host's answer to a delivery choice, which a host
+/// that cannot send one draws none of, as it draws no adoption.
 Widget _workItemScreen({
   StateKind? state,
-  String decisionKind = 'question',
+  String itemState = 'needs_input',
+  String? decisionKind = 'question',
   contract.FactoryItemStatus? status,
   bool adoptHead = false,
+  bool deliveryChoice = false,
+  bool stopWorker = false,
   bool legible = false,
+  contract.FactoryDeliveryRecord? delivery,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
-    _workItem(decisionKind: decisionKind, pull: adoptHead, legible: legible),
+    _workItem(
+      itemState: itemState,
+      decisionKind: decisionKind,
+      pull: adoptHead,
+      legible: legible,
+      delivery: delivery,
+    ),
     status: status,
   ),
   state: state,
@@ -3577,6 +3836,8 @@ Widget _workItemScreen({
     ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
   ],
   onAdoptHead: adoptHead ? (_) async {} : null,
+  onStopWorker: stopWorker ? () async {} : null,
+  onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
 );
 
 /// What the bridge derived about [_workItem], as a card reads it
@@ -3591,8 +3852,10 @@ contract.FactoryItemStatus _workItemStatus({
   bool unpushedKnown = false,
   String mergeable = '',
   contract.FactoryWorkerStatus? worker,
+  List<String>? actions,
 }) => contract.FactoryItemStatus(
   itemID: 'item-8',
+  actions: actions,
   cause: cause,
   next: next,
   nextRound: nextRound,
@@ -3603,6 +3866,17 @@ contract.FactoryItemStatus _workItemStatus({
   worker: worker,
   observedAt: '2026-11-17T04:05:00Z',
   waitingSince: '2026-11-17T04:05:00Z',
+);
+
+/// The status of an item whose worker has a runtime the bridge cannot let the
+/// person attest away: it names stop_worker among the actions it admits.
+contract.FactoryItemStatus _liveWorkerStatus() => _workItemStatus(
+  worker: const contract.FactoryWorkerStatus(
+    agentID: 'agent-imp',
+    role: 'implementer',
+    state: 'live',
+  ),
+  actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
 );
 
 /// One finding a review recorded (design C5): the severity the bridge kept, the
@@ -3901,6 +4175,26 @@ contract.FactoryItem _exhaustedOnABlocker() => _stoppedItem(
         'The retry keeps the rounds the item already spent',
         'app/lib/src/ui/factory/recovery_form.dart',
         149,
+      ),
+    ]),
+  ],
+);
+
+/// A step that failed the same way three times in a row (journal-size design
+/// J3): the card names the situation and the body is the bridge's own reason —
+/// the step, the count and the error as the worker reported it.
+contract.FactoryItem _repeatedFailureItem() => _stoppedItem(
+  kind: 'repeated_failure',
+  reason:
+      'restack failed 3 times in a row with the same error: rebasing onto '
+      '1f2e3d4 conflicts in app/lib/src/ui/factory/item_asks.dart',
+  rounds: [
+    _stopRound(1, [
+      _stopFinding(
+        'should-fix',
+        'The loop that restacked the same conflict is not interrupted',
+        'web/bridge/factory_controller.go',
+        475,
       ),
     ]),
   ],

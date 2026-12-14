@@ -20,8 +20,8 @@ class LibraryTabs {
 /// shell knows.
 typedef LibraryTab = Widget Function(LibraryTabs tabs, StateKind? state);
 
-/// Library (F7 decision 5): Skills, Plugins, MCP and Memory, each one a
-/// `SectionPage` with the same four tabs across the top.
+/// Library (F7 decision 5): Skills, Plugins, MCP, Memory and Sessions, each one
+/// a `SectionPage` with the same five tabs across the top.
 class LibraryPlace extends StatefulWidget {
   const LibraryPlace({
     super.key,
@@ -29,6 +29,7 @@ class LibraryPlace extends StatefulWidget {
     required this.plugins,
     required this.mcp,
     required this.memory,
+    required this.sessions,
     this.tab = 0,
     this.state,
   });
@@ -37,8 +38,9 @@ class LibraryPlace extends StatefulWidget {
   final LibraryTab plugins;
   final LibraryTab mcp;
   final LibraryTab memory;
+  final LibraryTab sessions;
 
-  /// The tab to open: Skills is 0, Plugins 1, MCP 2, Memory 3.
+  /// The tab to open: Skills is 0, Plugins 1, MCP 2, Memory 3 and Sessions 4.
   final int tab;
 
   /// The state the shell knows, shown by the tab that is open.
@@ -49,7 +51,7 @@ class LibraryPlace extends StatefulWidget {
 }
 
 class _LibraryPlaceState extends State<LibraryPlace> {
-  static const _labels = ['Skills', 'Plugins', 'MCP', 'Memory'];
+  static const _labels = ['Skills', 'Plugins', 'MCP', 'Memory', 'Sessions'];
 
   late int _tab = widget.tab < 0
       ? 0
@@ -66,7 +68,8 @@ class _LibraryPlaceState extends State<LibraryPlace> {
       0 => widget.skills(tabs, widget.state),
       1 => widget.plugins(tabs, widget.state),
       2 => widget.mcp(tabs, widget.state),
-      _ => widget.memory(tabs, widget.state),
+      3 => widget.memory(tabs, widget.state),
+      _ => widget.sessions(tabs, widget.state),
     };
     // A tab is a page of its own: a fresh subtree per tab keeps one section's
     // open detail off the next.

@@ -349,7 +349,8 @@ class _HandoffFormState extends State<HandoffForm> {
         Label('What creating the draft does'),
         const SizedBox(height: Space.s4),
         Text(model.consequence, style: e.body),
-        if (model.failure != null) ...[
+        if (model.failure != null &&
+            rowOfField(model.failureField) == null) ...[
           const SizedBox(height: Space.s8),
           Text(model.failure!, style: e.small.tint(e.err)),
           if (widget.plansOffWithoutFiles && _baseMoved(model)) ...[
@@ -696,6 +697,30 @@ class _HandoffFormState extends State<HandoffForm> {
     );
   }
 
+  /// The sheet row a refusal's field names, or null when it names none the
+  /// sheet draws a control for (factory-authoring 2 D2).
+  ///
+  /// The bridge names a request field as a JSON path; the sheet's rows are the
+  /// controls a person edits. A path that matches no control — a plan or spec
+  /// refusal, which the sheet draws as text above rather than as a field — keeps
+  /// its reason in the notice.
+  static String? rowOfField(String? field) => switch (field) {
+    'config.repoId' => HandoffField.repository,
+    'config.targetBranch' => HandoffField.branch,
+    'config.workspace' => HandoffField.environment,
+    'config.expectedChecks' => HandoffField.checks,
+    'config.implementerRouting' => HandoffField.implementer,
+    'config.reviewerRouting' => HandoffField.reviewer,
+    _ => null,
+  };
+
+  /// The refusal's reason when it is about [field], else null: what the row
+  /// shows under its control rather than the sheet in its notice.
+  String? _refusalFor(String field) =>
+      rowOfField(widget.model.failureField) == field
+      ? widget.model.failure
+      : null;
+
   /// One row of the sheet: the field's name, its control, and where its value
   /// came from.
   Widget _row(
@@ -706,6 +731,7 @@ class _HandoffFormState extends State<HandoffForm> {
   }) {
     final e = Ember.of(context);
     final overridden = widget.model.isOverridden(field);
+    final refusal = _refusalFor(field);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -734,6 +760,13 @@ class _HandoffFormState extends State<HandoffForm> {
               ),
               const SizedBox(height: Space.s6),
               control,
+              // The bridge's refusal of this very field, where it has one: the
+              // person reads why beside the control that caused it
+              // (factory-authoring 2 D2).
+              if (refusal != null) ...[
+                const SizedBox(height: Space.s4),
+                Text(refusal, style: e.small.tint(e.err)),
+              ],
             ],
           ),
         ),

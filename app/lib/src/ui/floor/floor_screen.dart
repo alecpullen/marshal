@@ -321,9 +321,22 @@ class _FloorScreenState extends State<FloorScreen> {
               state == StateKind.empty ||
               (state == null && model.allOrders.isEmpty);
 
+          // A read that gave no orders to count has no attention line to
+          // give: "Nothing on the floor" would claim the floor was read and
+          // found empty, beside a message saying it could not be read.
+          final unread = _isUnread(state);
           final bar = isNarrow
-              ? _narrowStatusStrip(context, model, showPrimaryAction: !isEmpty)
-              : _telemetryBar(model, showPrimaryAction: !isEmpty);
+              ? _narrowStatusStrip(
+                  context,
+                  model,
+                  showPrimaryAction: !isEmpty,
+                  showAttention: !unread,
+                )
+              : _telemetryBar(
+                  model,
+                  showPrimaryAction: !isEmpty,
+                  showAttention: !unread,
+                );
 
           if (state == StateKind.loading ||
               state == StateKind.error ||
@@ -704,9 +717,20 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
+  /// Whether [state] says the orders were not read: loading, an error, an
+  /// unreachable or refusing host, or a floor not built. The orders in the
+  /// model then say nothing about the floor, so nothing counts them.
+  static bool _isUnread(StateKind? state) =>
+      state == StateKind.loading ||
+      state == StateKind.error ||
+      state == StateKind.unavailable ||
+      state == StateKind.unauthorized ||
+      state == StateKind.planned;
+
   TelemetryBar _telemetryBar(
     FloorModel model, {
     required bool showPrimaryAction,
+    bool showAttention = true,
   }) {
     final spend = model.spend;
     final spendLabel = spend != null
@@ -724,7 +748,7 @@ class _FloorScreenState extends State<FloorScreen> {
 
     return TelemetryBar(
       title: 'Factory floor',
-      subtitle: attentionLine(model.allOrders),
+      subtitle: showAttention ? attentionLine(model.allOrders) : null,
       hosts: [
         for (final h in model.hosts)
           HostChip(
@@ -882,6 +906,7 @@ class _FloorScreenState extends State<FloorScreen> {
     BuildContext context,
     FloorModel model, {
     required bool showPrimaryAction,
+    bool showAttention = true,
   }) {
     final e = Ember.of(context);
     final filterMenu = _filterMenu(model);
@@ -889,17 +914,18 @@ class _FloorScreenState extends State<FloorScreen> {
     final summary = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Flexible(
-          child: Text(
-            attentionLine(model.allOrders),
-            // At 390 the line is four counts wide: it wraps rather than
-            // ellipsizing, because a count cut off ("1 queu…") is exactly the
-            // attention the line exists to give (legibility D10).
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: e.monoSmall.tint(e.muted),
+        if (showAttention)
+          Flexible(
+            child: Text(
+              attentionLine(model.allOrders),
+              // At 390 the line is four counts wide: it wraps rather than
+              // ellipsizing, because a count cut off ("1 queu…") is exactly
+              // the attention the line exists to give (legibility D10).
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: e.monoSmall.tint(e.muted),
+            ),
           ),
-        ),
       ],
     );
     // The controls the wide bar keeps in its row: the host whose orders show

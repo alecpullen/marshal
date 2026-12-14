@@ -104,17 +104,44 @@ begin() {
 # daemon serving the pair its launcher runs, and a third names the Studio
 # directory it serves — `daemon.studioDir`, which is what the unit's
 # --studio-dir reaches the process as.
+#
+# The fourth names how that directory is spelled, because the helper reads
+# either spelling: `both` (the default) writes `studioDir` and the unit's own
+# argument list, `studio-dir` writes only the field, and `args` and
+# `args-equals` write only the argument list, in the comma form and in the
+# `--studio-dir=DIR` form a unit may use. A daemon whose directory does not
+# exist yet reports no `studioDir` at all — `omitempty` drops the field — so the
+# argument list alone is a shape production produces. Each spelling needs a case
+# of its own, or a typo in one of the helper's patterns would ship invisibly.
 write_status() {
 	running=${5:-pair-running}
 	staged=${6:-pair-staged}
 	studio=${7:-}
+	spelling=${8:-both}
 	studio_field=""
 	args_field=""
 	if [ -n "$studio" ]; then
-		studio_field=", \"studioDir\": \"$studio\""
-		# The unit's own arguments, which is where --studio-dir reaches the
-		# process: the helper reads the served directory from either.
-		args_field=", \"serviceArgs\": [\"--socket\", \"$daemon_dir/marshal.sock\", \"--studio-dir\", \"$studio\"]"
+		case $spelling in
+		both)
+			studio_field=", \"studioDir\": \"$studio\""
+			# The unit's own arguments, which is where --studio-dir reaches the
+			# process: the helper reads the served directory from either.
+			args_field=", \"serviceArgs\": [\"--socket\", \"$daemon_dir/marshal.sock\", \"--studio-dir\", \"$studio\"]"
+			;;
+		studio-dir)
+			studio_field=", \"studioDir\": \"$studio\""
+			;;
+		args)
+			args_field=", \"serviceArgs\": [\"--socket\", \"$daemon_dir/marshal.sock\", \"--studio-dir\", \"$studio\"]"
+			;;
+		args-equals)
+			args_field=", \"serviceArgs\": [\"--socket\", \"$daemon_dir/marshal.sock\", \"--studio-dir=$studio\"]"
+			;;
+		*)
+			# A case's own mistake, said out loud rather than testing nothing.
+			fail "write_status: unknown studio spelling '$spelling'"
+			;;
+		esac
 	fi
 	cat >"$work/state/status.json" <<JSON
 {
@@ -1305,6 +1332,41 @@ case_studio_published() {
 	finish_case
 }
 
+# case_studio_status_spellings pins every way the daemon's status names the
+# Studio directory it serves. `daemon.studioDir` is one, but a unit whose
+# directory does not exist yet reports no `studioDir` at all — `omitempty` drops
+# the field — so the unit's own `--studio-dir` in `serviceArgs` is then the only
+# answer the status carries, in the comma form or as `--studio-dir=DIR`. The
+# helper's fallback patterns are only reached by a status shaped that way, so
+# each spelling gets its own served directory and its own run; a typo in one
+# pattern would otherwise leave the served Studio untouched and ship invisibly.
+case_studio_status_spellings() {
+	begin studio-status-spellings
+	install_unit
+	for spelling in studio-dir args args-equals; do
+		served=$work/served-studio-$spelling
+		mkdir -p "$served/assets"
+		printf 'old served studio\n' >"$served/index.html"
+		printf 'old asset\n' >"$served/assets/app.js"
+		write_status true true true '["durableRestartDrain"]' pair-running pair-staged "$served" "$spelling"
+		live_before
+		run_helper --studio --no-build --no-restart
+		expect_rc_zero
+		if ! grep -q 'new studio' "$served/index.html"; then
+			fail "with $spelling the served Studio was not replaced: $(cat "$served/index.html" 2>/dev/null)"
+		fi
+		expect_out "published: $served"
+		previous=$(ls -d "$served".previous-* 2>/dev/null | head -n 1)
+		if [ -z "$previous" ]; then
+			fail "with $spelling no copy of the replaced Studio is beside $served"
+		elif ! grep -q 'old served studio' "$previous/index.html"; then
+			fail "with $spelling the copy at $previous is not the Studio that was replaced"
+		fi
+		expect_binaries_untouched
+	done
+	finish_case
+}
+
 # case_studio_served_unknown is a Studio refresh with nothing to publish to: no
 # daemon answering, or one that names no Studio directory. Today's behaviour is
 # kept — the build stays in the checkout — and the helper says where it went.
@@ -1386,7 +1448,8 @@ case_version_in_place() {
 # command line runs alone, plus any supporting case it names in needs_<case>.
 all_cases='offline-installed offline-install-options unsupported failed-build
 replaced-target scratch-removed no-build no-restart install-live dev-image studio-only
-studio-only-offline studio-published studio-served-unknown busy supersede bootstrap
+studio-only-offline studio-published studio-status-spellings studio-served-unknown
+busy supersede bootstrap
 named-instance legacy-adoption worktree-version version-in-place'
 
 # needs_of prints the cases a scenario builds on: `legacy-adoption` needs

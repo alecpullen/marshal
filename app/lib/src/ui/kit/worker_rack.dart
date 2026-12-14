@@ -5,7 +5,6 @@ import 'dot.dart';
 import 'hairline.dart';
 import 'label.dart';
 import 'press.dart';
-import 'running_bar.dart';
 import 'segments.dart';
 import 'surface.dart';
 import 'tip.dart';
@@ -61,8 +60,11 @@ class RackSlotData {
     this.children = const [],
     this.childrenOpen = false,
     this.onToggleChildren,
+    this.lane = false,
+    this.parked = false,
   });
 
+  /// What names the slot: a lane's number ("L2"), which its chip draws.
   final String slotCode;
   final String host;
   final String role;
@@ -111,6 +113,15 @@ class RackSlotData {
   /// Opens and closes the child rows. Null draws the line as plain text: a
   /// card that cannot disclose says the count and no more.
   final VoidCallback? onToggleChildren;
+
+  /// Whether the slot is a lane of the host's queue — held by an order or free —
+  /// rather than a worker. A lane is drawn as a compact chip.
+  final bool lane;
+
+  /// Whether the worker is parked: its runtime stopped and its session saved.
+  /// Parked workers are not drawn among the running ones; the rack folds them
+  /// into a group of their own, closed until a person opens it.
+  final bool parked;
 }
 
 /// The tint a child's row takes: running work, a finished child, a failure, and
@@ -179,97 +190,314 @@ class RackChildData {
   final VoidCallback? onTap;
 }
 
-/// Bottom live worker rack strip (factory-floor.md §5).
+/// The Factory Floor's worker rack (factory-floor.md §5): one summary line
+/// that opens into the running workers, the lanes as compact chips and, last, a
+/// group of the parked workers that is closed until it is opened.
+///
+/// The rack is controlled. [onToggle] and [onToggleParked] are the caller's to
+/// answer, with [open] and [parkedOpen] the state it keeps, so the choice
+/// outlives a rebuild and, where the caller stores it, a reload. A rack with no
+/// [onToggle] draws open, with a plain label and no disclosure: nothing is
+/// hidden from a caller that cannot reveal it.
 class WorkerRack extends StatelessWidget {
   const WorkerRack({
     super.key,
     required this.label,
     required this.slots,
+    this.summary = '',
+    this.open = true,
+    this.onToggle,
+    this.parkedOpen = false,
+    this.onToggleParked,
     this.hint,
     this.empty = 'No active workers',
   });
 
   final String label;
   final List<RackSlotData> slots;
+
+  /// The one line the rack says about itself after its label: how many lanes
+  /// are busy, how many workers run and how many are parked. It is what a
+  /// closed rack is.
+  final String summary;
+
+  /// Whether the rack shows its workers. Ignored without [onToggle].
+  final bool open;
+
+  /// Opens and closes the rack, or null for a rack that is always open.
+  final VoidCallback? onToggle;
+
+  /// Whether the parked group shows its rows. Ignored without
+  /// [onToggleParked].
+  final bool parkedOpen;
+
+  /// Opens and closes the parked group, or null to show its rows always.
+  final VoidCallback? onToggleParked;
+
+  /// A line of help shown at the right of the header while the rack is open and
+  /// wide enough to spare it.
   final String? hint;
   final String empty;
 
   @override
   Widget build(BuildContext context) {
-    final e = Ember.of(context);
+    final shown = onToggle == null || open;
     return Surface.flush(
       level: SurfaceLevel.surface,
       bordered: false,
       radius: Radii.bar,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: Layout.rackHeight),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            // Below the narrow breakpoint the rack is a list: one full-width
-            // row for each lane and worker, whose lines wrap, rather than
-            // tiles a quarter of the screen too narrow to say what a worker
-            // is doing.
-            final compact = constraints.maxWidth < Layout.narrow;
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Hairline(),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Space.s12,
-                    vertical: Space.s8,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(child: Label(label)),
-                          if (!compact && hint != null) ...[
-                            const SizedBox(width: Space.s12),
-                            Flexible(
-                              child: Text(
-                                hint!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.end,
-                                style: e.monoSmall.tint(e.faint),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: Space.s8),
-                      if (slots.isEmpty)
-                        Text(empty, style: e.small.tint(e.muted))
-                      else if (compact)
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final (i, slot) in slots.indexed) ...[
-                              if (i > 0) const SizedBox(height: Space.s8),
-                              _RackSlotRow(slot),
-                            ],
-                          ],
-                        )
-                      else
-                        Wrap(
-                          spacing: Space.s8,
-                          runSpacing: Space.s8,
-                          children: [
-                            for (final slot in slots) _RackSlotCard(slot),
-                          ],
-                        ),
-                    ],
-                  ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Below the narrow breakpoint the rack is a list: one full-width
+          // row for each lane and worker, whose lines wrap, rather than
+          // tiles a quarter of the screen too narrow to say what a worker
+          // is doing.
+          final compact = constraints.maxWidth < Layout.narrow;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Hairline(),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Space.s12,
+                  vertical: Space.s4,
                 ),
-              ],
-            );
-          },
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _header(context, compact: compact, shown: shown),
+                    if (shown) ..._body(context, compact: compact),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// What needs a person's eye, when the rack is closed and cannot show it: the
+  /// worst status among the workers that are not parked, or null when none is
+  /// worse than running.
+  Status? get _attention {
+    var found = false;
+    for (final slot in slots) {
+      if (slot.lane || slot.parked) continue;
+      if (slot.status == Status.needsYou) return Status.needsYou;
+      if (slot.status == Status.failed) found = true;
+    }
+    return found ? Status.failed : null;
+  }
+
+  Widget _header(
+    BuildContext context, {
+    required bool compact,
+    required bool shown,
+  }) {
+    final e = Ember.of(context);
+    final toggle = onToggle;
+    final attention = shown ? null : _attention;
+    final line = ConstrainedBox(
+      constraints: BoxConstraints(minHeight: compact ? Sizes.touch : Sizes.row),
+      child: Row(
+        children: [
+          if (toggle != null) ...[
+            Icon(
+              shown ? Glyphs.chevron_down : Glyphs.chevron_right,
+              size: Sizes.iconRow,
+              color: e.muted,
+            ),
+            const SizedBox(width: Space.s8),
+          ],
+          Text(label, style: e.bodyStrong),
+          if (attention != null) ...[
+            const SizedBox(width: Space.s8),
+            Dot(
+              attention,
+              tooltip: attention == Status.needsYou
+                  ? 'A worker needs you'
+                  : 'A worker failed',
+            ),
+          ],
+          if (summary.isNotEmpty) ...[
+            const SizedBox(width: Space.s8),
+            Flexible(
+              child: Text(
+                summary,
+                maxLines: compact ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.small.tint(e.muted),
+              ),
+            ),
+          ],
+          if (shown && !compact && hint != null) ...[
+            const SizedBox(width: Space.s12),
+            Expanded(
+              child: Text(
+                hint!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: e.monoSmall.tint(e.faint),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+    if (toggle == null) return line;
+    final message = shown ? 'Hide the workers' : 'Show the workers';
+    return Tip(
+      message: message,
+      child: Press(
+        onTap: toggle,
+        semanticLabel: message,
+        builder: (context, state) => DecoratedBox(
+          decoration: BoxDecoration(
+            color: state.hovered ? e.hover : null,
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: line,
         ),
       ),
+    );
+  }
+
+  List<Widget> _body(BuildContext context, {required bool compact}) {
+    final e = Ember.of(context);
+    final live = [
+      for (final slot in slots)
+        if (!slot.lane && !slot.parked) slot,
+    ];
+    final lanes = [
+      for (final slot in slots)
+        if (slot.lane) slot,
+    ];
+    final parked = [
+      for (final slot in slots)
+        if (slot.parked) slot,
+    ];
+    return [
+      const SizedBox(height: Space.s4),
+      if (live.isEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: Space.s8),
+          child: Text(empty, style: e.small.tint(e.muted)),
+        )
+      else if (compact)
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (i, slot) in live.indexed) ...[
+              if (i > 0) const SizedBox(height: Space.s8),
+              _WorkerCard(slot, compact: true),
+            ],
+          ],
+        )
+      else
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            for (final slot in live) _WorkerCard(slot, compact: false),
+          ],
+        ),
+      if (lanes.isNotEmpty) ...[
+        const SizedBox(height: Space.s12),
+        _lanes(context, lanes, compact: compact),
+      ],
+      if (parked.isNotEmpty) ...[
+        const SizedBox(height: Space.s8),
+        _parkedGroup(context, parked, compact: compact),
+      ],
+      const SizedBox(height: Space.s4),
+    ];
+  }
+
+  Widget _lanes(
+    BuildContext context,
+    List<RackSlotData> lanes, {
+    required bool compact,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Label('Lanes'),
+        const SizedBox(height: Space.s4),
+        if (compact)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final lane in lanes) _LaneChip(lane, compact: true),
+            ],
+          )
+        else
+          Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s2,
+            children: [
+              for (final lane in lanes) _LaneChip(lane, compact: false),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _parkedGroup(
+    BuildContext context,
+    List<RackSlotData> parked, {
+    required bool compact,
+  }) {
+    final e = Ember.of(context);
+    final toggle = onToggleParked;
+    final shown = toggle == null || parkedOpen;
+    final count = parked.length;
+    final noun = count == 1 ? 'parked session' : 'parked sessions';
+    final header = ConstrainedBox(
+      constraints: BoxConstraints(minHeight: compact ? Sizes.touch : Sizes.row),
+      child: Row(
+        children: [
+          if (toggle != null) ...[
+            Icon(
+              shown ? Glyphs.chevron_down : Glyphs.chevron_right,
+              size: Sizes.iconInline,
+              color: e.faint,
+            ),
+            const SizedBox(width: Space.s8),
+          ],
+          Text('$count parked', style: e.small.tint(e.muted)),
+        ],
+      ),
+    );
+    final message = shown ? 'Hide the $noun' : 'Show the $noun';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (toggle == null)
+          header
+        else
+          Tip(
+            message: message,
+            child: Press(
+              onTap: toggle,
+              semanticLabel: message,
+              builder: (context, state) => DecoratedBox(
+                decoration: BoxDecoration(
+                  color: state.hovered ? e.hover : null,
+                  borderRadius: BorderRadius.circular(Radii.control),
+                ),
+                child: header,
+              ),
+            ),
+          ),
+        if (shown)
+          for (final slot in parked) _ParkedRow(slot, compact: compact),
+      ],
     );
   }
 }
@@ -282,226 +510,277 @@ SurfaceTone _toneOf(Status status) => switch (status) {
   Status.idle => SurfaceTone.plain,
 };
 
-/// One lane or worker in the compact rack: a full-width card that says its
-/// state in a word, then what it is and what it is doing in lines that wrap.
-class _RackSlotRow extends StatelessWidget {
-  const _RackSlotRow(this.slot);
+/// A lane as one line: its number, and the order that holds it or "Free". A
+/// lane that holds an order opens it; a free one is a fact with a tooltip.
+class _LaneChip extends StatelessWidget {
+  const _LaneChip(this.lane, {required this.compact});
 
-  final RackSlotData slot;
+  final RackSlotData lane;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    final word = slot.stateWord.isEmpty ? slot.status.word : slot.stateWord;
-    // Idle's own colour is decoration; the word has to be read.
-    final wordColour = slot.status == Status.idle
-        ? e.muted
-        : slot.status.color(e);
-    return Tip(
-      message: slot.tooltip,
-      child: Surface(
-        level: SurfaceLevel.card,
-        tone: _toneOf(slot.status),
-        onTap: slot.onTap,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Dot(slot.status, tooltip: slot.tooltip),
-                const SizedBox(width: Space.s8),
-                Expanded(child: Text(word, style: e.small.tint(wordColour))),
-                if (slot.age.isNotEmpty) ...[
-                  const SizedBox(width: Space.s8),
-                  Text(slot.age, style: e.monoSmall.tint(e.muted)),
-                ],
-              ],
-            ),
-            const SizedBox(height: Space.s4),
-            Text(
-              slot.role,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: e.bodyStrong,
-            ),
-            if (slot.detail.isNotEmpty)
-              Text(
-                slot.detail,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: e.small.tint(e.muted),
-              ),
-            if (slot.summary.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: Space.s4),
-                child: Text(
-                  slot.summary,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.small.tint(e.fg),
-                ),
-              ),
-            for (final row in slot.progress) ...[
-              const SizedBox(height: Space.s6),
-              Text(
-                row.words,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.monoSmall.tint(e.muted),
-              ),
-              if (row.done != null) ...[
-                const SizedBox(height: Space.s2),
-                Segments(
-                  done: row.done!,
-                  total: row.total,
-                  status: slot.status,
-                ),
-              ],
-            ],
-            if (slot.childrenLine != null) ...[
-              const SizedBox(height: Space.s6),
-              _childrenLine(context, slot),
-            ],
-            if (slot.childrenOpen && slot.children.isNotEmpty) ...[
-              const SizedBox(height: Space.s4),
-              for (final child in slot.children) _childRow(context, child),
-            ],
-            if (slot.status == Status.running) ...[
-              const SizedBox(height: Space.s6),
-              RunningBar(tooltip: '${slot.role} running'),
-            ],
-            const SizedBox(height: Space.s6),
-            Text(
-              '${slot.slotCode} · ${slot.host}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: e.monoSmall.tint(e.muted),
-            ),
-            if (slot.route.isNotEmpty)
-              Text(
-                slot.route,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: e.monoSmall.tint(e.muted),
-              ),
-          ],
+    final free = lane.stateWord.isNotEmpty;
+    final text = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Dot(lane.status, tooltip: lane.tooltip),
+        const SizedBox(width: Space.s8),
+        Text(lane.slotCode, style: e.monoSmall.tint(e.muted)),
+        const SizedBox(width: Space.s8),
+        Flexible(
+          child: Text(
+            free ? lane.stateWord : lane.role,
+            maxLines: compact ? 2 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.small.tint(free ? e.muted : e.fg),
+          ),
         ),
-      ),
+      ],
     );
-  }
-}
-
-class _RackSlotCard extends StatelessWidget {
-  const _RackSlotCard(this.slot);
-
-  final RackSlotData slot;
-
-  @override
-  Widget build(BuildContext context) {
-    final e = Ember.of(context);
-    final tone = _toneOf(slot.status);
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: Layout.rackSlotMax),
-      child: Tip(
-        message: slot.tooltip,
-        child: Surface(
-          level: SurfaceLevel.card,
-          tone: tone,
-          padding: const EdgeInsets.all(Space.s8),
-          onTap: slot.onTap,
-          child: IntrinsicWidth(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        '${slot.slotCode} · ${slot.host}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.monoSmall.tint(e.muted),
-                      ),
-                    ),
-                    const SizedBox(width: Space.s8),
-                    Dot(slot.status, tooltip: slot.tooltip),
-                  ],
-                ),
-                const SizedBox(height: Space.s2),
-                Text(
-                  slot.role,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.bodyStrong,
-                ),
-                Text(
-                  slot.detail,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.monoSmall.tint(e.muted),
-                ),
-                if (slot.route.isNotEmpty)
-                  Text(
-                    slot.route,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.monoSmall.tint(e.faint),
-                  ),
-                if (slot.summary.isNotEmpty || slot.age.isNotEmpty)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          slot.summary,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: e.small.tint(e.fg),
-                        ),
-                      ),
-                      if (slot.age.isNotEmpty) ...[
-                        const SizedBox(width: Space.s8),
-                        Text(slot.age, style: e.monoSmall.tint(e.faint)),
-                      ],
-                    ],
-                  ),
-                for (final row in slot.progress) ...[
-                  const SizedBox(height: Space.s6),
-                  Text(
-                    row.words,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.monoSmall.tint(e.muted),
-                  ),
-                  if (row.done != null) ...[
-                    const SizedBox(height: Space.s2),
-                    Segments(
-                      done: row.done!,
-                      total: row.total,
-                      status: slot.status,
-                    ),
-                  ],
-                ],
-                if (slot.childrenLine != null) ...[
-                  const SizedBox(height: Space.s6),
-                  _childrenLine(context, slot),
-                ],
-                if (slot.childrenOpen && slot.children.isNotEmpty) ...[
-                  const SizedBox(height: Space.s4),
-                  for (final child in slot.children) _childRow(context, child),
-                ],
-                if (slot.status == Status.running) ...[
-                  const SizedBox(height: Space.s6),
-                  RunningBar(tooltip: '${slot.role} running'),
-                ],
-              ],
+    final chip = Tip(
+      message: lane.tooltip,
+      child: Press(
+        onTap: lane.onTap,
+        semanticLabel: lane.tooltip,
+        builder: (context, state) => DecoratedBox(
+          decoration: BoxDecoration(
+            color: state.hovered ? e.hover : null,
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: compact ? Sizes.touch : Sizes.row,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Space.s4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                widthFactor: 1,
+                child: text,
+              ),
             ),
           ),
         ),
       ),
     );
+    return compact
+        ? chip
+        : ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: Layout.rackSlotMax),
+            child: chip,
+          );
+  }
+}
+
+/// A parked worker as one line, so thirty of them stay a short list: its role
+/// and the item it waits on, with the status's word only when the item needs a
+/// person. It opens what a worker opens.
+class _ParkedRow extends StatelessWidget {
+  const _ParkedRow(this.slot, {required this.compact});
+
+  final RackSlotData slot;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final attention = slot.status == Status.needsYou;
+    final line = Row(
+      children: [
+        Dot(slot.status, tooltip: slot.tooltip),
+        const SizedBox(width: Space.s8),
+        Flexible(
+          flex: 0,
+          child: Text(
+            slot.role,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.small.tint(e.fg),
+          ),
+        ),
+        const SizedBox(width: Space.s8),
+        Expanded(
+          child: Text(
+            slot.detail,
+            maxLines: compact ? 2 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.small.tint(e.muted),
+          ),
+        ),
+        if (attention) ...[
+          const SizedBox(width: Space.s8),
+          Text(slot.status.word, style: e.small.tint(e.warn)),
+        ],
+      ],
+    );
+    final row = Tip(
+      message: slot.tooltip,
+      child: Press(
+        onTap: slot.onTap,
+        semanticLabel: slot.tooltip,
+        builder: (context, state) => DecoratedBox(
+          decoration: BoxDecoration(
+            color: state.hovered ? e.hover : null,
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: compact ? Sizes.touch : Sizes.row,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.only(left: Space.s16, right: Space.s4),
+              child: line,
+            ),
+          ),
+        ),
+      ),
+    );
+    if (slot.childrenLine == null) return row;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        row,
+        Padding(
+          padding: const EdgeInsets.only(left: Space.s24),
+          child: _childrenLine(context, slot),
+        ),
+        if (slot.childrenOpen && slot.children.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: Space.s24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final child in slot.children) _childRow(context, child),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// A running (or otherwise live) worker: what it is, what it is doing, how far
+/// along it is and where it runs.
+///
+/// Wide, it is a card that grows to its content up to `Layout.rackSlotMax`;
+/// below `Layout.narrow` it fills the width and its lines wrap.
+class _WorkerCard extends StatelessWidget {
+  const _WorkerCard(this.slot, {required this.compact});
+
+  final RackSlotData slot;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    // Running is what the dot, the tint and the rack's own count already say;
+    // every other state is a word, because colour is never the only carrier.
+    final word = slot.status == Status.running
+        ? ''
+        : slot.stateWord.isEmpty
+        ? slot.status.word
+        : slot.stateWord;
+    final wordColour = slot.status == Status.idle
+        ? e.muted
+        : slot.status.color(e);
+    final where = [
+      if (slot.host.isNotEmpty) slot.host,
+      if (slot.route.isNotEmpty) slot.route,
+    ].join(' · ');
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Dot(slot.status, tooltip: slot.tooltip),
+            const SizedBox(width: Space.s8),
+            Expanded(
+              child: Text(
+                slot.role,
+                maxLines: compact ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.bodyStrong,
+              ),
+            ),
+            if (word.isNotEmpty) ...[
+              const SizedBox(width: Space.s8),
+              Text(word, style: e.small.tint(wordColour)),
+            ],
+            if (slot.age.isNotEmpty) ...[
+              const SizedBox(width: Space.s8),
+              Text(slot.age, style: e.monoSmall.tint(e.faint)),
+            ],
+          ],
+        ),
+        if (slot.detail.isNotEmpty)
+          Text(
+            slot.detail,
+            maxLines: compact ? 3 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.small.tint(e.muted),
+          ),
+        if (slot.summary.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s2),
+            child: Text(
+              slot.summary,
+              maxLines: compact ? 3 : 1,
+              overflow: TextOverflow.ellipsis,
+              style: e.small.tint(e.fg),
+            ),
+          ),
+        for (final row in slot.progress) ...[
+          const SizedBox(height: Space.s6),
+          Text(
+            row.words,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.monoSmall.tint(e.muted),
+          ),
+          if (row.done != null) ...[
+            const SizedBox(height: Space.s2),
+            Segments(done: row.done!, total: row.total, status: slot.status),
+          ],
+        ],
+        if (slot.childrenLine != null) ...[
+          const SizedBox(height: Space.s6),
+          _childrenLine(context, slot),
+        ],
+        if (slot.childrenOpen && slot.children.isNotEmpty) ...[
+          const SizedBox(height: Space.s4),
+          for (final child in slot.children) _childRow(context, child),
+        ],
+        if (where.isNotEmpty) ...[
+          const SizedBox(height: Space.s6),
+          Text(
+            where,
+            maxLines: compact ? 2 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.monoSmall.tint(e.faint),
+          ),
+        ],
+      ],
+    );
+    final card = Tip(
+      message: slot.tooltip,
+      child: Surface(
+        level: SurfaceLevel.card,
+        tone: _toneOf(slot.status),
+        padding: EdgeInsets.all(compact ? Space.s12 : Space.s8),
+        onTap: slot.onTap,
+        child: compact ? body : IntrinsicWidth(child: body),
+      ),
+    );
+    return compact
+        ? card
+        : ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: Layout.rackSlotMax),
+            child: card,
+          );
   }
 }
 

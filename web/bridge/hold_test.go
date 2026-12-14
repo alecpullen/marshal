@@ -389,6 +389,77 @@ func TestATerminalsFailedHandBackYieldsToAPersonHold(t *testing.T) {
 	}
 }
 
+// TestAStrandedMarkerIsClearedWhenTheReleaseLands pins what the marker means: a
+// hand-back that has not gone through *yet*. When one the bridge itself asked
+// for lands — here a person's resume after a whole retry schedule had already
+// failed — the marker has nothing left to say. Left standing it outlived the
+// hold, and agentHeld reports it first, so the fleet kept saying Held while
+// every delivered delta said released, until a child restart happened to clear
+// it (agent control, decision 6).
+func TestAStrandedMarkerIsClearedWhenTheReleaseLands(t *testing.T) {
+	e := newTermEnv(t, false)
+	e.f.releaseRetry = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond, 10 * time.Millisecond}
+	var mu sync.Mutex
+	var calls []bool
+	failReleases := true
+	e.f.holdCall = func(_ context.Context, _ string, on bool) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, on)
+		if !on && failReleases {
+			return errors.New("the agent is unreachable")
+		}
+		return nil
+	}
+
+	if held, by := personHold(t, e, true); !held || by != "person" {
+		t.Fatalf("hold on = held %v by %q, want held by person", held, by)
+	}
+	// The resume cannot land, so the retry schedule burns out with the marker
+	// standing: the agent really is still held.
+	if held, _ := personHold(t, e, false); !held {
+		t.Fatal("a resume the agent never acknowledged reported a release")
+	}
+	time.Sleep(200 * time.Millisecond) // the whole retry schedule
+	if !e.f.agentHeld(e.id) {
+		t.Fatal("the agent was reported released although no release landed")
+	}
+
+	// The person holds again — the marker stands, and the agent is where they
+	// want it, so nothing is sent — and then resumes, which this time lands.
+	mu.Lock()
+	failReleases = false
+	mu.Unlock()
+	if held, _ := personHold(t, e, true); !held {
+		t.Fatal("the second hold did not hold")
+	}
+	if held, _ := personHold(t, e, false); held {
+		t.Fatal("the resume that landed still reported the agent held")
+	}
+	if e.f.agentHeld(e.id) {
+		t.Fatal("a stranded marker outlived the release that landed: the fleet still reports the agent held")
+	}
+	st := e.f.terminals()
+	st.mu.Lock()
+	unreleased := st.unreleased[e.id]
+	st.mu.Unlock()
+	if unreleased {
+		t.Fatal("the release marker outlived the release that landed")
+	}
+	deltas := holdDeltas(e.f)
+	if len(deltas) == 0 {
+		t.Fatal("the release told nobody")
+	}
+	if last := deltas[len(deltas)-1]; last.Held == nil || *last.Held {
+		t.Fatalf("last hold delta = held %v, want held false: the fleet's Held and the deltas must agree", last.Held)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) < 3 || !calls[0] {
+		t.Fatalf("hold calls = %v, want the hold, the failed release and the retried one", calls)
+	}
+}
+
 // TestAHolderJoiningIsAnnounced pins that who holds the agent reaches the
 // Studio even when the answer does not change: the thread reads the holder set
 // from the last delta, not from the route's answer, so a terminal typing under

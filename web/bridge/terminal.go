@@ -770,6 +770,15 @@ func (f *Fleet) syncAgentHold(agentID string) bool {
 		h.sent = want
 		h.sentBy = by
 		h.mu.Unlock()
+		if !want {
+			// A release the bridge asked for landed, whichever loop was
+			// waiting on it: a closed terminal's hand-back or a person's
+			// resume. The marker only says a hand-back has not gone through
+			// yet, so it has nothing left to say — and agentHeld reports it
+			// first, so left standing it outlived the hold and the fleet kept
+			// saying Held while every delta said released (decision 6).
+			f.clearUnreleased(agentID)
+		}
 		f.emitHold(agentID, want, by)
 	}
 }

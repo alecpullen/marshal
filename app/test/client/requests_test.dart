@@ -461,6 +461,25 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     () => c.createFactoryItem(_factoryCreate()),
   );
   await r.call('setProjectAutoFix', () => c.setProjectAutoFix(root, true));
+  await r.call(
+    'factoryDiscard',
+    () => c.factoryDiscard(
+      const FactoryDiscardRequest(
+        requestID: 'request-1',
+        items: [FactoryDiscardItem(id: id, expectedVersion: 1)],
+      ),
+    ),
+  );
+  await r.call(
+    'factoryRefreshSources',
+    () => c.factoryRefreshSources(
+      id,
+      const FactorySourcesRefreshRequest(
+        requestID: 'request-1',
+        expectedVersion: 1,
+      ),
+    ),
+  );
 
   // Schedules, recipes and watches.
   await r.call('schedules', c.schedules);
@@ -627,6 +646,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('deleteCredential', () => c.deleteCredential('cred-1'));
   await r.call('models', c.models);
+  await r.call('providerTemplates', c.providerTemplates);
   await r.call(
     'setProviders',
     () => c.setProviders(const ProvidersUpdate(providers: {})),
@@ -772,8 +792,44 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('access', () => c.access('session-1'));
   await r.call('sessionRoster', () => c.sessionRoster('session-1'));
   await r.call('sessionIndex', c.sessionIndex);
+  await r.call('sessions', () => c.sessions(root));
   await r.call('openSession', () => c.openSession('session-1'));
   await r.call('spawn', () => c.spawn(const SpawnRequest(project: root)));
+
+  // The marshal access layers (factory-manager D6).
+  await r.call('marshalAccess', () => c.marshalAccess(projectId: root));
+  await r.call(
+    'putMarshalAccessDefault',
+    () => c.putMarshalAccessDefault(
+      const PutMarshalAccessDefaultRequest(
+        projectID: '/root',
+        access: MarshalFactoryAccess(),
+        version: '1',
+      ),
+    ),
+  );
+  await r.call(
+    'putMarshalAccessOverride',
+    () => c.putMarshalAccessOverride(
+      const PutMarshalAccessOverrideRequest(
+        projectID: '/root',
+        sessionID: 'session-1',
+        workerID: '',
+        access: MarshalFactoryAccess(),
+        version: '1',
+      ),
+    ),
+  );
+  await r.call(
+    'putMarshalSelection',
+    () => c.putMarshalSelection(
+      const PutMarshalSelectionRequest(
+        sessionID: 'session-1',
+        projectID: '/root',
+        version: '1',
+      ),
+    ),
+  );
 
   // The inspector, the ask queue's actions and the agent's own operations.
   await r.call('diff', () => c.diff('agent-1'));

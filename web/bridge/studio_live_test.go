@@ -244,17 +244,16 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 			"digest":   "studio-live-digest",
 		},
 	}
-	// A Studio watch runs on the control session, so the list is asked of it:
-	// the start answers an id and the list reports the row, which is what the
-	// live test reads back rather than trusting the start's own answer.
-	f.agent.results["session/watch_list"] = map[string]any{
-		"watches": []any{map[string]any{
-			"id": "watch-live", "name": "live-watch", "kind": "command",
-			"state": "watching", "mode": "notify", "intervalMs": 60000,
-			"fireCount": 0, "createdAt": time.Now().UnixMilli(),
-			"samples": []any{},
-		}},
-	}
+	// No static session/watch_list result: the handler above answers it, and a
+	// fixed row would report a watch nothing started — the vacuous pass the
+	// handler's `watchStarted` gate exists to close.
+	// The agent's provider catalog, which GET /api/models/templates proxies:
+	// the control agent answers one template so a read asserts the entry the
+	// agent holds rather than an empty list every reply would produce.
+	f.agent.results["config/provider_templates"] = []map[string]any{{
+		"id": "live-template", "label": "Live template", "type": "openai_compatible",
+		"baseUrl": "http://example.invalid/v1",
+	}}
 	agent, err := f.fleet.Spawn(context.Background(), f.root, SpawnOptions{Name: "studio-live"})
 	if err != nil {
 		t.Fatalf("spawn the live fixture's agent: %v", err)
@@ -280,6 +279,19 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 		t.Fatalf("open a client session on the seeded project: %v", err)
 	}
 	seeds.Extra["clientSession"] = clientSession
+	// The project's minted id, which is what the marshal access routes take:
+	// they resolve a project by the id this store minted, never by a path.
+	if projectID, ok := f.fleet.ws.ProjectID(f.root); ok {
+		seeds.Extra["projectID"] = projectID
+	}
+	// A project's session list is answered by its own child
+	// (listSessions proxies session/list), so the scripted agent reports the
+	// session this fixture opened. A missing method answers {} and the list
+	// route decodes that as an empty envelope, which would pass a test that
+	// never proved the list reached the agent at all.
+	child.results["session/list"] = map[string]any{
+		"sessions": []any{map[string]any{"sessionId": clientSession}},
+	}
 
 	// A parked permission and a parked question, which are what the Studio's
 	// Needs-you answers resolve. The agent issues them itself (fakeAgent.request
@@ -305,16 +317,20 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	// The parking is asynchronous: the bridge registers the request on its own
 	// goroutine. Waiting here means a suite failure names the fixture rather
 	// than leaving a decision to race a request that never arrived.
+	// A parked request is keyed by the session that issued it and the id the
+	// agent gave it (requestKey), so the wait names both.
+	permissionKey := requestKey{Session: clientSession, ID: "tool-live-1"}
+	questionKey := requestKey{Session: clientSession, ID: "question-live-1"}
 	waitFor(t, 2*time.Second, "the fixture's parked permission", func() bool {
 		rt.reg.permMu.Lock()
 		defer rt.reg.permMu.Unlock()
-		_, ok := rt.reg.permissions["tool-live-1"]
+		_, ok := rt.reg.permissions[permissionKey]
 		return ok
 	})
 	waitFor(t, 2*time.Second, "the fixture's parked question", func() bool {
 		rt.reg.quesMu.Lock()
 		defer rt.reg.quesMu.Unlock()
-		_, ok := rt.reg.questions["question-live-1"]
+		_, ok := rt.reg.questions[questionKey]
 		return ok
 	})
 

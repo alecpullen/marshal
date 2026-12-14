@@ -581,6 +581,16 @@
     ]
   },
   {
+    "method": "factoryDiscard",
+    "http": "POST",
+    "path": "/api/factory/discard",
+    "query": [],
+    "body": [
+      "items",
+      "requestId"
+    ]
+  },
+  {
     "method": "factoryGrant",
     "http": "GET",
     "path": "/api/clients/client-1/factory-grants/%2Froot",
@@ -621,6 +631,16 @@
     "path": "/api/factory/queue",
     "query": [],
     "body": []
+  },
+  {
+    "method": "factoryRefreshSources",
+    "http": "POST",
+    "path": "/api/factory/items/id-1/sources/refresh",
+    "query": [],
+    "body": [
+      "expectedVersion",
+      "requestId"
+    ]
   },
   {
     "method": "factorySettingsVersion",
@@ -771,6 +791,15 @@
     "http": "GET",
     "path": "/api/sessions/session-1/last-request",
     "query": [],
+    "body": []
+  },
+  {
+    "method": "marshalAccess",
+    "http": "GET",
+    "path": "/api/marshal/access",
+    "query": [
+      "projectId"
+    ],
     "body": []
   },
   {
@@ -1058,6 +1087,13 @@
     ]
   },
   {
+    "method": "providerTemplates",
+    "http": "GET",
+    "path": "/api/models/templates",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "prune",
     "http": "POST",
     "path": "/api/prune",
@@ -1119,6 +1155,41 @@
     "query": [],
     "body": [
       "lanes"
+    ]
+  },
+  {
+    "method": "putMarshalAccessDefault",
+    "http": "PUT",
+    "path": "/api/marshal/access/default",
+    "query": [],
+    "body": [
+      "access",
+      "projectId",
+      "version"
+    ]
+  },
+  {
+    "method": "putMarshalAccessOverride",
+    "http": "PUT",
+    "path": "/api/marshal/access/override",
+    "query": [],
+    "body": [
+      "access",
+      "projectId",
+      "sessionId",
+      "version",
+      "workerId"
+    ]
+  },
+  {
+    "method": "putMarshalSelection",
+    "http": "PUT",
+    "path": "/api/marshal/access/selection",
+    "query": [],
+    "body": [
+      "projectId",
+      "sessionId",
+      "version"
     ]
   },
   {
@@ -1522,6 +1593,15 @@
     "http": "GET",
     "path": "/api/sessions/session-1/roster",
     "query": [],
+    "body": []
+  },
+  {
+    "method": "sessions",
+    "http": "GET",
+    "path": "/api/sessions",
+    "query": [
+      "cwd"
+    ],
     "body": []
   },
   {

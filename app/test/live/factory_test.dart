@@ -330,6 +330,26 @@ void main() {
       );
     }, skip: skip);
 
+    test('factoryDiscard ends the drafts it is given', () async {
+      final model = review(live!.project);
+      final item = await live.client.createFactoryItem(model.draft);
+      // The store is the app's only builder of the discard request: it names
+      // the request id and the version it read, so sending one from here is
+      // sending what a person's confirmation sends.
+      final store = await studio(live, item.id);
+      final ended = await store.discardMany(host, [item.id]);
+      expect(
+        ended.single.state,
+        'discarded',
+        reason: 'a discarded draft is in ${ended.single.state}',
+      );
+      expect(
+        (await live.client.factoryItem(item.id)).state,
+        'discarded',
+        reason: 'the discard answered but the item did not keep it',
+      );
+    }, skip: skip);
+
     test('runs answers the runs list', () async {
       final runs = await live!.client.runs();
       expect(runs, isNotNull);

@@ -41,6 +41,18 @@ void main() {
       );
     }, skip: skip);
 
+    test('sessions lists the project\'s own session', () async {
+      // GET /api/sessions?cwd= is answered by the project's child, so the id
+      // the fixture opened is what proves the query key and the root reached
+      // the agent rather than a route that decodes an empty envelope.
+      final listed = await live!.client.sessions(live.project);
+      expect(
+        listed.map((s) => s.sessionID),
+        contains(live.extra('clientSession')),
+        reason: 'the project session the fixture opened is not in the list',
+      );
+    }, skip: skip);
+
     test('openSession opens the project session', () async {
       // The Studio opens a project session, which the bridge answers from the
       // child's log tail; the agent's own session needs a cwd this client does

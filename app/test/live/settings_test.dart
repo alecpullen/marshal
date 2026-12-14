@@ -26,6 +26,79 @@ void main() {
       expect(models.models.default_, 'test/model');
     }, skip: skip);
 
+    test('providerTemplates reads the catalog the agent holds', () async {
+      final templates = await live!.client.providerTemplates();
+      expect(
+        templates.map((t) => t.id),
+        contains('live-template'),
+        reason: 'the catalog the fixture\'s agent holds did not come back',
+      );
+    }, skip: skip);
+
+    test('marshalAccess reads the project\'s default layer', () async {
+      // The project is named by the id the store minted, which is what the
+      // route resolves; a path in its place would answer a view for no
+      // project, so the id coming back is the assertion.
+      final view = await live!.client.marshalAccess(
+        projectId: live.extra('projectID'),
+      );
+      expect(view.projectID, live.extra('projectID'));
+      expect(
+        view.editable,
+        isTrue,
+        reason: 'a registered project\'s access layer is not editable',
+      );
+      expect(view.default_.version, isNotEmpty);
+    }, skip: skip);
+
+    test('putMarshalAccessDefault writes the layer it read', () async {
+      final id = live!.extra('projectID');
+      final before = await live.client.marshalAccess(projectId: id);
+      final saved = await live.client.putMarshalAccessDefault(
+        PutMarshalAccessDefaultRequest(
+          projectID: id,
+          access: const MarshalFactoryAccess(read: true),
+          version: before.default_.version,
+        ),
+      );
+      expect(
+        saved.default_.access.read,
+        isTrue,
+        reason: 'the write answered a layer without the capability it sent',
+      );
+      // The route answers a view; the store is what a later read sees, so the
+      // write is only proven by reading it again.
+      final reread = await live.client.marshalAccess(projectId: id);
+      expect(
+        reread.default_.access.read,
+        isTrue,
+        reason: 'the default layer did not keep the read it was given',
+      );
+    }, skip: skip);
+
+    test('putMarshalAccessOverride writes one session\'s layer', () async {
+      final id = live!.extra('projectID');
+      final session = live.extra('clientSession');
+      final before = await live.client.marshalAccess(
+        projectId: id,
+        sessionId: session,
+      );
+      final saved = await live.client.putMarshalAccessOverride(
+        PutMarshalAccessOverrideRequest(
+          projectID: id,
+          sessionID: session,
+          workerID: '',
+          access: const MarshalFactoryAccess(read: true),
+          version: before.overrideVersion ?? '',
+        ),
+      );
+      expect(
+        saved.override?.access.read,
+        isTrue,
+        reason: 'the override answered without the capability it sent',
+      );
+    }, skip: skip);
+
     test('setProviders carries the provider it named', () async {
       await live!.client.setProviders(
         const ProvidersUpdate(

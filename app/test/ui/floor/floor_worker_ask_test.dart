@@ -81,6 +81,8 @@ void main() {
     fixture.serve('local', '/api/factory/queue', {
       'lanes': 1,
       'held': 1,
+      'free': 0,
+      'next': <Object?>[],
       'items': [
         {
           'itemId': 'wo-rel',

@@ -499,6 +499,18 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               ),
           ]),
         ],
+        // The steps the item's workers could not do are the person's (design
+        // D4): they are listed under their own heading, in the workers' words,
+        // so a step left at the merge is read here rather than rediscovered.
+        if (item.leftForPerson.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          Label(leftForPersonLabel, count: item.leftForPerson.length),
+          const SizedBox(height: Space.s4),
+          Rows([
+            for (final step in item.leftForPerson)
+              RowItem(name: step, description: ''),
+          ]),
+        ],
         // What just happened, above the fold: the newest few entries in
         // sentences, with the rest behind one button (factory-legibility D6).
         const SizedBox(height: Space.s16),

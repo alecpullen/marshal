@@ -2621,6 +2621,32 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // The steps a worker could not do and left for a person (design D4): the
+  // page lists them under their own heading, and a ready item counts them in
+  // its Ready to merge row, so nothing is forgotten after the merge.
+  ScreenCase(
+    name: 'work item · left for a person',
+    ready: () =>
+        _workItemScreen(itemState: 'ready', leftForPerson: leftForPersonSteps),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'ready',
+          leftForPerson: leftForPersonSteps,
+        ),
+    },
+  ),
+  // The same order with nothing left for a person: no heading and nothing
+  // counted, which is the page every item drew before the list existed.
+  ScreenCase(
+    name: 'work item · nothing left for a person',
+    ready: () => _workItemScreen(itemState: 'ready'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, itemState: 'ready'),
+    },
+  ),
   // A worker parked on a request for the person (factory reliability finding
   // 7): the item page draws the request where the item is shown, naming the
   // worker that waits, so a person told the item needs them has it to answer
@@ -4145,6 +4171,7 @@ contract.FactoryItem _workItem({
   Map<String, Object?>? planFrom,
   Map<String, Object?>? specFrom,
   String? discardedReason,
+  List<String> leftForPerson = const [],
 }) => contract.FactoryItem.fromJson({
   'id': 'item-8',
   'title': 'Work item thread',
@@ -4362,6 +4389,7 @@ contract.FactoryItem _workItem({
               'effectId': '',
             },
         ],
+  if (leftForPerson.isNotEmpty) 'leftForPerson': leftForPerson,
   'createdAt': '2026-11-17T03:40:00Z',
   'approvedAt': '2026-11-17T03:45:00Z',
   'updatedAt': '2026-11-17T04:05:00Z',
@@ -4372,6 +4400,25 @@ contract.FactoryItem _workItem({
 /// factory starts the reviewer when it pushes.
 contract.FactoryItem reviewingBesideChecksItem() =>
     _workItem(reviewingBesideChecks: true);
+
+/// The steps a worker could not do and left for a person (design D4): a
+/// release tag, a machine and a registry token it has no access for.
+const List<String> leftForPersonSteps = [
+  'Push the release tag (needs a push token)',
+  'Run the suite on Fedora (needs a Fedora machine)',
+  'Publish the package (needs a registry token)',
+];
+
+/// A work order whose implementer left three steps for a person (design D4):
+/// a release tag, a machine and a registry token it has no access for. The
+/// item panel lists them under their own heading and a ready item counts them
+/// in its Ready to merge row.
+contract.FactoryItem leftForPersonItem() =>
+    _workItem(leftForPerson: leftForPersonSteps);
+
+/// The same order with nothing left for a person: the panel draws no heading
+/// and nothing is counted, which is what every item did before the list.
+contract.FactoryItem noLeftForPersonItem() => _workItem();
 
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep
@@ -4494,6 +4541,7 @@ Widget _workItemScreen({
   List<DiscardDependent> dependents = const [],
   String? discardedReason,
   List<WorkerAskView> workerAsk = const [],
+  List<String> leftForPerson = const [],
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -4508,6 +4556,7 @@ Widget _workItemScreen({
       planFrom: planFrom,
       specFrom: specFrom,
       discardedReason: discardedReason,
+      leftForPerson: leftForPerson,
     ),
     status: status,
   ),

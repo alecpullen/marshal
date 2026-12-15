@@ -30,8 +30,10 @@ const (
 	factoryHealthPath   = "/api/factory/health"
 	factoryQueuePath    = "/api/factory/queue"
 	// factoryTimelinePath is one item's journalled spans. The window is not
-	// asked for: the bridge answers its own twelve hours and echoes it, so the
-	// axis the screen draws is the window the spans were clipped to.
+	// asked for: the bridge answers its own twelve hours and echoes it. The
+	// screen draws its own axis from its own clock and re-clips the spans to
+	// it, so the echo is informational — the two windows coincide while the
+	// bridge's default holds.
 	factoryTimelinePath = "/api/factory/items/%s/timeline"
 )
 

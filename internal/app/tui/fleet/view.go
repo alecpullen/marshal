@@ -924,6 +924,7 @@ func (m Model) helpScreen() string {
 		"f                finish the selected agent",
 		"1 / 3            Activity or Info tab",
 		"2                the Diff tab",
+		"1..9             the ask's actions (Floor layout), else 1/2/3 tab",
 		"v                run the gate (Info tab)",
 		"F                switch between the agents and the Floor",
 		"g                cycle the Floor's grouping (Floor layout)",
@@ -1086,6 +1087,17 @@ func containsID(ids []string, id string) bool {
 		}
 	}
 	return false
+}
+
+// withoutID is ids without id, keeping the order of what is left.
+func withoutID(ids []string, id string) []string {
+	out := make([]string, 0, len(ids))
+	for _, v := range ids {
+		if v != id {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // projectName is a project root's base name, or – when it is empty.

@@ -1,15 +1,15 @@
 ╭─ Timeline ────────────────────────────────────────────────────────────────────────────── 12h─╮╭─ Item ───────────────────────────────────╮
-│                             10:13         13:13           16:13           19:13          now ││ Wait on CI                               │
-│                                                                                              ││                                          │
-│ The queue spec (2)                                                                           ││ now       Waiting for checks to start    │
-│ Draft the queue view                             ░░░░░░░░░░░████████████████▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ ││                                          │
-│ Build the queue view                                                                         ││                                          │
+│                             10:13         13:13           16:13           19:13          now ││ Waiting on checks                        │
+│                                                                                              ││ Wait on CI                               │
+│ The queue spec (2)                                                                           ││                                          │
+│ Draft the queue view                             ░░░░░░░░░░░████████████████▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ ││ Stage                                    │
+│ Build the queue view                                                                         ││ ▰▰▰▱▱ Checks                             │
 │ Other work items (4)                                                                         ││                                          │
-│ Land the queue view                                                         █████   ▒▒▒▒▒▒▒▒ ││                                          │
-│ Wait on CI                                                  ░░░░░███████████              ▒▒ ││                                          │
-│ Merge the queue view                                             █████                  ▒▒▒▒ ││                                          │
-│ Ship the queue view                                              ███  ◆                      ││                                          │
-│                                                                                              ││                                          │
+│ Land the queue view                                                         █████   ▒▒▒▒▒▒▒▒ ││ History                                  │
+│ Wait on CI                                                  ░░░░░███████████              ▒▒ ││ 20:13  The work is ready                 │
+│ Merge the queue view                                             █████                  ▒▒▒▒ ││ 19:13  2 checks passed                   │
+│ Ship the queue view                                              ███  ◆                      ││ 18:13  publish                           │
+│                                                                                              ││ 17:13  Approved and queued               │
 │                                                                                              ││                                          │
 │                                                                                              ││                                          │
 │                                                                                              ││                                          │

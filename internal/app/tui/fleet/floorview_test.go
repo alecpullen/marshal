@@ -213,6 +213,32 @@ func floorSceneState(sc floorGolden) acpclient.FleetState {
 	return state
 }
 
+// floorSceneHistory is a small journal for the scene's items, oldest first, so
+// the panel's History section is drawn from something.
+func floorSceneHistory() []contract.FactoryEvent {
+	at := func(d time.Duration) time.Time { return fleetNow.Add(-d) }
+	return []contract.FactoryEvent{
+		{At: at(5 * time.Hour), Kind: "approved", Message: "Approved and queued"},
+		{At: at(4 * time.Hour), Kind: "effect_completed", Message: "publish"},
+		{At: at(3 * time.Hour), Kind: "checks_passed", Message: "2 checks passed"},
+		{At: at(2 * time.Hour), Kind: "ready", Message: "The work is ready"},
+	}
+}
+
+// floorSceneFullRecords is each scene item in full, as the item panel reads it:
+// the summary's own fields plus the plan text and the journal a summary leaves
+// out.
+func floorSceneFullRecords() map[string]acpclient.FactoryItemView {
+	out := make(map[string]acpclient.FactoryItemView)
+	for _, item := range floorSceneItems() {
+		full := floorItemOfSummary(item)
+		full.Draft.Plan = "## Task 1\n\nDraw the queue view.\n\n## Task 2\n\nLand it.\n"
+		full.History = floorSceneHistory()
+		out[item.ID] = acpclient.FactoryItemView{Item: full}
+	}
+	return out
+}
+
 // floorModel builds the Floor frame's model at its size, on the fixed clock.
 func floorModel(t *testing.T, sc floorGolden) Model {
 	t.Helper()
@@ -221,6 +247,7 @@ func floorModel(t *testing.T, sc floorGolden) Model {
 
 	f := newFakeFleet()
 	f.state = floorSceneState(sc)
+	f.factoryItemByID = floorSceneFullRecords()
 	m := New(f, WithNow(func() time.Time { return fleetNow }))
 	m = deliver(t, m)
 	if sc.down {
@@ -242,6 +269,8 @@ func floorModel(t *testing.T, sc floorGolden) Model {
 	for i := 0; i < sc.spans; i++ {
 		m, _ = press(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
 	}
+	// The item panel reads its record in full, as the program would (plan 3).
+	m = readFloorItem(t, m)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: sc.width, Height: sc.height})
 	return next.(Model)
 }

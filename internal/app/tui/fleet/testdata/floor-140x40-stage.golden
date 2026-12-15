@@ -1,25 +1,25 @@
 ╭─ Floor ─────────────────────────────────────────────────────────────────────────────── Stage─╮╭─ Item ───────────────────────────────────╮
-│ Plan (1)                                                                                     ││ Merge the queue view                     │
-│ Draft the queue view         ▰▱▱▱▱ Ship the plan?                          3h ⏎ Review plans ││                                          │
-│ Implement (1)                                                                                ││ now       Ready to merge                 │
+│ Plan (1)                                                                                     ││ Ready to merge                           │
+│ Draft the queue view         ▰▱▱▱▱ Ship the plan?                          3h ⏎ Review plans ││ Merge the queue view                     │
+│ Implement (1)                                                                                ││ #412                                     │
 │ Land the queue view          ▰▰▱▱▱ Implementing                        1h 30m                ││                                          │
-│ Checks (1)                                                                                   ││                                          │
-│ Wait on CI                   ▰▰▰▱▱ Waiting for checks to start            20m                ││                                          │
-│ Ready (1)                                                                                    ││                                          │
-│ Merge the queue view         ▰▰▰▰▰ Ready to merge                         45m ⏎ Complete     ││                                          │
-│ Queued (1)                                                                                   ││                                          │
+│ Checks (1)                                                                                   ││ The work is ready to finish              │
+│ Wait on CI                   ▰▰▰▱▱ Waiting for checks to start            20m                ││ 1 pull request                           │
+│ Ready (1)                                                                                    ││ [1] Complete                             │
+│ Merge the queue view         ▰▰▰▰▰ Ready to merge                         45m ⏎ Complete     ││ [2] Merge and complete                   │
+│ Queued (1)                                                                                   ││ [3] Reopen                               │
 │ Build the queue view         ▰▱▱▱▱ Waits for draft the queue view          2h                ││                                          │
-│ Merged today (1)                                                                             ││                                          │
-│ Ship the queue view          ▰▰▰▰▰ Merged and completed                 18:13                ││                                          │
+│ Merged today (1)                                                                             ││ Stage                                    │
+│ Ship the queue view          ▰▰▰▰▰ Merged and completed                 18:13                ││ ▰▰▰▰▰ Ready                              │
 │                                                                                              ││                                          │
+│                                                                                              ││ Pull request                             │
+│                                                                                              ││ #412 open                                │
 │                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
+│                                                                                              ││ History                                  │
+│                                                                                              ││ 20:13  The work is ready                 │
+│                                                                                              ││ 19:13  2 checks passed                   │
+│                                                                                              ││ 18:13  publish                           │
+│                                                                                              ││ 17:13  Approved and queued               │
 │                                                                                              ││                                          │
 │                                                                                              ││                                          │
 │                                                                                              ││                                          │
@@ -37,4 +37,4 @@
 │                                                                                              ││                                          │
 │                                                                                              ││                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────╯
-local ●  1 need you · 1 waiting on checks · 1 running · 1 queued  j/k move  g Waiting on  t timeline  F agents  ⏎ open          ?help q quit
+local ●  1 need you · 1 waiting on checks · 1 running · 1 queued  j/k  g Waiting on  t timeline  F agents  ⏎ open  1-3 act      ?help q quit

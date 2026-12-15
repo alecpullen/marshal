@@ -95,6 +95,14 @@ type Model struct {
 	// spanCursor indexes the selected item's spans in the timeline: the second
 	// cursor ← and → walk, which the status line reads out.
 	spanCursor int
+	// detail is the full record the Floor's item panel draws, read through the
+	// seam when the selection or its summary moves, and confirm is the action
+	// waiting for its confirmation in the status line (Floor plan 3).
+	detail  floorDetail
+	confirm floorConfirmation
+	// answerFor is the item whose question is being answered in the fleet's
+	// input: its id, the decision answered, and the words typed.
+	answerFor floorAnswer
 
 	// dimmed is true while the state is not connected: the panels keep the
 	// last state, and the rendering dims them.
@@ -135,10 +143,13 @@ type modal interface {
 }
 
 // statusLine is the footer's message: an action's failure, or a refusal
-// while down, shown until until.
+// while down, shown until until. sticky says the message outlives statusFor and
+// stays until the next key, which is what a command's refusal does (Floor plan
+// 3, task 2).
 type statusLine struct {
-	text  string
-	until time.Time
+	text   string
+	until  time.Time
+	sticky bool
 }
 
 // actionDoneMsg is one action's answer.
@@ -340,13 +351,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case changedMsg:
 		bell := m.applyState()
 		// The wait is armed beside the Diff tab's reads: a state can change
-		// the agent the tab shows, or its changed-files count.
-		read := m.syncDiff()
+		// the agent the tab shows, or its changed-files count. The Floor's item
+		// is read in full when its summary moved (Floor plan 3).
+		read := tea.Batch(m.syncDiff(), m.syncFloorDetail())
 		return m, tea.Batch(m.waitForChange(), bell, read)
 	case tickMsg:
 		return m, tickCmd()
 	case diffReadMsg:
 		return m.handleDiffRead(msg)
+	case floorItemMsg:
+		return m.floorItemDone(msg)
+	case floorCommandDoneMsg:
+		return m.floorCommandDone(msg)
 	case actionDoneMsg:
 		m.actionDone(msg)
 		return m, nil
@@ -488,6 +504,9 @@ func (m *Model) moveFloor(delta int) {
 	m.floorCursor = clamp(m.floorCursor+delta, 0, len(rows)-1)
 	m.floorSelected = rows[m.floorCursor].Order.Item.ID
 	m.spanCursor = 0
+	// An armed confirmation belongs to the item it was armed on, not to the one
+	// the cursor has moved to.
+	m.confirm = floorConfirmation{}
 }
 
 // floorRowIndex finds an item's row in rows.

@@ -1,25 +1,25 @@
 ╭─ Timeline ────────────────────────────────────────────────────────────────────────────── 12h─╮╭─ Item ───────────────────────────────────╮
-│                             10:13         13:13           16:13           19:13          now ││ Merge the queue view                     │
-│                                                                                              ││                                          │
-│ The queue spec (2)                                                                           ││ now       Ready to merge                 │
+│                             10:13         13:13           16:13           19:13          now ││ Ready to merge                           │
+│                                                                                              ││ Merge the queue view                     │
+│ The queue spec (2)                                                                           ││ #412                                     │
 │ Draft the queue view                             ░░░░░░░░░░░████████████████▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ ││                                          │
-│ Build the queue view                                                                         ││                                          │
-│ Other work items (4)                                                                         ││                                          │
-│ Land the queue view                                                         █████   ▒▒▒▒▒▒▒▒ ││                                          │
-│ Wait on CI                                                  ░░░░░███████████              ▒▒ ││                                          │
-│ Merge the queue view                                             █████                  ▒▒▒▒ ││                                          │
+│ Build the queue view                                                                         ││ The work is ready to finish              │
+│ Other work items (4)                                                                         ││ 1 pull request                           │
+│ Land the queue view                                                         █████   ▒▒▒▒▒▒▒▒ ││ [1] Complete                             │
+│ Wait on CI                                                  ░░░░░███████████              ▒▒ ││ [2] Merge and complete                   │
+│ Merge the queue view                                             █████                  ▒▒▒▒ ││ [3] Reopen                               │
 │ Ship the queue view                                              ███  ◆                      ││                                          │
+│                                                                                              ││ Stage                                    │
+│                                                                                              ││ ▰▰▰▰▰ Ready                              │
 │                                                                                              ││                                          │
+│                                                                                              ││ Pull request                             │
+│                                                                                              ││ #412 open                                │
 │                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
-│                                                                                              ││                                          │
+│                                                                                              ││ History                                  │
+│                                                                                              ││ 20:13  The work is ready                 │
+│                                                                                              ││ 19:13  2 checks passed                   │
+│                                                                                              ││ 18:13  publish                           │
+│                                                                                              ││ 17:13  Approved and queued               │
 │                                                                                              ││                                          │
 │                                                                                              ││                                          │
 │                                                                                              ││                                          │

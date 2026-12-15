@@ -75,8 +75,11 @@ type fakeFleet struct {
 	discardErr error
 
 	// The factory part: the reads and the command the Floor drives.
-	factoryItems     []string // the ids FactoryItem read
-	factoryItem      acpclient.FactoryItemView
+	factoryItems []string // the ids FactoryItem read
+	factoryItem  acpclient.FactoryItemView
+	// factoryItemByID answers a read per item, for a scene whose panel is drawn
+	// over more than one full record.
+	factoryItemByID  map[string]acpclient.FactoryItemView
 	factoryItemErr   error
 	factoryCommands  []factoryCommandCall
 	factoryAnswer    contract.FactoryItem
@@ -217,9 +220,13 @@ func (f *fakeFleet) Discard(_ context.Context, agentID string) error {
 	return f.discardErr
 }
 
-// FactoryItem records the id it read and answers the view the test set.
+// FactoryItem records the id it read and answers the view the test set for that
+// item, else the single view it set.
 func (f *fakeFleet) FactoryItem(_ context.Context, id string) (acpclient.FactoryItemView, error) {
 	f.factoryItems = append(f.factoryItems, id)
+	if view, ok := f.factoryItemByID[id]; ok {
+		return view, f.factoryItemErr
+	}
 	return f.factoryItem, f.factoryItemErr
 }
 
@@ -272,6 +279,41 @@ func press(t *testing.T, m Model, msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		t.Fatalf("Update returned %T, want fleet.Model", next)
 	}
 	return got, cmd
+}
+
+// runCmd runs one command and delivers its message to the model, following any
+// command the model answers with — which is what the program would have done —
+// so a read a refusal asks for is read.
+func runCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	for depth := 0; cmd != nil && depth < 4; depth++ {
+		msg := cmd()
+		if msg == nil {
+			return m
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, inner := range batch {
+				m = runCmd(t, m, inner)
+			}
+			return m
+		}
+		next, follow := m.Update(msg)
+		got, ok := next.(Model)
+		if !ok {
+			t.Fatalf("Update returned %T, want fleet.Model", next)
+		}
+		m, cmd = got, follow
+	}
+	return m
+}
+
+// readFloorItem delivers the panel's full read: the item the model asked for,
+// answered by the fake and applied, so a frame draws the record rather than the
+// list's summary of it (Floor plan 3, task 1).
+func readFloorItem(t *testing.T, m Model) Model {
+	t.Helper()
+	m.detail.reading = false
+	return runCmd(t, m, m.syncFloorDetail())
 }
 
 // typeText presses every rune of s.

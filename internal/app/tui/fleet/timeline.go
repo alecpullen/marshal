@@ -35,8 +35,8 @@ const (
 
 const (
 	// floorTimelineWindow is the window every row's track is drawn over, and
-	// the window the client asks the bridge for: twelve hours, as the Studio's
-	// Timeline opens.
+	// the twelve hours the bridge answers when no window is asked for: as the
+	// Studio's Timeline opens.
 	floorTimelineWindow = 12 * time.Hour
 	// floorScaleStep is how often the axis is labelled: every three hours.
 	floorScaleStep = 3 * time.Hour
@@ -88,6 +88,12 @@ func (m Model) floorTimelineAxis() (since, until time.Time) {
 // floorTimelineGroups is the Timeline view's rows: the same items the attention
 // list holds, grouped by programme whatever the list's own grouping is, as the
 // Studio's Timeline groups them (D5).
+//
+// Every item the list holds gets a row, as the plan's "one row per item" says,
+// and an item whose journal holds nothing inside the window draws an empty
+// track rather than going missing. The Studio's Timeline instead drops a row it
+// merged before the window's start (floor-attention D8); the divergence is
+// deliberate, and the tests pin it.
 func (m Model) floorTimelineGroups() []floorListGroup {
 	return floorListGroups(m.floorOrderList(), m.state.Factory.Statuses, groupProgramme, m.now())
 }

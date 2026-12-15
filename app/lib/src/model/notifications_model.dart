@@ -462,12 +462,24 @@ class NotificationsModel extends SectionModel<NotifyRow> {
 
   /// Sends a test to one device and reads the run back once, so a target that
   /// answered already is shown as accepted rather than left queued.
+  ///
+  /// It goes through [_deviceAction] like every other device action, so a test
+  /// that could not be sent is said beside the device rather than escaping the
+  /// tap as an unhandled future.
   Future<NotifyTestResult> testDevice(String id) async {
     final client = _client;
     if (client == null) return const NotifyTestResult(sent: 0);
-    _test = await client.testPushDevice(id);
-    notifyListeners();
-    return _readBack();
+    await _deviceAction(() async {
+      _test = await client.testPushDevice(id);
+      notifyListeners();
+    });
+    try {
+      return await _readBack();
+    } catch (failure) {
+      _pushFailure = describeFailure(failure);
+      notifyListeners();
+      return _test ?? const NotifyTestResult(sent: 0);
+    }
   }
 
   /// Rotates the application server key. Every device then has to be enabled

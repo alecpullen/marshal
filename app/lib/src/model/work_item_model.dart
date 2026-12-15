@@ -5,6 +5,7 @@ import '../client/contract.g.dart';
 import 'age.dart';
 import 'attention.dart';
 import 'inbox_model.dart';
+import 'merge_order.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'provider_words.dart';
@@ -654,6 +655,10 @@ String whoActed(FactoryItem item, FactoryEvent event) {
   // entry points at, which would otherwise read as the worker's own move
   // (factory reliability finding 9).
   if (event.kind == 'answer_by_policy') return 'The factory';
+  // The factory refusing a child's model is the same policy deciding: a
+  // `worker_model_refused` entry matches no role prefix, so without this it
+  // would be shown with the person as the actor.
+  if (event.kind == 'worker_model_refused') return 'The factory';
   for (final effect in item.effects) {
     if (effect.id == event.effectID && effect.workerRole.isNotEmpty) {
       return roleWords(effect.workerRole);
@@ -1272,6 +1277,7 @@ bool _retryOffersForm(String kind) => switch (kind) {
 List<Ask> asksOf(
   String host,
   FactoryItem item, {
+  List<FactoryItem> items = const [],
   bool held = false,
   FactoryItemStatus? status,
 }) {
@@ -1485,21 +1491,49 @@ List<Ask> asksOf(
   final open = (completion?.status ?? '') != 'complete';
   if (item.state == 'ready' && open) {
     final activeMerge = activeMergeOf(item);
+    // What the merge waits for, in the bridge's own rule: a pull request based
+    // on a need's branch merges into that branch, so that need's merge comes
+    // first (factoryMergeOrderRefusal, web/bridge/factory_completion_batch.go).
+    final order = mergeOrderOf(item, items: items);
+    final waiting = order.first;
+    // The other way round: what this item's own merge unblocks.
+    final dependents = dependentsOf(item, items: items);
     asks.add(
       Ask(
         host: host,
         id: '${item.id}:completion',
         kind: AskKind.completion,
         thread: thread,
-        title: activeMerge != null
+        title: order.blocked
+            ? 'The work is ready and merges after ${order.names}'
+            : order.retargeting
+            ? 'The pull request is moving onto ${order.targetBranch}'
+            : activeMerge != null
             ? mergeActiveAskTitle
             : stoppedMergeOf(item) == null
             ? 'The work is ready to finish'
             : mergeFailedAskTitle,
-        body: completionDetail(item),
-        actions: const [
-          AskAction(completeLabel, primary: true),
-          AskAction('Merge and complete'),
+        body: [
+          completionDetail(item),
+          if (order.mergeNote != null) order.mergeNote!,
+          if (dependents.isNotEmpty) dependentsNote(dependents),
+        ].join('\n'),
+        actions: [
+          // The merge that comes first is one action away, and it is the
+          // card's one primary: completing without merging would leave the
+          // work unlanded, so completion no longer leads (factory reliability
+          // 10). The action names the item it opens, so a list that draws it
+          // (the Inbox) opens that item rather than the ask's own.
+          if (waiting != null)
+            AskAction(
+              'Open ${waiting.shortID}',
+              primary: true,
+              kind: AskActionKind.open,
+              opens: waiting.id,
+              note: 'Opens the work item whose merge comes first',
+            ),
+          AskAction(completeLabel, primary: waiting == null),
+          AskAction('Merge and complete', note: order.mergeNote),
           AskAction('Reopen', kind: AskActionKind.reply),
         ],
         since: since,
@@ -2438,6 +2472,7 @@ class WorkItemView {
     required this.proposals,
     this.convergence,
     this.merge,
+    this.mergeOrder = const MergeOrder.none(baseRef: '', targetBranch: ''),
     this.runActive = false,
     this.activeMerge,
     this.completionReceipt,
@@ -2547,7 +2582,7 @@ class WorkItemView {
       activity: activityOf(item),
       now: nowOf(item, status, now ?? DateTime.now()),
       conflict: conflictOfItem(item),
-      asks: asksOf(host, item, held: held, status: status),
+      asks: asksOf(host, item, items: items, held: held, status: status),
       // The requests this item's workers are parked on, as the bridge's
       // derived status reports them. The page answers one where the item is
       // shown, so it is not also a row in [asks] (factory reliability
@@ -2558,6 +2593,7 @@ class WorkItemView {
       ],
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
+      mergeOrder: mergeOrderOf(item, items: items),
       runActive: runActiveOfItem(item),
       activeMerge: activeMergeOf(item),
       completionReceipt: completionReceiptOf(item),
@@ -2694,6 +2730,12 @@ class WorkItemView {
   /// no open one. A merge with no identity is drawn disabled rather than
   /// offered and refused (F6 decision 5).
   final MergeTarget? merge;
+
+  /// What the item's merge waits for, in the bridge's own order rule: the
+  /// needs whose merges come first, or the retarget the bridge does by itself
+  /// (factory reliability 10). It is [MergeOrder.none] for an item that lands
+  /// on the target branch, which is the ordinary case.
+  final MergeOrder mergeOrder;
 
   /// Whether the item's own run still has a worker in a turn, judged from the
   /// item the way the bridge judges it ([runActiveOfItem]). A merge asks what

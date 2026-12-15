@@ -212,40 +212,6 @@ func (m Model) accentCell(g string) string {
 	return lipgloss.NewStyle().Foreground(m.th.AccentSecondary).Render(g)
 }
 
-// panelFloorDetail draws the right panel: the selected item's title and its Now
-// line, until plan 3 fills it with the item's own detail and actions.
-func (m Model) panelFloorDetail(outer, h int) string {
-	focused := m.focus == focusRight
-	f := m.state.Factory
-	switch {
-	case f.Absent:
-		return m.frame("Item", "", []string{m.plain("this host has no factory")}, outer, h, focused)
-	case !f.Loaded:
-		return m.frame("Item", "", []string{m.connecting()}, outer, h, focused)
-	}
-	row, ok := m.selectedFloorRow()
-	if !ok {
-		return m.frame("Item", "", []string{m.plain("no item selected")}, outer, h, focused)
-	}
-	inner := max(outer-4, 1)
-	body := make([]string, 0, 6)
-	for _, ln := range wrapText(floorTitleOf(row.Order), inner) {
-		body = append(body, m.plain(ln))
-	}
-	body = append(body, "")
-	// The Now line, in the right panel's key/value shape so it reads like every
-	// other detail panel's values.
-	width := max(inner-labelWidth, 8)
-	for i, ln := range wrapText(row.NowLine, width) {
-		if i == 0 {
-			body = append(body, m.kv("now", ln))
-			continue
-		}
-		body = append(body, m.plain(strings.Repeat(" ", labelWidth)+ln))
-	}
-	return m.frame("Item", "", body, outer, h, focused)
-}
-
 // floorFooter is the Floor layout's status line: the bridge and its connection,
 // the factory's health line, the layout's keys, and the global hints.
 //
@@ -265,6 +231,11 @@ func (m Model) floorFooter() string {
 	keys := "j/k move  g " + m.grouping.next().title() + "  F agents"
 	if _, ok := m.selectedFloorRow(); ok {
 		keys += "  ⏎ open"
+	}
+	// In the Floor layout the right panel has no tabs, so the number keys mean
+	// the ask's actions there, and the footer says so (plan 3, task 2).
+	if n := m.floorAskActionCount(); n > 0 {
+		keys += "  " + floorActionKeysHint(n)
 	}
 	hints := chrome.TertiaryStyle().Render("?help q quit")
 	if status := m.statusText(); status != "" {
@@ -317,6 +288,10 @@ func (m Model) connectionDot() string {
 // choice is kept while the program runs, and the client is told so the factory
 // is polled quickly only while the Floor is on screen (D6).
 func (m *Model) toggleLayout() tea.Cmd {
+	// An armed confirmation belongs to the ask the layout showed: the agents
+	// layout's number keys choose a tab, so the first press after a switch is a
+	// new request rather than the second press of the one before it.
+	m.confirm = floorConfirmation{}
 	if m.layout == layoutFloor {
 		m.layout = layoutAgents
 		if m.focus != focusRight {

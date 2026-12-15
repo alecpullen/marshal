@@ -26,6 +26,11 @@
 # The base ref also reads BASE_REF and must resolve: an explicit --base that does
 # not is an error, not an empty green run. See docs/testing-ci-audit.md for the
 # measurements behind these modes.
+#
+# CI runs two of them: a pull request runs `changed --base <the PR's merge
+# base>` with the same -skip list and timeout as `ci`'s Go step, and a push to
+# `main` runs the whole suite. Which jobs run at all is decided first, by
+# scripts/ci/changes.sh (docs/ci-speed/design.md C1).
 
 set -euo pipefail
 
@@ -91,12 +96,24 @@ changed_files() {
 # The package owning each changed file. A file below a package directory
 # (`testdata/`, `static/`, `builtin/`) belongs to its nearest package ancestor:
 # `//go:embed` and testdata are both inputs to that package's test result. A
-# file under no package (docs, scripts) maps to nothing.
+# file under no package (docs, scripts) maps to nothing, except for the files a
+# package's *tests read* without owning — those are named below, because no
+# walk-up finds them and the test that reads one is the only thing that can
+# fail on it.
 packages_for_files() {
 	awk -F'|' -v root="$repo_root/" '
 		NR == FNR { pkgdir[$2] = $1; next }
 		{
-			dir = root $0
+			# A file that a package tests read but no package owns. The paths are
+			# the ones `scripts/ci/changes.sh` names as Go work; keep the two in
+			# step, or CI runs a package the local mode does not. The walk-up
+			# below names the package, so the import path is the real one.
+			path = $0
+			if (path ~ /^docs\/tools\//) path = "internal/app/" path
+			else if (path ~ /^\.marshal\/skills\//) path = "internal/skills/" path
+			else if (path == "app/lib/src/client/contract.g.dart") path = "web/bridge/contract/dartgen/" path
+
+			dir = root path
 			sub(/\/[^\/]*$/, "", dir)
 			while (dir != "" && !(dir in pkgdir)) {
 				if (!sub(/\/[^\/]*$/, "", dir)) break

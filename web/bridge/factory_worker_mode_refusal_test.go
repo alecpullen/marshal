@@ -55,6 +55,12 @@ func TestFactoryRefusesAReviewerModeRequest(t *testing.T) {
 	if !found {
 		t.Fatalf("the refusal is not in the item's history: %+v", saved.History)
 	}
+	// The other half of the plan's assertion: the item does not report waiting
+	// on the person. The read is live — the factory answered the request it was
+	// parked on — so nothing is left asking.
+	if ask := c.factoryWorkerAsking(saved); ask != nil {
+		t.Fatalf("the item still reports waiting on the person: %+v", ask)
+	}
 }
 
 // TestFactoryLeavesOtherRequestsAlone: only a reviewer's mode request is the

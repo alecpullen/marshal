@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,7 +132,7 @@ func TestFactoryReviewDirtyCheckoutIsJournalled(t *testing.T) {
 	now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
 	out := FactoryOutcome{
 		EffectID: "review-1", Confirmed: true, BaseSHA: "base", HeadSHA: "head-1", TreeSHA: "tree-1",
-		Report:            &FactoryReport{OperationID: "review-1", Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Summary: "looks fine"},
+		Report:             &FactoryReport{OperationID: "review-1", Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Summary: "looks fine"},
 		ReviewerDirtyPaths: []string{"README.md", "notes.txt"},
 	}
 	next, err := CompleteFactoryEffect(i, "review-1", out, now)
@@ -175,5 +174,4 @@ func TestFactoryReviewCleanCheckoutJournalsNoDirtyEvent(t *testing.T) {
 	if factoryHistoryCount(next, "reviewer_checkout_dirty") != 0 {
 		t.Fatalf("a clean review recorded a dirty checkout: %+v", next.History)
 	}
-	_ = json.Marshal
 }

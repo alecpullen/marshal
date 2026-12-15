@@ -1,25 +1,25 @@
 ╭─ Floor ───────────────────────────────────────────────── Stage─╮╭─ Item ─────────────────────────╮
-│ Plan (1)                                                       ││ Merge the queue view           │
-│ Draft the queue view                                        3h ││                                │
-│   ▰▱▱▱▱ Ship the plan?                          ⏎ Review plans ││ now       Ready to merge       │
+│ Plan (1)                                                       ││ Ready to merge                 │
+│ Draft the queue view                                        3h ││ Merge the queue view           │
+│   ▰▱▱▱▱ Ship the plan?                          ⏎ Review plans ││ #412                           │
 │ Implement (1)                                                  ││                                │
-│ Land the queue view                                     1h 30m ││                                │
-│   ▰▰▱▱▱ Implementing                                           ││                                │
-│ Checks (1)                                                     ││                                │
-│ Wait on CI                                                 20m ││                                │
-│   ▰▰▰▱▱ Waiting for checks to start                            ││                                │
+│ Land the queue view                                     1h 30m ││ The work is ready to finish    │
+│   ▰▰▱▱▱ Implementing                                           ││ 1 pull request                 │
+│ Checks (1)                                                     ││ [1] Complete                   │
+│ Wait on CI                                                 20m ││ [2] Merge and complete         │
+│   ▰▰▰▱▱ Waiting for checks to start                            ││ [3] Reopen                     │
 │ Ready (1)                                                      ││                                │
-│ Merge the queue view                                       45m ││                                │
-│   ▰▰▰▰▰ Ready to merge                          ⏎ Complete     ││                                │
+│ Merge the queue view                                       45m ││ Stage                          │
+│   ▰▰▰▰▰ Ready to merge                          ⏎ Complete     ││ ▰▰▰▰▰ Ready                    │
 │ Queued (1)                                                     ││                                │
-│ Build the queue view                                        2h ││                                │
-│   ▰▱▱▱▱ Waits for draft the queue view                         ││                                │
+│ Build the queue view                                        2h ││ Pull request                   │
+│   ▰▱▱▱▱ Waits for draft the queue view                         ││ #412 open                      │
 │ Merged today (1)                                               ││                                │
-│ Ship the queue view                                      18:13 ││                                │
-│   ▰▰▰▰▰ Merged and completed                                   ││                                │
-│                                                                ││                                │
-│                                                                ││                                │
-│                                                                ││                                │
+│ Ship the queue view                                      18:13 ││ History                        │
+│   ▰▰▰▰▰ Merged and completed                                   ││ 20:13  The work is ready       │
+│                                                                ││ 19:13  2 checks passed         │
+│                                                                ││ 18:13  publish                 │
+│                                                                ││ 17:13  Approved and queued     │
 │                                                                ││                                │
 │                                                                ││                                │
 │                                                                ││                                │

@@ -906,6 +906,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		// line earlier (design D4).
 		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
 		b.WriteString(factoryImplementerStopsPrompt)
+		b.WriteString(factoryImplementerFactoryStepsPrompt)
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		b.WriteString(factoryPrePushSection(item, effect))
@@ -1024,10 +1025,60 @@ func factoryContinuationSection(prev FactoryRound) string {
 			for _, item := range impl.Remaining {
 				fmt.Fprintf(&b, "- %s\n", item)
 			}
+			if factoryOnlyFactorySteps(impl.Remaining) {
+				// Every item that round left is one the factory takes after
+				// the worker completes, so there is nothing left for the next
+				// round to do: told to finish them, it can only wait on a push,
+				// a CI run or a review that will not happen until it has
+				// completed, and each round hands the same list back (design
+				// D4, self-resolving stops 6).
+				b.WriteString("Every one of those is a step the factory takes after you complete: pushing the branch, the delivery pull request's CI runs and its review. Nothing that only you can do is left, so report complete this round, naming each of them in your report as the factory's to do, so the review can check it.\n")
+				return b.String()
+			}
 		}
 	}
 	b.WriteString("Finish the remaining items, run the relevant tests, and then report as usual: report the plan finished once it is, or hand back again with a fresh list of what is left if it still cannot be finished in one turn.\n")
 	return b.String()
+}
+
+// factoryOnlyFactorySteps reports whether every item a round left is a step
+// only the factory can take: pushing the branch, the delivery pull request's CI
+// runs and its review, which all happen after the worker completes (design D4,
+// self-resolving stops 6). The list is the round's own prose, so the test is
+// the words a worker uses for those steps, and it is deliberately conservative:
+// one item that reads as work of its own keeps the ordinary continuation
+// wording, because telling a round to complete with real work left is worse
+// than one more hand-back.
+func factoryOnlyFactorySteps(remaining []string) bool {
+	if len(remaining) == 0 {
+		return false
+	}
+	for _, item := range remaining {
+		if !factoryFactoryStep(item) {
+			return false
+		}
+	}
+	return true
+}
+
+// factoryFactoryStepWords are what a remaining item says when the step it names
+// is the factory's: the branch's publication, a check and its log, and the
+// review of the pull request.
+var factoryFactoryStepWords = []string{
+	"push", "publish", "ci ", " ci", "ci-", "checks", "check run", "workflow", "pipeline",
+	"job's", "jobs", "conformance job", "review", "pull request", "pr ",
+}
+
+// factoryFactoryStep reports whether one remaining item names a step the
+// factory takes after the worker completes.
+func factoryFactoryStep(item string) bool {
+	text := strings.ToLower(strings.Join(strings.Fields(item), " "))
+	for _, word := range factoryFactoryStepWords {
+		if strings.Contains(text, word) {
+			return true
+		}
+	}
+	return false
 }
 
 // factoryUnintegratedSection renders, for a repair round, the subagents of the
@@ -1303,6 +1354,20 @@ const factoryImplementerStopsPrompt = "Settle these yourself; never stop the rou
 	"- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n" +
 	"- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n" +
 	"- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\n"
+
+// factoryImplementerFactoryStepsPrompt is the implementer's rule for the steps
+// only the factory can take (design D4, self-resolving stops 6). Pushing the
+// branch, the delivery pull request's CI runs and its review all happen after
+// the worker completes, so a plan step that reads one of them can never be
+// finished by a worker that waits for it: the factory publishes only once the
+// turn is finished, and the checks and the review only once it has published.
+// A round that reached such a step therefore names it and completes, which is
+// what lets the factory's own CI gate and review read it.
+//
+// It is fixed text, so the prompt prefix stays cache-stable, and it stands
+// beside the stops rule because both settle a step the worker would otherwise
+// stop or hand back for.
+const factoryImplementerFactoryStepsPrompt = "The factory's own steps: pushing your branch, the delivery pull request's CI runs and its review all happen after you complete, never while you are working. A plan step that reads one of them — waiting for the first CI run of a job you added, checking the checks or the review, confirming the push — is finished by completing this round: do everything that comes before it, then complete and name that step in your report as the factory's to do, so the review can check it. Never hand the round back and never ask for it, because a step the factory has not taken yet cannot be read.\n"
 
 // factoryChoicesOfferPrompt is the half of the choices guidance both roles
 // share: the ways forward are written under the question, one line each, and a

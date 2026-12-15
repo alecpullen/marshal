@@ -93,6 +93,11 @@ type Server struct {
 	// listener behind a proxy that authenticates the browser should serve it.
 	// The local socket always serves it.
 	trustOwner bool
+	// webIdentity is how this daemon names the person behind the operator's
+	// proxy ([daemon] web_identity_header and friends, who-did-what D1, D2). It
+	// is set once before serving (SetWebIdentity), it is the web listener's
+	// alone, and it holds the proxy's secret, which is never reported.
+	webIdentity WebIdentity
 	// studioDrainControl is this destination's own opt-in
 	// ([daemon] studio_drain_control) to the Studio's durable-restart actions
 	// (SetStudioDrainControl, drain_studio.go's two routes). It is host-owned
@@ -311,15 +316,38 @@ func (s *Server) publicURL(path string) string {
 // the socket-only routes are absent because they are not on the mux (D10,
 // D13).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Who asked, where the listener can be told: the operator's proxy names the
+	// signed-in person in a header, and only a listener the header can be
+	// trusted on reads it (webidentity.go, D1-D3). The headers are stripped
+	// before any route sees them.
+	//
+	// It runs before the audit recorder below so that the request the recorder
+	// commits is the one carrying the actor: a refusal recorded afterwards still
+	// says who tried.
+	r = s.withWebActor(r)
+	// Every change that arrives here leaves one record of who made it, when,
+	// and how it turned out (audit_requests.go, who-did-what D4). The record is
+	// written after the response, so it can say what the outcome was; a read
+	// leaves none, and neither does /mcp, which records per tool call.
+	rec := s.beginRequest(AuditSurfaceWeb, r)
+	if rec != nil {
+		defer rec.commit()
+		w = rec.wrap(w)
+	}
+	r = withRequestRecorder(r, rec)
 	// What arrives here came through the operator's proxy, which authenticated
 	// the browser but says nothing about who asked: a request addressed to
 	// another host, one another site's page made, and an /api/ body that is
-	// not JSON are refused before any route sees them (webguard.go, D13).
+	// not JSON are refused before any route sees them (webguard.go, D13). A
+	// refused change is still a change that was attempted, so it is recorded
+	// with its reason.
 	if status, reason, ok := s.webGuard(r); !ok {
+		rec.refuse(status, reason)
 		writeJSON(w, status, map[string]string{"error": reason})
 		return
 	}
 	if !s.startupAdmits(r, false) {
+		rec.refuse(http.StatusServiceUnavailable, "the daemon is recovering Factory work")
 		writeStartupRecovery(w)
 		return
 	}
@@ -404,8 +432,8 @@ func socketOnly(path string) bool {
 		// The durable restart's mutations: a drain is the daemon owner's
 		// decision, so a request forwarded from the network never carries one
 		// (plan 5 task 1). A supersede retargets a waiting drain, which is the
-		// same decision (R7).
-		daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath:
+		// same decision (R7), and a yield shortens the wait for it (R5).
+		daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath, daemonDrainYieldPath:
 		return true
 	}
 	_, ok := agentAttachID(path)
@@ -421,6 +449,7 @@ func socketOnly(path string) bool {
 const (
 	daemonUpdateStartPath    = "/api/daemon/update/start"
 	daemonUpdateWithdrawPath = "/api/daemon/update/withdraw"
+	daemonUpdateYieldPath    = "/api/daemon/update/yield"
 )
 
 // SetStudioDrainControl records this destination's opt-in to the Studio's
@@ -493,6 +522,25 @@ func (s *Server) studioWithdrawDrain(w http.ResponseWriter, r *http.Request) {
 	s.withdrawDrain(w, r)
 }
 
+// studioYieldDrain is the Studio's *Pause running work now* (R5): the socket's
+// yield mutation, offered to a browser on the same host-level opt-in as the
+// start and the withdrawal.
+//
+// It takes only the instance and the operation, and it is never the default: the
+// operator asks for it, and the durable-restart screens offer it only while a
+// full drain is waiting on Factory turns.
+func (s *Server) studioYieldDrain(w http.ResponseWriter, r *http.Request) {
+	if !s.studioDrainOffered() {
+		studioDrainAbsent(w)
+		return
+	}
+	var req daemonDrainYieldRequest
+	if !studioDrainBody(w, r, &req) {
+		return
+	}
+	s.yieldDrain(w, r)
+}
+
 // studioDrainBody reads one Studio drain mutation's body once, checks it
 // against the documented fields, and leaves it readable for the socket route
 // that performs the mutation.
@@ -535,10 +583,24 @@ func studioDrainBody(w http.ResponseWriter, r *http.Request, into any) bool {
 // keeps running, because they are not on the mux (P4 D3, D9).
 func (s *Server) SocketHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The socket's caller is the owner: the kernel's peer check says so,
+		// and nothing on this listener reads the proxy's identity headers
+		// (webidentity.go, D3).
+		r = r.WithContext(WithActor(r.Context(), Actor{Kind: ActorOwner}))
+		// A change on the socket leaves one record, attributed to the owner
+		// (audit_requests.go, who-did-what D4). The socket's own routes are not
+		// on the mux, so the record names them by path.
+		rec := s.beginRequest(AuditSurfaceSocket, r)
+		if rec != nil {
+			defer rec.commit()
+			w = rec.wrap(w)
+		}
+		r = withRequestRecorder(r, rec)
 		// The owner-visible routes are the ones most able to change what
 		// recovery is rebuilding, so the check precedes every direct handler
 		// as well as the shared mux.
 		if !s.startupAdmits(r, true) {
+			rec.refuse(http.StatusServiceUnavailable, "the daemon is recovering Factory work")
 			writeStartupRecovery(w)
 			return
 		}
@@ -576,6 +638,12 @@ func (s *Server) SocketHandler() http.Handler {
 			// Retargeting a waiting drain is the third mutation of the same
 			// decision, and the socket serves it for the same reason (R7).
 			s.supersedeDrain(w, r)
+			return
+		}
+		if r.URL.Path == daemonDrainYieldPath {
+			// Asking the waiting drain to yield is the fourth mutation of the
+			// same decision, and the socket serves it for the same reason (R5).
+			s.yieldDrain(w, r)
 			return
 		}
 		if r.URL.Path == daemonHostsPath {
@@ -686,6 +754,10 @@ func (s *Server) routes() {
 	// (SetStudioDrainControl).
 	s.mux.HandleFunc("POST "+daemonUpdateStartPath, s.studioStartDrain)
 	s.mux.HandleFunc("POST "+daemonUpdateWithdrawPath, s.studioWithdrawDrain)
+	// *Pause running work now* (R5) is the third Studio action on the same
+	// destination opt-in, so it takes the same route family and the same body
+	// rule: the instance and the operation, and nothing else.
+	s.mux.HandleFunc("POST "+daemonUpdateYieldPath, s.studioYieldDrain)
 	// The hosts this daemon keeps a tunnel to (one-daemon D10): the list the
 	// tunnel helper last reported, and the forward to each host's socket. Both
 	// are /api/ routes, so both listeners serve them.
@@ -716,6 +788,11 @@ func (s *Server) routes() {
 	s.newProjectRoutes()
 	s.mux.HandleFunc("GET /api/agents", s.listAgents)
 	s.mux.HandleFunc("GET /api/inbox", s.inbox)
+	// Who is asking, and whether this listener can believe the answer
+	// (who-did-what D1, D2). It is caller-scoped: the name it reports is the
+	// caller's own, which is what lets the Studio say who you are signed in as
+	// while the shared daemon document names nobody.
+	s.mux.HandleFunc("GET /api/identity", s.identity)
 	s.mux.HandleFunc("POST /api/agents", s.spawnAgent)
 	s.mux.HandleFunc("GET /api/agents/{id}/diff", s.agentDiff)
 	s.mux.HandleFunc("GET /api/agents/{id}/files", s.agentFiles)
@@ -734,6 +811,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/terminal/{tid}/resize", s.terminalResize)
 	s.mux.HandleFunc("POST /api/agents/{id}/terminal/{tid}/release", s.terminalRelease)
 	s.mux.HandleFunc("DELETE /api/agents/{id}/terminal/{tid}", s.terminalClose)
+	// The person's hold beside the terminals' (agent control, decision 6).
+	s.mux.HandleFunc("POST /api/agents/{id}/hold", s.holdAgent)
 	s.mux.HandleFunc("POST /api/agents/{id}/merge", s.agentMerge)
 	s.mux.HandleFunc("POST /api/agents/{id}/discard", s.agentDiscard)
 	s.mux.HandleFunc("POST /api/agents/{id}/exit", s.agentExit)
@@ -830,7 +909,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/repos/{id}/issues/{number}/spawn", s.spawnFromIssue)
 	s.mux.HandleFunc("GET /api/disk", s.diskStatus)
 	s.mux.HandleFunc("POST /api/prune", s.pruneDisk)
-	s.mux.HandleFunc("GET /api/audit", s.listAudit)
+	s.mux.HandleFunc("GET /api/audit", s.auditPage)
+	// The security events the Studio's Overview has always shown, newest first
+	// and capped: what the daemon itself decided (a spawn refused, a gate
+	// overridden, a secret replaced). It moved off /api/audit when that route
+	// became the whole log, filtered and paged (who-did-what D4, D5).
+	s.mux.HandleFunc("GET /api/audit/events", s.listAudit)
 	s.mux.HandleFunc("POST /api/workspaces/{name}/ca/rotate", s.rotateWorkspaceCA)
 	s.mux.HandleFunc("POST /api/workspaces/{name}/shell", s.workspaceShellOpen)
 	s.mux.HandleFunc("GET /api/workspaces/{name}/shell/{tid}/events", s.workspaceShellEvents)
@@ -1209,10 +1293,7 @@ func ValidateProjectRoot(root string) error {
 	if !filepath.IsAbs(root) {
 		return fmt.Errorf("project root %q must be an absolute path", root)
 	}
-	resolved, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		resolved = root
-	}
+	resolved := resolveProjectRoot(root)
 	bases := []string{}
 	if home, err := os.UserHomeDir(); err == nil {
 		if p, err := filepath.EvalSymlinks(home); err == nil {
@@ -1244,6 +1325,43 @@ func ValidateProjectRoot(root string) error {
 		}
 	}
 	return fmt.Errorf("project root %q is outside the trusted-roots allow-list (your home directory, %s, or the bridge's working directory)", root, tmp)
+}
+
+// resolveProjectRoot answers the real path of root, resolving the nearest
+// existing ancestor when root itself is not there yet. A blank project and a
+// clone both name a folder that does not exist when the request arrives, and
+// the bases they are checked against are resolved: comparing an unresolved
+// candidate against a resolved base refuses a new project under any symlinked
+// base — macOS /tmp is /private/tmp, TMPDIR usually sits under the symlinked
+// /var, and a home directory can be a symlink of its own.
+//
+// The components below the ancestor are cleaned before they are rejoined, so a
+// candidate written as <base>/missing/../../elsewhere is resolved as the path
+// it lexically is and the allowlist decides there; a ".." that survives the
+// cleaning is never rejoined. If no ancestor resolves at all, the cleaned path
+// is answered as it was written, which can only refuse (never widen) the
+// allowlist.
+func resolveProjectRoot(root string) string {
+	cleaned := filepath.Clean(root)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
+	}
+	dir, remainder := cleaned, ""
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			// Reached the filesystem root without finding anything that
+			// resolves; keep the path as it was written.
+			return cleaned
+		}
+		remainder = filepath.Join(filepath.Base(dir), remainder)
+		dir = parent
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+		return filepath.Join(resolved, remainder)
+	}
 }
 
 func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
@@ -1323,7 +1441,7 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	// starting a second one (agent-first Studio, task 3). A request with no
 	// ID takes the path every caller had before it.
 	id, deliver, err := s.fleet.SpawnClaimed(r.Context(), body.Project, SpawnOptions{
-		Name: body.Name, Mode: body.Mode, Auto: body.Auto, Isolated: isolated, Branch: body.Branch, BaseRef: body.BaseRef,
+		Name: body.Name, Mode: body.Mode, Auto: body.Auto, Verify: body.Verify, Isolated: isolated, Branch: body.Branch, BaseRef: body.BaseRef,
 		Routing: body.Routing, Workspace: body.Workspace, Prompt: body.Prompt, Planning: body.Plan,
 		Agent: body.Agent, AgentTitle: agentTitle,
 	}, body.RequestID)
@@ -1428,6 +1546,39 @@ func (s *Server) agentGate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, rec)
+}
+
+// holdAgent sets the person's hold on one agent (agent control, decision 6).
+//
+// The hold lives beside each terminal's, and the combined answer is what the
+// agent is sent: a person's hold is not released by a terminal that stops
+// typing, and a terminal's is not released by a person who resumes. An agent
+// whose session has no session/hold answers 501 with the sentence its screen
+// shows.
+func (s *Server) holdAgent(w http.ResponseWriter, r *http.Request) {
+	var body contract.HoldRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if s.fleet == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error": "This agent cannot be held.",
+		})
+		return
+	}
+	held, by, err := s.fleet.SetPersonHold(s.fleet.agentIDOf(r.PathValue("id")), body.On)
+	if err != nil {
+		var unsupported ErrUnsupported
+		if errors.As(err, &unsupported) {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{
+				"error": "This agent cannot be held.",
+			})
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"held": held, "by": by})
 }
 
 func (s *Server) agentMerge(w http.ResponseWriter, r *http.Request) {
@@ -1856,7 +2007,7 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	admission, err := s.admitPrompt(reg, sessionID, body)
+	admission, err := s.admitPrompt(reg, sessionID, body, requestActor(r.Context()))
 	if err != nil {
 		writeSendRefusal(w, err, admission.receipt)
 		return
@@ -1962,7 +2113,7 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
 		return
 	}
-	admission, err := s.admitSteer(reg, sessionID, body)
+	admission, err := s.admitSteer(reg, sessionID, body, requestActor(r.Context()))
 	if err != nil {
 		writeSendRefusal(w, err, admission.receipt)
 		return
@@ -2028,10 +2179,7 @@ func (s *Server) steerSubagent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body struct {
-		RequestID string `json:"requestId"`
-		Message   string `json:"message"`
-	}
+	var body contract.SubagentSteerRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}

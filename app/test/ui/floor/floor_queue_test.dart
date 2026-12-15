@@ -328,7 +328,6 @@ void main() {
     await tester.pump();
 
     expect(find.byType(FloorList), findsOneWidget);
-    expect(find.byType(PipelineBay), findsNothing);
     expect(find.byType(RankedList), findsNothing);
   });
 }

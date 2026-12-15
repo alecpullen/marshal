@@ -34,6 +34,7 @@ AgentStatus agent({
   String? provider,
   String? preset,
   List<WorkerSubagent>? subagents,
+  bool? held,
 }) => AgentStatus(
   id: id,
   project: project,
@@ -52,6 +53,7 @@ AgentStatus agent({
   provider: provider,
   preset: preset,
   subagents: subagents,
+  held: held,
   updatedAt: (lastActive ?? DateTime.utc(2026, 11, 17, 4)).toIso8601String(),
 );
 
@@ -125,10 +127,12 @@ FactoryItem factoryItem({
   List<FactoryApproval> approvals = const [],
   FactoryDecision? decision,
   FactoryCompletion? completion,
+  Map<String, dynamic>? prePushCheck,
   DateTime? updatedAt,
   String? rank,
   FactorySubmissionRef? submission,
   FactoryStack? stack,
+  List<String> leftForPerson = const [],
 }) => FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -161,6 +165,7 @@ FactoryItem factoryItem({
       'maxRounds': 3,
       'ciPollSeconds': 30,
       'ciWaitSeconds': 900,
+      'prePushCheck': ?prePushCheck,
     },
     // Where the text was read from, when the request named a file instead of
     // sending it (factory-authoring 4 D2).
@@ -181,6 +186,7 @@ FactoryItem factoryItem({
   'rank': ?rank,
   'submission': ?submission?.toJson(),
   'stack': ?stack?.toJson(),
+  if (leftForPerson.isNotEmpty) 'leftForPerson': leftForPerson,
   'createdAt': '2026-11-17T09:00:00Z',
   'approvedAt': '2026-11-17T09:05:00Z',
   'updatedAt': (updatedAt ?? DateTime.utc(2026, 11, 17, 10)).toIso8601String(),
@@ -424,6 +430,27 @@ FactoryWorker factoryWorker({
   'subagents': {'enabled': false, 'concurrency': 0},
 });
 
+/// One factory effect as the bridge journals it: a step of the item's run, in
+/// the status it holds, naming the worker it starts when it has one.
+FactoryEffect factoryEffect(
+  String kind, {
+  String status = 'dispatched',
+  String? id,
+  String workerRole = 'implementer',
+  FactoryWorker? worker,
+}) => FactoryEffect.fromJson({
+  'id': id ?? 'effect-$kind',
+  'kind': kind,
+  'status': status,
+  'workerRole': workerRole,
+  'round': 1,
+  'approvalRevision': 1,
+  'worker': worker?.toJson(),
+  'expectedHead': 'head-1',
+  'expectedBase': 'base-1',
+  'createdAt': '2026-11-17T09:00:00Z',
+});
+
 /// One linked pull request as a test writes one: the item's own record of the
 /// reviewed identity a merge names.
 FactoryPR factoryPR({
@@ -586,12 +613,21 @@ class ModelFixture {
               : _json(host.budget!.toJson()),
         );
       // An item opened is read whole by its id: the one route that is not a
-      // summary.
+      // summary. Its status is read on its own (fast statuses spec D1), and an
+      // item without one answers the route's own word for that.
       for (final item in host.factoryItems) {
         bridge.reply(
           'GET',
           '/api/factory/items/${item.id}',
           _json({'item': item.toJson()}),
+        );
+        final status = host.factoryStatuses[item.id];
+        bridge.reply(
+          'GET',
+          '/api/factory/items/${item.id}/status',
+          status == null
+              ? const FakeReply(404, body: '{"error":"unknown factory item"}')
+              : _json(status.toJson()),
         );
       }
       final transport = box.transport;
@@ -677,9 +713,27 @@ class ModelFixture {
         ),
       );
 
+  /// Replaces what [host]'s bridge answers `POST path` with from now on.
+  ///
+  /// [serve] is the read side; an action a model takes — an override, a
+  /// retry — is a POST, and a test that expects one has to answer it.
+  void servePost(String host, String path, Object body) => bridges[host]!.reply(
+    'POST',
+    path,
+    FakeReply(
+      200,
+      headers: const {'content-type': 'application/json'},
+      body: jsonEncode(body),
+    ),
+  );
+
   /// Makes [host]'s bridge refuse `GET path` with [status] from now on.
-  void fail(String host, String path, {int status = 500}) => bridges[host]!
-      .reply('GET', path, FakeReply(status, body: '{"error":"not available"}'));
+  void fail(
+    String host,
+    String path, {
+    int status = 500,
+    String body = '{"error":"not available"}',
+  }) => bridges[host]!.reply('GET', path, FakeReply(status, body: body));
 
   /// Sends one fleet delta, as the bridge's own frame, to [host]'s stream.
   void delta(String host, Map<String, Object?> json) {

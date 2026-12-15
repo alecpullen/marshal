@@ -64,6 +64,7 @@ enum ProjectField {
   expectedChecks,
   reviewerInstructions,
   plannerDelegation,
+  answerRecommendation,
 }
 
 /// One project's settings as a person is editing them.
@@ -93,6 +94,7 @@ class ProjectDraft {
     this.reviewerInstructions = '',
     this.plannerDelegation = false,
     this.designatedClient = '',
+    this.answerRecommendation = true,
   });
 
   /// Reads [settings] as the tab draws it. An absent value stays empty, which
@@ -132,6 +134,7 @@ class ProjectDraft {
       reviewerInstructions: factory?.reviewerInstructions ?? '',
       plannerDelegation: settings.plannerDelegationEnabled ?? false,
       designatedClient: settings.designatedMCPClientID ?? '',
+      answerRecommendation: factory?.autoAnswerRecommendation ?? true,
     );
   }
 
@@ -184,6 +187,11 @@ class ProjectDraft {
   final bool plannerDelegation;
   final String designatedClient;
 
+  /// Whether the factory answers a worker's question with the worker's own
+  /// in-scope recommendation instead of waiting for a person. On is the
+  /// default, so a project that says nothing gets the behaviour.
+  final bool answerRecommendation;
+
   /// This draft with the named fields replaced.
   ///
   /// The checks members take a sentinel rather than `??`, so an empty list,
@@ -207,6 +215,7 @@ class ProjectDraft {
     String? reviewerInstructions,
     bool? plannerDelegation,
     String? designatedClient,
+    bool? answerRecommendation,
   }) => ProjectDraft(
     agentRoute: agentRoute ?? this.agentRoute,
     implementerRoute: implementerRoute ?? this.implementerRoute,
@@ -232,6 +241,7 @@ class ProjectDraft {
     reviewerInstructions: reviewerInstructions ?? this.reviewerInstructions,
     plannerDelegation: plannerDelegation ?? this.plannerDelegation,
     designatedClient: designatedClient ?? this.designatedClient,
+    answerRecommendation: answerRecommendation ?? this.answerRecommendation,
   );
 
   /// What the implementer pass runs on right now: its own route, or the
@@ -295,6 +305,13 @@ class ProjectDraft {
         ];
     }
     _putOrRemove(factory, 'reviewerInstructions', reviewerInstructions.trim());
+    // On is the bridge's own default, so a project that leaves it on stores
+    // nothing; only turning it off is a value worth carrying.
+    if (answerRecommendation) {
+      factory.remove('autoAnswerRecommendation');
+    } else {
+      factory['autoAnswerRecommendation'] = false;
+    }
     if (factory.isEmpty) {
       json.remove('factoryDefaults');
     } else {
@@ -807,6 +824,22 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   List<ProjectAgent> _agents = const [];
   List<ModelChoice> _models = const [];
 
+  /// Whether this model has been disposed: a read that answers after its page
+  /// closed has no listener left to tell.
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   /// The document the bridge last answered with, or null before the first
   /// read.
   ProjectSettings? get settings => _stored;
@@ -1002,6 +1035,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         draft.reviewerInstructions != base.reviewerInstructions,
       ProjectField.plannerDelegation =>
         draft.plannerDelegation != base.plannerDelegation,
+      ProjectField.answerRecommendation =>
+        draft.answerRecommendation != base.answerRecommendation,
     };
     return overridden ? FieldSource.overridden : FieldSource.inherited;
   }
@@ -1014,6 +1049,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     _loading = true;
     _error = null;
     notifyListeners();
+    var read = true;
     try {
       final version = await _read();
       _stored = version.settings;
@@ -1024,13 +1060,20 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _lastRead = _now();
       _loaded = true;
     } on BridgeFailure catch (failure) {
+      read = false;
       _error = describeFailure(failure);
     } catch (error) {
+      read = false;
       _error = describeFailure(error);
     } finally {
       _loading = false;
       notifyListeners();
     }
+    // A read that failed has nothing to attach these lists to: the page's own
+    // error state is what it draws, and asking for schedules and agents
+    // against a bridge that just refused the settings only piles up more
+    // failures.
+    if (!read) return;
     // The schedules and watches the Automations tab lists, and the agents the
     // Defaults tab's Agent row offers: read in the same load, and never
     // failing it. A list the bridge will not answer is empty, and the page's
@@ -1243,6 +1286,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _edit((draft) => draft.copyWith(plannerDelegation: enabled));
   void setDesignatedClient(String client) =>
       _edit((draft) => draft.copyWith(designatedClient: client));
+  void setAnswerRecommendation(bool enabled) =>
+      _edit((draft) => draft.copyWith(answerRecommendation: enabled));
 
   /// Puts one pass back on the project's agent default: its own route is
   /// removed, so it follows the project again.
@@ -1287,6 +1332,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         ProjectField.plannerDelegation => draft.copyWith(
           plannerDelegation: base.plannerDelegation,
           designatedClient: base.designatedClient,
+        ),
+        ProjectField.answerRecommendation => draft.copyWith(
+          answerRecommendation: base.answerRecommendation,
         ),
       },
     );
@@ -1347,7 +1395,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     _saveError = null;
     notifyListeners();
     await load();
-    if (edit == null || _stored == null) return;
+    // A reload that failed kept what it had; the edit is not marked dirty
+    // against settings nobody could read, because a save would write it over
+    // a document this page never saw.
+    if (edit == null || _stored == null || _error != null) return;
     _draft = edit;
     _saveState = SaveState.dirty;
     notifyListeners();

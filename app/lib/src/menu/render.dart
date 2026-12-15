@@ -64,7 +64,16 @@ class RenderHost with TrayListener implements TrayHost {
     // deliver a click the app would have to ignore.
     void Function(MenuItem)? onClick;
     if (item.enabled) {
-      onClick = (MenuItem clicked) => onSelect(item.id);
+      // The plugin dispatches this from its own event handler, so an error
+      // escaping it has no window to land in: it is logged instead, which is
+      // the only surface the tray has for a message with no menu row.
+      onClick = (MenuItem clicked) {
+        try {
+          onSelect(item.id);
+        } catch (error) {
+          log('$error');
+        }
+      };
     }
 
     if (item.checkbox) {

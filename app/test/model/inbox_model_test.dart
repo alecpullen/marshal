@@ -2024,4 +2024,240 @@ void main() {
       expect(inbox.asks, isNotEmpty);
     },
   );
+
+  test('a paused agent needs you, and continuing overrides it', () async {
+    BudgetReport budget({bool overridden = false}) => BudgetReport(
+      budgets: const Budgets(
+        dailyUSD: 10,
+        perAgentUSD: 2,
+        onDailyCap: 'pause',
+        onAgentCap: 'pause',
+      ),
+      daily: const BudgetDaily(
+        day: '2026-11-17',
+        spentUSD: 2.4,
+        blocked: false,
+      ),
+      agents: [
+        BudgetAgentSpend(
+          agentID: 'a-1',
+          spentUSD: 2.4,
+          paused: true,
+          overridden: overridden,
+        ),
+      ],
+      loaded: true,
+    );
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        agents: [agent(id: 'a-1', name: 'Tidy the fixtures')],
+        queue: const [],
+        budget: budget(),
+      ),
+    ]);
+    final inbox = await inboxFor(fixture);
+
+    final ask = inbox.asks.singleWhere(
+      (candidate) => candidate.kind == AskKind.budgetPaused,
+    );
+    expect(ask.title, 'Tidy the fixtures stopped at its budget');
+    expect(ask.body, 'Spent \$2.40 of \$2.00 per agent.');
+    expect(
+      [for (final action in ask.actions) action.label],
+      ['Continue past the budget'],
+    );
+    // It is not a block: nothing is waiting on the answer but the agent's own
+    // next turn.
+    expect(ask.blocking, isFalse);
+
+    fixture.servePost('local', '/api/agents/a-1/budget/override', {
+      'status': 'ok',
+    });
+    fixture.serve('local', '/api/budgets', budget(overridden: true).toJson());
+    await inbox.answer(ask, ask.actions.single);
+    await eventually(
+      () => inbox.asks.every(
+        (candidate) => candidate.kind != AskKind.budgetPaused,
+      ),
+      reason: 'an overridden agent is not paused any more',
+    );
+  });
+
+  // A worker's request names the session it came from, and a request's id is
+  // unique only within one: the card is built on the request's own session, a
+  // question carries the options the agent framed, and an answer in flight
+  // keeps its state across a status re-read (factory reliability finding 7).
+  group("a worker's request", () {
+    FactoryWorkerAsk request({
+      String requestID = 'tc-1',
+      String agentID = 'a-1',
+      String? sessionID = 'sess-1',
+      PendingKind kind = PendingKind.pendingApproval,
+      String text = 'git push',
+      List<FactoryWorkerAskQuestion>? questions,
+    }) => FactoryWorkerAsk(
+      agentID: agentID,
+      role: 'reviewer',
+      kind: kind,
+      sessionID: sessionID,
+      requestID: requestID,
+      text: text,
+      questions: questions,
+      since: now.subtract(const Duration(minutes: 9)).toIso8601String(),
+    );
+
+    test('prefers the session the bridge reports to the worker record', () {
+      final item = factoryItem(
+        workers: [factoryWorker(agentId: 'a-1', sessionId: 'sess-record')],
+      );
+
+      expect(
+        workerSessionOf(item, request(sessionID: 'sess-reported')),
+        'sess-reported',
+      );
+      expect(workerSessionOf(item, request(sessionID: null)), 'sess-record');
+    });
+
+    test("answers on the request's own session, not the caller's", () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      ], now: now);
+      final inbox = await inboxFor(fixture);
+      fixture.bridges['local']!.reply(
+        'POST',
+        '/api/permissions/tc-1',
+        const FakeReply(200),
+      );
+
+      final ask = inbox.workerAskFor(
+        'local',
+        request(sessionID: 'sess-reported'),
+        sessionId: 'sess-record',
+      )!;
+
+      expect(ask.sessionId, 'sess-reported');
+      await inbox.answer(ask, ask.actions.first);
+      expect(
+        fixture.requests('local').last.uri,
+        '/api/permissions/tc-1?sessionId=sess-reported',
+      );
+    });
+
+    test("a question carries the agent's own options", () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      ], now: now);
+      final inbox = await inboxFor(fixture);
+
+      final ask = inbox.workerAskFor(
+        'local',
+        request(
+          requestID: 'q-7',
+          kind: PendingKind.pendingQuestion,
+          text: 'Which branch?',
+          questions: [
+            FactoryWorkerAskQuestion(
+              text: 'Which branch?',
+              multi: true,
+              options: const [
+                FactoryWorkerAskOption(
+                  label: 'release/next',
+                  value: 'rel',
+                  description: 'The release branch',
+                ),
+                FactoryWorkerAskOption(label: 'main', value: 'main'),
+              ],
+            ),
+          ],
+        ),
+        sessionId: 'sess-1',
+      )!;
+
+      expect(ask.kind, AskKind.question);
+      final question = ask.questions.single;
+      expect(question.text, 'Which branch?');
+      expect(question.multi, isTrue);
+      expect(
+        [
+          for (final option in question.options)
+            (option.label, option.value, option.description),
+        ],
+        [('release/next', 'rel', 'The release branch'), ('main', 'main', null)],
+      );
+    });
+
+    test('keeps a failed answer across a status re-read', () async {
+      final item = factoryItem(
+        id: 'item-1',
+        state: 'reviewing',
+        workers: [
+          factoryWorker(agentId: 'a-1', sessionId: 'sess-1', role: 'reviewer'),
+        ],
+      );
+      final parked = request();
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          factoryItems: [item],
+          factoryStatuses: {
+            'item-1': FactoryItemStatus(
+              itemID: 'item-1',
+              retryNeedsRounds: false,
+              unpushed: 0,
+              unpushedKnown: false,
+              observedAt: now.toIso8601String(),
+              waitingOn: 'person',
+              waitingSince: now.toIso8601String(),
+              asks: [parked],
+            ),
+          },
+        ),
+      ], now: now);
+      final inbox = await inboxWithFactory(fixture);
+      fixture.bridges['local']!.reply(
+        'POST',
+        '/api/permissions/tc-1',
+        const FakeReply(500, body: '{"error":"the daemon said no"}'),
+      );
+
+      final ask = inbox.workerAskFor('local', parked, sessionId: 'sess-1')!;
+      await inbox.answer(ask, ask.actions.first);
+      expect(
+        inbox.workerAskFor('local', parked, sessionId: 'sess-1')!.state,
+        AskState.failed,
+      );
+
+      // A notification re-reads the status, which still carries the request.
+      // The failure must survive it: erased, the card would look untouched and
+      // a second press would post a second answer.
+      await fixture.refresh();
+      expect(
+        inbox.workerAskFor('local', parked, sessionId: 'sess-1')!.state,
+        AskState.failed,
+      );
+    });
+  });
 }
+
+/// The budget report one paused agent is read from.
+BudgetReport budgetReportWith({required bool overridden}) => BudgetReport(
+  budgets: const Budgets(
+    dailyUSD: 10,
+    perAgentUSD: 2,
+    onDailyCap: 'pause',
+    onAgentCap: 'pause',
+  ),
+  daily: const BudgetDaily(day: '2026-11-17', spentUSD: 2.4, blocked: false),
+  agents: [
+    BudgetAgentSpend(
+      agentID: 'a-1',
+      spentUSD: 2.4,
+      paused: true,
+      overridden: overridden,
+    ),
+  ],
+  loaded: true,
+);

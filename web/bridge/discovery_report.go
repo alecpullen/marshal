@@ -509,7 +509,7 @@ func discoveryFix(key string, state DiscoveryCapabilityState, forgeDeclared bool
 		if forgeDeclared {
 			return "the declared forge does not expose this capability; adapter support would be needed"
 		}
-		return "declare github or gitea for this repository"
+		return "declare github, gitea or forgejo for this repository"
 	}
 	return ""
 }

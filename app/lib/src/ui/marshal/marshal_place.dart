@@ -883,7 +883,12 @@ class _MarshalDraftComposerState extends State<MarshalDraftComposer> {
     text: _view.draft,
   );
 
-  ThreadViewState get _view =>
+  /// The view this composer is listening to. It is rebound when the draft or
+  /// the model changes: a listener still attached to the old view leaves the
+  /// new one unseen, and a listener never removed outlives the widget.
+  late ThreadViewState _view = _viewFor();
+
+  ThreadViewState _viewFor() =>
       widget.model.viewFor(MarshalModel.viewKeyForDraft(widget.draftId));
 
   @override
@@ -896,9 +901,11 @@ class _MarshalDraftComposerState extends State<MarshalDraftComposer> {
   @override
   void didUpdateWidget(MarshalDraftComposer old) {
     super.didUpdateWidget(old);
-    if (old.draftId != widget.draftId) {
-      _syncFromView();
-    }
+    if (old.draftId == widget.draftId && old.model == widget.model) return;
+    _view.removeListener(_syncFromView);
+    _view = _viewFor();
+    _view.addListener(_syncFromView);
+    _syncFromView();
   }
 
   @override
@@ -912,7 +919,12 @@ class _MarshalDraftComposerState extends State<MarshalDraftComposer> {
 
   void _syncFromView() {
     if (_text.text == _view.draft) return;
-    _text.text = _view.draft;
+    // The caret goes after the text, which is what makes a prefill a question
+    // waiting for its rest (factory-manager D10). Only a sync that changes the
+    // text moves it, so a caret placed while typing is left alone.
+    _text
+      ..text = _view.draft
+      ..selection = TextSelection.collapsed(offset: _text.text.length);
   }
 
   void _syncToView() {

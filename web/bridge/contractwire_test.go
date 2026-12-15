@@ -312,9 +312,15 @@ func deltaRecordings() []wireRecording {
 		{name: "delta_hold", record: func(t *testing.T) []byte {
 			f := testFleet(t)
 			f.holdCall = func(context.Context, string, bool) error { return nil }
-			ok, unsupported := f.callHold(&terminal{agentID: "a1"}, true)
-			if !ok || unsupported {
-				t.Fatalf("callHold = %v %v, want a hold delta", ok, unsupported)
+			// A terminal typing is what holds an agent; the delta is emitted
+			// where the combined want is sent (agent control, decision 6).
+			h := f.holdFor("a1")
+			h.mu.Lock()
+			h.terminals["t-1"] = true
+			h.lastBy = "terminal"
+			h.mu.Unlock()
+			if !f.syncAgentHold("a1") {
+				t.Fatal("the hold was not sent")
 			}
 			return normalizeDelta(lastDelta(t, f), "")
 		}},

@@ -148,6 +148,12 @@ func markProjectChildEnv(env []string) []string {
 
 // projectChildForRoot builds root's child from the seam when a test set one,
 // else the local process a project child normally is.
+//
+// A project child is socket-served unless the fleet is set to pipes (fast
+// restart, R1): its control channel is a socket of its own under the state
+// directory, so a re-executed daemon reattaches to the process instead of
+// starting a new one. Its viewer socket is named on the command line as it
+// always was, so a client's attach path does not change.
 func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 	if f.newProjectChild != nil {
 		return f.newProjectChild(root, socket)
@@ -156,6 +162,7 @@ func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 		MarshalBin: f.marshalBin,
 		Args:       []string{"--viewers", "unix://" + socket},
 		Dir:        root,
+		Socket:     f.socketOptions(root),
 	}, nil
 }
 
@@ -406,10 +413,22 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 		}
 		f.installClassifier(child, reg, f.agentForSession)
 		pc.ready, pc.version = false, ""
+		// A reattached agent re-sends the approval or question it held the
+		// moment its socket attaches, before any client has loaded a session —
+		// and a project child serves whichever client attaches, so it has no
+		// session ids to hand beginRestore. The window therefore parks an ask
+		// for any session, bounded by restoreWindow (fast restart, R2 decision
+		// 1). A generation that started fresh has nothing to park, so its
+		// window closes as soon as Start says which happened.
+		pc.reg.beginAnyRestore()
 		if err := child.Start(); err != nil {
+			pc.reg.endAnyRestore()
 			pc.child = nil
 			return nil, fmt.Errorf("bridge: start project child for %s: %w (stderr: %s)",
 				pc.root, err, child.StderrLog())
+		}
+		if !child.SocketReattached() {
+			pc.reg.endAnyRestore()
 		}
 		// The process exists now: its generation is what the coordinator binds,
 		// so an acknowledgement the previous process gave is never carried into
@@ -685,8 +704,11 @@ func (f *Fleet) rearmLinger(pc *projectChild) {
 	f.armProjectLinger(pc)
 }
 
-// stopProjectChildren stops every project child; Close calls it.
-func (f *Fleet) stopProjectChildren() {
+// stopProjectChildren ends every project child; Close calls it. A detaching
+// close leaves the socket-served ones running instead, so the next daemon image
+// reattaches to them (fast restart, R1 decision 6); a pipe-served child cannot
+// outlive the daemon and is stopped either way, as Detach itself does.
+func (f *Fleet) stopProjectChildren(detach bool) {
 	f.projMu.Lock()
 	children := make([]*projectChild, 0, len(f.projects))
 	for _, pc := range f.projects {
@@ -700,8 +722,28 @@ func (f *Fleet) stopProjectChildren() {
 		wg.Add(1)
 		go func(pc *projectChild) {
 			defer wg.Done()
+			if detach {
+				pc.detach()
+				return
+			}
 			pc.stop()
 		}(pc)
 	}
 	wg.Wait()
+}
+
+// detach leaves a project child's agent running for the next daemon image to
+// reattach to, instead of stopping it (fast restart, R1 decision 6). A child on
+// pipes is ended by its own Detach, which is the only thing it can do: a bare
+// process has no name to reattach by.
+func (pc *projectChild) detach() {
+	pc.cancelLinger()
+	pc.mu.Lock()
+	child := pc.child
+	pc.child, pc.ready = nil, false
+	pc.mu.Unlock()
+	if child == nil {
+		return
+	}
+	child.Detach()
 }

@@ -124,7 +124,7 @@ func factoryRevisionSourceLinked(i FactoryItem, proposalID string) bool {
 // already holds and to the approval that is active now, and it changes no
 // approval: an in-flight effect keeps the revision it started under.
 func factoryApplyRevisionAuthorize(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil {
+	if p.authorized() {
 		// Routine authorization is carried by the assessment result the policy
 		// lock admits. A client cannot authorize a revision on its own
 		// account, and the Studio path is the one identity-free caller.
@@ -202,7 +202,7 @@ func factoryApplyRevisionAuthorize(i *FactoryItem, c FactoryCommand, p *factoryP
 // This records an intent only. Nothing is steered, interrupted or paused here,
 // and no state of the delivery evidence moves past "pending".
 func factoryApplyRevisionDeliveryChoice(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil {
+	if p.authorized() {
 		return fmt.Errorf("%w: delivery choice belongs to an authenticated Studio user", errFactoryDenied)
 	}
 	if err := factoryRevisionSavable(*i); err != nil {
@@ -256,7 +256,7 @@ func factoryApplyRevisionDeliveryChoice(i *FactoryItem, c FactoryCommand, p *fac
 // request identity is recorded before anything is created. The created item is
 // linked afterwards, and only once its journal record is confirmed.
 func factoryApplyRevisionFollowUpConfirm(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil {
+	if p.authorized() {
 		return fmt.Errorf("%w: a follow-up draft is confirmed by an authenticated Studio user", errFactoryDenied)
 	}
 	if err := factoryRevisionSavable(*i); err != nil {

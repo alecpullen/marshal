@@ -1,7 +1,10 @@
+import 'app_mode.dart';
 import 'bridge_client.dart';
 import 'host.dart';
 import 'relayed_transport.dart';
+import 'transport.dart';
 import 'transport_web.dart';
+import 'url_hosts.dart';
 
 // The stub is what a platform with no process to run sees. A browser cannot
 // ask `marshal daemon status`, so the one host it can reach is the daemon that
@@ -16,20 +19,40 @@ import 'transport_web.dart';
 // own.
 
 /// The daemon that served this page, as one host, and every host it keeps a
-/// tunnel to (one-daemon D10).
+/// tunnel to (one-daemon D10), and then the hosts the person added by their
+/// address.
 ///
 /// A page no daemon served — opened from a file, or from a test harness — finds
 /// nothing rather than a host that cannot answer.
-Future<List<HostSpec>> discoverHosts() async {
+///
+/// [mode] is a desktop's choice (native apps D3) and a page has none: it was
+/// served by a daemon, which is the host it starts from, so the parameter is
+/// accepted and ignored rather than narrowing what a page can reach.
+Future<List<HostSpec>> discoverHosts({
+  UrlHosts? urls,
+  AppMode mode = AppMode.runHere,
+}) async {
   final page = Uri.base;
-  if (page.scheme != 'http' && page.scheme != 'https') return const [];
+  if (page.scheme != 'http' && page.scheme != 'https') {
+    // No page's daemon to reach. The addresses the person typed are still
+    // theirs to see, and are reached the same way from here.
+    return _urlHosts(urls);
+  }
   final name = page.host.isEmpty ? 'studio' : page.host;
   final client = BridgeClient(WebTransport());
   return [
     HostSpec(name: name, kind: HostKind.server, client: client),
     ...await _daemonHosts(name, client),
+    ..._urlHosts(urls),
   ];
 }
+
+/// Whether a daemon is answering on this machine, which is what decides a
+/// first start (native apps D3, task 1).
+///
+/// A page was served by a daemon, so one always answers here: a browser is
+/// never asked how to run Marshal, and never draws the first-run screen.
+Future<bool> localDaemonAnswers() async => true;
 
 /// The hosts the daemon that served the page keeps a tunnel to, each reached
 /// through that daemon (one-daemon D10).
@@ -61,5 +84,61 @@ Future<List<HostSpec>> _daemonHosts(String page, BridgeClient daemon) async {
     ];
   } catch (_) {
     return const [];
+  }
+}
+
+/// The hosts the person added by their address (native apps D1), each reached
+/// straight at that address rather than through the page's daemon.
+///
+/// A page may make that request only when the daemon behind the address lets
+/// this page's origin — most do not, and their answer is a refusal the fleet
+/// reads as unreachable. The host is listed either way: it is the person's, and
+/// a host that does not answer is never dropped (F1 decision 8).
+List<HostSpec> _urlHosts(UrlHosts? urls) => [
+  for (final host in urls?.read() ?? const <UrlHost>[])
+    HostSpec(
+      name: host.name,
+      kind: HostKind.server,
+      url: host.url,
+      client: BridgeClient(WebTransport(base: host.url)),
+    ),
+];
+
+/// Asks [url] for its daemon document, and answers what came back in words a
+/// form shows as they stand (native apps D2).
+///
+/// It is the same read the native build makes, made the one way a page can:
+/// through `fetch`. A daemon that does not let this page's origin answers
+/// nothing here, and the form says so rather than keeping an address it could
+/// not reach.
+Future<UrlHostAnswer> probeUrlHost(Uri url) async {
+  try {
+    final info = await BridgeClient(WebTransport(base: url)).daemon();
+    return UrlHostAnswer.answered(version: info.version, profile: info.profile);
+  } on SignInRequired catch (failure) {
+    return UrlHostAnswer.failed(failure.message);
+  } on Unauthorized {
+    return UrlHostAnswer.failed(
+      'the proxy at ${url.host} refused the request: this app holds no '
+      'credential of its own, and the network is what admits it.',
+    );
+  } on BridgeUnreachable {
+    return UrlHostAnswer.failed(
+      'nothing answered at ${url.host} that this page may read. A daemon in '
+      'another origin has to allow this page before a browser can reach it.',
+    );
+  } on BridgeFailure catch (failure) {
+    return UrlHostAnswer.failed(
+      '${url.host} answered HTTP ${failure.status}, but not as a Marshal '
+      'daemon.',
+    );
+  } on FormatException {
+    return UrlHostAnswer.failed(
+      '${url.host} answered, but not as a Marshal daemon.',
+    );
+  } on TypeError {
+    return UrlHostAnswer.failed(
+      '${url.host} answered, but not as a Marshal daemon.',
+    );
   }
 }

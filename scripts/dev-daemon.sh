@@ -29,11 +29,11 @@
 #   scripts/dev-daemon.sh --dev-image     # also refresh the agent image from the staged marshal
 #   scripts/dev-daemon.sh --agent-image   # also rebuild the container agent image (slow)
 #
-#   --studio         build the Studio. The daemon reads those files on each
-#                    request, so a Studio-only change needs
-#                    `--studio --no-build --no-restart`: no relink, no stage,
-#                    no restart, and that one invocation is safe even while the
-#                    daemon is silent
+#   --studio         build the Studio, then publish it where the running daemon
+#                    serves it. The daemon reads those files on each request, so
+#                    a Studio-only change needs `--studio --no-build
+#                    --no-restart`: no relink, no stage, no restart, and that one
+#                    invocation is safe even while the daemon is silent
 #   --timeout SECS   how long to wait for the daemon to answer (default 20)
 #   --force          install even though a location variable points outside $HOME
 #   -h, --help       this text
@@ -59,6 +59,17 @@
 # toolchain as `flutter` on PATH, or through fvm — `fvm flutter`, which is how
 # a version-managed machine installs Flutter without putting it on PATH — and
 # FLUTTER names the command outright for anything else.
+#
+# A daemon started from another checkout — the main checkout, when this deploy
+# runs from a worktree — serves that checkout's Studio, not this one's, so the
+# build would land where nothing reads it. --studio asks the running daemon
+# which directory it serves (`daemon.studioDir`, else the unit's --studio-dir as
+# the status mirrors it) and, when that is a different path, replaces its
+# contents with this build, keeping the copy it replaced beside it under a dated
+# name. The paths are printed, the previous copy's only when there was one. A
+# daemon that does not answer, or one that names no directory, leaves the build
+# where it was made and says so — and asking takes this checkout's own ./marshal,
+# so a worktree that has never been built cannot ask at all.
 #
 # The agent image is a third: an agent inside a container runs the marshal
 # baked into the image, not this checkout's, so a host rebuild does not reach
@@ -509,6 +520,123 @@ flutter_ready() {
 	exit 1
 }
 
+# ---------------------------------------------------------------- studio ---
+
+# served_studio_dir prints the Studio directory the running daemon serves, as the
+# daemon itself reports it. `daemon.studioDir` is the directory it read the
+# Studio from (one-daemon D12). When that field is absent — `omitempty` drops it
+# for a unit whose directory does not exist yet — the answer is the unit's own
+# `--studio-dir`, which the status mirrors in `serviceArgs` in either spelling.
+# So there are three patterns: the field, then `--studio-dir DIR`, then
+# `--studio-dir=DIR`. Nothing is ever read from the unit file on disk.
+#
+# Nothing prints when no daemon answers, which is the case a Studio-only refresh
+# (`--studio --no-build --no-restart`) is allowed to run in — and also when this
+# checkout has no ./marshal to ask with, which a fresh worktree is until its
+# first deploy. That second case is why a publish can report no serving daemon
+# while one is in fact running.
+served_studio_dir() {
+	local doc dir
+	[ -x "$repo_root/marshal" ] || return 0
+	doc=$("$repo_root/marshal" daemon status --json 2>/dev/null) || return 0
+	[ -n "$doc" ] || return 0
+	# `head -n 1` closes the pipe after the first match, so a status document
+	# that ever carried a second one would kill sed with SIGPIPE; under pipefail
+	# that aborts the run instead of answering, so each assignment is guarded.
+	dir=$(printf '%s' "$doc" | sed -n 's/.*"studioDir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
+	if [ -z "$dir" ]; then
+		dir=$(printf '%s' "$doc" | sed -n 's/.*"--studio-dir"[[:space:]]*,[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
+	fi
+	if [ -z "$dir" ]; then
+		dir=$(printf '%s' "$doc" | sed -n 's/.*"--studio-dir=\([^"]*\)".*/\1/p' | head -n 1 || true)
+	fi
+	printf '%s\n' "$dir"
+}
+
+# physical_path resolves $1 as far as it exists, so the daemon's spelling of a
+# directory and this checkout's can be compared. A path that does not exist yet
+# is resolved through its parent.
+physical_path() {
+	local parent
+	if [ -d "$1" ]; then
+		(cd -P "$1" && pwd -P)
+		return 0
+	fi
+	parent=$(dirname "$1")
+	if [ -d "$parent" ]; then
+		printf '%s/%s\n' "$(cd -P "$parent" && pwd -P)" "$(basename "$1")"
+		return 0
+	fi
+	printf '%s\n' "$1"
+}
+
+# publish_studio puts the Studio this run just built in front of the daemon that
+# serves it. The build always lands in this checkout's share/marshal/studio,
+# which is what the daemon beside these binaries reads; a daemon started from
+# another checkout — the main checkout, when this deploy runs from a worktree —
+# serves its own directory, so the build would otherwise land where nothing
+# reads it.
+#
+# That directory's contents are replaced with this build, and the copy they
+# replace is kept beside it under a dated name, so a bad Studio is two `mv`s
+# away: the served one aside, the kept one back. The build is copied to a
+# sibling of the served directory first and moved into place, so a request
+# during the copy reads the old files rather than half of the new ones. A first
+# publish — the served directory does not exist yet — has no copy to keep.
+#
+# Finding the daemon needs this checkout's own ./marshal (see served_studio_dir),
+# so a worktree that has never been built publishes nothing and says where the
+# build went.
+publish_studio() {
+	local built=$repo_root/share/marshal/studio served previous staging stamp
+	[ -d "$built" ] || return 0
+	served=$(served_studio_dir)
+	if [ -z "$served" ]; then
+		printf 'note:    no running daemon named a Studio directory; the build is in %s\n' "$built"
+		return 0
+	fi
+	served=$(physical_path "$served")
+	if [ "$served" = "$(physical_path "$built")" ]; then
+		printf 'published: %s is the directory the daemon serves\n' "$built"
+		return 0
+	fi
+	stamp=$(date +%Y%m%dT%H%M%S)
+	previous="$served.previous-$stamp"
+	if [ -e "$previous" ]; then
+		previous="$previous-$$"
+	fi
+	staging="$served.new-$stamp-$$"
+	rm -rf "$staging"
+	if ! mkdir -p "$staging" || ! cp -R "$built"/. "$staging"/; then
+		rm -rf "$staging"
+		printf 'dev-daemon.sh: could not copy %s beside %s.\n' "$built" "$served" >&2
+		printf 'dev-daemon.sh: the daemon keeps the Studio it has, and the new build is still in %s.\n' "$built" >&2
+		printf 'dev-daemon.sh: Nothing was staged or restarted, and no binary was built: publishing comes\n' >&2
+		printf 'dev-daemon.sh: first, so the deploy stopped at the Studio.\n' >&2
+		exit 1
+	fi
+	if [ -e "$served" ] && ! mv "$served" "$previous"; then
+		rm -rf "$staging"
+		printf 'dev-daemon.sh: could not move %s aside to %s.\n' "$served" "$previous" >&2
+		printf 'dev-daemon.sh: the daemon keeps the Studio it has, and the new build is still in %s.\n' "$built" >&2
+		printf 'dev-daemon.sh: Nothing was staged or restarted, and no binary was built: publishing comes\n' >&2
+		printf 'dev-daemon.sh: first, so the deploy stopped at the Studio.\n' >&2
+		exit 1
+	fi
+	if ! mv "$staging" "$served"; then
+		printf 'dev-daemon.sh: could not move %s into %s.\n' "$staging" "$served" >&2
+		printf 'dev-daemon.sh: the new build is still in %s, and the Studio it replaces is in %s.\n' "$staging" "$previous" >&2
+		printf 'dev-daemon.sh: Nothing was staged or restarted, and no binary was built: publishing comes\n' >&2
+		printf 'dev-daemon.sh: first, so the deploy stopped at the Studio.\n' >&2
+		exit 1
+	fi
+	printf 'published: %s (the directory the daemon serves)\n' "$served"
+	if [ -e "$previous" ]; then
+		printf 'previous:  %s\n' "$previous"
+	fi
+	printf 'built in:  %s\n' "$built"
+}
+
 if [ "$studio" -eq 1 ]; then
 	flutter_ready
 	# --base-href / is where the daemon serves the Studio, and
@@ -520,6 +648,7 @@ if [ "$studio" -eq 1 ]; then
 	echo "building the Studio into share/marshal/studio with ${flutter_cmd[*]}"
 	(cd app && "${flutter_cmd[@]}" build web --wasm --base-href / --no-web-resources-cdn --output ../share/marshal/studio)
 	sh scripts/compress-studio.sh share/marshal/studio
+	publish_studio
 fi
 
 # sign_development_build signs the two binaries just built with this machine's
@@ -589,13 +718,50 @@ cleanup_scratch() {
 }
 trap cleanup_scratch EXIT
 
+# checkout_version prints the version the binaries this run builds report: the
+# same string buildinfo derives for an unstamped build — dev+ and the first 12
+# hex characters of the commit, with +dirty for a modified tree.
+#
+# It is computed here, with git run in the checkout being built, because Go's
+# own version-control stamping looks for the *enclosing repository*: a build
+# from a worktree (`.marshal/worktrees/deploy-main`) stamps the main checkout's
+# commit and modified state, not the worktree's. `go build -ldflags -X
+# main.version=…` is the same variable a release stamps (.goreleaser.yaml), and
+# buildinfo.Version prefers it, so passing it here makes the pair report the
+# commit it was actually built from.
+#
+# Without git, or outside a repository, nothing prints and the build is exactly
+# what it was: Go's own stamps, however they resolve.
+checkout_version() {
+	local commit dirty
+	command -v git >/dev/null 2>&1 || return 0
+	commit=$(git -C "$repo_root" rev-parse HEAD 2>/dev/null) || return 0
+	commit=$(printf '%s' "$commit" | cut -c1-12)
+	[ -n "$commit" ] || return 0
+	dirty=""
+	if [ -n "$(git -C "$repo_root" status --porcelain 2>/dev/null)" ]; then
+		dirty="+dirty"
+	fi
+	printf 'dev+%s%s\n' "$commit" "$dirty"
+}
+
+# build_ldflags is the -ldflags argument both builds pass, empty when this
+# checkout has no version to stamp.
+build_ldflags=""
+if [ "$build" -eq 1 ]; then
+	version_stamp=$(checkout_version)
+	if [ -n "$version_stamp" ]; then
+		build_ldflags="-X main.version=$version_stamp"
+	fi
+fi
+
 if [ "$build" -eq 1 ] && [ "$mode" = staged ]; then
 	# Outside every watched path, so a compile that is still running can never
 	# be exec'd by a service restart, and a failed build leaves the running
 	# generation exactly as it was.
 	scratch=$(mktemp -d "${TMPDIR:-/tmp}/dev-daemon-stage.XXXXXX")
 	echo "building marshal and webbridge into $scratch"
-	CGO_ENABLED=1 go build -o "$scratch" ./cmd/marshal ./cmd/webbridge
+	CGO_ENABLED=1 go build ${build_ldflags:+-ldflags "$build_ldflags"} -o "$scratch" ./cmd/marshal ./cmd/webbridge
 	version=$("$scratch/marshal" --version)
 	version=${version#marshal }
 	echo "built marshal ${version%% *}"
@@ -607,7 +773,7 @@ elif [ "$build" -eq 1 ]; then
 	# watched artifact yet: this is the first install, and it may publish in
 	# place exactly as it always has.
 	echo "building marshal and webbridge"
-	CGO_ENABLED=1 go build -o . ./cmd/marshal ./cmd/webbridge
+	CGO_ENABLED=1 go build ${build_ldflags:+-ldflags "$build_ldflags"} -o . ./cmd/marshal ./cmd/webbridge
 	version=$(./marshal --version)
 	version=${version#marshal }
 	echo "built marshal ${version%% *}"

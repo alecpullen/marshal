@@ -123,6 +123,34 @@ type agentHost struct {
 	// projectRoot serves neither.
 	projectRoot string
 	dataDir     string
+
+	// token is the identity token this process was started with, empty for a
+	// process the bridge does not reattach to (fast restart, R1). It is what
+	// agent/identity answers with, and what a daemon compares with its record
+	// before it trusts a reattached connection.
+	token string
+
+	// turns is the host's record of the turns it is running and the last turn
+	// each session finished. It outlives every connection, so a turn still
+	// running after its connection closed is found — by session/turn, and by a
+	// session/cancel that arrives on the next connection (fast restart, R2).
+	turns *turnLedger
+
+	// asks, when set, carries outbound permission and question asks across
+	// connections. Only a listening agent has one: a stdio agent's connection is
+	// its life, so an ask it cannot answer fails with it, as it always has.
+	asks *askHub
+
+	// listening is true for a host that serves successive connections. Such a
+	// host lets a turn outlive the connection that sent its prompt, which is
+	// what R2 is about; a stdio agent keeps the connection as its life.
+	listening bool
+
+	// conn is the control connection the host is serving now, nil between
+	// connections. A turn that outlived the connection that sent its prompt
+	// compares itself with it to decide whether its end needs announcing
+	// (fast restart, R2).
+	conn atomic.Pointer[Server]
 }
 
 // newAgentHost constructs the session manager and turn manager in
@@ -165,6 +193,15 @@ func newAgentHost(cfg runConfig) (*agentHost, error) {
 		record:          cfg.record,
 		projectRoot:     cfg.projectRoot,
 		dataDir:         cfg.dataDir,
+		token:           cfg.agentToken,
+		turns:           newTurnLedger(),
+		listening:       cfg.listening,
+	}
+	if cfg.listening {
+		// A host that serves successive connections is the one whose turns and
+		// asks outlive a connection (fast restart, R2). A stdio agent's single
+		// connection is its life, so it keeps neither.
+		h.asks = newAskHub()
 	}
 	if cfg.resumeDetached {
 		// A host that serves viewers has no connection bound to a session's
@@ -227,7 +264,7 @@ func (h *agentHost) chainedCancel(ctx context.Context, sessionID string) error {
 // per-connection clients that send outbound JSON-RPC requests to the
 // connected client. marshal reports whether that client declared the marshal
 // capability, which selects the stack flush cadence.
-func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyFunc, perms PermissionClient, questions QuestionClient, alive *atomic.Bool, marshal func() bool, drain *drainGate) *TurnManager {
+func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyFunc, perms PermissionClient, questions QuestionClient, alive *atomic.Bool, marshal func() bool, drain *drainGate, turns *turnLedger, origin *Server, connOwner func() *Server) *TurnManager {
 	// tm is pre-declared so the Lookup closure below can capture it before
 	// the construction call returns: the closure only runs after
 	// construction completes, so the capture is safe.
@@ -593,9 +630,26 @@ func anySubagentRunning(subagents []acpwire.Subagent) bool {
 // connection's canceller out of the host's chain (P4 D2).
 func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify NotifyFunc, viewer bool) func() {
 	manager := h.manager
+	// A listening agent's asks are held by the host, so a permission or a
+	// question pending when the connection closes is asked again on the next
+	// one (fast restart, R2). A viewer's asks stay bound to its own connection:
+	// a viewer is one screen, and nothing is held for it.
+	perms := PermissionClient(&serverPermissionClient{server: srv})
+	questions := QuestionClient(&serverQuestionClient{server: srv})
+	if h.asks != nil && !viewer {
+		perms = &hubPermissionClient{hub: h.asks}
+		questions = &hubQuestionClient{hub: h.asks}
+	}
+	// A turn that outlived its connection announces its end through whichever
+	// connection the host serves now; a viewer never announces (R2).
+	var origin *Server
+	var connOwner func() *Server
+	if !viewer {
+		origin = srv
+		connOwner = func() *Server { return h.conn.Load() }
+	}
 	turns := newTurnManagerFor(manager, h.log, notify,
-		&serverPermissionClient{server: srv},
-		&serverQuestionClient{server: srv}, alive, srv.marshalClient, h.drain)
+		perms, questions, alive, srv.marshalClient, h.drain, h.turns, origin, connOwner)
 	// The control manager serves a marshal client's turns, controls and work on
 	// the session's service (P3 plan 6b decision 1). A client without the
 	// capability keeps today's handlers, which registerControls routes to.
@@ -613,6 +667,10 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	if !viewer {
 		h.registerDrainCapability(srv)
 		h.registerDrainControl(srv)
+		// The identity handshake is the supervising connection's too: it is
+		// the token a reattaching daemon compares with its record, and no
+		// viewer is told it (fast restart, R1).
+		srv.Handle(MethodAgentIdentity, h.agentIdentity)
 	}
 
 	// workspace/* are stateless and need no session, like the control
@@ -688,6 +746,10 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	srv.Handle("session/last_request", turns.LastRequest)
 	srv.Handle("session/step_diffs", turns.StepDiffs)
 	srv.Handle("session/run", turns.Run)
+	// session/turn is a read: the turn a session is running and the last one it
+	// finished. It answers on any connection, so a daemon that reattached learns
+	// what the agent kept doing while nothing was attached (fast restart, R2).
+	srv.Handle(acpwire.MethodTurn, turns.Turn)
 	// A viewer follows a session's service runs: the bridge starts them, and
 	// this connection only reports them (P5). Follow refuses a marshal client,
 	// which reads the same runs from the session's status.
@@ -1096,10 +1158,27 @@ func (h *agentHost) serveConn(ctx context.Context, stdin io.Reader, stdout io.Wr
 // serveConnWith is serveConn with configure applied to the connection's server
 // before its handlers are registered; serveConn passes nil.
 func (h *agentHost) serveConnWith(ctx context.Context, stdin io.Reader, stdout io.Writer, configure func(*Server)) error {
-	srv := NewServer(stdin, stdout, WithLogger(h.log))
+	opts := []ServerOption{WithLogger(h.log)}
+	if h.listening {
+		// A turn outlives the connection that sent its prompt: the handler runs
+		// on this host's lifetime, so the session keeps working while nothing
+		// is attached and the next connection collects the outcome with
+		// session/turn (fast restart, R2). A stdio agent's connection is its
+		// life, so it keeps today's behaviour.
+		opts = append(opts, WithDurableHandlers(ctx, acpwire.MethodPrompt))
+	}
+	srv := NewServer(stdin, stdout, opts...)
 	if configure != nil {
 		configure(srv)
 	}
+	// The host's ask hub sends outbound asks through whichever control
+	// connection is attached; a viewer's asks stay on its own connection.
+	if h.asks != nil {
+		h.asks.attach(srv)
+		defer h.asks.detach(srv)
+	}
+	h.conn.Store(srv)
+	defer h.conn.Store(nil)
 	// The liveness flag inerting this connection's watch-resume binding on
 	// teardown: after the connection dies the flag goes false, so a stale
 	// binding on the Runtime cannot start a turn.

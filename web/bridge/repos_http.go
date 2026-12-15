@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
@@ -259,7 +260,38 @@ func (s *Server) registerRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.fleet.auditf(AuditEvent{Event: AuditRepoRegistered, OwnerID: DefaultOwnerID, RepoID: repo.ID})
+	// Probe the instance, so the person who just registered it can read what it
+	// reports itself as and which operations its API offers (design F7). It is
+	// best-effort: a registration never fails because an instance is down, and
+	// a probe that cannot answer simply leaves the record as it was.
+	repo = s.probeRegisteredRepo(r, repo)
 	writeJSON(w, http.StatusOK, repo)
+}
+
+// probeRegisteredRepo records what the repository's instance reported about
+// itself and answers the repository as it is now stored. The credential is
+// resolved when it can be — the version endpoints and the API description are
+// usually public — so a repository whose credential is not readable yet is
+// still probed.
+func (s *Server) probeRegisteredRepo(r *http.Request, repo Repo) Repo {
+	if repo.Forge != "gitea" && repo.Forge != "forgejo" {
+		return repo
+	}
+	forge, err := ForgeFor(repo, forgeHTTPClient)
+	if err != nil {
+		return repo
+	}
+	cred, err := s.fleet.creds.Resolve(r.Context(), repo.OwnerID, repo.CredRef)
+	if err != nil {
+		cred = Credential{}
+	}
+	if _, err := recordForgeProbe(r.Context(), s.fleet.ws, forge, repo, cred); err != nil {
+		slog.Default().Warn("webbridge: the forge probe could not be recorded", "repo", repo.ID, "err", err)
+	}
+	if stored, ok := s.fleet.ws.Repo(repo.ID); ok {
+		return stored
+	}
+	return repo
 }
 
 func (s *Server) removeRepo(w http.ResponseWriter, r *http.Request) {

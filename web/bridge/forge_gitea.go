@@ -16,22 +16,42 @@ import (
 	"marshal/web/bridge/contract"
 )
 
-// The Gitea family (Gitea and Forgejo, which forked from it and keeps
-// API compatibility) mirrors GitHub's route shape under an /api/v1
-// prefix. Three things differ, and only three:
+// The Gitea family — Gitea, and Forgejo which forked from it and keeps the
+// API — mirrors GitHub's route shape under an /api/v1 prefix. Three things
+// differ from GitHub, and only three:
 //
 //  1. Base URL       <host>/api/v1        vs https://api.github.com
 //  2. Auth header    "token <pat>"        vs "Bearer <pat>"
 //  3. PR identifier  "index"              vs "number"
 //
 // Everything else — paths, verbs, the fields we read — is shared, which
-// is why one interface serves both without contortion.
+// is why one implementation serves both kinds without contortion. Where the
+// two products have diverged from each other, the small readers in
+// forge_forgejo.go are the Forgejo side of it (design F6).
 type giteaForge struct {
 	client *http.Client
+	// product is the kind this forge was declared as: gitea or forgejo. The
+	// two share this implementation of the API they have in common, so this is
+	// what selects the Forgejo readers for the endpoints that differ, and what
+	// a probe that cannot tell the instance's product falls back to.
+	product string
+	// confirmsConflict is the factory's own checkout answering whether a head
+	// really conflicts with a base. Gitea's mergeable is a boolean that can
+	// read false while the server is still computing it, so a false is only a
+	// conflict once git confirms one (design F4). It is nil for a forge the
+	// factory never asks, and such a forge answers "unknown".
+	confirmsConflict FactoryConflictConfirmFunc
 }
 
 func newGiteaForge(client *http.Client) Forge {
-	return &giteaForge{client: client}
+	return &giteaForge{client: client, product: ForgeProductGitea}
+}
+
+// newForgejoForge builds the Gitea-family forge for a forgejo repository: the
+// same implementation, with the product it was declared as recorded so a probe
+// that cannot say which it is still leaves the divergence in a sane place.
+func newForgejoForge(client *http.Client) Forge {
+	return &giteaForge{client: client, product: ForgeProductForgejo}
 }
 
 // apiBase returns the API root. Gitea requires an explicit APIBase
@@ -73,8 +93,15 @@ func (g *giteaForge) CreatePR(ctx context.Context, repo Repo, req PRRequest, cre
 	if err != nil {
 		return PR{}, err
 	}
+	// Gitea has no writable draft flag: a work-in-progress title prefix is what
+	// makes a pull request a draft (design F3). The factory opens its pull
+	// request as a draft, so the prefix is carried on the creation itself.
+	title := req.Title
+	if req.Draft {
+		title = giteaDraftTitle(req.Title, true)
+	}
 	body, _ := json.Marshal(map[string]any{
-		"title": req.Title,
+		"title": title,
 		"body":  req.Body,
 		"head":  req.Head,
 		"base":  req.Base,
@@ -181,11 +208,23 @@ func (g *giteaForge) CommentIssue(ctx context.Context, repo Repo, number int, bo
 }
 
 type giteaPR struct {
-	Number    int       `json:"number"`
-	Index     int       `json:"index"`
-	Title     string    `json:"title"`
-	HTMLURL   string    `json:"html_url"`
-	Draft     bool      `json:"draft"`
+	ID      int64  `json:"id"`
+	Number  int    `json:"number"`
+	Index   int    `json:"index"`
+	Title   string `json:"title"`
+	HTMLURL string `json:"html_url"`
+	// Draft is the read-only flag Gitea derives from the title. It is a pointer
+	// so a response that carries no flag at all — an instance older than the
+	// field — is told apart from one that says false, which is what decides
+	// whether a draft change took (design F3).
+	Draft  *bool  `json:"draft"`
+	State  string `json:"state"`
+	Merged bool   `json:"merged"`
+	// Mergeable is what Gitea computed about merging the pull request into its
+	// base. It is read-only and a plain boolean: false is Gitea saying either
+	// "it conflicts" or "it has not computed it yet", and only the factory's
+	// own checkout can tell the two apart (design F4).
+	Mergeable *bool     `json:"mergeable"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Head      struct {
 		Ref string `json:"ref"`
@@ -193,6 +232,7 @@ type giteaPR struct {
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha"`
 	} `json:"base"`
 	User struct {
 		Login string `json:"login"`
@@ -210,12 +250,7 @@ func (p giteaPR) info() PRInfo {
 	i := PRInfo{
 		Number: n, Title: p.Title, URL: p.HTMLURL,
 		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, BaseRef: p.Base.Ref,
-		Author: p.User.Login, Draft: p.Draft, UpdatedAt: p.UpdatedAt,
-	}
-	// Older Gitea marks a draft with a title prefix instead.
-	upper := strings.ToUpper(p.Title)
-	if strings.HasPrefix(upper, "WIP:") || strings.HasPrefix(upper, "[WIP]") {
-		i.Draft = true
+		Author: p.User.Login, Draft: giteaDraft(p), UpdatedAt: p.UpdatedAt,
 	}
 	for _, l := range p.Labels {
 		i.Labels = append(i.Labels, l.Name)

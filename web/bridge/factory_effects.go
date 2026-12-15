@@ -13,6 +13,13 @@ var ErrFactoryWorkerFailed = errors.New("factory worker turn failed")
 var ErrFactoryRefused = errors.New("factory effect refused before dispatch")
 var ErrFactoryUncertain = errors.New("factory effect outcome uncertain")
 
+// ErrFactoryYielded is a worker turn the operator asked to pause: the turn ended
+// with `cancelled` because the drain's yield was recorded on it, not because it
+// failed (fast restart 5, R5). The step is neither completed nor failed — its
+// round and the checkout's work stay — and the controller settles it as
+// `yielded` with a parked worker that resumes into the same kind of step.
+var ErrFactoryYielded = errors.New("factory worker turn yielded at a safe point")
+
 // ErrFactoryNotStarted marks a dispatch the worker's own process refused before it
 // admitted the turn: the owner's drain gate answered the typed daemon_draining
 // (acpwire.CodeDraining) and ran nothing. It is definite, unlike an error that
@@ -161,7 +168,19 @@ func (f *factoryEffects) forge(ctx context.Context, item FactoryItem) (Repo, For
 		return Repo{}, nil, nil, Credential{}, err
 	}
 	factory, err := FactoryForgeFor(base)
-	return repo, base, factory, cred, err
+	if err != nil {
+		return repo, base, factory, cred, err
+	}
+	// A forge whose server cannot tell a conflict from a value it has not
+	// computed asks the factory's own checkout (design F4). The forge is built
+	// per call, so the answer is bound to this item's repository and to git as
+	// the bridge has it now.
+	if f.git != nil {
+		SetFactoryConflictConfirmation(base, func(ctx context.Context, head, baseSHA string) (bool, error) {
+			return f.git.ConfirmsConflict(ctx, item, head, baseSHA)
+		})
+	}
+	return repo, base, factory, cred, nil
 }
 
 // preview resolves the preview-environment source the description reads,
@@ -476,14 +495,23 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: publish worker missing", ErrFactoryRefused)
 		}
+		var dir string
 		if len(item.Rounds) > 0 {
-			_, rt, err := f.git.checkout(item, *e.Worker)
+			a, rt, err := f.git.checkout(item, *e.Worker)
 			if err != nil {
 				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 			}
+			dir = a.Project
 			if _, err = f.fleet.commitSession(ctx, rt, "Implement factory work for "+item.ID); err != nil {
 				return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
 			}
+		}
+		// The project's own quick check runs here: after the round's commit and
+		// before anything is pushed, so a failure the host can find costs this
+		// round minutes instead of a CI round (design C4). It runs on the host,
+		// where the checkout is, whether the worker is containerized or not.
+		if factoryRunPrePushForPush(ctx, item, dir, factoryRoundBase(item), &out) {
+			return out, nil
 		}
 		head, tree, err := f.git.Publish(ctx, item, *e.Worker, factoryPublishExpected(item))
 		if err != nil {
@@ -627,11 +655,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if factoryFreshResume(item, e) {
 			w, err := f.fleet.ResumeFactoryWorkerFresh(ctx, item, *e.Worker)
 			if err != nil {
-				return out, fmt.Errorf("%w: fresh resume: %v", ErrFactoryUncertain, err)
+				return out, factoryResumeFailure(err)
 			}
 			out.Worker = &w
-		} else if err := f.fleet.Resume(ctx, e.Worker.AgentID); err != nil {
-			return out, fmt.Errorf("%w: resume: %v", ErrFactoryUncertain, err)
+		} else if err := f.fleet.ResumeFactoryWorker(ctx, e.Worker.AgentID); err != nil {
+			return out, factoryResumeFailure(err)
 		}
 	case "set_ready", "set_draft":
 		repo, baseForge, forge, cred, err := f.forge(ctx, item)
@@ -706,7 +734,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				}
 				preview = nil
 			}
-			body, err := composeFactoryPRBody(round, preview, before.HeadSHA)
+			body, err := composeFactoryPRBody(round, preview, before.HeadSHA, item.LeftForPerson...)
 			if err != nil {
 				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 			}
@@ -779,14 +807,36 @@ func (f *factoryEffects) Cancel(ctx context.Context, item FactoryItem) error {
 }
 
 // factorySpawnFailure classifies a spawn that returned an error. One that never
-// got an agent slot persisted nothing, so it is a refusal the operator can
-// retry. Anything else may have left a worker behind, and stays uncertain until
-// recovery finds it or proves it absent.
+// got an agent slot persisted nothing, so it is a wait a later pass retries: it
+// is neither an uncertain outcome nor a refusal a person is asked to answer. A
+// spawn that waited out its own time for a slot (ErrNoAgentSlot) is the same
+// refusal it always was. Anything else may have left a worker behind, and stays
+// uncertain until recovery finds it or proves it absent.
 func factorySpawnFailure(err error) error {
+	if errors.Is(err, ErrFactoryNoSlot) {
+		return fmt.Errorf("%w: spawn: %v", ErrFactoryNoSlot, err)
+	}
 	if errors.Is(err, ErrNoAgentSlot) {
 		return fmt.Errorf("%w: spawn: %v", ErrFactoryRefused, err)
 	}
 	return fmt.Errorf("%w: spawn: %v", ErrFactoryUncertain, err)
+}
+
+// factoryResumeFailure classifies a resume that returned an error, on the same
+// rule: a resume that found no slot started nothing, so it is a wait the next
+// pass retries, while anything else may have left a runtime behind.
+func factoryResumeFailure(err error) error {
+	if errors.Is(err, ErrFactoryNoSlot) {
+		return fmt.Errorf("%w: resume: %v", ErrFactoryNoSlot, err)
+	}
+	return fmt.Errorf("%w: resume: %v", ErrFactoryUncertain, err)
+}
+
+// slotFree answers the controller's own question before it journals a dispatch:
+// whether a spawn or a resume would find an agent slot now. An adapter with no
+// fleet behind it has no slots to run out of, and answers yes.
+func (f *factoryEffects) slotFree() bool {
+	return f.fleet == nil || f.fleet.slots.available() > 0
 }
 
 // setError records a failed read on the observation, keeping the error beside

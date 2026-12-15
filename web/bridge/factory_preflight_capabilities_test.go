@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -94,6 +95,82 @@ func TestPreflightAcceptsAForgeWithTheRequiredSet(t *testing.T) {
 	})})
 	if err != nil {
 		t.Fatalf("a forge missing only optional operations was refused: %v", err)
+	}
+}
+
+// preflightWithRealForge runs the preflight against a repository of the named
+// forge kind with the forge this bridge builds for it, so the test exercises the
+// real forge and its probe rather than a stand-in report. The fixture leaves
+// fleet.forgeBuild nil, so the forge is the one ForgeFor answers for the kind.
+func preflightWithRealForge(t *testing.T, kind, apiBase string) (*factoryDefaultsFixture, error) {
+	t.Helper()
+	resetForgeProbes()
+	f := newFactoryDefaultsFixture(t)
+	if err := f.fleet.ws.PutRepo(Repo{
+		ID:      "cap-repo",
+		URL:     "https://code.example.invalid/owner/repo.git",
+		Branch:  "main",
+		OwnerID: DefaultOwnerID,
+		Forge:   kind,
+		APIBase: apiBase,
+		CredRef: "test-pat",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	api, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("fixture API is %T, want *factoryAPI", f.api)
+	}
+	return f, api.preflight(context.Background(), FactoryConfig{
+		RepoID:             "cap-repo",
+		ProjectRoot:        f.root,
+		TargetBranch:       "main",
+		Native:             true,
+		ImplementerRouting: factoryDefaultsRouting(),
+		ReviewerRouting:    factoryDefaultsRouting(),
+	}, "real-forge-preflight")
+}
+
+// TestPreflightAcceptsAnUnreachableInstanceOnTheFamilyClaims: an instance that
+// answers nothing is "could not ask", not "this forge cannot do it". The design
+// says a temporary outage never becomes a refusal (F7), so the family's claims
+// stand — exactly as forgeActionsReadsFor falls back at use — and the run
+// starts. Nothing was learned, so nothing is recorded and no notice is invented.
+func TestPreflightAcceptsAnUnreachableInstanceOnTheFamilyClaims(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	// Closed before use: nothing is listening, so every probe read is a
+	// transport error and not one of them answers.
+	srv.Close()
+	f, err := preflightWithRealForge(t, "gitea", srv.URL+"/api/v1")
+	if err != nil {
+		t.Fatalf("an unreachable instance refused the run: %v", err)
+	}
+	repo, ok := f.fleet.ws.Repo("cap-repo")
+	if !ok {
+		t.Fatal("the repository is gone from the workspace")
+	}
+	if repo.Probe != nil {
+		t.Fatalf("a probe that could not ask recorded %+v", *repo.Probe)
+	}
+}
+
+// TestPreflightStillRefusesAnEntryItCannotProbe: a repository whose own entry
+// gives the probe nothing to ask — here no API base — is a configuration fault,
+// not an outage, so it is still refused, naming the forge.
+func TestPreflightStillRefusesAnEntryItCannotProbe(t *testing.T) {
+	_, err := preflightWithRealForge(t, "gitea", "")
+	if !errors.Is(err, errFactoryConfig) {
+		t.Fatalf("an entry with no API base = %v, want a configuration refusal", err)
+	}
+	refusal, ok := factoryRefusalOf(err)
+	if !ok {
+		t.Fatalf("the refusal is %T, not a factory refusal", err)
+	}
+	if refusal.Field != "config.repoId" {
+		t.Fatalf("the refusal names field %q, want config.repoId", refusal.Field)
+	}
+	if want := "gitea capabilities unavailable"; refusal.Reason != want {
+		t.Fatalf("the refusal says %q, want %q", refusal.Reason, want)
 	}
 }
 

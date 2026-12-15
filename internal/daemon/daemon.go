@@ -5,8 +5,11 @@ package daemon
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"marshal/internal/app/config"
 )
 
 const (
@@ -88,6 +91,14 @@ type UnitSpec struct {
 	PublicURL     string // written as --public-url
 	PreviewListen string // written as --preview-addr
 	PreviewURL    string // written as --preview-url
+	// The operator's proxy identity (who-did-what D1, D2): the header that
+	// names the signed-in person, an optional second header carrying their
+	// display name, and the file holding the secret that makes the header
+	// trustworthy on a loopback listener. The secret travels as a file, never
+	// as an argument: an argument is readable by every process on the machine.
+	WebIdentityHeader     string // written as --web-identity-header
+	WebIdentityNameHeader string // written as --web-identity-name-header
+	WebProxySecretFile    string // written as --web-proxy-secret-file
 	// ProjectsDir is where a project the Studio makes is put by name.
 	ProjectsDir string // written as --projects-dir
 	// StudioDir is the directory webbridge serves the Studio from, written as
@@ -102,6 +113,21 @@ type UnitSpec struct {
 	// --studio-drain-control only where it is on, so a unit that predates the
 	// setting renders byte-for-byte what it always did.
 	StudioDrainControl bool // written as --studio-drain-control
+	// AuditRetentionDays is how long an audit log month file is kept
+	// ([daemon] audit_retention_days, who-did-what D4). Nil means the unit
+	// names no value at all, which is what a unit installed before the setting
+	// existed holds: a re-render leaves the flag out and the daemon's own
+	// default applies. A value is written as --audit-retention-days unless it
+	// is that default, and zero is a value: "keep everything" has to reach the
+	// daemon, so it is never confused with "unset".
+	AuditRetentionDays *int // written as --audit-retention-days when set and not the default
+	// AgentTransport is how a host agent and a project child are run: "pipe"
+	// keeps the stdio pipes, and empty is the daemon's own default, the socket
+	// transport ([daemon] agent_transport). It is written as --agent-transport
+	// only when set, so a unit that predates the setting renders byte-for-byte
+	// what it always did, and the fallback states itself where an operator
+	// chose it.
+	AgentTransport string // written as --agent-transport when set
 	// Carried are the arguments an installed unit's webbridge was started with
 	// that this spec has no field for — a flag an operator added by hand, or one
 	// a newer release wrote — exactly as they were written and in the order they
@@ -225,6 +251,13 @@ func (u UnitSpec) Args() []string {
 		{"--preview-addr", u.PreviewListen},
 		{"--preview-url", u.PreviewURL},
 		{"--projects-dir", u.ProjectsDir},
+		{"--web-identity-header", u.WebIdentityHeader},
+		{"--web-identity-name-header", u.WebIdentityNameHeader},
+		{"--web-proxy-secret-file", u.WebProxySecretFile},
+		// The pipe fallback, when an operator chose it: the daemon's own
+		// default is the socket transport, so an empty field writes nothing
+		// ([daemon] agent_transport).
+		{"--agent-transport", u.AgentTransport},
 	} {
 		if flag.value != "" {
 			args = append(args, flag.name, flag.value)
@@ -242,6 +275,14 @@ func (u UnitSpec) Args() []string {
 	// setting existed still states no such permission (studio_drain_control).
 	if u.StudioDrainControl {
 		args = append(args, "--studio-drain-control")
+	}
+	// How long the audit log is kept (who-did-what D4). A unit that names no
+	// value, or names the daemon's own default, writes no flag, so a unit
+	// installed before the setting existed renders byte-for-byte what it
+	// always did. Zero is written rather than omitted: it is the operator's
+	// "keep everything", and an absent flag means the daemon's 90 days.
+	if u.AuditRetentionDays != nil && *u.AuditRetentionDays != config.DefaultAuditRetentionDays {
+		args = append(args, "--audit-retention-days", strconv.Itoa(*u.AuditRetentionDays))
 	}
 	if u.StudioDir != "" {
 		args = append(args, "--studio-dir", u.StudioDir)
@@ -275,7 +316,9 @@ var ownedFlags = map[string]bool{
 	"--preview-url":          true,
 	"--projects-dir":         true,
 	"--studio-dir":           true,
+	"--agent-transport":      true,
 	"--secrets-key-file":     true,
+	"--audit-retention-days": true,
 	"--studio-drain-control": false,
 	"--oauth-refresh":        false,
 	"--tunnels":              false,

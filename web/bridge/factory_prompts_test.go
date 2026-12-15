@@ -679,6 +679,8 @@ func reviewPromptWithoutRepair(i FactoryItem, e FactoryEffect) string {
 	a := i.Approvals[len(i.Approvals)-1]
 	return "Factory operation ID: " + e.ID + "\nTask: " + i.Title + "\nApproved plan:\n" + a.Plan + "\nApproved spec:\n" + a.Spec + "\n" +
 		"Review base SHA: " + e.ExpectedBase + "\nCandidate head SHA: " + e.ExpectedHead + "\nReviewer instructions:\n" + a.Config.ReviewerInstructions + "\n" + reviewInstructionLine(e) + "\n" +
+		factoryReviewerVerifyPrompt +
+		factoryReviewerScopePrompt +
 		factoryReviewSeveritiesPrompt +
 		factoryReviewerNeedsInputPrompt +
 		factoryReportFieldsPrompt("review")
@@ -687,7 +689,7 @@ func reviewPromptWithoutRepair(i FactoryItem, e FactoryEffect) string {
 // reviewInstructionLine is the sentence a reviewer is given after its own
 // approved instructions: what its plain-markdown report must state.
 func reviewInstructionLine(e FactoryEffect) string {
-	return "Read the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason."
+	return "Read the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason."
 }
 
 // reportFieldsAnchor is the sentence a role's prompt closes with: what its
@@ -998,9 +1000,9 @@ func TestFactoryImplementerPromptHasNoBuiltOn(t *testing.T) {
 // prompt byte for byte, and a role whose snapshot enables them must never get
 // the other role's section.
 const (
-	factoryImplementerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nImplement the approved scope and run the relevant tests. Do not push or merge. If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.\nWrite a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\nFinish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\nIf the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it.\n"
+	factoryImplementerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nImplement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\nSettle these yourself; never stop the round for them:\n- Access you do not have — a push, a token, a machine, a live service, a release tag: do everything else, list each step you could not do and what it needs as left for a person, and complete.\n- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\nWrite a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\nFinish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\nIf the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\nSay plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, it would edit another feature's files, or the plan and the spec conflict. Missing access is not that question: it is left for a person in your report. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 
-	factoryReviewerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nReview base SHA: base\nCandidate head SHA: candidate\nReviewer instructions:\n\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\nGrade every finding with one of three severities:\n- blocking: the change breaks something, loses data, or cannot ship.\n- should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.\n- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\nOnly blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\nReport every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\nReturn needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.\nIf an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\nExample: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\nFinish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it.\n"
+	factoryReviewerPromptGolden = "Factory operation ID: item-1\nTask: title\nApproved plan:\n plan\n\nApproved spec:\nspec\nReview base SHA: base\nCandidate head SHA: candidate\nReviewer instructions:\n\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\nYou may run commands to check a claim, but you cannot change the code. The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. Editing the code under review would make your report describe something that is not the pull request.\nThis is a factory review: the repository's review procedure is for a review a person asks for, and where the two differ this prompt wins.\nGrade every finding with one of three severities:\n- blocking: the change breaks something, loses data, or cannot ship.\n- should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.\n- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\nOnly blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\nReport every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\nReturn needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, missing access, or editing another feature's files.\nIf an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\nExample: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\nFinish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\nWhen you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\nSay plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 )
 
 // factoryReviewPromptItem is the item the reviewer golden was captured from:
@@ -1042,6 +1044,49 @@ func TestImplementerPromptInvitesAHandBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, unwanted := range []string{"`partial`", "hand-back", "commit what is done"} {
+		if strings.Contains(review, unwanted) {
+			t.Fatalf("the reviewer prompt carries the implementer's %q:\n%s", unwanted, review)
+		}
+	}
+}
+
+// TestFactoryImplementerPromptStatesTheStandingRules pins design D4: the
+// implementer's prompt carries four fixed rules about the questions a person
+// must never be stopped for. They are fixed text, so the prompt prefix stays
+// cache-stable, and they are the implementer's alone: a reviewer that could not
+// read an input still asks.
+func TestFactoryImplementerPromptStatesTheStandingRules(t *testing.T) {
+	i := loopItem()
+	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"list each step you could not do and what it needs as left for a person",
+		"A CI failure in code this branch does not touch",
+		"never ask whether to ship",
+		"mark a recommended choice, unless the question is about product intent or scope",
+	} {
+		if !strings.Contains(implement, want) {
+			t.Fatalf("the implementer prompt does not state the rule %q:\n%s", want, implement)
+		}
+	}
+	// Access is the one rule the shared choices paragraph contradicted: it
+	// named missing access as a reason to stop, and the worker has none the
+	// factory can give it. The implementer is told to leave it for a person
+	// instead, and the reviewer's own version is untouched.
+	if strings.Contains(implement, "it needs access you do not have") {
+		t.Fatalf("the implementer prompt still invites a question about access:\n%s", implement)
+	}
+	r := factoryReviewPromptItem()
+	review, err := BuildFactoryPrompt(r, *factoryNext(&r, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(review, "it needs access you do not have") {
+		t.Fatalf("the reviewer prompt lost its own access question:\n%s", review)
+	}
+	for _, unwanted := range []string{"never ask whether to ship", "as left for a person"} {
 		if strings.Contains(review, unwanted) {
 			t.Fatalf("the reviewer prompt carries the implementer's %q:\n%s", unwanted, review)
 		}

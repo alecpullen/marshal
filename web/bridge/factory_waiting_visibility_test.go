@@ -50,7 +50,7 @@ func runningReviewer(t *testing.T, s *FactoryStore, request, agentID string, now
 		t.Fatal(err)
 	}
 	w := FactoryWorker{AgentID: agentID, SessionID: "session-" + request, Role: "reviewer", SpawnEffectID: created.ID + "-1"}
-	item, err := s.Update(created.ID, "shape", created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+	item, err := s.Update(created.ID, "shape-"+created.ID, created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
 		dst.State = "reviewing"
 		dst.ApprovedAt = now
 		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
@@ -253,4 +253,159 @@ func reflectDeepJSONEqual(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
+}
+
+// TestStatusCarriesTheWorkersRequest: the item's derived status is what an item
+// page reads, so the request a worker is parked on travels with it — what it
+// asks, which agent and role hold it, and the session and id an answer names —
+// and it is gone from the next read once the request is answered.
+func TestStatusCarriesTheWorkersRequest(t *testing.T) {
+	s := openVisibilityStore(t)
+	now := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	item := runningReviewer(t, s, "reviewer", "agent-reviewer", now)
+	c.admitAfterRecovery()
+	api := &factoryAPI{store: s, controller: c}
+
+	if got := api.Statuses(t.Context()).Statuses[item.ID].Asks; len(got) != 0 {
+		t.Fatalf("nothing is pending and the status carries %+v", got)
+	}
+
+	pending := true
+	c.SetWorkerAsk(func(agentID string) (FactoryWorkerAsk, bool) {
+		if agentID != "agent-reviewer" || !pending {
+			return FactoryWorkerAsk{}, false
+		}
+		return FactoryWorkerAsk{
+			Kind:      contract.PendingApproval,
+			SessionID: "session-reviewer",
+			RequestID: "subagent-model-consent",
+			Text:      "Subagent will use glm-5.3-flash @ ollama-cloud. Approve?",
+			Since:     now.Add(-time.Hour),
+		}, true
+	})
+
+	got := api.Statuses(t.Context()).Statuses[item.ID]
+	if got.WaitingOn != contract.FactoryWaitingPerson || len(got.Asks) != 1 {
+		t.Fatalf("an item whose reviewer asks is %+v, want a person wait carrying the ask", got)
+	}
+	ask := got.Asks[0]
+	if ask.AgentID != "agent-reviewer" || ask.Role != "reviewer" ||
+		ask.SessionID != "session-reviewer" || ask.RequestID != "subagent-model-consent" ||
+		ask.Kind != contract.PendingApproval {
+		t.Fatalf("the status's ask does not identify the request: %+v", ask)
+	}
+	if !strings.Contains(ask.Text, "glm-5.3-flash") {
+		t.Fatalf("the ask lost what it asks: %q", ask.Text)
+	}
+
+	pending = false
+	if got := api.Statuses(t.Context()).Statuses[item.ID]; len(got.Asks) != 0 {
+		t.Fatalf("the request was answered and the status still carries %+v", got.Asks)
+	}
+}
+
+// TestStatusCarriesEveryParkedWorkerNewestFirst: an implementer and a reviewer
+// can both be live on one item and both be parked, so the status carries a
+// request for each, newest worker first, and leaves out a worker that is parked
+// or retired and therefore holds no runtime.
+func TestStatusCarriesEveryParkedWorkerNewestFirst(t *testing.T) {
+	s := openVisibilityStore(t)
+	now := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	pending := map[string]FactoryWorkerAsk{
+		"agent-implementer": {Kind: contract.PendingQuestion, SessionID: "session-implementer", RequestID: "q-1", Text: "Which branch?"},
+		"agent-reviewer":    {Kind: contract.PendingApproval, SessionID: "session-reviewer", RequestID: "tc-9", Text: "Approve the subagent?"},
+		"agent-parked":      {Kind: contract.PendingApproval, SessionID: "session-parked", RequestID: "tc-9", Text: "Parked"},
+	}
+	c.SetWorkerAsk(func(agentID string) (FactoryWorkerAsk, bool) {
+		ask, ok := pending[agentID]
+		return ask, ok
+	})
+	item := FactoryItem{
+		ID: "item-1",
+		Workers: []FactoryWorker{
+			{AgentID: "agent-implementer", Role: "implementer", SessionID: "session-implementer"},
+			{AgentID: "agent-reviewer", Role: "reviewer", SessionID: "session-reviewer"},
+			{AgentID: "agent-parked", Role: "reviewer", SessionID: "session-parked", Parked: true},
+		},
+	}
+
+	asks := c.factoryWorkersAsking(item)
+	if len(asks) != 2 {
+		t.Fatalf("two live workers are parked and the status names %d asks: %+v", len(asks), asks)
+	}
+	if asks[0].AgentID != "agent-reviewer" || asks[0].Role != "reviewer" {
+		t.Fatalf("asks are not newest worker first: %+v", asks)
+	}
+	if asks[1].AgentID != "agent-implementer" || asks[1].Kind != contract.PendingQuestion {
+		t.Fatalf("the implementer's question was lost or reordered: %+v", asks[1])
+	}
+}
+
+// TestStatusWithAHeldDecisionCarriesNoWorkerAsk: a worker's request is carried
+// only while the item holds no decision of its own. With one, the decision is
+// what the item waits on and what the page answers, so the request is not also
+// offered beside it.
+func TestStatusWithAHeldDecisionCarriesNoWorkerAsk(t *testing.T) {
+	s := openVisibilityStore(t)
+	now := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	item := runningReviewer(t, s, "reviewer", "agent-reviewer", now)
+	item, err := s.Update(item.ID, "decision", item.Version, json.RawMessage(`{"decision":true}`), func(dst *FactoryItem) error {
+		dst.Decision = &FactoryDecision{ID: "decision-1", Kind: "question", Question: "Which scope?", Reason: "the plan names two"}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.admitAfterRecovery()
+	api := &factoryAPI{store: s, controller: c}
+	c.SetWorkerAsk(func(agentID string) (FactoryWorkerAsk, bool) {
+		return FactoryWorkerAsk{Kind: contract.PendingApproval, SessionID: "session-reviewer", RequestID: "tc-9", Text: "Approve?"}, true
+	})
+
+	if got := api.Statuses(t.Context()).Statuses[item.ID]; len(got.Asks) != 0 {
+		t.Fatalf("an item holding its own decision also carries a worker ask: %+v", got.Asks)
+	}
+}
+
+// TestWorkerAskQuestionsReadsTheAgentsOptions: a question's own options travel
+// with the request so a card offers the choice the agent framed, in both shapes
+// an option may take, rather than a free-text box for a choice it already
+// named.
+func TestWorkerAskQuestionsReadsTheAgentsOptions(t *testing.T) {
+	req := contract.PendingRequest{
+		Kind: contract.PendingQuestion,
+		Params: json.RawMessage(`{"questions":[{"question":"Which branch?","multi":true,` +
+			`"options":[{"label":"release/next","description":"The release branch"},"main"]}]}`),
+	}
+
+	questions := factoryWorkerAskQuestions(req)
+	if len(questions) != 1 {
+		t.Fatalf("one question was sent and %d were read: %+v", len(questions), questions)
+	}
+	question := questions[0]
+	if question.Text != "Which branch?" || !question.Multi {
+		t.Fatalf("the question lost its words or its multi flag: %+v", question)
+	}
+	if len(question.Options) != 2 {
+		t.Fatalf("the question lost its options: %+v", question.Options)
+	}
+	first, second := question.Options[0], question.Options[1]
+	if first.Label != "release/next" || first.Value != "release/next" || first.Description != "The release branch" {
+		t.Fatalf("an object option was misread: %+v", first)
+	}
+	if second.Label != "main" || second.Value != "main" || second.Description != "" {
+		t.Fatalf("a bare-string option was misread: %+v", second)
+	}
+
+	// An approval asks no questions, and an unreadable payload degrades to the
+	// agent's words rather than failing the queue.
+	if got := factoryWorkerAskQuestions(contract.PendingRequest{Kind: contract.PendingApproval, Params: req.Params}); got != nil {
+		t.Fatalf("an approval carried questions: %+v", got)
+	}
+	if got := factoryWorkerAskQuestions(contract.PendingRequest{Kind: contract.PendingQuestion, Params: json.RawMessage(`{`)}); got != nil {
+		t.Fatalf("an unreadable payload carried questions: %+v", got)
+	}
 }

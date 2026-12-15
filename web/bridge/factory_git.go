@@ -598,6 +598,55 @@ func (g *factoryGit) descends(ctx context.Context, dir, expectedRemote, head str
 // read as an option or a revision expression.
 var factoryCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
 
+// ConfirmsConflict reports whether git's own trial merge of head into base
+// conflicts, computed in the repository's mirror.
+//
+// It is the question a Gitea-like forge cannot answer for itself: its mergeable
+// is a boolean that reads false both for a conflict and for a value the server
+// has not computed (design F4). The answer is git's, and it changes nothing: a
+// merge tree is written into the object database and no working tree is
+// touched, so a confirmation never disturbs a worker's checkout.
+//
+// Every way this can fail answers "not confirmed", which is the safe direction:
+// the factory waits on an unconfirmed conflict, and waiting costs a round while
+// a wrong conflict costs a repair of a branch that was fine.
+func (g *factoryGit) ConfirmsConflict(ctx context.Context, item FactoryItem, head, base string) (bool, error) {
+	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil {
+		return false, fmt.Errorf("factory: git unavailable")
+	}
+	if !factoryCommitPattern.MatchString(head) || !factoryCommitPattern.MatchString(base) {
+		return false, fmt.Errorf("factory: a trial merge needs two full commits")
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return false, ErrUnknownRepo
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return false, err
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return false, err
+	}
+	for _, sha := range []string{base, head} {
+		if _, err := g.git(ctx, mirror, "cat-file", "-e", sha+"^{commit}"); err != nil {
+			return false, fmt.Errorf("factory: %s is not in the checkout", factorySeedShortSHA(sha))
+		}
+	}
+	if _, err := g.fleet.git.runCtx(ctx, mirror, Credential{}, "merge-tree", "--write-tree", base, head); err != nil {
+		// merge-tree exits 1 when its merge has conflicts, which is the answer
+		// being asked for; anything else is git failing, which proves nothing
+		// about the pull request.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
+
 // factoryBaseProof is what the bridge's git could say about whether one commit
 // descends from another.
 type factoryBaseProof int
@@ -813,6 +862,55 @@ func (g *factoryGit) MergeTarget(ctx context.Context, item FactoryItem, worker F
 		return "", "", nil, fmt.Errorf("factory: update did not produce a clean merge")
 	}
 	return newHead, tree, nil, nil
+}
+
+// UndoTargetMerge puts the checkout back at head after MergeTarget made a merge
+// the factory will not push, so nothing is left behind: every later step reads
+// the checkout at the published head, and a merge left in it would make the next
+// update refuse (factory_merge_target.go).
+func (g *factoryGit) UndoTargetMerge(ctx context.Context, item FactoryItem, worker FactoryWorker, head string) error {
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return err
+	}
+	if worker.Role != "implementer" {
+		return fmt.Errorf("factory: only implementer can update")
+	}
+	if head == "" {
+		return fmt.Errorf("factory: an undone update needs the published head")
+	}
+	if _, err := g.git(ctx, a.Project, factoryGitArgs("reset", "--hard", head)...); err != nil {
+		return err
+	}
+	// reset --hard keeps untracked files, and a check may well leave some — a
+	// coverage file, a log, a build cache it wrote beside the tree. The checkout
+	// was clean before the merge, so anything untracked now is the merge's or the
+	// check's own, and removing it is what restores the tree exactly. -x is left
+	// off, so an ignored file the merge never looked at is not deleted either.
+	if _, err := g.git(ctx, a.Project, factoryGitArgs("clean", "-fd")...); err != nil {
+		return err
+	}
+	got, _, branch, dirty, err := g.state(ctx, a.Project)
+	if err != nil {
+		return err
+	}
+	if branch == item.Branch && !dirty && got == head {
+		return nil
+	}
+	// Say what is actually wrong: reporting a dirty tree as "did not leave the
+	// checkout at the published head" misstated the one thing that had worked and
+	// buried the check's own failure under it.
+	var wrong []string
+	if got != head {
+		wrong = append(wrong, fmt.Sprintf("the head is %s, not the published head %s", factorySeedShortSHA(got), factorySeedShortSHA(head)))
+	}
+	if branch != item.Branch {
+		wrong = append(wrong, fmt.Sprintf("the branch is %q, not %q", branch, item.Branch))
+	}
+	if dirty {
+		wrong = append(wrong, "the tree is still dirty")
+	}
+	return fmt.Errorf("factory: the update was not undone: %s", strings.Join(wrong, "; "))
 }
 
 // factoryPathList splits git's NUL-separated path output into whole paths. A

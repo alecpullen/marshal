@@ -114,6 +114,25 @@ func (f *restartEffects) awaitKinds(t *testing.T, n int) []string {
 	}
 }
 
+// awaitTail waits until the effects the adapter last ran are want, in order, and
+// returns the whole run; nil means it never got there. A step is dispatched from
+// its own goroutine, so what a test has seen at any instant is a prefix of the
+// run: a step that follows a park may be one poll behind it.
+func (f *restartEffects) awaitTail(t *testing.T, want ...string) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kinds := f.kinds()
+		if len(kinds) >= len(want) && strings.Join(kinds[len(kinds)-len(want):], ",") == strings.Join(want, ",") {
+			return kinds
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // awaitEffect waits until Execute has run an effect of the named kind, and
 // returns everything it has run.
 //
@@ -415,8 +434,14 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			// turn is not fixed. Waiting for the turn is what lets the
 			// adapter's record of it be the thing this test reads.
 			kinds := f.awaitEffect(t, "implement")
-			if len(kinds) < 2 || kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
-				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
+			// The expected run is the whole sequence, so comparing it still
+			// says whether the park happened before the resume.
+			want := []string{"resume", "implement"}
+			if !parked {
+				want = []string{"park", "resume", "implement"}
+			}
+			if strings.Join(kinds, ",") != strings.Join(want, ",") {
+				t.Fatalf("ran %v, want exactly %s", kinds, strings.Join(want, ","))
 			}
 		})
 	}

@@ -158,6 +158,13 @@ type Registry struct {
 	// in progress for it (fast restart, R2 decision 1). Guarded by mu.
 	restoring    map[string]bool
 	restoreUntil time.Time
+	// restoreAny parks an ask for any session while a runtime that cannot name
+	// its sessions reattaches. A project child's sessions belong to whichever
+	// client attaches, so the child knows no ids to hand beginRestore; its
+	// agent still re-sends a held ask the moment its socket attaches, naming a
+	// session this registry has not tracked yet. Bounded by restoreUntil like
+	// restoring (fast restart, R2 decision 1). Guarded by mu.
+	restoreAny bool
 	// followWarned holds the sessions an agent's missing session/follow was
 	// logged for, so an older agent is reported once rather than at every
 	// spawn and restore (P5 F5, plan 4c). Guarded by mu.
@@ -296,7 +303,32 @@ func (r *Registry) LoadRouted(ctx context.Context, cwd AgentPath, id string, rou
 		return err
 	}
 	r.track(id, cwd)
+	r.pickupTurnAfterLoad(id)
 	return nil
+}
+
+// pickupTurnAfterLoad adopts a turn the agent kept running for a session a
+// client has just loaded on a reattached runtime (fast restart, R2 decision 4).
+// A project child's sessions are named by whoever attaches, so this is the
+// first moment the bridge can ask what the agent is doing for one of them. A
+// restore that already owns the pickup (restoreSession's beginRestore) skips
+// it, so the turn is reported once.
+func (r *Registry) pickupTurnAfterLoad(id string) {
+	if !r.child.SocketReattached() {
+		return
+	}
+	r.mu.Lock()
+	restoring := r.restoring[id]
+	r.mu.Unlock()
+	if restoring {
+		return
+	}
+	// The read runs on a lifetime of its own: an attach must not wait on it.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), restorePickupWait)
+		defer cancel()
+		r.resumeTurn(ctx, id)
+	}()
 }
 
 // LoadFleet is Load for a fleet agent's session: session/load without the
@@ -312,6 +344,7 @@ func (r *Registry) LoadFleetRouted(ctx context.Context, cwd AgentPath, id string
 		return err
 	}
 	r.TrackFleet(id, cwd)
+	r.pickupTurnAfterLoad(id)
 	return nil
 }
 
@@ -1403,14 +1436,40 @@ func (r *Registry) sessionTakesAsks(id string) bool {
 func (r *Registry) sessionParksAsk(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.restoring[id] && time.Now().Before(r.restoreUntil) {
-		return true
+	if time.Now().Before(r.restoreUntil) {
+		if r.restoreAny {
+			return true
+		}
+		if r.restoring[id] {
+			return true
+		}
 	}
 	if !r.reattaching {
 		return false
 	}
 	_, ok := r.sessions[id]
 	return ok
+}
+
+// beginAnyRestore opens the parking window for a runtime that cannot name the
+// sessions its agent will re-ask about: a project child serves whichever client
+// attaches, so it has no ids to hand beginRestore. The window is bounded by the
+// same restoreUntil, and endAnyRestore closes it early when the generation
+// turned out not to be a reattach at all (fast restart, R2 decision 1).
+func (r *Registry) beginAnyRestore() {
+	r.mu.Lock()
+	r.restoreAny = true
+	if until := time.Now().Add(restoreWindow); until.After(r.restoreUntil) {
+		r.restoreUntil = until
+	}
+	r.mu.Unlock()
+}
+
+// endAnyRestore closes the window beginAnyRestore opened.
+func (r *Registry) endAnyRestore() {
+	r.mu.Lock()
+	r.restoreAny = false
+	r.mu.Unlock()
 }
 
 // beginRestore opens the window in which the asks a runtime's agent re-sends
@@ -1600,12 +1659,14 @@ func (r *Registry) drainSession(id string) {
 // tracked session, mark in-flight turns interrupted, and emit
 // bridge_restarted.
 func (r *Registry) resumeAll() {
-	r.clearPending()
-	r.clearRevisionReceipts()
 	// An ask the agent held across the hangup is re-sent as soon as the new
 	// connection attaches, which is before the session is known to be running
 	// a turn again. Parking it rather than denying it is what makes the
 	// approval outlive the reconnect (fast restart, R2 decision 1).
+	//
+	// The window opens before clearPending: OnRestart runs once the connection
+	// is already live, so a re-ask can land in between, and clearing first
+	// would deny the very ask this path exists to keep.
 	r.mu.Lock()
 	r.reattaching = true
 	r.mu.Unlock()
@@ -1614,6 +1675,8 @@ func (r *Registry) resumeAll() {
 		r.reattaching = false
 		r.mu.Unlock()
 	}()
+	r.clearPending()
+	r.clearRevisionReceipts()
 
 	r.mu.Lock()
 	ids := make([]string, 0, len(r.sessions))

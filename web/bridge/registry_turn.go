@@ -77,6 +77,14 @@ func (r *Registry) resumeTurns(ctx context.Context) {
 	}
 }
 
+// confirmTurnWait spaces the confirming read's retries.
+var confirmTurnWait = 50 * time.Millisecond
+
+// confirmTurnRetries bounds the confirming read. A read that keeps failing
+// proves nothing either way, so the adoption stays in place rather than being
+// cleared on a transient error; the retries are what close that window.
+var confirmTurnRetries = 4
+
 // resumeTurn is resumeTurns for one session: it asks what the agent is running
 // and adopts an answer. It is also the restore path's pickup, where the session
 // is tracked by session/load rather than by a restart's resume.
@@ -90,16 +98,48 @@ func (r *Registry) resumeTurn(ctx context.Context, id string) {
 	// then arrives while the session is not busy yet, and is dropped as an end
 	// for a turn nothing was counting. Reading again closes that window — a
 	// session marked busy for a turn that is already over would never clear.
-	if again, err := r.Turn(ctx, id); err == nil && again.Running == nil {
+	//
+	// The confirming read is retried, because a failed one leaves the adoption
+	// standing with no end update coming, which is the same stuck busy the read
+	// exists to prevent. Only a successful read that reports no running turn
+	// clears it.
+	again, confirmed := r.confirmTurn(ctx, id)
+	if confirmed && again.Running == nil {
 		r.endAdoptedTurn(id)
 		return
 	}
+	// Name the confirming read's turn when it saw one: between the two reads a
+	// turn can end and another begin, and the second read is the one that says
+	// what is running now.
+	resumed := state.Running
+	if confirmed && again.Running != nil {
+		resumed = again.Running
+	}
 	r.emitEvent(id, map[string]any{
 		"type":      "turn_resumed",
-		"turnId":    state.Running.TurnID,
-		"startedAt": state.Running.StartedAt,
-		"held":      state.Running.Held,
+		"turnId":    resumed.TurnID,
+		"startedAt": resumed.StartedAt,
+		"held":      resumed.Held,
 	})
+}
+
+// confirmTurn is resumeTurn's second read, retried while it fails. It reports
+// whether any attempt succeeded.
+func (r *Registry) confirmTurn(ctx context.Context, id string) (TurnState, bool) {
+	for attempt := 0; attempt < confirmTurnRetries; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return TurnState{}, false
+			case <-time.After(confirmTurnWait):
+			}
+		}
+		again, err := r.Turn(ctx, id)
+		if err == nil {
+			return again, true
+		}
+	}
+	return TurnState{}, false
 }
 
 // endAdoptedTurn clears a turn adoption that the agent no longer reports as

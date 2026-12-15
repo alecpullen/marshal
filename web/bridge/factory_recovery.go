@@ -573,13 +573,18 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 		c.mu.Unlock()
 		return item, false
 	}
+	collectCtx, cancel := context.WithCancel(context.Background())
+	c.collectCancels[e.ID] = cancel
 	c.active.Add(1)
 	c.mu.Unlock()
 	go func() {
 		defer c.active.Done()
+		defer func() { c.mu.Lock(); delete(c.collectCancels, e.ID); c.mu.Unlock(); cancel() }()
 		// The turn outlives the recovery pass, so the read runs on a lifetime of
-		// its own rather than the pass's.
-		out, err := fx.workers.Collect(context.Background(), item, e)
+		// its own rather than the pass's — but not one no shutdown can close:
+		// Quiesce cancels it, Collect reports the cancellation, and the effect
+		// stays dispatched for the next boot to collect.
+		out, err := fx.workers.Collect(collectCtx, item, e)
 		c.applyCollected(item, e, out, err)
 	}()
 	return item, true

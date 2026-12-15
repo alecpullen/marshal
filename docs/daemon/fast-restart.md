@@ -10,18 +10,20 @@ work the old one started, instead of waiting for all of it to finish.
 | Plan | Milestone | Needs | Status |
 | --- | --- | --- | --- |
 | 1. Agents outlive the daemon process | A host agent or project child keeps running across a daemon re-exec, and the new daemon reconnects to it. | — | **done** (R1) |
-| 2. A turn and its asks survive a reconnect | A turn running when its connection closes keeps its pending approvals and questions, and the next connection collects its outcome. | 1 | planned |
+| 2. A turn and its asks survive a reconnect | A turn running when its connection closes keeps its pending approvals and questions, and the next connection collects its outcome. | 1 | **done** (R2) |
 | 3. Hand-over activation | A deploy whose pair can hand over waits only for the bridge's own short work, then re-executes with the agents still running. | 1, 2 | planned |
 | 4. Children roll onto a new agent build | An agent on an old `marshal` moves to the new one at its own next quiet moment. Nothing else is held. | 3 | planned |
 | 5. Yield at a safe point | On request, a factory worker turn stops after its current tool call and continues on the new build, with no round spent. | 2 | planned |
 | 6. The factory keeps moving, and a newer build takes over | Read-only factory work continues during a drain, and a newer staged build replaces a waiting one without a second drain. | — (not beside 3) | planned |
 | 7. The Floor shows a restart | The Floor says what a restart waits on and for how long, and offers *Pause running work now*. | 3, 5, 6 | planned |
 
-Plan 1 is implemented; the section that describes it is
-[R1](#r1-host-agents-serve-their-control-channel-on-a-socket) below, and
+Plans 1 and 2 are implemented; the sections that describe them are
+[R1](#r1-host-agents-serve-their-control-channel-on-a-socket) and
+[R2](#r2-a-turn-and-its-asks-survive-a-reconnect) below, and
 [`durable-restart-drain.md`](durable-restart-drain.md) (*Agents that outlive
-the daemon process*) documents how it behaves in the running daemon. The rest
-of this document is design, not shipped behaviour.
+the daemon process*, *Work that gets to finish*) documents how they behave in
+the running daemon. The rest of this document is design, not shipped
+behaviour.
 
 ## The problem
 

@@ -383,6 +383,10 @@ func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect F
 		return result, fmt.Errorf("factory: the recorded turn is no longer the session's")
 	}
 	result.StopReason = state.Last.StopReason
+	// Unlike Execute, an absent stop reason is accepted here: a collected turn
+	// reads its reason from session/turn, whose last.stopReason is omitempty,
+	// so the wire may legitimately carry none for a turn that ended normally.
+	// A reason that is present and is not end_turn still fails the step.
 	if result.StopReason != "" && result.StopReason != "end_turn" {
 		return result, fmt.Errorf("%w: worker turn ended with %q", ErrFactoryWorkerFailed, result.StopReason)
 	}
@@ -422,7 +426,7 @@ func (w *factoryWorkers) waitForTurnEnd(ctx context.Context, rt *agentRuntime, s
 // factoryTurnCollectPoll is how often a collected turn asks whether it is still
 // running. The turn outlives a daemon restart, so this watches for minutes, not
 // milliseconds; it is a var so a test can shorten it.
-var factoryTurnCollectPoll = 100 * time.Millisecond
+var factoryTurnCollectPoll = 500 * time.Millisecond
 
 func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect FactoryEffect) (result FactoryOutcome, err error) {
 	result = FactoryOutcome{EffectID: effect.ID}

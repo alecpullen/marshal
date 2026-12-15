@@ -2538,6 +2538,12 @@ type FactoryController struct {
 	closing     bool
 	active      sync.WaitGroup
 	execCancels map[string]context.CancelFunc
+	// collectCancels holds the lifetime of each collection a recovery pass
+	// handed to a background goroutine (fast restart, R2 decision 6). Quiesce
+	// cancels it with execCancels: a collected turn still running must not hold
+	// a graceful shutdown open for its length. The effect stays dispatched, so
+	// the next boot collects it again.
+	collectCancels map[string]context.CancelFunc
 	// Tests may pause after durable dispatch and before execution admission.
 	beforeExecute func()
 	// Tests may pause an admitted goroutine before its adapter call.
@@ -2605,7 +2611,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	// that waits, a retarget, a resume after waiting) take theirs from here.
 	clock := now
 	now = func() time.Time { return clock().UTC() }
-	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, diskSpace: defaultDiskSpace()}
+	return &FactoryController{store: store, effects: effects, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, diskSpace: defaultDiskSpace()}
 }
 
 // SetPullRecorder installs the recorder the controller calls when it first
@@ -2794,6 +2800,13 @@ func (c *FactoryController) Quiesce() error {
 	c.mu.Lock()
 	c.closing = true
 	for _, cancel := range c.execCancels {
+		cancel()
+	}
+	// A collection waits on a turn the agent is still running. Cancelling it
+	// closes the wait rather than making the shutdown wait out the turn; the
+	// effect stays dispatched, so the next boot collects it again (fast
+	// restart, R2 decision 6).
+	for _, cancel := range c.collectCancels {
 		cancel()
 	}
 	c.mu.Unlock()

@@ -108,15 +108,3 @@ func (l *turnLedger) cancel(sessionID string) bool {
 	r.cancel()
 	return true
 }
-
-// dropIfRunning clears the running entry for sessionID when it is still the
-// turn named turnID. A turn that never reached its finish path — a refused
-// admission, a runtime that ended underneath it — must not be left looking
-// alive in the read a reconnecting client makes.
-func (l *turnLedger) dropIfRunning(sessionID, turnID string) {
-	l.mu.Lock()
-	if r, ok := l.running[sessionID]; ok && r.id == turnID {
-		delete(l.running, sessionID)
-	}
-	l.mu.Unlock()
-}

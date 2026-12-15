@@ -377,10 +377,22 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 		}
 		f.installClassifier(child, reg, f.agentForSession)
 		pc.ready, pc.version = false, ""
+		// A reattached agent re-sends the approval or question it held the
+		// moment its socket attaches, before any client has loaded a session —
+		// and a project child serves whichever client attaches, so it has no
+		// session ids to hand beginRestore. The window therefore parks an ask
+		// for any session, bounded by restoreWindow (fast restart, R2 decision
+		// 1). A generation that started fresh has nothing to park, so its
+		// window closes as soon as Start says which happened.
+		pc.reg.beginAnyRestore()
 		if err := child.Start(); err != nil {
+			pc.reg.endAnyRestore()
 			pc.child = nil
 			return nil, fmt.Errorf("bridge: start project child for %s: %w (stderr: %s)",
 				pc.root, err, child.StderrLog())
+		}
+		if !child.SocketReattached() {
+			pc.reg.endAnyRestore()
 		}
 		// The process exists now: its generation is what the coordinator binds,
 		// so an acknowledgement the previous process gave is never carried into

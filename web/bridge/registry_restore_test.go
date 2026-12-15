@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -157,5 +158,95 @@ func TestTurnEndInsideThePickupIsNotCountedRunning(t *testing.T) {
 
 	if info, _ := r.Sessions()["s-1"]; info.Busy {
 		t.Fatalf("session left busy for a turn that already ended: %+v", info)
+	}
+}
+
+// TestResumeTurnRetriesTheConfirmingRead: a confirming read that fails proves
+// nothing either way, so it is retried rather than leaving the adoption
+// standing with no end update coming — the same stuck busy the read exists to
+// prevent (fast restart, R2 decision 4).
+func TestResumeTurnRetriesTheConfirmingRead(t *testing.T) {
+	r, tr := restoreRegistry(t, map[string]json.RawMessage{
+		"session/turn": json.RawMessage(`{"running":{"turnId":"turn-9"}}`),
+	})
+	calls := 0
+	tr.onRequest = func(method string) error {
+		if method != "session/turn" {
+			return nil
+		}
+		calls++
+		switch calls {
+		case 2:
+			// The first confirming read fails: a transient read, not an answer.
+			return errors.New("transport closed")
+		case 3:
+			// The retry answers, and by then the turn had ended.
+			tr.mu.Lock()
+			tr.results["session/turn"] = json.RawMessage(`{"last":{"turnId":"turn-9","stopReason":"end_turn"}}`)
+			tr.mu.Unlock()
+		}
+		return nil
+	}
+	r.track("s-1", AgentPath("/tmp/work"))
+	r.resumeTurn(context.Background(), "s-1")
+
+	if info, _ := r.Sessions()["s-1"]; info.Busy {
+		t.Fatalf("session left busy after a failed confirming read and an idle retry: %+v", info)
+	}
+	if calls < 3 {
+		t.Fatalf("session/turn was read %d times, want the confirming read retried", calls)
+	}
+}
+
+// TestAnyRestoreWindowParksAnAskForAnUntrackedSession covers the project-child
+// reattach: a child serves whichever client attaches, so it cannot name its
+// sessions in advance, yet its agent re-sends a held ask before any of them is
+// loaded. The window parks that ask instead of denying it, and closing the
+// window restores the old refusal (fast restart, R2 decision 1).
+func TestAnyRestoreWindowParksAnAskForAnUntrackedSession(t *testing.T) {
+	r, _ := restoreRegistry(t, nil)
+	r.beginAnyRestore()
+
+	res := make(chan any, 1)
+	go func() {
+		out, _ := r.handleChildRequest(context.Background(), "session/request_permission",
+			json.RawMessage(`{"sessionId":"s-project","toolCallId":"tc-project","toolName":"shell"}`))
+		res <- out
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for r.Pending("s-project") != "approval" {
+		if time.Now().After(deadline) {
+			t.Fatal("the ask for a not-yet-loaded project-child session was denied instead of parked")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case got := <-res:
+		t.Fatalf("the ask settled as %+v, want it parked until answered", got)
+	default:
+	}
+	if err := r.ResolvePermission("", "tc-project", Decision{Approved: true}); err != nil {
+		t.Fatalf("ResolvePermission: %v", err)
+	}
+	select {
+	case got := <-res:
+		m, _ := got.(map[string]any)
+		if m["approved"] != true {
+			t.Fatalf("the parked ask answered %+v, want approved", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the parked ask was never settled")
+	}
+
+	// Window closed: an ask for a session this registry does not follow is
+	// refused again, as it was before the project-child path had a window.
+	r.endAnyRestore()
+	out, err := r.handleChildRequest(context.Background(), "session/request_permission",
+		json.RawMessage(`{"sessionId":"s-other","toolCallId":"tc-other"}`))
+	if err != nil {
+		t.Fatalf("handleChildRequest after the window closed: %v", err)
+	}
+	if m, _ := out.(map[string]any); m["approved"] == true {
+		t.Fatalf("ask for an untracked session answered %+v after the window closed, want denied", out)
 	}
 }

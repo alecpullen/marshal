@@ -1,0 +1,40 @@
+╭─ Floor ─────────────────────────────────────────────────────────────────────────── Programme─╮╭─ Item ───────────────────────────────────╮
+│ The queue spec (2)                                                                           ││ Merge the queue view                     │
+│ Draft the queue view         ▰▱▱▱▱ Ship the plan?                          3h ⏎ Review plans ││                                          │
+│ Build the queue view         ▰▱▱▱▱ Waits for draft the queue view          2h                ││ now       Ready to merge                 │
+│ Other work items (4)                                                                         ││                                          │
+│ Land the queue view          ▰▰▱▱▱ Implementing                        1h 30m                ││                                          │
+│ Wait on CI                   ▰▰▰▱▱ Waiting for checks to start            20m                ││                                          │
+│ Merge the queue view         ▰▰▰▰▰ Ready to merge                         45m ⏎ Complete     ││                                          │
+│ Ship the queue view          ▰▰▰▰▰ Merged and completed                 18:13                ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+│                                                                                              ││                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────╯
+local ●  1 need you · 1 waiting on checks · 1 running · 1 queued  j/k move  g Programme  F agents  ⏎ open                       ?help q quit

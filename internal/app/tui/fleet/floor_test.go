@@ -20,14 +20,14 @@ const floorCasesDir = "../../../../testdata/floor-groups"
 // floorCase is one shared case file: the orders, the bridge's statuses and the
 // clock, and the groups the rules must answer.
 type floorCase struct {
-	Name     string                       `json:"name"`
-	Host     string                       `json:"host"`
-	Now      time.Time                    `json:"now"`
-	Grouping string                       `json:"grouping"`
-	Base     map[string]any               `json:"base"`
-	Orders   []floorCaseOrder             `json:"orders"`
-	Statuses map[string]json.RawMessage   `json:"statuses"`
-	Groups   []floorCaseGroup             `json:"groups"`
+	Name     string                     `json:"name"`
+	Host     string                     `json:"host"`
+	Now      time.Time                  `json:"now"`
+	Grouping string                     `json:"grouping"`
+	Base     map[string]any             `json:"base"`
+	Orders   []floorCaseOrder           `json:"orders"`
+	Statuses map[string]json.RawMessage `json:"statuses"`
+	Groups   []floorCaseGroup           `json:"groups"`
 }
 
 // floorCaseOrder is one order of a case: the item, shallow-merged over the
@@ -43,11 +43,11 @@ type floorCaseOrder struct {
 // floorCaseGroup is one expected group: its key and title, its rows in order,
 // and a programme's two lines.
 type floorCaseGroup struct {
-	Key         string          `json:"key"`
-	Title       string          `json:"title"`
-	BlockerLine *string         `json:"blockerLine"`
-	MergedLine  *string         `json:"mergedLine"`
-	Rows        []floorCaseRow  `json:"rows"`
+	Key         string         `json:"key"`
+	Title       string         `json:"title"`
+	BlockerLine *string        `json:"blockerLine"`
+	MergedLine  *string        `json:"mergedLine"`
+	Rows        []floorCaseRow `json:"rows"`
 }
 
 // floorCaseRow is one expected row: the item, and the lines the case checks.

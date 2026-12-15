@@ -2,7 +2,8 @@
 
 Design, 12 December 2026. C1's **behaviour is implemented** (`ci-speed-1`,
 13 December 2026) and its effect on real pull requests is **not yet measured**;
-C2–C4 are not started.
+C2 is **done** — measured on a 4-vCPU emulation of the runner, accepted as such,
+with the hosted measurement after merge; C3–C4 are not started.
 
 Task 5 of plan 1 — the three proof pull requests — is waived by the operator's
 decision of 13 December 2026: nothing is pushed to open them. The timings are
@@ -17,7 +18,7 @@ effect* section below when they land.
 | Plan | Milestone | Needs |
 | --- | --- | --- |
 | [1. Check what a change can affect](../marshal-factory/ea19cd7f3a0db1f7ad81d898a6ce7d1b/plan.md) | A pull request runs the Go packages and app work its diff can affect, and every required check still reports. | — |
-| 2. Go packages in parallel | The Go job runs packages in parallel, after measuring that it does not bring back flakes. | — (not beside 1) |
+| [2. Go packages in parallel](../marshal-factory/6e82b0c1ad9d9780308bd4bb9d38198b/plan.md) | The Go job runs packages in parallel, after measuring that it does not bring back flakes. | — (not beside 1) |
 | 3. Review while CI runs | The factory starts the reviewer when it pushes, not when CI finishes. | — |
 | 4. Check before pushing | The factory runs a project's own quick check on the host before it pushes, and sends a failure straight back to the implementer. | — (not beside 3) |
 
@@ -113,9 +114,11 @@ The factory adds its own serial waits on top:
   merge base of the pull request's base branch and its head, which the Go job
   hands to `scripts/test.sh changed --base`.
 - The jobs are wired as the decisions say: the Go job runs the whole suite on
-  `all`, the selected packages otherwise, and `go vet ./...` either way; the
-  app job and the remote operator job run their steps only for `app`, and each
-  otherwise runs one step that says why and passes.
+  `all`, the selected packages otherwise (both through `scripts/test.sh`'s two
+  phases, so the packages go four at a time and the serial group alone after
+  them), and `go vet ./...` either way; the app job and the remote operator job
+  run their steps only for `app`, and each otherwise runs one step that says
+  why and passes.
 - `docs/testing-ci-audit.md` records the selection rules. The effect is
   **not yet measured**: task 5 of the plan would have observed three pull
   requests (a docs-only change, a Go-only change and an app change, with each
@@ -124,7 +127,40 @@ The factory adds its own serial waits on top:
   merges are the measurement, and their numbers belong in the audit document
   and in *Expected effect* below.
 
-### C2. Go packages in parallel — not started
+### C2. Go packages in parallel — done, measured on an emulation of the runner
+
+**Done. Measured on an emulation of the runner, accepted as such, with the
+hosted run after merge.** The Go job runs its packages through
+`scripts/test.sh` in two phases — `go test -p=4` over every package, then
+`-p=1` over the serial group `scripts/test.sh` names — for the whole suite on
+`main` (`full`) and for a pull request's affected packages (`changed`), so
+C1's selection and this parallelism compose. Twelve tests failed only under
+parallel load. Ten were the test's own setup and were fixed. One was a product
+race worth the name: `Prune` deleted a work tree a live spawn was cloning into,
+because its in-flight snapshot was older than its walk, and it now re-asks per
+directory. The twelfth is a pair of failures in `./test/daemon`, a real-daemon
+suite whose viewer turns are timed against a fixture provider, so that package
+is the serial group's one entry, with the reason beside it in
+`scripts/test.sh`. `web/bridge` stays parallel: isolating it would have hidden
+the prune race instead of fixing it.
+
+The first hosted run of the step found two more of the same kinds, and its
+outcomes follow the same rule. `internal/tools/native`'s tail-mode timeout
+asserted a deadline shorter than its subject's start-up and was fixed.
+`internal/app/tui`'s suspended-result test failed once and did not reproduce in
+twenty-two local runs; **it is accepted rather than serialised**, because one
+sighting does not buy an entry that spends the package's own duration on every
+run (38 s pinned locally, 192 s hosted) and may still miss a cause inside the
+package's own scheduling. A second hosted sighting reopens that decision.
+
+A limit is recorded rather than assumed away. The measurement is a 4-vCPU pin
+(`taskset -c 0-3`, `GOMAXPROCS=4`) on a larger machine, because this branch
+cannot push and so cannot run the hand-triggered twenty-run workflow this
+decision asked for. **The reviewer accepted that emulation as Decision 1's
+measurement and runs the hosted twenty-run measurement after merge**, so C2's
+"done" means "measured on the runner's shape", not "measured on the runner".
+`docs/testing-ci-audit.md` records the runs, the causes and the job times, and
+is the table the hosted run is compared against.
 
 - Measure first. Run the whole suite in parallel on a branch, many times on
   CI, and record any test that fails only in parallel.

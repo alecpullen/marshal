@@ -266,11 +266,21 @@ func TestExecRunnerPrefixModeStillStopsAtCap(t *testing.T) {
 func TestExecRunnerRetainOutputTailTimeoutStillApplies(t *testing.T) {
 	var stdout bytes.Buffer
 	runner := execRunner{}
+	// The deadline has to outlast the child's own start, because the
+	// observation below needs `printf` to have run before the kill. A login
+	// shell reaches its first command in a few milliseconds on an idle
+	// machine, but not under load: the same wrapper took p90 79ms and a worst
+	// case of 88ms with the four CPUs saturated, so a 50ms deadline fired
+	// before the command ran at all and the observer legitimately saw nothing.
+	// Two seconds keeps every part of this test's subject — the timeout still
+	// kills a 30-second sleep, the kill is still reported as a timeout, and
+	// output written before it is still forwarded — while the elapsed
+	// assertion below still proves the bound is enforced.
 	req := CommandRequest{
 		Command:          "printf 'started'; sleep 30",
 		MaxOutputBytes:   8,
 		RetainOutputTail: true,
-		Timeout:          50 * time.Millisecond,
+		Timeout:          2 * time.Second,
 		Stdout:           &stdout,
 	}
 	start := time.Now()

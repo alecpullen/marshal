@@ -8,6 +8,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/event_stream.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 
@@ -43,12 +44,18 @@ Map<String, Object?> entry(
   bool lane = false,
   String? waiting,
   List<String>? on,
+  String? priority,
+  String? effectivePriority,
+  String? inheritedFrom,
 }) => {
   'itemId': itemID,
   'rank': ?rank,
   'lane': lane,
   'waiting': ?waiting,
   'on': ?on,
+  'priority': ?priority,
+  'effectivePriority': ?effectivePriority,
+  'inheritedFrom': ?inheritedFrom,
 };
 
 /// One queue as the bridge answers it.
@@ -438,6 +445,237 @@ void main() {
       'itemId': 'item-2',
     });
   });
+
+  test('set priority sends the tier as a set_priority command', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [item(id: 'item-1', state: 'queued')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    fixture.serve('local', '/api/factory/queue', queueStatus([]));
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/factory/items/item-1/commands',
+      answered(item(id: 'item-1', state: 'queued', version: 2)),
+    );
+    final queue = QueueModel(
+      fixture.registry,
+      factory,
+      host: 'local',
+      now: fixture.clock.now,
+    );
+    addTearDown(queue.dispose);
+    await queue.refresh();
+
+    await queue.setPriority(
+      'item-1',
+      FactoryPriority.high,
+      reason: 'drop everything else',
+    );
+
+    final body = jsonDecode(
+      fixture.requests('local').firstWhere((r) => r.method == 'POST').body,
+    ) as Map<String, dynamic>;
+    expect(body['kind'], 'set_priority');
+    expect(body['queue'], {'priority': 'high'});
+    expect(body['reason'], 'drop everything else');
+    expect(body['expectedVersion'], 1);
+    expect(queue.failureOf('item-1'), isNull);
+    expect(queue.moveFailure, isNull);
+  });
+
+  test('a refused set priority is kept on the row and above it', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [item(id: 'item-1', state: 'queued')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    fixture.serve('local', '/api/factory/queue', queueStatus([]));
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/factory/items/item-1/commands',
+      const FakeReply(
+        409,
+        body:
+            '{"error":"factory conflict","reason":"item item-1 inherits urgent '
+            'priority from item-2"}',
+      ),
+    );
+    final queue = QueueModel(
+      fixture.registry,
+      factory,
+      host: 'local',
+      now: fixture.clock.now,
+    );
+    addTearDown(queue.dispose);
+    await queue.refresh();
+
+    await queue.setPriority('item-1', FactoryPriority.low);
+
+    expect(queue.failureOf('item-1'), isNotNull);
+    expect(queue.moveFailure, queue.failureOf('item-1'));
+  });
+
+  test('a batch priority move sends every item with its version', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [
+          item(id: 'item-1', version: 3, state: 'queued'),
+          item(id: 'item-2', version: 4, state: 'queued'),
+        ],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    fixture.serve('local', '/api/factory/queue', queueStatus([]));
+    fixture.servePost('local', '/api/factory/priority', {
+      'items': [
+        item(id: 'item-1', version: 5, state: 'queued').toJson(),
+        item(id: 'item-2', version: 6, state: 'queued').toJson(),
+      ],
+    });
+    final queue = QueueModel(
+      fixture.registry,
+      factory,
+      host: 'local',
+      now: fixture.clock.now,
+    );
+    addTearDown(queue.dispose);
+    await queue.refresh();
+
+    final failure = await queue.setPriorityBatch(
+      ['item-1', 'item-2'],
+      FactoryPriority.low,
+      reason: 'cleanup batch',
+    );
+
+    expect(failure, isNull);
+    final body = jsonDecode(
+      fixture.requests('local').firstWhere((r) => r.method == 'POST').body,
+    ) as Map<String, dynamic>;
+    expect(body['priority'], 'low');
+    expect(body['reason'], 'cleanup batch');
+    expect(body['requestId'], isNotEmpty);
+    expect(body['items'], [
+      {'id': 'item-1', 'expectedVersion': 3},
+      {'id': 'item-2', 'expectedVersion': 4},
+    ]);
+    // The queue is read again after the batch answered.
+    expect(
+      fixture
+          .requests('local')
+          .where((r) => r.uri == '/api/factory/queue' && r.method == 'GET'),
+      hasLength(2),
+    );
+  });
+
+  test(
+    'a refused batch priority move returns the bridge\u2019s words',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          factoryItems: [item(id: 'item-1', state: 'queued')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      await factory.refresh('local');
+      fixture.serve('local', '/api/factory/queue', queueStatus([]));
+      fixture.bridges['local']!.reply(
+        'POST',
+        '/api/factory/priority',
+        const FakeReply(
+          409,
+          body: '{"error":"factory conflict","reason":"stale version"}',
+        ),
+      );
+      final queue = QueueModel(
+        fixture.registry,
+        factory,
+        host: 'local',
+        now: fixture.clock.now,
+      );
+      addTearDown(queue.dispose);
+
+      final failure = await queue.setPriorityBatch([
+        'item-1',
+      ], FactoryPriority.high);
+
+      expect(failure, isNotNull);
+      expect(failure, contains('stale version'));
+      expect(queue.moveFailure, failure);
+    },
+  );
+
+  test(
+    'a row reads the bridge\u2019s derived priority and donor title',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          factoryItems: [
+            item(
+              id: 'item-1',
+              title: 'Fix the sign-in redirect',
+              state: 'queued',
+            ),
+            item(id: 'item-2', title: 'Telemetry chips', state: 'queued'),
+          ],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      await factory.refresh('local');
+      fixture.serve(
+        'local',
+        '/api/factory/queue',
+        queueStatus([
+          entry(
+            'item-2',
+            rank: 'a0',
+            priority: 'normal',
+            effectivePriority: 'urgent',
+            inheritedFrom: 'item-1',
+          ),
+        ]),
+      );
+      final queue = QueueModel(
+        fixture.registry,
+        factory,
+        host: 'local',
+        now: fixture.clock.now,
+      );
+      addTearDown(queue.dispose);
+      await queue.refresh();
+
+      final row = queue.rowOf('item-2')!;
+      expect(row.priority.own, FactoryPriority.normal);
+      expect(row.priority.effective, FactoryPriority.urgent);
+      expect(row.priority.inherited, isTrue);
+      expect(row.priority.inheritedFromTitle, 'Fix the sign-in redirect');
+      expect(
+        row.priority.tooltip(),
+        'Urgent — inherited from Fix the sign-in redirect. '
+        'Own priority: Normal.',
+      );
+    },
+  );
 
   test('approve together sends needs first', () async {
     // The list names the dependent first; its need is approved first all the

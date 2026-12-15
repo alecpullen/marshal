@@ -3373,6 +3373,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // rows, its lanes and how much it holds are the scheduler's, so a read, a
     // move or an approval changes what the view draws.
     Widget floor() {
+      // Who has each item's next move, as the bridge derived it (floor-attention
+      // D2): the list never infers a party, or a time, from history prose. The
+      // same map gives the Floor's order summaries their priority (factory
+      // queue priority D2), so the model reads it before the list is built.
+      final statuses = {
+        for (final entry in items)
+          (entry.host, entry.item.id): ?widget.factory?.statusOf(
+            entry.host,
+            entry.item.id,
+          ),
+      };
       final floorModel = buildFloorModel(
         items: items,
         independentAgents: independentAgents,
@@ -3392,21 +3403,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         health: health,
         heldItems: widget.factory?.heldItems ?? const {},
         holds: widget.factory?.holds ?? const {},
+        statuses: statuses,
       );
       final (state, detail) = _floorState(
         store,
         hostFilter: hostFilter,
         hasOrders: floorModel.allOrders.isNotEmpty,
       );
-      // Who has each item's next move, as the bridge derived it (floor-attention
-      // D2): the list never infers a party, or a time, from history prose.
-      final statuses = {
-        for (final entry in items)
-          (entry.host, entry.item.id): ?widget.factory?.statusOf(
-            entry.host,
-            entry.item.id,
-          ),
-      };
       // The Timeline view's rows (D8) and the health line's lost time (D9),
       // both read from the timelines the store already holds. Nothing is
       // fetched here: the view's own opening is what asks for them.

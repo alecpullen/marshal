@@ -1315,9 +1315,19 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 	f.armWorkspaceTimeout(rt, a)
 	f.attachClassifier(rt)
 
+	// A runtime that restores a saved session may reattach to an agent that
+	// kept working across the daemon's swap. Its hub re-asks a held approval as
+	// soon as the connection attaches — inside Start, below — so the window has
+	// to be open before it, not when the session is loaded afterwards (fast
+	// restart, R2 decision 1).
+	reg.beginRestore(a.SessionID)
+
 	if err := child.Start(); err != nil {
 		rt.spawnErr = fmt.Errorf("start agent %s for %s: %w (stderr: %s)",
 			a.ID, a.Project, err, child.StderrLog())
+		// No agent attached, so nothing can re-ask: close the window rather
+		// than leave an id parked for a restore that will not happen.
+		reg.finishRestore()
 		if f.egress != nil {
 			f.egress.remove(a.ID)
 		}
@@ -3231,6 +3241,11 @@ func (f *Fleet) followAgentSession(ctx context.Context, rt *agentRuntime, sessio
 // running inside a reattached container. An agent with no persisted
 // session id (a pre-v2 record) is left addressable by agent id only.
 func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) error {
+	// The restore window startRuntime opened closes here, whichever way the
+	// load went: the session the agent kept a turn on is asked for it, and an
+	// ask still parked for a session that never came back is denied rather
+	// than left waiting (fast restart, R2 decisions 1 and 4).
+	defer rt.reg.finishRestore()
 	if a.SessionID == "" {
 		return nil
 	}

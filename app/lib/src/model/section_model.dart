@@ -37,6 +37,30 @@ abstract class SectionModel<T> extends ChangeNotifier
   SaveState _saveState = SaveState.clean;
   String? _saveError;
 
+  /// Whether the screen that owns this section is gone.
+  ///
+  /// A read or a save in flight completes after her section is disposed, and a
+  /// listener notified then is a `setState() called after dispose()` in every
+  /// screen that holds one. The guard lives here so each section inherits it
+  /// rather than repeating it.
+  bool _disposed = false;
+
+  /// Whether the section has been disposed.
+  @protected
+  bool get isDisposed => _disposed;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   /// Reads the section's list from the bridge.
   Future<List<T>> fetch();
 

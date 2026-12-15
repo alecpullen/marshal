@@ -129,6 +129,14 @@ type factoryListAllReader interface {
 	ListAll() []FactoryItem
 }
 
+// factoryActorCreator is what the items route needs of the factory service when
+// the request's actor can be journalled with the draft it creates. It is asked
+// of the concrete API for the same reason factoryListAllReader is: every fake
+// that stands in for a transport keeps implementing FactoryAPI unchanged.
+type factoryActorCreator interface {
+	CreateFrom(Actor, FactoryCreate) (FactoryItem, error)
+}
+
 // List answers the project's live items: a discarded draft was thrown away
 // before it was approved, so it is in no list.
 func (a *factoryAPI) List() []FactoryItem {
@@ -171,6 +179,22 @@ func (a *factoryAPI) factoryList(includeDiscarded bool) []FactoryItem {
 	return out
 }
 func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
+	return a.createFrom(nil, req)
+}
+
+// CreateFrom is Create for a Studio request, journalling the draft it creates
+// under the actor that request was attributed to (who-did-what D3). The item's
+// replay identity is still the request the operator sent: the actor is
+// attribution, not identity.
+func (a *factoryAPI) CreateFrom(actor Actor, req FactoryCreate) (FactoryItem, error) {
+	p := &factoryPrincipal{Actor: actor}
+	if strings.TrimSpace(actor.Kind) == "" {
+		p = nil
+	}
+	return a.createFrom(p, req)
+}
+
+func (a *factoryAPI) createFrom(p *factoryPrincipal, req FactoryCreate) (FactoryItem, error) {
 	if a.store == nil {
 		return FactoryItem{}, ErrFactoryUnavailable
 	}
@@ -181,7 +205,7 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 	// that already committed is answered by what it sent, and a branch that has
 	// moved since must not turn a retry into a second read (decision 1, D3).
 	if a.priorRequest(req.RequestID) {
-		item, err := a.store.Create(req, time.Now().UTC())
+		item, err := a.store.CreateResolvedFrom(req, req, p, time.Now().UTC())
 		if err != nil {
 			return FactoryItem{}, err
 		}
@@ -204,7 +228,7 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 	if err = a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
 		return FactoryItem{}, err
 	}
-	return a.store.CreateResolved(req, resolved, time.Now().UTC())
+	return a.store.CreateResolvedFrom(req, resolved, p, time.Now().UTC())
 }
 
 // factoryCurrent answers the item a replay produced as the journal holds it
@@ -786,7 +810,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 	}
-	applied, err := a.controller.Command(ctx, id, cmd)
+	applied, err := a.controller.command(ctx, id, cmd, studioPrincipal(ctx))
 	if err != nil {
 		return FactoryItem{}, err
 	}
@@ -993,7 +1017,7 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if !factoryDecode(w, r, &body) {
 			return
 		}
-		items, err := concrete.store.Discard(body, nil, time.Now().UTC())
+		items, err := concrete.store.Discard(body, studioPrincipal(r.Context()), time.Now().UTC())
 		if err != nil {
 			// A refusal about one item names it, beside the version it is at
 			// now, so a client can say which one to drop or include instead of
@@ -1073,7 +1097,7 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			writeJSON(w, http.StatusOK, FactorySourcesRefreshResult{Item: item, Refreshed: []FactorySourceRefresh{}})
 			return
 		}
-		saved, err := concrete.store.RefreshDraftSources(id, body.RequestID, body.ExpectedVersion, fresh, nil, time.Now().UTC())
+		saved, err := concrete.store.RefreshDraftSources(id, body.RequestID, body.ExpectedVersion, fresh, studioPrincipal(r.Context()), time.Now().UTC())
 		if err != nil {
 			factoryWriteError(w, err, id, item.Version)
 			return
@@ -1096,7 +1120,20 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if concrete, ok := api.(*factoryAPI); ok {
 			replay = concrete.priorRequest(body.RequestID)
 		}
-		item, err := api.Create(body)
+		// The draft this creates is journalled under the actor the request was
+		// attributed to (who-did-what D3), where the factory service can name
+		// one. A service that cannot is asked the question it always answered.
+		var item FactoryItem
+		var err error
+		if creator, ok := api.(factoryActorCreator); ok {
+			if actor, ok := ActorFrom(r.Context()); ok {
+				item, err = creator.CreateFrom(actor, body)
+			} else {
+				item, err = api.Create(body)
+			}
+		} else {
+			item, err = api.Create(body)
+		}
 		if err != nil {
 			factoryWriteError(w, err, "", 0)
 			return

@@ -9,8 +9,10 @@ const _reason =
     'socket and no HTTPS client';
 
 /// Refused: a unix socket needs a native build.
-Transport unixTransport(String socketPath) =>
-    throw UnsupportedError('unixTransport: $_reason');
+Transport unixTransport(
+  String socketPath, {
+  Duration? connectTimeout = unixConnectTimeout,
+}) => throw UnsupportedError('unixTransport: $_reason');
 
 /// Refused: reaching a daemon at an address needs a native build's HTTP
 /// client. A browser reaches its daemon through the origin that served it

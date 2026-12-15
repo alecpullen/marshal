@@ -579,6 +579,19 @@ type FactoryEffect struct {
 	ExpectedHead     string          `json:"expectedHead"`
 	ExpectedBase     string          `json:"expectedBase"`
 	CreatedAt        time.Time       `json:"createdAt"`
+	// TurnID names the worker turn this effect dispatched, read from
+	// session/turn right after the prompt was admitted. A daemon that reattaches
+	// after a restart asks the agent for this turn: a step whose turn is still
+	// running stays in flight, and one whose turn finished is collected from the
+	// transcript instead of raising the recovery decision (fast restart, R2
+	// decision 5 and 6). It is empty for an effect that started no turn, and
+	// omitted then, so a record journalled before it existed keeps its bytes.
+	TurnID string `json:"turnId,omitempty"`
+	// PreTurn is what the dispatcher read from the stack before the prompt: the
+	// last assistant message's identity and the stack's length then. Collecting
+	// a finished turn resolves its report from the same "new final message since
+	// before" that Execute read, so both reach the same outcome.
+	PreTurn *FactoryPreTurn `json:"preTurn,omitempty"`
 	// Delegated is the turn's launched child work while it is not proven
 	// settled, and the waiting state Studio shows beside the effect's status.
 	// It is omitted when nil, so a record journalled before delegated turns
@@ -596,6 +609,18 @@ type FactoryEffect struct {
 	// (design D1). It is empty on an effect that was never dispatched, and
 	// omitted then, so a record journalled before it existed keeps its bytes.
 	BootID string `json:"bootId,omitempty"`
+}
+
+// FactoryPreTurn is the pre-turn state a worker effect recorded before its
+// prompt: the identity of the last assistant message the transcript held, how
+// many nodes the stack had, and the subagent children it already showed. A turn
+// collected after a restart resolves its report against these, exactly as the
+// turn's own dispatcher did — including telling a child the turn launched from
+// one an earlier turn had already accounted for.
+type FactoryPreTurn struct {
+	OldFinalID string  `json:"oldFinalId,omitempty"`
+	StackIndex int     `json:"stackIndex,omitempty"`
+	Children   []int64 `json:"children,omitempty"`
 }
 
 type FactoryOutcome struct {
@@ -722,6 +747,12 @@ type FactoryProvenance struct {
 	WorkerID        string `json:"workerId,omitempty"`
 	Role            string `json:"role,omitempty"`
 	AuthorityOrigin string `json:"authorityOrigin,omitempty"`
+	// Actor is who made the request (who-did-what D3): the person the operator's
+	// proxy named, the socket's owner, an MCP client, a session, or an
+	// unidentified caller. It is nil on an entry written before actors existed,
+	// and on one written by a path that records no actor, so those bytes are
+	// unchanged.
+	Actor *Actor `json:"actor,omitempty"`
 }
 
 type FactoryEvent struct {

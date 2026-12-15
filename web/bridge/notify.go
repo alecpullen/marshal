@@ -193,6 +193,10 @@ type notifier struct {
 	queue chan notifyJob
 	sem   chan struct{}
 	once  sync.Once
+	// wg joins the dispatcher and every delivery it started, so a caller that
+	// has stopped the fleet can reclaim the directory a delivery settles into
+	// without racing an attempt already in flight.
+	wg sync.WaitGroup
 	// dropped counts notifications refused by a full queue.
 	dropped atomic.Int64
 	// client posts deliveries; nil means a plain client with the timeout.
@@ -367,7 +371,13 @@ func containsString(list []string, s string) bool {
 // enqueueJob offers one job to the queue, starting the dispatcher on first
 // use. It never blocks, and answers whether the queue took the job.
 func (n *notifier) enqueueJob(job notifyJob) bool {
-	n.once.Do(func() { go n.dispatch() })
+	n.once.Do(func() {
+		n.wg.Add(1)
+		go func() {
+			defer n.wg.Done()
+			n.dispatch()
+		}()
+	})
 	select {
 	case n.queue <- job:
 		return true
@@ -639,12 +649,26 @@ func (n *notifier) dispatch() {
 			case <-n.f.done:
 				return
 			}
+			n.wg.Add(1)
 			go func() {
+				defer n.wg.Done()
 				defer func() { <-n.sem }()
 				n.deliver(job)
 			}()
 		}
 	}
+}
+
+// wait blocks until the dispatcher and every delivery it started have returned,
+// for a caller that has stopped the fleet and is about to reclaim the directory
+// a delivery settles into. An attempt in flight outlives Close: the receipt it
+// writes is the last thing a notifier does. A notifier that never queued
+// anything returns at once.
+func (n *notifier) wait() {
+	if n == nil {
+		return
+	}
+	n.wg.Wait()
 }
 
 func (n *notifier) fromDelta(d any) (notification, bool) {

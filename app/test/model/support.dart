@@ -609,12 +609,21 @@ class ModelFixture {
               : _json(host.budget!.toJson()),
         );
       // An item opened is read whole by its id: the one route that is not a
-      // summary.
+      // summary. Its status is read on its own (fast statuses spec D1), and an
+      // item without one answers the route's own word for that.
       for (final item in host.factoryItems) {
         bridge.reply(
           'GET',
           '/api/factory/items/${item.id}',
           _json({'item': item.toJson()}),
+        );
+        final status = host.factoryStatuses[item.id];
+        bridge.reply(
+          'GET',
+          '/api/factory/items/${item.id}/status',
+          status == null
+              ? const FakeReply(404, body: '{"error":"unknown factory item"}')
+              : _json(status.toJson()),
         );
       }
       final transport = box.transport;

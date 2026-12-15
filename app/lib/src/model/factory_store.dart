@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/event_stream.dart';
 import '../client/host.dart';
@@ -139,6 +140,12 @@ class FactoryStore extends ChangeNotifier {
   // statuses could not be read keeps the ones it had while its items stay
   // readable.
   final _statuses = <String, Map<String, FactoryItemStatus>>{};
+
+  /// Hosts whose bridge does not serve one item's status route, per host
+  /// lifetime (fast statuses spec D2). An older daemon answers the route with
+  /// 404, and every change on that host is then answered by the full statuses
+  /// read, as it was before the route existed.
+  final _itemStatusMissing = <Host>{};
 
   /// The last timeline each item served, by `host|id`. A failure keeps the
   /// answer and records why beside it; [timelineIsStale] is true only when
@@ -971,6 +978,50 @@ class FactoryStore extends ChangeNotifier {
     } catch (_) {
       // Kept as it was: an outage says nothing about what was last derived.
     }
+  }
+
+  /// Reads one item's status after that item changed (fast statuses spec D2).
+  ///
+  /// It follows a detail read instead of the whole statuses read. The bridge
+  /// derives one item in a moment where every item on a busy factory takes tens
+  /// of seconds, and a change that waited for the whole read left the Floor's
+  /// row in its old section for a minute or more while the item's own dot had
+  /// already moved.
+  ///
+  /// A bridge that does not serve the route — an older daemon — answers 404,
+  /// and that host is remembered as such: its changes are answered by the full
+  /// statuses read, which stays the way that host's statuses move.
+  Future<void> _readItemStatus(Host owner, String id) async {
+    final name = owner.name;
+    if (!_itemStatusMissing.contains(owner)) {
+      final FactoryItemStatusRead read;
+      try {
+        read = await owner.client.factoryItemStatus(id);
+      } catch (_) {
+        // A status read that failed says nothing new: the item keeps the status
+        // it had, and the poll is the recovery.
+        return;
+      }
+      if (!_isCurrentOwner(owner)) return;
+      if (!read.routeMissing) {
+        final held = _statuses[name] ?? const <String, FactoryItemStatus>{};
+        final status = read.status;
+        if (status == null) {
+          // The item has no status line (a discarded draft), so it has no entry
+          // either: the full read omits it for the same reason.
+          _statuses[name] = Map.unmodifiable({...held}..remove(id));
+        } else {
+          // The line replaces this item's entry alone: every other item's
+          // status is what the last read derived, and one item's change says
+          // nothing about them.
+          _statuses[name] = Map.unmodifiable({...held, id: status});
+        }
+        notifyListeners();
+        return;
+      }
+      _itemStatusMissing.add(owner);
+    }
+    await _readRoute(_FactoryRead.statuses, [owner]);
   }
 
   Future<void> _readHealth(Host owner, int generation) async {
@@ -2514,7 +2565,10 @@ class FactoryStore extends ChangeNotifier {
     // row. [_readItems] keeps a newer held row, so the detail is not lost, and
     // no second list read is asked for here.
     if (_started && isActiveItem(item)) _schedule(activePoll);
-    unawaited(_readRoute(_FactoryRead.statuses, [owner]));
+    // The item moved, so its status line is read again — that item's alone,
+    // which is what moves its row between the Floor's sections in seconds
+    // (fast statuses spec D2).
+    unawaited(_readItemStatus(owner, id));
     _drainItemReads(owner);
     notifyListeners();
   }
@@ -2578,6 +2632,9 @@ class FactoryStore extends ChangeNotifier {
     _commandGenerations.remove(owner);
     _timelineShown.remove(owner);
     _openTimelineSince.removeWhere((key, _) => identical(key.$1, owner));
+    // A host that is added again is read afresh, so nothing is remembered
+    // about whether the bridge it had served the one-item status route.
+    _itemStatusMissing.remove(owner);
     // The requests themselves finish; their Host fence keeps the answers out.
     _timelineReads.remove(owner);
     _progressPending.remove(owner);

@@ -76,6 +76,11 @@ The *left for a person* list is carried on the item, written into the pull reque
 - a second uncertain recovery of the same effect;
 - an exhausted allowance, after *Rounds that count* has made rounds count only repairs.
 
+**D7. The pull request a person merges says what it does.**
+- **The whole change:** the description covers the whole change the branch carries against its base, whichever round wrote it last. A repair round updates it and adds its own short note; it never replaces the description with an account of the repair.
+- **Round history:** the bridge assembles each round's note into the description itself.
+- **Checked:** a description that does not describe the diff is a review finding, and an item described under the old prompt is described again before it is ready.
+
 ## Related work
 
 - **Fast restart 1–8:** agents survive a drained re-exec, which removes most restarts. D1 covers the restarts that still happen.
@@ -96,5 +101,6 @@ The *left for a person* list is carried on the item, written into the pull reque
 7. [A plan change waiting for you is shown, and you can authorize it](plans/2026-12-15-07-plan-change-review-plan.md): D6. What stays the person's must be visible as theirs. The Studio can send a proposed plan change, but nothing shows one waiting and nothing authorizes it.
 8. [The Floor survives an unreadable item, and a recovery stop names its step](plans/2026-12-15-08-floor-legibility-plan.md): D6. One item the Studio could not decode emptied the whole Floor, and a restack's uncertain outcome was titled "lost track of the worker".
 9. [A ready item that goes back to work returns its pull request to draft](plans/2026-12-16-09-ready-pr-draft-plan.md): D6. Three items sat in *Waiting on checks* for hours, finished and green, because a refused merge or an answered need conflict sent them back to work with their pull requests still marked ready, and the ready step only fires on a draft.
+10. [A pull request describes the whole change, whichever round wrote it last](plans/2026-12-16-10-whole-change-description-plan.md): D7. Six of eleven open factory pull requests were described by their last repair round alone: #414's Issue was its merge conflict with main, and nothing said what the feature does.
 
 The plans are independent of one another. Plan 6 does not run alongside plan 4, because both change the implementer prompt's rules.

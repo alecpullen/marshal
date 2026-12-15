@@ -32,6 +32,27 @@ type FleetState struct {
 	Budgets  *contract.BudgetReport         // nil until read, or after a failed read
 	Gates    map[string]contract.GateRecord // the latest gate per agent ID, from gate deltas
 	Daemon   *contract.DaemonInfo           // the local daemon's info; nil for a server
+	Factory  FactoryState                   // the factory, polled (Floor D6)
+}
+
+// FactoryState is the factory as the client last read it (Floor D6): the slim
+// item list the Floor draws, each item's derived status, the health line and
+// the host's queue. Every slice and map is the caller's own copy.
+//
+// The factory has no event stream of its own, so it is polled rather than
+// pushed: Loaded says a read has landed, and Err says the last one failed
+// without discarding the good state before it.
+type FactoryState struct {
+	Items    []contract.FactoryItemSummary
+	Statuses map[string]contract.FactoryItemStatus // by item ID
+	Health   *contract.FactoryHealth               // nil until read, or when the bridge does not say
+	Queue    *contract.FactoryQueueStatus          // nil until read
+	Loaded   bool                                  // a summary read has landed
+	Err      string                                // why the last read failed; "" when it did not
+	// Absent is this host having no factory at all: an older daemon, or a route
+	// that answers 404. It is not an error — the host simply has none — so a
+	// screen says so instead of drawing a failure.
+	Absent bool
 }
 
 // Fleet is the fleet the TUI renders (P5 decision 3). Reads never block.
@@ -39,7 +60,9 @@ type Fleet interface {
 	// State is the fleet as the client last read it.
 	//
 	// Routes: GET /api/agents, GET /api/inbox, GET /api/projects,
-	// GET /api/budgets, GET /api/daemon, GET /api/events?stream=fleet.
+	// GET /api/budgets, GET /api/daemon, GET /api/events?stream=fleet,
+	// GET /api/factory/items?view=summary, GET /api/factory/statuses,
+	// GET /api/factory/health, GET /api/factory/queue.
 	State() FleetState
 
 	// Changed fires after anything State returns may have changed. It is a
@@ -116,6 +139,37 @@ type Fleet interface {
 	//
 	// Routes: POST /api/agents/{id}/discard.
 	Discard(ctx context.Context, agentID string) error
+
+	// FactoryItem is one work item in full, with the routing the bridge
+	// derived for it. A missing item is a *FleetError carrying the bridge's
+	// words.
+	//
+	// Routes: GET /api/factory/items/{id}.
+	FactoryItem(ctx context.Context, id string) (FactoryItemView, error)
+
+	// FactoryCommand sends one command to a work item and answers the item as
+	// the bridge left it. A refusal is the bridge's own sentence, in a
+	// *FleetError: the bridge decides what an item allows, and this seam only
+	// carries the words (Floor D2).
+	//
+	// Routes: POST /api/factory/items/{id}/commands.
+	FactoryCommand(ctx context.Context, id string, cmd contract.FactoryCommand) (contract.FactoryItem, error)
+
+	// ShowFloor says whether the Floor is on screen, so the factory is polled
+	// quickly only while somebody is looking at it (Floor D6).
+	//
+	// Routes: none.
+	ShowFloor(shown bool)
+}
+
+// FactoryItemView is one factory item as GET /api/factory/items/{id} answers
+// it: the item's own record, and the routing the bridge resolved for it. The
+// routing is computed on read and is never part of the record, so an older
+// item whose routes were written in the preset era's shape comes back in the
+// shape the tools take.
+type FactoryItemView struct {
+	Item    contract.FactoryItem              `json:"item"`
+	Routing *contract.FactoryEffectiveRouting `json:"effectiveRouting,omitempty"`
 }
 
 // FleetError is a refused action (decision 2).
@@ -152,6 +206,13 @@ var FleetRoutes = []FleetRoute{
 			"GET /api/budgets",
 			"GET /api/daemon",
 			"GET /api/events?stream=fleet",
+			// The factory is polled rather than streamed (Floor D6): the summary
+			// list is the read that decides whether the other three are due, and
+			// State returns what they last answered.
+			"GET /api/factory/items?view=summary",
+			"GET /api/factory/statuses",
+			"GET /api/factory/health",
+			"GET /api/factory/queue",
 		},
 	},
 	{Name: "Changed"},
@@ -168,4 +229,7 @@ var FleetRoutes = []FleetRoute{
 	{Name: "Merge", Routes: []string{"POST /api/agents/{id}/merge"}},
 	{Name: "Exit", Routes: []string{"POST /api/agents/{id}/exit"}},
 	{Name: "Discard", Routes: []string{"POST /api/agents/{id}/discard"}},
+	{Name: "FactoryItem", Routes: []string{"GET /api/factory/items/{id}"}},
+	{Name: "FactoryCommand", Routes: []string{"POST /api/factory/items/{id}/commands"}},
+	{Name: "ShowFloor"},
 }

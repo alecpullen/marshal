@@ -64,6 +64,16 @@ type config struct {
 	webListen string
 	// webGroup shares a unix --web-listen with this group (0660).
 	webGroup string
+	// webIdentityHeader names the request header the operator's proxy sets the
+	// signed-in person in, and webIdentityNameHeader an optional second one
+	// carrying their display name ([daemon] web_identity_header,
+	// web_identity_name_header; who-did-what D1).
+	webIdentityHeader     string
+	webIdentityNameHeader string
+	// webProxySecretFile is the file holding [daemon] web_proxy_secret, the
+	// value that makes the identity header trustworthy on a loopback listener
+	// (D2). It is read at start-up, never taken from a request or an argument.
+	webProxySecretFile string
 	// previewAddr is where previews are served, on an origin of their own.
 	// Empty means a free port on 127.0.0.1; "off" disables.
 	previewAddr string
@@ -114,6 +124,11 @@ type config struct {
 	// studioDir is --studio-dir: the Studio's files, served at /. Empty
 	// means the search beside this binary (bridge.FindStudioDir, D12).
 	studioDir string
+	// agentTransport is how a host agent and a project child are run: "socket"
+	// (the default) serves ACP on a unix socket of its own, so the agent outlives
+	// a daemon re-exec; "pipe" keeps the stdio pipes of before (fast restart, R1
+	// decision 9).
+	agentTransport string
 }
 
 // parseConfig resolves flags over environment variables over defaults.
@@ -136,6 +151,14 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	fs.String("tls-key", envOr("WEBBRIDGE_TLS_KEY", ""), "retired: the daemon serves no TLS")
 	webListen := fs.String("web-listen", envOr("WEBBRIDGE_WEB_LISTEN", ""), "the web listener: unix, an absolute socket path, or a loopback host:port (default: none)")
 	webGroup := fs.String("web-group", envOr("WEBBRIDGE_WEB_GROUP", ""), "share a unix --web-listen with this group (0660)")
+	// The operator's proxy identity (who-did-what D1, D2): the header the proxy
+	// names the signed-in person in, an optional second one carrying their
+	// display name, and the file holding the secret that makes the identity
+	// header trustworthy on a loopback listener. The secret travels as a file,
+	// not as a flag value, so this process's arguments do not carry it.
+	webIdentityHeader := fs.String("web-identity-header", envOr("WEBBRIDGE_WEB_IDENTITY_HEADER", ""), "the request header the proxy names the signed-in person in, e.g. X-authentik-username ([daemon] web_identity_header)")
+	webIdentityNameHeader := fs.String("web-identity-name-header", envOr("WEBBRIDGE_WEB_IDENTITY_NAME_HEADER", ""), "a second header carrying their display name or email ([daemon] web_identity_name_header)")
+	webProxySecretFile := fs.String("web-proxy-secret-file", envOr("WEBBRIDGE_WEB_PROXY_SECRET_FILE", ""), "file holding the secret the proxy adds on a loopback listener ([daemon] web_proxy_secret)")
 	previewAddr := fs.String("preview-addr", envOr("WEBBRIDGE_PREVIEW_ADDR", ""), "loopback address for previews (default: a free port on 127.0.0.1; \"off\" disables)")
 	previewURL := fs.String("preview-url", envOr("WEBBRIDGE_PREVIEW_URL", ""), "the public origin preview links name, for a proxy that publishes previews")
 	projectsDir := fs.String("projects-dir", envOr("WEBBRIDGE_PROJECTS_DIR", ""), "the folder a project the Studio makes is put in by name (default: ~/projects)")
@@ -168,6 +191,10 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	baoCAFile := fs.String("bao-ca-file", envOr("WEBBRIDGE_BAO_CA_FILE", ""), "extra CA certificate to trust for OpenBao")
 	publicURL := fs.String("public-url", envOr("WEBBRIDGE_PUBLIC_URL", ""), "externally reachable base URL, used for links in outbound notifications")
 	studioDir := fs.String("studio-dir", envOr("WEBBRIDGE_STUDIO_DIR", ""), "the Studio's files (default: share/marshal/studio beside or above this binary)")
+	// How a host agent and a project child are run (fast restart, R1 decision
+	// 9). "socket" is the default; "pipe" keeps the stdio pipes for one
+	// release, for a platform that cannot run the socket transport.
+	agentTransport := fs.String("agent-transport", envOr("WEBBRIDGE_AGENT_TRANSPORT", "socket"), "how host agents and project children are run: socket or pipe")
 	// The relay and the joiner are retired (one-daemon D6): a remote daemon
 	// is a host reached over SSH, not a bridge that dials in or is dialled.
 	// --relay-join is refused; it stays declared so the refusal names the
@@ -221,10 +248,11 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	if fs.NArg() > 0 {
 		return config{}, fmt.Errorf("unknown argument %q", fs.Arg(0))
 	}
-	cfg := config{socket: *socket, webListen: *webListen, webGroup: *webGroup, previewAddr: *previewAddr, previewURL: *previewURL, projectsDir: *projectsDir, studioDrainControl: *studioDrainControl, marshalBin: *marshalBin, cwdRoot: *cwdRoot, projects: projects, workspace: *workspace, stateDir: *stateDir, agentEnv: agentEnv, maxConcurrent: *maxConcurrent, maxDiskMB: *maxDiskMB, maxCloneMB: *maxCloneMB,
+	cfg := config{socket: *socket, webListen: *webListen, webGroup: *webGroup, webIdentityHeader: *webIdentityHeader, webIdentityNameHeader: *webIdentityNameHeader, webProxySecretFile: *webProxySecretFile, previewAddr: *previewAddr, previewURL: *previewURL, projectsDir: *projectsDir, studioDrainControl: *studioDrainControl, marshalBin: *marshalBin, cwdRoot: *cwdRoot, projects: projects, workspace: *workspace, stateDir: *stateDir, agentEnv: agentEnv, maxConcurrent: *maxConcurrent, maxDiskMB: *maxDiskMB, maxCloneMB: *maxCloneMB,
 		secrets: *secrets, secretsKeyFile: *secretsKeyFile, baoAddr: *baoAddr, baoMount: *baoMount,
 		baoRoleIDFile: *baoRoleIDFile, baoSecretIDFile: *baoSecretIDFile, baoCAFile: *baoCAFile, egress: *egress, publicURL: *publicURL,
-		idleSessionTimeout: *idleSessionTimeout, oauthRefresh: *oauthRefresh, tunnels: *tunnels, studioDir: *studioDir}
+		idleSessionTimeout: *idleSessionTimeout, oauthRefresh: *oauthRefresh, tunnels: *tunnels, studioDir: *studioDir,
+		agentTransport: *agentTransport}
 	given := givenFrom(fs)
 	if err := applyDaemonDefaults(&cfg, given, *profile); err != nil {
 		return config{}, err
@@ -413,6 +441,13 @@ func applyDaemonDefaults(cfg *config, given givenSettings, profile string) error
 
 	if cfg.idleSessionTimeout < 0 {
 		return fmt.Errorf("--idle-session-timeout %s: a session timeout cannot be negative", cfg.idleSessionTimeout)
+	}
+	// The transport is one of two values, and a typo must not silently decide
+	// which one runs (fast restart, R1 decision 9).
+	switch cfg.agentTransport {
+	case "", "socket", "pipe":
+	default:
+		return fmt.Errorf("--agent-transport %q: it is %q or %q", cfg.agentTransport, "socket", "pipe")
 	}
 
 	// The daemon's defaults, each applying only when its flag and its
@@ -649,6 +684,36 @@ func readDrainInstanceID(stateDir string) (string, error) {
 		return "", fmt.Errorf("webbridge: %s holds no instance identity", path)
 	}
 	return id, nil
+}
+
+// readWebProxySecret reads [daemon] web_proxy_secret from its file: the value
+// the proxy adds in the identity secret header, which is what makes the
+// identity header trustworthy on a loopback listener (who-did-what D2).
+//
+// It is a credential, so it travels as a file rather than as an argument, and a
+// file group or other can read is refused: a secret every process on the
+// machine could read does not distinguish the proxy from anything else that can
+// reach the port.
+func readWebProxySecret(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("webbridge: read --web-proxy-secret-file %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("webbridge: --web-proxy-secret-file %s is not a regular file", path)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return "", fmt.Errorf("webbridge: --web-proxy-secret-file %s has mode %04o; it must be 0600: chmod 600 %s", path, perm, path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("webbridge: read --web-proxy-secret-file %s: %w", path, err)
+	}
+	secret := strings.TrimSpace(string(raw))
+	if secret == "" {
+		return "", fmt.Errorf("webbridge: --web-proxy-secret-file %s holds no secret", path)
+	}
+	return secret, nil
 }
 
 // newBootID mints this process generation's identity.
@@ -1212,6 +1277,10 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	// recovery has admitted the retained records, so a sweep can never close
 	// or restart a child a restore is still working on.
 	fleet.SetIdleSessionTimeout(cfg.idleSessionTimeout)
+	// How a host agent and a project child are run (fast restart, R1 decision
+	// 9). It is set before the first child is built, which start-up recovery
+	// does.
+	fleet.SetAgentTransport(cfg.agentTransport)
 
 	secrets, err := buildSecretProvider(cfg)
 	if err != nil {
@@ -1322,6 +1391,11 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 	var socketSrv, webSrv, previewSrv *http.Server
 	var webLn net.Listener
 	var webListen, webErr string
+	// webNetwork is the web listener's network once it is bound: "unix" trusts
+	// the proxy's identity header outright, and a loopback listener trusts it
+	// only with the operator's secret (who-did-what D2). It stays empty when
+	// the daemon serves no web listener.
+	var webNetwork string
 	serveErr := make(chan error, 2)
 	closeListeners := func() {
 		if previewSrv != nil {
@@ -1451,8 +1525,39 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 				// A configured port 0 names its own once bound.
 				webListen = wln.Addr().String()
 			}
+			webNetwork = web.Network
 			webSrv = &http.Server{Handler: api, ReadHeaderTimeout: 10 * time.Second}
 			fmt.Fprintf(stderr, "webbridge: web listener on %s\n", webListen)
+		}
+	}
+
+	// Who the proxy says is asking, and whether this listener may believe it
+	// (who-did-what D1, D2). The secret is read from its file here and nowhere
+	// else: it is never taken from a request, and never reported. A secret file
+	// that cannot be read is the operator's own misconfiguration, so the daemon
+	// refuses to start rather than quietly ignoring every identity.
+	proxySecret := ""
+	if cfg.webProxySecretFile != "" {
+		secret, serr := readWebProxySecret(cfg.webProxySecretFile)
+		if serr != nil {
+			return failStart(serr)
+		}
+		proxySecret = secret
+	}
+	identity := bridge.WebIdentity{
+		Network:    webNetwork,
+		Header:     cfg.webIdentityHeader,
+		NameHeader: cfg.webIdentityNameHeader,
+		Secret:     proxySecret,
+	}
+	api.SetWebIdentity(identity)
+	if trusted, _ := identity.Trusted(); trusted {
+		slog.Default().Info("webbridge: requests are attributed to the person the proxy names", "header", cfg.webIdentityHeader)
+	} else if identity.Configured() {
+		// An identity that cannot be believed is not a failure: the daemon runs,
+		// and the Studio's Access section says why (D2).
+		if _, reason := identity.Trusted(); reason != "" {
+			slog.Default().Warn("webbridge: the proxy's identity header is ignored: " + reason)
 		}
 	}
 
@@ -1732,6 +1837,10 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		// re-execute the daemon in this process's place. The signal context's
 		// stop comes first so a shutdown that drags on is interruptible.
 		slog.Default().Info("webbridge: restarting on " + sr.Version + ": " + sr.Reason)
+		// This close is a re-exec or an activation, not a stop: the agents and
+		// project children that can outlive this image are detached, so the next
+		// image reattaches to them (fast restart, R1 decision 6).
+		fleet.SetCloseDetaches(true)
 		stopSignals()
 		shutdown()
 		// The decision names the operation and the pair the coordinator

@@ -499,6 +499,16 @@ type WebConfig struct {
 	SearchKey      string        `toml:"search_key"`
 }
 
+// The values [daemon] agent_transport takes (fast restart, R1 decision 9).
+const (
+	// AgentTransportSocket serves a host agent's and a project child's ACP on a
+	// unix socket of its own, so a re-executed daemon reconnects to it.
+	AgentTransportSocket = "socket"
+	// AgentTransportPipe keeps the stdio pipes of before. It exists for one
+	// release, for a platform that cannot run the socket transport.
+	AgentTransportPipe = "pipe"
+)
+
 // DaemonConfig is the local daemon's user settings (P4 D7a).
 type DaemonConfig struct {
 	// IdleSessionTimeout ends a daemon session with no viewer and no run
@@ -517,6 +527,22 @@ type DaemonConfig struct {
 	// WebURL is the proxy's public address for the web Studio. marshal studio
 	// opens it, and the unit passes it as --public-url.
 	WebURL string `toml:"web_url"`
+	// WebIdentityHeader names the request header the operator's proxy sets to
+	// the signed-in person, for example X-authentik-username
+	// (docs/who-did-what/design.md D1). The web listener reads it, and only
+	// where it can trust it (D2): a unix socket, or a loopback address whose
+	// proxy also sends WebProxySecret. The socket and /mcp ignore it.
+	WebIdentityHeader string `toml:"web_identity_header"`
+	// WebIdentityNameHeader optionally names a second header carrying the
+	// person's display name or email. It is read only where the identity
+	// header is trusted.
+	WebIdentityNameHeader string `toml:"web_identity_name_header"`
+	// WebProxySecret is the value the proxy adds in the identity secret header
+	// on a loopback web listener: it is what makes the identity header
+	// trustworthy where anyone who can reach the port could set it (D2). It is
+	// a credential, so it is masked wherever a config is rendered and is never
+	// returned on a route.
+	WebProxySecret string `toml:"web_proxy_secret"`
 	// PreviewListen is the preview listener's loopback host:port. Empty is a
 	// free loopback port, and "off" opens none (D11).
 	PreviewListen string `toml:"preview_listen"`
@@ -527,6 +553,13 @@ type DaemonConfig struct {
 	// a leading ~ is the daemon user's home. Empty is ~/projects
 	// (docs/studio-flutter/new-project.md).
 	ProjectsDir string `toml:"projects_dir"`
+	// AgentTransport is how a host agent and a project child are run:
+	// "socket" (the default) serves ACP on a unix socket of its own, so the
+	// agent outlives a daemon re-exec; "pipe" keeps the stdio pipes of before,
+	// for one release, for a platform that cannot run the socket transport.
+	// Containerized agents are unchanged either way (fast restart, R1
+	// decision 9).
+	AgentTransport string `toml:"agent_transport"`
 	// StudioDrainControl lets the Studio in a browser ask this destination to
 	// start and withdraw a durable restart (POST /api/daemon/update/start and
 	// /withdraw). It is the destination's own opt-in: it is read from the user

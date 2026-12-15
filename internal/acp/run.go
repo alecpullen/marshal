@@ -58,9 +58,10 @@ type runConfig struct {
 	// viewers is a viewer socket beside --listen; nil for none.
 	viewers net.Listener
 
-	// restrictViewers puts the container allowlist on every viewer: only a
-	// container runs --listen, so there is no unrestricted pairing
-	// (decision 4).
+	// restrictViewers puts the container allowlist on every viewer: a
+	// container's viewers are a relay from a container, and only a container's
+	// agent is given this (decision 4). A host agent and a project child serve
+	// their owner's own clients and are not restricted (fast restart, R1).
 	restrictViewers bool
 
 	// record is what this child started from, for a project child the bridge
@@ -81,6 +82,27 @@ type runConfig struct {
 	// no connection bound to a session's turns, so a wake with no screen on the
 	// session resumes it itself.
 	resumeDetached bool
+
+	// agentToken is the identity token this process answers agent/identity
+	// with, empty when it has none (fast restart, R1). Only a socket-served
+	// agent is given one.
+	agentToken string
+
+	// orphanAfter ends the process once it has had no connection and no work
+	// for this long, so an agent whose record was lost does not run forever
+	// (fast restart, R1 decision 8). Zero never ends it.
+	orphanAfter time.Duration
+
+	// onHost, when set, is handed the host the listener built, before it
+	// serves anything. It is a test seam: an accepted connection cannot reach
+	// the host an orphan test needs to hold work on.
+	onHost func(*agentHost)
+
+	// listening is true for a host that serves successive connections over a
+	// socket. Such a host lets a turn outlive the connection that sent its
+	// prompt, and holds an ask across connections; a stdio agent's connection
+	// is its life and does neither (fast restart, R2).
+	listening bool
 }
 
 // runWithConfig constructs the agentHost, serves a single connection, then

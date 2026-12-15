@@ -44,6 +44,11 @@ class TrayApp {
   bool _marshalMissing = false;
   bool _launchAtLogin = false;
 
+  /// Whether a status read is already running. The poll fires every 5 seconds
+  /// and an action re-reads at once, so without this a slow daemon stacks
+  /// subprocess after subprocess in the app's isolate.
+  bool _refreshing = false;
+
   /// start draws the menu once and then keeps it current. It returns as soon
   /// as the tray is up; the poll keeps the isolate alive.
   Future<void> start() async {
@@ -58,20 +63,29 @@ class TrayApp {
   /// to empty the menu. A missing binary is the exception (§5): there is no
   /// status left to keep, the menu names `marshal not found`, and the daemon
   /// actions are dropped with it.
+  ///
+  /// One read at a time: a tick that arrives while the last is still waiting on
+  /// a slow daemon skips rather than spawning a second `marshal` beside it.
   Future<void> _refresh() async {
-    var missing = false;
+    if (_refreshing) return;
+    _refreshing = true;
     try {
-      _status = await cli.status();
-      _failure = null;
-    } on MarshalMissingException {
-      missing = true;
-      _status = null;
-      _failure = null;
-    } catch (error) {
-      _failure = error.toString();
+      var missing = false;
+      try {
+        _status = await cli.status();
+        _failure = null;
+      } on MarshalMissingException {
+        missing = true;
+        _status = null;
+        _failure = null;
+      } catch (error) {
+        _failure = error.toString();
+      }
+      _marshalMissing = missing;
+      await _show();
+    } finally {
+      _refreshing = false;
     }
-    _marshalMissing = missing;
-    await _show();
   }
 
   Future<void> _show() async {
@@ -92,7 +106,21 @@ class TrayApp {
   /// The tray itself needs a display and a menu bar (no test here has one), so
   /// this is the entry point a test drives the menu through: everything below
   /// it is the menu's rules.
+  ///
+  /// No branch throws: the tray plugin calls this from its own callback, where
+  /// an escaping error would reach the isolate with no window to show it in, so
+  /// a failure becomes the menu's own state and a line in the log.
   Future<void> select(String id) async {
+    try {
+      await _select(id);
+    } catch (error) {
+      _failure = error.toString();
+      await _host.notify(error.toString());
+      await _show();
+    }
+  }
+
+  Future<void> _select(String id) async {
     switch (id) {
       case 'studio':
         return window.show();

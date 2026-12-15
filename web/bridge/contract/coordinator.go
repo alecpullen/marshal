@@ -87,9 +87,14 @@ type CoordinatorTask struct {
 	Scope []CoordinatorScopeEntry `json:"scope,omitempty"`
 	// Host is the serving daemon's identity (its socket path), so a client can
 	// tell this task apart from one with the same ID on another host.
-	Host      string    `json:"host,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	Host string `json:"host,omitempty"`
+	// FactoryCursor is where this conversation's factory catch-up last read to
+	// (factory-manager design D9). It is opaque, it is the bridge's to write —
+	// factory_changes stores the cursor it answers when a session bound to this
+	// task asks without one — and it is absent from a task that has never read.
+	FactoryCursor string    `json:"factoryCursor,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 // CoordinatorTaskList is GET /api/coordinator/tasks.

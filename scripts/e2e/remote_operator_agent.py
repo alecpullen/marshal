@@ -1,11 +1,28 @@
 #!/usr/bin/env python3
 """The remote-operator fixture's scripted ACP agent.
 
-The bridge spawns its agents as `<marshal> acp ...` and speaks ACP v1 over
-the child's stdin and stdout, one JSON object per line. This program is a
-stand-in child for the remote-operator group: it answers the handshake, opens
-a session, and — on a prompt — parks one `session/request_permission` and
-waits for the answer before writing its one durable result.
+The bridge spawns its agents as `<marshal> acp ...` and speaks ACP v1 as one
+JSON object per line. This program is a stand-in child for the
+remote-operator group: it answers the handshake, opens a session, and — on a
+prompt — parks one `session/request_permission` and waits for the answer
+before writing its one durable result.
+
+It serves both shapes the bridge starts a child in, because since fast restart
+R1 it starts a host agent or project child on a control socket rather than on
+pipes (`web/bridge/socket.go`):
+
+    acp                          ACP over stdin and stdout.
+    acp --listen unix://<sock>   ACP on a unix socket, one connection at a
+                                 time, keeping its sessions across a hang-up —
+                                 which is what lets the daemon reattach after a
+                                 re-exec instead of restarting the agent.
+
+A socket-served child also answers `agent/identity` with the token the daemon
+handed it in `MARSHAL_AGENT_TOKEN` and its own process ID, the two halves of
+the proof a reattach checks before driving a process it did not start
+(`internal/acp/identity.go`). Serving only the pipe shape is not enough: the
+socket the daemon dials would never be bound, and every spawn would sit out
+the transport's 30-second dial timeout inside the request that asked for it.
 
 Why this shape, rather than the repository's own `internal/acp/acptest`:
 acptest is the test agent, but it is a Go helper served over an in-memory
@@ -28,12 +45,14 @@ Environment (set by the fixture, never the developer's):
     E2E_AGENT_PARKED        file to write the parked toolCallId to, each park
     E2E_AGENT_PREVIEW_PORT  file to write the preview server's port to
     E2E_AGENT_PREVIEW_BODY  the body that preview server answers
+    MARSHAL_AGENT_TOKEN     the identity token to answer `agent/identity` with
 """
 
 from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,9 +72,31 @@ PARKED_TOOL_CALL_PREFIX = "e2e-scripted-call"
 _SESSION = "e2e-scripted-session"
 
 
+class _Discard:
+    """Where frames go when no connection is open."""
+
+    def write(self, _text: str) -> int:
+        return 0
+
+    def flush(self) -> None:
+        return
+
+
+_DISCARD = _Discard()
+# The stream ACP frames are written to: the one live control connection under
+# --listen, stdout over the pipe shape, nothing in between connections.
+_out_stream = _DISCARD
+
+
+def _set_out(stream) -> None:
+    """Point this child's ACP output at one live connection."""
+    global _out_stream
+    _out_stream = _DISCARD if stream is None else stream
+
+
 def _write(frame: dict) -> None:
-    sys.stdout.write(json.dumps(frame) + "\n")
-    sys.stdout.flush()
+    _out_stream.write(json.dumps(frame) + "\n")
+    _out_stream.flush()
 
 
 def _result(frame_id, result) -> None:
@@ -103,48 +144,60 @@ def _start_preview() -> None:
     _append(path, str(server.server_address[1]))
 
 
-def main() -> int:
-    _start_preview()
-    result_path = os.environ.get("E2E_AGENT_RESULT", "")
-    parked_path = os.environ.get("E2E_AGENT_PARKED", "")
+class _Sessions:
+    """Everything the child remembers, which outlives any one connection.
 
-    # sessionId -> the prompt frame id still owed a result.
-    prompts: dict = {}
-    # the permission request id -> (the session whose prompt waits on it, the
-    # tool call that park reports). The id travels with the park because a
-    # later park of the same session must not inherit it.
-    parked: dict = {}
-    # request ids already used, so a retried prompt does not reuse one.
-    issued = 0
-    # sessions this child has minted, one per session/new.
-    minted = 0
-    # the session this child opened, so a stack read names it back.
-    session = _SESSION
+    A session the daemon opened is still open on the next connection — that is
+    the whole point of the socket shape (R1: "keeps sessions across a hangup"),
+    and the reason these are attributes rather than the locals of one read loop.
+    """
 
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            frame = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    def __init__(self, *, result_path: str, parked_path: str, token: str):
+        self.result_path = result_path
+        self.parked_path = parked_path
+        self.token = token
+        # sessionId -> the prompt frame id still owed a result.
+        self.prompts: dict = {}
+        # the permission request id -> (the session whose prompt waits on it,
+        # the tool call that park reports). The id travels with the park because
+        # a later park of the same session must not inherit it.
+        self.parked: dict = {}
+        # request ids already used, so a retried prompt does not reuse one.
+        self.issued = 0
+        # sessions this child has minted, one per session/new.
+        self.minted = 0
+        # the session this child opened, so a stack read names it back.
+        self.session = _SESSION
 
+    def serve(self, stream) -> None:
+        """Answer frames until the connection closes."""
+        for line in stream:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                frame = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            self.handle(frame)
+
+    def handle(self, frame: dict) -> None:
+        """Answer one frame."""
         if "method" not in frame:
             # A response to a request this child made: the decision.
-            decision = parked.pop(frame.get("id"), None)
+            decision = self.parked.pop(frame.get("id"), None)
             if decision is None:
-                continue
+                return
             session_id, tool_call = decision
-            prompt_id = prompts.pop(session_id, None)
+            prompt_id = self.prompts.pop(session_id, None)
             approved = "result" in frame and (frame.get("result") or {}).get("approved")
-            if approved and result_path:
+            if approved and self.result_path:
                 # The one durable result: one line per approved request, naming
                 # the park it settles.
-                _append(result_path, tool_call)
+                _append(self.result_path, tool_call)
             if prompt_id is not None:
                 _result(prompt_id, {"stopReason": "end_turn" if approved else "cancelled"})
-            continue
+            return
 
         method = frame.get("method", "")
         frame_id = frame.get("id")
@@ -160,7 +213,15 @@ def main() -> int:
                     },
                 },
             )
-            continue
+            return
+
+        if method == "agent/identity":
+            # The reattach handshake (web/bridge/socket.go, askAgentIdentity):
+            # the token this process was started with, and the process ID the
+            # daemon's record names. Answering it is what lets the daemon keep
+            # this process across a re-exec instead of starting a second one.
+            _result(frame_id, {"token": self.token, "pid": os.getpid()})
+            return
 
         if method in ("session/new", "session/load", "session/resume", "session/delete"):
             params = frame.get("params") or {}
@@ -169,12 +230,12 @@ def main() -> int:
                 # fixed id would make two agents of the same project child share
                 # a session, and a second send would be a turn already in flight
                 # on the first one (the bridge answers that with 409).
-                minted += 1
-                session = f"{_SESSION}-{minted}"
+                self.minted += 1
+                self.session = f"{_SESSION}-{self.minted}"
             else:
-                session = params.get("sessionId") or session
-            _result(frame_id, {"sessionId": session})
-            continue
+                self.session = params.get("sessionId") or self.session
+            _result(frame_id, {"sessionId": self.session})
+            return
 
         if method == "session/stack":
             # The Studio reads this to open a transcript: an answer that is not
@@ -185,12 +246,12 @@ def main() -> int:
             _result(
                 frame_id,
                 {
-                    "sessionId": params.get("sessionId") or session,
+                    "sessionId": params.get("sessionId") or self.session,
                     "roots": [],
                     "nodes": [],
                 },
             )
-            continue
+            return
 
         if method == "session/prompt":
             params = frame.get("params") or {}
@@ -205,14 +266,14 @@ def main() -> int:
                     },
                 },
             )
-            issued += 1
-            request_id = f"req-{issued}"
-            tool_call = f"{PARKED_TOOL_CALL_PREFIX}-{issued}"
-            parked[request_id] = (session_id, tool_call)
-            prompts[session_id] = frame_id
-            if parked_path:
-                _append(parked_path, tool_call)
-            # The bridge answers this out of band on the same stdin loop; the
+            self.issued += 1
+            request_id = f"req-{self.issued}"
+            tool_call = f"{PARKED_TOOL_CALL_PREFIX}-{self.issued}"
+            self.parked[request_id] = (session_id, tool_call)
+            self.prompts[session_id] = frame_id
+            if self.parked_path:
+                _append(self.parked_path, tool_call)
+            # The bridge answers this out of band on the same connection; the
             # prompt's own result is written when that answer arrives.
             _write(
                 {
@@ -229,19 +290,111 @@ def main() -> int:
                     },
                 }
             )
-            continue
+            return
 
         if method == "session/cancel":
             params = frame.get("params") or {}
-            prompt_id = prompts.pop(params.get("sessionId") or _SESSION, None)
+            prompt_id = self.prompts.pop(params.get("sessionId") or _SESSION, None)
             if prompt_id is not None:
                 _result(prompt_id, {"stopReason": "cancelled"})
-            continue
+            return
 
         # Every other request is acknowledged, so a client probing something
         # the fixture does not model cannot wedge the turn.
         if frame_id is not None:
             _result(frame_id, {})
+
+
+def _parse_args(argv: list[str]) -> str:
+    """Return the `--listen` address, "" for the pipe shape.
+
+    `--viewers` and `--orphan-after` are accepted and ignored: this child serves
+    no viewer socket, and the daemon that started it stops it. A value is only
+    consumed when the next argument is not itself a flag, so an unknown flag
+    cannot swallow the one that matters.
+    """
+    listen = ""
+    i = 0
+    while i < len(argv):
+        name, sep, inline = argv[i].partition("=")
+        if sep:
+            value, step = inline, 1
+        elif i + 1 < len(argv) and not argv[i + 1].startswith("--"):
+            value, step = argv[i + 1], 2
+        else:
+            value, step = "", 1
+        if name == "--listen":
+            listen = value
+        i += step
+    return listen
+
+
+def _unix_path(address: str) -> str:
+    """The path in a `unix://` address, or "" when it names none."""
+    if address.startswith("unix://"):
+        return address[len("unix://") :]
+    return address
+
+
+def _serve_unix(path: str, sessions: _Sessions) -> int:
+    """Serve ACP on `path`, one connection at a time.
+
+    `internal/acp.ListenAndServe` serves the same way: one connection is one
+    client, and a hang-up ends that connection but not the sessions it opened.
+    That is what makes this child survive a daemon re-exec — the new daemon
+    dials the socket again and asks for the session it left behind instead of
+    the fixture starting a second agent.
+    """
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(path)
+    listener.listen(8)
+    try:
+        while True:
+            conn, _ = listener.accept()
+            try:
+                stream = conn.makefile("rw", encoding="utf-8", newline="\n")
+                _set_out(stream)
+                try:
+                    sessions.serve(stream)
+                finally:
+                    _set_out(None)
+                    stream.close()
+            except OSError:
+                # A client that went between accept and read is one connection
+                # that ended, never a reason to stop listening.
+                continue
+            finally:
+                conn.close()
+    finally:
+        listener.close()
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv if argv is None else argv)
+    listen = _parse_args(argv[1:])
+    # Read and remove the identity token before anything else starts, as
+    # cmd/marshal does: nothing this child spawns may inherit the secret a
+    # reattach is checked against.
+    token = os.environ.pop("MARSHAL_AGENT_TOKEN", "")
+    _start_preview()
+    sessions = _Sessions(
+        result_path=os.environ.get("E2E_AGENT_RESULT", ""),
+        parked_path=os.environ.get("E2E_AGENT_PARKED", ""),
+        token=token,
+    )
+    path = _unix_path(listen)
+    if path:
+        return _serve_unix(path, sessions)
+    _set_out(sys.stdout)
+    sessions.serve(sys.stdin)
     return 0
 
 

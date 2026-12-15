@@ -160,6 +160,11 @@ var factoryReadSurfaces = map[string]factorySurface{
 	// and a client asking for one reads the same set.
 	"GET /api/factory/backlog/{id}": {Tool: factoryToolBacklogList},
 
+	// One item's status is read out of the status tool's answer, which returns
+	// every item's status of the project: the same function derives both (fast
+	// statuses spec D1), so a client asking for one item reads the same set.
+	"GET /api/factory/items/{id}/status": {Tool: factoryToolStatus},
+
 	// The Studio's own surfaces. Each is about the screen rather than the work:
 	// the settings version a form polls, the host settings it writes, the local
 	// drafts it edits, and the live progress line of a running worker.
@@ -197,6 +202,7 @@ var factoryToolCapability = map[string]string{
 	factoryToolActivity:   factoryCapabilityRead,
 	factoryToolTranscript: factoryCapabilityRead,
 	factoryToolTimeline:   factoryCapabilityRead,
+	factoryToolChanges:    factoryCapabilityRead,
 	factoryToolQueue:      factoryCapabilityRead,
 
 	// Authoring: creating and submitting a draft, then changing or ending one.

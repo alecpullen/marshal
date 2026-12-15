@@ -248,6 +248,25 @@ void main() {
     model.dispose();
   });
 
+  test('a send that answers after dispose notifies nobody', () async {
+    // The thread can close while a prompt is still in flight. Its answer must
+    // not reach a disposed ChangeNotifier — that asserts in a debug/test build.
+    final gate = Completer<void>();
+    final model = ComposerModel(
+      prompt: (_) => gate.future,
+      steer: (_) async {},
+      cancel: () async {},
+      setMode: (_) async {},
+      access: () async =>
+          AccessState(mode: 'act', auto: false, system: false, revision: 1),
+      view: view,
+    );
+    final sending = model.send('fix the login bug');
+    model.dispose();
+    gate.complete();
+    await sending;
+  });
+
   group('commands', () {
     test('slash lists the commands', () async {
       final routes = _CommandRoutes(

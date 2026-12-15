@@ -158,6 +158,16 @@ class EnvironmentModel extends ChangeNotifier implements UnsavedEditsSource {
   BuildLog? _log;
   var _building = false;
 
+  /// Whether this model has been disposed: a save or build that answers after
+  /// the designer closed has no listener left to tell.
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
   /// The document as it stands, source view and layers alike.
   String get source => _source;
 
@@ -370,12 +380,28 @@ class EnvironmentModel extends ChangeNotifier implements UnsavedEditsSource {
     }
   }
 
+  /// Why the last publish (or the build re-read that follows it) failed.
+  String? _publishError;
+
+  /// A refusal to publish, in the bridge's own words, or null after a success.
+  String? get publishError => _publishError;
+
   /// Publishes the draft, which only a passing build allows.
+  ///
+  /// A refusal — including a host that went away between the gate and the
+  /// write — is kept here rather than escaping the tap's future unhandled: a
+  /// `Btn.onTap` is a void callback and cannot await it.
   Future<void> publish() async {
     final client = this.client;
     if (client == null || !canPublish) return;
-    await client.publishEnvironment(name);
-    await refreshBuilds();
+    _publishError = null;
+    try {
+      await client.publishEnvironment(name);
+      await refreshBuilds();
+    } catch (error) {
+      if (_disposed) return;
+      _publishError = describeFailure(error);
+    }
     notifyListeners();
   }
 
@@ -564,6 +590,7 @@ class EnvironmentModel extends ChangeNotifier implements UnsavedEditsSource {
 
   @override
   void dispose() {
+    _disposed = true;
     _log?.dispose();
     super.dispose();
   }

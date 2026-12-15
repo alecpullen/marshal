@@ -125,6 +125,7 @@ FactoryItem factoryItem({
   List<FactoryApproval> approvals = const [],
   FactoryDecision? decision,
   FactoryCompletion? completion,
+  Map<String, dynamic>? prePushCheck,
   DateTime? updatedAt,
   String? rank,
   FactorySubmissionRef? submission,
@@ -161,6 +162,7 @@ FactoryItem factoryItem({
       'maxRounds': 3,
       'ciPollSeconds': 30,
       'ciWaitSeconds': 900,
+      'prePushCheck': ?prePushCheck,
     },
     // Where the text was read from, when the request named a file instead of
     // sending it (factory-authoring 4 D2).
@@ -424,6 +426,27 @@ FactoryWorker factoryWorker({
   'subagents': {'enabled': false, 'concurrency': 0},
 });
 
+/// One factory effect as the bridge journals it: a step of the item's run, in
+/// the status it holds, naming the worker it starts when it has one.
+FactoryEffect factoryEffect(
+  String kind, {
+  String status = 'dispatched',
+  String? id,
+  String workerRole = 'implementer',
+  FactoryWorker? worker,
+}) => FactoryEffect.fromJson({
+  'id': id ?? 'effect-$kind',
+  'kind': kind,
+  'status': status,
+  'workerRole': workerRole,
+  'round': 1,
+  'approvalRevision': 1,
+  'worker': worker?.toJson(),
+  'expectedHead': 'head-1',
+  'expectedBase': 'base-1',
+  'createdAt': '2026-11-17T09:00:00Z',
+});
+
 /// One linked pull request as a test writes one: the item's own record of the
 /// reviewed identity a merge names.
 FactoryPR factoryPR({
@@ -586,12 +609,21 @@ class ModelFixture {
               : _json(host.budget!.toJson()),
         );
       // An item opened is read whole by its id: the one route that is not a
-      // summary.
+      // summary. Its status is read on its own (fast statuses spec D1), and an
+      // item without one answers the route's own word for that.
       for (final item in host.factoryItems) {
         bridge.reply(
           'GET',
           '/api/factory/items/${item.id}',
           _json({'item': item.toJson()}),
+        );
+        final status = host.factoryStatuses[item.id];
+        bridge.reply(
+          'GET',
+          '/api/factory/items/${item.id}/status',
+          status == null
+              ? const FakeReply(404, body: '{"error":"unknown factory item"}')
+              : _json(status.toJson()),
         );
       }
       final transport = box.transport;
@@ -678,8 +710,12 @@ class ModelFixture {
       );
 
   /// Makes [host]'s bridge refuse `GET path` with [status] from now on.
-  void fail(String host, String path, {int status = 500}) => bridges[host]!
-      .reply('GET', path, FakeReply(status, body: '{"error":"not available"}'));
+  void fail(
+    String host,
+    String path, {
+    int status = 500,
+    String body = '{"error":"not available"}',
+  }) => bridges[host]!.reply('GET', path, FakeReply(status, body: body));
 
   /// Sends one fleet delta, as the bridge's own frame, to [host]'s stream.
   void delta(String host, Map<String, Object?> json) {

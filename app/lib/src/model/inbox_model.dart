@@ -81,8 +81,9 @@ enum AskActionKind {
   /// answer for each of its questions, so every question is declined.
   decline,
 
-  /// Opens the pull request the ask names. It posts nothing: the screen
-  /// navigates, because a place is not something a model holds.
+  /// Opens the place the ask names: a pull request, or the work item whose
+  /// merge comes first. It posts nothing: the screen navigates, because a
+  /// place is not something a model holds.
   open,
 
   /// Asks a worker again for the same failing check.
@@ -104,6 +105,7 @@ class AskAction {
     this.primary = false,
     this.kind = AskActionKind.option,
     this.note,
+    this.opens,
   });
 
   final String label;
@@ -114,21 +116,29 @@ class AskAction {
   /// note (factory-legibility D3): a Retry says what the item continues into.
   final String? note;
 
+  /// The work item an `open` action leads to, when it is not the ask's own:
+  /// a finish that waits on another merge names the merge that comes first and
+  /// opens that item (factory reliability 10). Null leaves the action pointing
+  /// at the ask's own source, which is what every other open action does.
+  final String? opens;
+
   @override
   bool operator ==(Object other) =>
       other is AskAction &&
       other.label == label &&
       other.primary == primary &&
       other.kind == kind &&
-      other.note == note;
+      other.note == note &&
+      other.opens == opens;
 
   @override
-  int get hashCode => Object.hash(label, primary, kind, note);
+  int get hashCode => Object.hash(label, primary, kind, note, opens);
 
   @override
   String toString() =>
       'AskAction("$label"${primary ? ', primary' : ''}'
-      '${note == null ? '' : ', "$note"'})';
+      '${note == null ? '' : ', "$note"'}'
+      '${opens == null ? '' : ', opens $opens'})';
 }
 
 /// One option a question offers, as the request carries it: the label a
@@ -516,6 +526,21 @@ class AskReceipt {
   String toString() => 'AskReceipt(${state.name}, $host)';
 }
 
+/// The session a worker's request came from: the bridge's own word for it when
+/// it reports one, else the worker's record on the item.
+///
+/// An answer names it because a request's id is unique only within its session
+/// (most agents' first call is `ollama-0`), so an answer sent by id alone can
+/// reach another agent's request (factory reliability finding 7).
+String workerSessionOf(FactoryItem item, FactoryWorkerAsk worker) {
+  final reported = worker.sessionID?.trim() ?? '';
+  if (reported.isNotEmpty) return reported;
+  return item.workers
+      .where((w) => w.agentID == worker.agentID)
+      .map((w) => w.sessionID)
+      .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+}
+
 /// The fleet's asks as cards a person can answer (F2 decision 7).
 ///
 /// It projects the store's needs-you queue and each agent's pending request
@@ -636,6 +661,14 @@ class InboxModel extends ChangeNotifier {
             ? 'This daemon no longer keeps this ask, so its outcome cannot be '
                   'read here.'
             : e.message,
+      );
+    } catch (e) {
+      // A transport failure, a refused socket or an answer this Studio cannot
+      // read is still an answer: the ask's outcome is unknown, not unhandled.
+      receipt = AskReceipt(
+        state: AskReceiptState.unknown,
+        host: host,
+        reason: describeFailure(e),
       );
     }
     // A later link replaced this one while the read was in flight.
@@ -934,20 +967,29 @@ class InboxModel extends ChangeNotifier {
   ///
   /// A request's id is unique only within its session (most agents' first
   /// call is `ollama-0`), so an answer must name the worker's session or the
-  /// bridge may answer another agent's request with the same id. The queue
-  /// names the agent but not the session; [sessionId] is the worker's own,
-  /// from the item's worker record. With no session there is no ask: the
-  /// request is not answerable here, and null says so.
+  /// bridge may answer another agent's request with the same id. The request
+  /// names it when the bridge reports one; [sessionId] is the worker's own,
+  /// from the item's worker record, for a bridge that does not. With no
+  /// session there is no ask: the request is not answerable here, and null
+  /// says so.
   ///
   /// The inbox's ask matches only when it is the same agent's, on the same
-  /// session when the fleet reported one. Only the queue's own words are used:
-  /// nothing is derived here that the bridge did not say.
+  /// session when the fleet reported one. Only the bridge's own words are
+  /// used: nothing is derived here that it did not say.
+  ///
+  /// [sessionId] is [workerSessionOf]'s answer: the worker record's session,
+  /// used only when the request named none. The card is built with the
+  /// request's own session, never the caller's parameter, so a caller that
+  /// passes the record's session beside a request that named another cannot
+  /// answer the wrong one.
   Ask? workerAskFor(
     String host,
     FactoryWorkerAsk worker, {
     required String sessionId,
   }) {
-    if (sessionId.isEmpty) return null;
+    final reported = worker.sessionID?.trim() ?? '';
+    final session = reported.isEmpty ? sessionId : reported;
+    if (session.isEmpty) return null;
     for (final ask in _asks) {
       if (ask.host != host || ask.id != worker.requestID) continue;
       if (ask.kind != AskKind.approval && ask.kind != AskKind.question) {
@@ -955,7 +997,7 @@ class InboxModel extends ChangeNotifier {
       }
       final thread = ask.thread;
       if (thread == null || thread.id != worker.agentID) continue;
-      if (ask.sessionId.isNotEmpty && ask.sessionId != sessionId) continue;
+      if (ask.sessionId.isNotEmpty && ask.sessionId != session) continue;
       return ask;
     }
     final approval = worker.kind != PendingKind.pendingQuestion;
@@ -963,12 +1005,12 @@ class InboxModel extends ChangeNotifier {
     final parked = DateTime.tryParse(worker.since);
     final questions = approval
         ? const <AskQuestion>[]
-        : [AskQuestion(text: text)];
+        : _workerQuestions(worker, text);
     return _withOverlay(
       Ask(
         host: host,
         id: worker.requestID,
-        sessionId: sessionId,
+        sessionId: session,
         kind: approval ? AskKind.approval : AskKind.question,
         thread: null,
         title: text,
@@ -980,6 +1022,36 @@ class InboxModel extends ChangeNotifier {
         scope: AskScope.everyone,
       ),
     );
+  }
+
+  /// What a worker's question asks, as the bridge reported it: the agent's
+  /// own options when it named any, and one question in its words otherwise.
+  ///
+  /// A question with no options is still answerable — the person types the
+  /// words the agent asked for — so it is never dropped.
+  static List<AskQuestion> _workerQuestions(
+    FactoryWorkerAsk worker,
+    String text,
+  ) {
+    final asked = <AskQuestion>[
+      for (final question
+          in worker.questions ?? const <FactoryWorkerAskQuestion>[])
+        if (question.text.trim().isNotEmpty)
+          AskQuestion(
+            text: question.text,
+            multi: question.multi ?? false,
+            options: [
+              for (final option
+                  in question.options ?? const <FactoryWorkerAskOption>[])
+                AskOption(
+                  option.label,
+                  value: option.value,
+                  description: option.description,
+                ),
+            ],
+          ),
+    ];
+    return asked.isEmpty ? [AskQuestion(text: text)] : asked;
   }
 
   /// Records one occurrence's dismissal on the daemon that reported the ask.
@@ -1103,12 +1175,30 @@ class InboxModel extends ChangeNotifier {
       }
       for (final item
           in factory?.items(host: host.name) ?? const <FactoryItem>[]) {
+        final status = factory?.statusOf(host.name, item.id);
         for (final ask in _factoryAsks(
           host.name,
           item,
-          status: factory?.statusOf(host.name, item.id),
+          // The store holds every item, so a need's title and the work an
+          // item's own merge unblocks are read from them rather than guessed
+          // (factory reliability 10).
+          items: factory?.items(host: host.name) ?? const <FactoryItem>[],
+          status: status,
         )) {
           if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
+        }
+        // A worker's request is drawn where the item is shown, not in this
+        // list, so it has no row here to put in [seen]. Its key is added all
+        // the same, or an answer in flight would lose its sending or failed
+        // overlay on the next notification: the card would look untouched and
+        // a second press would post a second answer (factory reliability
+        // finding 7).
+        for (final worker in status?.asks ?? const <FactoryWorkerAsk?>[]) {
+          if (worker == null) continue;
+          final session = workerSessionOf(item, worker);
+          if (session.isEmpty) continue;
+          // The same shape [Ask.key] takes, so it matches the card's overlay.
+          seen.add('${host.name}|$session|${worker.requestID}');
         }
       }
     }
@@ -1206,9 +1296,10 @@ class InboxModel extends ChangeNotifier {
   static List<Ask> _factoryAsks(
     String host,
     FactoryItem item, {
+    List<FactoryItem> items = const [],
     FactoryItemStatus? status,
   }) {
-    final asks = asksOf(host, item, status: status);
+    final asks = asksOf(host, item, items: items, status: status);
     if (!isConvergenceStop(item)) return asks;
     // The stop's own ask is the recovery `asksOf` builds for it, named after
     // the item; a need decision and a worker's question are different asks.

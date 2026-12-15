@@ -15,6 +15,11 @@ void main() {
     Place(PlaceKind.settings),
     Place(PlaceKind.project, id: '/home/u/alpha'),
     Place(PlaceKind.thread, host: 'local', id: 'a-1'),
+    // A draft New opened names no host; one Ask Marshal started names the
+    // item's host, so the conversation opens on the daemon that holds it
+    // (factory-manager D10).
+    Place.marshalDraft('marshal-about-1'),
+    Place.marshalDraft('marshal-about-2', host: 'strix'),
   ];
 
   test('place round trips', () {
@@ -63,6 +68,16 @@ void main() {
       formatPlace(const Place(PlaceKind.thread, host: 'local', id: 'a-1')),
       '/thread/local/a-1',
     );
+    expect(
+      formatPlace(Place.marshalDraft('d-1')),
+      '/marshal/new/d-1',
+      reason: 'a draft opened from New names the selected host, not one',
+    );
+    expect(
+      formatPlace(Place.marshalDraft('d-1', host: 'strix')),
+      '/marshal/strix/new/d-1',
+      reason: 'a draft Ask Marshal started names the item\'s host',
+    );
   });
 
   test('unknown path is floor', () {
@@ -96,7 +111,10 @@ void main() {
   test('a trailing slash, a query and a fragment are ignored', () {
     expect(parsePlace('/inbox/'), const Place(PlaceKind.inbox));
     expect(parsePlace('/inbox?filter=blocking'), const Place(PlaceKind.inbox));
-    expect(parsePlace('/thread/local/a-1#top'), everyPlace.last);
+    expect(
+      parsePlace('/thread/local/a-1#top'),
+      const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
+    );
     expect(parsePlace(''), const Place.floor());
     expect(parsePlace('/'), const Place.floor());
     expect(parsePlace('/floor'), const Place.floor());

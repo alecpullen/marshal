@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -74,6 +75,12 @@ func helperCommand(mode string) (string, []string, []string) {
 }
 
 func runHelperChild(mode string) {
+	// A helper started with --listen is the fake socket-served agent (fast
+	// restart, R1): it answers on a unix socket rather than over stdio.
+	if addr := helperListenAddr(); addr != "" {
+		runHelperListener(addr)
+		return
+	}
 	fmt.Fprintln(os.Stderr, "helper ready")
 	// "orphan-pipe" spawns a grandchild that inherits this process's stdout
 	// — the bridge's stdout pipe — and keeps it open, records both pids on
@@ -188,6 +195,20 @@ func runHelperChild(mode string) {
 			time.Sleep(time.Hour)
 		}
 	}
+}
+
+// askRequestSeq numbers the child-initiated requests the helper emits.
+// Each ask carries its own id: the bridge ends an in-flight child request
+// when the child reuses an id (Child.readLoop supersedes the prior one),
+// so a second ask under the same id would cancel the first, and a test
+// waiting for both to be pending would wait on an entry the cancelled
+// handler removes. The first id stays 9000, which
+// TestACancelledQuestionStopsBeingPending cancels by number.
+var askRequestSeq atomic.Int64
+
+// askRequestID returns the id for the next child-initiated request.
+func askRequestID() int {
+	return 9000 + int(askRequestSeq.Add(1)) - 1
 }
 
 // handleRegistryMode backs the registry tests: session/new returns a
@@ -357,7 +378,7 @@ func handleRegistryMode(req *struct {
 		}
 		_ = enc.Encode(map[string]any{
 			"jsonrpc": "2.0",
-			"id":      9000,
+			"id":      askRequestID(),
 			"method":  method,
 			"params":  params,
 		})

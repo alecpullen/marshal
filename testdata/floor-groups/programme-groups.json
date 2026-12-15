@@ -1,0 +1,142 @@
+{
+  "name": "programme: a submission groups its items and names what blocks it",
+  "host": "strix",
+  "now": "2026-12-12T12:00:00Z",
+  "grouping": "programme",
+  "base": {
+    "id": "item",
+    "title": "Work item",
+    "state": "implementing",
+    "stage": "",
+    "repoId": "repo-1",
+    "projectRoot": "/home/u/alpha",
+    "hostId": "local",
+    "branch": "factory/item",
+    "baseSha": "base-1",
+    "version": 1,
+    "draft": {
+      "requestId": "req-1",
+      "title": "Work item",
+      "plan": "",
+      "spec": "",
+      "config": {
+        "repoId": "repo-1",
+        "projectRoot": "/home/u/alpha",
+        "hostId": "local",
+        "targetBranch": "main",
+        "workspace": "",
+        "native": true,
+        "implementerRouting": null,
+        "reviewerRouting": null,
+        "reviewerInstructions": "",
+        "implementerAuto": true,
+        "expectedChecks": [],
+        "noRequiredCiAcknowledged": true,
+        "maxRounds": 3,
+        "ciPollSeconds": 30,
+        "ciWaitSeconds": 900
+      }
+    },
+    "createdAt": "2026-12-12T01:00:00Z",
+    "approvedAt": "2026-12-12T01:05:00Z",
+    "updatedAt": "2026-12-12T10:00:00Z"
+  },
+  "orders": [
+    {
+      "stage": "plan",
+      "status": "needsYou",
+      "summary": "Approve the plan?",
+      "item": {
+        "id": "item-first",
+        "title": "Draft the queue spec",
+        "state": "draft",
+        "rank": "a1",
+        "decision": {
+          "id": "dec-1",
+          "kind": "question",
+          "question": "Approve the plan?",
+          "reason": "",
+          "effectId": "effect-1",
+          "createdAt": "2026-12-12T09:00:00Z"
+        },
+        "submission": {
+          "id": "sub-1",
+          "title": "The queue spec",
+          "position": 1,
+          "size": 2
+        }
+      }
+    },
+    {
+      "stage": "plan",
+      "status": "idle",
+      "summary": "Planning",
+      "item": {
+        "id": "item-second",
+        "title": "Build the queue spec",
+        "state": "queued",
+        "rank": "a2",
+        "needs": ["item-first"],
+        "submission": {
+          "id": "sub-1",
+          "title": "The queue spec",
+          "position": 2,
+          "size": 2
+        }
+      }
+    },
+    {
+      "stage": "implement",
+      "status": "needsYou",
+      "summary": "Ship it?",
+      "item": {
+        "id": "item-loose",
+        "title": "A loose item",
+        "rank": "a3",
+        "decision": {
+          "id": "dec-2",
+          "kind": "question",
+          "question": "Ship it?",
+          "reason": "",
+          "effectId": "effect-2",
+          "createdAt": "2026-12-12T08:00:00Z"
+        }
+      }
+    }
+  ],
+  "statuses": {
+    "item-first": { "waitingOn": "person", "waitingSince": "2026-12-12T09:00:00Z" },
+    "item-second": { "waitingOn": "need", "waitingSince": "2026-12-12T10:00:00Z" },
+    "item-loose": { "waitingOn": "person", "waitingSince": "2026-12-12T08:00:00Z" }
+  },
+  "groups": [
+    {
+      "key": "programme:sub-1",
+      "title": "The queue spec",
+      "blockerLine": "Blocked on you: Draft the queue spec holds 1 more",
+      "mergedLine": "0 of 2 merged",
+      "rows": [
+        {
+          "item": "item-first",
+          "for": "3h",
+          "now": "Approve the plan?",
+          "programme": "The queue spec · 1 of 2",
+          "action": "Review plans"
+        },
+        {
+          "item": "item-second",
+          "for": "2h",
+          "now": "Waits for draft the queue spec",
+          "programme": "The queue spec · 2 of 2"
+        }
+      ]
+    },
+    {
+      "key": "other",
+      "title": "Other work items",
+      "rows": [
+        { "item": "item-loose", "for": "4h", "now": "Ship it?", "action": "Answer" }
+      ]
+    }
+  ]
+}

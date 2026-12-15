@@ -423,6 +423,19 @@ func merge(cfg *Config, file configFile) error {
 		if file.Daemon.ProjectsDir != nil && *file.Daemon.ProjectsDir != "" {
 			cfg.Daemon.ProjectsDir = *file.Daemon.ProjectsDir
 		}
+		// How a host agent and a project child are run (fast restart, R1
+		// decision 9). An unknown value is refused rather than silently
+		// falling back: the setting describes a transport, and a typo must not
+		// decide which one runs.
+		if file.Daemon.AgentTransport != nil && *file.Daemon.AgentTransport != "" {
+			switch *file.Daemon.AgentTransport {
+			case AgentTransportSocket, AgentTransportPipe:
+				cfg.Daemon.AgentTransport = *file.Daemon.AgentTransport
+			default:
+				return fmt.Errorf("parse daemon.agent_transport: %q is not %q or %q",
+					*file.Daemon.AgentTransport, AgentTransportSocket, AgentTransportPipe)
+			}
+		}
 		// The Studio's durable-restart actions are the destination's own
 		// opt-in. A boolean merges by being set, so an explicit false reaches
 		// the daemon the next install writes as plainly as an explicit true.

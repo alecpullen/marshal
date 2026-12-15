@@ -142,6 +142,17 @@ func (a *factoryAPI) ListAll() []FactoryItem {
 	return a.factoryList(true)
 }
 
+// ChangedSince answers the items whose last write is above seq, the sequence now,
+// and the bridge time a cursor is made of (factory-manager design D9). The
+// journal's order is the store's, so this is a pass-through: nothing about a
+// change is derived twice.
+func (a *factoryAPI) ChangedSince(seq uint64) ([]FactoryItem, uint64, time.Time) {
+	if a.store == nil {
+		return nil, 0, time.Time{}
+	}
+	return a.store.ChangedSince(seq)
+}
+
 // factoryList renders the items one caller asked for, with each submission's
 // size counted over the whole journal rather than over the slice returned.
 func (a *factoryAPI) factoryList(includeDiscarded bool) []FactoryItem {
@@ -1152,6 +1163,34 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			return
 		}
 		writeJSON(w, 200, factoryTimeline(item, since, until))
+	})
+	// One item's derived status (fast statuses spec D1): the same answer the
+	// full statuses read carries for that item, computed by the same function,
+	// so the two can never disagree. It is served beside the item's other reads
+	// so a client that holds one item reads one item rather than every status
+	// in the journal.
+	s.mux.HandleFunc("GET /api/factory/items/{id}/status", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		reader, ok := api.(factoryStatusReader)
+		if !ok {
+			// A transport that does not derive statuses says so, rather than
+			// answering a zero status a client would draw as settled. The full
+			// route answers an empty map; one item has no empty form.
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "factory status is not available"})
+			return
+		}
+		st, err := reader.Status(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				// The one refusal a client reads as its own stale list, so it
+				// says what it is in the words the item routes promise.
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		writeJSON(w, 200, st)
 	})
 	// The derived status is served beside the journal record rather than in it
 	// (legibility spec D1): why each item stopped, what it continues into, and

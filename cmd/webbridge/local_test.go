@@ -92,18 +92,11 @@ func waitForDaemonWithin(t *testing.T, client *http.Client, host string, timeout
 	deadline := time.Now().Add(timeout)
 	var last error
 	for time.Now().Before(deadline) {
-		resp, err := client.Get("http://" + host + "/api/daemon")
-		if err != nil {
-			last = err
-		} else {
-			var info bridge.DaemonInfo
-			derr := json.NewDecoder(resp.Body).Decode(&info)
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK && derr == nil {
-				return info
-			}
-			last = fmt.Errorf("status %d, decode %v", resp.StatusCode, derr)
+		info, err := tryDaemon(client, host)
+		if err == nil {
+			return info
 		}
+		last = err
 		time.Sleep(20 * time.Millisecond)
 	}
 	if detail == nil {
@@ -112,6 +105,24 @@ func waitForDaemonWithin(t *testing.T, client *http.Client, host string, timeout
 		t.Fatalf("the local daemon did not answer within %s: %v\n%s", timeout, last, detail())
 	}
 	return bridge.DaemonInfo{}
+}
+
+// tryDaemon asks the daemon at host for its report, once. It is the evidence
+// every readiness wait in this package is built on, so a fixture that has its
+// own deadline — or its own reason to stop waiting — polls this rather than
+// copying the request.
+func tryDaemon(client *http.Client, host string) (bridge.DaemonInfo, error) {
+	resp, err := client.Get("http://" + host + "/api/daemon")
+	if err != nil {
+		return bridge.DaemonInfo{}, err
+	}
+	defer resp.Body.Close()
+	var info bridge.DaemonInfo
+	derr := json.NewDecoder(resp.Body).Decode(&info)
+	if resp.StatusCode != http.StatusOK || derr != nil {
+		return bridge.DaemonInfo{}, fmt.Errorf("status %d, decode %v", resp.StatusCode, derr)
+	}
+	return info, nil
 }
 
 // TestTheDaemonsDefaults pins the one daemon's defaults (OD1): each applies

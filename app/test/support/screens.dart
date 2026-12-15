@@ -56,6 +56,8 @@ import 'package:marshal_app/src/client/contract.g.dart'
         WireTool;
 import 'package:marshal_app/src/client/fleet_profiles.dart';
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
+import 'package:marshal_app/src/client/preference_store.dart';
+import 'package:marshal_app/src/client/url_hosts.dart' show UrlHost, UrlHosts;
 import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/bots_model.dart';
 import 'package:marshal_app/src/model/clients_model.dart';
@@ -165,6 +167,7 @@ import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
+import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
@@ -1233,6 +1236,95 @@ Widget _hostsRelayed() {
     now: shellNow,
   );
 }
+
+/// This device's preference store, in memory, which is where a host added by
+/// its address lives (native apps D1).
+class _MemoryPreferences implements PreferenceStore {
+  final Map<String, String> _values = {};
+
+  @override
+  String? read(String key) => _values[key];
+
+  @override
+  void write(String key, String value) => _values[key] = value;
+}
+
+/// The address the fixture's own host is reached at: the daemon's published
+/// `web_url`, a tailnet name no test resolves.
+final _strixUrl = Uri.parse('https://strix.tailnet.ts.net');
+
+/// A host the person added by its address (native apps D1): its detail says it
+/// is reached over HTTPS at that address, and what this app can reach of it.
+///
+/// [reach] is the one the fleet reports: a host that answers, one that has
+/// stopped, and one whose proxy asked for a browser sign-in this app cannot
+/// give it (D2).
+Widget _hostsUrl({HostReach reach = HostReach.live}) {
+  final strix = HostView(
+    name: 'strix',
+    kind: HostKind.server,
+    reach: reach,
+    lastContact: reach == HostReach.live
+        ? shellNow
+        : shellNow.subtract(const Duration(minutes: 4)),
+    url: _strixUrl,
+  );
+  final urls = UrlHosts(_MemoryPreferences())
+    ..add(UrlHost(name: 'strix', url: _strixUrl));
+  return SingleChildScrollView(
+    // The section always opens a detail in a sheet, which scrolls its body
+    // (kit/sheet.dart): the fixture does the same.
+    child: HostDetail(
+      model: HostsModel.fixture(
+        [shellHosts.first, strix],
+        urlHosts: urls,
+        probeUrl: _fixtureProbe,
+      ),
+      host: strix,
+      now: shellNow,
+    ),
+  );
+}
+
+/// What the fixture's addresses answer: a Marshal daemon, as the real read
+/// would report it. Nothing is dialled — a fixture draws the state a read
+/// leaves behind, and the read itself is tested against a real server.
+Future<UrlHostAnswer> _fixtureProbe(Uri url) async =>
+    const UrlHostAnswer.answered(version: '0.9.1', profile: 'default');
+
+/// The add-by-address sheet (native apps D1), as a person sees it before an
+/// address is read: the name, the address, and the two things they can do.
+Widget _hostsAddUrl() => Sheet(
+  title: 'Add a host by its address',
+  actions: [Btn('Cancel', onTap: () {})],
+  child: HostUrlForm(
+    model: HostsModel.fixture(
+      shellHosts,
+      urlHosts: UrlHosts(_MemoryPreferences()),
+      probeUrl: _fixtureProbe,
+    ),
+  ),
+);
+
+/// The add-by-address sheet after an address that wanted a browser sign-in: the
+/// words the read returned, and the fields kept (D2).
+Widget _hostsAddUrlSignIn() => Sheet(
+  title: 'Add a host by its address',
+  actions: [Btn('Cancel', onTap: () {})],
+  child: HostUrlForm(
+    model: HostsModel.fixture(
+      shellHosts,
+      urlHosts: UrlHosts(_MemoryPreferences()),
+      probeUrl: (url) async => const UrlHostAnswer.failed(
+        'this address asks for a browser sign-in, which this app cannot do '
+        'yet (it sent the app to https://authentik.example.com/start)',
+      ),
+    ),
+    initialFailure:
+        'this address asks for a browser sign-in, which this app cannot do '
+        'yet (it sent the app to https://authentik.example.com/start)',
+  ),
+);
 
 /// One host's daemon update, as its detail draws it (durable-restart-drain
 /// § Marshal Studio): the build it runs and has staged, where the operation
@@ -2693,6 +2785,26 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A merged delivery waiting on its choice: the delivery pull request merged
+  // and the run waits on the person, so the item reads as merged rather than
+  // as work still going (factory reliability, finding 3).
+  ScreenCase(
+    name: 'work item · a merged delivery waiting on you',
+    ready: () => _workItemScreen(
+      decisionKind: 'delivery_decision',
+      deliveryChoice: true,
+      deliveryMerged: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'delivery_decision',
+          deliveryChoice: true,
+          deliveryMerged: true,
+        ),
+    },
+  ),
   // The run kept going in a new pull request after its delivery merged: the
   // item holds the record of that choice and waits on nothing.
   ScreenCase(
@@ -2720,6 +2832,17 @@ final screens = <ScreenCase>[
             branch: 'marshal/factory/item-8-r2',
           ),
         ),
+    },
+  ),
+  // The merge of a reviewed item whose own run is still in a turn: the
+  // confirmation asks what happens to that run, and stopping it is offered
+  // first, because a merge finishes the item (factory reliability, finding 3).
+  ScreenCase(
+    name: 'work item · merge with an active run',
+    ready: () => _mergeRunSheet(),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(state: state, activeRun: true),
     },
   ),
   // An ownership conflict: the pull request's head moved outside the factory's
@@ -3070,6 +3193,49 @@ final screens = <ScreenCase>[
   ScreenCase(
     name: 'settings · hosts · down',
     ready: () => _hostsDown(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  // A host the person added by its address (native apps D1, D2): one that
+  // answers, one that has stopped, and one whose proxy asked for a browser
+  // sign-in this app cannot give it.
+  ScreenCase(
+    name: 'settings · hosts · address',
+    ready: () => _hostsUrl(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · address unreachable',
+    ready: () => _hostsUrl(reach: HostReach.unreachable),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · address sign-in',
+    ready: () => _hostsUrl(reach: HostReach.unauthorized),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · add by address',
+    ready: () => _hostsAddUrl(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · add by address · sign-in',
+    ready: () => _hostsAddUrlSignIn(),
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 0, state: kind),
@@ -3989,6 +4155,15 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 /// [delivery] is the record of the choice the person made once the delivery
 /// pull request merged: the choice, when, the brief they gave, and for a new
 /// pull request the branch the work continues on.
+///
+/// [activeRun] leaves a worker in a turn — an implement step dispatched — so
+/// the item's merge asks what happens to that run (factory reliability,
+/// finding 3). It holds an open pull request too, since a merge with nothing to
+/// merge is not offered.
+///
+/// [deliveryMerged] is the item its delivery choice is asked on: its delivery
+/// pull request merged and the run waits on the person, so the item holds that
+/// merged pull request rather than an open one (factory reliability, finding 3).
 contract.FactoryItem _workItem({
   String id = 'item-8',
   String title = 'Work item thread',
@@ -4000,6 +4175,8 @@ contract.FactoryItem _workItem({
   contract.FactoryStack? stack,
   List<String> needs = const [],
   bool legible = false,
+  bool activeRun = false,
+  bool deliveryMerged = false,
   bool reviewingBesideChecks = false,
   contract.FactoryDeliveryRecord? delivery,
   Map<String, Object?>? planFrom,
@@ -4118,7 +4295,7 @@ contract.FactoryItem _workItem({
       'subagents': {'enabled': false, 'concurrency': 0},
     },
   ],
-  'prs': pull
+  'prs': pull || deliveryMerged
       ? <Object?>[
           {
             'number': 412,
@@ -4128,27 +4305,41 @@ contract.FactoryItem _workItem({
             'baseRef': pullBaseRef,
             'headSha': 'head-412',
             'baseSha': 'base-1',
-            'state': pullState,
+            'state': deliveryMerged ? 'merged' : pullState,
             'draft': false,
           },
         ]
       : <Object?>[],
-  'effects': legible
-      ? <Object?>[
-          {
-            'id': 'effect-implementer',
-            'kind': 'implement',
-            'status': 'completed',
-            'workerRole': 'implementer',
-            'round': 1,
-            'approvalRevision': 1,
-            'worker': null,
-            'expectedHead': 'head-1',
-            'expectedBase': 'base-1',
-            'createdAt': '2026-11-17T03:50:00Z',
-          },
-        ]
-      : <Object?>[],
+  'effects': <Object?>[
+    if (legible)
+      {
+        'id': 'effect-implementer',
+        'kind': 'implement',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T03:50:00Z',
+      },
+    // A step that starts a turn, dispatched: the run is working, so the item's
+    // merge asks what happens to it (factory reliability, finding 3).
+    if (activeRun)
+      {
+        'id': 'effect-run',
+        'kind': 'implement',
+        'status': 'dispatched',
+        'workerRole': 'implementer',
+        'round': 2,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-2',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T04:10:00Z',
+      },
+  ],
   // The work this item builds on, and the base its pull request was made on
   // (queue spec §4.2): what a finish that waits on another merge reads.
   if (needs.isNotEmpty) 'needs': needs,
@@ -4290,14 +4481,6 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
   },
 ];
 
-/// The work item's thread, or one of its §7 states.
-///
-/// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
-/// the ownership-conflict case offers one and its item holds a pull request
-/// whose head could be adopted (web/bridge/factory_adopt_head.go).
-///
-/// [deliveryChoice] is the host's answer to a delivery choice, which a host
-/// that cannot send one draws none of, as it draws no adoption.
 /// Where the sourced-spec fixture's text was read from (factory-authoring 4
 /// D2): a file at a commit on a branch, which the Plan tab names above the
 /// text and offers to re-read.
@@ -4319,6 +4502,21 @@ Widget _discardSheet() => discardSheetFor(
   ],
 );
 
+/// The work item's thread, or one of its §7 states.
+///
+/// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
+/// the ownership-conflict case offers one and its item holds a pull request
+/// whose head could be adopted (web/bridge/factory_adopt_head.go).
+///
+/// [deliveryChoice] is the host's answer to a delivery choice, which a host
+/// that cannot send one draws none of, as it draws no adoption.
+///
+/// [activeRun] leaves a worker in a turn and an open pull request, so the merge
+/// control asks what happens to that run (factory reliability, finding 3).
+///
+/// [deliveryMerged] is the item its delivery choice is asked on: its delivery
+/// pull request merged, so the item reads as a merge waiting on the person
+/// rather than as work still going (factory reliability, finding 3).
 Widget _workItemScreen({
   StateKind? state,
   String id = 'item-8',
@@ -4335,8 +4533,10 @@ Widget _workItemScreen({
   List<contract.FactoryItem> items = const [],
   bool openItem = false,
   bool deliveryChoice = false,
+  bool deliveryMerged = false,
   bool stopWorker = false,
   bool legible = false,
+  bool activeRun = false,
   contract.FactoryDeliveryRecord? delivery,
   Map<String, Object?>? planFrom,
   Map<String, Object?>? specFrom,
@@ -4352,12 +4552,14 @@ Widget _workItemScreen({
       title: title,
       itemState: itemState,
       decisionKind: decisionKind,
-      pull: pull || adoptHead,
+      pull: pull || adoptHead || activeRun,
       pullBaseRef: pullBaseRef,
       pullState: pullState,
       stack: stack,
       needs: needs,
       legible: legible,
+      activeRun: activeRun,
+      deliveryMerged: deliveryMerged,
       delivery: delivery,
       planFrom: planFrom,
       specFrom: specFrom,
@@ -6827,6 +7029,12 @@ Widget _edgesSheet({StateKind? state}) => SingleChildScrollView(
     onRetry: () {},
   ),
 );
+
+/// The merge confirmation's fixture: the question a reviewed item's merge asks
+/// while its own run is still in a turn (factory reliability, finding 3), with
+/// stopping the run offered first.
+Widget _mergeRunSheet() =>
+    mergeRunSheet(number: 412, base: 'main', onStop: () {}, onKeepGoing: () {});
 
 /// The approve-together sheet's fixture: one submission of two drafts and one
 /// draft made alone (queue spec §5.3, §5.4).

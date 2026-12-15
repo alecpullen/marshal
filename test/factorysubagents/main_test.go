@@ -15,7 +15,7 @@ import (
 	"os"
 	"testing"
 
-	"marshal/internal/acp"
+	"marshal/internal/acp/acpchildtest"
 	"marshal/internal/testenv"
 )
 
@@ -37,24 +37,18 @@ func TestMain(m *testing.M) {
 	os.Exit(testenv.Run(m))
 }
 
-// runChild is the agent the bridge starts, served over this process's own
-// stdio. An agent of its own is `acp --viewers unix://<socket>`: the viewer
-// socket is where the bridge's own client would attach, and the session the
-// factory prompts runs beside it. A plain `acp` is the same server with no
-// viewer socket.
+// runChild is the agent the bridge starts. An agent of its own is
+// `acp --listen unix://<control> --viewers unix://<viewers>`: the viewer socket
+// is where the bridge's own client would attach, and the session the factory
+// prompts runs beside it. A `--viewers`-only or bare `acp` invocation is still
+// served, for the pipe transport.
+//
+// The dispatch is acpchildtest's, so this harness serves every shape the bridge
+// starts — including the socket transport R1 added — the way cmd/marshal does.
 func runChild(args []string) error {
-	if len(args) == 1 && args[0] == "acp" {
-		return acp.Run(context.Background(), os.Stdin, os.Stdout, os.Stderr)
-	}
-	if len(args) < 3 || args[0] != "acp" || args[1] != "--viewers" {
-		return fmt.Errorf("the child expects `acp` or `acp --viewers unix://<socket>`, got %q", args)
-	}
-	network, path, err := acp.ParseListenAddr(args[2])
+	child, err := acpchildtest.Parse(args)
 	if err != nil {
 		return err
 	}
-	if network != "unix" {
-		return fmt.Errorf("--viewers takes a unix socket, got %s://", network)
-	}
-	return acp.RunWithViewers(context.Background(), os.Stdin, os.Stdout, os.Stderr, path)
+	return child.Serve(context.Background(), os.Stdin, os.Stdout, os.Stderr)
 }

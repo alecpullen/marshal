@@ -29,6 +29,13 @@ const (
 	focusCount
 )
 
+// The layouts the screen draws. F switches between them, and the choice is kept
+// while the program runs (Floor design D1).
+const (
+	layoutAgents = iota // the three panels and the agent detail
+	layoutFloor         // the factory's attention list and one item's detail
+)
+
 // Model is the fleet screen (P5 F4). It is a value: Update returns a new copy,
 // and the only shared state is the done gate that releases the wait command
 // when the program quits.
@@ -71,6 +78,17 @@ type Model struct {
 	help      bool
 	filter    string
 	filtering bool
+
+	// layout is the screen F switches: the agents layout the fleet has always
+	// had, or the Floor's attention list (Floor design D1).
+	layout int
+	// grouping is how the Floor's list groups its items (D4).
+	grouping floorGrouping
+	// floorSelected is the selected work item's id, so the selection survives a
+	// regroup, and floorCursor indexes the list's selectable rows — never a
+	// group header.
+	floorSelected string
+	floorCursor   int
 
 	// dimmed is true while the state is not connected: the panels keep the
 	// last state, and the rendering dims them.
@@ -389,7 +407,138 @@ func (m *Model) reconcile() {
 	} else {
 		m.needsCursor = clamp(m.needsCursor, 0, n-1)
 	}
+	m.reconcileFloor()
 	m.reconcileAnswer()
+}
+
+// floorOrderList is the Floor's attention list as the state and grouping say:
+// every open item, and the ones that merged today (Floor D1), with each item's
+// derived stage, thread status and one-line summary.
+func (m Model) floorOrderList() []floorOrder {
+	f := m.state.Factory
+	now := m.now()
+	items := make([]contract.FactoryItemSummary, 0, len(f.Items))
+	for _, item := range f.Items {
+		// The list shows today's merges and nothing else that has ended: a
+		// finished item has no next move to report (Floor D1).
+		if floorHistoricalItem(item) && !floorMergedToday(item, now) {
+			continue
+		}
+		items = append(items, item)
+	}
+	return floorOrders(m.state.Server, items, f.Statuses, f.Queue)
+}
+
+// floorGroups is the Floor's list as the current grouping groups it.
+func (m Model) floorGroups() []floorListGroup {
+	return floorListGroups(m.floorOrderList(), m.state.Factory.Statuses, m.grouping, m.now())
+}
+
+// floorLine is one display line of the Floor's list: a group header, or a row.
+// floorCursor indexes the selectable rows, so it never lands on a header.
+type floorLine struct {
+	header bool
+	text   string
+	count  int
+	row    int
+}
+
+// floorLines builds the Floor's display list and its selectable rows: the
+// groups in order, each preceded by a header carrying its count.
+func (m Model) floorLines() (lines []floorLine, rows []floorRow) {
+	for _, group := range m.floorGroups() {
+		if len(group.Rows) == 0 {
+			continue
+		}
+		lines = append(lines, floorLine{header: true, text: group.Title, count: group.Count(), row: -1})
+		for _, row := range group.Rows {
+			lines = append(lines, floorLine{row: len(rows)})
+			rows = append(rows, row)
+		}
+	}
+	return lines, rows
+}
+
+// reconcileFloor holds the Floor's selection by item id across a regroup. A
+// selection that is still there follows its id; one that has gone keeps the
+// cursor's index, clamped to the list.
+func (m *Model) reconcileFloor() {
+	_, rows := m.floorLines()
+	switch {
+	case len(rows) == 0:
+		m.floorCursor = 0
+		m.floorSelected = ""
+	default:
+		idx, ok := floorRowIndex(rows, m.floorSelected)
+		if !ok {
+			idx = clamp(m.floorCursor, 0, len(rows)-1)
+			m.floorSelected = rows[idx].Order.Item.ID
+		}
+		m.floorCursor = idx
+	}
+}
+
+// moveFloor moves the Floor's cursor over its selectable rows — never onto a
+// group header — and selects the row it lands on.
+func (m *Model) moveFloor(delta int) {
+	_, rows := m.floorLines()
+	if len(rows) == 0 {
+		return
+	}
+	m.floorCursor = clamp(m.floorCursor+delta, 0, len(rows)-1)
+	m.floorSelected = rows[m.floorCursor].Order.Item.ID
+}
+
+// floorRowIndex finds an item's row in rows.
+func floorRowIndex(rows []floorRow, id string) (int, bool) {
+	if id == "" {
+		return 0, false
+	}
+	for i, row := range rows {
+		if row.Order.Item.ID == id {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// selectedFloorRow is the Floor's selected row, and whether there is one.
+func (m Model) selectedFloorRow() (floorRow, bool) {
+	_, rows := m.floorLines()
+	if idx, ok := floorRowIndex(rows, m.floorSelected); ok {
+		return rows[idx], true
+	}
+	return floorRow{}, false
+}
+
+// floorHealthLine is the Floor's one health line: the Studio's attention line
+// over the same orders the list draws (factory-legibility D10). A host with no
+// factory says so in the list, so it carries no health line at all.
+func (m Model) floorHealthLine() string {
+	f := m.state.Factory
+	if f.Absent || !f.Loaded {
+		return ""
+	}
+	return floorAttentionLine(m.floorOrderList())
+}
+
+// floorHistoricalItem reports whether item has ended: closed, stopped or a
+// discarded draft. It leaves the current work for history (work_item_model.dart's
+// isHistoricalItem).
+func floorHistoricalItem(item contract.FactoryItemSummary) bool {
+	switch item.State {
+	case "closed", "stopped", "discarded":
+		return true
+	}
+	return false
+}
+
+// floorMergedToday reports whether item merged on now's own day.
+func floorMergedToday(item contract.FactoryItemSummary, now time.Time) bool {
+	if !floorIsMerged(item) {
+		return false
+	}
+	return floorIsToday(floorMergedAt(item), now)
 }
 
 // reconcileAnswer clears an inline approval whose request is no longer the one

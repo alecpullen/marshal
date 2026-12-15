@@ -301,6 +301,7 @@ func TestSetModeReturnsAndBroadcastsSameFullState(t *testing.T) {
 		Mode:     update["mode"].(string),
 		Auto:     update["auto"].(bool),
 		System:   update["system_access"].(bool),
+		Verify:   update["verify"].(bool),
 		Revision: update["access_revision"].(uint64),
 	}
 	if broadcast != result {
@@ -321,6 +322,7 @@ func TestSetModeReturnsAndBroadcastsSameFullState(t *testing.T) {
 		"mode":            update["mode"],
 		"auto":            update["auto"],
 		"system_access":   update["system_access"],
+		"verify":          update["verify"],
 		"access_revision": update["access_revision"],
 	}
 	broadcastJSON, err := json.Marshal(broadcastFields)

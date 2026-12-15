@@ -944,6 +944,10 @@ type SpawnRequest struct {
 	// Auto is the optional Auto modifier of the requested starting tuple.
 	// Nil means the submission named none; an explicit false is preserved.
 	Auto *bool
+	// Verify is the optional build-and-test grant of the requested starting
+	// tuple. Nil means the submission named none; an explicit false is
+	// preserved. It never changes the mode and never grants editing.
+	Verify *bool
 	// IssueNumber and IssueURL are set when the submission came from an
 	// issue, so the exit path can link the pull request back to it.
 	IssueNumber int

@@ -11,6 +11,7 @@ import '../kit/kit.dart';
 import 'adopt_head_sheet.dart';
 import 'convergence_card.dart';
 import 'delivery_choice_sheet.dart';
+import 'merge_run_sheet.dart';
 import 'recovery_form.dart';
 
 /// What the item waits on a person for, as the cards its thread pins at the
@@ -92,8 +93,10 @@ class ItemAsks extends StatefulWidget {
   /// Says the work counts as done.
   final Future<void> Function()? onComplete;
 
-  /// Merges the reviewed pull request and completes the item.
-  final Future<void> Function()? onMergeAndComplete;
+  /// Merges the reviewed pull request and completes the item, carrying the run
+  /// choice the person picked: [mergeRunStop] or [mergeRunContinue] while the
+  /// run is active, and empty when nothing is in a turn to decide about.
+  final Future<void> Function(String runChoice)? onMergeAndComplete;
 
   /// Reopens a completed item.
   final Future<void> Function()? onReopen;
@@ -555,6 +558,36 @@ class _ItemAsksState extends State<ItemAsks> {
     });
   }
 
+  /// Merges the reviewed pull request, asking first what happens to the item's
+  /// own run while it is still working (factory reliability, finding 3).
+  ///
+  /// Stopping is offered first, so a run that keeps going is the person's
+  /// choice rather than the app's: the bridge refuses a batch that leaves an
+  /// active run undecided, and a merge that carried no choice is a command it
+  /// answers 409. Closing the sheet without choosing sends nothing.
+  Future<void> _mergeAndComplete(BuildContext context, model.Ask ask) async {
+    final merge = widget.onMergeAndComplete;
+    final target = widget.item.merge;
+    if (merge == null) return;
+    if (target == null) return;
+    if (_draft.isPending(ask.id)) return;
+    var choice = '';
+    if (widget.item.runActive) {
+      final stop = await Sheet.show<bool>(
+        context,
+        mergeRunSheet(
+          number: target.number,
+          base: target.baseRef,
+          onStop: () => Navigator.maybePop(context, true),
+          onKeepGoing: () => Navigator.maybePop(context, false),
+        ),
+      );
+      if (!mounted || stop == null) return;
+      choice = mergeRunChoiceOf(stop);
+    }
+    await _run(ask.id, () => merge(choice));
+  }
+
   /// One action of [ask]: offered while nothing is in flight, and drawn
   /// disabled with its reason when the item cannot take it.
   ///
@@ -925,9 +958,7 @@ class _ItemAsksState extends State<ItemAsks> {
               await widget.onComplete?.call();
             });
           case 'Merge and complete':
-            _run(ask.id, () async {
-              await widget.onMergeAndComplete?.call();
-            });
+            unawaited(_mergeAndComplete(context, ask));
           default:
             _run(ask.id, () async {
               await widget.onReopen?.call();

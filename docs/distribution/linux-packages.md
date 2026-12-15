@@ -131,7 +131,9 @@ it does have, so GTK is taken from the distribution.
 
 *Install Marshal Daemon…* works, with one visible difference: the app first
 copies `marshal` and `webbridge` to `~/.local/bin` and installs from those
-copies, and a desktop notification says so.
+copies, and the daemon's log says so — *Open Log…* shows it. The first-run
+screen's *On this machine* box says the copy happens; the pinned tray plugin
+has no notification API, so nothing pops up.
 
 That copy is not tidiness. `marshal daemon install` writes the *resolved* paths
 of the binaries it was run from into `marshal-daemon.service`, and a path inside
@@ -171,10 +173,10 @@ Consequences worth knowing:
 Nothing is copied when the app never installs a daemon: the binaries are only
 needed to run one, and *Install Marshal Daemon…* is the only action that copies
 them. Reaching a daemon elsewhere — design D3's *connect* — is the tray's other
-mode and arrives with the native apps programme's plan 2, *Desktop: run here or
-connect*; this packaging does not depend on it either way, because a client-only
-app copies nothing and leaves only its own preferences beside the daemon's
-config in `~/.config/marshal`.
+mode (the first-run screen's *Somewhere else* box, and the tray menu that offers
+no daemon command); this packaging does not depend on it either way, because a
+client-only app copies nothing and leaves only its own preferences beside the
+daemon's config in `~/.config/marshal`.
 
 ## A desktop with no AppIndicator host
 
@@ -323,9 +325,10 @@ Still unverified, and each needs something this repository cannot supply:
   install surviving one, because that host's unit comes from a developer
   install, `/opt/marshal-app` was never installed there, and installing it
   would have restarted the very unit hosting the check.
-- **The Arch run with *connect***. *Connect* is plan 2's mode and does not exist
-  in this tree, so only the *run here* half is reachable; the remote-daemon half
-  is unproven.
+- **The Arch run with *connect***. *Connect* exists in this tree (the first-run
+  screen's *Somewhere else* box and the tray's connect menu), but the Arch
+  container had no remote Marshal to reach, so only the *run here* half was
+  exercised; the remote-daemon half is unproven.
 - **A pre-release tag run of the release job.** Building a tag requires pushing
   one; this work was forbidden from pushing. The two builds were therefore
   driven by hand with the same arguments the job uses, which is what the results

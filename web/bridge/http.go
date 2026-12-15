@@ -414,8 +414,8 @@ func socketOnly(path string) bool {
 		// The durable restart's mutations: a drain is the daemon owner's
 		// decision, so a request forwarded from the network never carries one
 		// (plan 5 task 1). A supersede retargets a waiting drain, which is the
-		// same decision (R7).
-		daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath:
+		// same decision (R7), and a yield shortens the wait for it (R5).
+		daemonDrainStartPath, daemonDrainWithdrawPath, daemonDrainSupersedePath, daemonDrainYieldPath:
 		return true
 	}
 	_, ok := agentAttachID(path)
@@ -431,6 +431,7 @@ func socketOnly(path string) bool {
 const (
 	daemonUpdateStartPath    = "/api/daemon/update/start"
 	daemonUpdateWithdrawPath = "/api/daemon/update/withdraw"
+	daemonUpdateYieldPath    = "/api/daemon/update/yield"
 )
 
 // SetStudioDrainControl records this destination's opt-in to the Studio's
@@ -501,6 +502,25 @@ func (s *Server) studioWithdrawDrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withdrawDrain(w, r)
+}
+
+// studioYieldDrain is the Studio's *Pause running work now* (R5): the socket's
+// yield mutation, offered to a browser on the same host-level opt-in as the
+// start and the withdrawal.
+//
+// It takes only the instance and the operation, and it is never the default: the
+// operator asks for it, and the durable-restart screens offer it only while a
+// full drain is waiting on Factory turns.
+func (s *Server) studioYieldDrain(w http.ResponseWriter, r *http.Request) {
+	if !s.studioDrainOffered() {
+		studioDrainAbsent(w)
+		return
+	}
+	var req daemonDrainYieldRequest
+	if !studioDrainBody(w, r, &req) {
+		return
+	}
+	s.yieldDrain(w, r)
 }
 
 // studioDrainBody reads one Studio drain mutation's body once, checks it
@@ -590,6 +610,12 @@ func (s *Server) SocketHandler() http.Handler {
 			// Retargeting a waiting drain is the third mutation of the same
 			// decision, and the socket serves it for the same reason (R7).
 			s.supersedeDrain(w, r)
+			return
+		}
+		if r.URL.Path == daemonDrainYieldPath {
+			// Asking the waiting drain to yield is the fourth mutation of the
+			// same decision, and the socket serves it for the same reason (R5).
+			s.yieldDrain(w, r)
 			return
 		}
 		if r.URL.Path == daemonHostsPath {
@@ -700,6 +726,10 @@ func (s *Server) routes() {
 	// (SetStudioDrainControl).
 	s.mux.HandleFunc("POST "+daemonUpdateStartPath, s.studioStartDrain)
 	s.mux.HandleFunc("POST "+daemonUpdateWithdrawPath, s.studioWithdrawDrain)
+	// *Pause running work now* (R5) is the third Studio action on the same
+	// destination opt-in, so it takes the same route family and the same body
+	// rule: the instance and the operation, and nothing else.
+	s.mux.HandleFunc("POST "+daemonUpdateYieldPath, s.studioYieldDrain)
 	// The hosts this daemon keeps a tunnel to (one-daemon D10): the list the
 	// tunnel helper last reported, and the forward to each host's socket. Both
 	// are /api/ routes, so both listeners serve them.
@@ -753,6 +783,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/terminal/{tid}/resize", s.terminalResize)
 	s.mux.HandleFunc("POST /api/agents/{id}/terminal/{tid}/release", s.terminalRelease)
 	s.mux.HandleFunc("DELETE /api/agents/{id}/terminal/{tid}", s.terminalClose)
+	// The person's hold beside the terminals' (agent control, decision 6).
+	s.mux.HandleFunc("POST /api/agents/{id}/hold", s.holdAgent)
 	s.mux.HandleFunc("POST /api/agents/{id}/merge", s.agentMerge)
 	s.mux.HandleFunc("POST /api/agents/{id}/discard", s.agentDiscard)
 	s.mux.HandleFunc("POST /api/agents/{id}/exit", s.agentExit)
@@ -1483,6 +1515,39 @@ func (s *Server) agentGate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rec)
 }
 
+// holdAgent sets the person's hold on one agent (agent control, decision 6).
+//
+// The hold lives beside each terminal's, and the combined answer is what the
+// agent is sent: a person's hold is not released by a terminal that stops
+// typing, and a terminal's is not released by a person who resumes. An agent
+// whose session has no session/hold answers 501 with the sentence its screen
+// shows.
+func (s *Server) holdAgent(w http.ResponseWriter, r *http.Request) {
+	var body contract.HoldRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if s.fleet == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error": "This agent cannot be held.",
+		})
+		return
+	}
+	held, by, err := s.fleet.SetPersonHold(s.fleet.agentIDOf(r.PathValue("id")), body.On)
+	if err != nil {
+		var unsupported ErrUnsupported
+		if errors.As(err, &unsupported) {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{
+				"error": "This agent cannot be held.",
+			})
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"held": held, "by": by})
+}
+
 func (s *Server) agentMerge(w http.ResponseWriter, r *http.Request) {
 	var body contract.MergeRequest
 	if !decodeJSON(w, r, &body) {
@@ -2081,10 +2146,7 @@ func (s *Server) steerSubagent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body struct {
-		RequestID string `json:"requestId"`
-		Message   string `json:"message"`
-	}
+	var body contract.SubagentSteerRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}

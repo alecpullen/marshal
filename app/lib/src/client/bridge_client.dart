@@ -1386,6 +1386,66 @@ class BridgeClient {
   Future<void> steer(String sessionId, SteerRequest request) =>
       _post('/api/sessions/${Uri.encodeComponent(sessionId)}/steer', request);
 
+  /// POST /api/sessions/{id}/subagents/{subagentId}/steer: delivers one
+  /// instruction to a live child of that session.
+  ///
+  /// The answer is an acceptance, not a consumption: `accepted` means the
+  /// child's queue took it, and a child that settles first may never read it.
+  /// A lost answer is resent under the same [SubagentSteerRequest.requestID],
+  /// which is what makes one instruction one delivery.
+  Future<SubagentSteerResult> steerSubagent(
+    String sessionId,
+    int subagentId,
+    SubagentSteerRequest request,
+  ) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/subagents/$subagentId/steer',
+    SubagentSteerResult.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// POST /api/sessions/{id}/subagents/{subagentId}/cancel: asks a live child
+  /// to stop. The acknowledgement is not the end: the child's terminal state
+  /// arrives as its own completion, so a screen must not read this as
+  /// "stopped".
+  Future<SubagentCancelResult> cancelSubagent(
+    String sessionId,
+    int subagentId,
+  ) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/subagents/$subagentId/cancel',
+    SubagentCancelResult.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/agents/{id}/budget/override: lets an agent paused at its cap
+  /// continue. The override is per agent and lasts until the bridge restarts.
+  Future<void> overrideBudget(String agentId) => _post(
+    '/api/agents/${Uri.encodeComponent(agentId)}/budget/override',
+    null,
+  );
+
+  /// POST /api/agents/{id}/hold: the person's hold on one agent (agent control,
+  /// decision 6).
+  ///
+  /// The bridge combines it with each terminal's, and sends `session/hold` only
+  /// when the combined answer changes; the answer's `by` names who holds it.
+  /// A person's hold lasts until they resume it or the agent's child restarts.
+  Future<void> hold(String agentId, {required bool on}) => _post(
+    '/api/agents/${Uri.encodeComponent(agentId)}/hold',
+    HoldRequest(on: on),
+  );
+
+  /// DELETE /api/sessions/{id}: removes the conversation and its history for
+  /// good.
+  Future<void> deleteSession(String sessionId) async {
+    await _send(
+      Request(
+        method: 'DELETE',
+        path: '/api/sessions/${Uri.encodeComponent(sessionId)}',
+      ),
+    );
+  }
+
   /// GET /api/sessions/{id}/commands: the commands this session offers, with
   /// the ones only a terminal can run already left out by the bridge.
   Future<CommandList> commands(String sessionId) => _objectOf(

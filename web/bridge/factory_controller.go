@@ -2386,7 +2386,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	}
 	idx := len(i.Effects) - 1
 	e := &i.Effects[idx]
-	if e.ID != effectID || e.Status == "completed" || e.Status == "uncertain" || outcome.EffectID != effectID || !outcome.Confirmed {
+	if e.ID != effectID || e.Status == "completed" || e.Status == "uncertain" || e.Status == "yielded" || outcome.EffectID != effectID || !outcome.Confirmed {
 		return i, ErrFactoryConflict
 	}
 	e.Status = "completed"
@@ -5214,6 +5214,14 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// started, so there is no outcome to be unsure of and nothing for a
 			// person to decide.
 			return c.settleNotStarted(dispatched, e, runErr)
+		}
+		if errors.Is(runErr, ErrFactoryYielded) {
+			// The operator asked this running turn to pause and it ended at the
+			// boundary it was held at. Nothing is unknown, so nothing is
+			// completed and nothing is failed: the step is recorded as yielded,
+			// the worker is parked, and the same step resumes on the new build
+			// in the same round (R5 decision 4).
+			return c.settleYielded(dispatched, e)
 		}
 		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "review") {
 			// The worker's model provider refused the turn with a rate, usage

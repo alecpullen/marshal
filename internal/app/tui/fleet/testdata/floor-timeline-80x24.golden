@@ -1,0 +1,24 @@
+╭─ Timeline ─────────────────────────────────── 12h─╮╭─ Item ──────────────────╮
+│ 10:13     13:13       16:13       19:13       now ││ Merge the queue view    │
+│                                                   ││                         │
+│ The queue spec (2)                                ││ now       Ready to      │
+│ Draft the queue view                              ││           merge         │
+│                 ░░░░░░░░████████████▒▒▒▒▒▒▒▒▒▒▒▒▒ ││                         │
+│ Build the queue view                              ││                         │
+│                                                   ││                         │
+│ Other work items (4)                              ││                         │
+│ Land the queue view                               ││                         │
+│                                     ████  ▒▒▒▒▒▒▒ ││                         │
+│ Wait on CI                                        ││                         │
+│                         ░░░░████████           ▒▒ ││                         │
+│ Merge the queue view                              ││                         │
+│                             ████             ▒▒▒▒ ││                         │
+│ Ship the queue view                               ││                         │
+│                             ██  ◆                 ││                         │
+│                                                   ││                         │
+│                                                   ││                         │
+│                                                   ││                         │
+│                                                   ││                         │
+│                                                   ││                         │
+╰───────────────────────────────────────────────────╯╰─────────────────────────╯
+local ●  1 need you · 1 waiting on checks · 1 running · 1 queued    ?help q quit

@@ -28,6 +28,14 @@ type floorGolden struct {
 	absent bool
 	// down renders the scene with the connection down.
 	down bool
+	// timeline renders the Floor's Timeline view instead of its list, and
+	// timeline holds the spans the bridge journalled for the scene's items.
+	timeline bool
+	// selectItem, when set, is the item the frame selects before it is drawn.
+	selectItem string
+	// spans is how many times the frame presses → before it is drawn, walking
+	// the timeline's second cursor over the selected item's spans.
+	spans int
 }
 
 // floorGoldens is the three widths the plan asks for — wide, narrow and the
@@ -179,6 +187,12 @@ func floorSceneState(sc floorGolden) acpclient.FleetState {
 	default:
 		state.Factory.Items = floorSceneItems()
 		state.Factory.Statuses = floorSceneStatuses()
+		if sc.timeline {
+			// The spans the bridge journalled for the scene's items. A frame
+			// that draws the list ignores them; the timeline's frames are what
+			// they are for.
+			state.Factory.Timelines = floorSceneTimelines()
+		}
 		state.Factory.Queue = &contract.FactoryQueueStatus{
 			Lanes: 2,
 			Held:  1,
@@ -219,8 +233,36 @@ func floorModel(t *testing.T, sc floorGolden) Model {
 	for m.grouping != sc.grouping {
 		m, _ = press(t, m, tea.KeyPressMsg{Code: 'g', Text: "g"})
 	}
+	if sc.timeline {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 't', Text: "t"})
+	}
+	if sc.selectItem != "" {
+		m = selectFloorItem(t, m, sc.selectItem)
+	}
+	for i := 0; i < sc.spans; i++ {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
+	}
 	next, _ := m.Update(tea.WindowSizeMsg{Width: sc.width, Height: sc.height})
 	return next.(Model)
+}
+
+// selectFloorItem moves the Floor's cursor to the named item, failing when the
+// scene does not hold it: a frame that pins a row must pin the row it says. The
+// cursor is walked from the top of the view's own order, so the direction the
+// selection happened to start in cannot decide whether the row is reachable.
+func selectFloorItem(t *testing.T, m Model, id string) Model {
+	t.Helper()
+	_, rows := m.floorViewLines()
+	for i := 0; i < len(rows); i++ {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'k', Text: "k"})
+	}
+	for i := 0; i < len(rows) && m.floorSelected != id; i++ {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
+	if m.floorSelected != id {
+		t.Fatalf("no Floor row for %q: the selection is %q", id, m.floorSelected)
+	}
+	return m
 }
 
 // renderFloor builds the frame twice and fails unless the two renders match, so

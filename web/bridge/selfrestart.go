@@ -99,6 +99,13 @@ func (f *Fleet) restartBarrier(ctx context.Context, passive bool, version string
 		if st.Target == nil || st.Target.ID == "" {
 			return restartDecision{Waiting: []string{"the drain records no target pair"}}
 		}
+		if st.Yield {
+			// The operator asked running Factory worker turns to stop at a safe
+			// point rather than be waited for (R5). Each one the bridge can still
+			// reach is held and ended; a turn that does not reach its boundary is
+			// left running, so the barrier below waits for it as it always did.
+			f.yieldFactoryTurns(ctx)
+		}
 		after, err := d.c.TryActivate(d.inst, st.OperationID, st.Target.ID)
 		switch {
 		case err == nil:

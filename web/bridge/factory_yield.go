@@ -237,3 +237,38 @@ func factoryResumedFromYield(item FactoryItem, effect FactoryEffect) bool {
 	}
 	return true
 }
+
+// yieldFactoryTurns pauses every running Factory worker turn at a safe point,
+// because the operator asked the waiting drain to (R5). It is the bridge's whole
+// side of decision 2: only a dispatched worker step that recorded a TurnID is
+// yielded, and an interactive turn is never reached because nothing outside the
+// Factory journal is listed.
+//
+// It returns nothing to fail: a turn that does not reach its boundary is logged
+// and left running, so the drain waits for it exactly as it did before this
+// existed. Nothing here waits for a reservation: once the yielded effect's
+// outcome is recorded, dispatch's own release hands its reservation back, which
+// is what lets activation proceed (decision 5).
+func (f *Fleet) yieldFactoryTurns(ctx context.Context) {
+	if f == nil || f.factory == nil || f.factory.store == nil {
+		return
+	}
+	workers := newFactoryWorkers(f)
+	for _, item := range f.factory.store.List() {
+		if len(item.Effects) == 0 {
+			continue
+		}
+		e := item.Effects[len(item.Effects)-1]
+		if e.Status != "dispatched" || (e.Kind != "implement" && e.Kind != "review") {
+			continue
+		}
+		if e.TurnID == "" || e.YieldRequested || e.Worker == nil {
+			// No turn to pause, already asked, or no worker: nothing yields.
+			continue
+		}
+		if err := workers.yieldTurn(ctx, item, e); err != nil {
+			slog.Default().Warn("webbridge: yield a factory worker turn",
+				"item", item.ID, "effect", e.ID, "err", err)
+		}
+	}
+}

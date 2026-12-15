@@ -114,6 +114,49 @@ func (f *restartEffects) awaitKinds(t *testing.T, n int) []string {
 	}
 }
 
+// awaitTail waits until the effects the adapter last ran are want, in order, and
+// returns the whole run; nil means it never got there. A step is dispatched from
+// its own goroutine, so what a test has seen at any instant is a prefix of the
+// run: a step that follows a park may be one poll behind it.
+func (f *restartEffects) awaitTail(t *testing.T, want ...string) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kinds := f.kinds()
+		if len(kinds) >= len(want) && strings.Join(kinds[len(kinds)-len(want):], ",") == strings.Join(want, ",") {
+			return kinds
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// awaitEffect waits until Execute has run an effect of the named kind, and
+// returns everything it has run.
+//
+// A count is not enough to find a turn: how many effects a recovery runs before
+// it — a park, a resume, or both — depends on the tick the controller found the
+// worker in, so waiting for n of them can return before the turn in question has
+// been seen, and a test that then reads the last n reads the wrong window.
+func (f *restartEffects) awaitEffect(t *testing.T, kind string) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kinds := f.kinds()
+		for _, ran := range kinds {
+			if ran == kind {
+				return kinds
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the adapter ran %v, want %s", f.kinds(), kind)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func effectKinds(i FactoryItem) string {
 	kinds := make([]string, len(i.Effects))
 	for n, e := range i.Effects {
@@ -384,17 +427,21 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			// The implement runs off the tick, so the count is what the test
-			// waits on: a worker still recorded live is parked first, and one the
-			// journal already parked resumes straight away. Wait for every
-			// effect, so the adapter has recorded the implement the test asks
-			// about.
-			want := 2
+			// The implement runs off the tick, so the test waits on that turn
+			// itself rather than on a count of effects: a worker still
+			// recorded live is parked first, and one the journal already
+			// parked resumes straight away, so how many effects precede the
+			// turn is not fixed. Waiting for the turn is what lets the
+			// adapter's record of it be the thing this test reads.
+			kinds := f.awaitEffect(t, "implement")
+			// The expected run is the whole sequence, so comparing it still
+			// says whether the park happened before the resume.
+			want := []string{"resume", "implement"}
 			if !parked {
-				want = 3
+				want = []string{"park", "resume", "implement"}
 			}
-			if kinds := f.awaitKinds(t, want); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
-				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
+			if strings.Join(kinds, ",") != strings.Join(want, ",") {
+				t.Fatalf("ran %v, want exactly %s", kinds, strings.Join(want, ","))
 			}
 		})
 	}

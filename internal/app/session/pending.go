@@ -11,14 +11,16 @@ import (
 
 // AccessState is the effective access tuple for one session: the interaction
 // mode governing approval decisions, the Auto modifier, whether the
-// conversation holds the system-access modifier, and the access revision. It
-// is a value snapshot (see State.AccessState), so a reader cannot observe a
-// half-applied tuple. Mode keeps the retired string spelling during caller
-// migration; Auto carries the canonical modifier.
+// conversation holds the system-access modifier, whether it holds the verify
+// grant, and the access revision. It is a value snapshot (see
+// State.AccessState), so a reader cannot observe a half-applied tuple. Mode
+// keeps the retired string spelling during caller migration; Auto carries the
+// canonical modifier.
 type AccessState struct {
 	Mode     string `json:"mode"`
 	Auto     bool   `json:"auto"`
 	System   bool   `json:"system"`
+	Verify   bool   `json:"verify"`
 	Revision uint64 `json:"access_revision"`
 }
 

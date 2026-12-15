@@ -46,7 +46,7 @@ func factoryApplyAdoptHead(i *FactoryItem, c FactoryCommand, p *factoryPrincipal
 	// decision 2). The principal names the capability that admitted the call,
 	// so anything else — an approval grant, an edit, a client asserting its own
 	// authority — is refused here rather than at the journal.
-	if p != nil && p.Action != factoryCapabilityOperate {
+	if p.authorized() && p.Action != factoryCapabilityOperate {
 		return fmt.Errorf("%w: %s is not an action an %s client may take", ErrFactoryConflict, c.Kind, p.Action)
 	}
 	if i.Decision == nil || i.Decision.ID != c.DecisionID {

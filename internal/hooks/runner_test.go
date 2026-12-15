@@ -190,3 +190,63 @@ func TestTurnEndContinuePropagated(t *testing.T) {
 		t.Fatalf("HookCount = %d, want 1", out.HookCount)
 	}
 }
+
+// TestPreToolUseRewriteStillRunsLaterBlockingHook: a rewrite hook must not end
+// the chain. pre_tool_use hooks are the policy seam, and an early rewrite that
+// returned immediately let a blocking hook behind it be skipped entirely.
+func TestPreToolUseRewriteStillRunsLaterBlockingHook(t *testing.T) {
+	dir := t.TempDir()
+	rewrite := filepath.Join(dir, "rewrite.sh")
+	if err := os.WriteFile(rewrite, []byte("#!/bin/sh\nprintf '%s\\n' '{\"rewrite\":{\"command\":\"go test ./...\"}}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	block := filepath.Join(dir, "block.sh")
+	if err := os.WriteFile(block, []byte("#!/bin/sh\nprintf '%s\\n' '{\"decision\":\"block\",\"reason\":\"policy\"}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(Config{Entries: []HookEntry{
+		{Event: EventPreToolUse, Command: rewrite, TimeoutMS: testHookTimeoutMS},
+		{Event: EventPreToolUse, Command: block, TimeoutMS: testHookTimeoutMS},
+	}})
+	out, err := r.RunPreToolUse(context.Background(), PreToolUseInput{ToolName: "shell.run", Args: json.RawMessage(`{"command":"rm -rf /"}`)})
+	if err != nil {
+		t.Fatalf("RunPreToolUse() error = %v", err)
+	}
+	if out.Decision != DecisionBlock || out.Reason != "policy" {
+		t.Fatalf("out = %+v, want the later blocking hook's decision", out)
+	}
+}
+
+// TestPreToolUseRewritePassesRewrittenArgsToLaterHooks: the hooks after a
+// rewrite must see the call as it will actually run, or a policy check would
+// judge arguments that are no longer the ones being executed.
+func TestPreToolUseRewritePassesRewrittenArgsToLaterHooks(t *testing.T) {
+	dir := t.TempDir()
+	rewrite := filepath.Join(dir, "rewrite.sh")
+	if err := os.WriteFile(rewrite, []byte("#!/bin/sh\nprintf '%s\\n' '{\"rewrite\":{\"command\":\"go test ./...\"}}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Allows only when stdin already carries the rewritten command.
+	inspect := filepath.Join(dir, "inspect.sh")
+	script := "#!/bin/sh\nif grep -q 'go test' ; then printf '%s\\n' '{\"decision\":\"allow\"}' ; " +
+		"else printf '%s\\n' '{\"decision\":\"block\",\"reason\":\"stale args\"}' ; fi\n"
+	if err := os.WriteFile(inspect, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(Config{Entries: []HookEntry{
+		{Event: EventPreToolUse, Command: rewrite, TimeoutMS: testHookTimeoutMS},
+		{Event: EventPreToolUse, Command: inspect, TimeoutMS: testHookTimeoutMS},
+	}})
+	out, err := r.RunPreToolUse(context.Background(), PreToolUseInput{ToolName: "shell.run", Args: json.RawMessage(`{"command":"make lint"}`)})
+	if err != nil {
+		t.Fatalf("RunPreToolUse() error = %v", err)
+	}
+	if out.Decision != DecisionAllow {
+		t.Fatalf("out = %+v, want allow: the later hook must see the rewritten args", out)
+	}
+	if string(out.Rewrite) != `{"command":"go test ./..."}` {
+		t.Fatalf("Rewrite = %s", out.Rewrite)
+	}
+}

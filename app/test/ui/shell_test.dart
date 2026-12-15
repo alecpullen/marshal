@@ -1,3 +1,6 @@
+import 'package:marshal_app/src/model/floor_list_model.dart'
+    show floorFoldedPreference, floorFoldedValue;
+
 import 'dart:async';
 
 import 'package:flutter/services.dart'
@@ -19,13 +22,15 @@ import 'package:marshal_app/src/client/event_stream.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
-import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
+import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/route_translation.dart' show StartPlace;
 import 'package:marshal_app/src/model/overview_model.dart'
     show FleetAudit, FleetUsage, HostReading;
 import 'package:marshal_app/src/model/selection.dart'
@@ -135,6 +140,92 @@ Future<void> settle(WidgetTester tester) async {
     );
   }
   await tester.pump();
+}
+
+typedef _ShellRowId = (String host, String itemId);
+
+/// The attention list's rows, by host and item: the Floor shows who has each
+/// item's next move now that the assembly line's bays and cards have left it
+/// (floor-attention D1).
+List<_ShellRowId> _shellRows(WidgetTester tester) {
+  final list = tester.widget<FloorList>(find.byType(FloorList));
+  return [
+    for (final group in list.groups)
+      for (final row in group.rows) (row.order.host, row.order.item.id),
+  ];
+}
+
+Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
+  fixture.delta('local', {
+    'kind': 'activity',
+    'sessionId': 'not-a-worker',
+    'activity': 'unrelated',
+  });
+  await settle(tester);
+}
+
+/// A Studio over a five-station factory floor, with one order in each bay.
+Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
+  WidgetTester tester, {
+  StartPlace? startPage,
+}) async {
+  tester.view.physicalSize = const Size(1440, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+
+  final fixture = (await tester.runAsync(
+    () => ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        agents: [agent(id: 'a-1')],
+        factoryItems: [
+          factoryItem(id: 'wo-plan', title: 'Plan order', state: 'draft'),
+          factoryItem(
+            id: 'wo-impl',
+            title: 'Implement order',
+            state: 'implementing',
+          ),
+          factoryItem(id: 'wo-check', title: 'Checks order', state: 'checking'),
+          factoryItem(id: 'wo-rev', title: 'Review order', state: 'reviewing'),
+          factoryItem(id: 'wo-ready', title: 'Ready order', state: 'ready'),
+        ],
+      ),
+    ], now: DateTime.utc(2026, 11, 17, 12)),
+  ))!;
+  await tester.runAsync(() => fixture.refresh());
+  final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+  addTearDown(factory.dispose);
+  await tester.runAsync(() => factory.refresh('local'));
+  final asks = inbox.InboxModel(fixture.store, client: fixture.clientFor);
+  addTearDown(asks.dispose);
+  final studio = Studio(
+    store: fixture.store,
+    inbox: asks,
+    factory: factory,
+    startPage: startPage,
+    // Pinned, so the item is the docked panel these tests follow
+    // (floor-attention D6).
+    readPreference: (key) => switch (key) {
+      floorPinnedPreference => 'true',
+      floorFoldedPreference => floorFoldedValue(const {
+        'rack': false,
+        'rack:parked': false,
+      }),
+      _ => null,
+    },
+  );
+
+  await tester.pumpWidget(EmberApp(brightness: Brightness.light, home: studio));
+  await settle(tester);
+  await tester.runAsync(() async {
+    await eventually(
+      () => fixture.requests('local').any((r) => r.uri == '/api/events'),
+    );
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+  });
+  await tester.pump();
+  return (fixture: fixture, studio: studio);
 }
 
 /// The session thread's place, pumped through the Studio: the only widget that
@@ -380,6 +471,48 @@ void main() {
 
     expect(recorded.last, 'studio');
     expect(find.text('Settings at studio'), findsOneWidget);
+  });
+
+  testWidgets('the switcher moves a place that pins its host', (tester) async {
+    // A place the Overview's setup card (or a composer's "Set up a model")
+    // opened names the host whose provider is missing, and reads it ahead of
+    // the switcher. Choosing another host there must move the page, or the
+    // switcher would name a host the page ignores until the person left it.
+    final (shell, opened) = shellAt(
+      const Place(PlaceKind.settings, section: 'connections', host: 'studio'),
+      settingsFor: (host, section, state) => Text('Connections at $host'),
+    );
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+    expect(find.text('Connections at studio'), findsOneWidget);
+
+    await chooseHost(tester, 'local');
+
+    // The shell asks for the same place on the host that was chosen; the
+    // parent is what rebuilds the page from it.
+    expect(opened.last.host, 'local');
+    expect(opened.last.section, 'connections');
+    expect(opened.last.kind, PlaceKind.settings);
+  });
+
+  testWidgets('the switcher leaves a place that names no host alone', (
+    tester,
+  ) async {
+    // A place that pins no host reads the scope, so the switcher narrows what
+    // it shows without rewriting the address: the page is the same place.
+    final (shell, opened) = shellAt(
+      const Place(PlaceKind.settings, section: 'connections'),
+      settingsFor: (host, section, state) => Text('Connections at $host'),
+    );
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    await chooseHost(tester, 'studio');
+
+    expect(opened, isEmpty);
+    expect(find.text('Connections at studio'), findsOneWidget);
   });
 
   testWidgets('under all hosts the builder receives the first live host', (
@@ -923,7 +1056,7 @@ void main() {
 
     expect(find.byType(Rail), findsOneWidget);
     expect(find.byType(Sidebar), findsNothing);
-    expect(find.byTooltip('Projects and threads'), findsNothing);
+    expect(find.byTooltip('Projects and threads'), findsOneWidget);
     expect(find.byTooltip('Factory floor'), findsOneWidget);
     expect(find.byTooltip('Needs you'), findsOneWidget);
     expect(find.byTooltip('Pull requests'), findsOneWidget);
@@ -931,6 +1064,83 @@ void main() {
     expect(find.byTooltip('Library'), findsOneWidget);
     expect(find.byTooltip('Settings'), findsOneWidget);
     expect(find.byTooltip('Open Fleet in TUI'), findsOneWidget);
+  });
+
+  for (final width in [390.0, 800.0, 1440.0]) {
+    testWidgets('the shared navigation shows projects and work at $width', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final (shell, opened) = shellAt(const Place.floor());
+      await tester.pumpWidget(
+        EmberApp(brightness: Brightness.light, home: shell),
+      );
+
+      await tester.tap(find.byTooltip('Projects and threads'));
+      await tester.pump();
+      final sidebar = find.byType(Sidebar);
+      Finder row(String name) =>
+          find.descendant(of: sidebar, matching: find.text(name));
+
+      for (final name in [
+        'Marshal',
+        'Overview',
+        'PROJECTS',
+        'Automations',
+        'Library',
+        'Open Fleet in TUI',
+      ]) {
+        expect(row(name), findsOneWidget);
+      }
+      final running = find.widgetWithText(
+        ThreadRow,
+        'Reliable session recovery',
+      );
+      expect(tester.widget<ThreadRow>(running).status, Status.running);
+      await tester.tap(running);
+      await tester.pump();
+      expect(opened, [const Place(PlaceKind.thread, host: 'local', id: 'a-1')]);
+      if (width >= Layout.narrow) {
+        expect(sidebar, findsOneWidget);
+        await tester.tap(find.byTooltip('Close the navigation'));
+        await tester.pump();
+      }
+      expect(sidebar, findsNothing);
+    });
+  }
+
+  testWidgets('navigation footer is reachable on a short phone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 430);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final (shell, opened) = shellAt(const Place.floor());
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.pump();
+    final library = find.text('Library');
+    await tester.scrollUntilVisible(
+      library,
+      160,
+      scrollable: find.descendant(
+        of: find.byType(Sidebar),
+        matching: find.descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        ),
+      ),
+    );
+    await tester.tap(library);
+    await tester.pump();
+
+    expect(opened, [const Place(PlaceKind.library)]);
+    expect(find.byType(Sidebar), findsNothing);
   });
 
   testWidgets('typing filters the sidebar to what matches', (tester) async {
@@ -1420,6 +1630,117 @@ void main() {
           hosts: [host('local', HostReach.live)],
         ),
         StateKind.loading,
+      );
+    });
+  });
+
+  group('the Floor state (§7)', () {
+    HostView host(HostReach reach) => HostView(
+      name: 'local',
+      kind: HostKind.local,
+      reach: reach,
+      lastContact: shellNow,
+    );
+
+    Future<(FactoryStore, List<HostView>)> factoryOver({
+      required bool loadFirst,
+      required bool failNow,
+    }) async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      if (loadFirst) await factory.refresh('local');
+      if (failNow) {
+        fixture.bridges['local']!.reply(
+          'GET',
+          '/api/factory/items',
+          const FakeReply(
+            502,
+            headers: {'content-type': 'application/json'},
+            body: '{"error":"the daemon is not answering"}',
+          ),
+        );
+        await factory.refresh('local');
+      }
+      return (factory, [host(HostReach.live)]);
+    }
+
+    test(
+      'a first read that failed is one error, never empty or stale',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: false,
+          failNow: true,
+        );
+        final (state, detail) = floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: false,
+        );
+        expect(state, StateKind.error);
+        expect(detail, 'the daemon is not answering');
+      },
+    );
+
+    test(
+      'even a fleet that reads as stale gives a first failure as an error',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: false,
+          failNow: true,
+        );
+        final (state, _) = floorStateKind(
+          fleet: StateKind.stale,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: false,
+        );
+        expect(state, StateKind.error);
+      },
+    );
+
+    test(
+      'a refresh that failed over orders keeps them, marked stale',
+      () async {
+        final (factory, hosts) = await factoryOver(
+          loadFirst: true,
+          failNow: true,
+        );
+        expect(factory.byId('local', 'item-1'), isNotNull);
+        final (state, detail) = floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: true,
+        );
+        expect(state, StateKind.stale);
+        expect(detail, 'the daemon is not answering');
+      },
+    );
+
+    test('a read that worked draws the floor as it is', () async {
+      final (factory, hosts) = await factoryOver(
+        loadFirst: true,
+        failNow: false,
+      );
+      expect(
+        floorStateKind(
+          fleet: null,
+          fleetFailure: null,
+          factory: factory,
+          hosts: hosts,
+          hasOrders: true,
+        ),
+        (null, null),
       );
     });
   });
@@ -2100,6 +2421,16 @@ void main() {
             store: fixture.store,
             inbox: inboxModel,
             factory: factoryStore,
+            readPreference: (key) => switch (key) {
+              floorFoldedPreference => floorFoldedValue(const {
+                'rack': false,
+                'rack:parked': false,
+              }),
+              // Pinned, so the item is the docked panel these tests are about
+              // (floor-attention D6).
+              floorPinnedPreference => 'true',
+              _ => null,
+            },
             threadStore: (thread) {
               sessionReads?.add(thread.id);
               return _emptyStore(thread.id);
@@ -2120,13 +2451,13 @@ void main() {
     }
 
     testWidgets(
-      'Open transcript in FloorInspector opens Sheet modal without leaving FloorScreen and Copy TUI cmd copies command',
+      'Open transcript in the item opens Sheet modal without leaving FloorScreen and Copy TUI cmd copies command',
       (tester) async {
         final clipboard = <String>[];
         await pumpFloorStudio(tester, clipboard: clipboard);
 
         expect(find.byType(FloorScreen), findsOneWidget);
-        expect(find.byType(FloorInspector), findsOneWidget);
+        expect(find.byType(FloorItemView), findsOneWidget);
 
         await tester.tap(find.text('Open transcript'));
         await tester.pump();
@@ -2205,7 +2536,7 @@ void main() {
         await tester.tap(
           find.descendant(
             of: find.byType(WorkerRack),
-            matching: find.text('Implementer · parked'),
+            matching: find.text('Implementer'),
           ),
         );
         await tester.pump();
@@ -2238,7 +2569,7 @@ void main() {
         await tester.tap(
           find.descendant(
             of: find.byType(WorkerRack),
-            matching: find.text('Implementer · parked'),
+            matching: find.text('Implementer'),
           ),
         );
         await tester.pump();
@@ -2286,5 +2617,151 @@ void main() {
       expect(asked, 0);
       expect(sessionReads, isNotEmpty);
     });
+  });
+
+  testWidgets('opening an item writes the link without pushing history', (
+    tester,
+  ) async {
+    final calls = <({String method, Object? arguments})>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.navigation, (call) async {
+      calls.add((method: call.method, arguments: call.arguments));
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.navigation, null),
+    );
+
+    await _pumpQuietStudio(tester, startPage: const StartPlace(Place.floor()));
+    calls.clear();
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Plan order'),
+      ),
+    );
+    await tester.pump();
+
+    // floor-attention D10: the open item is in the address, and it replaces the
+    // Floor's entry rather than stacking on it.
+    final written = calls
+        .where((call) => call.method == 'routeInformationUpdated')
+        .toList();
+    expect(written, hasLength(1), reason: '$calls');
+    final arguments = written.single.arguments! as Map<Object?, Object?>;
+    expect(arguments['uri'], '/floor?item=wo-plan');
+    expect(
+      arguments['replace'],
+      isTrue,
+      reason: 'Back leaves the Floor rather than closing the item',
+    );
+  });
+
+  testWidgets('a link to a missing item says so', (tester) async {
+    await _pumpQuietStudio(
+      tester,
+      startPage: StartPlace(Place.floorWithItem('local', 'wo-gone')),
+    );
+    // The item a notification named is not on this host any more: one line
+    // says so, and the Floor opens with nothing selected (D10).
+    expect(
+      find.text('That work item is no longer on this host'),
+      findsOneWidget,
+    );
+    expect(find.byType(FloorItemView), findsNothing);
+  });
+
+  testWidgets('shell notification keeps the quiet rows', (tester) async {
+    final wired = await _pumpQuietStudio(tester);
+    final fixture = wired.fixture;
+    final studio = wired.studio;
+
+    Future<void> repump(Brightness brightness) async {
+      await tester.pumpWidget(EmberApp(brightness: brightness, home: studio));
+      await tester.pump();
+    }
+
+    Tabs viewTabs() => tester.widget<Tabs>(
+      find.descendant(
+        of: find.byType(FloorScreen),
+        matching: find.byType(Tabs),
+      ),
+    );
+
+    TelemetryBar inspectorTelemetry() =>
+        tester.widget<TelemetryBar>(find.byType(TelemetryBar));
+    FloorItemView inspector() =>
+        tester.widget<FloorItemView>(find.byType(FloorItemView));
+
+    /// The list holds one row per work item, and no item twice: two daemons can
+    /// hold work whose ids read the same, so the host is part of the identity.
+    void expectOneRowPerItem() {
+      final ids = _shellRows(tester);
+      expect(ids, hasLength(5));
+      expect(ids.toSet(), hasLength(5));
+    }
+
+    void expectHolds(Set<_ShellRowId> before) =>
+        expect(_shellRows(tester).toSet(), before);
+
+    void expectCurrentSelection({bool docked = true}) {
+      final floor = tester.widget<FloorScreen>(find.byType(FloorScreen));
+      final selected = floor.model.selectedOrder?.item.id;
+      expect(selected, isNotNull);
+      expect(
+        _shellRows(tester).where((row) => row.$2 == selected),
+        hasLength(1),
+      );
+      if (docked) {
+        expect(inspector().order.item.id, selected);
+      }
+    }
+
+    expectOneRowPerItem();
+    expectCurrentSelection();
+    final beforeNotice = _shellRows(tester).toSet();
+    final beforeTelemetry = inspectorTelemetry();
+    final beforeInspector = inspector();
+
+    await _sendQuietDelta(tester, fixture);
+
+    // The frame said nothing about this floor: its rows are the ones it had,
+    // and the chrome that does follow the read took it.
+    expectHolds(beforeNotice);
+    expect(inspectorTelemetry(), isNot(same(beforeTelemetry)));
+    expect(inspector(), isNot(same(beforeInspector)));
+    expectOneRowPerItem();
+    expectCurrentSelection();
+
+    final beforeQueue = _shellRows(tester).toSet();
+    final beforeQueueTelemetry = inspectorTelemetry();
+    final beforeQueueInspector = inspector();
+    // List, Timeline, Queue (floor-attention D1).
+    viewTabs().onChanged(2);
+    await tester.pump();
+    expect(find.byType(FloorList), findsNothing);
+    viewTabs().onChanged(0);
+    await tester.pump();
+
+    expectHolds(beforeQueue);
+    expect(inspectorTelemetry(), isNot(same(beforeQueueTelemetry)));
+    expect(inspector(), isNot(same(beforeQueueInspector)));
+    expectOneRowPerItem();
+    expectCurrentSelection();
+
+    final beforeTheme = _shellRows(tester).toSet();
+    await repump(Brightness.dark);
+    expectHolds(beforeTheme);
+    expectOneRowPerItem();
+    expectCurrentSelection();
+
+    tester.view.physicalSize = const Size(600, 900);
+    await repump(Brightness.dark);
+    expectHolds(beforeTheme);
+    expect(find.byType(TelemetryBar), findsNothing);
+    expect(find.byType(FloorItemView), findsNothing);
+    expectOneRowPerItem();
+    expectCurrentSelection(docked: false);
   });
 }

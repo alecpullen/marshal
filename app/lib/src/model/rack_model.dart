@@ -134,6 +134,7 @@ class RackSlot {
     this.route = '',
     this.children = const [],
     this.childrenLine,
+    this.itemNeedsYou = false,
   });
 
   final String slotCode;
@@ -181,6 +182,12 @@ class RackSlot {
   /// bridge's own reason the report is held back, "Waiting for 2 subagents to
   /// finish". Null when there is nothing to say about children.
   final String? childrenLine;
+
+  /// Whether the work item this worker belongs to waits on the person: a
+  /// decision to answer, a draft to approve, input to give. It is what puts a
+  /// parked worker ahead of the others in the parked group, and it is false for
+  /// an agent that is not an order's worker.
+  final bool itemNeedsYou;
 }
 
 /// Projects active factory workers and running/needs-you independent agents
@@ -228,6 +235,13 @@ List<RackSlot> buildWorkerRack({
             itemId: item.id,
             projectRoot: item.projectRoot.isEmpty ? null : item.projectRoot,
             parked: true,
+            itemNeedsYou: statusOfItem(item) == ThreadStatus.needsYou,
+            // A parked worker is not changing, so it shows no age; this is
+            // only what it is ordered by.
+            lastActive: _parkedActivityOf(
+              agentOf[(entry.host, worker.agentID)],
+              item,
+            ),
             extra: (
               summary: _parkedWords,
               at: null,
@@ -301,10 +315,23 @@ List<RackSlot> buildWorkerRack({
   });
 
   // A worker is parked on one item at a time; one that is live elsewhere is
-  // not listed again as resting.
+  // not listed again as resting. The most relevant come first: the ones whose
+  // item waits on the person, then the most recently active, with the host,
+  // item and agent as the tie-break so the order never shuffles.
   parkedSlots
     ..removeWhere((p) => raw.any((s) => s.agentId == p.agentId))
     ..sort((a, b) {
+      if (a.itemNeedsYou != b.itemNeedsYou) return a.itemNeedsYou ? -1 : 1;
+      final at = a.lastActive;
+      final bt = b.lastActive;
+      if (at != null && bt != null) {
+        final byRecent = bt.compareTo(at);
+        if (byRecent != 0) return byRecent;
+      } else if (at != null || bt != null) {
+        // A worker whose last activity is known is more relevant than one whose
+        // is not.
+        return at != null ? -1 : 1;
+      }
       final byHost = a.host.compareTo(b.host);
       if (byHost != 0) return byHost;
       final byItem = (a.itemId ?? '').compareTo(b.itemId ?? '');
@@ -336,8 +363,132 @@ List<RackSlot> buildWorkerRack({
         route: all[i].extra.route,
         children: all[i].extra.children,
         childrenLine: all[i].extra.childrenLine,
+        itemNeedsYou: all[i].itemNeedsYou,
       ),
   ]);
+}
+
+/// When a parked worker was last active: what its agent last reported, else
+/// when its item last changed. Null when neither says, rather than a guess.
+DateTime? _parkedActivityOf(ThreadRef? agent, FactoryItem item) {
+  if (agent != null && agent.lastActive.year > 2000) return agent.lastActive;
+  final updated = DateTime.tryParse(item.updatedAt);
+  return updated != null && updated.year > 2000 ? updated : null;
+}
+
+/// The key the Floor keeps whether the worker rack is open under, in the same
+/// folding choices its attention list's groups use. Folded is the default: a
+/// rack is opened by a person, and the choice survives a reload.
+const workerRackKey = 'rack';
+
+/// The key for the rack's parked group, folded by default for the same reason.
+const parkedGroupKey = 'rack:parked';
+
+/// Whether the rack part named [key] is folded, given the person's own
+/// [overrides]: closed until they say otherwise.
+bool rackFolded(Map<String, bool> overrides, String key) =>
+    overrides[key] ?? true;
+
+/// What the rack's one summary line says: the facts a person wants without
+/// opening it.
+@immutable
+class RackSummary {
+  const RackSummary({
+    this.lanes = 0,
+    this.lanesBusy = 0,
+    this.needsYou = 0,
+    this.failed = 0,
+    this.running = 0,
+    this.idle = 0,
+    this.parked = 0,
+  });
+
+  /// How many lanes the host has, and how many hold an order.
+  final int lanes;
+  final int lanesBusy;
+
+  /// Live workers waiting on the person, failed ones and running ones. A parked
+  /// worker is none of these: it is resting.
+  final int needsYou;
+  final int failed;
+  final int running;
+
+  /// Live workers that are neither running nor waiting: finished or idle.
+  final int idle;
+
+  /// Parked workers, which the rack folds away.
+  final int parked;
+
+  /// The facts, most urgent first, with a count of zero left out: "8 of 8 lanes
+  /// busy", "1 needs you", "5 running", "31 parked". Empty when the rack holds
+  /// nothing.
+  List<String> get facts => [
+    if (lanes > 0) '$lanesBusy of $lanes lanes busy',
+    if (needsYou > 0) '$needsYou ${needsYou == 1 ? 'needs' : 'need'} you',
+    if (failed > 0) '$failed failed',
+    if (running > 0) '$running running',
+    if (idle > 0) '$idle idle',
+    if (parked > 0) '$parked parked',
+  ];
+
+  /// The summary, as the line after the rack's label: the [facts] joined, or
+  /// "none running" when there are none to give.
+  String get line {
+    final all = facts;
+    return all.isEmpty ? 'none running' : all.join(' · ');
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is RackSummary &&
+      other.lanes == lanes &&
+      other.lanesBusy == lanesBusy &&
+      other.needsYou == needsYou &&
+      other.failed == failed &&
+      other.running == running &&
+      other.idle == idle &&
+      other.parked == parked;
+
+  @override
+  int get hashCode =>
+      Object.hash(lanes, lanesBusy, needsYou, failed, running, idle, parked);
+
+  @override
+  String toString() => 'RackSummary($line)';
+}
+
+/// Counts the rack's [slots] and its lanes into a [RackSummary].
+RackSummary summarizeRack({
+  required int lanes,
+  required int lanesBusy,
+  required List<RackSlot> slots,
+}) {
+  var needsYou = 0, failed = 0, running = 0, idle = 0, parked = 0;
+  for (final slot in slots) {
+    if (slot.parked) {
+      parked++;
+      continue;
+    }
+    switch (slot.status) {
+      case ThreadStatus.needsYou:
+        needsYou++;
+      case ThreadStatus.failed:
+        failed++;
+      case ThreadStatus.running:
+        running++;
+      case ThreadStatus.ready || ThreadStatus.idle:
+        idle++;
+    }
+  }
+  return RackSummary(
+    lanes: lanes,
+    lanesBusy: lanesBusy,
+    needsYou: needsYou,
+    failed: failed,
+    running: running,
+    idle: idle,
+    parked: parked,
+  );
 }
 
 class _PendingSlot {
@@ -350,6 +501,8 @@ class _PendingSlot {
     required this.itemId,
     required this.projectRoot,
     this.parked = false,
+    this.itemNeedsYou = false,
+    this.lastActive,
     this.extra = _noExtra,
   });
 
@@ -361,6 +514,8 @@ class _PendingSlot {
   final String? itemId;
   final String? projectRoot;
   final bool parked;
+  final bool itemNeedsYou;
+  final DateTime? lastActive;
   final _Extra extra;
 }
 

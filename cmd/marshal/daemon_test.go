@@ -58,10 +58,15 @@ type fakeDaemonClient struct {
 	// restart's mutations, and drainStarts and drainWithdrawals record what
 	// reached them. Like pinCalls these are pointers because the fake is copied
 	// into the seam: an untouched slice is proof the command never asked.
-	startDrain       func(instanceID, targetID string, observed uint64) (daemon.DrainStatus, error)
-	withdrawDrain    func(instanceID, drainID string) (daemon.DrainStatus, error)
-	drainStarts      *[]drainStartCall
-	drainWithdrawals *[]drainWithdrawCall
+	startDrain          func(instanceID, targetID string, observed uint64) (daemon.DrainStatus, error)
+	startDrainWithYield func(instanceID, targetID string, observed uint64, yield bool) (daemon.DrainStatus, error)
+	withdrawDrain       func(instanceID, drainID string) (daemon.DrainStatus, error)
+	supersedeDrain      func(instanceID, drainID, targetID string) (daemon.DrainStatus, error)
+	setDrainYield       func(instanceID, drainID string) (daemon.DrainStatus, error)
+	drainStarts         *[]drainStartCall
+	drainWithdrawals    *[]drainWithdrawCall
+	drainSupersedes     *[]drainSupersedeCall
+	drainYields         *[]drainYieldCall
 }
 
 // pinCall is one Pin the fake saw.
@@ -1874,6 +1879,38 @@ func TestDaemonInstallWritesTheWebListener(t *testing.T) {
 	}
 }
 
+// TestDaemonInstallWritesTheAgentTransportFallback: [daemon] agent_transport
+// reaches the unit as --agent-transport, so a host that chose the pipe fallback
+// runs it. The default — the socket transport — writes nothing, leaving a unit
+// that predates the setting exactly as it was.
+func TestDaemonInstallWritesTheAgentTransportFallback(t *testing.T) {
+	home := daemonTestEnv(t)
+	daemonWriteUserConfig(t, home, "[daemon]\nagent_transport = \"pipe\"\n")
+
+	spec, _, err := daemonUnitSpec(daemonTestWebbridge(t), home)
+	if err != nil {
+		t.Fatalf("daemonUnitSpec: %v", err)
+	}
+	if spec.AgentTransport != "pipe" {
+		t.Fatalf("AgentTransport = %q, want pipe", spec.AgentTransport)
+	}
+	unit := daemonInstallUnit(t, home)
+	if !strings.Contains(unit, "<string>--agent-transport</string>\n\t\t<string>pipe</string>") {
+		t.Errorf("the unit does not carry --agent-transport pipe:\n%s", unit)
+	}
+}
+
+// TestDaemonInstallWritesNoAgentTransportByDefault: an install with no
+// [daemon] agent_transport writes no flag, because the daemon's own default is
+// the socket transport and the unit is then byte-for-byte what it always was.
+func TestDaemonInstallWritesNoAgentTransportByDefault(t *testing.T) {
+	home := daemonTestEnv(t)
+	unit := daemonInstallUnit(t, home)
+	if strings.Contains(unit, "--agent-transport") {
+		t.Errorf("a default install carries --agent-transport:\n%s", unit)
+	}
+}
+
 // TestDaemonInstallStudioSetsTheListener: --studio writes daemon.web_listen =
 // "unix" — the form that needs no D13 warning — and the unit the daemon runs
 // carries it (D3, D10).
@@ -2945,6 +2982,13 @@ type drainStartCall struct {
 	instanceID string
 	targetID   string
 	observed   uint64
+	yield      bool
+}
+
+// drainYieldCall is one yield request the fake daemon saw.
+type drainYieldCall struct {
+	instanceID string
+	drainID    string
 }
 
 // drainWithdrawCall is one withdrawal the fake daemon saw.
@@ -2953,16 +2997,43 @@ type drainWithdrawCall struct {
 	drainID    string
 }
 
+// drainSupersedeCall is one retarget the fake daemon saw.
+type drainSupersedeCall struct {
+	instanceID string
+	drainID    string
+	targetID   string
+}
+
 // StartDrain is the fake's scripted compare-and-start. The call is recorded on
 // the caller's slice because the fake is copied into the seam.
 func (c fakeDaemonClient) StartDrain(ctx context.Context, instanceID, targetID string, observed uint64) (daemon.DrainStatus, error) {
+	return c.StartWithYield(ctx, instanceID, targetID, observed, false)
+}
+
+// StartWithYield is the fake's scripted compare-and-start plus the operator's
+// yield request (R5).
+func (c fakeDaemonClient) StartWithYield(ctx context.Context, instanceID, targetID string, observed uint64, yield bool) (daemon.DrainStatus, error) {
 	if c.drainStarts != nil {
-		*c.drainStarts = append(*c.drainStarts, drainStartCall{instanceID: instanceID, targetID: targetID, observed: observed})
+		*c.drainStarts = append(*c.drainStarts, drainStartCall{instanceID: instanceID, targetID: targetID, observed: observed, yield: yield})
+	}
+	if c.startDrainWithYield != nil {
+		return c.startDrainWithYield(instanceID, targetID, observed, yield)
 	}
 	if c.startDrain != nil {
 		return c.startDrain(instanceID, targetID, observed)
 	}
 	return daemon.DrainStatus{}, errors.New("the fake daemon was not scripted to start a drain")
+}
+
+// SetDrainYield is the fake's scripted yield request on a waiting drain.
+func (c fakeDaemonClient) SetDrainYield(ctx context.Context, instanceID, drainID string) (daemon.DrainStatus, error) {
+	if c.drainYields != nil {
+		*c.drainYields = append(*c.drainYields, drainYieldCall{instanceID: instanceID, drainID: drainID})
+	}
+	if c.setDrainYield != nil {
+		return c.setDrainYield(instanceID, drainID)
+	}
+	return daemon.DrainStatus{}, errors.New("the fake daemon was not scripted to yield a drain")
 }
 
 // WithdrawDrain is the fake's scripted withdrawal.
@@ -2974,6 +3045,17 @@ func (c fakeDaemonClient) WithdrawDrain(ctx context.Context, instanceID, drainID
 		return c.withdrawDrain(instanceID, drainID)
 	}
 	return daemon.DrainStatus{}, errors.New("the fake daemon was not scripted to withdraw a drain")
+}
+
+// SupersedeDrain is the fake's scripted retarget.
+func (c fakeDaemonClient) SupersedeDrain(ctx context.Context, instanceID, drainID, targetID string) (daemon.DrainStatus, error) {
+	if c.drainSupersedes != nil {
+		*c.drainSupersedes = append(*c.drainSupersedes, drainSupersedeCall{instanceID: instanceID, drainID: drainID, targetID: targetID})
+	}
+	if c.supersedeDrain != nil {
+		return c.supersedeDrain(instanceID, drainID, targetID)
+	}
+	return daemon.DrainStatus{}, errors.New("the fake daemon was not scripted to supersede a drain")
 }
 
 // drainDaemonInfo is a daemon that serves durable restarts, with that
@@ -3032,6 +3114,13 @@ func TestDrainCLI(t *testing.T) {
 			{name: "a drain and a withdrawal are different requests", args: []string{"restart", "--drain", "--cancel-drain", "op-1"}},
 			{name: "an expected target belongs to a drain", args: []string{"restart", "--target", "pair-next"}},
 			{name: "an expected target belongs to a withdrawal's own operation", args: []string{"restart", "--cancel-drain", "op-1", "--target", "pair-next"}},
+			{name: "a withdrawal never asks for a yield", args: []string{"restart", "--cancel-drain", "op-1", "--yield"}},
+			{name: "a yield and a withdrawal are different requests", args: []string{"restart", "--cancel-drain", "op-1", "--yield-drain", "op-1"}},
+			{name: "a yield belongs to the drain it is made with", args: []string{"restart", "--yield"}},
+			{name: "a yield is asked once", args: []string{"restart", "--drain", "--yield", "--yield-drain", "op-1"}},
+			{name: "a yield on a waiting drain is not made with a new one", args: []string{"restart", "--drain", "--yield-drain", "op-1"}},
+			{name: "a yield and a supersede are different requests", args: []string{"restart", "--drain", "--yield", "--supersede", "op-1"}},
+			{name: "a supersede belongs to a drain", args: []string{"restart", "--supersede", "op-1"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				daemonTestEnv(t)
@@ -3136,6 +3225,100 @@ func TestDrainCLI(t *testing.T) {
 			if !strings.Contains(out, want) {
 				t.Errorf("receipt %q does not name %q", out, want)
 			}
+		}
+	})
+
+	t.Run("a yield is asked of the drain the request starts", func(t *testing.T) {
+		daemonTestEnv(t)
+		var starts []drainStartCall
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:        drainDaemonInfo(stagedDrain(4)),
+			drainStarts: &starts,
+			startDrainWithYield: func(instanceID, targetID string, observed uint64, yield bool) (daemon.DrainStatus, error) {
+				if !yield {
+					t.Error("the drain was started without the operator's yield")
+				}
+				return daemon.DrainStatus{
+					InstanceID:  "inst-1",
+					OperationID: "op-1",
+					Revision:    5,
+					Phase:       contract.DrainPhaseInstalling,
+					Target:      &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"},
+					ObservedAt:  1700000000000,
+					Yield:       true,
+				}, nil
+			},
+		})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"restart", "--drain", "--yield"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("restart --drain --yield: %v\nstderr: %s", err, stderr.String())
+		}
+		if len(starts) != 1 || !starts[0].yield {
+			t.Fatalf("starts = %+v, want one start carrying the yield", starts)
+		}
+		if out := stdout.String(); !strings.Contains(out, "yield: running Factory worker turns") {
+			t.Errorf("receipt %q does not say the yield is on", out)
+		}
+	})
+
+	t.Run("a yield is asked of a drain that already waits", func(t *testing.T) {
+		daemonTestEnv(t)
+		var yields []drainYieldCall
+		waiting := drainDaemonInfo(stagedDrain(4))
+		waiting.Drain.OperationID = "op-1"
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:        waiting,
+			drainYields: &yields,
+			setDrainYield: func(instanceID, drainID string) (daemon.DrainStatus, error) {
+				if instanceID != "inst-1" || drainID != "op-1" {
+					t.Errorf("yield asked for instance %q drain %q, want inst-1/op-1", instanceID, drainID)
+				}
+				return daemon.DrainStatus{
+					InstanceID:  "inst-1",
+					OperationID: "op-1",
+					Revision:    6,
+					Phase:       contract.DrainPhaseDraining,
+					Target:      &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"},
+					ObservedAt:  1700000000000,
+					Yield:       true,
+				}, nil
+			},
+		})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"restart", "--yield-drain", "op-1"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("restart --yield-drain: %v\nstderr: %s", err, stderr.String())
+		}
+		if len(yields) != 1 || yields[0].drainID != "op-1" {
+			t.Fatalf("yields = %+v, want one ask naming op-1", yields)
+		}
+		if out := stdout.String(); !strings.Contains(out, "yield: running Factory worker turns") {
+			t.Errorf("receipt %q does not say the yield is on", out)
+		}
+	})
+
+	t.Run("a yield for an operation the daemon does not hold is refused", func(t *testing.T) {
+		daemonTestEnv(t)
+		var yields []drainYieldCall
+		waiting := drainDaemonInfo(stagedDrain(4))
+		waiting.Drain.OperationID = "op-1"
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:        waiting,
+			drainYields: &yields,
+		})
+		err := runDaemon(context.Background(), []string{"restart", "--yield-drain", "op-9"},
+			strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil {
+			t.Fatal("a yield aimed at another operation succeeded, want an error")
+		}
+		if !strings.Contains(err.Error(), "op-9") || !strings.Contains(err.Error(), "op-1") {
+			t.Errorf("error = %q, want it to name both operations", err)
+		}
+		if len(yields) != 0 {
+			t.Errorf("a refused yield still asked the daemon: %v", yields)
 		}
 	})
 
@@ -3324,6 +3507,38 @@ func TestDrainCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("status says work parked on a person needs one", func(t *testing.T) {
+		daemonTestEnv(t)
+		fakeDaemonManager(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return []byte("state = running\npid = 4242\n"), nil
+		})
+		live := stagedDrain(7)
+		live.OperationID, live.Phase = "op-1", contract.DrainPhaseDraining
+		live.Target = &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"}
+		live.Reason = "admission is closed and the work already running has to finish"
+		live.Action = "Answer the approval or question parked on agent 75ed (open the agent)."
+		live.Blockers = []daemon.DrainBlocker{{
+			Owner: "agent:75ed", Name: "agent 75ed", Running: 0, Waiting: 3, NeedsPerson: 3,
+			Detail: "waiting on a person: an approval (skillgate-review) in sess_1",
+		}}
+		fakeDaemonSocket(t, fakeDaemonClient{info: drainDaemonInfo(live)})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"status"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("status: %v\nstderr: %s", err, stderr.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"blocker agent 75ed: 0 running, 3 waiting (3 need a person) (waiting on a person: an approval (skillgate-review) in sess_1)",
+			"next: Answer the approval or question parked on agent 75ed",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("status %q does not report %q", out, want)
+			}
+		}
+	})
+
 	t.Run("status renders the drain and its JSON carries it", func(t *testing.T) {
 		daemonTestEnv(t)
 		fakeDaemonManager(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -3374,6 +3589,87 @@ func TestDrainCLI(t *testing.T) {
 		}
 		if len(status.Drain.Blockers) != 1 || status.Drain.Blockers[0].Running != 2 {
 			t.Errorf("drain blockers = %+v, want the named blocker and its count", status.Drain.Blockers)
+		}
+	})
+}
+
+// TestRestartSupersedeFlagCallsTheRoute: --supersede retargets the waiting drain
+// the operator names at the pair the daemon has staged, through the supersede
+// route, and never starts a second operation. A supersede without --drain is a
+// request for nothing, and is refused before any socket is opened.
+func TestRestartSupersedeFlagCallsTheRoute(t *testing.T) {
+	t.Run("the waiting drain is retargeted", func(t *testing.T) {
+		daemonTestEnv(t)
+		var supersedes []drainSupersedeCall
+		var starts []drainStartCall
+		drain := stagedDrain(5)
+		drain.OperationID = "op-1"
+		drain.Phase = contract.DrainPhaseDraining
+		drain.Target = &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"}
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:            drainDaemonInfo(drain),
+			drainStarts:     &starts,
+			drainSupersedes: &supersedes,
+			supersedeDrain: func(instanceID, drainID, targetID string) (daemon.DrainStatus, error) {
+				if instanceID != "inst-1" || drainID != "op-1" || targetID != "pair-next" {
+					t.Errorf("supersede asked for instance %q, drain %q, target %q, want inst-1/op-1/pair-next",
+						instanceID, drainID, targetID)
+				}
+				after := *drain
+				after.Revision = 6
+				return after, nil
+			},
+		})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(),
+			[]string{"restart", "--drain", "--target", "pair-next", "--supersede", "op-1"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("restart --drain --supersede: %v\nstderr: %s", err, stderr.String())
+		}
+		if len(supersedes) != 1 {
+			t.Fatalf("the daemon saw %d supersedes, want 1: %v", len(supersedes), supersedes)
+		}
+		if len(starts) != 0 {
+			t.Fatalf("a supersede started a second operation: %v", starts)
+		}
+		out := stdout.String()
+		for _, want := range []string{"op-1", "pair-next"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("receipt %q does not name %q", out, want)
+			}
+		}
+	})
+
+	t.Run("a drain the daemon does not hold is refused", func(t *testing.T) {
+		daemonTestEnv(t)
+		var supersedes []drainSupersedeCall
+		drain := stagedDrain(5)
+		drain.OperationID = "op-1"
+		drain.Phase = contract.DrainPhaseDraining
+		drain.Target = &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"}
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:            drainDaemonInfo(drain),
+			drainSupersedes: &supersedes,
+		})
+
+		err := runDaemon(context.Background(),
+			[]string{"restart", "--drain", "--supersede", "op-other"},
+			strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "op-1") {
+			t.Fatalf("superseding a drain the daemon does not hold = %v, want the operation it holds named", err)
+		}
+		if len(supersedes) != 0 {
+			t.Fatalf("a supersede aimed at another operation reached the daemon: %v", supersedes)
+		}
+	})
+
+	t.Run("--supersede belongs to --drain", func(t *testing.T) {
+		daemonTestEnv(t)
+		err := runDaemon(context.Background(), []string{"restart", "--supersede", "op-1"},
+			strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "--supersede belongs to --drain") {
+			t.Fatalf("restart --supersede without --drain = %v, want the flag conflict", err)
 		}
 	})
 }

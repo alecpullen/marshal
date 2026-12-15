@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"marshal/internal/sandbox/envutil"
 	"marshal/internal/tools/native"
@@ -49,8 +51,9 @@ func (c *Container) Capabilities() Capabilities {
 }
 
 // SupportsLinkedWorktrees reports false: the container mounts only the workspace
-// directory (see buildArgs' -v workdir:workdir:rw), while a linked worktree's
-// .git is a file pointing into the repository's common git directory outside it.
+// directory (see buildArgsWithEnv's --mount of workdir), while a linked
+// worktree's .git is a file pointing into the repository's common git directory
+// outside it.
 // Git commands inside the container therefore cannot resolve the worktree, so
 // isolated dispatch refuses this backend instead of mounting extra metadata or
 // discovering the failure after a model has started.
@@ -87,7 +90,19 @@ func (c *Container) Run(ctx context.Context, req native.CommandRequest) (native.
 		image = defaultContainerImage
 	}
 
-	args, err := c.buildArgsWithEnv(req.Command, image, workdir, req.Environment)
+	// A cidfile gives Run the container ID as soon as the runtime creates the
+	// container, so a cancelled or timed-out command can be force-removed
+	// instead of being left running as a detached writer to the :rw workspace
+	// (TOOLS-MIN-F21). Without it, killing the `docker run` client only
+	// detaches from a container that keeps mutating the mounted files.
+	cidDir, err := os.MkdirTemp("", "marshal-sbx-")
+	if err != nil {
+		return native.CommandResult{Meta: metaFor(c.Capabilities(), c.cfg)}, err
+	}
+	defer os.RemoveAll(cidDir)
+	cidFile := filepath.Join(cidDir, "cid")
+
+	args, err := c.buildArgsWithEnv(req.Command, image, workdir, req.Environment, cidFile)
 	if err != nil {
 		return native.CommandResult{Meta: metaFor(c.Capabilities(), c.cfg)}, err
 	}
@@ -103,6 +118,13 @@ func (c *Container) Run(ctx context.Context, req native.CommandRequest) (native.
 	cmd.Env = c.buildContainerEnv()
 
 	result, err := executeCommand(runCtx, cmd, req, metaFor(c.Capabilities(), c.cfg))
+	// A cancelled or timed-out run leaves the container behind: the killed
+	// `docker run` client only detaches from it. Force-remove it by the ID
+	// the cidfile recorded, with an independent deadline so a hung daemon
+	// cannot block the cancellation path.
+	if runCtx.Err() != nil {
+		c.removeContainer(cidFile)
+	}
 	// If CPUSeconds was set and the command failed, check whether it's
 	// because the `timeout` utility is missing from the image. This is
 	// best-effort: the not-found error may be swallowed by the shell
@@ -160,7 +182,49 @@ func (c *Container) buildContainerEnv() []string {
 }
 
 func (c *Container) buildArgs(command, image, workdir string) ([]string, error) {
-	return c.buildArgsWithEnv(command, image, workdir, nil)
+	return c.buildArgsWithEnv(command, image, workdir, nil, "")
+}
+
+// containerRemoveTimeout bounds the `rm -f` that cleans up a cancelled run.
+const containerRemoveTimeout = 5 * time.Second
+
+// removeContainer force-removes the container whose ID the runtime wrote to
+// cidFile. It is best-effort: a missing cidfile (the runtime never created a
+// container), an already-exited container (--rm removed it), or a daemon that
+// is gone are all normal, and none of them may fail the cancelled run.
+func (c *Container) removeContainer(cidFile string) {
+	if cidFile == "" {
+		return
+	}
+	raw, err := os.ReadFile(cidFile)
+	if err != nil {
+		return
+	}
+	id := strings.TrimSpace(string(raw))
+	if id == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), containerRemoveTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, c.runtimePath, "rm", "-f", id)
+	cmd.Env = c.buildContainerEnv()
+	if out, err := cmd.CombinedOutput(); err != nil && c.logger != nil {
+		c.logger.Warn("container cleanup failed after cancelled run",
+			"container", id, "err", err, "output", strings.TrimSpace(string(out)))
+	}
+}
+
+// mountSource resolves the bind-mount source through symlinks so the daemon
+// binds the directory the container path names. A workspace reached through a
+// symlink (a common /tmp or home layout) would otherwise be mounted at its
+// resolved location while -w and the command still used the symlinked path.
+// When resolution fails the original path is used: the daemon will report the
+// real problem rather than this helper hiding it.
+func mountSource(workdir string) string {
+	if resolved, err := filepath.EvalSymlinks(workdir); err == nil {
+		return resolved
+	}
+	return workdir
 }
 
 // CaptureCommandEnvironment reports the environment the runtime is asked to
@@ -200,9 +264,18 @@ func (c *Container) shellEnvironment() []string {
 // container environment: those entries become the `-e` inputs, and the
 // runtime's own host environment is still built separately for the CLI. A nil
 // shellEnv keeps the legacy derivation from the configured allowlist and the
-// host process.
-func (c *Container) buildArgsWithEnv(command, image, workdir string, shellEnv []string) ([]string, error) {
+// host process. A non-empty cidFile asks the runtime to record the container
+// ID there, which Run uses to force-remove the container on cancellation.
+func (c *Container) buildArgsWithEnv(command, image, workdir string, shellEnv []string, cidFile string) ([]string, error) {
 	args := []string{"run", "--rm"}
+
+	// --init puts a PID-1 reaper in the container so a stray grandchild that
+	// is reparented inside it is reaped instead of keeping the container (and
+	// its writes to the :rw workspace) alive after the command exits.
+	args = append(args, "--init")
+	if cidFile != "" {
+		args = append(args, "--cidfile", cidFile)
+	}
 
 	// Network policy. --network none is enforced when AllowNetwork=false;
 	// --network bridge when allowed. Note: this is only honored for the
@@ -225,8 +298,15 @@ func (c *Container) buildArgsWithEnv(command, image, workdir string, shellEnv []
 
 	// read-only root filesystem + rw workspace bind mount: the command
 	// may write to the workspace but not anywhere else in the container.
+	//
+	// --mount rather than -v: -v parses its argument as colon-separated
+	// fields, so a workspace path containing ':' was silently split into a
+	// different (or invalid) mount. --mount takes key=value pairs, where the
+	// path is everything after "src="/"dst=" up to the next comma, so a colon
+	// is just a character. The source is resolved through symlinks so the
+	// daemon binds the real directory and the in-container path matches -w.
 	args = append(args, "--read-only")
-	args = append(args, "-v", fmt.Sprintf("%s:%s:rw", workdir, workdir))
+	args = append(args, "--mount", fmt.Sprintf("type=bind,src=%s,dst=%s", mountSource(workdir), workdir))
 	args = append(args, "-w", workdir)
 	args = append(args, "--user", "65534:65534") // nobody/nogroup: a non-root uid
 

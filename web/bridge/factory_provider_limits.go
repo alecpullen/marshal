@@ -311,6 +311,28 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 	return "", time.Time{}, false
 }
 
+// factoryProviderHold reports whether the scheduler is holding the item back
+// for a paused provider right now, and which and until when. It is providerWait
+// read the way the scheduler acts on it: only a step the pause really holds
+// counts. A prepared step that runs whatever the provider's state — a park,
+// which gives the worker's lane back — is not held, a running turn is not
+// waiting, and an item a decision or a stop owns is not the provider's.
+func (c *FactoryController) factoryProviderHold(i FactoryItem) (string, time.Time, bool) {
+	if i.Decision != nil || i.State == "stopping" {
+		return "", time.Time{}, false
+	}
+	if e := factoryLastEffect(i); e != nil {
+		switch {
+		case e.Delegated != nil && e.Delegated.State == factoryDelegatedPrepared:
+			// A continuation is sent when the pause lifts.
+		case e.Status == "prepared" && (e.Kind == "implement" || e.Kind == "review"):
+		case e.Status == "prepared" || e.Status == "dispatched":
+			return "", time.Time{}, false
+		}
+	}
+	return c.providerWait(i)
+}
+
 // providerPauses are the pauses still in force, the one lifting last first.
 func (c *FactoryController) providerPauses() []FactoryProviderPause {
 	now := c.now()

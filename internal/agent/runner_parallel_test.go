@@ -457,8 +457,23 @@ func TestParallelAgentRunDispatchesConcurrently(t *testing.T) {
 	// Both completion reports must be queued for the model — the async
 	// replacement for the old synchronous tool-result assertion. Order is
 	// completion order (children finish in the background), so only
-	// presence is asserted, not sequence.
-	reports := state.SubagentReports()
+	// presence is asserted, not sequence. The queue entry is pushed by the
+	// child's own goroutine, after WaitSubagent has already returned, so the
+	// queue is waited on rather than sampled once.
+	reportDeadline := time.After(5 * time.Second)
+	var reports []string
+	for {
+		reports = state.SubagentReports()
+		if len(reports) >= 2 {
+			break
+		}
+		select {
+		case <-reportDeadline:
+			t.Fatalf("subagent report queue = %d reports, want 2: %v", len(reports), reports)
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
 	if len(reports) != 2 {
 		t.Fatalf("subagent report queue = %d reports, want 2", len(reports))
 	}

@@ -14,8 +14,7 @@ func TestAttachDoesNotDrainOnUnsubscribe(t *testing.T) {
 	reg.track("s1", AgentPath("/home/u/repo"))
 	ch := make(chan Decision, 1)
 	reg.permMu.Lock()
-	reg.permissions["tc1"] = ch
-	reg.permSession["tc1"] = "s1"
+	reg.permissions[requestKey{"s1", "tc1"}] = ch
 	reg.permMu.Unlock()
 	_, unsub := l.Subscribe("s1")
 	unsub()
@@ -27,7 +26,7 @@ func TestAttachDoesNotDrainOnUnsubscribe(t *testing.T) {
 	if got := reg.Pending("s1"); got != "approval" {
 		t.Fatalf("Pending after unsubscribe = %q", got)
 	}
-	if err := reg.ResolvePermission("tc1", Decision{Approved: true}); err != nil {
+	if err := reg.ResolvePermission("", "tc1", Decision{Approved: true}); err != nil {
 		t.Fatalf("ResolvePermission: %v", err)
 	}
 	select {
@@ -441,7 +440,7 @@ func TestEventLogAttach(t *testing.T) {
 	}
 
 	// Resolve so the child's pending request does not outlive the test.
-	if err := r.ResolvePermission("tc-1", Decision{Approved: true}); err != nil {
+	if err := r.ResolvePermission("", "tc-1", Decision{Approved: true}); err != nil {
 		t.Fatalf("resolve permission: %v", err)
 	}
 }

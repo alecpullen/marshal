@@ -164,12 +164,16 @@ class _InboxState extends State<Inbox> {
             const SizedBox(height: Space.s8),
           ],
           AnswerableAsk(
-            key: ValueKey('${ask.host}|${ask.id}'),
+            key: ValueKey(ask.key),
             ask: ask,
             placement: AskPlacement.inbox,
             now: widget.now,
             onAnswer: widget.onAnswer,
             onOpenSource: _thread(ask),
+            // An action that names the item it opens — the merge a stacked
+            // finish waits on — opens that item's page here, so its label and
+            // what it does agree (factory reliability 10).
+            onOpenItem: _openItem(ask),
           ),
         ],
       ),
@@ -350,6 +354,14 @@ class _InboxState extends State<Inbox> {
     if (thread == null || select == null) return null;
     return () =>
         select(Place(PlaceKind.thread, host: thread.host, id: thread.id));
+  }
+
+  /// Opens one work item by its id, on the host that reported the ask: what an
+  /// action naming another item does (factory reliability 10).
+  void Function(String itemID)? _openItem(model.Ask ask) {
+    final select = widget.onSelect;
+    if (select == null) return null;
+    return (id) => select(Place(PlaceKind.thread, host: ask.host, id: id));
   }
 
   /// The line under the title: what is waiting, in the design system's words.

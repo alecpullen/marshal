@@ -62,6 +62,12 @@ type outboundResult struct {
 	err      error
 }
 
+// ErrConnectionClosed reports an outbound request that ended because the
+// connection carrying it closed, rather than because the client answered. An
+// ask hub recognises it and keeps the ask pending for the next connection
+// instead of failing it (fast restart, R2).
+var ErrConnectionClosed = errors.New("acp: connection closed")
+
 // ServerOption configures a Server.
 type ServerOption func(*Server)
 
@@ -175,6 +181,32 @@ type Server struct {
 	// fatalErr is a buffered channel that handler goroutines use to
 	// report fatal write errors to the Serve loop. Created in Serve.
 	fatalErr chan error
+
+	// durableMethods names the calls whose handlers run on the host's
+	// lifetime rather than this connection's, so a turn outlives the
+	// connection that sent its prompt (fast restart, R2). Nil means every
+	// handler ends with its connection, which is what a stdio agent's pipe
+	// fallback wants. Set it before Serve.
+	durableMethods map[string]bool
+	// durableCtx is the context a durable handler runs under: the Serve
+	// caller's, which a listening agent made the process lifetime.
+	durableCtx context.Context
+}
+
+// WithDurableHandlers makes the named methods outlive this connection: their
+// handlers run on the context Serve was called with, and the connection's
+// teardown neither cancels them nor waits for them. A turn that outlives its
+// connection is read back with session/turn (fast restart, R2).
+func WithDurableHandlers(ctx context.Context, methods ...string) ServerOption {
+	return func(s *Server) {
+		if s.durableMethods == nil {
+			s.durableMethods = make(map[string]bool, len(methods))
+		}
+		for _, m := range methods {
+			s.durableMethods[m] = true
+		}
+		s.durableCtx = ctx
+	}
 }
 
 func NewServer(stdin io.Reader, stdout io.Writer, opts ...ServerOption) *Server {
@@ -244,7 +276,7 @@ func (s *Server) Request(ctx context.Context, method string, params any, result 
 	s.stateMu.Lock()
 	if s.closed {
 		s.stateMu.Unlock()
-		return fmt.Errorf("acp: server closed")
+		return fmt.Errorf("acp: server closed: %w", ErrConnectionClosed)
 	}
 
 	// 2. Allocate and register waiter.
@@ -276,7 +308,7 @@ func (s *Server) Request(ctx context.Context, method string, params any, result 
 	select {
 	case res, ok := <-ch:
 		if !ok {
-			return fmt.Errorf("acp: outbound request %s: connection closed", method)
+			return fmt.Errorf("acp: outbound request %s: %w", method, ErrConnectionClosed)
 		}
 		if res.err != nil {
 			return res.err
@@ -754,6 +786,16 @@ func (s *Server) handleFrame(ctx context.Context, line []byte) {
 		go s.dispatchNotification(ctx, req)
 		return
 	}
+	if req.ID != nil && s.durableMethods[req.Method] && s.durableCtx != nil {
+		// A durable call outlives this connection: its handler runs on the
+		// host's lifetime, so teardown neither cancels nor waits for it (fast
+		// restart, R2). It is deliberately not counted in handlerWG — a hangup
+		// must return at once rather than wait out the turn — and its response
+		// is dropped when the connection it belongs to has gone.
+		entry := s.registerInflight(*req.ID)
+		go s.dispatchDurable(withInflight(s.durableCtx, entry), req)
+		return
+	}
 	s.handlerWG.Add(1)
 	if req.ID == nil {
 		// Notification — no response expected, so nothing to cancel.
@@ -844,6 +886,13 @@ func wireError(err error) string {
 			return "invalid request: " + rpcErr.Message
 		case methodNotFound:
 			return "method not found"
+		case commandRefused:
+			// A command this session will not run over ACP. The sentence is
+			// the server's own and names no client input, so the caller reads
+			// why — an unknown name, a prompt command, a terminal-only one —
+			// instead of the opaque code this replaced, which a client could
+			// only report as the feature being absent. F-SEC-37.
+			return rpcErr.Message
 		case invalidParams:
 			return "invalid params"
 		case internalError:
@@ -908,6 +957,38 @@ func (s *Server) dispatchNotification(ctx context.Context, req Request) {
 	_, _ = s.dispatch(ctx, req)
 }
 
+// dispatchDurable runs the handler for a call that outlives this connection. It
+// is dispatchRequest without the connection's bookkeeping: the handler is not
+// counted in handlerWG (the connection must not wait out a turn), and a
+// response that cannot be written is dropped rather than reported fatal — the
+// connection it would have been written to is gone, and the turn's outcome is
+// read back with session/turn (fast restart, R2).
+func (s *Server) dispatchDurable(ctx context.Context, req Request) {
+	result, err := s.dispatch(ctx, req)
+	s.unregisterInflight(req.ID)
+
+	resp := Response{JSONRPC: "2.0", ID: req.ID}
+	if err != nil {
+		var data json.RawMessage
+		var rpcErr *jsonRPCError
+		if errors.As(err, &rpcErr) {
+			data = rpcErr.Data
+		}
+		resp.Error = &Error{Code: codeFor(err), Message: wireError(err), Data: data}
+		s.log().Warn("acp dispatch error", "method", req.Method, "err", err)
+	} else {
+		resp.Result = result
+	}
+
+	s.outMu.Lock()
+	encErr := s.out.Encode(resp)
+	s.outMu.Unlock()
+	if encErr != nil {
+		s.log().Debug("acp: durable response dropped (connection closed)",
+			"method", req.Method)
+	}
+}
+
 // waitHandlers blocks until all in-flight handler goroutines complete
 // or the handlerShutdownTimeout elapses, returning the timeout error
 // if the deadline was exceeded.
@@ -934,7 +1015,7 @@ func (s *Server) waitHandlers() error {
 // returned errors with its arm-specific cause.
 func (s *Server) shutdown(cancel context.CancelFunc) (handlerErr error, late error) {
 	cancel()
-	s.failOutbound(errors.New("acp: connection closed"))
+	s.failOutbound(ErrConnectionClosed)
 	s.closeInput()
 	handlerErr = s.waitHandlers()
 	var lateErrs []error

@@ -12,17 +12,28 @@ import (
 // HashDir returns "sha256:<hex>" covering every regular file under dir:
 // each file contributes its slash-separated relative path and its contents,
 // visited in lexical order (filepath.WalkDir guarantees this), so the hash
-// is deterministic across runs and platforms. Non-regular files (symlinks,
-// sockets, devices) are skipped. This is the tamper signal compared against
-// the lockfile's content_hash at startup.
+// is deterministic across runs and platforms. This is the tamper signal
+// compared against the lockfile's content_hash at startup.
+//
+// Anything that is not a directory or a regular file is an error, not
+// something skipped: a symlink inside a plugin would let installed content
+// resolve to a file the hash never covered (a key, a binary elsewhere on the
+// disk), so the plugin is refused instead of silently pinned to a hash that
+// describes none of it.
 func HashDir(dir string) (string, error) {
 	h := sha256.New()
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || !d.Type().IsRegular() {
+		if d.IsDir() {
 			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlink %s is not allowed in a plugin directory", path)
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path)
 		}
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {

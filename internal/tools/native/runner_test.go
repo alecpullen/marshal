@@ -266,11 +266,21 @@ func TestExecRunnerPrefixModeStillStopsAtCap(t *testing.T) {
 func TestExecRunnerRetainOutputTailTimeoutStillApplies(t *testing.T) {
 	var stdout bytes.Buffer
 	runner := execRunner{}
+	// The deadline has to outlast the child's own start, because the
+	// observation below needs `printf` to have run before the kill. A login
+	// shell reaches its first command in a few milliseconds on an idle
+	// machine, but not under load: the same wrapper took p90 79ms and a worst
+	// case of 88ms with the four CPUs saturated, so a 50ms deadline fired
+	// before the command ran at all and the observer legitimately saw nothing.
+	// Two seconds keeps every part of this test's subject — the timeout still
+	// kills a 30-second sleep, the kill is still reported as a timeout, and
+	// output written before it is still forwarded — while the elapsed
+	// assertion below still proves the bound is enforced.
 	req := CommandRequest{
 		Command:          "printf 'started'; sleep 30",
 		MaxOutputBytes:   8,
 		RetainOutputTail: true,
-		Timeout:          50 * time.Millisecond,
+		Timeout:          2 * time.Second,
 		Stdout:           &stdout,
 	}
 	start := time.Now()
@@ -286,5 +296,42 @@ func TestExecRunnerRetainOutputTailTimeoutStillApplies(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "started") {
 		t.Fatalf("observer stdout = %q, want bytes written before the kill", stdout.String())
+	}
+}
+
+// TestRunCmdDoesNotHangWhenGrandchildKeepsStdoutOpen is the regression test for
+// a tool call that never returned: the shell exits, but a grandchild that
+// escaped the process group (setsid) inherits the captured stdout pipe and
+// keeps it open, so cmd.Wait blocked on the pipe reader forever. WaitDelay
+// bounds that wait.
+func TestRunCmdDoesNotHangWhenGrandchildKeepsStdoutOpen(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid is not available on this platform")
+	}
+
+	start := time.Now()
+	result, err := execRunner{}.Run(context.Background(), CommandRequest{
+		Command: "setsid sleep 5 &",
+		Dir:     t.TempDir(),
+	})
+	elapsed := time.Since(start)
+
+	// The bound is the command's own exit plus one WaitDelay; anything close
+	// to the grandchild's 5s lifetime means Wait still drained a dead pipe.
+	if limit := commandWaitDelay + 3*time.Second; elapsed > limit {
+		t.Fatalf("Run took %v, want under %v", elapsed, limit)
+	}
+	// The command itself exited 0. WaitDelay force-closing the capture pipes is
+	// a cleanup detail, not a command failure: it is reported as a successful
+	// result whose output may be truncated, so a command that leaves a daemon
+	// behind does not come back as an error carrying exit code 0.
+	if err != nil {
+		t.Fatalf("Run returned %v, want nil: a detached grandchild is not a command failure", err)
+	}
+	if result.ExitCode != 0 {
+		t.Fatalf("ExitCode = %d, want 0", result.ExitCode)
+	}
+	if !result.Meta.OutputTruncated {
+		t.Fatal("OutputTruncated = false, want true: WaitDelay closed the capture pipes early")
 	}
 }

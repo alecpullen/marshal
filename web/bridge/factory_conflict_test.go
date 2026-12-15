@@ -166,12 +166,12 @@ func TestFactoryConflictingDeliveryPRRetryOfCIWait(t *testing.T) {
 	}
 }
 
-// TestFactoryUnconflictedDeliveryPRKeepsWaiting proves the change is limited to
-// a PR GitHub says conflicts: a clean one, one whose mergeability is unknown or
-// not yet computed, and one whose target head could not be read all wait as
-// before, and say in the journal that the wait is long once it is over, without asking
-// a person.
-func TestFactoryUnconflictedDeliveryPRKeepsWaiting(t *testing.T) {
+// TestFactoryUnconflictedDeliveryPRStartsTheReviewer proves the change is
+// limited to a PR GitHub says conflicts: a clean one, one whose mergeability is
+// unknown or not yet computed, and one whose target head could not be read all
+// start the reviewer on the pushed head as before, without asking a person and
+// without starting a conflict repair.
+func TestFactoryUnconflictedDeliveryPRStartsTheReviewer(t *testing.T) {
 	for _, tc := range []struct{ name, mergeable, target string }{
 		{"clean", "clean", "target"},
 		{"unknown", "unknown", "target"},
@@ -183,12 +183,18 @@ func TestFactoryUnconflictedDeliveryPRKeepsWaiting(t *testing.T) {
 			obs := waitingObservation(i, tc.mergeable, tc.target)
 
 			got, e, err := AdvanceFactory(i, obs, published.Add(10*time.Second))
-			if err != nil || e != nil || got.Decision != nil || got.State != "checking" {
-				t.Fatalf("while waiting: effect=%+v decision=%+v state=%s err=%v", e, got.Decision, got.State, err)
+			if err != nil || e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" || got.Decision != nil {
+				t.Fatalf("while the checks run: effect=%+v decision=%+v err=%v, want the reviewer started on the pushed head", e, got.Decision, err)
 			}
-			got, e, err = AdvanceFactory(i, obs, published.Add(time.Hour))
-			if err != nil || e != nil || got.Decision != nil || got.State != "checking" || !factoryHistoryHas(got, factoryEventCIWait) {
-				t.Fatalf("after the wait: effect=%+v decision=%+v state=%s err=%v, want a wait the factory keeps, said in the journal", e, got.Decision, got.State, err)
+			// The checks are still running when the reviewer starts, and the
+			// item's wait on them is the factory's own: once the review has
+			// reported it is said in the journal, without asking a person
+			// (design C3, decision 2).
+			reviewed, reviewedAt := parkedDeliveryItem(60)
+			reviewParked(t, &reviewed, reviewedAt)
+			waited, e, err := AdvanceFactory(reviewed, obs, published.Add(time.Hour))
+			if err != nil || e != nil || waited.Decision != nil || waited.State != "checking" || !factoryHistoryHas(waited, factoryEventCIWait) {
+				t.Fatalf("after the wait: effect=%+v decision=%+v state=%s err=%v, want a wait the factory keeps, said in the journal", e, waited.Decision, waited.State, err)
 			}
 		})
 	}

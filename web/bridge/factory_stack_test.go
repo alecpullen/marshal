@@ -320,9 +320,12 @@ func TestFactoryConflictingNeedsAskThePerson(t *testing.T) {
 	if asked.Decision == nil || asked.Decision.Kind != "need_conflict" {
 		t.Fatalf("conflicting needs raised no need_conflict decision: %+v", asked.Decision)
 	}
-	for _, id := range []string{first.ID, second.ID} {
-		if !strings.Contains(asked.Decision.Reason, id) {
-			t.Fatalf("the decision reason %q does not name need %s", asked.Decision.Reason, id)
+	for _, need := range []FactoryItem{first, second} {
+		if !strings.Contains(asked.Decision.Reason, need.Title) || !strings.Contains(asked.Decision.Reason, need.ID[:8]) {
+			t.Fatalf("the decision reason %q does not name need %q (%s)", asked.Decision.Reason, need.Title, need.ID[:8])
+		}
+		if strings.Contains(asked.Decision.Reason, need.ID) {
+			t.Fatalf("the decision reason %q prints the full id of need %s", asked.Decision.Reason, need.ID)
 		}
 	}
 	if got := f.pushed(factoryIntegrationBranch(dependent.ID)); got != "" {

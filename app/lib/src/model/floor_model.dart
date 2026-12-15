@@ -6,6 +6,7 @@ import 'dag_model.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'plan_progress.dart' show PlanTaskProgress;
+import 'provider_words.dart';
 import 'queue_model.dart' show QueueRow;
 import 'rack_model.dart';
 import 'thread_ref.dart';
@@ -29,6 +30,7 @@ class FloorOrderSummary {
     required this.dag,
     this.held = false,
     this.hold,
+    this.workerAsk,
   });
 
   final String host;
@@ -55,6 +57,12 @@ class FloorOrderSummary {
   /// plan window with the provider and the time it resets (subscription usage
   /// plan 4 decision 7).
   final FactoryHold? hold;
+
+  /// The request the order's worker agent is parked on when the queue says the
+  /// order waits on a person and the order holds no decision: a tool approval
+  /// or a question, as the bridge's queue reported it. Null otherwise — the
+  /// Floor never guesses a worker's ask from anything but that answer.
+  final FactoryWorkerAsk? workerAsk;
 }
 
 /// One lane of the host's queue as the rack draws it (queue spec §8): the
@@ -168,7 +176,7 @@ class FloorQueueEdge {
 class HealthRow {
   const HealthRow(this.name, this.description, {this.value});
 
-  /// Which part of the factory the row is about: "Scheduler", "GitHub" or
+  /// Which part of the factory the row is about: "Scheduler", "Forge" or
   /// "Daemon".
   final String name;
 
@@ -179,6 +187,15 @@ class HealthRow {
   /// says it all.
   final String? value;
 }
+
+/// How long one scheduling pass may run before the Floor calls the scheduler
+/// stuck. It matches the bridge's own `factoryPassStuckAfter`
+/// (`web/bridge/factory_health.go`): a pass is the assessment and the tick over
+/// a host's items, a handful of forge reads each, and the bridge's poll delay is
+/// fifteen seconds by default, so five minutes is twenty of those — far past a
+/// pass that is making progress, and well inside the twenty minutes the pass of
+/// 14 December sat blocked (reliability finding 2).
+const factoryPassStuckAfter = Duration(minutes: 5);
 
 /// The factory's own troubles as rows, in the order the Floor draws them
 /// (legibility spec D8): nothing at all on a healthy factory, and nothing at
@@ -210,6 +227,24 @@ List<HealthRow> factoryHealthRows(
     );
   }
 
+  // A pass that has not returned, far past the time a pass takes (reliability
+  // finding 2): the scheduler is inside one pass, so it is not starting the
+  // next one, and the person is told that rather than left with a last good
+  // pass that simply stops moving. The bridge reports the start; the threshold
+  // is the same one the bridge warns at, so the log and the screen agree.
+  final passStartedAt = DateTime.tryParse(health.passStartedAt ?? '');
+  if (passStartedAt != null &&
+      now.difference(passStartedAt) >= factoryPassStuckAfter) {
+    rows.add(
+      HealthRow(
+        'Scheduler',
+        'The scheduler has been in one pass since '
+            '${exactTimeLabel(passStartedAt)}, so no work is being started.',
+        value: relativeAge(passStartedAt, now),
+      ),
+    );
+  }
+
   if (health.failures > 0) {
     final at = DateTime.tryParse(health.lastErrorAt);
     // The bridge's own sentence about the failed pass, not an exception this
@@ -229,8 +264,8 @@ List<HealthRow> factoryHealthRows(
   if (pausedAt != null && pausedAt.isAfter(now)) {
     rows.add(
       HealthRow(
-        'GitHub',
-        'GitHub asked the factory to slow down. '
+        'Forge',
+        'The forge asked the factory to slow down. '
             'Pull requests are read again at ${exactTimeLabel(pausedAt)}',
         value: 'paused',
       ),
@@ -241,9 +276,26 @@ List<HealthRow> factoryHealthRows(
     final n = health.failingItems;
     rows.add(
       HealthRow(
-        'GitHub',
-        '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from GitHub. '
+        'Forge',
+        '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from the forge. '
             'The factory keeps trying',
+      ),
+    );
+  }
+
+  // A paused model provider: its limit holds the turns on it, not the items,
+  // so the Floor says which provider, until when and in the provider's words.
+  // Only a pause still in force is drawn, so the row goes when the pause lifts.
+  for (final pause in health.providerPauses ?? const <FactoryProviderPause>[]) {
+    final until = DateTime.tryParse(pause.until);
+    if (until == null || !until.isAfter(now)) continue;
+    final reason = providerLimitWords(pause.reason);
+    rows.add(
+      HealthRow(
+        providerDisplayName(pause.provider),
+        'Paused until ${localClockLabel(until, now)}'
+        '${reason.isEmpty ? '' : ' — $reason'}',
+        value: 'paused',
       ),
     );
   }
@@ -267,12 +319,57 @@ List<HealthRow> factoryHealthRows(
   return List.unmodifiable(rows);
 }
 
+/// How far back the Floor's Timeline view can look: its widest range (3 d,
+/// floor-attention D8).
+///
+/// The attention list shows today's merges and nothing older (D1), so an item
+/// merged on an earlier day is on the Timeline's axis while being absent from
+/// the list. The model keeps one row per item inside this window for the
+/// Timeline to draw, and the view narrows it to the range in force.
+const floorMergedWindow = Duration(days: 3);
+
+/// When [item] merged, or null when it has not: its delivery pull request
+/// merged, or its receipt says so.
+///
+/// The instant is the latest completion record the item carries, falling back
+/// to its last activity, so the Timeline's marker and the list's "merged
+/// today" window are the same moment rather than two readings of it.
+DateTime? mergedAtOf(FactoryItem item) {
+  final receipt = completionReceiptOf(item);
+  final merged = receipt != null
+      ? receipt.merged
+      : item.pRs.any((pr) => pr.state == 'merged');
+  if (!merged) return null;
+  DateTime? latest;
+  for (final record in item.completion?.records ?? const []) {
+    final at = DateTime.tryParse(record.at);
+    if (at == null) continue;
+    if (latest == null || at.isAfter(latest)) latest = at;
+  }
+  return latest ?? lastActiveOfItem(item);
+}
+
+/// Whether [item] merged on [now]'s own day: its delivery pull request merged,
+/// or its receipt says so, and the merge falls on that day. "Today" is midnight
+/// in the clock the screen is drawn against, so a test that pins the clock pins
+/// the window with it.
+bool isMergedToday(FactoryItem item, DateTime now) {
+  final at = mergedAtOf(item);
+  if (at == null) return false;
+  final zone = now.isUtc ? at.toUtc() : at.toLocal();
+  final midnight = now.isUtc
+      ? DateTime.utc(now.year, now.month, now.day)
+      : DateTime(now.year, now.month, now.day);
+  return !zone.isBefore(midnight);
+}
+
 /// Complete immutable projection for the Factory Floor screen.
 @immutable
 class FloorModel {
   const FloorModel({
     required this.byStage,
     required this.allOrders,
+    required this.timelineOrders,
     required this.selectedOrder,
     required this.selectedNode,
     required this.rack,
@@ -295,6 +392,12 @@ class FloorModel {
   final Map<Stage, List<FloorOrderSummary>> byStage;
   final List<FloorOrderSummary> allOrders;
 
+  /// The rows the Timeline view can draw (D8): every open item, and every item
+  /// merged inside [floorMergedWindow] — which reaches further back than
+  /// [allOrders], whose merges are today's only. The view narrows this to its
+  /// range, so a 2 h axis shows no row it cannot cover.
+  final List<FloorOrderSummary> timelineOrders;
+
   /// How many orders the assembly line's stations draw: [allOrders] without
   /// the ones waiting in the queue.
   int get lineCount =>
@@ -302,6 +405,13 @@ class FloorModel {
   final FloorOrderSummary? selectedOrder;
   final FloorDagNode? selectedNode;
   final List<RackSlot> rack;
+
+  /// The facts the worker rack's one line says when it is closed.
+  RackSummary get rackSummary => summarizeRack(
+    lanes: lanes.length,
+    lanesBusy: lanes.where((lane) => lane.filled).length,
+    slots: rack,
+  );
 
   /// One slot per lane the host runs, filled or empty, in lane order.
   final List<FloorLaneSlot> lanes;
@@ -349,6 +459,12 @@ class FloorModel {
 String departureWords(String code, FactoryItem? item) {
   if (item == null) return '$code is no longer on the floor';
   if (item.state == 'stopped') return '$code stopped and left the floor';
+  // A discarded draft never ran and has no pull request, so it did not "close":
+  // it was thrown away, and saying which it was is the whole point of the
+  // separate state (factory-authoring 1 D1).
+  if (item.state == 'discarded') {
+    return '$code was discarded and left the floor';
+  }
   final complete = item.completion?.status == 'complete';
   return complete
       ? '$code is complete and closed. It left the floor'
@@ -415,16 +531,29 @@ FloorModel buildFloorModel({
   SpendSummary? spend,
   String? projectFilter,
   String? selectedItemId,
+  String? selectedItemHost,
   String? selectedNodeId,
   List<ThreadRef> workerAgents = const [],
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
   Map<(String, String), FactoryHold> holds = const {},
+  DateTime? now,
 }) {
   final activeItems = [
     for (final entry in items)
       if (!isHistoricalItem(entry.item)) entry,
+  ];
+
+  // Today's merges stay on the Floor (floor-attention D1): the list shows what
+  // finished today as well as what is open, because a merge is how a person
+  // reads an item as done rather than stuck. [now] is the clock "today" is
+  // measured against, and a caller that pins it pins the window with it.
+  final clock = now ?? DateTime.now();
+  final mergedToday = [
+    for (final entry in items)
+      if (isHistoricalItem(entry.item) && isMergedToday(entry.item, clock))
+        entry,
   ];
 
   final projectSet = <String>{
@@ -447,11 +576,22 @@ FloorModel buildFloorModel({
               entry,
         ];
 
+  final mergedTodayForFilter = activeFilter == null
+      ? mergedToday
+      : [
+          for (final entry in mergedToday)
+            if (projectName(entry.item.projectRoot) == activeFilter ||
+                entry.item.projectRoot == activeFilter)
+              entry,
+        ];
+
   // The queue's reason an order waits on the scheduler — a lane, a need, or a
   // not-alongside partner holding a lane — by id. The rows are queueHost's.
   final waitOf = <String, QueueRow>{
     for (final row in queueRows)
-      if (waitsOnScheduler(row.waiting)) row.itemID: row,
+      if (waitsOnScheduler(row.waiting) ||
+          waitsOnPerson(row.waiting) && row.ask != null)
+        row.itemID: row,
   };
   final titles = <String, String>{
     for (final entry in items) entry.item.id: entry.item.title.trim(),
@@ -464,18 +604,53 @@ FloorModel buildFloorModel({
     return id.trim().isEmpty ? 'a work item' : _orderCode(id);
   }
 
-  final allOrders = [
-    for (final entry in filteredItems)
+  // The Timeline's axis reaches back [floorMergedWindow] (D8), so its rows
+  // include items merged on earlier days — which the list, showing today's
+  // merges only (D1), does not carry. Without them a 3 d axis would omit an
+  // item that merged yesterday afternoon, and the view's reads would never ask
+  // for its timeline.
+  final mergedRecently = [
+    for (final entry in items)
+      if (isHistoricalItem(entry.item) &&
+          !(mergedAtOf(entry.item)
+                  ?.isBefore(clock.subtract(floorMergedWindow)) ??
+              true))
+        entry,
+  ];
+
+  final mergedRecentlyForFilter = activeFilter == null
+      ? mergedRecently
+      : [
+          for (final entry in mergedRecently)
+            if (projectName(entry.item.projectRoot) == activeFilter ||
+                entry.item.projectRoot == activeFilter)
+              entry,
+        ];
+
+  FloorOrderSummary summarize(({String host, FactoryItem item}) entry) =>
       _summarize(
         entry.host,
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
         hold: holds[(entry.host, entry.item.id)],
-        wait: queueHost == null || entry.host == queueHost
-            ? waitOf[entry.item.id]
-            : null,
+        // A wait reason is the queue's own rule for an id, read from the host
+        // that served the queue: an item on another host, or a Floor with no
+        // queue at all, gets no wait words rather than another host's. With no
+        // queue the rows are empty anyway, so both arms agree there.
+        wait: queueHost == null || entry.host != queueHost
+            ? null
+            : waitOf[entry.item.id],
         title: orderTitle,
-      ),
+      );
+
+  final allOrders = [
+    for (final entry in [...filteredItems, ...mergedTodayForFilter])
+      summarize(entry),
+  ]..sort(_compareOrders);
+
+  final timelineOrders = [
+    for (final entry in [...filteredItems, ...mergedRecentlyForFilter])
+      summarize(entry),
   ]..sort(_compareOrders);
 
   final grouped = <Stage, List<FloorOrderSummary>>{
@@ -493,7 +668,11 @@ FloorModel buildFloorModel({
       stage: List<FloorOrderSummary>.unmodifiable(grouped[stage]!),
   });
 
-  final selectedOrder = _resolveSelectedOrder(allOrders, selectedItemId);
+  final selectedOrder = _resolveSelectedOrder(
+    allOrders,
+    selectedItemId,
+    selectedItemHost,
+  );
   final selectedNode = _resolveSelectedNode(selectedOrder, selectedNodeId);
   final queueProjection = _projectQueue(
     queueRows,
@@ -505,6 +684,7 @@ FloorModel buildFloorModel({
   return FloorModel(
     byStage: byStage,
     allOrders: List.unmodifiable(allOrders),
+    timelineOrders: List.unmodifiable(timelineOrders),
     selectedOrder: selectedOrder,
     selectedNode: selectedNode,
     rack: buildWorkerRack(
@@ -594,7 +774,7 @@ _QueueProjection _projectQueue(
         title: row.title,
         rank: index + 1,
         reason: _queueReason(row, title),
-        status: row.lane ? ThreadStatus.running : ThreadStatus.idle,
+        status: _queueStatus(row),
       ),
   ];
 
@@ -620,7 +800,7 @@ _QueueProjection _projectQueue(
         itemID: row.itemID,
         code: _orderCode(row.itemID),
         title: row.title,
-        status: row.lane ? ThreadStatus.running : ThreadStatus.idle,
+        status: _queueStatus(row),
         layer: layer,
         index: index,
         workerLabel: row.lane ? 'lane ${laneOf[row.itemID]}' : 'waiting',
@@ -676,7 +856,7 @@ int _queueOrderOf(List<QueueRow> rows, String itemID) {
 
 /// Why a waiting order waits, in words: "Waiting for a lane", "Waiting for
 /// *title*", "Waiting for *title* to finish (not run alongside)", "Waiting for
-/// disk", "Waiting for CI", "Waiting for you".
+/// disk", "Waiting for an agent slot", "Waiting for CI", "Waiting for you".
 ///
 /// A reason a newer bridge sent is shown as it names it rather than hidden.
 String _queueReason(QueueRow row, String Function(String) title) {
@@ -690,12 +870,42 @@ String _queueReason(QueueRow row, String Function(String) title) {
           ? 'Waiting for another work item to finish (not run alongside)'
           : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
     'disk' => 'Waiting for disk',
+    'slot' => 'Waiting for an agent slot',
+    'provider' => _providerReason(row.entry),
     'ci' => 'Waiting for CI',
-    'person' => 'Waiting for you',
+    'person' => workerAskReason(row.ask),
     final other when other.isNotEmpty =>
       'Waiting for ${other.replaceAll('_', ' ')}',
     _ => 'Waiting',
   };
+}
+
+/// What a queue row's dot says: running while it holds a lane, idle while it
+/// waits, and needs you when its worker agent is parked on a request only a
+/// person answers, which it does from its lane.
+ThreadStatus _queueStatus(QueueRow row) {
+  if (waitsOnPerson(row.waiting) && row.ask != null) {
+    return ThreadStatus.needsYou;
+  }
+  return row.lane ? ThreadStatus.running : ThreadStatus.idle;
+}
+
+/// A provider wait in words: "Waiting for Ollama Cloud, paused until 01:10".
+/// A pause lasts an hour at most, so the time is a clock time without a date.
+String _providerReason(FactoryQueueEntry entry) {
+  final name = providerDisplayName(entry.provider ?? '');
+  final until = DateTime.tryParse(entry.until ?? '');
+  final who = name.isEmpty ? 'a paused model provider' : name;
+  return until == null
+      ? 'Waiting for $who'
+      : 'Waiting for $who, paused until ${localClockLabel(until, until)}';
+}
+
+/// A person wait in words: what the item's worker agent is asking, when it is
+/// the worker that asks, else the plain "Waiting for you".
+String workerAskReason(FactoryWorkerAsk? ask) {
+  final text = (ask?.text ?? '').trim();
+  return text.isEmpty ? 'Waiting for you' : 'Waiting for you: $text';
 }
 
 /// The dependency layer of each order: one past the deepest thing it needs.
@@ -781,6 +991,7 @@ FloorOrderSummary _summarize(
     dag: dag,
     held: held,
     hold: hold,
+    workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
   );
 }
 
@@ -832,6 +1043,9 @@ String _summaryLabel(
   // "Reviewing" on an order whose reviewer has finished and whose implementer
   // waits for a partner's lane reads as work in progress.
   if (waitWords != null && status == ThreadStatus.idle) return waitWords;
+  // A worker parked on a request says what it asks: the item is the person's
+  // although it holds no decision, and "Reviewing" would read as progress.
+  if (waitWords != null && status == ThreadStatus.needsYou) return waitWords;
   if (item.state == 'repairing' || status == ThreadStatus.failed) {
     final config = item.approvals.isEmpty
         ? item.draft.config
@@ -845,7 +1059,10 @@ String _summaryLabel(
       checksWaitIsLong(item)
           ? checksWaitLongWords
           : ChecksProgress.of(item).words,
-    Stage.review => 'Reviewing',
+    // The reviewer starts when the factory pushes, so the checks of the head it
+    // reads may still be running: the card says both (design C3, decision 5).
+    Stage.review =>
+      checksRunBesideReview(item) ? reviewingWithChecksWords : 'Reviewing',
     Stage.ready => 'Ready',
   };
 }
@@ -870,13 +1087,27 @@ int _statusRank(ThreadStatus status) => switch (status) {
 
 FloorOrderSummary? _resolveSelectedOrder(
   List<FloorOrderSummary> orders,
-  String? selectedItemId,
-) {
+  String? selectedItemId, [
+  String? selectedItemHost,
+]) {
   if (orders.isEmpty) return null;
   if (selectedItemId != null) {
+    // A selection that names its host is matched by the pair: two hosts can
+    // hold the same reading id, and a link to one of them must not dock the
+    // other (floor-attention D6, D10).
     for (final order in orders) {
-      if (order.item.id == selectedItemId) return order;
+      if (order.item.id != selectedItemId) continue;
+      if (selectedItemHost == null || order.host == selectedItemHost) {
+        return order;
+      }
     }
+    // A selection that named its host and found nothing is the selection of an
+    // item this view does not hold: filtered out, or on a host the floor is not
+    // showing. Nothing is selected rather than another host's same-reading
+    // item — docking a twin while the address names the other host is worse
+    // than opening none — and the shell works out from the unfiltered store
+    // whether the item still exists at all.
+    if (selectedItemHost != null) return null;
   }
   for (final order in orders) {
     if (order.status == ThreadStatus.needsYou) return order;

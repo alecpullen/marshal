@@ -29,6 +29,19 @@ const (
 	focusCount
 )
 
+// focusWorkers is the Floor layout's workers section, a panel only while the
+// section is open (plan 4 task 1). It sits outside focusCount's cycle because
+// the agents layout has no such panel, and its tab order is the Floor's own:
+// the list, then the workers, then the right panel.
+const focusWorkers = focusCount
+
+// The layouts the screen draws. F switches between them, and the choice is kept
+// while the program runs (Floor design D1).
+const (
+	layoutAgents = iota // the three panels and the agent detail
+	layoutFloor         // the factory's attention list and one item's detail
+)
+
 // Model is the fleet screen (P5 F4). It is a value: Update returns a new copy,
 // and the only shared state is the done gate that releases the wait command
 // when the program quits.
@@ -72,6 +85,44 @@ type Model struct {
 	filter    string
 	filtering bool
 
+	// layout is the screen F switches: the agents layout the fleet has always
+	// had, or the Floor's attention list (Floor design D1).
+	layout int
+	// grouping is how the Floor's list groups its items (D4).
+	grouping floorGrouping
+	// view is which of the Floor's two views the left column draws: the
+	// attention list, or each item's last twelve hours (D5).
+	view floorView
+	// floorSelected is the selected work item's id, so the selection survives a
+	// regroup, and floorCursor indexes the list's selectable rows — never a
+	// group header.
+	floorSelected string
+	floorCursor   int
+	// spanCursor indexes the selected item's spans in the timeline: the second
+	// cursor ← and → walk, which the status line reads out.
+	spanCursor int
+	// detail is the full record the Floor's item panel draws, read through the
+	// seam when the selection or its summary moves, and confirm is the action
+	// waiting for its confirmation in the status line (Floor plan 3).
+	detail  floorDetail
+	confirm floorConfirmation
+	// answerFor is the item whose question is being answered in the fleet's
+	// input: its id, the decision answered, and the words typed.
+	answerFor floorAnswer
+
+	// workersOpen and workersParked are the workers section's folds (plan 4
+	// task 1): closed to one summary line by default, and its parked group
+	// closed inside it. The choices are kept while the program runs, as the
+	// Studio keeps them in its own screen.
+	workersOpen   bool
+	workersParked bool
+	// workerCursor indexes the workers section's selectable rows: the live
+	// workers, and the parked ones while their group is open.
+	workerCursor int
+	// healthOpen shows the factory's health in the right panel instead of the
+	// selected item's detail (plan 4 task 2). h toggles it.
+	healthOpen bool
+
 	// dimmed is true while the state is not connected: the panels keep the
 	// last state, and the rendering dims them.
 	dimmed bool
@@ -111,10 +162,13 @@ type modal interface {
 }
 
 // statusLine is the footer's message: an action's failure, or a refusal
-// while down, shown until until.
+// while down, shown until until. sticky says the message outlives statusFor and
+// stays until the next key, which is what a command's refusal does (Floor plan
+// 3, task 2).
 type statusLine struct {
-	text  string
-	until time.Time
+	text   string
+	until  time.Time
+	sticky bool
 }
 
 // actionDoneMsg is one action's answer.
@@ -316,13 +370,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case changedMsg:
 		bell := m.applyState()
 		// The wait is armed beside the Diff tab's reads: a state can change
-		// the agent the tab shows, or its changed-files count.
-		read := m.syncDiff()
+		// the agent the tab shows, or its changed-files count. The Floor's item
+		// is read in full when its summary moved (Floor plan 3).
+		read := tea.Batch(m.syncDiff(), m.syncFloorDetail())
 		return m, tea.Batch(m.waitForChange(), bell, read)
 	case tickMsg:
 		return m, tickCmd()
 	case diffReadMsg:
 		return m.handleDiffRead(msg)
+	case floorItemMsg:
+		return m.floorItemDone(msg)
+	case floorCommandDoneMsg:
+		return m.floorCommandDone(msg)
 	case actionDoneMsg:
 		m.actionDone(msg)
 		return m, nil
@@ -389,7 +448,207 @@ func (m *Model) reconcile() {
 	} else {
 		m.needsCursor = clamp(m.needsCursor, 0, n-1)
 	}
+	m.reconcileFloor()
+	m.reconcileWorkers()
 	m.reconcileAnswer()
+}
+
+// floorOrderList is the Floor's attention list as the state and grouping say:
+// every open item, and the ones that merged today (Floor D1), with each item's
+// derived stage, thread status and one-line summary.
+func (m Model) floorOrderList() []floorOrder {
+	f := m.state.Factory
+	now := m.now()
+	items := make([]contract.FactoryItemSummary, 0, len(f.Items))
+	for _, item := range f.Items {
+		// The list shows today's merges and nothing else that has ended: a
+		// finished item has no next move to report (Floor D1).
+		if floorHistoricalItem(item) && !floorMergedToday(item, now) {
+			continue
+		}
+		items = append(items, item)
+	}
+	return floorOrders(m.state.Server, items, f.Statuses, f.Queue)
+}
+
+// floorGroups is the Floor's list as the current grouping groups it.
+func (m Model) floorGroups() []floorListGroup {
+	return floorListGroups(m.floorOrderList(), m.state.Factory.Statuses, m.grouping, m.now())
+}
+
+// floorLine is one display line of the Floor's list: a group header, or a row.
+// floorCursor indexes the selectable rows, so it never lands on a header.
+type floorLine struct {
+	header bool
+	text   string
+	count  int
+	row    int
+}
+
+// floorLines builds the Floor's display list and its selectable rows: the
+// groups in order, each preceded by a header carrying its count. It is the
+// attention list's own view of the rows; floorViewLines adds the timeline's.
+func (m Model) floorLines() (lines []floorLine, rows []floorRow) {
+	return floorLinesOf(m.floorGroups())
+}
+
+// reconcileFloor holds the Floor's selection by item id across a regroup. A
+// selection that is still there follows its id; one that has gone keeps the
+// cursor's index, clamped to the list.
+func (m *Model) reconcileFloor() {
+	_, rows := m.floorViewLines()
+	switch {
+	case len(rows) == 0:
+		m.floorCursor = 0
+		m.floorSelected = ""
+		m.spanCursor = 0
+	default:
+		idx, ok := floorRowIndex(rows, m.floorSelected)
+		if !ok {
+			idx = clamp(m.floorCursor, 0, len(rows)-1)
+			m.floorSelected = rows[idx].Order.Item.ID
+		}
+		m.floorCursor = idx
+		m.spanCursor = clamp(m.spanCursor, 0, max(len(m.floorTimelineSpans(rows[idx]))-1, 0))
+	}
+}
+
+// moveFloor moves the Floor's cursor over its selectable rows — never onto a
+// group header — and selects the row it lands on. The timeline's span cursor
+// follows the row it belongs to, so it starts at the new row's first span.
+func (m *Model) moveFloor(delta int) {
+	_, rows := m.floorViewLines()
+	if len(rows) == 0 {
+		return
+	}
+	m.floorCursor = clamp(m.floorCursor+delta, 0, len(rows)-1)
+	m.floorSelected = rows[m.floorCursor].Order.Item.ID
+	m.spanCursor = 0
+	// An armed confirmation belongs to the item it was armed on, not to the one
+	// the cursor has moved to.
+	m.confirm = floorConfirmation{}
+}
+
+// toggleWorkers opens and closes the workers section (plan 4 task 1). The
+// choice is kept while the program runs. Closing it gives the focus back to the
+// list, and folds the parked group with it: a closed section keeps no open
+// group.
+func (m *Model) toggleWorkers() {
+	m.workersOpen = !m.workersOpen
+	if m.workersOpen {
+		return
+	}
+	m.workersParked = false
+	m.workerCursor = 0
+	if m.focus == focusWorkers {
+		m.focus = focusAgents
+	}
+}
+
+// toggleParkedWorkers opens and closes the parked group inside the section, and
+// keeps the cursor on a row that still exists.
+func (m *Model) toggleParkedWorkers() {
+	if !m.workersOpen {
+		return
+	}
+	m.workersParked = !m.workersParked
+	m.reconcileWorkers()
+}
+
+// reconcileWorkers clamps the section's cursor to the rows it has: a folded
+// parked group takes the cursor off its rows.
+func (m *Model) reconcileWorkers() {
+	_, rows := m.workerLines()
+	if len(rows) == 0 {
+		m.workerCursor = 0
+		return
+	}
+	m.workerCursor = clamp(m.workerCursor, 0, len(rows)-1)
+}
+
+// moveWorkers moves the workers section's cursor by delta.
+func (m *Model) moveWorkers(delta int) {
+	_, rows := m.workerLines()
+	if len(rows) == 0 {
+		return
+	}
+	m.workerCursor = clamp(m.workerCursor+delta, 0, len(rows)-1)
+}
+
+// openWorker is ⏎ on the workers section's cursor: it ends the program with that
+// worker's session's target, as the Agents panel's ⏎ does (plan 4 task 1). A row
+// with no agent — a lane, which is not selectable, or an empty selection — opens
+// nothing.
+func (m Model) openWorker() (tea.Model, tea.Cmd) {
+	slot, ok := m.selectedWorker()
+	if !ok || slot.AgentID == "" {
+		return m, nil
+	}
+	name, root := shortID(slot.AgentID), slot.ProjectRoot
+	if a, found := m.agentByID(slot.AgentID); found {
+		name = agentName(a)
+		if root == "" {
+			root = a.Project
+		}
+	}
+	m.target = Target{AgentID: slot.AgentID, AgentName: name, Root: root}
+	return m, m.quit()
+}
+
+// toggleHealth shows and hides the factory's health in the right panel (plan 4
+// task 2).
+func (m *Model) toggleHealth() { m.healthOpen = !m.healthOpen }
+
+// floorRowIndex finds an item's row in rows.
+func floorRowIndex(rows []floorRow, id string) (int, bool) {
+	if id == "" {
+		return 0, false
+	}
+	for i, row := range rows {
+		if row.Order.Item.ID == id {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// selectedFloorRow is the Floor's selected row, and whether there is one.
+func (m Model) selectedFloorRow() (floorRow, bool) {
+	_, rows := m.floorViewLines()
+	if idx, ok := floorRowIndex(rows, m.floorSelected); ok {
+		return rows[idx], true
+	}
+	return floorRow{}, false
+}
+
+// floorHealthLine is the Floor's one health line: the Studio's attention line
+// over the same orders the list draws (factory-legibility D10). A host with no
+// factory says so in the list, so it carries no health line at all.
+func (m Model) floorHealthLine() string {
+	f := m.state.Factory
+	if f.Absent || !f.Loaded {
+		return ""
+	}
+	return floorAttentionLine(m.floorOrderList())
+}
+
+// floorHistoricalItem reports whether item has ended: closed, stopped or a
+// discarded draft. It leaves the current work for history (work_item_model.dart's
+// isHistoricalItem).
+func floorHistoricalItem(item contract.FactoryItemSummary) bool {
+	switch item.State {
+	case "closed", "stopped", "discarded":
+		return true
+	}
+	return false
+}
+
+// floorMergedToday reports whether item merged on now's own day.
+func floorMergedToday(item contract.FactoryItemSummary, now time.Time) bool {
+	if !floorIsMerged(item) {
+		return false
+	}
+	return floorIsToday(floorMergedAt(item), now)
 }
 
 // reconcileAnswer clears an inline approval whose request is no longer the one

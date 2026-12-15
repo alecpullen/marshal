@@ -40,10 +40,20 @@ type batchForge struct {
 	mergeErr   error
 	landAnyway bool
 	readErr    error
+	ciHeads    []string
+	ci         *FactoryCI
+	ciErr      error
 }
 
-func (f *batchForge) ObserveFactoryCI(context.Context, Repo, string, Credential) (FactoryCI, error) {
-	return FactoryCI{}, errors.New("merge batches do not observe CI")
+func (f *batchForge) ObserveFactoryCI(_ context.Context, _ Repo, head string, _ Credential) (FactoryCI, error) {
+	f.ciHeads = append(f.ciHeads, head)
+	if f.ciErr != nil {
+		return FactoryCI{}, f.ciErr
+	}
+	if f.ci != nil {
+		return *f.ci, nil
+	}
+	return *passedCI(head), nil
 }
 
 func (f *batchForge) FindFactoryPR(context.Context, Repo, string, string, Credential) (*FactoryPR, error) {
@@ -117,25 +127,10 @@ type batchEffects struct {
 	repo    Repo
 	base    Forge
 	factory FactoryForge
-	// target is the target branch's head the merge check reads; nil reads
-	// "base", the commit every fixture's round stands on. targetErr is a
-	// read that fails.
-	target    *string
-	targetErr error
 }
 
 func (e *batchEffects) forge(_ context.Context, _ FactoryItem) (Repo, Forge, FactoryForge, Credential, error) {
 	return e.repo, e.base, e.factory, Credential{}, nil
-}
-
-func (e *batchEffects) mergeTargetHead(context.Context, FactoryItem) (string, error) {
-	if e.targetErr != nil {
-		return "", e.targetErr
-	}
-	if e.target == nil {
-		return "base", nil
-	}
-	return *e.target, nil
 }
 
 // batchController is a controller over s whose forge is forge, reached both as
@@ -819,11 +814,17 @@ func TestCompletionBatchConcurrentConfirmation(t *testing.T) {
 	}
 
 	// An active run has to be decided, not assumed: a batch that does not say
-	// what happens to the turn it runs beside is refused.
+	// what happens to the turn it runs beside is refused. The run is active
+	// because a step that starts a turn is dispatched — an unparked worker
+	// between turns is not one (factory reliability, finding 3).
 	runStore, runItem := batchJournal(t, now, 12)
 	running, err := runStore.Update(runItem.ID, "running", runItem.Version, json.RawMessage(`{"running":true}`), func(dst *FactoryItem) error {
 		dst.State = "implementing"
 		dst.Workers = []FactoryWorker{{AgentID: "agent", SessionID: "session", Role: "implementer"}}
+		dst.Effects = append(dst.Effects, FactoryEffect{
+			ID: "implement-running", Kind: "implement", Status: "dispatched",
+			WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+		})
 		return nil
 	}, now)
 	if err != nil {

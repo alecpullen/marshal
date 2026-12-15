@@ -141,7 +141,7 @@ func TestFactoryReviewerPromptKeepsFindingsOutOfNeedsInput(t *testing.T) {
 	}
 	for _, want := range []string{
 		"including an earlier finding that is still unresolved, in a complete review at its severity",
-		"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.",
+		"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, missing access, or editing another feature's files.",
 		"Example: an earlier should-fix that is still open is a finding.",
 	} {
 		if !strings.Contains(review, want) {
@@ -152,7 +152,7 @@ func TestFactoryReviewerPromptKeepsFindingsOutOfNeedsInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(implement, "If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.") {
+	if !strings.Contains(implement, "If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.") {
 		t.Fatalf("the implementer's blocked rule changed: %s", implement)
 	}
 	if strings.Contains(implement, "Return needs_input only for") || strings.Contains(implement, "still unresolved") {

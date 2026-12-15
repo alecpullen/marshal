@@ -58,6 +58,31 @@ func (f *Fleet) factorySubagentSettingsSupported(ctx context.Context) bool {
 	return status.SubagentControls != nil && status.SubagentControls.Settings
 }
 
+// factorySessionSubagents is session/new's subagentSettings payload for one
+// factory worker: the approval's resolved settings, plus the pin that makes the
+// model they name the only one its children may run on, and with no model named
+// the session's own route that model (design D7). Every other client sends the
+// settings alone, so a person's own session keeps normal child routing.
+//
+// The pin travels beside the settings rather than inside the approval because
+// it is not a choice the approval makes: it is what being a factory worker
+// means. It rides this seam because the settings already do.
+type factorySessionSubagents struct {
+	Enabled     bool   `json:"enabled"`
+	Model       string `json:"model,omitempty"`
+	Concurrency int    `json:"concurrency"`
+	Pinned      bool   `json:"pinned"`
+}
+
+func pinFactorySessionSubagents(s FactorySubagentSettings) factorySessionSubagents {
+	return factorySessionSubagents{
+		Enabled:     s.Enabled,
+		Model:       s.Model,
+		Concurrency: s.Concurrency,
+		Pinned:      true,
+	}
+}
+
 func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, effectID string) (FactoryWorker, error) {
 	if item.ID == "" || effectID == "" || (role != "implementer" && role != "reviewer") {
 		return FactoryWorker{}, fmt.Errorf("factory: invalid worker identity")
@@ -80,6 +105,12 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	mode := "act"
 	auto := conf.ImplementerAuto
 	routing := conf.ImplementerRouting
+	// verify is the build-and-test grant beside the starting tuple. Only a
+	// reviewer carries it: running a check is ordinary review work, and without
+	// the grant its only way to run one is a mode request that also grants
+	// editing (design D1, D3). An implementer runs in Act and needs nothing
+	// extra, so it sends no verify key at all.
+	var verify *bool
 	// The snapshot a worker runs under is the one its own role's approval
 	// froze. The other role's snapshot is neither this worker's to run under
 	// nor this worker's to change.
@@ -87,6 +118,8 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	if role == "reviewer" {
 		mode = "ask"
 		auto = false
+		grant := true
+		verify = &grant
 		routing = factoryReviewerRouteFor(item, approval.Revision, 0, conf)
 		subagents = approval.ReviewerSubagents
 		if len(item.Rounds) == 0 || item.Rounds[len(item.Rounds)-1].HeadSHA == "" {
@@ -112,7 +145,7 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	if err := f.factoryFetchBase(ctx, item, ref); err != nil {
 		return FactoryWorker{}, err
 	}
-	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, RepoID: conf.RepoID, Ref: ref, Routing: factoryWorkerRoute(routing, role), Subagents: snapshot, Workspace: conf.Workspace}
+	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, Verify: verify, RepoID: conf.RepoID, Ref: ref, Routing: factoryWorkerRoute(routing, role), Subagents: snapshot, Workspace: conf.Workspace, NoSlotWait: true}
 	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native})
 	if err != nil {
 		return FactoryWorker{}, err
@@ -163,14 +196,6 @@ func (f *Fleet) factoryFetchBase(ctx context.Context, item FactoryItem, ref stri
 	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
 		return nil
 	}
-	// The same lock EnsureMirrorCapped holds, so two spawns cannot fetch the one
-	// mirror at the same time.
-	mu := f.git.mirrorMutex(mirror)
-	mu.Lock()
-	defer mu.Unlock()
-	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err == nil {
-		return nil
-	}
 	// The checkout's ref is not always the item's base. A first round starts on
 	// the base, which for a stacked item is a need's head or an integration
 	// commit and lives on the branch the pull request targets; a later round and
@@ -181,29 +206,279 @@ func (f *Fleet) factoryFetchBase(ctx context.Context, item FactoryItem, ref stri
 	if item.Branch != "" && ref != item.BaseSHA {
 		branch = item.Branch
 	}
+	return f.factoryFetchBranch(ctx, repo, mirror, branch, ref)
+}
+
+// factoryFetchBranch makes want visible in the mirror by fetching branch from
+// the repository's origin. It takes the mirror's lock for the whole check and
+// fetch, so a base fetch and a source read can never run one against the other;
+// the lock is the one EnsureMirrorCapped holds.
+//
+// Nothing is fetched for a full commit id the mirror already holds: a commit
+// cannot move, and a fresh clone carries every branch. A branch, by contrast, is
+// always fetched — its head is what a source read means, and the mirror may hold
+// an older one. Git's own output is never returned: a caller's refusal is the
+// bridge's own words, and the cause travels beside it for the log (plan 2,
+// decision 2). A want that nothing carries is reported as a plain error, and the
+// caller decides whether that is a configuration refusal or a "not in the
+// repository" message.
+func (f *Fleet) factoryFetchBranch(ctx context.Context, repo Repo, mirror, branch, want string) error {
+	if f.git == nil {
+		return fmt.Errorf("factory: git is unavailable")
+	}
+	mu := f.git.mirrorMutex(mirror)
+	mu.Lock()
+	defer mu.Unlock()
+	if plannerCommitPattern.MatchString(want) {
+		if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", want+"^{commit}"); err == nil {
+			return nil
+		}
+	}
 	if branch == "" {
-		return fmt.Errorf("factory: %s is not in the repository", ref)
+		return fmt.Errorf("%s is not in the repository", want)
 	}
 	cred, err := f.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
 	if err != nil {
 		return err
 	}
-	// Forced because the item's branch is republished after a restack, which
-	// rewinds the mirror's copy as the mirror's own fetch --prune does.
+	// Forced because a branch is republished after a restack, which rewinds the
+	// mirror's copy as the mirror's own fetch --prune does.
 	if _, err := f.git.runCtx(ctx, mirror, cred, "fetch", "origin", "+refs/heads/"+branch+":refs/heads/"+branch); err != nil {
-		return fmt.Errorf("factory: fetch base branch %s: %w", branch, err)
+		return fmt.Errorf("fetch %s: %w", branch, err)
 	}
-	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err != nil {
-		return fmt.Errorf("factory: %s is not on %s", ref, branch)
+	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", want+"^{commit}"); err != nil {
+		return fmt.Errorf("%s is not on %s", want, branch)
 	}
 	return nil
 }
+
+// factoryTurnAdmitTimeout bounds the wait for a freshly admitted turn to appear
+// in session/turn. The agent records the turn before it runs any step, so this
+// is one round trip in practice; the bound only stops a wedged agent from
+// holding the dispatcher.
+const factoryTurnAdmitTimeout = 2 * time.Second
+
+// factoryPreTurn is what the dispatcher read from the stack before its prompt:
+// the last assistant message it held, how many nodes the stack had, and the
+// subagent children it already showed. Collecting a finished turn resolves its
+// report against these, exactly as the turn's own dispatcher did (fast restart,
+// R2 decision 5 and 6).
+func factoryPreTurn(before json.RawMessage) *FactoryPreTurn {
+	oldFinal, _, _ := factoryFinal(before)
+	children := factoryStackChildren(before)
+	ids := make([]int64, 0, len(children))
+	for id := range children {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return &FactoryPreTurn{OldFinalID: oldFinal, StackIndex: factoryStackNodes(before), Children: ids}
+}
+
+// factoryStackNodes is how many nodes a stack holds, which session/turn reports
+// as its position and a collected turn compares against.
+func factoryStackNodes(raw json.RawMessage) int {
+	var tree struct {
+		Nodes []json.RawMessage `json:"nodes"`
+	}
+	if json.Unmarshal(raw, &tree) != nil {
+		return 0
+	}
+	return len(tree.Nodes)
+}
+
+// recordTurn journals the turn this effect started and the pre-turn facts its
+// dispatcher read. It is one write after admission and before the result is
+// awaited: a failure leaves the turn unnamed, which is what every effect had
+// before this existed, so it is logged and never fatal to the step.
+func (w *factoryWorkers) recordTurn(item FactoryItem, effect FactoryEffect, turnID string, pre *FactoryPreTurn) {
+	if turnID == "" || w == nil || w.fleet == nil || w.fleet.factory == nil {
+		return
+	}
+	if err := w.fleet.factory.recordWorkerTurn(item.ID, effect.ID, turnID, pre); err != nil {
+		slog.Default().Warn("webbridge: record the worker turn", "item", item.ID, "effect", effect.ID, "err", err)
+	}
+}
+
+// completeWorkerTurn finishes a worker turn from the stack it left behind: the
+// delegated children it launched, the report it wrote, the checkout evidence
+// and the integration proof. Execute and Collect both end here, so a step
+// collected after a restart reaches exactly the outcome its own dispatcher would
+// have reached (fast restart, R2 decision 6).
+func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryOutcome, item FactoryItem, effect FactoryEffect, worker FactoryWorker, rt *agentRuntime, prior map[int64]bool, after json.RawMessage, oldFinal string) (FactoryOutcome, error) {
+	// A turn that launched children is not finished when its own report arrives:
+	// the children are the work, so until they are proven settled the report is
+	// early. The effect keeps its dispatch and its candidate identity, and the
+	// delegated turn beside it is what a continuation resolves.
+	if delegated, waiting := w.delegatedTurnFrom(ctx, rt, worker, effect, prior, after); waiting {
+		result.Delegated = delegated
+		return result, nil
+	}
+	// The turn's report is synthesized from what the turn actually wrote, and
+	// only an older control agent — or a bridge with none — falls back to the
+	// JSON block workers used to serialize themselves.
+	report, err := w.resolveReport(ctx, item, effect, worker, after, oldFinal)
+	if err != nil {
+		return result, err
+	}
+	result.Report = &report
+	result.Worker = &worker
+	if report.Outcome == "needs_input" {
+		result.Confirmed = true
+		return result, nil
+	}
+	obs, err := w.Observe(ctx, item)
+	if err != nil {
+		return result, err
+	}
+	result.HeadSHA, result.TreeSHA, result.BaseSHA = obs.HeadSHA, obs.TreeSHA, item.BaseSHA
+	if obs.HeadSHA == "" || obs.TreeSHA == "" {
+		return result, fmt.Errorf("factory: checkout Git state unavailable")
+	}
+	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
+		return result, fmt.Errorf("factory: reviewer checkout head changed")
+	}
+	// A reviewer's checks write — caches, test output, a rendered screen — so the
+	// checkout it finishes in is not by itself evidence that it edited the code.
+	// git's own status separates the two: a tracked file a check changed and a
+	// file it left behind are named in the item's history and in the review's
+	// summary, and undone before the reviewer is parked (design D4).
+	if worker.Role == "reviewer" {
+		if err := w.reviewerCheckoutAfterReview(ctx, worker, effect, &result); err != nil {
+			return result, err
+		}
+	}
+	// A completed implementation is published as this head, so every child of
+	// the worker session that owned an isolated workspace must have reached it.
+	// The check reads the session's own evidence, never the worker's word
+	// (design D2). A reviewer is not checked: its checkout staying clean already
+	// covers its children.
+	if worker.Role == "implementer" {
+		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
+			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		}
+	}
+	result.Confirmed = true
+	if worker.Role == "reviewer" {
+		result.ChangedPaths = w.reviewChangedPaths(ctx, item, worker, effect, obs.HeadSHA)
+	}
+	return result, nil
+}
+
+// Collect completes a worker effect whose turn outlived the daemon that started
+// it. It reads session/turn for the turn the journal names:
+//
+//   - still running: it waits for that turn to end, then completes the step
+//     exactly as Execute would, from the stack after and the recorded PreTurn;
+//   - finished: it completes the step at once, the same way;
+//   - not found, or a different turn running: the step stays uncertain, as every
+//     in-flight step does today.
+//
+// A turn that launched children settles the same way Execute's does: the effect
+// keeps its dispatch and the delegated turn it returns is what a continuation
+// resolves (fast restart, R2 decision 6).
+func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
+	result := FactoryOutcome{EffectID: effect.ID}
+	if effect.Worker == nil {
+		return result, fmt.Errorf("factory: effect has no worker")
+	}
+	worker := *effect.Worker
+	if effect.Kind != "implement" && effect.Kind != "review" {
+		return result, fmt.Errorf("factory: unsupported worker effect %s", effect.Kind)
+	}
+	if worker.Role != factoryEffectRole(effect.Kind) {
+		return result, fmt.Errorf("factory: worker role mismatch")
+	}
+	if effect.TurnID == "" || effect.PreTurn == nil {
+		// Nothing names a turn to collect: no proof, so the step stays uncertain.
+		return result, fmt.Errorf("factory: the dispatched effect names no turn")
+	}
+	if effect.Delegated != nil {
+		// A turn that handed back delegated work is reconciled against its
+		// continuation, never collected from the transcript alone.
+		return result, fmt.Errorf("factory: the effect is waiting on delegated work")
+	}
+	rt, err := w.workerRuntime(item, worker)
+	if err != nil {
+		return result, err
+	}
+	state, err := rt.reg.Turn(ctx, worker.SessionID)
+	if err != nil {
+		return result, fmt.Errorf("factory: read the turn: %w", err)
+	}
+	if state.Running != nil {
+		if state.Running.TurnID != effect.TurnID {
+			return result, fmt.Errorf("factory: a different turn is running")
+		}
+		if err := w.waitForTurnEnd(ctx, rt, worker.SessionID, effect.TurnID); err != nil {
+			return result, err
+		}
+	}
+	state, err = rt.reg.Turn(ctx, worker.SessionID)
+	if err != nil {
+		return result, fmt.Errorf("factory: read the turn: %w", err)
+	}
+	if state.Running != nil || state.Last == nil || state.Last.TurnID != effect.TurnID {
+		// The turn the journal names is neither running nor the one that just
+		// finished: nothing proves what this step did.
+		return result, fmt.Errorf("factory: the recorded turn is no longer the session's")
+	}
+	result.StopReason = state.Last.StopReason
+	// Unlike Execute, an absent stop reason is accepted here: a collected turn
+	// reads its reason from session/turn, whose last.stopReason is omitempty,
+	// so the wire may legitimately carry none for a turn that ended normally.
+	// A reason that is present and is not end_turn still fails the step.
+	if result.StopReason != "" && result.StopReason != "end_turn" {
+		if result.StopReason == "cancelled" && w.yieldRequested(item, effect) {
+			// A collected turn that ended where the operator paused it is a
+			// yield: the journal already holds the request, so a daemon that
+			// restarted mid-yield settles it as one (R5 decision 4).
+			return result, ErrFactoryYielded
+		}
+		return result, fmt.Errorf("%w: worker turn ended with %q", ErrFactoryWorkerFailed, result.StopReason)
+	}
+	after, err := rt.reg.Stack(ctx, worker.SessionID, 0)
+	if err != nil {
+		return result, fmt.Errorf("factory: read post-turn stack: %w", err)
+	}
+	prior := make(map[int64]bool, len(effect.PreTurn.Children))
+	for _, id := range effect.PreTurn.Children {
+		prior[id] = true
+	}
+	return w.completeWorkerTurn(ctx, result, item, effect, worker, rt, prior, after, effect.PreTurn.OldFinalID)
+}
+
+// waitForTurnEnd blocks until the turn named turnID is no longer running. The
+// agent announces a turn's end, so polling session/turn is a bounded read of a
+// fact that has already happened once the notification lands.
+func (w *factoryWorkers) waitForTurnEnd(ctx context.Context, rt *agentRuntime, sessionID, turnID string) error {
+	tick := time.NewTicker(factoryTurnCollectPoll)
+	defer tick.Stop()
+	for {
+		state, err := rt.reg.Turn(ctx, sessionID)
+		if err != nil {
+			return fmt.Errorf("factory: read the turn: %w", err)
+		}
+		if state.Running == nil || state.Running.TurnID != turnID {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// factoryTurnCollectPoll is how often a collected turn asks whether it is still
+// running. The turn outlives a daemon restart, so this watches for minutes, not
+// milliseconds; it is a var so a test can shorten it.
+var factoryTurnCollectPoll = 500 * time.Millisecond
 
 func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect FactoryEffect) (result FactoryOutcome, err error) {
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -261,7 +536,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		}
 		unintegrated = w.factoryRepairChildren(ctx, checkout, w.sessionChildren(ctx, rt, worker.SessionID))
 	}
-	prompt, err := BuildFactoryRepairPrompt(item, effect, unintegrated, builtOn...)
+	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect))
 	if err != nil {
 		return result, err
 	}
@@ -271,7 +546,17 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	}
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
-	turn, err := rt.reg.PromptResult(ctx, worker.SessionID, prompt)
+	h, err := rt.reg.StartPrompt(ctx, worker.SessionID, prompt)
+	if err != nil {
+		return result, err
+	}
+	// Name the turn and what the dispatcher read before it, in one journal
+	// write after admission and before the result is awaited. A daemon that
+	// restarts while this turn runs finds the effect dispatched with a turn, and
+	// collects it instead of raising the recovery decision (fast restart, R2
+	// decision 5).
+	w.recordTurn(item, effect, h.AwaitTurnID(ctx, factoryTurnAdmitTimeout), factoryPreTurn(before))
+	turn, err := h.Wait(ctx)
 	result.StopReason = turn.StopReason
 	if err != nil {
 		if ownerDrainRefusal(err) {
@@ -287,62 +572,19 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		return result, err
 	}
 	if turn.StopReason != "end_turn" {
+		if turn.StopReason == "cancelled" && w.yieldRequested(item, effect) {
+			// The operator asked this turn to pause, the journal recorded it
+			// before the hold was sent, and the turn ended at the boundary it
+			// was held at: this is a yield, not a failure (R5 decision 4).
+			return result, ErrFactoryYielded
+		}
 		return result, fmt.Errorf("%w: worker turn ended with %q", ErrFactoryWorkerFailed, turn.StopReason)
 	}
 	after, err := rt.reg.Stack(ctx, worker.SessionID, 0)
 	if err != nil {
 		return result, fmt.Errorf("factory: read post-turn stack: %w", err)
 	}
-	// A turn that launched children is not finished when its own report arrives:
-	// the children are the work, so until they are proven settled the report is
-	// early. The effect keeps its dispatch and its candidate identity, and the
-	// delegated turn beside it is what a continuation resolves.
-	if delegated, waiting := w.delegatedTurn(ctx, rt, worker, effect, before, after); waiting {
-		result.Delegated = delegated
-		return result, nil
-	}
-	// The turn's report is synthesized from what the turn actually wrote, and
-	// only an older control agent — or a bridge with none — falls back to the
-	// JSON block workers used to serialize themselves.
-	report, err := w.resolveReport(ctx, item, effect, worker, after, oldFinal)
-	if err != nil {
-		return result, err
-	}
-	result.Report = &report
-	result.Worker = &worker
-	if report.Outcome == "needs_input" {
-		result.Confirmed = true
-		return result, nil
-	}
-	obs, err := w.Observe(ctx, item)
-	if err != nil {
-		return result, err
-	}
-	if obs.Dirty && worker.Role == "reviewer" {
-		return result, fmt.Errorf("factory: reviewer checkout changed")
-	}
-	result.HeadSHA, result.TreeSHA, result.BaseSHA = obs.HeadSHA, obs.TreeSHA, item.BaseSHA
-	if obs.HeadSHA == "" || obs.TreeSHA == "" {
-		return result, fmt.Errorf("factory: checkout Git state unavailable")
-	}
-	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
-		return result, fmt.Errorf("factory: reviewer checkout head changed")
-	}
-	// A completed implementation is published as this head, so every child of
-	// the worker session that owned an isolated workspace must have reached it.
-	// The check reads the session's own evidence, never the worker's word
-	// (design D2). A reviewer is not checked: its checkout staying clean already
-	// covers its children.
-	if worker.Role == "implementer" {
-		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
-			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
-		}
-	}
-	result.Confirmed = true
-	if worker.Role == "reviewer" {
-		result.ChangedPaths = w.reviewChangedPaths(ctx, item, worker, effect, obs.HeadSHA)
-	}
-	return result, nil
+	return w.completeWorkerTurn(ctx, result, item, effect, worker, rt, factoryStackChildren(before), after, oldFinal)
 }
 
 // factoryPreviousReviewHead is the head the item's most recent complete review
@@ -360,7 +602,7 @@ func factoryPreviousReviewHead(item FactoryItem, effect FactoryEffect) string {
 	}
 	for n := len(item.Rounds) - 1; n >= 0; n-- {
 		r := item.Rounds[n]
-		if r.Review == nil || r.Review.Outcome != "complete" || r.ApprovalRevision != revision {
+		if r.Review == nil || r.Review.Outcome != "complete" || !factoryRevisionsAlike(item, r.ApprovalRevision, revision) {
 			continue
 		}
 		if head := r.Review.HeadSHA; head != "" {
@@ -415,6 +657,101 @@ func (w *factoryWorkers) reviewChangedPaths(ctx context.Context, item FactoryIte
 		return nil
 	}
 	return paths
+}
+
+// reviewerCheckoutAfterReview reads what a review's own checks left changed in
+// the reviewer's checkout, resets it to the head the review read, and records
+// what it found on the outcome (design D4). A reviewer's checks write — caches,
+// test output, a rendered screen — so the checkout it finishes in is not
+// evidence that it edited the code; git's own status is, and a tracked file it
+// changed or a file it added is reported and undone before the reviewer is
+// parked. A checkout the checks left as it was records nothing.
+func (w *factoryWorkers) reviewerCheckoutAfterReview(ctx context.Context, worker FactoryWorker, effect FactoryEffect, result *FactoryOutcome) error {
+	dirty, err := w.resetReviewerCheckout(ctx, worker, effect.ExpectedHead)
+	if err != nil {
+		return err
+	}
+	if len(dirty) == 0 {
+		return nil
+	}
+	result.ReviewerDirtyPaths = dirty
+	if result.Report != nil {
+		result.Report.Summary = factoryReviewerDirtySummary(result.Report.Summary, dirty)
+	}
+	return nil
+}
+
+// factoryReviewerDirtySummary is the review's own summary with the line a
+// modified checkout adds (design D4): the review is still its findings, and the
+// line says in the same place that its checks ran on a checkout that changed.
+func factoryReviewerDirtySummary(summary string, paths []string) string {
+	line := "The review's checks ran on a modified checkout (" + strings.Join(paths, ", ") + "); the checkout was reset to the reviewed head."
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		return line
+	}
+	return summary + "\n\n" + line
+}
+
+// factoryPorcelainPaths reads the paths git's `status --porcelain` reports, one
+// per line, dropping the index/worktree columns. A rename reports
+// `old -> new`, and the new path is what the checkout carries now.
+func factoryPorcelainPaths(out string) []string {
+	paths := make([]string, 0, 4)
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if len(line) < 4 {
+			continue
+		}
+		path := strings.TrimSpace(line[3:])
+		if path == "" {
+			continue
+		}
+		if i := strings.Index(path, " -> "); i >= 0 {
+			path = path[i+4:]
+		}
+		paths = append(paths, path)
+	}
+	return paths
+}
+
+// resetReviewerCheckout reads what a review's checks left changed in the
+// reviewer's checkout and puts the checkout back at the head the review read
+// (design D4). It answers the paths it found — empty for a checkout the checks
+// left as it was — and nothing at all is judged here: a check that wrote a
+// build directory the repository ignores changed nothing git reports, so neither
+// the reset nor the report touches it.
+//
+// The reset is git's own: a hard reset to the reviewed head restores every
+// tracked file, and a clean removes the untracked files and directories. Ignored
+// paths are left alone, which is what makes an ignored build directory survive.
+func (w *factoryWorkers) resetReviewerCheckout(ctx context.Context, worker FactoryWorker, head string) ([]string, error) {
+	if w == nil || w.fleet == nil || w.fleet.git == nil || head == "" {
+		return nil, nil
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.Project == "" {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	// A path with non-ASCII characters would otherwise come back C-quoted
+	// ("caf\303\251.go"), which names nothing a person could look for.
+	out, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "-c", "core.quotePath=false", "status", "--porcelain")
+	if err != nil {
+		return nil, fmt.Errorf("factory: reviewer checkout status: %w", err)
+	}
+	paths := factoryPorcelainPaths(string(out))
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if _, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "reset", "--hard", head); err != nil {
+		return paths, fmt.Errorf("factory: reset reviewer checkout: %w", err)
+	}
+	if _, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "clean", "-fd"); err != nil {
+		return paths, fmt.Errorf("factory: clean reviewer checkout: %w", err)
+	}
+	return paths, nil
 }
 
 func factoryFinal(raw json.RawMessage) (id, message string, hasMessage bool) {
@@ -619,7 +956,13 @@ func factoryParentTurn(after json.RawMessage, effectID string) string {
 // The effect and its candidate identity are untouched: the caller persists the
 // returned turn beside them instead of completing the effect.
 func (w *factoryWorkers) delegatedTurn(ctx context.Context, rt *agentRuntime, worker FactoryWorker, effect FactoryEffect, before, after json.RawMessage) (*FactoryDelegatedTurn, bool) {
-	prior := factoryStackChildren(before)
+	return w.delegatedTurnFrom(ctx, rt, worker, effect, factoryStackChildren(before), after)
+}
+
+// delegatedTurnFrom is delegatedTurn for a caller that already knows which
+// children the pre-turn stack showed — a collected turn reads them from the
+// journal's PreTurn instead of from a stack it no longer holds.
+func (w *factoryWorkers) delegatedTurnFrom(ctx context.Context, rt *agentRuntime, worker FactoryWorker, effect FactoryEffect, prior map[int64]bool, after json.RawMessage) (*FactoryDelegatedTurn, bool) {
 	children := w.sessionChildren(ctx, rt, worker.SessionID)
 	launched := make(map[int64]bool)
 	for id := range factoryStackChildren(after) {
@@ -753,7 +1096,8 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 	}
 	b.WriteString("Assess every child that failed or was stopped: state what it did not finish and what that means for this work.\n")
 	if effect.Kind == "review" {
-		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nUse ask mode; do not edit files.\n", effect.ExpectedBase, effect.ExpectedHead)
+		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\n", effect.ExpectedBase, effect.ExpectedHead)
+		b.WriteString(factoryReviewerVerifyPrompt)
 	} else {
 		b.WriteString("Stay inside the approved scope; do not push or merge.\n")
 	}
@@ -828,7 +1172,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryProviderLimited(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryProviderLimited(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -873,7 +1217,15 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	oldFinal, _, _ := factoryFinal(before)
 	dispatched = true
-	turn, err := rt.reg.PromptResult(ctx, worker.SessionID, prompt)
+	h, err := rt.reg.StartPrompt(ctx, worker.SessionID, prompt)
+	if err != nil {
+		return result, err
+	}
+	// A continuation names its turn exactly as Execute does, so a restart that
+	// lands mid-continuation collects it rather than leaving the iteration
+	// uncertain (fast restart, R2 decision 5).
+	w.recordTurn(item, effect, h.AwaitTurnID(ctx, factoryTurnAdmitTimeout), factoryPreTurn(before))
+	turn, err := h.Wait(ctx)
 	result.StopReason = turn.StopReason
 	if err != nil {
 		if ownerDrainRefusal(err) {
@@ -889,6 +1241,14 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 		return result, err
 	}
 	if turn.StopReason != "end_turn" {
+		if turn.StopReason == "cancelled" && w.yieldRequested(item, effect) {
+			// The operator asked this turn to pause and the journal recorded the
+			// request before the hold was sent. A delegated continuation is a
+			// dispatched worker turn like any other, so it is recorded as
+			// yielded — the same round continues on the new build and no
+			// decision is raised (R5 decision 4).
+			return result, ErrFactoryYielded
+		}
 		return result, fmt.Errorf("%w: worker turn ended with %q", ErrFactoryWorkerFailed, turn.StopReason)
 	}
 	after, err := rt.reg.Stack(ctx, worker.SessionID, 0)
@@ -928,15 +1288,20 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	if err != nil {
 		return result, err
 	}
-	if obs.Dirty && worker.Role == "reviewer" {
-		return result, fmt.Errorf("factory: reviewer checkout changed")
-	}
 	result.HeadSHA, result.TreeSHA, result.BaseSHA = obs.HeadSHA, obs.TreeSHA, item.BaseSHA
 	if obs.HeadSHA == "" || obs.TreeSHA == "" {
 		return result, fmt.Errorf("factory: checkout Git state unavailable")
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
+	}
+	// A continuation is the same review's second turn, so it is held to the same
+	// checkout rule: what its checks changed is named and undone before the
+	// reviewer is parked (design D4).
+	if worker.Role == "reviewer" {
+		if err := w.reviewerCheckoutAfterReview(ctx, worker, effect, &result); err != nil {
+			return result, err
+		}
 	}
 	// A continuation completes the same implementation, so it is subject to the
 	// same integration check: every isolated child of the session must have
@@ -1282,6 +1647,18 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 	if f.sessionIDFor(rt) != worker.SessionID {
 		return fmt.Errorf("factory: live session mismatch")
 	}
+	if err := f.confirmFactoryRuntimeIdle(ctx, rt, worker); err != nil {
+		return err
+	}
+	return f.endFactoryRuntime(rt, a, worker)
+}
+
+// confirmFactoryRuntimeIdle reads that the live runtime of worker is between
+// turns with no active work: the evidence a park, and the person's stop of a
+// worker's runtime, are both held to. A turn that is running, a request waiting
+// for an answer, work whose state cannot be read and work that is not idle are
+// all refused, so a stop never ends a turn on a guess.
+func (f *Fleet) confirmFactoryRuntimeIdle(ctx context.Context, rt *agentRuntime, worker FactoryWorker) error {
 	info, ok := rt.reg.lookup(worker.SessionID)
 	if !ok || info.Busy || rt.reg.Pending(worker.SessionID) != "" {
 		return fmt.Errorf("factory: turn is not confirmed idle")
@@ -1294,6 +1671,19 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 	if !known || !idle {
 		return fmt.Errorf("factory: active work is unknown or non-idle")
 	}
+	return nil
+}
+
+// endFactoryRuntime stops the process of an idle factory worker, confirms it is
+// gone, records the worker as parked and drops the runtime from the fleet.
+//
+// The order is what keeps the runtime from coming back. The child is stopped with
+// its supervision turned off (stopConfirmed), because a process that is merely
+// signalled is started again by its supervisor within seconds; the agent record
+// is marked parked, because that is what reattach and restore read to leave a
+// worker alone; and only then is the runtime forgotten. The checkout, the saved
+// session and the agent record are untouched, which is all a later resume needs.
+func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorker) error {
 	if err := rt.child.stopConfirmed(); err != nil {
 		return fmt.Errorf("factory: runtime stop unconfirmed: %w", err)
 	}
@@ -1330,6 +1720,88 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 	}
 	f.slots.release()
 	return nil
+}
+
+// factoryLiveRuntimeTarget resolves one worker of an item to the live runtime
+// the fleet holds for it, and the agent record that runtime belongs to. It
+// answers ok false for a worker with no runtime, and an error for a runtime the
+// item does not own: the agent must carry this item, this role and this spawn,
+// and the runtime must be serving the worker's saved session.
+func (f *Fleet) factoryLiveRuntimeTarget(item FactoryItem, worker FactoryWorker) (*agentRuntime, Agent, bool, error) {
+	rt, err := f.runtimeForAgent(worker.AgentID)
+	if err != nil {
+		return nil, Agent{}, false, nil
+	}
+	a, ok := f.ws.Agent(worker.AgentID)
+	if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID {
+		return nil, Agent{}, true, fmt.Errorf("factory: runtime of %s is not confirmed to belong to this item's %s", worker.AgentID, worker.Role)
+	}
+	if rt.child == nil {
+		return nil, Agent{}, true, fmt.Errorf("factory: runtime of %s has no process of its own to stop", worker.AgentID)
+	}
+	if a.SessionID == "" || a.SessionID != worker.SessionID || f.sessionIDFor(rt) != worker.SessionID {
+		return nil, Agent{}, true, fmt.Errorf("factory: live session of %s does not match the saved one", worker.AgentID)
+	}
+	return rt, a, true, nil
+}
+
+// FactoryLiveWorkerRuntimes names the item's workers that have a runtime in the
+// fleet now, and reports why stopping them would be unsafe: the first runtime
+// that is not between turns, or that the item does not own. It reads and
+// changes nothing, so a caller can refuse before it journals anything.
+func (f *Fleet) FactoryLiveWorkerRuntimes(ctx context.Context, item FactoryItem) ([]string, error) {
+	var live []string
+	var refusal error
+	for _, worker := range item.Workers {
+		rt, _, ok, err := f.factoryLiveRuntimeTarget(item, worker)
+		if !ok {
+			continue
+		}
+		live = append(live, worker.AgentID)
+		if refusal != nil {
+			continue
+		}
+		if err != nil {
+			refusal = err
+			continue
+		}
+		if err := f.confirmFactoryRuntimeIdle(ctx, rt, worker); err != nil {
+			refusal = fmt.Errorf("worker %s: %w", worker.AgentID, err)
+		}
+	}
+	return live, refusal
+}
+
+// StopFactoryWorkerRuntimes ends the runtime of every worker of the item that
+// has one, and answers the workers it stopped. It is the factory's own stop,
+// reached only through the controller; the fleet's guarded actions are not
+// involved, so a worker the factory owns is stopped without the ownership guard
+// that keeps a person's own discard away from it.
+//
+// Every runtime is confirmed idle before the first is stopped, so a worker in the
+// middle of a turn refuses the whole call and nothing is ended. What is stopped
+// is the process: the agent record, the saved session and the retained checkout
+// are kept, and each worker is recorded parked so nothing starts it again
+// (endFactoryRuntime).
+func (f *Fleet) StopFactoryWorkerRuntimes(ctx context.Context, item FactoryItem) ([]string, error) {
+	if _, err := f.FactoryLiveWorkerRuntimes(ctx, item); err != nil {
+		return nil, err
+	}
+	var stopped []string
+	for _, worker := range item.Workers {
+		rt, a, ok, err := f.factoryLiveRuntimeTarget(item, worker)
+		if !ok {
+			continue
+		}
+		if err != nil {
+			return stopped, err
+		}
+		if err := f.endFactoryRuntime(rt, a, worker); err != nil {
+			return stopped, fmt.Errorf("worker %s: %w", worker.AgentID, err)
+		}
+		stopped = append(stopped, worker.AgentID)
+	}
+	return stopped, nil
 }
 
 // parkAbsentFactoryWorker parks a worker whose runtime a restart took: the agent

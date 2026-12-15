@@ -304,6 +304,64 @@ func (f *Fleet) admitEffect(key intakeKey) (*drainReservation, error) {
 	return d.intake(key)
 }
 
+// admitShortEffect is admitEffect for one bridge-run Factory effect: a seed, a
+// publish, a pull request's creation, a stack or a restack. These are the
+// effects the bridge runs itself, in seconds, and a restart drain keeps
+// admitting them while something longer holds it (R6).
+//
+// Outside a drain it is admitEffect exactly: the same reservation, named the
+// same way, so nothing about an undrained factory changes. Under a drain the
+// decision is the coordinator's, taken under its own lock together with the
+// reservation, so admission cannot race with activation: a short effect admitted
+// a moment before activation commits is a reservation activation waits for.
+//
+// A refusal is the ordinary typed refusal — the caller leaves the effect
+// prepared and retries after the drain — and it is the answer for the two cases
+// where the factory must wait: the drain's only remaining work is bridge-run
+// effects, and the operation has committed past waiting.
+func (f *Fleet) admitShortEffect(key intakeKey, kind string) (*drainReservation, error) {
+	d := f.drainOwners()
+	if d == nil {
+		return nil, nil
+	}
+	if !d.busy() {
+		// No drain in flight: the effect is admitted and accounted for exactly
+		// as any other bridge-owned side effect always was.
+		return f.admitEffect(key)
+	}
+	res, err := d.bridgeReserved(bridgeEffectOwnerPrefix + kind + "/" + key.ID)
+	if err != nil {
+		slog.Default().Warn("webbridge: a bridge-run factory effect was refused by the drain",
+			"surface", key.Surface, "key", key.ID, "kind", kind, "err", err)
+		return nil, d.refusal(key.Surface)
+	}
+	return res, nil
+}
+
+// bridgeReserved takes the reservation one bridge-run effect holds, letting the
+// coordinator make the admission decision and the recording in one serialized
+// step.
+func (d *fleetDrain) bridgeReserved(owner string) (*drainReservation, error) {
+	if d == nil {
+		return nil, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closing.Load() {
+		// This process has decided to restart, so the work would be ended by the
+		// shutdown rather than finished: the same refusal a closed gate gives.
+		return nil, fmt.Errorf("%w: this daemon has decided to restart", ErrDrainGateClosed)
+	}
+	res, _, err := d.c.ReserveBridge(d.inst, owner)
+	if err != nil {
+		return nil, err
+	}
+	if res.ID == "" {
+		return nil, errors.New("bridge: the account answered no reservation for a bridge-run effect")
+	}
+	return &res, nil
+}
+
 // admitTransfer is admitEffect for a continuation that crosses to an owner: a
 // Factory continuation going back to the worker that handed the turn back, or an
 // assignment sent to another daemon's host.
@@ -886,6 +944,10 @@ type SpawnRequest struct {
 	// Auto is the optional Auto modifier of the requested starting tuple.
 	// Nil means the submission named none; an explicit false is preserved.
 	Auto *bool
+	// Verify is the optional build-and-test grant of the requested starting
+	// tuple. Nil means the submission named none; an explicit false is
+	// preserved. It never changes the mode and never grants editing.
+	Verify *bool
 	// IssueNumber and IssueURL are set when the submission came from an
 	// issue, so the exit path can link the pull request back to it.
 	IssueNumber int

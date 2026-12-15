@@ -58,6 +58,20 @@ const linkWidthKey = 'w';
 /// The query key a link carries the inspector's tab under.
 const linkTabKey = 't';
 
+/// The query key a thread link carries a subagent's id under: the same place
+/// with one child's transcript open in it, so a reload returns to the child
+/// (agent control, decision 1).
+const linkSubagentKey = 'subagent';
+
+/// The query key a Floor link names its open item under (floor-attention D10):
+/// `/floor?item=<id>`, or `/floor?item=<host>/<id>` for another host, so a
+/// notification lands on the ask it is about.
+const linkItemKey = 'item';
+
+/// The host a Floor item link leaves out of its value: the daemon on the
+/// machine the Studio is served from, which is the one a bare item id means.
+const floorLocalHost = 'local';
+
 /// One place, with the target it names: a project's id, or a thread's host
 /// and id.
 ///
@@ -143,14 +157,21 @@ class Place {
   const Place.marshal({String? host, String? id})
     : this(PlaceKind.marshal, host: host, id: id);
 
-  /// A Marshal conversation that has no task yet: what New opens.
+  /// A Marshal conversation that has no task yet: what New opens, and what Ask
+  /// Marshal starts when no conversation is open on the item's host.
   ///
   /// [draft] is its own id, minted by the app rather than the daemon, so two
   /// drafts never share a composer and the first send's request id is the
   /// draft's own — a retry creates the task once. The task it becomes is
   /// `/marshal/<host>/<task>`, and this link never resolves to one.
-  const Place.marshalDraft(String draft)
-    : this(PlaceKind.marshal, draft: draft);
+  ///
+  /// [host] names the daemon whose coordinator answers, for the paths that
+  /// already know it — Ask Marshal opened on a Floor item, say. It is omitted
+  /// when the person chose New themselves: the sidebar's entry restores the
+  /// selected host's conversation, and a host-less draft is resolved the same
+  /// way.
+  const Place.marshalDraft(String draft, {String? host})
+    : this(PlaceKind.marshal, host: host, draft: draft);
 
   /// A plan run a link names by its agent id (plan 3.1).
   ///
@@ -158,6 +179,59 @@ class Place {
   /// the place names the run and lets the shell read it back.
   const Place.run({String? host, required String id})
     : this(PlaceKind.run, host: host, id: id);
+
+  /// A thread's subagent, inside its parent's place (agent control, decision
+  /// 1): the same thread with one child's transcript open, named by the query
+  /// so a reload and Back return to it.
+  Place.withSubagent({String? host, required String id, required int subagent})
+    : this(
+        PlaceKind.thread,
+        host: host,
+        id: id,
+        query: {linkSubagentKey: '$subagent'},
+      );
+
+  /// The child transcript this thread place names, or null for the parent's.
+  int? get subagent {
+    final raw = query[linkSubagentKey];
+    if (raw == null) return null;
+    final id = int.tryParse(raw);
+    return id == null || id <= 0 ? null : id;
+  }
+
+  /// The Floor with [host]'s [id] open (floor-attention D10):
+  /// `/floor?item=<host>/<id>`, or `/floor?item=<id>` for the local host.
+  ///
+  /// It is what a notification points at, so a tap on a phone lands on the
+  /// ask, one tap from answering it. The query map holds the value decoded —
+  /// `formatPlace` and `linkQuery` encode and decode it — so an id that holds a
+  /// slash survives because only the first slash separates the host. Dart cannot
+  /// give a factory and the [floorItem] getter one name, so the factory says
+  /// what it makes.
+  static Place floorWithItem(String host, String id) => Place(
+    PlaceKind.floor,
+    query: Map<String, String>.unmodifiable({
+      linkItemKey: host.isEmpty || host == floorLocalHost ? id : '$host/$id',
+    }),
+  );
+
+  /// The item a Floor link opens, or null when it names none: a link written
+  /// before the Studio had item links, or a Floor a person reached another way.
+  ///
+  /// The query map's values arrive decoded ([linkQuery] reads the URL with
+  /// `Uri.splitQueryString`, and [floorWithItem] stores what that would return),
+  /// so this splits and does not decode again: a second decode would turn an id
+  /// that merely looks escaped — `a%20b` — into a different id.
+  ({String host, String id})? get floorItem {
+    if (kind != PlaceKind.floor) return null;
+    final raw = query[linkItemKey];
+    if (raw == null || raw.isEmpty) return null;
+    final cut = raw.indexOf('/');
+    // Only the first slash separates: an id may hold slashes of its own, and the
+    // host is a name that never does.
+    if (cut < 0) return (host: floorLocalHost, id: raw);
+    return (host: raw.substring(0, cut), id: raw.substring(cut + 1));
+  }
 
   final PlaceKind kind;
 
@@ -210,6 +284,23 @@ class Place {
     id: id,
     section: section,
     query: Map<String, String>.unmodifiable(query),
+    conversation: conversation,
+    draft: draft,
+  );
+
+  /// This place on [host] instead of the one it names: what a host switcher
+  /// asks when the place pins a host of its own.
+  ///
+  /// A per-host place that names its host — the Overview's setup card, a
+  /// composer's "Set up a model" — reads that host ahead of the switcher, so
+  /// choosing another one there has to move the place as well, or the
+  /// switcher would draw a host the page ignores.
+  Place withHost(String? host) => Place(
+    kind,
+    host: host,
+    id: id,
+    section: section,
+    query: query,
     conversation: conversation,
     draft: draft,
   );
@@ -343,7 +434,12 @@ Map<String, String> linkQuery(String path) {
   final out = <String, String>{};
   try {
     final params = Uri.splitQueryString(path.substring(start + 1, end));
-    for (final key in const [linkWidthKey, linkTabKey]) {
+    for (final key in const [
+      linkWidthKey,
+      linkTabKey,
+      linkSubagentKey,
+      linkItemKey,
+    ]) {
       final value = params[key];
       if (value != null && value.isNotEmpty) out[key] = value;
     }
@@ -412,13 +508,20 @@ Place _placeOf(List<String> parts) {
       // last one, or its recent ones and New. `/marshal/<task>` names a task
       // and asks the hosts which one holds it; `/marshal/<host>/<task>` names
       // the host as well; `/marshal/new/<draft>` is a draft New opened, which
-      // is no task yet. `new` is a host's position, which is what reserves it.
+      // is no task yet, and `/marshal/<host>/new/<draft>` is a draft started
+      // for a host already known (Ask Marshal on a Floor item). `new` is a
+      // host's position, which is what reserves it.
       if (parts.length == 1) return const Place.marshal();
       if (parts.length == 2) return Place.marshal(id: parts[1]);
-      if (parts.length != 3) return _unknown;
-      return parts[1] == marshalNewSegment
-          ? Place.marshalDraft(parts[2])
-          : Place.marshal(host: parts[1], id: parts[2]);
+      if (parts.length == 3) {
+        return parts[1] == marshalNewSegment
+            ? Place.marshalDraft(parts[2])
+            : Place.marshal(host: parts[1], id: parts[2]);
+      }
+      if (parts.length == 4 && parts[2] == marshalNewSegment) {
+        return Place.marshalDraft(parts[3], host: parts[1]);
+      }
+      return _unknown;
   }
   return _unknown;
 }
@@ -500,19 +603,23 @@ String _conversationPath(Place place) {
   return '/$conversationSegment/${Uri.encodeComponent(host)}/$encoded';
 }
 
-/// `/marshal`, `/marshal/new/<draft>`, `/marshal/<task>` or
-/// `/marshal/<host>/<task>`: the path [parsePlace] reads back as a Marshal
-/// place.
+/// `/marshal`, `/marshal/new/<draft>`, `/marshal/<host>/new/<draft>`,
+/// `/marshal/<task>` or `/marshal/<host>/<task>`: the path [parsePlace] reads
+/// back as a Marshal place.
 String _marshalPath(Place place) {
   final draft = place.draft;
+  final host = place.host;
   if (draft != null) {
-    return '/$marshalSegment/$marshalNewSegment/'
-        '${Uri.encodeComponent(draft)}';
+    final encoded = Uri.encodeComponent(draft);
+    if (host == null) {
+      return '/$marshalSegment/$marshalNewSegment/$encoded';
+    }
+    return '/$marshalSegment/${Uri.encodeComponent(host)}'
+        '/$marshalNewSegment/$encoded';
   }
   final id = place.id;
   if (id == null) return '/$marshalSegment';
   final encoded = Uri.encodeComponent(id);
-  final host = place.host;
   if (host == null) return '/$marshalSegment/$encoded';
   return '/$marshalSegment/${Uri.encodeComponent(host)}/$encoded';
 }

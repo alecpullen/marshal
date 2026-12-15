@@ -289,3 +289,65 @@ func TestSemanticRetrieveSeesVectorsForUnchangedChunkIds(t *testing.T) {
 		t.Fatalf("Retrieve = %#v, want one a.go hit from the vector-only write", got)
 	}
 }
+
+// TestSemanticSourceSeesAVectorOnlyWrite covers the same write with a warm
+// cache: b.go's chunk rows land without vectors, a read stamps the cache
+// between the two steps, and then the vectors arrive for a chunk id at or
+// below what the cache stamped. Keying the cache on the chunk generation alone
+// would serve the stale rows for ever, because LoadVectorsSince only ever loads
+// ids greater than the stamp.
+func TestSemanticSourceSeesAVectorOnlyWrite(t *testing.T) {
+	database := newTestDB(t)
+	pid := mustCreateProject(t, database, "/tmp/p")
+
+	// a.go is fully indexed, so the cache has something to warm on.
+	putChunks(t, database, pid, "a.go", "h", "m",
+		[]db.Chunk{{FilePath: "a.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "a", TokenCount: 1}},
+		[][]float32{{1, 0}})
+
+	src := NewSemanticSource(database, fakeEmbedder{}, pid)
+	rows, err := src.vectors()
+	if err != nil || len(rows) != 1 || rows[0].FilePath != "a.go" {
+		t.Fatalf("first vectors() = %#v err=%v", rows, err)
+	}
+
+	// b.go's chunks, before their vectors — the indexer's first write.
+	if err := database.ReplaceFileChunks(pid, "b.go", "h", []db.Chunk{
+		{FilePath: "b.go", FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: "b", TokenCount: 1},
+	}); err != nil {
+		t.Fatalf("ReplaceFileChunks(b.go): %v", err)
+	}
+	// A read here stamps the cache between the two steps: the chunk generation
+	// has moved and the vector count has not.
+	rows, err = src.vectors()
+	if err != nil {
+		t.Fatalf("vectors() between the two writes: %v", err)
+	}
+	for _, r := range rows {
+		if r.FilePath == "b.go" {
+			t.Fatalf("b.go appeared before its vectors were written: %#v", rows)
+		}
+	}
+
+	// Then the vectors, for the chunk id the cache has already stamped.
+	brows, err := database.FileChunkRows(pid, "b.go")
+	if err != nil || len(brows) != 1 {
+		t.Fatalf("FileChunkRows(b.go) = %#v err=%v", brows, err)
+	}
+	if err := database.SetVectors(pid, "m", []int64{brows[0].ID}, [][]float32{{0, 1}}); err != nil {
+		t.Fatalf("SetVectors(b.go): %v", err)
+	}
+
+	// Only the model's vector count moved, and the same source must see b.go.
+	rows, err = src.vectors()
+	if err != nil {
+		t.Fatalf("vectors() after the vector write: %v", err)
+	}
+	files := map[string]bool{}
+	for _, r := range rows {
+		files[r.FilePath] = true
+	}
+	if !files["a.go"] || !files["b.go"] {
+		t.Fatalf("vectors() = %+v, want a.go and b.go after the vector-only write", files)
+	}
+}

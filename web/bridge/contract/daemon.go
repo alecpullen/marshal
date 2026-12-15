@@ -44,6 +44,11 @@ type DaemonInfo struct {
 	// StudioDir is the directory the Studio is served from, or "" when the
 	// daemon found none (one-daemon D12).
 	StudioDir string `json:"studioDir,omitempty"`
+	// Identity is whether the web listener attributes a request to the person
+	// the operator's proxy names, whether it trusts the header that carries
+	// them, and why not when it does not (who-did-what D2). It reports no
+	// names, so a listener that is not trusted never leaks one.
+	Identity *DaemonIdentity `json:"identity,omitempty"`
 	// Recovery is the fleet's start-up recovery, when this daemon keeps
 	// retained agents: the capacity it admits work with and how much retained
 	// work is in each state. It is absent on a daemon that keeps no fleet, on
@@ -57,6 +62,35 @@ type DaemonInfo struct {
 	// client shows the surface only where the daemon fills it, and it holds
 	// no secret of any kind.
 	Checks []DaemonCheck `json:"checks,omitempty"`
+	// ServiceArgs are the arguments this process was started with, its program
+	// omitted: what `marshal daemon status` compares the installed unit's own
+	// against, so a flag an operator changed in the unit is reported as what
+	// the next restart applies rather than staying silent (fast-restart R9).
+	// They are the operator's own argv as it reached this process, so they hold
+	// whatever it passed — paths, and the values of flags like --agent-env.
+	// Unlike Checks this field is not sanitized, and it is omitted when the
+	// process was started with no arguments or on a daemon older than it.
+	ServiceArgs []string `json:"serviceArgs,omitempty"`
+	// AuditError is why the audit log is not being written, when it is not
+	// (docs/who-did-what/design.md D4). A daemon that cannot append still
+	// answers every request — failing a change because its record could not be
+	// written would turn a full disk into an outage — so this is where an
+	// operator learns that records are being lost. It is absent while the log
+	// is healthy, and a reader must treat absence as "no failure reported"
+	// rather than as proof that nothing failed.
+	AuditError string `json:"auditError,omitempty"`
+}
+
+// DaemonIdentity is what a daemon reports about the person behind the proxy
+// (who-did-what D2): whether an identity header is configured, whether this
+// listener trusts the header that carries it, and why not when it does not.
+// It reports no names: a field naming anyone would leak who is signed in, and
+// the Studio shows who *you* are from your own request, not from a document
+// anyone can read.
+type DaemonIdentity struct {
+	Configured bool   `json:"configured"`
+	Trusted    bool   `json:"trusted"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // DaemonCheck is one server setup check as GET /api/daemon reports it. The
@@ -589,6 +623,12 @@ type DrainBlocker struct {
 	// is written as zero: a client must not read a missing count as none.
 	Running int `json:"running"`
 	Waiting int `json:"waiting,omitempty"`
+	// NeedsPerson is how many of the Waiting operations are parked on an
+	// approval or question only a person can answer. They are not running and
+	// will not finish by themselves: the drain waits until someone answers
+	// (or stops the work), and Detail names which request and where. Work, when
+	// set for such a blocker, is the session holding the first of them.
+	NeedsPerson int `json:"needsPerson,omitempty"`
 	// Installing is true while the owner has not installed its gate yet: it is
 	// still admitting new work, rather than waiting for the work it has. Status
 	// distinguishes the two because they need different things from the reader.
@@ -649,6 +689,31 @@ type DrainStatus struct {
 	// own order. It is empty when no owner reported one, which is not the same
 	// as every owner being sealed: see DrainBlocker.
 	Blockers []DrainBlocker `json:"blockers,omitempty"`
+	// ActivatedAt is when the operation's activation committed, in Unix
+	// milliseconds, and is zero while it has not. With ObservedAt and the
+	// record's request time it is what makes a deploy's cost measurable.
+	ActivatedAt int64 `json:"activatedAt,omitempty"`
+	// LongestBlocker is the work that held this operation longest, and for how
+	// long. It is display-only, and it survives the process that measured it.
+	LongestBlocker *DrainBlockerHeld `json:"longestBlocker,omitempty"`
+	// SupersededFrom names the earlier targets this operation was retargeted
+	// away from, newest last: one restart that installed three fixes can say
+	// what it replaced.
+	SupersededFrom []string `json:"supersededFrom,omitempty"`
+	// Yield is whether the operator asked this operation to yield running
+	// Factory worker turns at a safe point rather than wait for them (R5). It is
+	// never set on its own, and once set it stays set: withdrawing the operation
+	// is the way to take it back.
+	Yield bool `json:"yield,omitempty"`
+}
+
+// DrainBlockerHeld is the work that held a drain longest: what kind of hold it
+// was ("owner", or the reservation kind for bridge-admitted work), its name for
+// a reader, and how many seconds it lasted.
+type DrainBlockerHeld struct {
+	Kind    string `json:"kind,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Seconds int64  `json:"seconds,omitempty"`
 }
 
 // DaemonSession is one tracked session as GET /api/daemon reports it.

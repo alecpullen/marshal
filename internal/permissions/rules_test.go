@@ -83,6 +83,74 @@ func TestPermissionMatches(t *testing.T) {
 	if !permissionMatches("file.write_patch", "file.write_patch") {
 		t.Fatal("exact permission should match")
 	}
+	if !permissionMatches("shell.run", "shell") {
+		t.Fatal("shell.run should govern the normalized shell permission")
+	}
+	if !permissionMatches("test.run", "shell") {
+		t.Fatal("test.run should govern the normalized shell permission")
+	}
+	if !permissionMatches("shell.*", "shell") {
+		t.Fatal("shell.* should govern the normalized shell permission")
+	}
+	if !permissionMatches("file.edit", "file.write_patch") {
+		t.Fatal("file.edit should govern the legacy file.write_patch tool")
+	}
+}
+
+// TestEvaluateShellRunDenyRuleMatchesNormalizedShell is the regression test for
+// rules written for the tool's own name never applying: the policy engine
+// evaluates shell.run and test.run as the normalized "shell" permission, so a
+// `deny shell.run "rm *"` rule used to name nothing that was ever checked.
+func TestEvaluateShellRunDenyRuleMatchesNormalizedShell(t *testing.T) {
+	for _, permission := range []string{"shell.run", "test.run", "shell.*"} {
+		rules := []Rule{{Permission: permission, Pattern: "rm *", Action: ActionDeny}}
+		action, found := Evaluate(rules, PermissionForTool("shell.run"), "rm -rf /tmp/x")
+		if !found {
+			t.Fatalf("rule %q did not govern the normalized shell permission", permission)
+		}
+		if action != ActionDeny {
+			t.Fatalf("rule %q gave %s, want deny", permission, action)
+		}
+	}
+
+	// The allow direction has to work the same way.
+	rules := []Rule{{Permission: "test.run", Pattern: "go test *", Action: ActionAllow}}
+	action, found := Evaluate(rules, PermissionForTool("test.run"), "go test ./...")
+	if !found || action != ActionAllow {
+		t.Fatalf("test.run allow rule = %v, %v; want allow", action, found)
+	}
+}
+
+// TestMatchGlobSingleStarDoesNotCrossSlash pins the path/command split: a
+// single '*' stays inside one path segment, '**' is the form that spans
+// separators, and a shell subject keeps whole-command prefix semantics.
+func TestMatchGlobSingleStarDoesNotCrossSlash(t *testing.T) {
+	if matchGlob("*.go", "a/b.go") {
+		t.Fatal("*.go matched a nested path")
+	}
+	if matchGlob("*", "a/b") {
+		t.Fatal("* matched a nested path")
+	}
+	if MatchSubject("file.write", "*", "a/b") {
+		t.Fatal("a file subject matched a bare * across a separator")
+	}
+
+	// '**' is the catch-all for paths.
+	if !matchGlob("**", "a/b") {
+		t.Fatal("** did not match a nested path")
+	}
+	if !Matches("**", "a/b/c.go") {
+		t.Fatal("** did not match a deep path")
+	}
+
+	// A shell command is not a path: its arguments contain '/' and a trailing
+	// '*' still spans the whole command line.
+	if !MatchSubject("shell", "rm *", "rm -rf /tmp/x") {
+		t.Fatal("shell rule rm * did not govern a command with a path argument")
+	}
+	if !MatchSubject("shell", "*", "rm -rf /tmp/x") {
+		t.Fatal("shell catch-all * did not govern a command with a path argument")
+	}
 }
 
 func TestEvaluateLastMatchingWins(t *testing.T) {

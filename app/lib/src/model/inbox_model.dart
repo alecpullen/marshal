@@ -42,6 +42,10 @@ enum AskKind {
   /// The egress proxy held a network request, and a person allows it for one
   /// agent, adds the host to the environment, or blocks it (F7).
   network,
+
+  /// An agent was paused at its own budget, and a person may let it continue
+  /// (agent control, decision 4).
+  budgetPaused,
 }
 
 /// The blocked request a [AskKind.network] ask answers: who was blocked, from
@@ -81,8 +85,9 @@ enum AskActionKind {
   /// answer for each of its questions, so every question is declined.
   decline,
 
-  /// Opens the pull request the ask names. It posts nothing: the screen
-  /// navigates, because a place is not something a model holds.
+  /// Opens the place the ask names: a pull request, or the work item whose
+  /// merge comes first. It posts nothing: the screen navigates, because a
+  /// place is not something a model holds.
   open,
 
   /// Asks a worker again for the same failing check.
@@ -91,6 +96,11 @@ enum AskActionKind {
   /// Closes the ask here. The bridge has no dismissal route, so the ask
   /// comes back when the bridge reports a new one.
   dismiss,
+
+  /// Lets an agent paused at its budget continue (agent control, decision 4).
+  /// It posts no answer to the agent: the bridge's override clears the pause,
+  /// and the next prompt is admitted.
+  overrideBudget,
 }
 
 /// One answer an ask offers. [primary] marks the one action its card draws
@@ -104,6 +114,7 @@ class AskAction {
     this.primary = false,
     this.kind = AskActionKind.option,
     this.note,
+    this.opens,
   });
 
   final String label;
@@ -114,21 +125,29 @@ class AskAction {
   /// note (factory-legibility D3): a Retry says what the item continues into.
   final String? note;
 
+  /// The work item an `open` action leads to, when it is not the ask's own:
+  /// a finish that waits on another merge names the merge that comes first and
+  /// opens that item (factory reliability 10). Null leaves the action pointing
+  /// at the ask's own source, which is what every other open action does.
+  final String? opens;
+
   @override
   bool operator ==(Object other) =>
       other is AskAction &&
       other.label == label &&
       other.primary == primary &&
       other.kind == kind &&
-      other.note == note;
+      other.note == note &&
+      other.opens == opens;
 
   @override
-  int get hashCode => Object.hash(label, primary, kind, note);
+  int get hashCode => Object.hash(label, primary, kind, note, opens);
 
   @override
   String toString() =>
       'AskAction("$label"${primary ? ', primary' : ''}'
-      '${note == null ? '' : ', "$note"'})';
+      '${note == null ? '' : ', "$note"'}'
+      '${opens == null ? '' : ', opens $opens'})';
 }
 
 /// One option a question offers, as the request carries it: the label a
@@ -181,6 +200,7 @@ class Ask {
   const Ask({
     required this.host,
     required this.id,
+    this.sessionId = '',
     required this.kind,
     required this.thread,
     required this.title,
@@ -204,6 +224,17 @@ class Ask {
   /// The id an answer is posted to: the tool call, the question, or the
   /// submission.
   final String id;
+
+  /// The session that issued an approval or question; empty for every other
+  /// kind, and for a request an older daemon reported without one.
+  ///
+  /// A tool call's id is unique only within its session, so the answer names
+  /// both, and two agents parked on the same id are two asks.
+  final String sessionId;
+
+  /// What tells this ask from every other on the same feed: the host, the
+  /// session and the id.
+  String get key => '$host|$sessionId|$id';
 
   final AskKind kind;
 
@@ -260,7 +291,7 @@ class Ask {
     AskKind.pull ||
     AskKind.reviewDraft ||
     AskKind.network => true,
-    AskKind.intake || AskKind.completion => false,
+    AskKind.intake || AskKind.completion || AskKind.budgetPaused => false,
   };
 
   /// Whether it is answered in its own thread rather than from a list: a work
@@ -277,7 +308,8 @@ class Ask {
     AskKind.intake ||
     AskKind.pull ||
     AskKind.reviewDraft ||
-    AskKind.network => false,
+    AskKind.network ||
+    AskKind.budgetPaused => false,
   };
 
   /// The card's source line.
@@ -315,6 +347,7 @@ class Ask {
   Ask withState(AskState state, {String? error}) => Ask(
     host: host,
     id: id,
+    sessionId: sessionId,
     kind: kind,
     thread: thread,
     title: title,
@@ -503,6 +536,21 @@ class AskReceipt {
   String toString() => 'AskReceipt(${state.name}, $host)';
 }
 
+/// The session a worker's request came from: the bridge's own word for it when
+/// it reports one, else the worker's record on the item.
+///
+/// An answer names it because a request's id is unique only within its session
+/// (most agents' first call is `ollama-0`), so an answer sent by id alone can
+/// reach another agent's request (factory reliability finding 7).
+String workerSessionOf(FactoryItem item, FactoryWorkerAsk worker) {
+  final reported = worker.sessionID?.trim() ?? '';
+  if (reported.isNotEmpty) return reported;
+  return item.workers
+      .where((w) => w.agentID == worker.agentID)
+      .map((w) => w.sessionID)
+      .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+}
+
 /// The fleet's asks as cards a person can answer (F2 decision 7).
 ///
 /// It projects the store's needs-you queue and each agent's pending request
@@ -624,6 +672,14 @@ class InboxModel extends ChangeNotifier {
                   'read here.'
             : e.message,
       );
+    } catch (e) {
+      // A transport failure, a refused socket or an answer this Studio cannot
+      // read is still an answer: the ask's outcome is unknown, not unhandled.
+      receipt = AskReceipt(
+        state: AskReceiptState.unknown,
+        host: host,
+        reason: describeFailure(e),
+      );
     }
     // A later link replaced this one while the read was in flight.
     if (_link != link) return receipt;
@@ -694,7 +750,29 @@ class InboxModel extends ChangeNotifier {
       case AskKind.reviewDraft:
       case AskKind.network:
       case AskKind.pull:
+      case AskKind.budgetPaused:
         break;
+    }
+    if (ask.kind == AskKind.budgetPaused) {
+      // The budget ask's one action is the bridge's override: it posts no
+      // answer to the agent, and its own read of the report is what clears
+      // the card (agent control, decision 4).
+      if (action.kind != AskActionKind.overrideBudget) return;
+      _overlays[key] = (state: AskState.sending, error: null);
+      _reflow();
+      try {
+        // The store's own override reads the report again, so the card clears
+        // from the bridge's answer rather than from a guess here.
+        await _store.overrideBudget(ask.host, budgetAgentOf(ask));
+      } catch (error) {
+        _overlays[key] = (
+          state: AskState.failed,
+          error: describeFailure(error),
+        );
+      }
+      _reflow();
+      _rebuild();
+      return;
     }
     if (ask.kind == AskKind.pull) {
       switch (action.kind) {
@@ -724,6 +802,7 @@ class InboxModel extends ChangeNotifier {
         case AskActionKind.reply:
         case AskActionKind.answer:
         case AskActionKind.decline:
+        case AskActionKind.overrideBudget:
           return;
       }
     }
@@ -790,6 +869,7 @@ class InboxModel extends ChangeNotifier {
       case AskActionKind.open:
       case AskActionKind.retry:
       case AskActionKind.dismiss:
+      case AskActionKind.overrideBudget:
         // A pull request's ask offers these; a question's does not.
         return null;
       case AskActionKind.answer:
@@ -832,9 +912,10 @@ class InboxModel extends ChangeNotifier {
         await client.answerPermission(
           ask.id,
           Decision(approved: action.label != _deny),
+          sessionId: ask.sessionId,
         );
       case AskKind.question:
-        await client.answerQuestion(ask.id, body!);
+        await client.answerQuestion(ask.id, body!, sessionId: ask.sessionId);
       case AskKind.intake:
         if (action.label == _decline) {
           await client.denyIntake(ask.id);
@@ -875,6 +956,7 @@ class InboxModel extends ChangeNotifier {
       case AskKind.decision:
       case AskKind.recovery:
       case AskKind.completion:
+      case AskKind.budgetPaused:
         // Answered in the item's thread; nothing is posted from the list.
         return;
     }
@@ -912,7 +994,100 @@ class InboxModel extends ChangeNotifier {
     return null;
   }
 
-  String _key(Ask ask) => '${ask.host}|${ask.id}';
+  String _key(Ask ask) => ask.key;
+
+  /// The ask a factory worker's request is, to answer where an agent's own
+  /// request is answered: the inbox's ask for it when the fleet already
+  /// reports the request, else the ask built from what the queue reported.
+  ///
+  /// A request's id is unique only within its session (most agents' first
+  /// call is `ollama-0`), so an answer must name the worker's session or the
+  /// bridge may answer another agent's request with the same id. The request
+  /// names it when the bridge reports one; [sessionId] is the worker's own,
+  /// from the item's worker record, for a bridge that does not. With no
+  /// session there is no ask: the request is not answerable here, and null
+  /// says so.
+  ///
+  /// The inbox's ask matches only when it is the same agent's, on the same
+  /// session when the fleet reported one. Only the bridge's own words are
+  /// used: nothing is derived here that it did not say.
+  ///
+  /// [sessionId] is [workerSessionOf]'s answer: the worker record's session,
+  /// used only when the request named none. The card is built with the
+  /// request's own session, never the caller's parameter, so a caller that
+  /// passes the record's session beside a request that named another cannot
+  /// answer the wrong one.
+  Ask? workerAskFor(
+    String host,
+    FactoryWorkerAsk worker, {
+    required String sessionId,
+  }) {
+    final reported = worker.sessionID?.trim() ?? '';
+    final session = reported.isEmpty ? sessionId : reported;
+    if (session.isEmpty) return null;
+    for (final ask in _asks) {
+      if (ask.host != host || ask.id != worker.requestID) continue;
+      if (ask.kind != AskKind.approval && ask.kind != AskKind.question) {
+        continue;
+      }
+      final thread = ask.thread;
+      if (thread == null || thread.id != worker.agentID) continue;
+      if (ask.sessionId.isNotEmpty && ask.sessionId != session) continue;
+      return ask;
+    }
+    final approval = worker.kind != PendingKind.pendingQuestion;
+    final text = (worker.text ?? '').trim();
+    final parked = DateTime.tryParse(worker.since);
+    final questions = approval
+        ? const <AskQuestion>[]
+        : _workerQuestions(worker, text);
+    return _withOverlay(
+      Ask(
+        host: host,
+        id: worker.requestID,
+        sessionId: session,
+        kind: approval ? AskKind.approval : AskKind.question,
+        thread: null,
+        title: text,
+        body: '',
+        actions: approval ? _approvalActions : _questionActions(questions),
+        questions: questions,
+        since: parked == null || parked.year <= 1 ? _store.now : parked,
+        source: AskSource.fleet,
+        scope: AskScope.everyone,
+      ),
+    );
+  }
+
+  /// What a worker's question asks, as the bridge reported it: the agent's
+  /// own options when it named any, and one question in its words otherwise.
+  ///
+  /// A question with no options is still answerable — the person types the
+  /// words the agent asked for — so it is never dropped.
+  static List<AskQuestion> _workerQuestions(
+    FactoryWorkerAsk worker,
+    String text,
+  ) {
+    final asked = <AskQuestion>[
+      for (final question
+          in worker.questions ?? const <FactoryWorkerAskQuestion>[])
+        if (question.text.trim().isNotEmpty)
+          AskQuestion(
+            text: question.text,
+            multi: question.multi ?? false,
+            options: [
+              for (final option
+                  in question.options ?? const <FactoryWorkerAskOption>[])
+                AskOption(
+                  option.label,
+                  value: option.value,
+                  description: option.description,
+                ),
+            ],
+          ),
+    ];
+    return asked.isEmpty ? [AskQuestion(text: text)] : asked;
+  }
 
   /// Records one occurrence's dismissal on the daemon that reported the ask.
   ///
@@ -1010,6 +1185,17 @@ class InboxModel extends ChangeNotifier {
         final ask = _askForPending(host.name, agent, pending, null);
         if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
       }
+      // An agent the budget stopped waits on a person too (agent control,
+      // decision 4): its next prompt would be refused, and the card is where
+      // that refusal is read before it happens.
+      for (final paused in _store.pausedAgents(host.name)) {
+        final ask = _askForBudgetPaused(
+          host.name,
+          paused,
+          agents[paused.agentID],
+        );
+        if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
+      }
       // A session the bridge is holding a request for waits on a person just
       // as a parked agent does (P7 decision 8). Its ask sits on the session's
       // own thread, and its age is the transcript's last activity.
@@ -1035,18 +1221,36 @@ class InboxModel extends ChangeNotifier {
       }
       for (final item
           in factory?.items(host: host.name) ?? const <FactoryItem>[]) {
+        final status = factory?.statusOf(host.name, item.id);
         for (final ask in _factoryAsks(
           host.name,
           item,
-          status: factory?.statusOf(host.name, item.id),
+          // The store holds every item, so a need's title and the work an
+          // item's own merge unblocks are read from them rather than guessed
+          // (factory reliability 10).
+          items: factory?.items(host: host.name) ?? const <FactoryItem>[],
+          status: status,
         )) {
           if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
+        }
+        // A worker's request is drawn where the item is shown, not in this
+        // list, so it has no row here to put in [seen]. Its key is added all
+        // the same, or an answer in flight would lose its sending or failed
+        // overlay on the next notification: the card would look untouched and
+        // a second press would post a second answer (factory reliability
+        // finding 7).
+        for (final worker in status?.asks ?? const <FactoryWorkerAsk?>[]) {
+          if (worker == null) continue;
+          final session = workerSessionOf(item, worker);
+          if (session.isEmpty) continue;
+          // The same shape [Ask.key] takes, so it matches the card's overlay.
+          seen.add('${host.name}|$session|${worker.requestID}');
         }
       }
     }
     asks.sort((a, b) {
       final byTime = a.since.compareTo(b.since);
-      return byTime != 0 ? byTime : a.id.compareTo(b.id);
+      return byTime != 0 ? byTime : a.key.compareTo(b.key);
     });
     _overlays.removeWhere((key, _) => !seen.contains(key));
     if (_sameRows(_asks, asks, _askFields) && _sameAskDetails(_asks, asks)) {
@@ -1084,6 +1288,7 @@ class InboxModel extends ChangeNotifier {
   static Object _askFields(Ask ask) => (
     ask.host,
     ask.id,
+    ask.sessionId,
     ask.kind,
     ask.thread,
     ask.title,
@@ -1137,9 +1342,10 @@ class InboxModel extends ChangeNotifier {
   static List<Ask> _factoryAsks(
     String host,
     FactoryItem item, {
+    List<FactoryItem> items = const [],
     FactoryItemStatus? status,
   }) {
-    final asks = asksOf(host, item, status: status);
+    final asks = asksOf(host, item, items: items, status: status);
     if (!isConvergenceStop(item)) return asks;
     // The stop's own ask is the recovery `asksOf` builds for it, named after
     // the item; a need decision and a worker's question are different asks.
@@ -1160,6 +1366,7 @@ class InboxModel extends ChangeNotifier {
     return Ask(
       host: ask.host,
       id: ask.id,
+      sessionId: ask.sessionId,
       kind: ask.kind,
       thread: ask.thread,
       title: headline.isEmpty ? ask.title : headline,
@@ -1301,6 +1508,7 @@ class InboxModel extends ChangeNotifier {
     return Ask(
       host: host,
       id: pending.id,
+      sessionId: pending.sessionID ?? '',
       kind: approval ? AskKind.approval : AskKind.question,
       thread: thread,
       title: describePending(pending),
@@ -1312,6 +1520,39 @@ class InboxModel extends ChangeNotifier {
       project: thread.project,
       scope: AskScope.everyone,
       step: _stepOf(pending),
+    );
+  }
+
+  /// One agent paused at its budget as an ask (agent control, decision 4).
+  ///
+  /// The words are the decision's own: what it spent, the cap it crossed, and
+  /// the one action that lets it continue. It sits on the agent's thread, so
+  /// opening the card's source is opening the conversation the next prompt
+  /// would be refused in.
+  Ask _askForBudgetPaused(
+    String host,
+    BudgetAgentSpend paused,
+    AgentStatus? agent,
+  ) {
+    final thread = agent == null ? null : threadFor(host, agent);
+    final name = (thread?.title ?? '').trim();
+    final cap = _store.agentCap(host);
+    return Ask(
+      host: host,
+      id: budgetAskID(paused.agentID),
+      kind: AskKind.budgetPaused,
+      thread: thread,
+      title: '${name.isEmpty ? paused.agentID : name} stopped at its budget',
+      body:
+          'Spent \$${paused.spentUSD.toStringAsFixed(2)} of '
+          '\$${cap.toStringAsFixed(2)} per agent.',
+      actions: _budgetActions,
+      since:
+          thread?.lastActive ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      source: AskSource.fleet,
+      project: thread?.project ?? '',
+      scope: AskScope.everyone,
     );
   }
 
@@ -1469,6 +1710,16 @@ class InboxModel extends ChangeNotifier {
     AskAction('Deny'),
   ];
 
+  /// A paused agent's one action (agent control, decision 4): the bridge's
+  /// override, which lasts until it restarts.
+  static const _budgetActions = [
+    AskAction(
+      'Continue past the budget',
+      primary: true,
+      kind: AskActionKind.overrideBudget,
+    ),
+  ];
+
   static const _deny = 'Deny';
   static const _reply = 'Reply';
   static const _decline = 'Decline';
@@ -1585,4 +1836,14 @@ class InboxModel extends ChangeNotifier {
     AskAction('Start', primary: true),
     AskAction(_decline),
   ];
+}
+
+/// The id of the ask an agent paused at its budget raises (agent control,
+/// decision 4): one card per agent, keyed by the agent the override names.
+String budgetAskID(String agentID) => 'budget:$agentID';
+
+/// The agent a budget ask is about, as its id names it.
+String budgetAgentOf(Ask ask) {
+  final id = ask.id;
+  return id.startsWith('budget:') ? id.substring('budget:'.length) : id;
 }

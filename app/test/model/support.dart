@@ -34,6 +34,7 @@ AgentStatus agent({
   String? provider,
   String? preset,
   List<WorkerSubagent>? subagents,
+  bool? held,
 }) => AgentStatus(
   id: id,
   project: project,
@@ -52,6 +53,7 @@ AgentStatus agent({
   provider: provider,
   preset: preset,
   subagents: subagents,
+  held: held,
   updatedAt: (lastActive ?? DateTime.utc(2026, 11, 17, 4)).toIso8601String(),
 );
 
@@ -72,6 +74,7 @@ class FixtureHost {
     this.projects = const [],
     this.queue = const [],
     this.budget,
+    this.models,
     this.factoryItems = const [],
     this.factoryStatuses = const {},
     this.factoryHealth,
@@ -83,6 +86,11 @@ class FixtureHost {
   final List<ProjectStatus> projects;
   final List<InboxItem> queue;
   final BudgetReport? budget;
+
+  /// GET /api/models as the host answers it: the providers and model slots a
+  /// start's readiness is read from. Null is a bridge that does not serve the
+  /// route, which answers 404.
+  final ModelsConfig? models;
 
   /// The work items its bridge reports (F6).
   final List<FactoryItem> factoryItems;
@@ -107,6 +115,8 @@ FactoryItem factoryItem({
   String repo = 'repo-1',
   int version = 1,
   String plan = '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
+  Map<String, Object?>? planFrom,
+  Map<String, Object?>? specFrom,
   List<FactoryWorker> workers = const [],
   List<FactoryRound> rounds = const [],
   List<FactoryPR> prs = const [],
@@ -117,7 +127,12 @@ FactoryItem factoryItem({
   List<FactoryApproval> approvals = const [],
   FactoryDecision? decision,
   FactoryCompletion? completion,
+  Map<String, dynamic>? prePushCheck,
   DateTime? updatedAt,
+  String? rank,
+  FactorySubmissionRef? submission,
+  FactoryStack? stack,
+  List<String> leftForPerson = const [],
 }) => FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -150,7 +165,12 @@ FactoryItem factoryItem({
       'maxRounds': 3,
       'ciPollSeconds': 30,
       'ciWaitSeconds': 900,
+      'prePushCheck': ?prePushCheck,
     },
+    // Where the text was read from, when the request named a file instead of
+    // sending it (factory-authoring 4 D2).
+    'planFrom': ?planFrom,
+    'specFrom': ?specFrom,
   },
   'approvals': [for (final approval in approvals) approval.toJson()],
   'grants': [],
@@ -163,10 +183,114 @@ FactoryItem factoryItem({
   if (needs.isNotEmpty) 'needs': needs,
   if (notAlongside.isNotEmpty) 'notAlongside': notAlongside,
   if (completion != null) 'completion': completion.toJson(),
+  'rank': ?rank,
+  'submission': ?submission?.toJson(),
+  'stack': ?stack?.toJson(),
+  if (leftForPerson.isNotEmpty) 'leftForPerson': leftForPerson,
   'createdAt': '2026-11-17T09:00:00Z',
   'approvedAt': '2026-11-17T09:05:00Z',
   'updatedAt': (updatedAt ?? DateTime.utc(2026, 11, 17, 10)).toIso8601String(),
 });
+
+/// The items the summary list names: closed work is left out, except a closed
+/// item a listed item needs, as the bridge does.
+List<FactoryItem> factorySummaryItems(List<FactoryItem> items) {
+  final needed = {
+    for (final item in items)
+      if (item.state != 'closed') ...?item.needs,
+  };
+  return [
+    for (final item in items)
+      if (item.state != 'closed' || needed.contains(item.id)) item,
+  ];
+}
+
+/// One item as the bridge's summary list sends it (contract.FactoryItemSummary,
+/// web/bridge/factory_item_summary.go): the latest round and approval alone,
+/// the plan reduced to its head and task numbers, the effects and the journal
+/// a list reads, and nothing of the proposals. A deliberate copy of the Go
+/// rules, so a screen test fails when a list reads what a summary leaves out.
+Map<String, dynamic> factorySummaryJson(FactoryItem item) {
+  final json = item.toJson();
+  final rounds = (json['rounds'] as List).cast<Map<String, dynamic>>();
+  json['roundCount'] = rounds.length;
+  json['rounds'] = rounds.isEmpty ? [] : [rounds.last];
+
+  final approvals = (json['approvals'] as List).cast<Map<String, dynamic>>();
+  final plan = approvals.isEmpty
+      ? (json['draft'] as Map<String, dynamic>)['plan'] as String
+      : approvals.last['plan'] as String;
+  json['draft'] = {
+    ...(json['draft'] as Map<String, dynamic>),
+    'plan': '',
+    'spec': '',
+  };
+  json['approvals'] = approvals.isEmpty
+      ? []
+      : [
+          {...approvals.last, 'plan': '', 'spec': ''},
+        ];
+  json['planHead'] =
+      plan
+          .split('\n')
+          .map((line) => line.trim())
+          .where((line) => line.isNotEmpty && !line.startsWith('#'))
+          .firstOrNull ??
+      '';
+  final tasks = <int>[];
+  for (final match in RegExp(
+    r'^ {0,3}##\s+Task\s+(\d+)\b',
+    multiLine: true,
+  ).allMatches(plan)) {
+    final n = int.parse(match.group(1)!);
+    if (!tasks.contains(n)) tasks.add(n);
+  }
+  json['planTasks'] = tasks;
+  json.remove('proposals');
+
+  final effects = (json['effects'] as List).cast<Map<String, dynamic>>();
+  final workers = (json['workers'] as List).cast<Map<String, dynamic>>();
+  final spawns = {for (final worker in workers) worker['spawnEffectId']};
+  final delegated = <Object?, int>{};
+  for (var i = 0; i < effects.length; i++) {
+    final turn = effects[i]['delegated'];
+    if (turn is Map<String, dynamic>) delegated[turn['workerId']] = i;
+  }
+  final keep = {
+    if (effects.isNotEmpty) effects.length - 1,
+    ...delegated.values,
+    for (var i = 0; i < effects.length; i++)
+      if (effects[i]['status'] == 'prepared' ||
+          effects[i]['status'] == 'dispatched' ||
+          spawns.contains(effects[i]['id']))
+        i,
+  };
+  json['effects'] = [
+    for (var i = 0; i < effects.length; i++)
+      if (keep.contains(i)) effects[i],
+  ];
+
+  const markers = {
+    'ci_wait',
+    'pr_conflicting',
+    'restack_conflict',
+    'ready_conflicting',
+    'completion_merge_conflict',
+  };
+  final history = (json['history'] as List).cast<Map<String, dynamic>>();
+  var start = history.length - 20;
+  final last = <String, int>{};
+  for (var i = 0; i < history.length; i++) {
+    if (markers.contains(history[i]['kind'])) last[history[i]['kind']] = i;
+  }
+  for (final at in last.values) {
+    if (at < start) start = at;
+  }
+  if (start < history.length - 200) start = history.length - 200;
+  if (start < 0) start = 0;
+  json['history'] = history.sublist(start);
+  return json;
+}
 
 /// One CI check as a test writes one: a check run names the app that runs it,
 /// a commit status its own context.
@@ -306,6 +430,27 @@ FactoryWorker factoryWorker({
   'subagents': {'enabled': false, 'concurrency': 0},
 });
 
+/// One factory effect as the bridge journals it: a step of the item's run, in
+/// the status it holds, naming the worker it starts when it has one.
+FactoryEffect factoryEffect(
+  String kind, {
+  String status = 'dispatched',
+  String? id,
+  String workerRole = 'implementer',
+  FactoryWorker? worker,
+}) => FactoryEffect.fromJson({
+  'id': id ?? 'effect-$kind',
+  'kind': kind,
+  'status': status,
+  'workerRole': workerRole,
+  'round': 1,
+  'approvalRevision': 1,
+  'worker': worker?.toJson(),
+  'expectedHead': 'head-1',
+  'expectedBase': 'base-1',
+  'createdAt': '2026-11-17T09:00:00Z',
+});
+
 /// One linked pull request as a test writes one: the item's own record of the
 /// reviewed identity a merge names.
 FactoryPR factoryPR({
@@ -377,6 +522,7 @@ class ModelFixture {
   static Future<ModelFixture> start(
     List<FixtureHost> hosts, {
     DateTime? now,
+    SetupMemory? setupMemory,
   }) async {
     // flutter_test's binding answers every HttpClient with 400; the fake
     // bridge is on this machine, so the real client is wanted back.
@@ -422,8 +568,19 @@ class ModelFixture {
         ..reply(
           'GET',
           '/api/factory/items',
+          // The list the Studio reads is the summary list: closed work left
+          // out, each item cut down to what a list draws, so every screen
+          // test below runs on what the bridge really sends.
           _json({
-            'items': [for (final item in host.factoryItems) item.toJson()],
+            'items': [
+              for (final item in factorySummaryItems(host.factoryItems))
+                factorySummaryJson(item),
+            ],
+            'closedWorkerIds': [
+              for (final item in host.factoryItems)
+                if (!factorySummaryItems(host.factoryItems).contains(item))
+                  for (final worker in item.workers) worker.agentID,
+            ],
           }),
         )
         ..reply(
@@ -443,11 +600,36 @@ class ModelFixture {
         )
         ..reply(
           'GET',
+          '/api/models',
+          host.models == null
+              ? const FakeReply(404, body: '{"error":"no models configured"}')
+              : _json(host.models!.toJson()),
+        )
+        ..reply(
+          'GET',
           '/api/budgets',
           host.budget == null
               ? const FakeReply(404, body: '{"error":"no budgets"}')
               : _json(host.budget!.toJson()),
         );
+      // An item opened is read whole by its id: the one route that is not a
+      // summary. Its status is read on its own (fast statuses spec D1), and an
+      // item without one answers the route's own word for that.
+      for (final item in host.factoryItems) {
+        bridge.reply(
+          'GET',
+          '/api/factory/items/${item.id}',
+          _json({'item': item.toJson()}),
+        );
+        final status = host.factoryStatuses[item.id];
+        bridge.reply(
+          'GET',
+          '/api/factory/items/${item.id}/status',
+          status == null
+              ? const FakeReply(404, body: '{"error":"unknown factory item"}')
+              : _json(status.toJson()),
+        );
+      }
       final transport = box.transport;
       transports[host.name] = transport;
       clients[host.name] = BridgeClient(transport);
@@ -480,7 +662,11 @@ class ModelFixture {
       },
     );
     await registry.discover();
-    final store = FleetStore(registry, now: clock.now);
+    final store = FleetStore(
+      registry,
+      now: clock.now,
+      setupMemory: setupMemory,
+    );
     final fixture = ModelFixture._(
       bridges: bridges,
       frames: frames,
@@ -526,6 +712,28 @@ class ModelFixture {
           delay: delay,
         ),
       );
+
+  /// Replaces what [host]'s bridge answers `POST path` with from now on.
+  ///
+  /// [serve] is the read side; an action a model takes — an override, a
+  /// retry — is a POST, and a test that expects one has to answer it.
+  void servePost(String host, String path, Object body) => bridges[host]!.reply(
+    'POST',
+    path,
+    FakeReply(
+      200,
+      headers: const {'content-type': 'application/json'},
+      body: jsonEncode(body),
+    ),
+  );
+
+  /// Makes [host]'s bridge refuse `GET path` with [status] from now on.
+  void fail(
+    String host,
+    String path, {
+    int status = 500,
+    String body = '{"error":"not available"}',
+  }) => bridges[host]!.reply('GET', path, FakeReply(status, body: body));
 
   /// Sends one fleet delta, as the bridge's own frame, to [host]'s stream.
   void delta(String host, Map<String, Object?> json) {

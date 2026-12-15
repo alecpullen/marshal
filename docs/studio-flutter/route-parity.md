@@ -20,7 +20,7 @@ issues, and so does a route the client issues that has no row.
 |---|---|---|---|
 | GET | `/api/agents` | agents |  |
 | POST | `/api/agents` | spawn |  |
-| POST | `/api/agents/X/budget/override` | — | dropped: no screen overrides a paused agent’s budget yet |
+| POST | `/api/agents/X/budget/override` | overrideBudget | agent control, decision 4: the Inbox card and the thread banner let a paused agent continue |
 | GET | `/api/agents/X/commit-draft` | commitDraft |  |
 | GET | `/api/agents/X/diff` | diff |  |
 | POST | `/api/agents/X/discard` | discard |  |
@@ -28,6 +28,7 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/agents/X/file` | file |  |
 | GET | `/api/agents/X/files` | files |  |
 | GET | `/api/agents/X/gate` | gate |  |
+| POST | `/api/agents/X/hold` | hold | agent control, decision 6: the person’s hold beside each terminal’s |
 | POST | `/api/agents/X/merge` | mergeAgent |  |
 | GET | `/api/agents/X/patch` | patch |  |
 | POST | `/api/agents/X/pause` | pauseAgent |  |
@@ -46,7 +47,8 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/agents/X/terminal/X/release` | terminalRelease |  |
 | POST | `/api/agents/X/terminal/X/resize` | terminalResize |  |
 | POST | `/api/agents/X/verify` | verify |  |
-| GET | `/api/audit` | audit |  |
+| GET | `/api/audit/events` | audit | the daemon's security events; `/api/audit` answers the request log (who-did-what D5) |
+| GET | `/api/audit` | — | dropped: no Studio screen reads the request log yet; the Settings Audit screen is plan 3 |
 | GET | `/api/automations/ci/history` | ciHistory |  |
 | GET | `/api/automations/ci/history/X` | ciHistoryEntry |  |
 | GET | `/api/automations/review/drafts` | reviewDrafts |  |
@@ -94,6 +96,8 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/factory/items` | createFactoryItem |  |
 | GET | `/api/factory/items/X` | factoryItem |  |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
+| POST | `/api/factory/discard` | factoryDiscard | several drafts ended in one all-or-nothing request |
+| POST | `/api/factory/items/X/sources/refresh` | factoryRefreshSources | a draft's recorded sources re-read at the refs it recorded; the Studio's Plan tab is the only caller |
 | GET | `/api/factory/items/X/progress` | factoryWorkerProgress | which plan tasks the implementer's commits name; read-only git |
 | GET | `/api/factory/workers/X/transcript` | factoryWorkerTranscript | a worker with no running agent: its stored transcript, read without a runtime |
 | GET | `/api/factory/backlog?project=X` | backlog | one project's entries, in rank order |
@@ -118,6 +122,7 @@ issues, and so does a route the client issues that has no row.
 | DELETE | `/api/hosts/X` | removeHost | the same, for `marshal fleet remove` |
 | * | `/api/hosts/X/…` | — | dropped: the relayed transport prefixes every route; no method names it |
 | GET | `/api/inbox` | inbox |  |
+| GET | `/api/identity` | identity | who this daemon attributes the caller to; caller-scoped, so it names you where the daemon document names nobody |
 | GET | `/api/library/memory` | memory |  |
 | DELETE | `/api/library/memory/X` | deleteMemory |  |
 | POST | `/api/library/memory/X/confidence` | setMemoryConfidence |  |
@@ -133,16 +138,17 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/library/skills/confirm` | confirmSkill |  |
 | POST | `/api/library/skills/discard` | discardSkill |  |
 | POST | `/api/library/skills/preview` | previewSkill |  |
-| GET | `/api/marshal/access?host=…` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
-| PUT | `/api/marshal/access/default` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
-| PUT | `/api/marshal/access/override` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
-| PUT | `/api/marshal/access/selection` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
+| GET | `/api/marshal/access?host=…` | marshalAccess |  |
+| PUT | `/api/marshal/access/default` | putMarshalAccessDefault |  |
+| PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |
+| PUT | `/api/marshal/access/selection` | putMarshalSelection |  |
 | GET | `/api/models` | models |  |
 | PUT | `/api/models/overrides` | setModelOverrides |  |
 | POST | `/api/models/probe` | probeProvider |  |
 | PUT | `/api/models/providers` | setProviders |  |
 | PUT | `/api/models/providers/X/key` | setProviderKey |  |
 | PUT | `/api/models/routing` | setRouting |  |
+| GET | `/api/models/templates` | providerTemplates | the agent's provider catalog, read on the control session; a method-not-found answers an empty list |
 | GET | `/api/models/usage` | providerUsage |  |
 | GET | `/api/network` | networkHosts |  |
 | POST | `/api/network/decisions` | networkDecision |  |
@@ -194,9 +200,11 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/repos` | registerRepo |  |
 | DELETE | `/api/repos/X` | removeRepo |  |
 | POST | `/api/repos/X/discover` | discoverRepo |  |
+| GET | `/api/repos/X/factory-capabilities` | forgeCapabilities | what the forge offers the factory, for the Connections row and detail |
 | GET | `/api/repos/X/issues` | issues |  |
 | POST | `/api/repos/X/issues/X/spawn` | — | dropped: the new-work dialog starts an agent through spawn; the issue shortcut has no caller |
 | GET | `/api/repos/X/preview-environments?ref=…` | — | dropped: no screen reads preview environments; a preview is opened through the agent’s own /preview route |
+| GET | `/api/repos/X/status-contexts?branch=…` | statusContexts | the contexts a branch’s recent commits carry, for the expected-checks editor |
 | POST | `/api/repos/X/webhook-secret` | issueWebhookSecret |  |
 | POST | `/api/reroutes/X/undo` | undoReroute |  |
 | GET | `/api/runs` | runs |  |
@@ -213,10 +221,10 @@ issues, and so does a route the client issues that has no row.
 | DELETE | `/api/secrets/X` | deleteSecret |  |
 | PUT | `/api/secrets/X` | putSecret |  |
 | GET | `/api/secrets/status` | secretsStatus |  |
-| GET | `/api/sessions` | — | dropped: the app starts work through spawn; the web client’s own session create and list have no caller |
+| GET | `/api/sessions` | sessions |  |
 | POST | `/api/sessions` | — | dropped: the app starts work through spawn; the web client’s own session create and list have no caller |
 | GET | `/api/sessions/all` | sessionIndex |  |
-| DELETE | `/api/sessions/X` | — | dropped: ending a session is not built; the app cancels a turn |
+| DELETE | `/api/sessions/X` | deleteSession | agent control, decision 5: the thread header deletes an idle conversation |
 | GET | `/api/sessions/X/access` | access |  |
 | PATCH | `/api/sessions/X/access` | — | dropped: the PATCH that changes access has no caller; a session’s access is answered through the asks |
 | POST | `/api/sessions/X/cancel` | cancel |  |
@@ -225,9 +233,13 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/sessions/X/mode` | setMode |  |
 | GET | `/api/sessions/X/nodes/X` | node |  |
 | POST | `/api/sessions/X/prompt` | prompt |  |
+| GET | `/api/sessions/X/commands` | commands |  |
+| POST | `/api/sessions/X/commands/X` | runCommand |  |
 | GET | `/api/sessions/X/roster` | sessionRoster |  |
 | GET | `/api/sessions/X/stack` | stack |  |
 | POST | `/api/sessions/X/steer` | steer |  |
+| POST | `/api/sessions/X/subagents/X/cancel` | cancelSubagent | agent control, decision 2: a live subagent is cancelled from its own thread |
+| POST | `/api/sessions/X/subagents/X/steer` | steerSubagent | agent control, decision 3: a live subagent is steered through its own composer |
 | GET | `/api/sessions/X/step-diffs` | stepDiffs |  |
 | GET | `/api/status-links` | statusLinks |  |
 | POST | `/api/status-links` | createStatusLink |  |

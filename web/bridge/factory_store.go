@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -19,12 +20,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 const (
 	factoryRequestLimit = 2 << 20
 	factoryImportLimit  = 1 << 20
 	factoryRecordLimit  = 16 << 20
+	// factoryLivePendingLimit is how many distinct items may be coalesced
+	// before the live change sink asks readers to reconcile instead.
+	factoryLivePendingLimit = 256
 )
 
 var (
@@ -127,16 +133,31 @@ type factoryRequestEntry struct {
 // journal under the name the store opens. A request whose record compaction
 // removed answers the item at its current version.
 type FactoryStore struct {
-	mu          sync.Mutex
-	dir         string
-	file        *os.File
-	lock        *os.File
-	lockPath    string
-	items       map[string]FactoryItem
-	requests    map[string]factoryRequestEntry
-	seq         uint64
+	mu       sync.Mutex
+	dir      string
+	file     *os.File
+	lock     *os.File
+	lockPath string
+	items    map[string]FactoryItem
+	requests map[string]factoryRequestEntry
+	seq      uint64
+	// itemSeq is the last sequence that touched each item, so a cursor read
+	// answers which items changed since without re-reading the journal
+	// (factory-manager design D9). It is derived on replay and on every append,
+	// and nothing new is journalled for it.
+	itemSeq map[string]uint64
+	// lastAt is the bridge time of the record at seq, which is the time a
+	// cursor carries beside the sequence.
+	lastAt      time.Time
 	unavailable bool
 	closed      bool
+	// liveWake and livePending carry committed changes to the host's fleet
+	// stream. Both are installed only when a sink attaches; liveDone closes
+	// when the one drain goroutine exits.
+	liveWake    chan struct{}
+	livePending map[string]uint64
+	liveResync  bool
+	liveDone    chan struct{}
 	// size is the journal's length after the last append that was written and
 	// synced, or after replay: the only length the in-memory state describes.
 	size int64
@@ -162,6 +183,71 @@ type FactoryStore struct {
 	// compactFloor overrides the 64 MiB size below which compaction is not
 	// worth it, for a test that cannot write a journal that large.
 	compactFloor int64
+}
+
+// attachLiveSink installs the one live-change sink a store serves. Repeated
+// registration is ignored, so a store never starts a second drain.
+func (s *FactoryStore) attachLiveSink(sink func(any)) {
+	if sink == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.liveWake != nil {
+		return
+	}
+	wake := make(chan struct{}, 1)
+	done := make(chan struct{})
+	s.liveWake = wake
+	s.livePending = make(map[string]uint64)
+	s.liveResync = false
+	s.liveDone = done
+	go s.drainLive(sink, wake, done)
+}
+
+// enqueueLive records one committed change. The caller holds s.mu and has
+// already installed the record and the request index entry.
+func (s *FactoryStore) enqueueLive(id string, version uint64) {
+	if s.liveWake == nil || s.closed || s.liveResync {
+		return
+	}
+	if _, ok := s.livePending[id]; !ok && len(s.livePending) >= factoryLivePendingLimit {
+		s.livePending = make(map[string]uint64)
+		s.liveResync = true
+	} else if previous, ok := s.livePending[id]; !ok || version > previous {
+		s.livePending[id] = version
+	}
+	select {
+	case s.liveWake <- struct{}{}:
+	default:
+	}
+}
+
+// drainLive publishes what the journal committed. It swaps the pending set
+// under the store lock and calls the sink only after unlocking, so a slow
+// reader can never stall a write. Closing the wake channel terminates it.
+func (s *FactoryStore) drainLive(sink func(any), wake <-chan struct{}, done chan struct{}) {
+	defer close(done)
+	for range wake {
+		s.mu.Lock()
+		pending := s.livePending
+		resync := s.liveResync
+		s.livePending = make(map[string]uint64)
+		s.liveResync = false
+		s.mu.Unlock()
+		if resync {
+			sink(contract.FactoryItemDelta{Kind: contract.DeltaFactoryItem, Resync: true})
+			continue
+		}
+		ids := make([]string, 0, len(pending))
+		for id := range pending {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			sink(contract.FactoryItemDelta{Kind: contract.DeltaFactoryItem, ItemID: id, Version: pending[id]})
+		}
+	}
 }
 
 // factoryReplayPhase is how far replay has moved through a compacted journal's
@@ -402,7 +488,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 	if e != nil {
 		return nil, e
 	}
-	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor}
+	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, itemSeq: map[string]uint64{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor}
 	if s.rename == nil {
 		s.rename = os.Rename
 	}
@@ -767,6 +853,10 @@ func (s *FactoryStore) verifyCompacted(path string) error {
 		dir: s.dir, file: f,
 		items:    make(map[string]FactoryItem, len(s.items)),
 		requests: make(map[string]factoryRequestEntry, len(s.requests)),
+		// Replay derives the per-item sequence as it reads, so the scratch store
+		// needs the map the real one keeps: the new journal must report the same
+		// sequence for every item, not only the same items.
+		itemSeq: make(map[string]uint64, len(s.items)),
 	}
 	if _, e := t.replay(); e != nil {
 		return fmt.Errorf("replaying the compacted journal: %w", e)
@@ -979,6 +1069,11 @@ func (s *FactoryStore) replayOrdinary(p factoryPayload, offset, length int64) er
 	}
 	old := s.items[p.ItemID]
 	factoryBoundCheckLogs(&p.Item)
+	// A journal written before ForgeID existed carries only the node id, which
+	// is the forge's own identity for that pull request. It is filled here,
+	// after the record's bytes have been proven canonical, so the item every
+	// reader sees is keyed the same way whether it was written before or after.
+	factoryNormalizeForgeIDs(&p.Item)
 	if p.Item.Version != old.Version+1 || validateFactoryItem(p.Item) != nil {
 		return ErrFactoryCorrupt
 	}
@@ -986,6 +1081,8 @@ func (s *FactoryStore) replayOrdinary(p factoryPayload, offset, length int64) er
 	// The request's own record stays where it is; the index keeps only where.
 	s.requests[p.RequestID] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: offset, Length: length}
 	s.seq = p.Sequence
+	s.itemSeq[p.ItemID] = p.Sequence
+	s.lastAt = p.Item.UpdatedAt
 	s.records++
 	if s.live != nil {
 		s.live[p.ItemID] = length
@@ -1010,6 +1107,7 @@ func (s *FactoryStore) replayCompacted(p factoryPayload, length int64) error {
 		// The base names the sequence the old file reached; the ordinary
 		// records that follow continue one above it.
 		s.seq = p.Sequence
+		s.lastAt = p.Base.WrittenAt
 		s.phase = factoryPhaseSnapshots
 	case factoryKindSnapshot:
 		if s.phase != factoryPhaseSnapshots || p.Base != nil || p.Index != nil ||
@@ -1025,6 +1123,11 @@ func (s *FactoryStore) replayCompacted(p factoryPayload, length int64) error {
 			return ErrFactoryCorrupt
 		}
 		s.items[p.ItemID] = p.Item
+		// A snapshot carries no sequence of its own: compaction wrote it at the
+		// sequence the old file had reached, so that is the last sequence known
+		// to have touched the item. A cursor from before it reports the item
+		// again, which over-reports rather than loses a change.
+		s.itemSeq[p.ItemID] = s.seq
 		if s.live != nil {
 			s.live[p.ItemID] = length
 		}
@@ -1084,6 +1187,10 @@ func (s *FactoryStore) readRecordAt(offset, length int64) (factoryPayload, error
 	if e != nil || !bytes.Equal(canonical, r.Payload) || p.Format != 1 || p.RequestID == "" || p.ItemID != p.Item.ID || p.ItemID == "" {
 		return factoryPayload{}, ErrFactoryCorrupt
 	}
+	// Filled after the bytes are proven canonical, exactly as replay does, so a
+	// record answered by offset carries the same identities it would have if
+	// the journal had been replayed in sequence.
+	factoryNormalizeForgeIDs(&p.Item)
 	return p, nil
 }
 
@@ -1116,6 +1223,9 @@ func (s *FactoryStore) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.liveWake != nil {
+		close(s.liveWake)
+	}
 	var e error
 	if s.file != nil {
 		e = s.file.Close()
@@ -1172,6 +1282,73 @@ func (s *FactoryStore) List() []FactoryItem {
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
 	return out
+}
+
+// ChangedSince answers the items whose last write is above seq, in the order the
+// journal recorded them, together with the sequence and bridge time a caller's
+// next cursor is made of (factory-manager design D9).
+//
+// The order is the journal's append order, not a sort over the items: "what
+// changed, oldest first" is the order a person reads a catch-up in, and it is
+// the only order the sequence itself can justify.
+func (s *FactoryStore) ChangedSince(seq uint64) ([]FactoryItem, uint64, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]FactoryItem, 0, len(s.items))
+	for id, i := range s.items {
+		if at := s.itemSeq[id]; at > seq {
+			out = append(out, factoryCopy(i))
+		}
+	}
+	sort.Slice(out, func(a, b int) bool {
+		if as, bs := s.itemSeq[out[a].ID], s.itemSeq[out[b].ID]; as != bs {
+			return as < bs
+		}
+		return out[a].ID < out[b].ID
+	})
+	return out, s.seq, s.lastAt
+}
+
+// factoryCursor is what a changes cursor carries: the sequence the reader has
+// seen up to, and the bridge time of the record at it. It is encoded rather than
+// served as fields so a client cannot read a meaning into it, and one written
+// before a restart still resumes (factory-manager design D9).
+type factoryCursor struct {
+	Seq uint64    `json:"seq"`
+	At  time.Time `json:"at"`
+}
+
+// factoryCursorEncode is the opaque cursor a changes answer carries.
+func factoryCursorEncode(seq uint64, at time.Time) string {
+	if seq == 0 {
+		return ""
+	}
+	raw, e := json.Marshal(factoryCursor{Seq: seq, At: at.UTC()})
+	if e != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// factoryCursorDecode reads a cursor back. A cursor the store did not write —
+// malformed, or from another bridge — is an input error, not a miss: a caller
+// that sent one meant to resume from it.
+func factoryCursorDecode(cursor string) (uint64, time.Time, error) {
+	if strings.TrimSpace(cursor) == "" {
+		return 0, time.Time{}, nil
+	}
+	raw, e := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
+	if e != nil {
+		return 0, time.Time{}, fmt.Errorf("%w: the cursor is not one this bridge wrote", errFactoryInput)
+	}
+	var c factoryCursor
+	if e := json.Unmarshal(raw, &c); e != nil {
+		return 0, time.Time{}, fmt.Errorf("%w: the cursor is not one this bridge wrote", errFactoryInput)
+	}
+	if c.Seq == 0 {
+		return 0, time.Time{}, fmt.Errorf("%w: the cursor names no sequence", errFactoryInput)
+	}
+	return c.Seq, c.At, nil
 }
 
 // factoryHostSettingsFile holds a host's factory settings beside the journal.
@@ -1389,12 +1566,23 @@ func factoryNormalize(r *FactoryCreate) error {
 			return factoryInputRefusal("config.expectedChecks", "invalid check identity")
 		}
 	}
+	if err := factoryValidatePrePushCheck(c.PrePushCheck); err != nil {
+		return err
+	}
 	// The edges are normalized here, where a draft is made, so a sorted and
 	// de-duplicated list is what the journal stores. Whether an edge may exist
 	// at all is a question about the journal's other items, which only the
 	// store can answer under its own lock: factoryCheckEdges does that.
 	r.Needs = factoryEdges(r.Needs)
 	r.NotAlongside = factoryEdges(r.NotAlongside)
+	// The priority is stored sparsely, so an item authored at normal keeps the
+	// bytes of one written before priorities existed: "" is normal, and an
+	// unknown tier is refused by name rather than coerced to a neighbour.
+	priority, _, e := factoryNormalizePriority(r.Priority)
+	if e != nil {
+		return factoryInputRefusal("priority", e.Error())
+	}
+	r.Priority = priority
 	return nil
 }
 
@@ -1430,12 +1618,21 @@ func validateFactoryItem(i FactoryItem) error {
 	if e := factoryNormalize(&r); e != nil {
 		return e
 	}
+	// The item's own priority is validated but never rewritten here: a journal
+	// that holds a tier outside the vocabulary is corrupt, so it is refused
+	// rather than silently read as normal when the queue schedules it.
+	if _, _, e := factoryNormalizePriority(i.Priority); e != nil {
+		return fmt.Errorf("invalid priority")
+	}
 	unsettled := 0
 	for _, e := range i.Effects {
 		switch e.Status {
 		case "prepared", "dispatched", "uncertain":
 			unsettled++
-		case "completed":
+		case "completed", "yielded":
+			// A yielded step is settled without being completed or failed: the
+			// operator paused it for a daemon update and it resumes in the same
+			// round (fast restart 5, R5 decision 4).
 		default:
 			return fmt.Errorf("invalid effect status")
 		}
@@ -1588,11 +1785,12 @@ func validateFactoryCompletion(i FactoryItem) error {
 		// A step names the reviewed pull request a merge is sent for, so a
 		// step without that identity — or with a strategy no forge applies —
 		// is corrupt rather than merely unfamiliar: no surface could render it
-		// and no batch could drive it.
-		if strings.TrimSpace(s.RepoID) == "" || s.Number <= 0 || strings.TrimSpace(s.NodeID) == "" || strings.TrimSpace(s.HeadSHA) == "" || strings.TrimSpace(s.BaseRef) == "" {
+		// and no batch could drive it. The identity is the forge's own id, and
+		// a step journalled before ForgeID existed carries it as the node id.
+		if id := factoryMergeStepID(s); strings.TrimSpace(s.RepoID) == "" || s.Number <= 0 || id == "" || strings.TrimSpace(s.HeadSHA) == "" || strings.TrimSpace(s.BaseRef) == "" {
 			return fmt.Errorf("invalid merge step identity")
 		}
-		key := s.RepoID + "\x00" + s.NodeID
+		key := s.RepoID + "\x00" + factoryMergeStepID(s)
 		if seenSteps[key] {
 			return fmt.Errorf("duplicate merge step")
 		}
@@ -1640,10 +1838,10 @@ func validateFactoryPRLinks(links []FactoryPRLink) error {
 		if l.Origin != "" && !factoryLinkOrigins[l.Origin] {
 			return fmt.Errorf("invalid pr link origin")
 		}
-		if strings.TrimSpace(l.RepoID) == "" || strings.TrimSpace(l.PR.NodeID) == "" || l.PR.Number <= 0 || l.ObservedAt.IsZero() {
+		if strings.TrimSpace(l.RepoID) == "" || factoryForgeID(l.PR) == "" || l.PR.Number <= 0 || l.ObservedAt.IsZero() {
 			return fmt.Errorf("invalid pr link identity")
 		}
-		key := l.RepoID + "\x00" + l.PR.NodeID
+		key := l.RepoID + "\x00" + factoryForgeID(l.PR)
 		if seen[key] {
 			return fmt.Errorf("duplicate pr link identity")
 		}
@@ -1817,6 +2015,13 @@ func (s *FactoryStore) CreateResolved(req, resolved FactoryCreate, now time.Time
 	return s.createResolved(req, resolved, nil, now)
 }
 
+// CreateResolvedFrom stores a draft journalled under the actor its request was
+// attributed to (who-did-what D3). The actor is attribution only: the replay
+// identity is still req, so a retry of the same request answers the same item.
+func (s *FactoryStore) CreateResolvedFrom(req, resolved FactoryCreate, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
+	return s.createResolved(req, resolved, p, now)
+}
+
 // CreateAuthorized stores a handoff an authenticated MCP client proposed,
 // journaling its provenance in the same append that creates the item: there is
 // no second audit write that could succeed behind a failed create, or fail
@@ -1855,15 +2060,83 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 	if _, e = rand.Read(idBytes); e != nil {
 		return FactoryItem{}, e
 	}
-	id := hex.EncodeToString(idBytes)
+	return s.appendDraft(req, resolved, hex.EncodeToString(idBytes), hash, p, now)
+}
+
+// CreateHandOver stores the draft a delivery hand_over starts from one item's
+// work, under the id and the request identity the item's close already named
+// (factoryHandOverID, factoryHandOverRequestID). The caller holds the candidate
+// the closed item yields, which is the same on every attempt, so the hash the
+// request index binds the request to is too: a repeat of the command after a
+// failure between the close and this create replays the draft the first
+// landing made, and lands no second one.
+//
+// The id is the store's own shape, but it is derived rather than drawn, so the
+// draft is refused — never overwritten — if an item already holds it without
+// the request that made it.
+func (s *FactoryStore) CreateHandOver(req FactoryCreate, id, requestID string, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused() {
+		return FactoryItem{}, ErrFactoryUnavailable
+	}
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(requestID) == "" {
+		return FactoryItem{}, fmt.Errorf("%w: a handed-over draft needs the id and the request its close named", ErrFactoryConflict)
+	}
+	// The request identity travels in the record, as an operator's does, so
+	// the bytes the hash is taken over are the bytes the journal holds.
+	req.RequestID = requestID
+	raw, e := json.Marshal(req)
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	canonical, e := factoryCanonical(raw)
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	hash := factoryDigest(append([]byte("create:"), canonical...))
+	if i, ok, e := s.replayRequest(requestID, "", hash); ok {
+		return i, e
+	}
+	if _, taken := s.items[id]; taken {
+		return FactoryItem{}, fmt.Errorf("%w: draft %s already exists, so the hand-over cannot land it again", ErrFactoryConflict, id)
+	}
+	if e = factoryNormalize(&req); e != nil {
+		return FactoryItem{}, e
+	}
+	return s.appendDraft(req, req, id, hash, p, now)
+}
+
+// appendDraft journals one new draft under id, in the shape every create
+// gives an item. The caller holds the store's lock, has normalized resolved
+// and has already settled replay for request against hash, which is what the
+// request index binds the request to.
+func (s *FactoryStore) appendDraft(req, resolved FactoryCreate, id, hash string, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
 	now = now.UTC()
-	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: resolved, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
+	// The journal keeps the request-only source fields out of the draft: what a
+	// draft holds is the text they named and the record of where it came from.
+	draft := factoryStoredDraft(resolved)
+	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draft, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
+	// The drafted tier is copied onto the item: the draft is what the authoring
+	// surface edits, the item is what the scheduler reads, and the two are one
+	// value reported twice.
+	i.Priority = resolved.Priority
+	// A create that names a submission joins it as its last member: the ref is
+	// taken under this lock, so no other write can slip between the position this
+	// draft is given and the member it follows (spec 4 D5).
+	if submissionID := strings.TrimSpace(resolved.SubmissionID); submissionID != "" {
+		ref, e := s.factorySubmissionJoin(submissionID, resolved.Config.ProjectRoot)
+		if e != nil {
+			return FactoryItem{}, e
+		}
+		i.Submission = ref
+	}
 	// A draft's edges are checked against the journal under the lock that
 	// admits it, so a create cannot name an item that does not exist, one in
 	// another repository, or one that would close a cycle — and it copies them
 	// onto the item, which is what the scheduler reads.
 	view, _ := s.factoryViews()
-	if e = factoryCheckEdges(view, i, resolved.Needs, resolved.NotAlongside); e != nil {
+	if e := factoryCheckEdges(view, i, resolved.Needs, resolved.NotAlongside); e != nil {
 		return FactoryItem{}, e
 	}
 	i.Needs, i.NotAlongside = factoryEdges(resolved.Needs), factoryEdges(resolved.NotAlongside)
@@ -2013,8 +2286,9 @@ func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, comm
 }
 
 // factoryReplaceIdentity is the journal's replay identity for a draft
-// replacement: the version it was made against, the whole normalized
-// candidate and the authority it was admitted under.
+// replacement: the version it was made against, the request as the client sent
+// it — sources and all, before they were read and before the candidate was
+// normalised — and the authority it was admitted under.
 type factoryReplaceIdentity struct {
 	Kind      string        `json:"kind"`
 	Version   uint64        `json:"expectedVersion"`
@@ -2034,24 +2308,59 @@ type factoryReplaceIdentity struct {
 // every earlier event, approval, grant, round, effect and every immutable
 // identity field is carried over untouched, and the replacement's attribution
 // is part of the same append.
-func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64, candidate FactoryCreate, p factoryPrincipal, now time.Time) (FactoryItem, error) {
-	c := candidate
-	// The candidate names the journal's request identity, so two clients that
+//
+// req is the request as the client sent it and resolved is the same request
+// with its sources read and its configuration resolved. The identity is hashed
+// over req, exactly as a create's is: a replacement that named a source is
+// replayed by what it sent, so a repeat after the branch moved is answered with
+// the item the first call made instead of a conflict (spec 4 D3).
+//
+// submission is the submission the replacement moves the draft to: nil leaves
+// the ref where it is, "" takes the draft out of its submission, and an id moves
+// it to that submission's next position (spec 4 D5). It is a request option
+// outside the hashed identity, so a repeat of one request id is answered by the
+// item the first call made whether or not it names a submission.
+func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64, req, resolved FactoryCreate, submission *string, p factoryPrincipal, now time.Time) (FactoryItem, error) {
+	// The request names the journal's request identity, so two clients that
 	// sent one request ID are two operations, and the version the caller read
 	// is part of what is hashed.
+	sent := req
+	sent.RequestID = requestID
+	// A create's submission id is part of its request and its identity; a
+	// replacement's is a request option, so it is kept out of the bytes the
+	// hash is taken over (decision 4).
+	sent.SubmissionID = ""
+	c := resolved
 	c.RequestID = requestID
-	if e := factoryNormalize(&c); e != nil {
-		return FactoryItem{}, e
-	}
+	c.SubmissionID = ""
+	// The identity is hashed before the candidate is normalised, exactly as a
+	// create's is: a request that already committed is answered by what it sent,
+	// so a retry is replayed without the text a source would have to be read
+	// again for (spec 4 D3).
 	command, e := json.Marshal(factoryReplaceIdentity{
-		Kind: "replace", Version: expectedVersion, Candidate: c,
+		Kind: "replace", Version: expectedVersion, Candidate: sent,
 		ClientID: p.ClientID, ProjectID: p.ProjectID, Action: p.Action, Authority: p.Authority,
 	})
 	if e != nil {
 		return FactoryItem{}, e
 	}
 	return s.UpdateWithView(id, requestID, expectedVersion, command, func(i *FactoryItem, view factoryItemView, _ factoryItems) error {
+		// The candidate is normalised here, inside the append that writes it and
+		// never on a replay, so a repeat whose request named a source does not
+		// need that source's text at all.
+		if e := factoryNormalize(&c); e != nil {
+			return e
+		}
+		// The request-only source fields stay out of the journal, exactly as a
+		// create's do: the replacement stores the text and the record of where
+		// it came from.
+		draft := factoryStoredDraft(c)
+		// Only a draft moves between submissions, and the refusal says so: an
+		// approved item stays where it was approved (decision 4).
 		if i.State != "draft" {
+			if submission != nil {
+				return fmt.Errorf("%w: only a draft can move between submissions", ErrFactoryConflict)
+			}
 			return fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, i.State)
 		}
 		// What the work item is about, and which project and repository it
@@ -2065,25 +2374,91 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		if e := factoryCheckEdges(view, *i, c.Needs, c.NotAlongside); e != nil {
 			return e
 		}
+		// The submission ref moves in the same append as the content, so a draft
+		// never reads with one and not the other. An id this project does not
+		// hold is refused as not found, as an append to it would be.
+		if submission != nil {
+			if strings.TrimSpace(*submission) == "" {
+				i.Submission = nil
+			} else {
+				ref, e := s.factorySubmissionJoin(strings.TrimSpace(*submission), i.ProjectRoot)
+				if e != nil {
+					return e
+				}
+				i.Submission = ref
+			}
+		}
 		// The item's title and its draft's title are one field reported
 		// twice, so a replacement moves both: a stale Draft.Title would be
 		// projected beside the new title and read as a contradiction.
-		i.Title = c.Title
-		i.Draft.Title = c.Title
-		i.Draft.Plan = c.Plan
-		i.Draft.Spec = c.Spec
-		i.Draft.Config = c.Config
-		i.Draft.Needs = factoryEdges(c.Needs)
-		i.Draft.NotAlongside = factoryEdges(c.NotAlongside)
-		i.Needs, i.NotAlongside = factoryEdges(c.Needs), factoryEdges(c.NotAlongside)
+		i.Title = draft.Title
+		i.Draft.Title = draft.Title
+		i.Draft.Plan = draft.Plan
+		i.Draft.Spec = draft.Spec
+		// The record of where the text came from moves with the text: a
+		// replacement that read nothing carries none, so a stale record can
+		// never sit beside text it does not describe.
+		i.Draft.PlanFrom = draft.PlanFrom
+		i.Draft.SpecFrom = draft.SpecFrom
+		i.Draft.Config = draft.Config
+		i.Draft.Needs = factoryEdges(draft.Needs)
+		i.Draft.NotAlongside = factoryEdges(draft.NotAlongside)
+		// The priority is one value reported twice, like the title: a
+		// replacement states the draft's tier, so the item carries it too and a
+		// stale Draft.Priority can never sit beside the item's own.
+		i.Draft.Priority = draft.Priority
+		i.Priority = draft.Priority
+		i.Needs, i.NotAlongside = factoryEdges(draft.Needs), factoryEdges(draft.NotAlongside)
 		i.History = append(i.History, p.event("replace", "draft replaced", "", now))
 		return nil
 	}, now)
 }
+
+// RefreshDraftSources writes the text a draft's recorded sources now hold
+// (factory-authoring 4 D2). refreshed is the draft the reads produced: the same
+// item with the plan and the spec replaced where their files moved, and the
+// record of where each came from moved with them.
+//
+// The identity is the refresh itself — the item, the version the caller read and
+// nothing else — and not the text the files hold. A retry after a branch moved
+// again therefore replays the append the first call made, instead of writing a
+// second replacement the caller never saw (spec 4 D3). The text that was read is
+// not part of what the request said, so it cannot be part of what identifies it.
+func (s *FactoryStore) RefreshDraftSources(id, requestID string, expectedVersion uint64, refreshed FactoryCreate, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
+	c := refreshed
+	c.RequestID = requestID
+	command, e := json.Marshal(struct {
+		Kind    string
+		Version uint64
+	}{Kind: "sources_refresh", Version: expectedVersion})
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	return s.UpdateWithView(id, requestID, expectedVersion, command, func(i *FactoryItem, _ factoryItemView, _ factoryItems) error {
+		// The request-only source fields stay out of the journal, exactly as a
+		// create's and a replacement's do.
+		draft := factoryStoredDraft(c)
+		if i.State != "draft" {
+			return fmt.Errorf("%w: the item is %s, and only a draft can be refreshed", ErrFactoryConflict, i.State)
+		}
+		// Only the text and the record of where it came from move: a refresh
+		// reads the files the draft already names and changes nothing else
+		// about it, so its title, configuration and edges stay as they were.
+		i.Draft.Plan = draft.Plan
+		i.Draft.Spec = draft.Spec
+		i.Draft.PlanFrom = draft.PlanFrom
+		i.Draft.SpecFrom = draft.SpecFrom
+		i.History = append(i.History, p.event("sources", "sources refreshed", "", now))
+		return nil
+	}, now)
+}
+
 func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem, error) {
 	// The journal holds exactly what the store will hold: a log bounded here
-	// is the same after the copy below, so replay never meets one it refuses.
+	// is the same after the copy below, so replay never meets one it refuses,
+	// and a forge identity filled here is the one replay reads back.
 	factoryBoundCheckLogs(&i)
+	factoryNormalizeForgeIDs(&i)
 	p := factoryPayload{Format: factoryFormatOrdinary, Sequence: s.seq + 1, RequestID: request, ItemID: i.ID, CommandHash: hash, Item: i}
 	line, e := factoryEncodeRecord(p)
 	if e != nil {
@@ -2107,7 +2482,12 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	s.size += int64(len(line))
 	s.records++
 	s.seq = p.Sequence
+	// The sequence and the bridge time a cursor is made of are the record's own:
+	// append order is the only order a cursor can name.
+	s.itemSeq[i.ID] = p.Sequence
+	s.lastAt = i.UpdatedAt
 	s.items[i.ID] = factoryCopy(i)
 	s.requests[request] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: at, Length: int64(len(line))}
+	s.enqueueLive(i.ID, i.Version)
 	return factoryCopy(i), nil
 }

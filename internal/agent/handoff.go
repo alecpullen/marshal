@@ -29,12 +29,15 @@ func (r *Runner) summarizeAndContinue(ctx context.Context, p provider.Provider, 
 		return nil, errEmptyHandoffSummary
 	}
 
-	r.contextPackMsgIndex = -1
+	r.resetContextPackWire()
 	r.emittedSkills = nil
 	r.State.ResetAllSkillBodyAges()
 	r.pinPromptAccess()
 	fresh := []schema.ChatMessage{r.systemPromptMessage()}
 	fresh = r.setContextPackMessage(fresh, r.State.ContextPack())
+	// The rebuilt window replaces the prefix the provider had cached, so it is
+	// frozen — including its absence of a pack message — from this point on.
+	r.freezeContextPackMessage()
 	fresh = r.appendSkillBodies(fresh)
 	markCacheAnchor(fresh)
 	fresh = append(fresh,
@@ -42,6 +45,13 @@ func (r *Runner) summarizeAndContinue(ctx context.Context, p provider.Provider, 
 		schema.ChatMessage{Role: schema.RoleAssistant, Content: "Progress summary (earlier transcript was compacted to fit the context budget):\n\n" + summary},
 		schema.ChatMessage{Role: schema.RoleUser, Content: continueInstruction(r.hasTool("transcript_read"))},
 	)
+	// The rebuilt slice REPLACES the wire the archival cursor indexes into, so
+	// a cursor left over from the discarded window sits past the end of the new
+	// one and the rest of the turn goes unarchived. Restart at the beginning of
+	// the window that is now live.
+	if r.Rollover != nil {
+		r.Rollover.Cursor = 0
+	}
 
 	r.State.AddMessage(session.RoleSystem, "Context compacted mid-turn; continuing from a progress summary.", session.ContentTypePlain)
 	return fresh, nil

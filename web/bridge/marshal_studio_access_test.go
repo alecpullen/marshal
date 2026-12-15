@@ -135,8 +135,9 @@ func TestMarshalStudioAccessInheritanceAndReset(t *testing.T) {
 	fx := newStudioAccessFixture(t)
 	fx.agent("a1", "s1", fx.rootA, "")
 
-	// Nothing stored: the read-only default, and the project's absent layer
-	// still carries a version, so the first write is conditional on it.
+	// Nothing stored: the default lets a session read and create drafts, and
+	// the project's absent layer still carries a version, so the first write is
+	// conditional on it.
 	view := fx.get("?sessionId=s1")
 	if view.State != marshalStateConnected || view.ProjectID != fx.projectA {
 		t.Fatalf("view = %+v", view)
@@ -144,8 +145,8 @@ func TestMarshalStudioAccessInheritanceAndReset(t *testing.T) {
 	if view.Default.Version == "" || view.Override != nil {
 		t.Fatalf("nothing stored yet: default %+v override %+v", view.Default, view.Override)
 	}
-	if !boolValue(view.Effective.Read) || boolValue(view.Effective.CreateDraft) || boolValue(view.Effective.EditDraft) {
-		t.Fatalf("the effective default is not read-only: %+v", view.Effective)
+	if !boolValue(view.Effective.Read) || !boolValue(view.Effective.CreateDraft) || boolValue(view.Effective.EditDraft) {
+		t.Fatalf("the effective default is not read plus draft creation: %+v", view.Effective)
 	}
 
 	editing := true
@@ -181,7 +182,7 @@ func TestMarshalStudioAccessInheritanceAndReset(t *testing.T) {
 	}
 
 	// The same is true of the project level: resetting it returns the session
-	// to the read-only default, and the version still moves.
+	// to the built-in default, and the version still moves.
 	before := view.Default.Version
 	view.Default = fx.get("?projectId=" + fx.projectA).Default
 	code, reset := fx.put("/api/marshal/access/default", map[string]any{
@@ -190,8 +191,8 @@ func TestMarshalStudioAccessInheritanceAndReset(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("reset default: status %d", code)
 	}
-	if boolValue(reset.Effective.CreateDraft) || boolValue(reset.Effective.EditDraft) {
-		t.Fatalf("the default reset kept a grant: %+v", reset.Effective)
+	if !boolValue(reset.Effective.CreateDraft) || boolValue(reset.Effective.EditDraft) {
+		t.Fatalf("the default reset did not return to the built-in default: %+v", reset.Effective)
 	}
 }
 
@@ -252,9 +253,9 @@ func TestMarshalStudioAccessDisabledRead(t *testing.T) {
 	}
 	// The denial is one field, not a lock: a layer replaces only the fields it
 	// carries, so the same view still reports the mutations as denied by the
-	// read-only default beneath it.
-	if boolValue(view.Effective.CreateDraft) || boolValue(view.Effective.EditDraft) {
-		t.Fatalf("a read denial granted a mutation: %+v", view.Effective)
+	// built-in default beneath it.
+	if boolValue(view.Effective.EditDraft) || boolValue(view.Effective.AnswerQuestion) {
+		t.Fatalf("a read denial granted a mutation beyond the default: %+v", view.Effective)
 	}
 
 	// An override may re-grant read for one session: the layers replace what

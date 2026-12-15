@@ -2352,6 +2352,22 @@ func scheduleWaitingOnCI(dst *FactoryItem) {
 	}
 }
 
+// scheduleReviewWaitingOnCI is a started item whose reviewer has reported and
+// whose checks are still running: the item waits for them and holds no lane
+// while it does (design C3, decision 2).
+func scheduleReviewWaitingOnCI(dst *FactoryItem) {
+	scheduleWaitingOnCI(dst)
+	spawn := "reviewer-spawn-" + dst.ID
+	reviewer := FactoryWorker{AgentID: "reviewer-" + dst.ID, SessionID: "reviewer-session-" + dst.ID, Role: "reviewer", SpawnEffectID: spawn, Parked: true}
+	dst.Workers = append(dst.Workers, reviewer)
+	dst.Rounds[0].Review = &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head", Findings: []ReviewFinding{}}
+	dst.Effects = append(dst.Effects,
+		FactoryEffect{ID: spawn, Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: spawn, Confirmed: true, Worker: &reviewer}},
+		FactoryEffect{ID: "review-" + dst.ID, Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1},
+		FactoryEffect{ID: "review-park-" + dst.ID, Kind: "park", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1, Worker: &reviewer},
+	)
+}
+
 // scheduleParkedImplementer is a started item whose readiness could not be
 // confirmed, so its next step is a repair that resumes the parked implementer:
 // an effect that needs a lane of its own.
@@ -2574,6 +2590,11 @@ func TestFactoryNotAlongsideFromEitherSide(t *testing.T) {
 	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
 	clock := &scheduleClock{at: now}
 	c := NewFactoryController(s, f, clock.now)
+	// Four lanes take eight agent slots: a lane may hold an item's implementer
+	// and its reviewer at once (factoryMaxWorkersPerItem), so a host that runs
+	// four lanes has the slots for eight workers. The gate under test is the
+	// not-alongside edge, never the lane count.
+	c.SetSlotLimit(8)
 	// The partner holds a lane through its live worker, and its own effect is
 	// in flight, so nothing else is derived for it in these ticks.
 	runner := scheduleFixture(t, c, s, "runner", clock.at, scheduleUncertain)

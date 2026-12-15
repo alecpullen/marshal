@@ -251,4 +251,188 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 36));
   });
+
+  testWidgets('deleting an environment confirms, then removes it', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/workspaces': Response(
+        status: 200,
+        body: jsonEncode([
+          {
+            'source': 'studio',
+            'name': 'go-service',
+            'published': 3,
+            'usage': 0,
+          },
+        ]),
+      ),
+      'GET /api/workspaces/go-service': Response(
+        status: 200,
+        body: jsonEncode({
+          'source': '[workspace]\n',
+          'version': 0,
+          'doc': {
+            'workspace': {'name': 'go-service', 'base': 'ubuntu:24.04'},
+            'packages': {},
+            'network': {},
+            'resources': {},
+            'policy': {},
+            'setup': {},
+          },
+          'sections': [],
+          'diagnostics': [],
+          'meta': {
+            'name': 'go-service',
+            'ownerId': 'owner-1',
+            'createdAt': '2026-11-16T09:00:00Z',
+            'published': 3,
+            'pool': 0,
+            'versions': [],
+          },
+        }),
+      ),
+      'DELETE /api/workspaces/go-service': const Response(
+        status: 204,
+        body: '',
+      ),
+    });
+    final model = EnvironmentsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(tester, EnvironmentsSection(model: model));
+    await tester.tap(find.text('go-service'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete…'));
+    await tester.pumpAndSettle();
+
+    // Nothing is deleted until the confirmation is answered.
+    expect(
+      transport.requests.where((request) => request.method == 'DELETE'),
+      isEmpty,
+    );
+    expect(
+      find.textContaining('refuses this while an agent uses it'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Delete it'));
+    await tester.pumpAndSettle();
+
+    expect(
+      transport.requests.where(
+        (request) =>
+            request.method == 'DELETE' &&
+            request.path == '/api/workspaces/go-service',
+      ),
+      hasLength(1),
+    );
+    expect(model.items, isEmpty);
+  });
+
+  testWidgets('an environment in use says so in the bridge’s words', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/workspaces': Response(
+        status: 200,
+        body: jsonEncode([
+          {
+            'source': 'studio',
+            'name': 'go-service',
+            'published': 3,
+            'usage': 2,
+          },
+        ]),
+      ),
+      'GET /api/workspaces/go-service': Response(
+        status: 200,
+        body: jsonEncode({
+          'source': '[workspace]\n',
+          'version': 0,
+          'doc': {
+            'workspace': {'name': 'go-service', 'base': 'ubuntu:24.04'},
+            'packages': {},
+            'network': {},
+            'resources': {},
+            'policy': {},
+            'setup': {},
+          },
+          'sections': [],
+          'diagnostics': [],
+          'meta': {
+            'name': 'go-service',
+            'ownerId': 'owner-1',
+            'createdAt': '2026-11-16T09:00:00Z',
+            'published': 3,
+            'pool': 0,
+            'versions': [],
+          },
+        }),
+      ),
+      'DELETE /api/workspaces/go-service': const Response(
+        status: 409,
+        body: '{"error":"go-service is used by 2 agents"}',
+      ),
+    });
+    final model = EnvironmentsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(tester, EnvironmentsSection(model: model));
+    await tester.tap(find.text('go-service'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete it'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('go-service is used by 2 agents'),
+      findsOneWidget,
+    );
+    // The row stays: the bridge did not delete anything.
+    expect(model.items, hasLength(1));
+  });
+
+  testWidgets('the builds list opens when the shell draws a designer', (
+    tester,
+  ) async {
+    // The shell always supplies a designer (app/lib/main.dart), so the
+    // builds list must not depend on its absence: the designer's Build and
+    // Publish are actions, and it draws no list of versions itself.
+    final model = EnvironmentsModel.fixture(
+      items: const [item],
+      loaded: const {'go-service': loaded},
+    );
+    addTearDown(model.dispose);
+
+    await pump(
+      tester,
+      EnvironmentsSection(
+        model: model,
+        designer: (row) => Text('The designer for ${row.name}'),
+      ),
+    );
+
+    await tester.tap(find.text('go-service'));
+    await tester.pumpAndSettle();
+
+    final designer = find.text('The designer for go-service');
+    final builds = find.text('Builds');
+    expect(designer, findsOneWidget);
+    expect(builds, findsOneWidget);
+    // Below the designer, beside the facts it is part of.
+    expect(
+      tester.getTopLeft(builds).dy,
+      greaterThan(tester.getTopLeft(designer).dy),
+    );
+
+    // And it opens the list: a button drawn but wired to nothing would pass
+    // every assertion above.
+    await tester.tap(builds);
+    await tester.pumpAndSettle();
+    expect(find.text('Builds of go-service'), findsOneWidget);
+  });
 }

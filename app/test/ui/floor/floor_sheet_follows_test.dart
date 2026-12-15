@@ -2,21 +2,20 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
-import 'package:marshal_app/src/model/dag_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
-import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
+import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
+import '../../support/floor_list.dart';
 import '../../support/kit.dart';
 
-/// The inspector Sheet a phone opens from an order card follows the floor: it
-/// reads its order by id from the model the screen holds now, so what happens
-/// to the order after the person opened it shows in the sheet they are
-/// looking at.
+/// The item sheet a phone opens from a row follows the floor: it reads its
+/// order by id from the model the screen holds now, so what happens to the
+/// order after the person opened it shows in the sheet they are looking at.
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
@@ -56,7 +55,7 @@ void main() {
   Future<ValueNotifier<FloorModel>> pumpFloor(
     WidgetTester tester,
     FloorModel first, {
-    Widget Function(FloorOrderSummary, FloorDagNode)? inspectorBuilder,
+    FloorItemWidgetBuilder? itemBuilder,
   }) async {
     final model = ValueNotifier(first);
     addTearDown(model.dispose);
@@ -67,9 +66,12 @@ void main() {
         builder: (context, floor, _) => FloorScreen(
           model: floor,
           now: now,
+          groups: floorGroupsOf(floor, now),
+          // Queued folds by default (D10); these tests open a queued item.
+          foldOverrides: const {'queued': false, 'merged': false},
           onSelectOrder: (_, _) {},
           onAttachTui: (_) {},
-          inspectorBuilder: inspectorBuilder,
+          itemBuilder: itemBuilder ?? floorItemBuilder(now: now),
         ),
       ),
       width: 390,
@@ -79,12 +81,9 @@ void main() {
   }
 
   Future<void> openSheet(WidgetTester tester) async {
-    final card = find.descendant(
-      of: find.byType(OrderCard),
-      matching: find.text('Ship worker rack slots'),
-    );
-    await tester.scrollUntilVisible(card, 200);
-    await tester.tap(card);
+    final row = find.text('Ship worker rack slots').first;
+    await tester.scrollUntilVisible(row, 200);
+    await tester.tap(row);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(Sheet), findsOneWidget);
@@ -198,26 +197,45 @@ void main() {
   });
 
   testWidgets('an ask pressed in the sheet is pending, then answered or '
-      'refused as in the docked inspector', (tester) async {
+      'refused as on the item page', (tester) async {
     final finish = Completer<void>();
     var conflict = '';
-    Widget inspector(FloorOrderSummary order, FloorDagNode node) =>
-        FloorInspector(
-          order: order,
-          node: node,
-          now: now,
-          itemView: WorkItemView.of(order.host, order.item),
-          conflict: conflict.isEmpty ? null : conflict,
-          onComplete: () => finish.future,
-        );
     final model = await pumpFloor(
       tester,
       floorOf(ready()),
-      inspectorBuilder: inspector,
+      itemBuilder:
+          (
+            order, {
+            required status,
+            required pinned,
+            required twoColumns,
+            required scrollToAsk,
+            required showTitle,
+            required onOpenItem,
+            onTogglePin,
+            onClose,
+          }) => FloorItemView(
+            order: order,
+            status: status,
+            now: now,
+            pinned: pinned,
+            twoColumns: twoColumns,
+            scrollToAsk: scrollToAsk,
+            showTitle: showTitle,
+            itemView: WorkItemView.of(order.host, order.item),
+            conflict: conflict.isEmpty ? null : conflict,
+            onComplete: () => finish.future,
+          ),
     );
     await openSheet(tester);
 
-    await tester.tap(find.widgetWithText(Btn, 'Complete'));
+    // The list's own Ready to merge row carries a button of the same name, so
+    // the ask pressed is the sheet's.
+    final complete = find.descendant(
+      of: find.byType(Sheet),
+      matching: find.widgetWithText(Btn, 'Complete'),
+    );
+    await tester.tap(complete);
     await tester.pump();
     expect(find.text('Sending…'), findsOneWidget);
 
@@ -234,7 +252,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.widgetWithText(Btn, 'Complete'), findsOneWidget);
+    expect(complete, findsOneWidget);
     finish.complete();
     await tester.pump();
   });

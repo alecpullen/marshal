@@ -220,10 +220,9 @@ type Repo struct {
 	Branch  string `json:"branch,omitempty"`
 	CredRef string `json:"credRef,omitempty"`
 	OwnerID string `json:"ownerId"`
-	// Forge names the hosting provider's API family: "github" or
-	// "gitea" (which also serves Forgejo). Declared at registration
-	// rather than sniffed from the hostname, because a self-hosted
-	// instance can live at any domain.
+	// Forge names the hosting provider's API family: "github", "gitea" or
+	// "forgejo". Declared at registration rather than sniffed from the
+	// hostname, because a self-hosted instance can live at any domain.
 	Forge string `json:"forge,omitempty"`
 	// APIBase overrides the API root for a self-hosted instance, e.g.
 	// https://code.example.com/api/v1. Empty uses the family default.
@@ -237,6 +236,11 @@ type Repo struct {
 	// dead watcher is indistinguishable from "no matching issues".
 	LastPolled  time.Time `json:"lastPolled,omitempty"`
 	LastPollErr string    `json:"lastPollErr,omitempty"`
+	// Probe is what the last probe of the instance recorded: the product it
+	// reports itself as, its version, and which of the factory's operations
+	// its API offers (design F7). It is written by the bridge and read-only on
+	// the wire: a repository registers a forge, never a probe result.
+	Probe *contract.ForgeProbe `json:"probe,omitempty"`
 }
 
 // PendingSpawn is an intake submission awaiting operator confirmation.
@@ -554,7 +558,7 @@ func (w *Workspace) Load() (string, error) {
 		if r.ProjectID == "" {
 			continue
 		}
-		w.marshalDefaults[r.ProjectID] = r.Access.clone()
+		w.marshalDefaults[r.ProjectID] = cloneMarshalFactoryAccess(r.Access)
 	}
 	w.marshalOverrides = make(map[string]marshalFactoryAccessRecord, len(f.MarshalFactoryOverrides))
 	for _, r := range f.MarshalFactoryOverrides {
@@ -562,7 +566,7 @@ func (w *Workspace) Load() (string, error) {
 			continue
 		}
 		w.marshalOverrides[marshalOverrideKey(r.ProjectID, r.SessionID, r.WorkerID)] = marshalFactoryAccessRecord{
-			ProjectID: r.ProjectID, SessionID: r.SessionID, WorkerID: r.WorkerID, Access: r.Access.clone(),
+			ProjectID: r.ProjectID, SessionID: r.SessionID, WorkerID: r.WorkerID, Access: cloneMarshalFactoryAccess(r.Access),
 		}
 	}
 	w.marshalSelections = make(map[string]marshalFactorySelectionRecord, len(f.MarshalFactorySelections))
@@ -815,14 +819,14 @@ func (w *Workspace) save() error {
 	// unchanged collection writes the same bytes on every save.
 	for projectID, access := range w.marshalDefaults {
 		f.MarshalFactoryDefaults = append(f.MarshalFactoryDefaults,
-			marshalFactoryAccessRecord{ProjectID: projectID, Access: access.clone()})
+			marshalFactoryAccessRecord{ProjectID: projectID, Access: cloneMarshalFactoryAccess(access)})
 	}
 	sort.Slice(f.MarshalFactoryDefaults, func(i, j int) bool {
 		return f.MarshalFactoryDefaults[i].ProjectID < f.MarshalFactoryDefaults[j].ProjectID
 	})
 	for _, r := range w.marshalOverrides {
 		f.MarshalFactoryOverrides = append(f.MarshalFactoryOverrides, marshalFactoryAccessRecord{
-			ProjectID: r.ProjectID, SessionID: r.SessionID, WorkerID: r.WorkerID, Access: r.Access.clone(),
+			ProjectID: r.ProjectID, SessionID: r.SessionID, WorkerID: r.WorkerID, Access: cloneMarshalFactoryAccess(r.Access),
 		})
 	}
 	sort.Slice(f.MarshalFactoryOverrides, func(i, j int) bool {
@@ -1195,6 +1199,26 @@ func (w *Workspace) ProjectSettingsFor(root string) ProjectSettings {
 	return w.projectSettings[root]
 }
 
+// ProjectSettingsLookup adapts a workspace to the factory controller's
+// project-settings seam. The project preferences the factory reads — automatic
+// assessment of a proposed plan, plan-revision delegation, and whether it
+// answers a worker's own in-scope recommendation — are exactly the ones the
+// Studio's project settings write, so the controller must read them from the
+// same store the settings routes serve rather than hold none at all.
+//
+// A project the workspace holds nothing for answers the zero settings, whose
+// every preference is the documented default: a lookup that answers every root
+// and a project with no entry are the same thing. A nil workspace answers nil,
+// which leaves the controller at its defaults.
+func ProjectSettingsLookup(ws *Workspace) func(projectRoot string) (ProjectSettings, bool) {
+	if ws == nil {
+		return nil
+	}
+	return func(root string) (ProjectSettings, bool) {
+		return ws.ProjectSettingsFor(root), true
+	}
+}
+
 func (w *Workspace) PutAgent(a Agent) error {
 	if a.ID == "" {
 		return errors.New("agent id is required")
@@ -1294,6 +1318,27 @@ func (w *Workspace) PutRepo(r Repo) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.repos[r.ID] = r
+	return w.save()
+}
+
+// PutRepoProbe stores only one repository's forge probe record, read and
+// written under one lock.
+//
+// It exists because a probe answers long after its caller read the
+// repository — a preflight holds a snapshot taken before trust, workspace
+// resolution and a probe of up to fifteen seconds — and the poller records its
+// own bookkeeping (LastPolled, LastPollErr) on the same record meanwhile. A
+// whole-record write from the probe would silently revert that, losing the
+// poll error or leaving a stale poll time. Writing one field cannot.
+func (w *Workspace) PutRepoProbe(id string, probe *ForgeProbe) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.repos[id]
+	if !ok {
+		return ErrUnknownRepo
+	}
+	r.Probe = probe
+	w.repos[id] = r
 	return w.save()
 }
 
@@ -1503,7 +1548,7 @@ func marshalAccessVersion(a MarshalFactoryAccess) string {
 func marshalAccessState(projectID, sessionID, workerID string, a MarshalFactoryAccess) marshalFactoryAccessState {
 	return marshalFactoryAccessState{
 		ProjectID: projectID, SessionID: sessionID, WorkerID: workerID,
-		Access: a.clone(), Version: marshalAccessVersion(a),
+		Access: cloneMarshalFactoryAccess(a), Version: marshalAccessVersion(a),
 	}
 }
 
@@ -1747,7 +1792,7 @@ func (w *Workspace) putMarshalAccessDefaultIfMatch(projectID string, access Mars
 	if current.Version != expected {
 		return false, current, nil
 	}
-	w.marshalDefaults[projectID] = access.clone()
+	w.marshalDefaults[projectID] = cloneMarshalFactoryAccess(access)
 	if err := w.save(); err != nil {
 		if had {
 			w.marshalDefaults[projectID] = prev
@@ -1770,7 +1815,7 @@ func (w *Workspace) putMarshalAccessOverrideIfMatch(projectID, sessionID, worker
 		return false, marshalFactoryAccessState{}, errors.New("bridge: an access override needs a project and a session id")
 	}
 	key := marshalOverrideKey(projectID, sessionID, workerID)
-	next := marshalFactoryAccessRecord{ProjectID: projectID, SessionID: sessionID, WorkerID: workerID, Access: access.clone()}
+	next := marshalFactoryAccessRecord{ProjectID: projectID, SessionID: sessionID, WorkerID: workerID, Access: cloneMarshalFactoryAccess(access)}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.marshalOverrides == nil {

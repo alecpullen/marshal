@@ -25,6 +25,7 @@ class HostSpec {
     required this.client,
     this.via,
     this.destination,
+    this.url,
   });
 
   final String name;
@@ -36,6 +37,11 @@ class HostSpec {
 
   /// The SSH destination this host is reached over, or null.
   final String? destination;
+
+  /// The address this host is reached at, when the person added it by one —
+  /// `https://box.tailnet.ts.net` — or null for a host found through a daemon
+  /// (native apps D1).
+  final Uri? url;
 }
 
 /// Finds the hosts this build can reach.
@@ -57,6 +63,7 @@ class Host extends ChangeNotifier {
     required this.fleet,
     this.via,
     this.destination,
+    this.url,
   });
 
   final String name;
@@ -68,6 +75,11 @@ class Host extends ChangeNotifier {
 
   /// The SSH destination this host is reached over, or null.
   final String? destination;
+
+  /// The address this host is reached at, when the person added it by one —
+  /// `https://box.tailnet.ts.net` — or null for a host found through a daemon
+  /// (native apps D1).
+  final Uri? url;
 
   /// The fleet stream this host follows.
   final EventStream fleet;
@@ -183,6 +195,7 @@ class HostRegistry extends ChangeNotifier {
         fleet: _fleetFor(spec.client),
         via: spec.via,
         destination: spec.destination,
+        url: spec.url,
       );
       host.start();
       _hosts.add(host);

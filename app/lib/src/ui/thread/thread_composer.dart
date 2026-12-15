@@ -1,7 +1,11 @@
+import 'dart:async';
+
+import '../../model/child_thread_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/place.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
+import 'command_result.dart';
 
 /// Where a thread's draft stands besides this device, in one line, or null when
 /// the daemon keeps no copy at all (remote Studio plan 3 task 2).
@@ -99,13 +103,23 @@ class _ThreadComposerState extends State<ThreadComposer> {
   }
 
   /// The composer's text follows the thread's draft (a clear after a send, a
-  /// draft restored by another screen).
+  /// draft restored by another screen, the text Ask Marshal opens with).
+  ///
+  /// The caret goes after the text: a prefill is a question waiting for its
+  /// rest, so the person types on from the end. A sync that would not change
+  /// the text does nothing, so a caret moved while typing stays put.
   void _syncFromThread() {
     if (_text.text == widget.view.draft) return;
-    _text.text = widget.view.draft;
+    _text
+      ..text = widget.view.draft
+      ..selection = TextSelection.collapsed(offset: _text.text.length);
   }
 
   void _syncToThread() {
+    // The model derives the suggestion menu from the text, so it hears every
+    // change: a "/" at the start opens the command menu, and typing after it
+    // filters what that menu lists.
+    widget.model.draftChanged(_text.text);
     if (widget.view.draft == _text.text) return;
     widget.view.draft = _text.text;
   }
@@ -161,7 +175,57 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 onStop: model.running ? model.stop : null,
                 onMode: widget.onMode,
                 onModel: widget.onModel,
+                suggestions: _suggestions(model),
+                onSuggestionMove: (step) {
+                  final menu = model.suggestions;
+                  if (menu == null) return;
+                  model.moveSuggestion(menu.selected + step);
+                },
+                onSuggestionChoose: () {
+                  final menu = model.suggestions;
+                  if (menu == null || menu.items.isEmpty) {
+                    // Nothing to choose — a list that failed, or one still
+                    // being read. Enter is the person asking for the line they
+                    // typed, so it runs it rather than being swallowed by a
+                    // menu with no rows.
+                    model.dismissSuggestions();
+                    if (!model.readOnly) unawaited(model.send(_text.text));
+                    return;
+                  }
+                  unawaited(model.chooseSuggestion(menu.selected));
+                },
+                onSuggestionDismiss: model.dismissSuggestions,
+                onAttach: model.pickAndAttach,
+                chips: [
+                  for (final path in model.mentions)
+                    ComposerChip(
+                      label: path,
+                      tooltip: 'Mentioned file',
+                      onRemove: () => model.removeMention(path),
+                    ),
+                  for (final (index, file) in model.attachments.indexed)
+                    ComposerChip(
+                      label:
+                          '${file.name} · '
+                          '${ComposerModel.sizeWords(ComposerModel.attachmentBytes(file))}',
+                      tooltip: 'Attached text file',
+                      onRemove: () => model.removeAttachment(index),
+                    ),
+                ],
               ),
+              // What a command answered: its text, or its panel of rows, drawn
+              // read-only (composer decision 2). It sits under the field it was
+              // run from, so the words it answers are beside the words that
+              // asked.
+              if (model.lastResult != null && model.lastResultCommand != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s8),
+                  child: CommandResultView(
+                    name: model.lastResultCommand!,
+                    result: model.lastResult!,
+                    onDismiss: model.dismissResult,
+                  ),
+                ),
               // What became of the last send, in the bridge's own terms. The
               // three an operator must never confuse read differently and are
               // toned differently: admitted is quiet, a replay says nothing was
@@ -283,6 +347,36 @@ class _ThreadComposerState extends State<ThreadComposer> {
     );
   }
 
+  /// The open suggestion menu, as the kit draws it, or null when none is open.
+  ///
+  /// A list that could not be read says so where its rows would be, because an
+  /// empty menu and a failed one are different facts: one means nothing
+  /// matched, the other means the session could not be asked.
+  Widget? _suggestions(ComposerModel model) {
+    final menu = model.suggestions;
+    if (menu == null) return null;
+    final error = menu.error;
+    // The field keeps the keyboard and forwards the keys the menu listens for,
+    // so the menu itself must not take focus here: a list that did would stop
+    // the person typing the word it is completing.
+    return Focus(
+      canRequestFocus: false,
+      descendantsAreFocusable: false,
+      child: SuggestionMenu(
+        items: [
+          for (final item in menu.items)
+            Suggestion(title: item.title, detail: item.detail),
+        ],
+        selected: menu.selected,
+        loading: menu.loading,
+        onChoose: (index) => unawaited(model.chooseSuggestion(index)),
+        onMove: model.moveSuggestion,
+        onCancel: model.dismissSuggestions,
+        empty: error ?? 'No matches',
+      ),
+    );
+  }
+
   /// How one send's standing is drawn.
   ///
   /// Three of them must never look alike: a send the bridge admitted is quiet,
@@ -297,4 +391,65 @@ class _ThreadComposerState extends State<ThreadComposer> {
         SendStanding.conflict => e.err,
         SendStanding.sending => e.muted,
       };
+}
+
+/// A subagent's composer (agent control, decision 3): the kit's `Composer`
+/// bound to the child's own steer route, under the words `Steer <label>`.
+///
+/// It sends one instruction, and stops being a field the moment the child
+/// can no longer take one: a finished child's composer says why instead, with
+/// the reason as its tooltip. Nothing here posts the parent's turn — steering
+/// a child is its own call, and the parent's composer stays with the parent.
+class ChildComposer extends StatefulWidget {
+  const ChildComposer({super.key, required this.child});
+
+  final ChildThreadModel child;
+
+  @override
+  State<ChildComposer> createState() => _ChildComposerState();
+}
+
+class _ChildComposerState extends State<ChildComposer> {
+  final _text = TextEditingController();
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  /// Why the child cannot take an instruction, in words.
+  String get _whyNot => switch (widget.child.state) {
+    ChildState.stopping => 'The subagent is stopping.',
+    ChildState.finished => 'The subagent has finished.',
+    ChildState.failed => 'The subagent has failed.',
+    ChildState.running => 'The subagent cannot be steered.',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.child,
+      builder: (context, _) {
+        final child = widget.child;
+        final canSteer = child.canSteer;
+        final composer = Composer(
+          controller: _text,
+          hint: 'Steer ${child.label}…',
+          readOnly: !canSteer,
+          readOnlyReason: _whyNot,
+          onSend: canSteer
+              ? () {
+                  final message = _text.text;
+                  _text.clear();
+                  unawaited(child.sendSteer(message));
+                }
+              : null,
+        );
+        // A field that cannot take an instruction is drawn as the reason, and
+        // the tooltip says the same thing where a pointer is what is asking.
+        return canSteer ? composer : Tip(message: _whyNot, child: composer);
+      },
+    );
+  }
 }

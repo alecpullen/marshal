@@ -445,7 +445,7 @@ func TestHTTPResolvePermission(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending permission", func() bool {
 		r.permMu.Lock()
 		defer r.permMu.Unlock()
-		_, ok := r.permissions["tc-1"]
+		_, ok := r.permissions[pk(r.permissions, "tc-1")]
 		return ok
 	})
 
@@ -550,7 +550,7 @@ func TestHTTPResolveQuestion(t *testing.T) {
 	waitFor(t, 2*time.Second, "pending question", func() bool {
 		r.quesMu.Lock()
 		defer r.quesMu.Unlock()
-		_, ok := r.questions["q-1"]
+		_, ok := r.questions[pk(r.questions, "q-1")]
 		return ok
 	})
 
@@ -614,7 +614,7 @@ func testServerWithAudit(t *testing.T) *Server {
 
 func TestAuditEndpointBoundsTheLimit(t *testing.T) {
 	s := testServerWithAudit(t)
-	body := getJSON(t, s, "/api/audit?limit=100000")
+	body := getJSON(t, s, "/api/audit/events?limit=100000")
 	var out []AuditEvent
 	if err := json.Unmarshal([]byte(body), &out); err != nil {
 		t.Fatal(err)
@@ -1295,7 +1295,7 @@ func waitForReceiptState(t *testing.T, s *Server, session string, op contract.Se
 func seedSend(t *testing.T, dir string, want contract.SendReceipt) {
 	t.Helper()
 	store := newSendReceipts(dir)
-	if _, created, err := store.admit(want.SessionID, want.Operation, want.RequestID, want.Fingerprint); err != nil || !created {
+	if _, created, err := store.admit(want.SessionID, want.Operation, want.RequestID, want.Fingerprint, want.Actor); err != nil || !created {
 		t.Fatalf("seed send: created=%v err=%v", created, err)
 	}
 	if want.State == contract.SendAccepted {
@@ -1472,7 +1472,7 @@ func TestARestartBetweenAdmissionAndDispatchResumesOnce(t *testing.T) {
 		SessionID:   "s-1",
 		Operation:   contract.SendOperationPrompt,
 		RequestID:   "req-restart",
-		Fingerprint: sendFingerprint(contract.SendOperationPrompt, text),
+		Fingerprint: sendFingerprint(contract.SendOperationPrompt, contract.PromptRequest{Text: text}),
 		State:       contract.SendAccepted,
 	})
 
@@ -1506,7 +1506,7 @@ func TestARestartAfterDispatchIsUnknown(t *testing.T) {
 		SessionID:   "s-1",
 		Operation:   contract.SendOperationPrompt,
 		RequestID:   "req-unproved",
-		Fingerprint: sendFingerprint(contract.SendOperationPrompt, text),
+		Fingerprint: sendFingerprint(contract.SendOperationPrompt, contract.PromptRequest{Text: text}),
 		State:       contract.SendDispatched,
 	})
 

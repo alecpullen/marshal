@@ -668,6 +668,21 @@ func (f *Fleet) requeueRecovery(id string) {
 	}
 }
 
+// requeueRecoveryForCapacity puts a record back at the head of the attempt
+// queue after an attempt found no room, and re-signals capacity when there is
+// some.
+//
+// The re-signal closes a lost wakeup: the release that freed a slot may have
+// landed between the attempt's tryAcquire failing and this requeue, and its
+// wake then found an empty queue — leaving the record in RecoveryWaiting with
+// nobody coming back for it.
+func (f *Fleet) requeueRecoveryForCapacity(id string) {
+	f.requeueRecovery(id)
+	if f.slots.available() > 0 {
+		f.wakeRecovery()
+	}
+}
+
 // drainRecovery attempts queued records with bounded concurrency and reports
 // the failures it saw. A record that cannot get a slot keeps its place, so the
 // next release wakes it.
@@ -720,7 +735,7 @@ func (f *Fleet) drainRecovery(ctx context.Context) []error {
 				case errors.Is(err, errRecoveryNoSlot), errors.Is(err, errRecoveryDraining):
 					// The record keeps its place, and the release that freed
 					// capacity or reopened admission wakes the queue.
-					f.requeueRecovery(id)
+					f.requeueRecoveryForCapacity(id)
 					return
 				case err != nil:
 					mu.Lock()

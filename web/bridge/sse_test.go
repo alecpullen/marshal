@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -238,4 +240,127 @@ func TestSSEDisconnectCleansUp(t *testing.T) {
 		defer l.mu.Unlock()
 		return len(l.subs) == 0
 	})
+}
+
+func readSSELineWithDeadline(t *testing.T, rd *bufio.Reader) string {
+	t.Helper()
+	type read struct {
+		line string
+		err  error
+	}
+	done := make(chan read, 1)
+	go func() {
+		line, err := rd.ReadString('\n')
+		done <- read{line: line, err: err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("read SSE line: %v", got.err)
+		}
+		return got.line
+	case <-time.After(2 * time.Second):
+		t.Fatal("no SSE line within the test deadline")
+		return ""
+	}
+}
+
+func assertSSEEOF(t *testing.T, rd *bufio.Reader) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, rd)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		// A canceled upstream can end a chunked response without a final
+		// zero chunk; both EOF values mean the downstream stream has ended.
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			t.Fatalf("read stream to EOF: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stream did not end within the test deadline")
+	}
+}
+
+// TestShutdownContextClosesEventStream proves a local stream ends when the
+// service context is canceled, while a finite request on the same server is
+// left to finish on its own.
+func TestShutdownContextClosesEventStream(t *testing.T) {
+	shutdownCtx, stop := context.WithCancel(context.Background())
+	log := NewEventLog()
+	s := NewServer(&Registry{}, log, "https://studio.example.com")
+	s.SetStreamShutdown(shutdownCtx)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	s.mux.HandleFunc("GET /api/finite", func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	ts := httptest.NewServer(s)
+	t.Cleanup(ts.Close)
+	t.Cleanup(stop)
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+
+	finiteDone := make(chan int, 1)
+	go func() {
+		resp, err := ts.Client().Get(ts.URL + "/api/finite")
+		if err != nil {
+			finiteDone <- -1
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		finiteDone <- resp.StatusCode
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the finite request did not enter its handler")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/events?sessionId=s1", nil)
+	if err != nil {
+		t.Fatalf("new stream request: %v", err)
+	}
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d, want 200", resp.StatusCode)
+	}
+	rd := bufio.NewReader(resp.Body)
+	if got := readSSELineWithDeadline(t, rd); got != ": connected\n" {
+		t.Fatalf("first line = %q, want %q", got, ": connected\n")
+	}
+
+	stop()
+	assertSSEEOF(t, rd)
+	waitFor(t, 2*time.Second, "stream unsubscribed", func() bool {
+		log.mu.Lock()
+		defer log.mu.Unlock()
+		return len(log.subs) == 0
+	})
+
+	select {
+	case code := <-finiteDone:
+		t.Fatalf("finite request ended before release with %d", code)
+	default:
+	}
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case code := <-finiteDone:
+		if code != http.StatusOK {
+			t.Fatalf("finite request after shutdown = %d, want 200", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the finite request did not finish after release")
+	}
 }

@@ -21,6 +21,10 @@ type (
 	FactorySubagentSettings = contract.FactorySubagentSettings
 	// FactoryConfig is contract.FactoryConfig.
 	FactoryConfig = contract.FactoryConfig
+	// FactoryPrePushCheck is contract.FactoryPrePushCheck.
+	FactoryPrePushCheck = contract.FactoryPrePushCheck
+	// FactoryPrePush is contract.FactoryPrePush.
+	FactoryPrePush = contract.FactoryPrePush
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.

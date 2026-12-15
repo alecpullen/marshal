@@ -9022,6 +9022,95 @@ class ReviewFinding {
   }
 }
 
+/// FactoryPrePushCheck is a project's own quick check: the command the factory
+/// runs in a work item's checkout before it pushes a round (design C4).
+///
+/// Command is a list of arguments and never a shell string, so what runs is
+/// exactly what the project configured and no quoting is a second language. Env
+/// names variables only: their values are read from the host's own environment,
+/// so a journal never stores a secret. A zero TimeoutSeconds means the default
+/// bound, and the field is omitted when unset, so a configuration that names no
+/// timeout writes the bytes it always did.
+class FactoryPrePushCheck {
+  const FactoryPrePushCheck({
+    required this.command,
+    this.timeoutSeconds,
+    this.env,
+  });
+
+  final List<String> command;
+  final int? timeoutSeconds;
+  final List<String>? env;
+
+  factory FactoryPrePushCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryPrePushCheck(
+      command: _list(
+        json['command'],
+        (value) => value as String,
+      ),
+      timeoutSeconds: (json['timeoutSeconds'] as num?)?.toInt(),
+      env: _listOrNull(
+        json['env'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['command'] = command;
+    if (timeoutSeconds != null) {
+      json['timeoutSeconds'] = timeoutSeconds;
+    }
+    if (env != null) {
+      json['env'] = env!;
+    }
+    return json;
+  }
+}
+
+/// FactoryPrePush is what one round's pre-push check did: the command that ran,
+/// how long it took, whether it passed, and how many times in a row it has
+/// failed on this round. The round carries it so the item's timeline can say a
+/// check ran and what it cost, and so the factory knows when repeated failures
+/// are a question for a person rather than another repair (C4).
+class FactoryPrePush {
+  const FactoryPrePush({
+    required this.command,
+    required this.durationMillis,
+    required this.passed,
+    this.failures,
+  });
+
+  final List<String> command;
+  final int durationMillis;
+  final bool passed;
+  final int? failures;
+
+  factory FactoryPrePush.fromJson(Map<String, dynamic> json) {
+    return FactoryPrePush(
+      command: _list(
+        json['command'],
+        (value) => value as String,
+      ),
+      durationMillis: (json['durationMillis'] as num).toInt(),
+      passed: json['passed'] as bool,
+      failures: (json['failures'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['command'] = command;
+    json['durationMillis'] = durationMillis;
+    json['passed'] = passed;
+    if (failures != null) {
+      json['failures'] = failures;
+    }
+    return json;
+  }
+}
+
 class FactoryConfig {
   const FactoryConfig({
     required this.repoID,
@@ -9042,6 +9131,7 @@ class FactoryConfig {
     this.implementerSubagents,
     this.reviewerSubagents,
     this.followUpReviewerRouting,
+    this.prePushCheck,
   });
 
   final String repoID;
@@ -9073,6 +9163,11 @@ class FactoryConfig {
   /// follow-up reviews fall back to ReviewerRouting. It is omitted when empty,
   /// so journals written before it existed keep their bytes.
   final Object? followUpReviewerRouting;
+  /// PrePushCheck is the quick check the factory runs in the item's checkout
+  /// before it pushes a round (design C4). It is optional and omitted when the
+  /// project names none, so a configuration written before it existed keeps
+  /// its bytes and publishes exactly as it did.
+  final FactoryPrePushCheck? prePushCheck;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -9103,6 +9198,10 @@ class FactoryConfig {
         FactorySubagentOverrides.fromJson,
       ),
       followUpReviewerRouting: json['followUpReviewerRouting'],
+      prePushCheck: _objectOrNull(
+        json['prePushCheck'],
+        FactoryPrePushCheck.fromJson,
+      ),
     );
   }
 
@@ -9133,6 +9232,9 @@ class FactoryConfig {
     }
     if (followUpReviewerRouting != null) {
       json['followUpReviewerRouting'] = followUpReviewerRouting;
+    }
+    if (prePushCheck != null) {
+      json['prePushCheck'] = prePushCheck!.toJson();
     }
     return json;
   }
@@ -10115,6 +10217,7 @@ class FactoryRound {
     required this.finishedAt,
     this.carriedReviewFrom,
     this.acceptance,
+    this.prePush,
   });
 
   final int number;
@@ -10141,6 +10244,12 @@ class FactoryRound {
   /// drops it. It is omitted when there is none, and appended last, so a
   /// round journalled before acceptance existed replays unchanged.
   final FactoryAcceptance? acceptance;
+  /// PrePush is the pre-push check this round's latest publish ran, when the
+  /// project configured one: the command, how long it took, whether it passed
+  /// and how many times in a row it has failed on this round. It is omitted
+  /// when no check ran, so a round journalled before it existed replays
+  /// unchanged and the item's timeline can say what the check cost (C4).
+  final FactoryPrePush? prePush;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -10169,6 +10278,10 @@ class FactoryRound {
         json['acceptance'],
         FactoryAcceptance.fromJson,
       ),
+      prePush: _objectOrNull(
+        json['prePush'],
+        FactoryPrePush.fromJson,
+      ),
     );
   }
 
@@ -10190,6 +10303,9 @@ class FactoryRound {
     }
     if (acceptance != null) {
       json['acceptance'] = acceptance!.toJson();
+    }
+    if (prePush != null) {
+      json['prePush'] = prePush!.toJson();
     }
     return json;
   }
@@ -10346,6 +10462,8 @@ class FactoryOutcome {
     required this.effectID,
     required this.stopReason,
     required this.error,
+    this.output,
+    this.prePush,
     required this.headSHA,
     required this.treeSHA,
     required this.baseSHA,
@@ -10360,6 +10478,15 @@ class FactoryOutcome {
   final String effectID;
   final String stopReason;
   final String error;
+  /// Output is a failed pre-push check's last 64 KiB of output, cut the way a
+  /// check log is. It is set only on a `prepush_failed` stop, and omitted
+  /// otherwise, so every other outcome keeps the bytes it always wrote.
+  final String? output;
+  /// PrePush is the pre-push check this effect ran, when the project named
+  /// one: the command, how long it took and whether it passed. The controller
+  /// copies it onto the round, where the item's activity and timeline read it.
+  /// It is omitted when no check ran.
+  final FactoryPrePush? prePush;
   final String headSHA;
   final String treeSHA;
   final String baseSHA;
@@ -10386,6 +10513,11 @@ class FactoryOutcome {
       effectID: json['effectId'] as String,
       stopReason: json['stopReason'] as String,
       error: json['error'] as String,
+      output: json['output'] as String?,
+      prePush: _objectOrNull(
+        json['prePush'],
+        FactoryPrePush.fromJson,
+      ),
       headSHA: json['headSha'] as String,
       treeSHA: json['treeSha'] as String,
       baseSHA: json['baseSha'] as String,
@@ -10418,6 +10550,12 @@ class FactoryOutcome {
     json['effectId'] = effectID;
     json['stopReason'] = stopReason;
     json['error'] = error;
+    if (output != null) {
+      json['output'] = output;
+    }
+    if (prePush != null) {
+      json['prePush'] = prePush!.toJson();
+    }
     json['headSha'] = headSHA;
     json['treeSha'] = treeSHA;
     json['baseSha'] = baseSHA;

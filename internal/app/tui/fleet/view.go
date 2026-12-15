@@ -924,6 +924,7 @@ func (m Model) helpScreen() string {
 		"f                finish the selected agent",
 		"1 / 3            Activity or Info tab",
 		"2                the Diff tab",
+		"1..9             the ask's actions (Floor layout), else 1/2/3 tab",
 		"v                run the gate (Info tab)",
 		"F                switch between the agents and the Floor",
 		"g                cycle the Floor's grouping (Floor layout)",

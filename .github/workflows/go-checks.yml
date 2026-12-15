@@ -175,13 +175,20 @@ jobs:
   # servers that behave like the instances people run, and it is the place an
   # instance-shaped change shows up before a rollout picks it up.
   #
-  # It runs on every push, and on the pull requests that can move a forge: the
-  # bridge's forge code, this suite, this workflow, or the by-hand script. The
-  # ci-speed selection the design mentions does not exist in this tree yet; when
-  # it does, its own condition joins the scope step below. Until then a pull
-  # request can ask for the job by carrying the `forge-conformance` label.
+  # It runs on every push to `main`, and on the pull requests that can move a
+  # forge: the bridge's forge code, this suite, this workflow, or the by-hand
+  # script. The ci-speed selection the design mentions does not exist in this
+  # tree yet; when it does, its own condition joins the scope step below. Until
+  # then a pull request can ask for the job by carrying the
+  # `forge-conformance` label.
   forge-conformance:
     name: Forge conformance (${{ matrix.product }})
+    # Never from the release workflow's `workflow_call`: the release gates on
+    # this file's jobs, and a container or runner flake must not turn a release
+    # red — this is not one of the factory's required checks. `workflow_call`
+    # is the only event this skips, so a push to main, a pull request and a
+    # manual run all still reach the scope step below.
+    if: github.event_name != 'workflow_call'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -231,20 +238,28 @@ jobs:
           fetch-depth: 0
       - id: scope
         name: Does this change touch a forge?
+        # The event name, the labels and the base branch arrive through the
+        # environment, never spliced into the script text: a label and a branch
+        # name come from the pull request, so they are data — an apostrophe in
+        # a label would break the quoting, and a crafted one would be shell.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
+          if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "not a pull request: every forge is held to the suite"
             exit 0
           fi
-          if printf '%s\n' '${{ join(github.event.pull_request.labels.*.name, ' ') }}' \
+          if printf '%s\n' "$PR_LABELS" \
             | tr ' ' '\n' | grep -qx 'forge-conformance'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "the pull request asks for it by label"
             exit 0
           fi
-          base="origin/${{ github.event.pull_request.base.ref }}"
-          git fetch --quiet origin "${{ github.event.pull_request.base.ref }}"
+          base="origin/$PR_BASE_REF"
+          git fetch --quiet origin "$PR_BASE_REF"
           changed="$(git diff --name-only "$base...HEAD")"
           printf '%s\n' "$changed"
           if printf '%s\n' "$changed" \

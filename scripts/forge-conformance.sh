@@ -199,6 +199,9 @@ grep -E '^ +[a-z_]+\.go:[0-9]+: ' "$out" | sed -e 's/^ *[a-z_]*\.go:[0-9]*: //' 
 
 echo
 echo "behaviour outcomes:"
+# `go test -v` streams a test's own log before its status line, so a skip's
+# reason arrives one line ahead of the `--- SKIP:` row it belongs to: it is
+# buffered here and printed under that row, never under the one after it.
 awk '
 	/--- (PASS|SKIP|FAIL): TestLiveForgeConformance\// {
 		line = $0
@@ -211,14 +214,15 @@ awk '
 		sub(/^TestLiveForgeConformance\//, "", name)
 		gsub(/_/, " ", name)
 		printf "  %-4s %s\n", outcome, name
-		skip = (outcome == "SKIP")
+		if (outcome == "SKIP" && reason != "") {
+			printf "       why: %s\n", reason
+		}
+		reason = ""
 		next
 	}
-	skip && /this server cannot arrange it: / {
+	/this server cannot arrange it: / {
 		reason = $0
 		sub(/^.*this server cannot arrange it: /, "", reason)
-		printf "       why: %s\n", reason
-		skip = 0
 		next
 	}
 ' "$out"

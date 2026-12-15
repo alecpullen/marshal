@@ -241,8 +241,14 @@ func newLiveServer(t *testing.T, cfg liveConfig) *liveServer {
 		l.owner = l.login
 	}
 	l.name = "marshal-forge-conformance-" + randomSuffix(t)
-	l.createRepo(t)
+	// Registered before the repository is asked for, so a creation that
+	// half-succeeds — a transport timeout after the POST landed, or a route
+	// that answers something other than 2xx — still removes it. `deleteRepo`
+	// treats 404 as success, so a creation that never happened cleans up
+	// quietly.
 	t.Cleanup(func() { l.deleteRepo(t) })
+	l.createRepo(t)
+	l.awaitRepoReady()
 	l.gitDir = filepath.Join(t.TempDir(), "scratch")
 	l.clone(t)
 	l.seedBranches(t)
@@ -523,8 +529,8 @@ func (l *liveServer) CyclePagination(bool) {
 // A clean merge is the head as opened, which changes a file of its own. A
 // conflict is arranged by changing the same line on both sides, so the server's
 // mergeable is false and the driver's trial merge confirms it. The window where
-// an instance has not computed mergeability yet is not arranges; the suite asks
-// Unarranged and skips that state.
+// an instance has not computed mergeability yet is not arrangeable; the suite
+// asks Unarranged and skips that state.
 func (l *liveServer) Mergeable(number int, state string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -768,23 +774,38 @@ func liveStatusState(c Check) string {
 
 // git runs one git command in the scratch checkout, with the token on the
 // connection rather than on the command line or in the remote URL, so neither a
-// process listing nor a stored remote carries the secret.
+// process listing nor a stored remote carries the secret. Git takes the
+// configuration from its environment (`GIT_CONFIG_COUNT`), which is inherited
+// rather than passed in argv: `ps` shows arguments, and base64 is not secrecy.
+// Git's own HTTP tracing is turned off for the same reason — it would print
+// the Authorization header it is handed.
 func (l *liveServer) git(args ...string) (string, error) {
 	auth := base64.StdEncoding.EncodeToString([]byte(l.login + ":" + l.cfg.token))
-	full := []string{"-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Basic " + auth}
-	if l.cfg.insecure {
-		full = append(full, "-c", "http.sslVerify=false")
-	}
-	full = append(full, "-C", l.gitDir)
-	full = append(full, args...)
+	full := append([]string{"-C", l.gitDir}, args...)
 	cmd := exec.Command("git", full...)
-	cmd.Env = append(os.Environ(),
+	env := append(os.Environ(),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=forge-conformance",
 		"GIT_AUTHOR_EMAIL=forge-conformance@marshal.invalid",
 		"GIT_COMMITTER_NAME=forge-conformance",
 		"GIT_COMMITTER_EMAIL=forge-conformance@marshal.invalid",
+		// Nothing a caller's environment asked git to trace may carry the
+		// header away: blanking disables each of these.
+		"GIT_TRACE=",
+		"GIT_TRACE_CURL=",
+		"GIT_TRACE_PACKET=",
+		"GIT_CURL_VERBOSE=",
+		// The configuration git would otherwise take from a file in the
+		// checkout, and from the user's own, is set here instead.
+		"GIT_CONFIG_COUNT=3",
+		"GIT_CONFIG_KEY_0=credential.helper",
+		"GIT_CONFIG_VALUE_0=",
+		"GIT_CONFIG_KEY_1=http.extraHeader",
+		"GIT_CONFIG_VALUE_1=Authorization: Basic "+auth,
+		"GIT_CONFIG_KEY_2=http.sslVerify",
+		"GIT_CONFIG_VALUE_2="+strconv.FormatBool(!l.cfg.insecure),
 	)
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, tailString(string(out), 400))

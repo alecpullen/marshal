@@ -88,7 +88,7 @@ not covered.
 forge conformance: https://git.home.example (gitea), owner alice
 scratch repository: made and removed by the run
   live instance: https://git.home.example, declared gitea
-  scratch repository: alice/marshal-forge-conformance-4cf72be0
+  scratch repository: alice/marshal-forge-conformance-4cf72be0 (removed when the run ends)
   probe: product "gitea", version "1.26.4", read from description
   operations the instance has: observe CI, CI logs, find, read, draft, description, retarget, delete branch, merge, merge with head guard
   operations the instance lacks: none
@@ -155,12 +155,14 @@ current Forgejo, one matrix leg each:
   the job's log says which version actually ran.
 - Each instance starts install-free (installed, registration off, Actions on),
   and an admin and a token are made from inside the container. The token is
-  written to the job's environment, never to a file.
-- The job runs on every push, and on a pull request that changes the bridge's
-  forge code, this suite, this workflow or the by-hand script — or one carrying
-  the `forge-conformance` label. It is **not a required check**: a forge change
-  is not blocked on a container, but the job is where an instance-shaped change
-  shows up first.
+  masked with `::add-mask::` and written to the job's environment through the
+  runner's own environment file; the job writes no file of its own.
+- The job runs on every push to `main`, and on a pull request that changes the
+  bridge's forge code, this suite, this workflow, these docs or the by-hand
+  script — or one carrying the `forge-conformance` label. It does not run from
+  the release workflow's `workflow_call`, so a container flake cannot turn a
+  release red. It is **not a required check**: a forge change is not blocked on
+  a container, but the job is where an instance-shaped change shows up first.
 - A pull request that changes none of those stands the job down, which is a
   green job that ran nothing: read its log rather than its colour.
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1209,5 +1210,64 @@ func TestFactoryWorkerBoundSnapshotKeepsLegacyRecordsByteIdentical(t *testing.T)
 	}
 	if back != bound {
 		t.Fatalf("bound worker round-tripped as %+v, want %+v", back, bound)
+	}
+}
+
+func TestFactoryReplacementImplementerOwnsDeliveryBranch(t *testing.T) {
+	for _, tc := range []struct {
+		name, role           string
+		published, candidate bool
+	}{
+		{"round head", "implementer", true, true},
+		{"restack head", "implementer", true, false},
+		{"reviewer", "reviewer", true, true},
+		{"first seed", "implementer", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newFactorySubagentWorkerFixture(t)
+			item := fx.item("i-1", fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{}))
+			item.Rounds = nil
+			start := item.BaseSHA
+			if tc.published {
+				repo, _ := fx.f.ws.Repo(item.RepoID)
+				source := t.TempDir()
+				mustGit(t, source, "clone", repo.URL, ".")
+				mustGit(t, source, "checkout", "-b", item.Branch, item.BaseSHA)
+				if err := os.WriteFile(filepath.Join(source, "seed"), []byte("seed\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				mustGit(t, source, "add", "seed")
+				mustGit(t, source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "seed")
+				published := gitText(t, source, "rev-parse", "HEAD")
+				start = published
+				item.PRs = []FactoryPR{{HeadRef: item.Branch, HeadSHA: published}}
+				item.Effects = []FactoryEffect{{Kind: "restack", Status: "completed", Outcome: &FactoryOutcome{Confirmed: true, HeadSHA: published}}}
+				if tc.candidate {
+					mustGit(t, source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "candidate")
+					start = gitText(t, source, "rev-parse", "HEAD")
+					item.Rounds = []FactoryRound{{Number: 1, HeadSHA: start}}
+				}
+				mustGit(t, source, "push", "origin", item.Branch)
+			}
+			wantBranch := "HEAD"
+			if tc.published && tc.role == "implementer" {
+				wantBranch = item.Branch
+			}
+			// Capture the checkout at runtime creation, before session/new.
+			startRuntime := fx.f.newRuntime
+			var gotHead, gotBranch string
+			fx.f.newRuntime = func(a Agent) (*Child, error) {
+				gotHead = gitText(t, a.Project, "rev-parse", "HEAD")
+				gotBranch = gitText(t, a.Project, "rev-parse", "--abbrev-ref", "HEAD")
+				return startRuntime(a)
+			}
+			_, err := fx.f.SpawnFactoryWorker(context.Background(), item, tc.role, "spawn-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotHead != start || gotBranch != wantBranch {
+				t.Fatalf("runtime started at %s on %s, want %s on %s", gotHead, gotBranch, start, wantBranch)
+			}
+		})
 	}
 }

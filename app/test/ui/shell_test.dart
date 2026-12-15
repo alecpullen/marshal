@@ -339,6 +339,7 @@ void main() {
     VoidCallback? onAddProject,
     UnsavedGuard? unsaved,
     HostPlaceBuilder? settingsFor,
+    bool expanded = false,
   }) {
     final opened = <Place>[];
     final nav = shellNavFor(place);
@@ -354,6 +355,7 @@ void main() {
         onNew: onNew,
         onAddProject: onAddProject,
         onLeaveSettings: () {},
+        initiallyExpanded: expanded,
         unsaved: unsaved,
         settingsFor: settingsFor,
         content: (_) => plannedPlace(place, nav),
@@ -619,7 +621,7 @@ void main() {
   testWidgets('in Settings the sidebar lists its sections in order', (
     tester,
   ) async {
-    final (shell, _) = shellAt(const Place(PlaceKind.settings));
+    final (shell, _) = shellAt(const Place(PlaceKind.settings), expanded: true);
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
     );
@@ -664,6 +666,7 @@ void main() {
     final (shell, opened) = shellAt(
       const Place(PlaceKind.settings),
       unsaved: guard,
+      expanded: true,
     );
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
@@ -687,6 +690,7 @@ void main() {
     // section alone: one column of section rows, never two (F2).
     final (shell, _) = shellAt(
       const Place(PlaceKind.settings, section: 'secrets'),
+      expanded: true,
       settingsFor: (host, section, state) => SettingsPlace(
         preferences: GeneralPreferences(),
         index: section,
@@ -752,18 +756,19 @@ void main() {
 
     await tester.tap(find.byTooltip('Settings'));
     await tester.pump();
-    expect(find.text('Back'), findsOneWidget);
+    // Slim, Settings' sections are icons and the way out is one of them.
+    expect(find.byTooltip('Back'), findsOneWidget);
 
-    await tester.tap(find.text('Back'));
+    await tester.tap(find.byTooltip('Back'));
     await tester.pump();
 
-    expect(find.text('Back'), findsNothing);
+    expect(find.byTooltip('Back'), findsNothing);
     expect(
       tester
-          .widget<Rail>(find.byType(Rail))
+          .widget<NavPanel>(find.byType(NavPanel))
           .items
           .where((item) => item.active)
-          .map((item) => item.tooltip),
+          .map((item) => item.label),
       ['Factory floor'],
     );
 
@@ -773,15 +778,15 @@ void main() {
     await tester.pump();
     await tester.tap(find.byTooltip('Settings'));
     await tester.pump();
-    await tester.tap(find.text('Back'));
+    await tester.tap(find.byTooltip('Back'));
     await tester.pump();
 
     expect(
       tester
-          .widget<Rail>(find.byType(Rail))
+          .widget<NavPanel>(find.byType(NavPanel))
           .items
           .where((item) => item.active)
-          .map((item) => item.tooltip),
+          .map((item) => item.label),
       ['Needs you'],
     );
   });
@@ -1048,22 +1053,31 @@ void main() {
     expect(find.text('live'), findsOneWidget);
   });
 
-  testWidgets('the wide layout draws the rail and no app bar', (tester) async {
+  testWidgets('the wide layout draws one slim panel and no app bar', (
+    tester,
+  ) async {
     final (shell, _) = shellAt(const Place.floor());
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    expect(find.byType(Rail), findsOneWidget);
-    expect(find.byType(Sidebar), findsNothing);
-    expect(find.byTooltip('Projects and threads'), findsOneWidget);
-    expect(find.byTooltip('Factory floor'), findsOneWidget);
-    expect(find.byTooltip('Needs you'), findsOneWidget);
-    expect(find.byTooltip('Pull requests'), findsOneWidget);
-    expect(find.byTooltip('Automations'), findsOneWidget);
-    expect(find.byTooltip('Library'), findsOneWidget);
-    expect(find.byTooltip('Settings'), findsOneWidget);
-    expect(find.byTooltip('Open Fleet in TUI'), findsOneWidget);
+    expect(find.byType(NavPanel), findsOneWidget);
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+    expect(find.byTooltip('Expand the navigation'), findsOneWidget);
+    for (final tip in [
+      'Factory floor',
+      'Marshal',
+      'Overview',
+      'Needs you',
+      'Pull requests',
+      'Automations',
+      'Library',
+      'Settings',
+      'Open Fleet in TUI',
+    ]) {
+      expect(find.byTooltip(tip), findsOneWidget, reason: tip);
+    }
+    expect(find.text('PROJECTS'), findsNothing);
   });
 
   for (final width in [390.0, 800.0, 1440.0]) {
@@ -1078,7 +1092,12 @@ void main() {
         EmberApp(brightness: Brightness.light, home: shell),
       );
 
-      await tester.tap(find.byTooltip('Projects and threads'));
+      final narrow = width < Layout.narrow;
+      await tester.tap(
+        find.byTooltip(
+          narrow ? 'Projects and threads' : 'Expand the navigation',
+        ),
+      );
       await tester.pump();
       final sidebar = find.byType(Sidebar);
       Finder row(String name) =>
@@ -1102,12 +1121,15 @@ void main() {
       await tester.tap(running);
       await tester.pump();
       expect(opened, [const Place(PlaceKind.thread, host: 'local', id: 'a-1')]);
-      if (width >= Layout.narrow) {
-        expect(sidebar, findsOneWidget);
-        await tester.tap(find.byTooltip('Close the navigation'));
+      if (!narrow) {
+        expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebar);
+        await tester.tap(find.byTooltip('Collapse the navigation'));
         await tester.pump();
+        expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+        expect(row('PROJECTS'), findsNothing);
+      } else {
+        expect(sidebar, findsNothing);
       }
-      expect(sidebar, findsNothing);
     });
   }
 
@@ -1125,17 +1147,17 @@ void main() {
     await tester.tap(find.byTooltip('Projects and threads'));
     await tester.pump();
     final library = find.text('Library');
+    final scrollable = find
+        .descendant(of: find.byType(Sidebar), matching: find.byType(Scrollable))
+        .first;
+    // The foot is the last thing in the one scroll, and the places are the
+    // first: both are a scroll away on a short phone.
     await tester.scrollUntilVisible(
-      library,
+      find.text('Open Fleet in TUI'),
       160,
-      scrollable: find.descendant(
-        of: find.byType(Sidebar),
-        matching: find.descendant(
-          of: find.byType(CustomScrollView),
-          matching: find.byType(Scrollable),
-        ),
-      ),
+      scrollable: scrollable,
     );
+    await tester.scrollUntilVisible(library, -160, scrollable: scrollable);
     await tester.tap(library);
     await tester.pump();
 
@@ -1159,12 +1181,12 @@ void main() {
     expect(find.text('Web studio contract'), findsNothing);
     expect(find.text('Bump the gate'), findsNothing);
 
-    // The fixed places and the tree's own labels are gone with it, and a
-    // group holding nothing — here the places and the projects — is not
-    // drawn at all.
+    // The tree's own label is gone with it, and a group holding nothing —
+    // here the places and the projects — is not drawn at all. The fixed
+    // places are the panel's items, so they stay where they are.
     expect(find.text('PROJECTS'), findsNothing);
     expect(find.text('PLACES'), findsNothing);
-    expect(find.text('Needs you'), findsNothing);
+    expect(find.text('Needs you'), findsOneWidget);
   });
 
   testWidgets('Enter opens the first match', (tester) async {
@@ -1328,23 +1350,14 @@ void main() {
     double left(Finder finder) => tester.getTopLeft(finder).dx;
     double right(Finder finder) => tester.getTopRight(finder).dx;
 
-    // One inset for everything the sidebar draws: the switcher, the search,
-    // a place's icon and the `Projects` label all start at the same edge.
+    // One inset for everything the sidebar draws: the switcher, the search
+    // and a place's row start at the same edge, and the `Projects` label sits
+    // at the inset a row's own content has.
     expect(find.byType(HostSwitcher), findsOneWidget);
     final edge = left(find.byType(HostSwitcher));
     expect(left(find.byType(Field)), edge);
-    expect(
-      left(
-        find
-            .descendant(
-              of: find.byType(Sidebar),
-              matching: find.byIcon(Glyphs.square_grid_2x2),
-            )
-            .first,
-      ),
-      edge,
-    );
-    expect(left(find.text('PROJECTS')), edge);
+    expect(left(find.byType(NavRow).first), edge);
+    expect(left(find.text('PROJECTS')), edge + Space.s4);
 
     // And one inset on the right: the search's plus and the `Projects` plus
     // end at the same edge.
@@ -1392,7 +1405,7 @@ void main() {
       await tester.pump();
 
       expect(find.byType(FloorScreen), findsOneWidget);
-      expect(find.byType(Rail), findsOneWidget);
+      expect(find.byType(NavPanel), findsOneWidget);
 
       await tester.tap(find.byTooltip('Open Fleet in TUI'));
       await tester.pump();

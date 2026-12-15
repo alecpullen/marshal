@@ -1171,9 +1171,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		moved := observed.PR.BaseSHA != "" && observed.PR.BaseSHA != p.BaseSHA && !factoryStackExplainsBase(i, observed.PR.BaseSHA) && !factoryRestackRepairStandsOnBase(i)
 		if !factoryPRMatches(i, *observed.PR) || observed.PR.State != "open" || moved || observed.RemoteHead != "" && observed.RemoteHead != observed.PR.HeadSHA || i.State != "ready" && observed.PR.HeadSHA != p.HeadSHA {
 			if i.State == "ready" {
-				e := factoryNext(&i, "set_draft", "", 0, now)
-				i.State = "checking"
-				return i, e, nil
+				return i, factoryDeriveOwnershipDraft(&i, now, fmt.Sprintf("delivery PR #%d changed identity, branch, base or remote head outside factory ownership; returning it to draft before the person answers", observed.PR.Number)), nil
 			}
 			if !(moved && (restack || needPending)) {
 				factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
@@ -1205,9 +1203,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			return i, e, nil
 		}
 		if observed.PR != nil && observed.PR.HeadSHA != i.PRs[len(i.PRs)-1].HeadSHA {
-			e := factoryNext(&i, "set_draft", "", 0, now)
-			i.State = "checking"
-			return i, e, nil
+			// The head moved without a proven forward descent (a rewrite, or one
+			// git could not settle): the person's to adopt, so the draft's
+			// completion raises the ownership conflict and admits an adoption
+			// (design D2).
+			return i, factoryDeriveOwnershipDraft(&i, now, fmt.Sprintf("delivery PR #%d stands on head %s outside factory ownership; returning it to draft before the person answers", observed.PR.Number, factorySeedShortSHA(observed.PR.HeadSHA))), nil
 		}
 		if len(i.Rounds) > 0 && factoryRoundReviewOfAnOlderHead(i, i.Rounds[len(i.Rounds)-1]) {
 			// The head the ready pull request stands on is one an adoption moved the
@@ -2869,7 +2869,19 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		i.State = "ready"
 	case "set_draft":
 		if outcome.PR != nil && len(i.PRs) > 0 {
-			i.PRs[len(i.PRs)-1] = *outcome.PR
+			if factoryDraftForOwnership(i, effectID) {
+				// The draft was derived for a change outside factory ownership:
+				// the journal keeps the identity, branch, base and head it
+				// recorded, because overwriting them with the foreign values
+				// would erase the difference the conflict is about and leave the
+				// person's adoption nothing to adopt (design D2). Only the draft
+				// flag is the factory's own change.
+				kept := i.PRs[len(i.PRs)-1]
+				kept.Draft = outcome.PR.Draft
+				i.PRs[len(i.PRs)-1] = kept
+			} else {
+				i.PRs[len(i.PRs)-1] = *outcome.PR
+			}
 		}
 		if proposalID, ok := factoryRevisionTransition(i, effectID); ok {
 			// A revision transition is not the external-conflict redraft: the
@@ -2915,6 +2927,15 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// recorded and the item waits here, deriving set_ready again once
 			// every need is met.
 			factoryChecksStarted(&i, now, "the pull request went back to draft because a need left ready; the item waits on the checks of the head it re-readies")
+			break
+		}
+		if factoryDraftForOwnership(i, effectID) {
+			// The ready pull request went back to draft because its identity,
+			// branch, base or head changed outside factory ownership: that is the
+			// ownership conflict, and the adoption it admits is the person's
+			// answer (design D2). `conflict` means ownership only, so this is not
+			// a revoked readiness.
+			factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
 			break
 		}
 		factoryDecision(&i, "readiness_revoked", "PR readiness revoked after revision or CI evidence changed", now)

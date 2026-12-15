@@ -83,6 +83,95 @@ func TestFactoryAdoptedHeadIsNotStoppedAgainByTheReadyStep(t *testing.T) {
 	}
 }
 
+// TestFactoryAdoptedHeadWithACarriedReviewIsReviewedAgain: a restack or update
+// carries the review it replayed onto the new base, but an adoption adopts a head
+// pushed outside the factory whose patches no review has read. Moving the round
+// onto the adopted head drops the carried-review exemption, so the adopted head is
+// reviewed rather than merged on the review of the head the adoption replaced
+// (design D2).
+func TestFactoryAdoptedHeadWithACarriedReviewIsReviewedAgain(t *testing.T) {
+	d := adoptReadyDriver(t)
+	// The round stands on a restacked head whose review is the carried review of
+	// the head before it.
+	d.head, d.pushed = "restacked-head", "restacked-head"
+	d.i.PRs[len(d.i.PRs)-1].HeadSHA = "restacked-head"
+	r := &d.i.Rounds[0]
+	r.HeadSHA = "restacked-head"
+	r.Review.HeadSHA = "head"
+	r.CarriedReviewFrom = "head"
+	r.CI = passedCI("restacked-head")
+	if !factoryReviewCarried(d.i) {
+		t.Fatal("fixture is not a carried review")
+	}
+
+	obs := forwardHead(d, "forward-head")
+	got, e, err := AdvanceFactory(d.i, obs, d.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("adopting a forward head with a carried review raised %+v", got.Decision)
+	}
+	if got.Rounds[0].CarriedReviewFrom != "" {
+		t.Fatalf("the adopted round still carries the review of %q", got.Rounds[0].CarriedReviewFrom)
+	}
+	if !factoryRoundReviewOfAnOlderHead(got, got.Rounds[0]) || factoryReviewCarried(got) {
+		t.Fatalf("the adopted head reads as reviewed: older=%v carried=%v",
+			factoryRoundReviewOfAnOlderHead(got, got.Rounds[0]), factoryReviewCarried(got))
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.ExpectedHead != "forward-head" {
+		t.Fatalf("the adopted head was not sent to a reviewer: effect=%+v state=%s", e, got.State)
+	}
+}
+
+// TestFactoryReadyItemWhoseHeadWasRewrittenStopsOnOwnershipConflict: a rewritten
+// head is still the person's (design D2), and a ready pull request returns to draft
+// first. Its completion raises the ownership conflict, not a revoked readiness, so
+// the person can adopt the head the forge reports at that stop.
+func TestFactoryReadyItemWhoseHeadWasRewrittenStopsOnOwnershipConflict(t *testing.T) {
+	d := adoptReadyDriver(t)
+	d.i.State = "ready"
+	d.i.PRs[0].Draft = false
+	d.pushed = "rewritten-head"
+	obs := d.observe("clean", "base", "")
+	obs.CI = passedCI("rewritten-head")
+	obs.HeadAdvance = nil
+
+	got, e, err := AdvanceFactory(d.i, obs, d.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("the ready item raised %+v before its draft completed", got.Decision)
+	}
+	if e == nil || e.Kind != "set_draft" {
+		t.Fatalf("effect = %+v, want the draft before the stop", e)
+	}
+	draft := *obs.PR
+	draft.Draft = true
+	done, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, PR: &draft}, d.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Decision == nil || done.Decision.Kind != "conflict" {
+		t.Fatalf("decision = %+v, want the ownership conflict", done.Decision)
+	}
+	if !strings.Contains(done.Decision.Reason, "changed outside factory ownership") {
+		t.Fatalf("the decision does not say what changed: %q", done.Decision.Reason)
+	}
+	if !factoryAdoptHeadAdmitted(done) {
+		t.Fatalf("the rewritten head stopped the item where the person cannot adopt it: history=%+v", done.History)
+	}
+	// The person adopts the head the forge reports at that stop.
+	ev := &factoryCompletionEvidence{Link: draft}
+	if err := factoryApplyAdoptHead(&done, adoptCommand(done.Decision.ID, "force-pushed by hand"), nil, ev, d.now); err != nil {
+		t.Fatalf("the adoption at the ownership stop was refused: %v", err)
+	}
+	if done.PRs[0].HeadSHA != "rewritten-head" || done.State != "checking" {
+		t.Fatalf("the adoption left head %q state %s", done.PRs[0].HeadSHA, done.State)
+	}
+}
+
 // TestFactoryReadyItemWhoseHeadMovedForwardReturnsToDraft: a ready pull request is
 // never rewritten under its checks, so the adopted head returns it to draft first.
 // The draft is a step of the run and not a revoked readiness: no decision is raised,

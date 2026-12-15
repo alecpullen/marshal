@@ -114,7 +114,14 @@ func factoryHeadAdopted(i *FactoryItem, head, base string, now time.Time) {
 		recorded.BaseSHA = base
 	}
 	if len(i.Rounds) > 0 {
-		factoryRoundMovesTo(&i.Rounds[len(i.Rounds)-1], head)
+		r := &i.Rounds[len(i.Rounds)-1]
+		factoryRoundMovesTo(r, head)
+		// A carried review belongs to a restack or update that replayed the
+		// reviewed patches onto a new base. An adopted head was pushed outside
+		// the factory and its patches are not the ones that review read, so the
+		// exemption goes with the head it was carried to: the adopted head needs
+		// a review of its own (design D2).
+		r.CarriedReviewFrom = ""
 	}
 	i.Decision = nil
 	// The head the item now waits on was pushed outside the factory, so no

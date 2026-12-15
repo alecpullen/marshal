@@ -300,7 +300,11 @@ jobs:
       - name: Install the packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y rpm
+          # squashfs-tools is mksquashfs, which the AppImage's build needs; the
+          # libayatana-appindicator3-dev installed above is also what the
+          # AppImage copies into its image, since a base Fedora or Arch install
+          # has GTK 3 but not the indicator library.
+          sudo apt-get install -y rpm squashfs-tools
       - name: Build the .rpm
         run: |
           set -euo pipefail
@@ -325,6 +329,23 @@ jobs:
             --define "_topdir $topdir"
           ls -l "$topdir/RPMS/$rpmarch"/*.rpm
           gh release upload "$GITHUB_REF_NAME" "$topdir/RPMS/$rpmarch"/*.rpm --clobber
+      # The AppImage is the same bundle a third time: a squashfs image with a
+      # runtime, so nothing is installed and no package manager is involved.
+      # build-appimage.sh pins appimagetool and checks its digest, so one tag
+      # produces one image rather than whatever "continuous" resolved to.
+      - name: Build the AppImage
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64 | amd64) ;;
+            *) echo "no pinned appimagetool for $(uname -m)" >&2; exit 1 ;;
+          esac
+          packaging/linux/build-appimage.sh \
+            --bundle "$PWD/app/build/linux/x64/release/bundle" \
+            --tag "$GITHUB_REF_NAME" \
+            --arch x86_64 \
+            --out "$RUNNER_TEMP/dist"
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/dist"/*.AppImage --clobber
 
   install-smoke:
     name: Installer smoke (${{ matrix.os }})

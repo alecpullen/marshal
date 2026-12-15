@@ -99,7 +99,7 @@ class TrayApp {
       case 'fleet':
         return _run(const ['fleet']);
       case 'install':
-        return _run(const ['daemon', 'install']);
+        return _installDaemon();
       case 'start':
         return _run(const ['daemon', 'start']);
       case 'stop':
@@ -122,6 +122,29 @@ class TrayApp {
   Future<void> _run(List<String> args) async {
     try {
       await cli.run(args);
+    } catch (error) {
+      _failure = error.toString();
+      await _host.notify(error.toString());
+    }
+    await _refresh();
+  }
+
+  /// _installDaemon installs the daemon's service.
+  ///
+  /// It is not [_run] with another argument because an AppImage has something
+  /// to say first: it copies marshal and webbridge out of the mount before
+  /// `daemon install` runs, since the unit that command writes names the
+  /// binaries' resolved paths and a path inside the AppImage is gone when the
+  /// app exits. The note goes where a message with no window goes — the log —
+  /// and to the desktop notification, so a person who chose "run here" learns
+  /// where the daemon's binaries actually are.
+  Future<void> _installDaemon() async {
+    try {
+      final note = await cli.installDaemon();
+      if (note != null) {
+        cli.log(note);
+        await _host.notify(note);
+      }
     } catch (error) {
       _failure = error.toString();
       await _host.notify(error.toString());

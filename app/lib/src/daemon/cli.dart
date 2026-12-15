@@ -17,11 +17,37 @@ const _enoent = 2;
 /// tray's other files are pure Dart, so the menu and the models are tested
 /// without a process, a socket or a display.
 class DaemonCli {
-  DaemonCli({this._binary});
+  DaemonCli({this._binary, this._homeDir, this._appImage, this._bundleDir});
 
   final String? _binary;
+  final String? _homeDir;
+  final String? _appImage;
+  final String? _bundleDir;
 
   String get binary => _binary ?? _locate();
+
+  /// homeDir is `$HOME`. It is injectable because the AppImage's install
+  /// writes into it, and a test must not write into a developer's own
+  /// `~/.local/bin`.
+  String get homeDir => _homeDir ?? Platform.environment['HOME'] ?? '';
+
+  /// appImagePath is the AppImage this app was launched from, or null when it
+  /// was launched some other way. The runtime sets `$APPIMAGE` to the file and
+  /// mounts the bundle at `$APPDIR`; the mount is gone when the app exits.
+  String? get appImagePath {
+    final path = _appImage ?? Platform.environment['APPIMAGE'];
+    return (path == null || path.isEmpty) ? null : path;
+  }
+
+  /// stableDir is `~/.local/bin`: the prefix `scripts/install.sh` uses, and a
+  /// directory that outlives an AppImage's mount.
+  String get stableDir => '$homeDir/.local/bin';
+
+  /// bundleDir is where this app's own files sit: the running binary's
+  /// directory, which is where the bundle keeps `bin/marshal`, `bin/webbridge`
+  /// and `share/marshal/studio`.
+  String get bundleDir =>
+      _bundleDir ?? File(Platform.resolvedExecutable).parent.path;
 
   /// _locate prefers the binary inside the app bundle, then a developer's
   /// own install, and finally PATH.
@@ -29,7 +55,7 @@ class DaemonCli {
     final exe = File(Platform.resolvedExecutable).parent;
     final candidates = <String>[
       if (Platform.isMacOS) '${exe.parent.path}/Resources/bin/marshal',
-      if (Platform.isLinux) '${exe.path}/bin/marshal',
+      if (Platform.isLinux) '$bundleDir/bin/marshal',
       '/usr/local/bin/marshal',
       '${Platform.environment['HOME'] ?? ''}/.local/bin/marshal',
     ];
@@ -59,8 +85,12 @@ class DaemonCli {
   /// failed, carrying the binary's own message; a missing binary is
   /// [MarshalMissingException] here too, so what a broken bundle reports
   /// does not depend on which action hit it.
-  Future<void> run(List<String> args) async {
-    final result = await _spawn(args);
+  ///
+  /// [withBinary] runs a different copy of the binary than [binary] would
+  /// find, which is what [installDaemon] needs: the copy it just wrote, not
+  /// the one inside an AppImage's mount.
+  Future<void> run(List<String> args, {String? withBinary}) async {
+    final result = await _spawn(args, withBinary);
     if (result.exitCode != 0) {
       final err = (result.stderr as String).trim();
       throw DaemonException(
@@ -71,13 +101,72 @@ class DaemonCli {
     }
   }
 
+  /// installDaemon installs the daemon's service, and returns a note saying
+  /// what it had to do first, or null when there was nothing to say.
+  ///
+  /// `marshal daemon install` writes the *resolved* paths of the binaries it
+  /// was run from into the service it installs: the unit names the marshal
+  /// that ran, and `daemon.FindWebbridge` puts the webbridge beside that
+  /// resolved marshal. Run from inside an AppImage, both of those are under
+  /// the mount the runtime makes for one run, so the unit would name a
+  /// directory that no longer exists the next time systemd started it — a
+  /// daemon that dies at every login, for no visible reason.
+  ///
+  /// This therefore copies the bundle's marshal and webbridge to [stableDir]
+  /// first and installs from the copies. Upgrading the AppImage does not
+  /// update them until the next install, which is what the note says.
+  Future<String?> installDaemon() async {
+    if (appImagePath == null) {
+      await run(const ['daemon', 'install']);
+      return null;
+    }
+    final note = _copyStableBinaries();
+    await run(const ['daemon', 'install'], withBinary: '$stableDir/marshal');
+    return note;
+  }
+
+  /// _copyStableBinaries puts this bundle's marshal and webbridge in
+  /// [stableDir], and returns the note the menu logs and shows.
+  ///
+  /// A bundle without them fails here rather than installing from the mount:
+  /// an install that names a stale directory looks like it worked and dies at
+  /// the next login, which is worse than an install that did not happen.
+  String _copyStableBinaries() {
+    if (homeDir.isEmpty) {
+      throw DaemonException(
+        'no HOME to install marshal and webbridge into: '
+        '$stableDir is where the daemon service must point',
+      );
+    }
+    final dir = Directory(stableDir)..createSync(recursive: true);
+    for (final name in const ['marshal', 'webbridge']) {
+      final source = File('$bundleDir/bin/$name');
+      if (!source.existsSync()) {
+        throw DaemonException(
+          'the bundle has no bin/$name to install; reinstall Marshal',
+        );
+      }
+      final target = '${dir.path}/$name';
+      source.copySync(target);
+      final chmod = Process.runSync('chmod', ['0755', target]);
+      if (chmod.exitCode != 0) {
+        throw DaemonException(
+          'could not make $target executable: ${(chmod.stderr as String).trim()}',
+        );
+      }
+    }
+    return 'Installed marshal and webbridge into ${dir.path}: the daemon '
+        'service must not name a path inside the AppImage, which is mounted '
+        'for one run.';
+  }
+
   /// _spawn runs the binary with `args` and names a missing binary
   /// specifically: an absent `marshal` is [MarshalMissingException], §5's
   /// own menu state, while any other spawn failure keeps the raw error — a
   /// permission or an OS problem is not "marshal not found".
-  Future<ProcessResult> _spawn(List<String> args) async {
+  Future<ProcessResult> _spawn(List<String> args, [String? withBinary]) async {
     try {
-      return await Process.run(binary, args);
+      return await Process.run(withBinary ?? binary, args);
     } on ProcessException catch (error) {
       if (error.errorCode == _enoent) throw const MarshalMissingException();
       rethrow;

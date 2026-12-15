@@ -1,0 +1,19 @@
+#!/bin/sh
+# The AppImage's entry point. appimagetool runs this rather than a binary, so
+# this is where the bundle's own directories are put on the search path.
+#
+# $APPDIR is the mount point the runtime made for this run, and it is a
+# different path every time. Nothing here may be written into it: what needs to
+# outlive the run is copied out (the tray's Install Marshal Daemon… does that,
+# app/lib/src/daemon/cli.dart).
+set -eu
+here=${APPDIR:-$(cd "$(dirname "$0")" && pwd)}
+
+# GTK 3 is the distribution's — a base Fedora or Arch install has it — but the
+# Ayatana AppIndicator library tray_manager's plugin links is not, so it, and
+# its own dependencies, ship in usr/lib/marshal-app beside the Flutter
+# libraries. The bundle's rpath already covers usr/lib; this adds the rest.
+LD_LIBRARY_PATH="$here/usr/lib/marshal-app${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH
+
+exec "$here/usr/bin/marshal_app" "$@"

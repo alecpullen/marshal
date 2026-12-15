@@ -13039,6 +13039,7 @@ class FactoryHostSettings {
     required this.lanes,
     this.checkoutGrace,
     this.diskFloor,
+    this.providerLimitPercent,
   });
 
   final int lanes;
@@ -13054,12 +13055,20 @@ class FactoryHostSettings {
   /// 5 GiB. It is a string because the setting has two forms and a client
   /// shows whichever the host holds.
   final String? diskFloor;
+  /// ProviderLimitPercent is the used percentage of a model provider's plan
+  /// window at or above which the factory starts no worker turn on that
+  /// provider: 50 to 100, where 100 turns the hold off. Absent (0) is the
+  /// default of 95. A host that sets it lower waits sooner; one that sets it
+  /// to 100 never reads a plan before a turn (subscription usage design U6,
+  /// plan 4 decision 3).
+  final int? providerLimitPercent;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
       lanes: (json['lanes'] as num).toInt(),
       checkoutGrace: (json['checkoutGrace'] as num?)?.toInt(),
       diskFloor: json['diskFloor'] as String?,
+      providerLimitPercent: (json['providerLimitPercent'] as num?)?.toInt(),
     );
   }
 
@@ -13071,6 +13080,9 @@ class FactoryHostSettings {
     }
     if (diskFloor != null) {
       json['diskFloor'] = diskFloor;
+    }
+    if (providerLimitPercent != null) {
+      json['providerLimitPercent'] = providerLimitPercent;
     }
     return json;
   }
@@ -14518,21 +14530,32 @@ class FactoryHold {
     required this.reason,
     required this.step,
     this.drainID,
+    this.provider,
+    required this.until,
   });
 
-  /// Reason is a closed vocabulary; today only FactoryHoldDaemonUpdate.
+  /// Reason is a closed vocabulary: FactoryHoldDaemonUpdate or
+  /// FactoryHoldProviderLimit.
   final String reason;
   /// Step is the kind of the journalled effect that waits (publish, implement,
   /// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
   final String step;
   /// DrainID names the drain that holds admission, empty when it is not known.
   final String? drainID;
+  /// Provider names the model provider whose plan window holds the step. Empty
+  /// for every reason but FactoryHoldProviderLimit.
+  final String? provider;
+  /// Until is when the hold lifts: the reset of the window that is full for
+  /// FactoryHoldProviderLimit, and zero for a reason that names no time.
+  final String until;
 
   factory FactoryHold.fromJson(Map<String, dynamic> json) {
     return FactoryHold(
       reason: json['reason'] as String,
       step: json['step'] as String,
       drainID: json['drainId'] as String?,
+      provider: json['provider'] as String?,
+      until: json['until'] as String,
     );
   }
 
@@ -14543,6 +14566,10 @@ class FactoryHold {
     if (drainID != null) {
       json['drainId'] = drainID;
     }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    json['until'] = until;
     return json;
   }
 }
@@ -14637,6 +14664,47 @@ class FactoryProviderPause {
   }
 }
 
+/// FactoryProviderHold is one model provider a fresh plan reading holds the
+/// factory off: a window of its subscription is at or above the host's threshold,
+/// so no worker turn starts on it until that window resets (subscription usage
+/// design U6, plan 4 decisions 2 and 7). It is the provider's own reading, not a
+/// turn that failed: a provider a limit already paused is a
+/// FactoryProviderPause instead.
+class FactoryProviderHold {
+  const FactoryProviderHold({
+    required this.provider,
+    this.reason,
+    required this.until,
+  });
+
+  /// Provider is the provider's name as the agent's configuration has it.
+  final String provider;
+  /// Reason says which window of the plan is full, in words: "its week window
+  /// is 96% used".
+  final String? reason;
+  /// Until is when that window resets and the factory starts turns on it
+  /// again, or zero when the reading named no reset.
+  final String until;
+
+  factory FactoryProviderHold.fromJson(Map<String, dynamic> json) {
+    return FactoryProviderHold(
+      provider: json['provider'] as String,
+      reason: json['reason'] as String?,
+      until: json['until'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['provider'] = provider;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    json['until'] = until;
+    return json;
+  }
+}
+
 /// FactoryHealth is GET /api/factory/health: how the factory's own machinery
 /// is doing, as opposed to any one item.
 ///
@@ -14652,6 +14720,7 @@ class FactoryHealth {
     required this.lastErrorAt,
     required this.forgePausedTil,
     this.providerPauses,
+    this.providerHolds,
     required this.failingItems,
     this.restart,
   });
@@ -14688,6 +14757,12 @@ class FactoryHealth {
   /// is sent again when the pause lifts. Only pauses still in force are
   /// served, and none at all is omitted.
   final List<FactoryProviderPause>? providerPauses;
+  /// ProviderHolds are the model providers a fresh plan reading holds the
+  /// factory off before any turn fails: a window of their subscription is at
+  /// or above the host's threshold, so no worker turn starts on them until it
+  /// resets. It lists only providers that report usage, and a stale reading
+  /// holds nothing. None at all is omitted.
+  final List<FactoryProviderHold>? providerHolds;
   /// FailingItems is how many items are in a run of consecutive failed
   /// observations: items the factory cannot read right now but keeps trying.
   final int failingItems;
@@ -14707,6 +14782,10 @@ class FactoryHealth {
       providerPauses: _listOrNull(
         json['providerPauses'],
         (value) => _object(value, FactoryProviderPause.fromJson),
+      ),
+      providerHolds: _listOrNull(
+        json['providerHolds'],
+        (value) => _object(value, FactoryProviderHold.fromJson),
       ),
       failingItems: (json['failingItems'] as num).toInt(),
       restart: _objectOrNull(
@@ -14732,6 +14811,11 @@ class FactoryHealth {
     if (providerPauses != null) {
       json['providerPauses'] = [
         for (final value in providerPauses!) value.toJson(),
+      ];
+    }
+    if (providerHolds != null) {
+      json['providerHolds'] = [
+        for (final value in providerHolds!) value.toJson(),
       ];
     }
     json['failingItems'] = failingItems;

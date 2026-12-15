@@ -572,6 +572,16 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// completes, closes or stops corrects the entry that began it
 	// (backlog_reconcile.go).
 	c.SetItemObserver(f.observeFactoryItem)
+	// The factory plans around its providers' subscription plans: the holder is
+	// this fleet's, so it is wired here, and the controller only ever asks it
+	// (factory_provider_usage.go, subscription usage plan 4).
+	c.SetPlanUsage(factoryPlanUsage{
+		reading: f.PlanUsageReading,
+		list: func() contract.ProviderUsageList {
+			return f.planUsage.list(f.now())
+		},
+		refresh: f.RefreshPlanUsage,
+	})
 	// A worker parked on a request only a person answers is a wait on the
 	// person, which the queue reads from the fleet (factory_worker_ask.go).
 	c.SetWorkerAsk(f.factoryWorkerAsk)

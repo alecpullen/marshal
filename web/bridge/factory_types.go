@@ -21,6 +21,10 @@ type (
 	FactorySubagentSettings = contract.FactorySubagentSettings
 	// FactoryConfig is contract.FactoryConfig.
 	FactoryConfig = contract.FactoryConfig
+	// FactoryPrePushCheck is contract.FactoryPrePushCheck.
+	FactoryPrePushCheck = contract.FactoryPrePushCheck
+	// FactoryPrePush is contract.FactoryPrePush.
+	FactoryPrePush = contract.FactoryPrePush
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.
@@ -102,6 +106,10 @@ type (
 	FactoryQueueEntry = contract.FactoryQueueEntry
 	// FactoryWorkerAsk is contract.FactoryWorkerAsk.
 	FactoryWorkerAsk = contract.FactoryWorkerAsk
+	// FactoryWorkerAskQuestion is contract.FactoryWorkerAskQuestion.
+	FactoryWorkerAskQuestion = contract.FactoryWorkerAskQuestion
+	// FactoryWorkerAskOption is contract.FactoryWorkerAskOption.
+	FactoryWorkerAskOption = contract.FactoryWorkerAskOption
 	// FactoryQueueCommand is contract.FactoryQueueCommand.
 	FactoryQueueCommand = contract.FactoryQueueCommand
 	// FactoryDiscardItem is contract.FactoryDiscardItem: one draft a discard

@@ -69,6 +69,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// ⏎ settles an intake item in Needs you (decision 8); on any other
 		// row it opens that row. The filter has already taken its own Enter
 		// above, so this one never types.
+		if m.layout == layoutFloor {
+			// The Floor's row opens its item in the detail panel; plan 3 gives
+			// the item's own actions there (Floor design D1, D5).
+			if _, ok := m.selectedFloorRow(); ok {
+				m.focus = focusRight
+			}
+			return m, nil
+		}
 		if m.focus == focusNeedsYou {
 			if _, ok := m.intakeItem(); ok {
 				return m.openIntake()
@@ -83,6 +91,13 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q":
 		return m, m.quit()
+	case "F":
+		return m, m.toggleLayout()
+	case "g":
+		// g cycles the Floor's grouping: Waiting on, Programme, Stage (D4).
+		if m.layout == layoutFloor {
+			m.setGrouping(m.grouping.next())
+		}
 	case "a":
 		return m.openSelected()
 	case "n":
@@ -99,11 +114,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.moveCursor(-1)
 	case "J":
 		// The diff scrolls a row at a time while its tab is shown.
-		if m.focus == focusRight && m.tab == diffTab {
+		if m.layout == layoutAgents && m.focus == focusRight && m.tab == diffTab {
 			m.scrollDiff(1)
 		}
 	case "K":
-		if m.focus == focusRight && m.tab == diffTab {
+		if m.layout == layoutAgents && m.focus == focusRight && m.tab == diffTab {
 			m.scrollDiff(-1)
 		}
 	case "1":
@@ -115,14 +130,19 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "z":
 		m.zoom = !m.zoom
 	case "/":
-		// The filter is the Agents panel's, so it starts there.
-		m.focus = focusAgents
-		m.filtering = true
+		// The filter is the Agents panel's, so it starts there — and only in
+		// the agents layout. The Floor does not draw that panel, so a filter
+		// opened on it would swallow every printable key and narrow a list
+		// nobody can see.
+		if m.layout == layoutAgents {
+			m.focus = focusAgents
+			m.filtering = true
+		}
 	case "r":
 		// The Diff tab's reads are retried by hand: a read that failed clears
 		// what it asked for, and this issues it again. Retrying on every state
 		// tick would hammer a bridge that is failing.
-		if m.focus == focusRight && m.tab == diffTab {
+		if m.layout == layoutAgents && m.focus == focusRight && m.tab == diffTab {
 			m.diff.agent = ""
 			m.diff.path = ""
 		}
@@ -207,8 +227,17 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // cycleFocus moves the focus to the next panel, or to the previous one when
-// shift is held.
+// shift is held. The Floor layout has two panels — the list and the item — so it
+// cycles between those two alone (Floor design D1).
 func (m *Model) cycleFocus(back bool) {
+	if m.layout == layoutFloor {
+		if m.focus == focusRight {
+			m.focus = focusAgents
+		} else {
+			m.focus = focusRight
+		}
+		return
+	}
 	if back {
 		m.focus = (m.focus + focusCount - 1) % focusCount
 	} else {
@@ -218,8 +247,15 @@ func (m *Model) cycleFocus(back bool) {
 
 // moveCursor moves the focused panel's cursor by delta: a list panel's row, or
 // the Diff tab's file while the right panel has focus. Moving in Needs you
-// selects that item's agent, so the right panel follows it.
+// selects that item's agent, so the right panel follows it. In the Floor layout
+// it moves the attention list's cursor, which never lands on a group header.
 func (m *Model) moveCursor(delta int) {
+	if m.layout == layoutFloor {
+		if m.focus != focusRight {
+			m.moveFloor(delta)
+		}
+		return
+	}
 	switch m.focus {
 	case focusAgents:
 		m.moveAgents(delta)

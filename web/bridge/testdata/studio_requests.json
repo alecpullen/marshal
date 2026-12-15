@@ -694,6 +694,15 @@
     "body": []
   },
   {
+    "method": "factoryTimeline",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/timeline",
+    "query": [
+      "since"
+    ],
+    "body": []
+  },
+  {
     "method": "factoryWorkerProgress",
     "http": "GET",
     "path": "/api/factory/items/item-1/progress",

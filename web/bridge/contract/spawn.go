@@ -17,7 +17,12 @@ type SpawnRequest struct {
 	Mode      string `json:"mode,omitempty"`
 	// Auto accompanies Mode as a starting default. It is a pointer so an
 	// absent value stays distinguishable from an explicit false.
-	Auto   *bool  `json:"auto,omitempty"`
+	Auto *bool `json:"auto,omitempty"`
+	// Verify asks for the build-and-test grant beside the starting tuple: an
+	// Ask session may then run build and test commands that write nothing in
+	// the workspace, and still cannot edit. Nil leaves the grant off, which is
+	// what every caller got before the field existed.
+	Verify *bool  `json:"verify,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
 	// Plan starts a planning thread: the agent plans Prompt and changes
 	// nothing until the person says so. It needs a prompt.

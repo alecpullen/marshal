@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -557,11 +556,11 @@ func (s *Server) coordinatorEvidence(now time.Time) (map[string][]contract.Coord
 				Source: contract.CoordinatorThreadRef{Kind: "item", ID: item.ID},
 				Kind:   contract.CoordinatorAttentionDecision,
 				Text:   coordinatorDecisionText(item),
-				// The work item page's existing path (factory-manager plan 7
-				// moves it to /floor?item=). The host is this daemon's, because
-				// the evidence read is local: a remote item is another host's
-				// decision and never contributes an entry here.
-				Destination: "/thread/" + url.PathEscape(occurrenceLocalHost) + "/" + url.PathEscape(item.ID),
+				// The Floor, where the item opens with its ask (factory-manager
+				// design D10). The host is left out because the evidence read
+				// is local: a remote item is another host's decision and never
+				// contributes an entry here.
+				Destination: factoryFloorLink(occurrenceLocalHost, item.ID),
 			})
 		}
 	}

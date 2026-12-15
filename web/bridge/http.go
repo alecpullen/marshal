@@ -1376,7 +1376,7 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	// starting a second one (agent-first Studio, task 3). A request with no
 	// ID takes the path every caller had before it.
 	id, deliver, err := s.fleet.SpawnClaimed(r.Context(), body.Project, SpawnOptions{
-		Name: body.Name, Mode: body.Mode, Auto: body.Auto, Isolated: isolated, Branch: body.Branch, BaseRef: body.BaseRef,
+		Name: body.Name, Mode: body.Mode, Auto: body.Auto, Verify: body.Verify, Isolated: isolated, Branch: body.Branch, BaseRef: body.BaseRef,
 		Routing: body.Routing, Workspace: body.Workspace, Prompt: body.Prompt, Planning: body.Plan,
 		Agent: body.Agent, AgentTitle: agentTitle,
 	}, body.RequestID)

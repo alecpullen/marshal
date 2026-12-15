@@ -587,6 +587,8 @@ func specFromArgs(inst Instance, argv []string, home string) (UnitSpec, error) {
 			spec.WebIdentityNameHeader = value
 		case "--web-proxy-secret-file":
 			spec.WebProxySecretFile = value
+		case "--agent-transport":
+			spec.AgentTransport = value
 		case "--studio-drain-control":
 			spec.StudioDrainControl = true
 		case "--secrets":

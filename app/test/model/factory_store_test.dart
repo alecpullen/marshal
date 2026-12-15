@@ -61,6 +61,36 @@ FactoryHealth fixtureHealth() => FactoryHealth(
   failingItems: 0,
 );
 
+const timelineOpenEnd = '0001-01-01T00:00:00Z';
+
+FactoryTimelineSpan timelineSpan(
+  String kind,
+  String start,
+  String end, {
+  String? effectID,
+  String? decisionID,
+}) => FactoryTimelineSpan(
+  kind: kind,
+  start: start,
+  end: end,
+  effectID: effectID,
+  decisionID: decisionID,
+);
+
+FactoryTimeline fixtureTimeline(
+  String id,
+  String since,
+  String until,
+  List<FactoryTimelineSpan> spans, {
+  Map<String, int> totals = const {},
+}) => FactoryTimeline(
+  itemID: id,
+  since: since,
+  until: until,
+  spans: spans,
+  totals: totals,
+);
+
 int statusReads(ModelFixture fixture, String host) => fixture
     .requests(host)
     .where((request) => request.uri == '/api/factory/statuses')
@@ -70,6 +100,55 @@ int healthReads(ModelFixture fixture, String host) => fixture
     .requests(host)
     .where((request) => request.uri == '/api/factory/health')
     .length;
+
+/// Holds timeline replies until the test releases them, and measures how many
+/// are actually in flight rather than assuming that from request order.
+class GatedTimelinesTransport implements Transport {
+  GatedTimelinesTransport(this._inner);
+
+  final Transport _inner;
+  final requests = <Request>[];
+  final _pending = <(Request, Completer<Response>)>[];
+  var active = 0;
+  var maximumActive = 0;
+
+  @override
+  Future<Response> send(Request request) {
+    if (request.method != 'GET' || !request.path.endsWith('/timeline')) {
+      return _inner.send(request);
+    }
+    requests.add(request);
+    active++;
+    if (active > maximumActive) maximumActive = active;
+    final answer = Completer<Response>();
+    _pending.add((request, answer));
+    return answer.future.whenComplete(() => active--);
+  }
+
+  /// Answers every currently held request with an empty one-hour timeline.
+  void answerAll() {
+    final answering = List.of(_pending);
+    _pending.clear();
+    for (final (request, answer) in answering) {
+      final id = Uri.decodeComponent(request.path.split('/')[4]);
+      final since = request.query['since']!;
+      final until = DateTime.parse(since)
+          .add(const Duration(hours: 1))
+          .toIso8601String();
+      answer.complete(
+        Response(
+          status: 200,
+          body: jsonEncode(
+            fixtureTimeline(id, since, until, const []).toJson(),
+          ),
+        ),
+      );
+    }
+  }
+
+  @override
+  Stream<String> lines(Request request) => _inner.lines(request);
+}
 
 /// Holds item-list replies behind [gate], so a test can stop a store while a
 /// read is still in flight. The count is taken before the gate, which makes a
@@ -2015,6 +2094,432 @@ void main() {
     expect(factory.byId('local', 'item-1')?.id, 'item-1');
     expect(factory.failure('local'), isNull);
     expect(factory.statusOf('local', 'item-1'), isNull);
+  });
+
+  group('item timelines', () {
+    test('a failed read keeps the last timeline as stale', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      const path = '/api/factory/items/item-1/timeline';
+      final since = DateTime.utc(2026, 11, 17, 9);
+      fixture.serve(
+        'local',
+        path,
+        fixtureTimeline(
+          'item-1',
+          '2026-11-17T09:00:00Z',
+          '2026-11-17T10:00:00Z',
+          [
+            timelineSpan(
+              'working',
+              '2026-11-17T09:15:00Z',
+              '2026-11-17T09:45:00Z',
+            ),
+          ],
+          totals: const {'working': 1800},
+        ).toJson(),
+      );
+      var notified = 0;
+      factory.addListener(() => notified++);
+
+      await factory.readTimelines('local', ['item-1'], since);
+      final first = factory.timelineOf('local', 'item-1');
+      expect(first?.totals, {'working': 1800});
+      expect(notified, 1, reason: 'the batch notifies once');
+
+      fixture.fail('local', path);
+      await factory.readTimelines('local', ['item-1'], since);
+
+      expect(
+        identical(factory.timelineOf('local', 'item-1'), first),
+        isTrue,
+        reason: 'the failed read did not replace the last good answer',
+      );
+      expect(factory.timelineIsStale('local', 'item-1'), isTrue);
+      expect(factory.timelineFailure('local', 'item-1'), 'not available');
+      expect(
+        fixture.requests('local').last.uri,
+        '$path?since=2026-11-17T10%3A00%3A00.000Z',
+        reason: 'with no open span, only time after the last until is asked',
+      );
+      expect(notified, 2, reason: 'the failed batch also notifies only once');
+    });
+
+    test('reads run four at a time', () async {
+      final fixture = await ModelFixture.start([
+        const FixtureHost(name: 'local'),
+      ]);
+      final transport = GatedTimelinesTransport(
+        unixTransport(fixture.bridges['local']!.socketPath!),
+      );
+      final registry = HostRegistry(
+        discovery: () async => [
+          HostSpec(
+            name: 'local',
+            kind: HostKind.local,
+            client: BridgeClient(transport),
+          ),
+        ],
+        fleetFor: (_) => fixture.registry.hosts.single.fleet,
+      );
+      addTearDown(registry.dispose);
+      await registry.discover();
+      final factory = FactoryStore(registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      var notified = 0;
+      factory.addListener(() => notified++);
+      final ids = [for (var n = 0; n < 10; n++) 'item-$n'];
+
+      final reading = factory.readTimelines(
+        'local',
+        ids,
+        DateTime.utc(2026, 11, 17, 9),
+      );
+      await eventually(() => transport.requests.length == 4);
+      expect(transport.active, 4);
+      expect(transport.maximumActive, 4);
+
+      transport.answerAll();
+      await eventually(() => transport.requests.length == 8);
+      expect(transport.maximumActive, 4);
+      transport.answerAll();
+      await eventually(() => transport.requests.length == 10);
+      expect(transport.maximumActive, 4);
+      transport.answerAll();
+      await reading;
+
+      expect(transport.maximumActive, 4);
+      expect(transport.active, 0);
+      expect(
+        ids.every((id) => factory.timelineOf('local', id) != null),
+        isTrue,
+      );
+      expect(notified, 1, reason: 'ten answers still make one batch');
+    });
+
+    test(
+      'a refresh asks only from the earliest open span, and keeps closed ones',
+      () async {
+        final fixture = await ModelFixture.start([
+          FixtureHost(
+            name: 'local',
+            factoryItems: [
+              factoryItem(id: 'item-1'),
+              factoryItem(id: 'item-2'),
+            ],
+          ),
+        ]);
+        final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+        addTearDown(factory.dispose);
+        const path = '/api/factory/items/item-1/timeline';
+        final since = DateTime.utc(2026, 11, 17, 8);
+        fixture.serve(
+          'local',
+          path,
+          fixtureTimeline(
+            'item-1',
+            '2026-11-17T08:00:00Z',
+            '2026-11-17T10:00:00Z',
+            [
+              timelineSpan(
+                'working',
+                '2026-11-17T08:00:00Z',
+                '2026-11-17T08:30:00Z',
+              ),
+              timelineSpan('checks', '2026-11-17T09:00:00Z', timelineOpenEnd),
+              timelineSpan('person', '2026-11-17T09:30:00Z', timelineOpenEnd),
+            ],
+            totals: const {'working': 1800, 'checks': 3600, 'person': 1800},
+          ).toJson(),
+        );
+        await factory.readTimelines('local', ['item-1'], since);
+        final first = factory.timelineOf('local', 'item-1')!;
+
+        fixture.serve(
+          'local',
+          path,
+          fixtureTimeline(
+            'item-1',
+            '2026-11-17T09:00:00Z',
+            '2026-11-17T11:00:00Z',
+            [
+              timelineSpan(
+                'checks',
+                '2026-11-17T09:00:00Z',
+                '2026-11-17T10:00:00Z',
+              ),
+              timelineSpan('person', '2026-11-17T09:30:00Z', timelineOpenEnd),
+              timelineSpan(
+                'lost',
+                '2026-11-17T10:30:00Z',
+                '2026-11-17T10:45:00Z',
+              ),
+            ],
+          ).toJson(),
+        );
+
+        // The store's ordinary refresh, rather than another explicit batch,
+        // is what refreshes the selection the Timeline screen installed.
+        await factory.refresh('local');
+        await eventually(
+          () =>
+              factory.timelineOf('local', 'item-1')?.until ==
+              '2026-11-17T11:00:00Z',
+        );
+
+        final requests = fixture
+            .requests('local')
+            .where((request) => request.uri.startsWith(path))
+            .toList();
+        expect(requests, hasLength(2));
+        expect(requests.last.uri, '$path?since=2026-11-17T09%3A00%3A00.000Z');
+        final merged = factory.timelineOf('local', 'item-1')!;
+        expect(merged.since, '2026-11-17T08:00:00Z');
+        expect(merged.spans, hasLength(4));
+        expect(
+          identical(merged.spans.first, first.spans.first),
+          isTrue,
+          reason: 'the already-closed working span was kept, not re-read',
+        );
+        expect(merged.spans[1].kind, 'checks');
+        expect(merged.spans[1].end, '2026-11-17T10:00:00Z');
+        expect(merged.spans[2].kind, 'person');
+        expect(merged.spans[2].end, timelineOpenEnd);
+        expect(merged.totals, {
+          'working': 1800,
+          'checks': 3600,
+          'person': 5400,
+          'lost': 900,
+        });
+        expect(
+          fixture
+              .requests('local')
+              .where(
+                (request) => request.uri.startsWith(
+                  '/api/factory/items/item-2/timeline',
+                ),
+              ),
+          isEmpty,
+          reason: 'an ordinary refresh never reads every item',
+        );
+
+        factory.hideTimelines('local');
+        await factory.refresh('local');
+        await settle();
+        expect(
+          fixture
+              .requests('local')
+              .where((request) => request.uri.startsWith(path)),
+          hasLength(2),
+          reason: 'a hidden Timeline selection no longer rides the poll',
+        );
+      },
+    );
+
+    test('hiding every timeline stops every host\'s selection', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+        FixtureHost(
+          name: 'remote',
+          factoryItems: [factoryItem(id: 'item-2')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      const localPath = '/api/factory/items/item-1/timeline';
+      const remotePath = '/api/factory/items/item-2/timeline';
+      for (final (host, path, id) in [
+        ('local', localPath, 'item-1'),
+        ('remote', remotePath, 'item-2'),
+      ]) {
+        fixture.serve(
+          host,
+          path,
+          fixtureTimeline(
+            id,
+            '2026-11-17T00:00:00Z',
+            '2026-11-17T02:00:00Z',
+            const [],
+          ).toJson(),
+        );
+      }
+
+      final since = DateTime.utc(2026, 11, 17);
+      await factory.readTimelines('local', ['item-1'], since);
+      await factory.readTimelines('remote', ['item-2'], since);
+      expect(factory.timelineOf('local', 'item-1'), isNotNull);
+      expect(factory.timelineOf('remote', 'item-2'), isNotNull);
+
+      factory.hideAllTimelines();
+      await factory.refresh('local');
+      await factory.refresh('remote');
+      await settle();
+
+      expect(
+        factory.timelineOf('remote', 'item-2')?.until,
+        '2026-11-17T02:00:00Z',
+        reason: 'the cached timeline stays after its selection is dropped',
+      );
+      expect(
+        fixture
+            .requests('local')
+            .where((request) => request.uri.startsWith(localPath)),
+        hasLength(1),
+        reason: 'the narrowed view stops polling the old range\'s rows',
+      );
+      expect(
+        fixture
+            .requests('remote')
+            .where((request) => request.uri.startsWith(remotePath)),
+        hasLength(1),
+        reason: 'one call drops every host\'s selection, not just the read one',
+      );
+    });
+
+    test('an open item timeline rides the poll until it closes', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      const path = '/api/factory/items/item-1/timeline';
+      fixture.serve(
+        'local',
+        path,
+        fixtureTimeline(
+          'item-1',
+          '2026-11-16T16:00:00Z',
+          '2026-11-17T04:30:00Z',
+          const [],
+        ).toJson(),
+      );
+
+      factory.open('local', 'item-1');
+      await eventually(() => factory.timelineOf('local', 'item-1') != null);
+      expect(
+        fixture
+            .requests('local')
+            .singleWhere((request) => request.uri.startsWith(path))
+            .uri,
+        '$path?since=2026-11-16T16%3A00%3A00.000Z',
+      );
+
+      fixture.serve(
+        'local',
+        path,
+        fixtureTimeline(
+          'item-1',
+          '2026-11-17T04:30:00Z',
+          '2026-11-17T05:00:00Z',
+          const [],
+        ).toJson(),
+      );
+      await factory.refresh('local');
+      await eventually(
+        () =>
+            factory.timelineOf('local', 'item-1')?.until ==
+            '2026-11-17T05:00:00Z',
+      );
+      expect(
+        fixture
+            .requests('local')
+            .where((request) => request.uri.startsWith(path)),
+        hasLength(2),
+      );
+
+      factory.close('local', 'item-1');
+      await factory.refresh('local');
+      await settle();
+      expect(
+        fixture
+            .requests('local')
+            .where((request) => request.uri.startsWith(path)),
+        hasLength(2),
+      );
+    });
+
+    test('an open item beside the Timeline keeps the view’s window', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [factoryItem(id: 'item-1')],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      const path = '/api/factory/items/item-1/timeline';
+      // An answer covering three days, with work from the first of them: the
+      // span is what the axis draws and what a narrowing read would evict.
+      fixture.serve(
+        'local',
+        path,
+        fixtureTimeline(
+          'item-1',
+          '2026-11-14T05:00:00Z',
+          '2026-11-16T17:00:00Z',
+          [
+            timelineSpan(
+              'working',
+              '2026-11-14T06:00:00Z',
+              '2026-11-14T07:00:00Z',
+            ),
+          ],
+        ).toJson(),
+      );
+
+      // The Timeline view opens on three days …
+      await factory.readTimelines('local', [
+        'item-1',
+      ], DateTime.parse('2026-11-14T05:00:00Z'));
+      expect(
+        factory.timelineOf('local', 'item-1')?.since,
+        '2026-11-14T05:00:00Z',
+      );
+
+      // … and an item panel (pinned or modal) opens over it, holding its own
+      // twelve hours. Its read must not narrow what the axis is drawing.
+      factory.open('local', 'item-1');
+      fixture.serve(
+        'local',
+        path,
+        fixtureTimeline(
+          'item-1',
+          '2026-11-16T16:00:00Z',
+          '2026-11-17T04:00:00Z',
+          const [],
+        ).toJson(),
+      );
+      await factory.refresh('local');
+      await eventually(
+        () =>
+            factory.timelineOf('local', 'item-1')?.until ==
+            '2026-11-17T04:00:00Z',
+      );
+
+      final held = factory.timelineOf('local', 'item-1')!;
+      expect(
+        held.since,
+        '2026-11-14T05:00:00Z',
+        reason: 'the view’s three-day window survived the panel',
+      );
+      expect(
+        held.spans.map((span) => span.start),
+        contains('2026-11-14T06:00:00Z'),
+        reason: 'the older span was merged over, not evicted',
+      );
+    });
   });
 
   test('healthOf returns what the bridge served', () async {

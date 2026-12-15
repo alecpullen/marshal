@@ -189,6 +189,9 @@ type fileDaemon struct {
 	PreviewListen         *string `toml:"preview_listen"`
 	PreviewURL            *string `toml:"preview_url"`
 	ProjectsDir           *string `toml:"projects_dir"`
+	// AgentTransport is "socket" (the default) or "pipe": how a host agent and
+	// a project child are run (fast restart, R1 decision 9).
+	AgentTransport *string `toml:"agent_transport"`
 	// StudioDrainControl is the destination's opt-in to the Studio's durable
 	// restart actions ([daemon] studio_drain_control): read when the daemon is
 	// installed, never at request time.

@@ -1,0 +1,563 @@
+package bridge
+
+import (
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// factoryQueueContext is what the queue's reasons derive from the journal and the
+// scheduler, read once for a whole read rather than once per item (fast statuses
+// spec D3).
+//
+// Every question factoryQueueWaiting asks is answered from state that does not
+// change within one read: the journal's items, the lanes the host may run, the
+// disk and slot gates, and the waits the scheduler remembers. Reading them per
+// item made a full statuses read over a busy host quadratic — each item's entry
+// re-listed the journal, re-read the host's settings and re-measured the disk.
+// One context per read says the same thing once.
+//
+// The expensive parts are lazy, so a caller that asks one question of one item —
+// the scheduler dispatching an effect, say — pays only for what it asks. A
+// context is built and used by one goroutine, so none of this needs a lock.
+type factoryQueueContext struct {
+	c   *FactoryController
+	now time.Time
+
+	// items is the journal as this read sees it, and byID indexes it: a need,
+	// a not-alongside partner and the admitted actions are all read from this
+	// one snapshot.
+	items  []FactoryItem
+	byID   map[string]FactoryItem
+	lanesH map[string]bool
+
+	lanesTaken bool
+	lanes      int
+
+	diskTaken  bool
+	diskAllows bool
+
+	slotTaken  bool
+	slotIsFree bool
+
+	obsTaken     bool
+	laneWants    map[string]factoryLaneWant
+	partnerWaits map[string]factoryLaneWant
+	pauseUntil   time.Time
+}
+
+// newQueueContext builds the context for a read of the journal as it stands now.
+func (c *FactoryController) newQueueContext() *factoryQueueContext {
+	if c == nil {
+		return &factoryQueueContext{}
+	}
+	items := []FactoryItem(nil)
+	if c.store != nil {
+		items = c.store.List()
+	}
+	return c.queueContextFor(items)
+}
+
+// queueContextFor builds the context for a read whose journal snapshot the
+// caller already holds, so a route that listed the journal does not list it
+// again.
+func (c *FactoryController) queueContextFor(items []FactoryItem) *factoryQueueContext {
+	q := &factoryQueueContext{c: c, items: items}
+	if c != nil && c.now != nil {
+		q.now = c.now()
+	}
+	if c != nil && c.queueContextHook != nil {
+		// The seam a test counts one read's context by.
+		c.queueContextHook()
+	}
+	q.byID = make(map[string]FactoryItem, len(items))
+	q.lanesH = make(map[string]bool, len(items))
+	for _, i := range items {
+		q.byID[i.ID] = i
+		if factoryHoldsLane(i) {
+			q.lanesH[i.ID] = true
+		}
+	}
+	return q
+}
+
+// item answers one item from the read's snapshot.
+func (q *factoryQueueContext) item(id string) (FactoryItem, bool) {
+	if q == nil {
+		return FactoryItem{}, false
+	}
+	i, ok := q.byID[id]
+	return i, ok
+}
+
+// itemsFunc is the journal view the admitted actions are probed against: the
+// same snapshot every other question of this read is answered from.
+func (q *factoryQueueContext) itemsFunc() factoryItems {
+	return func() []FactoryItem {
+		if q == nil {
+			return nil
+		}
+		return q.items
+	}
+}
+
+// needView reads a need from the read's snapshot, as factoryNeedView reads it
+// from the store.
+func (q *factoryQueueContext) needView() factoryItemView {
+	return func(id string) (FactoryItem, bool) { return q.item(id) }
+}
+
+// lanesNow is how many lanes the host may run, read once per read.
+func (q *factoryQueueContext) lanesNow() int {
+	if !q.lanesTaken {
+		q.lanesTaken = true
+		q.lanes = q.c.factoryLanesNow()
+	}
+	return q.lanes
+}
+
+// diskAllowsSpawn is the host's disk gate, measured once per read: it is a
+// filesystem call, and asking it per item measured the same disk 250 times.
+func (q *factoryQueueContext) diskAllowsSpawn() bool {
+	if !q.diskTaken {
+		q.diskTaken = true
+		q.diskAllows = true
+		if q.c != nil {
+			q.diskAllows = q.c.factoryDiskAllowsSpawn()
+		}
+	}
+	return q.diskAllows
+}
+
+// slotFree is the host's agent-slot gate, asked once per read.
+func (q *factoryQueueContext) slotFree() bool {
+	if !q.slotTaken {
+		q.slotTaken = true
+		q.slotIsFree = true
+		if q.c != nil {
+			q.slotIsFree = q.c.factorySlotFree()
+		}
+	}
+	return q.slotIsFree
+}
+
+// snapshotObs copies the waits and pauses the scheduler remembers, once per
+// read. Copying them under the lock once is what lets the per-item questions read
+// them without taking it again, and it is why one read cannot see a want
+// arrive between two of its items.
+func (q *factoryQueueContext) snapshotObs() *factoryQueueContext {
+	if q.obsTaken {
+		return q
+	}
+	q.obsTaken = true
+	if q.c == nil {
+		return q
+	}
+	q.c.obsMu.Lock()
+	q.laneWants = make(map[string]factoryLaneWant, len(q.c.obs.laneWants))
+	for id, w := range q.c.obs.laneWants {
+		q.laneWants[id] = w
+	}
+	q.partnerWaits = make(map[string]factoryLaneWant, len(q.c.obs.partnerWaits))
+	for id, w := range q.c.obs.partnerWaits {
+		q.partnerWaits[id] = w
+	}
+	q.pauseUntil = q.c.obs.pauseUntil
+	q.c.obsMu.Unlock()
+	return q
+}
+
+// wantReason answers why the item's step is remembered as gated, or "" when no
+// want stands.
+func (q *factoryQueueContext) wantReason(i FactoryItem) string {
+	if q == nil || q.c == nil {
+		return ""
+	}
+	q.snapshotObs()
+	w, ok := q.laneWants[i.ID]
+	if !ok || !q.c.factoryLaneWantStands(w, i, q.now, q.pauseUntil) {
+		return ""
+	}
+	switch w.reason {
+	case factoryWaitDisk, factoryWaitSlot:
+		return w.reason
+	}
+	return factoryWaitLane
+}
+
+// laneWanted reports whether the item is known to be waiting for a lane.
+func (q *factoryQueueContext) laneWanted(i FactoryItem) bool {
+	return q.wantReason(i) == factoryWaitLane
+}
+
+// diskWanted reports whether the item is known to be waiting on the host's disk
+// floor.
+func (q *factoryQueueContext) diskWanted(i FactoryItem) bool {
+	return q.wantReason(i) == factoryWaitDisk
+}
+
+// slotWanted reports whether the item is known to be waiting for an agent slot.
+func (q *factoryQueueContext) slotWanted(i FactoryItem) bool {
+	return q.wantReason(i) == factoryWaitSlot
+}
+
+// partnerWaited reports whether the item is known to be waiting for a
+// not-alongside partner to give back its lane.
+func (q *factoryQueueContext) partnerWaited(i FactoryItem) bool {
+	if q == nil || q.c == nil {
+		return false
+	}
+	q.snapshotObs()
+	w, ok := q.partnerWaits[i.ID]
+	return ok && q.c.factoryLaneWantStands(w, i, q.now, q.pauseUntil)
+}
+
+// laneFree reports whether the item may take a lane now: the lanes every other
+// item holds leave room for it, and for every item of higher priority that is
+// waiting for one too (spec §3.1).
+func (q *factoryQueueContext) laneFree(itemID string) bool {
+	if q == nil || q.c == nil || q.c.store == nil {
+		return 0 < q.lanesNow()
+	}
+	self, found := q.item(itemID)
+	held := 0
+	for _, other := range q.items {
+		if other.ID == itemID {
+			continue
+		}
+		if q.lanesH[other.ID] {
+			held++
+		}
+	}
+	free := q.lanesNow() - held
+	if free <= 0 {
+		return false
+	}
+	if !found || q.lanesH[itemID] {
+		return true
+	}
+	return free > q.laneWaitersAhead(self)
+}
+
+// laneWaitersAhead counts the items that hold no lane, are known to be waiting
+// for one, and have priority over self.
+func (q *factoryQueueContext) laneWaitersAhead(self FactoryItem) int {
+	q.snapshotObs()
+	if len(q.laneWants) == 0 {
+		return 0
+	}
+	ahead := 0
+	for _, other := range q.items {
+		w, ok := q.laneWants[other.ID]
+		if !ok || other.ID == self.ID || !q.c.factoryLaneWantStands(w, other, q.now, q.pauseUntil) ||
+			!factoryLaneBefore(other, self) {
+			continue
+		}
+		blocked := false
+		for _, partner := range q.items {
+			if partner.ID != other.ID && factoryNotAlongsidePartner(other, partner) && q.lanesH[partner.ID] {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			ahead++
+		}
+	}
+	return ahead
+}
+
+// notAlongsideLaneHeld is the item joined to itemID by a not-alongside edge that
+// holds a lane now, or "" when none does.
+func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
+	self, found := q.item(itemID)
+	if !found {
+		return ""
+	}
+	for _, other := range q.items {
+		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
+			continue
+		}
+		if q.lanesH[other.ID] {
+			return other.ID
+		}
+	}
+	return ""
+}
+
+// notAlongsideLaneHolders is every item joined to itemID by a not-alongside edge
+// that holds a lane now, in the journal's order, or nil when none does.
+func (q *factoryQueueContext) notAlongsideLaneHolders(itemID string) []string {
+	self, found := q.item(itemID)
+	if !found {
+		return nil
+	}
+	var held []string
+	for _, other := range q.items {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && q.lanesH[other.ID] {
+			held = append(held, other.ID)
+		}
+	}
+	return held
+}
+
+// notAlongsideBlocked names the items whose lane keeps this item's spawn or
+// resume prepared because the two are joined by not-alongside.
+func (q *factoryQueueContext) notAlongsideBlocked(i FactoryItem) []string {
+	next := i.State == "queued"
+	if e := factoryLastEffect(i); e != nil {
+		next = e.Status == "prepared" && factoryLaneEffects[e.Kind]
+	}
+	if !next {
+		if q.partnerWaited(i) {
+			return q.notAlongsideLaneHolders(i.ID)
+		}
+		return nil
+	}
+	if id := q.notAlongsideLaneHeld(i.ID); id != "" {
+		return []string{id}
+	}
+	return nil
+}
+
+// slotBlocked reports whether the item's next step is a spawn or a resume that
+// stays prepared because every agent slot is taken.
+func (q *factoryQueueContext) slotBlocked(i FactoryItem) bool {
+	if e := factoryLastEffect(i); e != nil {
+		if e.Status == "prepared" && factoryLaneEffects[e.Kind] {
+			return q.laneFree(i.ID) && !q.slotFree()
+		}
+		return q.slotWanted(i)
+	}
+	if i.State != "queued" {
+		return false
+	}
+	return q.laneFree(i.ID) && !q.slotFree()
+}
+
+// laneBlocked reports whether the item's next step is a spawn or a resume that
+// stays prepared because every lane is held.
+func (q *factoryQueueContext) laneBlocked(i FactoryItem) bool {
+	if e := factoryLastEffect(i); e != nil {
+		if e.Status == "prepared" && factoryLaneEffects[e.Kind] {
+			return !q.laneFree(i.ID)
+		}
+		return q.laneWanted(i)
+	}
+	if i.State != "queued" {
+		return false
+	}
+	return !q.laneFree(i.ID)
+}
+
+// diskBlocked reports whether the item's next step is a spawn the host's disk
+// floor holds back.
+func (q *factoryQueueContext) diskBlocked(i FactoryItem) bool {
+	if e := factoryLastEffect(i); e != nil {
+		if e.Status == "prepared" && factoryLaneEffects[e.Kind] {
+			return e.Kind == "spawn" && !q.diskAllowsSpawn()
+		}
+		return q.diskWanted(i)
+	}
+	if i.State != "queued" {
+		return false
+	}
+	return !q.diskAllowsSpawn()
+}
+
+// waiting names the first reason an owned item waits, and the items that reason
+// names, in the order spec §7.1 reads them: a decision for the person, the needs
+// it was approved against, an item it is not alongside, then CI, then a lane.
+//
+// An item that waits for none of them answers nothing: it is running, or it is
+// ready for the person to merge without a decision of its own, which is not a
+// wait the factory controls.
+func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
+	if i.Decision != nil {
+		return "person", nil
+	}
+	// A worker parked on a request only a person answers — a subagent's
+	// model-cost consent, an approval, a question — is waiting for the person
+	// although the item's own record says its turn is running. The item holds
+	// its lane meanwhile (factory_worker_ask.go).
+	if q.c != nil && q.c.factoryWorkerAsking(i) != nil {
+		return "person", nil
+	}
+	// A queued item starts only when every need is met, which is the gate the
+	// scheduler itself applies before it derives anything (spec §4.1). The
+	// needs still waiting are the ones named: a failed one is a question for
+	// the person, which the decision above reports.
+	if i.State == "queued" && len(i.Needs) > 0 {
+		if met, failed, waiting := factoryNeedsMet(q.needView(), i); !met {
+			if len(waiting) == 0 {
+				// Nothing is still on its way, so the needs the person answers
+				// are the failed ones, and they are named: the queue never
+				// reports `need` without saying which (spec §7.1).
+				return "need", failed
+			}
+			return "need", waiting
+		}
+	}
+	if on := q.notAlongsideBlocked(i); len(on) > 0 {
+		return "not_alongside", on
+	}
+	// An item the scheduler holds back for a paused model provider is waiting
+	// for the pause to lift, which nobody has to do. It gives its lane back, so
+	// it is neither waiting for a lane nor running (factory_provider_limits.go).
+	if q.c != nil {
+		if _, _, ok := q.c.factoryProviderHold(i); ok {
+			return "provider", nil
+		}
+	}
+	// A spawn the host's disk floor holds back is waiting for room, not for a
+	// lane: the scheduler records which gate refused it (factory_disk.go).
+	if q.diskBlocked(i) {
+		return "disk", nil
+	}
+	// A step that needs an agent slot and finds none waits for the host's slots,
+	// never for a lane and never for a person: its lane is free behind the
+	// question, and a slot comes back when a worker finishes (factory
+	// reliability finding 2).
+	if q.slotBlocked(i) {
+		return "slot", nil
+	}
+	// A item that holds a lane is running, so it is not waiting for CI even
+	// while it is checking: spec §3.1 has a waiting item hold no lane.
+	//
+	// A checking item whose checks have finished and which waits for a lane to
+	// start its reviewer or its repair is waiting for the lane, not for CI: the
+	// scheduler's remembered want says so (factory_lanes.go).
+	if i.State == "checking" && !factoryHoldsLane(i) && !q.laneWanted(i) {
+		return "ci", nil
+	}
+	if q.laneBlocked(i) {
+		return "lane", nil
+	}
+	return "", nil
+}
+
+// waitingOn answers who has the item's next move and since when, in the closed
+// vocabulary a client switches on (floor attention spec D2).
+//
+// It is the queue's own rule read in the order a person reads the item, and it
+// asks the read's context rather than the live controller, so one read answers
+// every item from one journal.
+func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, time.Time) {
+	c := q.c
+	// A merged delivery pull request is over as far as the factory is
+	// concerned, exactly as a closed one is. An item whose own run choice
+	// continued it is the exception: it holds the decision asking what the
+	// continued run does next, which is the person's move, not nobody's.
+	if !factoryOwnsState(i.State) || factoryNeedMerged(i) && i.Decision == nil {
+		return contract.FactoryWaitingNone, time.Time{}
+	}
+	if i.Decision != nil {
+		return contract.FactoryWaitingPerson, i.Decision.CreatedAt
+	}
+	// A worker parked on a request a person answers has the next move taken
+	// from the worker: it is the person's, since the worker asked.
+	if c != nil {
+		if ask := c.factoryWorkerAsking(i); ask != nil {
+			since := ask.Since
+			if since.IsZero() {
+				since = i.UpdatedAt
+			}
+			return contract.FactoryWaitingPerson, since
+		}
+		c.obsMu.Lock()
+		failing := c.obs.failing[i.ID]
+		c.obsMu.Unlock()
+		if failing != nil {
+			return contract.FactoryWaitingForge, failing.since
+		}
+	}
+	since := i.ApprovedAt
+	for n := len(i.History) - 1; n >= 0; n-- {
+		if i.History[n].Kind == "effect_completed" {
+			since = i.History[n].At
+			break
+		}
+	}
+	// A step the scheduler holds for a paused provider is not the worker's to
+	// run even while its prepared effect still holds the lane: nothing is sent
+	// until the pause lifts.
+	if c != nil {
+		if _, _, held := c.factoryProviderHold(i); held {
+			return contract.FactoryWaitingProvider, since
+		}
+	}
+	// The queue's own reason, read once so this answer and the list's cannot
+	// disagree: it applies the scheduler's gates in the order they are read
+	// (need, not-alongside, provider, disk, slot, ci, lane).
+	waiting := ""
+	if c != nil {
+		waiting, _ = q.waiting(i)
+	}
+	// A step the scheduler has gated is the scheduler's move even while its
+	// prepared effect still holds the item's lane: nothing runs until the gate
+	// opens, so the worker cannot move on it (factory reliability finding 2).
+	// The queue's order picks the gate, so a spawn the disk floor refuses is
+	// named as the disk and never as the slot wait behind it. A remembered want
+	// cannot stand against an effect that is in flight or holds a lane
+	// (factoryLaneWantStands), so this reads only a step that is not running.
+	switch waiting {
+	case "need", "not_alongside":
+		return contract.FactoryWaitingNeed, since
+	case "provider":
+		// A hold is answered above, before the queue is asked, so this case is
+		// here to keep the mapping whole rather than because it is reached: it
+		// would answer the same way if the queue ever named a hold the check
+		// above did not.
+		return contract.FactoryWaitingProvider, since
+	case "disk":
+		return contract.FactoryWaitingDisk, since
+	case "slot":
+		return contract.FactoryWaitingSlot, since
+	case "lane":
+		return contract.FactoryWaitingLane, since
+	}
+	if e := factoryLastEffect(i); e != nil {
+		// A dispatched effect is the worker's, and so is a prepared lane effect
+		// with no gate in its way: it holds the lane from the moment it is
+		// prepared, so the worker has the next move then too. A prepared effect
+		// with no lane is waiting for the scheduler, below.
+		if e.Status == "dispatched" || e.Status == "prepared" && factoryHoldsLane(i) {
+			return contract.FactoryWaitingWorker, e.CreatedAt
+		}
+	}
+	// A ready item has nothing left for a worker to do: the pull request is
+	// reviewed and green and the finish ask is the person's. It has waited
+	// since its newest set_ready completed, which the journal records as the
+	// effect_completed event naming that kind.
+	// A ready item whose merge batch is active has had its finish ask answered:
+	// the person pressed Complete and merge, and the factory is merging it. It
+	// is the factory's move until the batch ends, dated to the authorization.
+	if i.State == "ready" && i.Completion != nil && i.Completion.Batch != nil && i.Completion.Batch.State == "active" {
+		for n := len(i.History) - 1; n >= 0; n-- {
+			if i.History[n].Kind == "completion_batch_authorized" {
+				return contract.FactoryWaitingWorker, i.History[n].At
+			}
+		}
+		return contract.FactoryWaitingWorker, since
+	}
+	if i.State == "ready" {
+		for n := len(i.History) - 1; n >= 0; n-- {
+			if h := i.History[n]; h.Kind == "effect_completed" && h.Message == "set_ready" {
+				return contract.FactoryWaitingPerson, h.At
+			}
+		}
+		return contract.FactoryWaitingPerson, since
+	}
+	// Checks are read after the worker answer, not with the gates above: an item
+	// whose effect is running is the worker's, and only one with nothing running
+	// waits on its checks.
+	if waiting == "ci" {
+		return contract.FactoryWaitingChecks, since
+	}
+	// The queue names no reason: the item is either waiting for its checks to
+	// settle, or the scheduler is about to dispatch a step it has derived.
+	if i.State == "checking" {
+		return contract.FactoryWaitingChecks, since
+	}
+	return contract.FactoryWaitingWorker, since
+}

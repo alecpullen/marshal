@@ -859,6 +859,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
+		b.WriteString(factoryPrePushSection(item, effect))
 		if effect.Round > 1 {
 			var prev FactoryRound
 			found := false
@@ -905,6 +906,59 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	b.WriteString(factoryDeliveryBriefSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
+}
+
+// factoryPrePushSection tells the implementer what the project's own check
+// reported before anything was pushed (design C4).
+//
+// It reads the publish effect this turn answers rather than the round: the round
+// records what the check cost, while the command and its output were journalled
+// on the effect that ran it. The line takes the shape a CI failure already has,
+// so a round reads one list of evidence whatever stage found it — and the turn
+// is told nothing was pushed, because the factory publishes its commit and it is
+// the check that stopped it.
+func factoryPrePushSection(item FactoryItem, effect FactoryEffect) string {
+	at := -1
+	for n := range item.Effects {
+		if item.Effects[n].ID == effect.ID {
+			at = n
+			break
+		}
+	}
+	if at <= 0 {
+		return ""
+	}
+	// The publish this turn answers is the step before it, or — when a recovery
+	// put a resume in between — the step before that. A resume names no step of
+	// its own, which is the rule the other look-back helpers here follow, so
+	// skipping it keeps a failure the implementer has to fix from going
+	// unreported.
+	prev := item.Effects[at-1]
+	for n := at - 1; n >= 0; n-- {
+		if item.Effects[n].Kind == "resume" {
+			continue
+		}
+		prev = item.Effects[n]
+		break
+	}
+	if !factoryPrePushPush(prev.Kind) || prev.Outcome == nil || prev.Outcome.StopReason != factoryPrePushFailed {
+		return ""
+	}
+	command := ""
+	if prev.Outcome.PrePush != nil {
+		command = strings.Join(prev.Outcome.PrePush.Command, " ")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Pre-push check failure %s: %s\n", command, prev.Outcome.Output)
+	if prev.Kind == "update" {
+		// The check ran on a merge of the target the factory made and then
+		// undid, so the implementer has to make that merge itself to see what
+		// the check saw.
+		fmt.Fprintf(&b, "This check runs in your checkout before the factory pushes. It ran on a merge of the target branch (%s) that the factory made and then undid, so your checkout is at the published head and nothing was pushed. Merge that commit yourself, fix what it reports, and commit your work; the factory runs the check again before pushing, and does not ask you to push.\n", factorySeedShortSHA(prev.ExpectedBase))
+		return b.String()
+	}
+	b.WriteString("This check runs in your checkout before the factory pushes, and nothing was pushed. Fix what it reports and commit your work; the factory runs it again before pushing, and does not ask you to push.\n")
+	return b.String()
 }
 
 // factoryContinuationSection is what a round that follows a hand-back is told:

@@ -77,6 +77,10 @@ func (m Model) shownAgentID() string {
 // a row that has no Diff tab. It is called after every state and every key, so
 // the tab follows the selection without any of them knowing about it.
 func (m *Model) syncDiff() tea.Cmd {
+	if m.layout != layoutAgents {
+		// The Floor draws no Diff tab, so a selection it shows never reads one.
+		return nil
+	}
 	if m.tab != diffTab {
 		return nil
 	}

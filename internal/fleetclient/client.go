@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"marshal/internal/acpclient"
@@ -66,6 +67,19 @@ type Client struct {
 	refetchEvery time.Duration
 	daemonEvery  time.Duration
 
+	// The factory's poll (Floor D6): how often it is read while the Floor is
+	// shown and while it is not, and how long the statuses, health and queue may
+	// go unread while the summaries do not change.
+	factoryShown  time.Duration
+	factoryHidden time.Duration
+	factoryDetail time.Duration
+	// floorShown is whether the Floor is on screen: the poll is quick only then.
+	// It is written from the screen's goroutine and read by the poll's, so it is
+	// atomic rather than under mu.
+	floorShown atomic.Bool
+	// factoryNudge asks the poll to read now instead of at its next tick.
+	factoryNudge chan struct{}
+
 	changed chan struct{}
 	done    chan struct{}
 
@@ -75,6 +89,10 @@ type Client struct {
 	started     bool
 	closed      bool
 	cancel      context.CancelFunc
+	// factoryETag is the validator the last summary read left, and
+	// factoryDetailsAt is when the statuses, health and queue were last read.
+	factoryETag      string
+	factoryDetailsAt time.Time
 
 	// lastEventID is the position a reconnect resumes from: the id of the last
 	// frame the client applied. Only the run goroutine reads and writes it.
@@ -130,16 +148,20 @@ func WithNow(now func() time.Time) Option {
 // New builds a client for t. It does not connect: Start does.
 func New(t Transport, opts ...Option) *Client {
 	c := &Client{
-		transport:    t,
-		now:          time.Now,
-		backoffFirst: time.Second,
-		backoffMax:   30 * time.Second,
-		resetAfter:   time.Minute,
-		downAfter:    time.Minute,
-		refetchEvery: time.Second,
-		daemonEvery:  5 * time.Second,
-		changed:      make(chan struct{}, 1),
-		done:         make(chan struct{}),
+		transport:     t,
+		now:           time.Now,
+		backoffFirst:  time.Second,
+		backoffMax:    30 * time.Second,
+		resetAfter:    time.Minute,
+		downAfter:     time.Minute,
+		refetchEvery:  time.Second,
+		daemonEvery:   5 * time.Second,
+		factoryShown:  factoryFastPace,
+		factoryHidden: factorySlowPace,
+		factoryDetail: factoryDetailPace,
+		factoryNudge:  make(chan struct{}, 1),
+		changed:       make(chan struct{}, 1),
+		done:          make(chan struct{}),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -331,9 +353,12 @@ func (c *Client) attempt(ctx context.Context) (time.Time, error) {
 	c.connected()
 	upAt := c.now()
 
-	// The local daemon's info is kept current while the stream is up.
+	// The local daemon's info is kept current while the stream is up, and so is
+	// the factory: it has no event stream of its own, so it is polled (Floor D6).
 	stopDaemon := c.watchDaemon(ctx)
+	stopFactory := c.watchFactory(ctx)
 	err = c.consume(ctx, src)
+	stopFactory()
 	stopDaemon()
 
 	return upAt, err
@@ -799,7 +824,429 @@ func copyState(s acpclient.FleetState) acpclient.FleetState {
 		out.Daemon = &daemon
 	}
 
+	out.Factory = copyFactory(s.Factory)
+
 	return out
+}
+
+// copyFactory is the caller's own copy of the factory: the summary list record
+// for record, the statuses by item ID, the health line and the queue.
+func copyFactory(f acpclient.FactoryState) acpclient.FactoryState {
+	out := f
+
+	if f.Items != nil {
+		out.Items = make([]contract.FactoryItemSummary, len(f.Items))
+		for i, item := range f.Items {
+			out.Items[i] = copyFactorySummary(item)
+		}
+	}
+	if f.Statuses != nil {
+		out.Statuses = make(map[string]contract.FactoryItemStatus, len(f.Statuses))
+		for id, status := range f.Statuses {
+			out.Statuses[id] = copyFactoryStatus(status)
+		}
+	}
+	if f.Health != nil {
+		health := *f.Health
+		if f.Health.ProviderPauses != nil {
+			health.ProviderPauses = make([]contract.FactoryProviderPause, len(f.Health.ProviderPauses))
+			copy(health.ProviderPauses, f.Health.ProviderPauses)
+		}
+		if f.Health.Restart != nil {
+			restart := *f.Health.Restart
+			restart.Reasons = copyStrings(f.Health.Restart.Reasons)
+			health.Restart = &restart
+		}
+		out.Health = &health
+	}
+	if f.Queue != nil {
+		queue := *f.Queue
+		if f.Queue.Items != nil {
+			queue.Items = make([]contract.FactoryQueueEntry, len(f.Queue.Items))
+			copy(queue.Items, f.Queue.Items)
+			for i := range queue.Items {
+				queue.Items[i].On = copyStrings(queue.Items[i].On)
+				if until := queue.Items[i].Until; until != nil {
+					at := *until
+					queue.Items[i].Until = &at
+				}
+				if ask := queue.Items[i].Ask; ask != nil {
+					copied := *ask
+					queue.Items[i].Ask = &copied
+				}
+			}
+		}
+		out.Queue = &queue
+	}
+
+	return out
+}
+
+// copyFactorySummary is the caller's own copy of one summary record: every slice
+// it holds, and the values every pointer points at. The Floor's later screens
+// hand a summary's data around, so none of it may stay shared with the client's
+// own state.
+func copyFactorySummary(s contract.FactoryItemSummary) contract.FactoryItemSummary {
+	out := s
+
+	out.Draft = copyFactoryCreate(s.Draft)
+	if s.Approvals != nil {
+		out.Approvals = make([]contract.FactoryApproval, len(s.Approvals))
+		for i, approval := range s.Approvals {
+			approval.PlanFrom = copyFactorySource(approval.PlanFrom)
+			approval.SpecFrom = copyFactorySource(approval.SpecFrom)
+			approval.Config = copyFactoryConfig(approval.Config)
+			approval.EditSnapshot = copyEditSnapshot(approval.EditSnapshot)
+			out.Approvals[i] = approval
+		}
+	}
+	if s.Grants != nil {
+		out.Grants = make([]contract.FactoryGrant, len(s.Grants))
+		copy(out.Grants, s.Grants)
+	}
+	if s.Rounds != nil {
+		out.Rounds = make([]contract.FactoryRound, len(s.Rounds))
+		for i, round := range s.Rounds {
+			round.CI = copyFactoryCI(round.CI)
+			round.Implementation = copyFactoryReport(round.Implementation)
+			round.Review = copyFactoryReport(round.Review)
+			round.Acceptance = copyFactoryAcceptance(round.Acceptance)
+			out.Rounds[i] = round
+		}
+	}
+	if s.Workers != nil {
+		out.Workers = make([]contract.FactoryWorker, len(s.Workers))
+		copy(out.Workers, s.Workers)
+	}
+	if s.PRs != nil {
+		out.PRs = make([]contract.FactoryPR, len(s.PRs))
+		copy(out.PRs, s.PRs)
+	}
+	if s.Effects != nil {
+		out.Effects = make([]contract.FactoryEffect, len(s.Effects))
+		for i, effect := range s.Effects {
+			effect.Outcome = copyFactoryOutcome(effect.Outcome)
+			effect.Worker = copyFactoryWorker(effect.Worker)
+			effect.Delegated = copyFactoryDelegatedTurn(effect.Delegated)
+			out.Effects[i] = effect
+		}
+	}
+	out.Decision = copyFactoryDecision(s.Decision)
+	if s.History != nil {
+		out.History = make([]contract.FactoryEvent, len(s.History))
+		for i, event := range s.History {
+			event.Provenance = copyFactoryProvenance(event.Provenance)
+			out.History[i] = event
+		}
+	}
+	out.Completion = copyFactoryCompletion(s.Completion)
+	if d := s.Delivery; d != nil {
+		delivery := *d
+		out.Delivery = &delivery
+	}
+	out.Needs = copyStrings(s.Needs)
+	out.NotAlongside = copyStrings(s.NotAlongside)
+	if sub := s.Submission; sub != nil {
+		submission := *sub
+		out.Submission = &submission
+	}
+	out.Stack = copyFactoryStack(s.Stack)
+	out.PlanTasks = copyInts(s.PlanTasks)
+	return out
+}
+
+// copyFactoryCreate copies a draft, and the config, snapshot, edges and sources
+// it carries.
+func copyFactoryCreate(d contract.FactoryCreate) contract.FactoryCreate {
+	out := d
+
+	out.Config = copyFactoryConfig(d.Config)
+	out.EditSnapshot = copyEditSnapshot(d.EditSnapshot)
+	out.Needs = copyStrings(d.Needs)
+	out.NotAlongside = copyStrings(d.NotAlongside)
+	if s := d.PlanSource; s != nil {
+		source := *s
+		out.PlanSource = &source
+	}
+	if s := d.SpecSource; s != nil {
+		source := *s
+		out.SpecSource = &source
+	}
+	out.PlanFrom = copyFactorySource(d.PlanFrom)
+	out.SpecFrom = copyFactorySource(d.SpecFrom)
+	return out
+}
+
+// copyFactoryConfig copies a factory config: the raw routing messages, the check
+// list, and the subagent overrides it points at.
+func copyFactoryConfig(c contract.FactoryConfig) contract.FactoryConfig {
+	out := c
+
+	out.ImplementerRouting = copyRaw(c.ImplementerRouting)
+	out.ReviewerRouting = copyRaw(c.ReviewerRouting)
+	out.FollowUpReviewerRouting = copyRaw(c.FollowUpReviewerRouting)
+	if c.ExpectedChecks != nil {
+		out.ExpectedChecks = make([]contract.FactoryCheckKey, len(c.ExpectedChecks))
+		copy(out.ExpectedChecks, c.ExpectedChecks)
+	}
+	out.ImplementerSubagents = copyFactorySubagentOverrides(c.ImplementerSubagents)
+	out.ReviewerSubagents = copyFactorySubagentOverrides(c.ReviewerSubagents)
+	return out
+}
+
+// copyFactorySubagentOverrides copies the three override pointers, keeping a nil
+// apart from a stated zero.
+func copyFactorySubagentOverrides(o *contract.FactorySubagentOverrides) *contract.FactorySubagentOverrides {
+	if o == nil {
+		return nil
+	}
+	out := *o
+	if o.Enabled != nil {
+		enabled := *o.Enabled
+		out.Enabled = &enabled
+	}
+	if o.Model != nil {
+		model := *o.Model
+		out.Model = &model
+	}
+	if o.Concurrency != nil {
+		concurrency := *o.Concurrency
+		out.Concurrency = &concurrency
+	}
+	return &out
+}
+
+// copyRaw copies a JSON message, keeping nil nil.
+func copyRaw(v json.RawMessage) json.RawMessage {
+	if v == nil {
+		return nil
+	}
+	out := make(json.RawMessage, len(v))
+	copy(out, v)
+	return out
+}
+
+// copyEditSnapshot copies the reviewed selection a draft or approval bound.
+func copyEditSnapshot(s *contract.EditSnapshot) *contract.EditSnapshot {
+	if s == nil {
+		return nil
+	}
+	out := *s
+	if s.Files != nil {
+		out.Files = make([]contract.SelectedFile, len(s.Files))
+		copy(out.Files, s.Files)
+	}
+	return &out
+}
+
+// copyFactorySource copies where a plan or spec was read from.
+func copyFactorySource(s *contract.FactorySource) *contract.FactorySource {
+	if s == nil {
+		return nil
+	}
+	out := *s
+	return &out
+}
+
+// copyFactoryCI copies one round's checks.
+func copyFactoryCI(c *contract.FactoryCI) *contract.FactoryCI {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	if c.Checks != nil {
+		out.Checks = make([]contract.FactoryCheck, len(c.Checks))
+		copy(out.Checks, c.Checks)
+	}
+	return &out
+}
+
+// copyFactoryReport copies one worker report: its findings, what is left of the
+// plan, its choices and the narration with its excerpts.
+func copyFactoryReport(r *contract.FactoryReport) *contract.FactoryReport {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	if r.Findings != nil {
+		out.Findings = make([]contract.ReviewFinding, len(r.Findings))
+		copy(out.Findings, r.Findings)
+	}
+	if n := r.Narration; n != nil {
+		narration := *n
+		if n.Excerpts != nil {
+			narration.Excerpts = make([]contract.FactoryExcerpt, len(n.Excerpts))
+			copy(narration.Excerpts, n.Excerpts)
+		}
+		out.Narration = &narration
+	}
+	if r.Choices != nil {
+		out.Choices = make([]contract.FactoryChoice, len(r.Choices))
+		copy(out.Choices, r.Choices)
+	}
+	out.Remaining = copyStrings(r.Remaining)
+	return &out
+}
+
+// copyFactoryAcceptance copies the person's acceptance of a round's findings.
+func copyFactoryAcceptance(a *contract.FactoryAcceptance) *contract.FactoryAcceptance {
+	if a == nil {
+		return nil
+	}
+	out := *a
+	if a.Findings != nil {
+		out.Findings = make([]contract.ReviewFinding, len(a.Findings))
+		copy(out.Findings, a.Findings)
+	}
+	out.Provenance = copyFactoryProvenance(a.Provenance)
+	return &out
+}
+
+// copyFactoryOutcome copies the result a stopped or finished effect retains.
+func copyFactoryOutcome(o *contract.FactoryOutcome) *contract.FactoryOutcome {
+	if o == nil {
+		return nil
+	}
+	out := *o
+	out.Worker = copyFactoryWorker(o.Worker)
+	out.PR = copyFactoryPR(o.PR)
+	out.Report = copyFactoryReport(o.Report)
+	out.Delegated = copyFactoryDelegatedTurn(o.Delegated)
+	out.ChangedPaths = copyStrings(o.ChangedPaths)
+	out.StackConflict = copyStrings(o.StackConflict)
+	return &out
+}
+
+// copyFactoryWorker copies one worker.
+func copyFactoryWorker(w *contract.FactoryWorker) *contract.FactoryWorker {
+	if w == nil {
+		return nil
+	}
+	out := *w
+	return &out
+}
+
+// copyFactoryPR copies one pull request.
+func copyFactoryPR(p *contract.FactoryPR) *contract.FactoryPR {
+	if p == nil {
+		return nil
+	}
+	out := *p
+	return &out
+}
+
+// copyFactoryDelegatedTurn copies the turn whose children keep an effect
+// waiting.
+func copyFactoryDelegatedTurn(d *contract.FactoryDelegatedTurn) *contract.FactoryDelegatedTurn {
+	if d == nil {
+		return nil
+	}
+	out := *d
+	if d.ChildIDs != nil {
+		out.ChildIDs = make([]int64, len(d.ChildIDs))
+		copy(out.ChildIDs, d.ChildIDs)
+	}
+	return &out
+}
+
+// copyFactoryDecision copies a decision and the choices it offers.
+func copyFactoryDecision(d *contract.FactoryDecision) *contract.FactoryDecision {
+	if d == nil {
+		return nil
+	}
+	out := *d
+	if d.Choices != nil {
+		out.Choices = make([]contract.FactoryChoice, len(d.Choices))
+		copy(out.Choices, d.Choices)
+	}
+	return &out
+}
+
+// copyFactoryProvenance copies where a record came from.
+func copyFactoryProvenance(p *contract.FactoryProvenance) *contract.FactoryProvenance {
+	if p == nil {
+		return nil
+	}
+	out := *p
+	return &out
+}
+
+// copyFactoryCompletion copies the completion an item carries: its links, its
+// assessment, its records and its merge batch.
+func copyFactoryCompletion(c *contract.FactoryCompletion) *contract.FactoryCompletion {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	if c.Links != nil {
+		out.Links = make([]contract.FactoryPRLink, len(c.Links))
+		copy(out.Links, c.Links)
+	}
+	if a := c.Assessment; a != nil {
+		assessment := *a
+		out.Assessment = &assessment
+	}
+	if c.Records != nil {
+		out.Records = make([]contract.FactoryCompletionRecord, len(c.Records))
+		for i, record := range c.Records {
+			if a := record.Assessment; a != nil {
+				assessment := *a
+				record.Assessment = &assessment
+			}
+			if record.Links != nil {
+				links := make([]contract.FactoryPRLink, len(record.Links))
+				copy(links, record.Links)
+				record.Links = links
+			}
+			out.Records[i] = record
+		}
+	}
+	if b := c.Batch; b != nil {
+		batch := *b
+		if b.Steps != nil {
+			batch.Steps = make([]contract.FactoryMergeStep, len(b.Steps))
+			copy(batch.Steps, b.Steps)
+		}
+		out.Batch = &batch
+	}
+	return &out
+}
+
+// copyFactoryStack copies the stack an item belongs to.
+func copyFactoryStack(s *contract.FactoryStack) *contract.FactoryStack {
+	if s == nil {
+		return nil
+	}
+	out := *s
+	if s.Needs != nil {
+		out.Needs = make([]contract.FactoryStackNeed, len(s.Needs))
+		copy(out.Needs, s.Needs)
+	}
+	return &out
+}
+
+// copyInts copies an int slice, keeping nil nil.
+func copyInts(v []int) []int {
+	if v == nil {
+		return nil
+	}
+	out := make([]int, len(v))
+	copy(out, v)
+	return out
+}
+
+// copyFactoryStatus copies one derived status, and the pointers it carries.
+func copyFactoryStatus(status contract.FactoryItemStatus) contract.FactoryItemStatus {
+	if w := status.Worker; w != nil {
+		worker := *w
+		status.Worker = &worker
+	}
+	if h := status.Held; h != nil {
+		held := *h
+		status.Held = &held
+	}
+	status.Actions = copyStrings(status.Actions)
+	return status
 }
 
 // copyStrings copies a string slice, keeping nil nil.

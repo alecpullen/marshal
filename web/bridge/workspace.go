@@ -220,10 +220,9 @@ type Repo struct {
 	Branch  string `json:"branch,omitempty"`
 	CredRef string `json:"credRef,omitempty"`
 	OwnerID string `json:"ownerId"`
-	// Forge names the hosting provider's API family: "github" or
-	// "gitea" (which also serves Forgejo). Declared at registration
-	// rather than sniffed from the hostname, because a self-hosted
-	// instance can live at any domain.
+	// Forge names the hosting provider's API family: "github", "gitea" or
+	// "forgejo". Declared at registration rather than sniffed from the
+	// hostname, because a self-hosted instance can live at any domain.
 	Forge string `json:"forge,omitempty"`
 	// APIBase overrides the API root for a self-hosted instance, e.g.
 	// https://code.example.com/api/v1. Empty uses the family default.
@@ -237,6 +236,11 @@ type Repo struct {
 	// dead watcher is indistinguishable from "no matching issues".
 	LastPolled  time.Time `json:"lastPolled,omitempty"`
 	LastPollErr string    `json:"lastPollErr,omitempty"`
+	// Probe is what the last probe of the instance recorded: the product it
+	// reports itself as, its version, and which of the factory's operations
+	// its API offers (design F7). It is written by the bridge and read-only on
+	// the wire: a repository registers a forge, never a probe result.
+	Probe *contract.ForgeProbe `json:"probe,omitempty"`
 }
 
 // PendingSpawn is an intake submission awaiting operator confirmation.
@@ -1314,6 +1318,27 @@ func (w *Workspace) PutRepo(r Repo) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.repos[r.ID] = r
+	return w.save()
+}
+
+// PutRepoProbe stores only one repository's forge probe record, read and
+// written under one lock.
+//
+// It exists because a probe answers long after its caller read the
+// repository — a preflight holds a snapshot taken before trust, workspace
+// resolution and a probe of up to fifteen seconds — and the poller records its
+// own bookkeeping (LastPolled, LastPollErr) on the same record meanwhile. A
+// whole-record write from the probe would silently revert that, losing the
+// poll error or leaving a stale poll time. Writing one field cannot.
+func (w *Workspace) PutRepoProbe(id string, probe *ForgeProbe) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.repos[id]
+	if !ok {
+		return ErrUnknownRepo
+	}
+	r.Probe = probe
+	w.repos[id] = r
 	return w.save()
 }
 

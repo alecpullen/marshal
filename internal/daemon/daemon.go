@@ -110,6 +110,13 @@ type UnitSpec struct {
 	// --studio-drain-control only where it is on, so a unit that predates the
 	// setting renders byte-for-byte what it always did.
 	StudioDrainControl bool // written as --studio-drain-control
+	// AgentTransport is how a host agent and a project child are run: "pipe"
+	// keeps the stdio pipes, and empty is the daemon's own default, the socket
+	// transport ([daemon] agent_transport). It is written as --agent-transport
+	// only when set, so a unit that predates the setting renders byte-for-byte
+	// what it always did, and the fallback states itself where an operator
+	// chose it.
+	AgentTransport string // written as --agent-transport when set
 	// Carried are the arguments an installed unit's webbridge was started with
 	// that this spec has no field for — a flag an operator added by hand, or one
 	// a newer release wrote — exactly as they were written and in the order they
@@ -236,6 +243,10 @@ func (u UnitSpec) Args() []string {
 		{"--web-identity-header", u.WebIdentityHeader},
 		{"--web-identity-name-header", u.WebIdentityNameHeader},
 		{"--web-proxy-secret-file", u.WebProxySecretFile},
+		// The pipe fallback, when an operator chose it: the daemon's own
+		// default is the socket transport, so an empty field writes nothing
+		// ([daemon] agent_transport).
+		{"--agent-transport", u.AgentTransport},
 	} {
 		if flag.value != "" {
 			args = append(args, flag.name, flag.value)
@@ -286,6 +297,7 @@ var ownedFlags = map[string]bool{
 	"--preview-url":          true,
 	"--projects-dir":         true,
 	"--studio-dir":           true,
+	"--agent-transport":      true,
 	"--secrets-key-file":     true,
 	"--studio-drain-control": false,
 	"--oauth-refresh":        false,

@@ -781,7 +781,8 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 	}
 	b.WriteString("Assess every child that failed or was stopped: state what it did not finish and what that means for this work.\n")
 	if effect.Kind == "review" {
-		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nUse ask mode; do not edit files.\n", effect.ExpectedBase, effect.ExpectedHead)
+		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\n", effect.ExpectedBase, effect.ExpectedHead)
+		b.WriteString(factoryReviewerVerifyPrompt)
 	} else {
 		b.WriteString("Stay inside the approved scope; do not push or merge.\n")
 	}

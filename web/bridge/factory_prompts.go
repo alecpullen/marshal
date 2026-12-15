@@ -633,6 +633,20 @@ func factoryBuiltOnCut(s string) string {
 	return string(runes[:factoryBuiltOnMaxRunes]) + "…"
 }
 
+// factoryReviewerVerifyPrompt is what a reviewer is told about running commands
+// under the verify grant its spawn carries (design D3). It replaces the
+// read-only ask-mode sentence a reviewer used to get, which left running a check
+// with no route but a mode request that also grants editing.
+//
+// It is fixed text, never per-turn: the review prompt is a cache-stable prefix
+// for the reviewer's session, so nothing here varies with the turn. It names no
+// check state, because the reviewer starts on the pushed head while the required
+// checks are still running (design C3).
+const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but you cannot change the code. " +
+	"The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. " +
+	"For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. " +
+	"Editing the code under review would make your report describe something that is not the pull request.\n"
+
 // factoryReviewSeveritiesPrompt tells a reviewer what the three severities
 // mean, and what each one does. Only blocking and should-fix findings send the
 // change back for repair (decision C1): a nit is recorded in the pull request
@@ -849,7 +863,8 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
 	b.WriteString(factorySourcePrompt("Spec", a.SpecFrom))
 	if effect.Kind == "review" {
-		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		b.WriteString(factoryReviewerVerifyPrompt)
 		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
 		b.WriteString(factoryReviewSeveritiesPrompt)
 		b.WriteString(factoryReviewerNeedsInputPrompt)

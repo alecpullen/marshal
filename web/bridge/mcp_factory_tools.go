@@ -2190,6 +2190,16 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 				Message: "select expected CI checks or acknowledge none are required"})
 			return
 		}
+		// The inputs the draft read from the repository are checked here, with
+		// the other checks a draft passes before it is approved. This loop runs
+		// before the policy lock, so the refusal reaches the caller with its
+		// reason while the draft is still fixable (design D5).
+		if checker, ok := s.factory.(factoryApprovalInputChecker); ok {
+			if err := checker.CheckApprovalInputs(r.Context(), item); err != nil {
+				writeFactoryToolFailure(w, id, factoryFailureOf(err))
+				return
+			}
+		}
 		items = append(items, item)
 		if !seenRepo[item.RepoID] {
 			seenRepo[item.RepoID] = true

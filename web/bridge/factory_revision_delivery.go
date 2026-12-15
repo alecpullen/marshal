@@ -854,7 +854,7 @@ func factoryApplyRevisionDelivery(i *FactoryItem, c FactoryCommand, p *factoryPr
 // A superseded or rejected proposal resumes its worker the same way: neither
 // action silently restarts work, and neither leaves it silently stopped.
 func factoryRevisionResume(i *FactoryItem, n int, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
-	if p != nil {
+	if p.authorized() {
 		return fmt.Errorf("%w: a paused worker is resumed by an authenticated Studio user", errFactoryDenied)
 	}
 	proposal := &i.Proposals[n]

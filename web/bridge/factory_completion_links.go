@@ -245,7 +245,7 @@ func factoryRepoIdentity(raw string) (string, string, bool) {
 // are Studio commands: an MCP client's grant is over named actions of a run,
 // and naming evidence about the business outcome is not one of them.
 func factoryApplyCompletionLinks(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, ev *factoryCompletionEvidence, now time.Time) error {
-	if p != nil {
+	if p.authorized() {
 		return fmt.Errorf("%w: %s is not an action an MCP client may take", ErrFactoryConflict, c.Kind)
 	}
 	switch c.Kind {

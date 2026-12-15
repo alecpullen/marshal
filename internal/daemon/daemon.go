@@ -88,6 +88,14 @@ type UnitSpec struct {
 	PublicURL     string // written as --public-url
 	PreviewListen string // written as --preview-addr
 	PreviewURL    string // written as --preview-url
+	// The operator's proxy identity (who-did-what D1, D2): the header that
+	// names the signed-in person, an optional second header carrying their
+	// display name, and the file holding the secret that makes the header
+	// trustworthy on a loopback listener. The secret travels as a file, never
+	// as an argument: an argument is readable by every process on the machine.
+	WebIdentityHeader     string // written as --web-identity-header
+	WebIdentityNameHeader string // written as --web-identity-name-header
+	WebProxySecretFile    string // written as --web-proxy-secret-file
 	// ProjectsDir is where a project the Studio makes is put by name.
 	ProjectsDir string // written as --projects-dir
 	// StudioDir is the directory webbridge serves the Studio from, written as
@@ -232,6 +240,9 @@ func (u UnitSpec) Args() []string {
 		{"--preview-addr", u.PreviewListen},
 		{"--preview-url", u.PreviewURL},
 		{"--projects-dir", u.ProjectsDir},
+		{"--web-identity-header", u.WebIdentityHeader},
+		{"--web-identity-name-header", u.WebIdentityNameHeader},
+		{"--web-proxy-secret-file", u.WebProxySecretFile},
 		// The pipe fallback, when an operator chose it: the daemon's own
 		// default is the socket transport, so an empty field writes nothing
 		// ([daemon] agent_transport).

@@ -29,6 +29,12 @@ const (
 	focusCount
 )
 
+// focusWorkers is the Floor layout's workers section, a panel only while the
+// section is open (plan 4 task 1). It sits outside focusCount's cycle because
+// the agents layout has no such panel, and its tab order is the Floor's own:
+// the list, then the workers, then the right panel.
+const focusWorkers = focusCount
+
 // The layouts the screen draws. F switches between them, and the choice is kept
 // while the program runs (Floor design D1).
 const (
@@ -103,6 +109,19 @@ type Model struct {
 	// answerFor is the item whose question is being answered in the fleet's
 	// input: its id, the decision answered, and the words typed.
 	answerFor floorAnswer
+
+	// workersOpen and workersParked are the workers section's folds (plan 4
+	// task 1): closed to one summary line by default, and its parked group
+	// closed inside it. The choices are kept while the program runs, as the
+	// Studio keeps them in its own screen.
+	workersOpen   bool
+	workersParked bool
+	// workerCursor indexes the workers section's selectable rows: the live
+	// workers, and the parked ones while their group is open.
+	workerCursor int
+	// healthOpen shows the factory's health in the right panel instead of the
+	// selected item's detail (plan 4 task 2). h toggles it.
+	healthOpen bool
 
 	// dimmed is true while the state is not connected: the panels keep the
 	// last state, and the rendering dims them.
@@ -430,6 +449,7 @@ func (m *Model) reconcile() {
 		m.needsCursor = clamp(m.needsCursor, 0, n-1)
 	}
 	m.reconcileFloor()
+	m.reconcileWorkers()
 	m.reconcileAnswer()
 }
 
@@ -508,6 +528,76 @@ func (m *Model) moveFloor(delta int) {
 	// the cursor has moved to.
 	m.confirm = floorConfirmation{}
 }
+
+// toggleWorkers opens and closes the workers section (plan 4 task 1). The
+// choice is kept while the program runs. Closing it gives the focus back to the
+// list, and folds the parked group with it: a closed section keeps no open
+// group.
+func (m *Model) toggleWorkers() {
+	m.workersOpen = !m.workersOpen
+	if m.workersOpen {
+		return
+	}
+	m.workersParked = false
+	m.workerCursor = 0
+	if m.focus == focusWorkers {
+		m.focus = focusAgents
+	}
+}
+
+// toggleParkedWorkers opens and closes the parked group inside the section, and
+// keeps the cursor on a row that still exists.
+func (m *Model) toggleParkedWorkers() {
+	if !m.workersOpen {
+		return
+	}
+	m.workersParked = !m.workersParked
+	m.reconcileWorkers()
+}
+
+// reconcileWorkers clamps the section's cursor to the rows it has: a folded
+// parked group takes the cursor off its rows.
+func (m *Model) reconcileWorkers() {
+	_, rows := m.workerLines()
+	if len(rows) == 0 {
+		m.workerCursor = 0
+		return
+	}
+	m.workerCursor = clamp(m.workerCursor, 0, len(rows)-1)
+}
+
+// moveWorkers moves the workers section's cursor by delta.
+func (m *Model) moveWorkers(delta int) {
+	_, rows := m.workerLines()
+	if len(rows) == 0 {
+		return
+	}
+	m.workerCursor = clamp(m.workerCursor+delta, 0, len(rows)-1)
+}
+
+// openWorker is ⏎ on the workers section's cursor: it ends the program with that
+// worker's session's target, as the Agents panel's ⏎ does (plan 4 task 1). A row
+// with no agent — a lane, which is not selectable, or an empty selection — opens
+// nothing.
+func (m Model) openWorker() (tea.Model, tea.Cmd) {
+	slot, ok := m.selectedWorker()
+	if !ok || slot.AgentID == "" {
+		return m, nil
+	}
+	name, root := shortID(slot.AgentID), slot.ProjectRoot
+	if a, found := m.agentByID(slot.AgentID); found {
+		name = agentName(a)
+		if root == "" {
+			root = a.Project
+		}
+	}
+	m.target = Target{AgentID: slot.AgentID, AgentName: name, Root: root}
+	return m, m.quit()
+}
+
+// toggleHealth shows and hides the factory's health in the right panel (plan 4
+// task 2).
+func (m *Model) toggleHealth() { m.healthOpen = !m.healthOpen }
 
 // floorRowIndex finds an item's row in rows.
 func floorRowIndex(rows []floorRow, id string) (int, bool) {

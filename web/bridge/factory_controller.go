@@ -2754,6 +2754,12 @@ type FactoryController struct {
 	// workerAsk reads the request a worker's agent is parked on, from the fleet
 	// (factory_worker_ask.go). It is guarded by obsMu. Nil reports none.
 	workerAsk func(agentID string) (FactoryWorkerAsk, bool)
+	// workerRequest reads a worker's pending request as the factory has to see
+	// it to answer the ones that are its own, and workerRefuse answers one by
+	// the path a person's answer takes (factory_worker_request.go). Both are
+	// guarded by obsMu. Nil answers nothing.
+	workerRequest func(agentID string) (FactoryWorkerRequest, bool)
+	workerRefuse  func(sessionID, requestID string) error
 }
 
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
@@ -3907,6 +3913,13 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// reliability finding 9). It runs before the journal is listed below, so
 	// the rest of this pass reads the answered item.
 	if err := c.answerRecommendedQuestions(ctx); err != nil {
+		return err
+	}
+	// A request the factory itself answers — a reviewer's mode request, a child
+	// on a model its approval does not allow — is refused here, before the
+	// journal is listed, so this pass reads the answered item and the queue never
+	// reports a wait on a person who has nothing to decide (design D5, D7).
+	if err := c.refuseWorkerRequests(ctx); err != nil {
 		return err
 	}
 	// A merge declined for a moved target goes ahead on the updated head once

@@ -554,6 +554,10 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// A worker parked on a request only a person answers is a wait on the
 	// person, which the queue reads from the fleet (factory_worker_ask.go).
 	c.SetWorkerAsk(f.factoryWorkerAsk)
+	// A request the factory itself answers — a reviewer's mode request, a child
+	// on a model its approval does not allow — is read and refused here rather
+	// than parked on a person (factory_worker_request.go).
+	c.SetWorkerRequest(f.factoryWorkerRequest, f.factoryRefuseWorkerRequest)
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.

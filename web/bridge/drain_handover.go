@@ -79,29 +79,37 @@ func (f *Fleet) OpenHandoverGates(ctx context.Context) (opened, unreachable []st
 	if d == nil {
 		return nil, nil
 	}
-	// The release is unconditional: whatever happened below, this process has
-	// done what it can about the gates it inherited, and a fence that never lifts
-	// is worse than a session that recovers.
-	defer d.opening.Store(false)
 	if !d.opening.Load() {
 		return nil, nil
 	}
 	id := d.operationID()
-	if id == "" {
-		return nil, nil
+	if id != "" {
+		for _, owner := range d.ownerIDs() {
+			child := f.drainChildFor(owner)
+			if child == nil {
+				unreachable = append(unreachable, owner)
+				continue
+			}
+			if err := d.openGate(ctx, owner, child, id); err != nil {
+				slog.Default().Warn("webbridge: a carried agent did not reopen its gate", "owner", owner, "err", err)
+				unreachable = append(unreachable, owner)
+				continue
+			}
+			opened = append(opened, owner)
+		}
 	}
-	for _, owner := range d.ownerIDs() {
-		child := f.drainChildFor(owner)
-		if child == nil {
-			unreachable = append(unreachable, owner)
-			continue
-		}
-		if err := d.openGate(ctx, owner, child, id); err != nil {
-			slog.Default().Warn("webbridge: a carried agent did not reopen its gate", "owner", owner, "err", err)
-			unreachable = append(unreachable, owner)
-			continue
-		}
-		opened = append(opened, owner)
+	// The fence lifts before the release below, and it lifts whatever happened
+	// above: holding admission shut for a process that is gone would be a daemon
+	// that never admits anything again, and the sessions of an agent that could
+	// not be reached recover through the ordinary path.
+	d.opening.Store(false)
+	// What the drain deferred is released now, through the dispatcher that
+	// refused it. It could not happen during recovery — the startup release runs
+	// while this fence is up, and a hand-over's admission is shut until the gates
+	// are open — so this is the pass that resumes it, exactly as a withdrawal's
+	// release resumes what it held (fast restart, R3).
+	if !d.busy() {
+		f.releaseHeldIntake(context.WithoutCancel(ctx))
 	}
 	return opened, unreachable
 }

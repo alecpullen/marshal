@@ -11,7 +11,7 @@ work the old one started, instead of waiting for all of it to finish.
 | --- | --- | --- | --- |
 | 1. Agents outlive the daemon process | A host agent or project child keeps running across a daemon re-exec, and the new daemon reconnects to it. | — | **done** (R1) |
 | 2. A turn and its asks survive a reconnect | A turn running when its connection closes keeps its pending approvals and questions, and the next connection collects its outcome. | 1 | **done** (R2) |
-| 3. Hand-over activation | A deploy whose pair can hand over waits only for the bridge's own short work, then re-executes with the agents still running. | 1, 2 | planned |
+| 3. Hand-over activation | A deploy whose pair can hand over waits only for the bridge's own short work, then re-executes with the agents still running. | 1, 2 | **done** (R3) |
 | 4. Children roll onto a new agent build | An agent on an old `marshal` moves to the new one at its own next quiet moment. Nothing else is held. | 3 | planned |
 | 5. Yield at a safe point | On request, a factory worker turn stops after its current tool call and continues on the new build, with no round spent. | 2 | planned |
 | 6. The factory keeps moving, and a newer build takes over | Read-only factory work continues during a drain, and a newer staged build replaces a waiting one without a second drain. | — (not beside 3) | planned |
@@ -192,29 +192,49 @@ that sent it.
 
 ### R3. A compatible pair hands over instead of draining
 
-**Status: planned.**
+**Status: implemented** (plan 3; plan 3's end-to-end fixture task is still
+outstanding).
 
-The drain coordinator gains a second way to activate.
+The drain coordinator has a second way to activate.
 
-- **Hand-over.** When the staged pair can hand over (below), the drain waits
-  only for work in the bridge process: bridge-run factory effects (git, `gh`,
-  merges and pushes), HTTP requests in flight, and bridge-owned terminals.
+- **Hand-over.** *Implemented.* When the staged pair can hand over (below), the
+  drain waits only for work in the bridge process: bridge-run factory effects
+  (git, `gh`, merges and pushes), management actions, and bridge-owned terminals.
   Turns, watches and commands inside socket-served agents do not hold
-  activation. At activation the daemon detaches every agent instead of
-  stopping it, and the new process reattaches to all of them before it opens
-  admission.
-- **Which pairs can.** Both binaries report an ACP control protocol level
-  with `--version`. A pair hands over when the new daemon accepts the level of
-  every agent build it would reattach to. A release that changes the
-  daemon–agent protocol incompatibly raises the level and declares the lowest
-  level it still accepts. Any other pair, or an agent that is not
-  socket-served, takes the full drain as today.
-- **What is still waited for.** An agent turn is never cut short by a
-  hand-over. The design rule of the first version still holds: activation
+  activation: the coordinator is told, by the owner's own report and the
+  reservation's own marking, which holds are carried over, because only the
+  fleet knows whether a hold is the agent's work or the bridge's own. A carried
+  owner is also not a "longer hold", so a stream of short bridge effects cannot
+  postpone the swap. `DrainBlocker.CarriedOver` shows what the restart leaves
+  running. At activation the daemon detaches every agent instead of stopping it,
+  and the new process holds its own admission shut until it has opened each
+  carried agent's gate for the operation the record names as active
+  (`Fleet.OpenHandoverGates`), reporting any agent it could not reattach.
+- **Which pairs can.** *Implemented.* Both binaries report a daemon–agent control
+  protocol level with `--version`: `acp-control <level>` from `marshal`, and
+  `acp-control <level> (accepts <lowest>)` from `webbridge`, each on a line of
+  its own so the version word stays the banner's second word. Staging records
+  both levels on each artifact and on the pair, so a waiting drain decides from
+  its own record. A pair hands over when every live agent is socket-served and
+  the staged bridge accepts the control level that agent's build reports; an
+  agent's level is recorded when the daemon starts it, and refreshed from
+  `agent/identity` when it is reattached. Any other pair, an agent that reports
+  no level, or an agent that is not socket-served takes the full drain as before.
+  `TestControlLevelsMatchAcrossTheBoundary` holds the two declarations together —
+  they live in different packages because `web/` is standard-library only.
+- **What is still waited for.** *Implemented.* An agent turn is never cut short
+  by a hand-over. The design rule of the first version still holds: activation
   never interrupts work. It now moves work instead of waiting for it.
-- **Status.** A drain reports its kind: `handover` or `full`. If it is full,
-  status names the reason (an incompatible pair, or the agents that are not
-  socket-served).
+- **Status.** *Implemented.* A drain reports its kind: `handover` or `full`. If it
+  is full, `fullReason` names why: the pair names no level, the staged bridge
+  drives a different range, or the agents that are not socket-served. The kind is
+  recomputed on every transition and on every status read, so a pipe-served agent
+  started during the wait turns a hand-over into a full drain.
+- **What this does not hand over yet.** A containerized agent survives a
+  re-exec, but its build is the image's and its control level is not recorded on
+  the host, so it currently forces the full drain and is named in the reason.
+  Agents on an older `marshal` keep running it until R4 rolls them; their
+  recorded level is what the decision compares.
 
 ### R4. Agents roll onto a new agent build
 

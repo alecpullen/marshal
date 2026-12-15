@@ -75,6 +75,14 @@ type SessionManagerConfig struct {
 	// PendingRestart is the child's pending restart; nil, or a nil answer,
 	// means none.
 	PendingRestart func() *acpwire.PendingRestart
+	// Listening marks a host that serves successive connections, so a session
+	// belongs to the host rather than to the connection that opened it. On such
+	// a host, loading a session it is already serving adopts the live runtime
+	// instead of replacing it: replacing cancels the turn the agent kept
+	// running, which is the one thing a reattach must not do (fast restart,
+	// R2). A stdio or embedded agent keeps today's behaviour, where a load is
+	// a reload.
+	Listening bool
 }
 
 // SessionManager owns the map from ACP session IDs to *app.Runtime. It
@@ -100,6 +108,10 @@ type SessionManager struct {
 	// configWritten and pendingRestart are what every session's service is
 	// built with (decision 3): the child's record of its own writes and its
 	// pending restart. Both are nil when the child keeps no record.
+	// listening is the host's answer to the same question (see
+	// SessionManagerConfig.Listening).
+	listening bool
+
 	configWritten  func(path string)
 	pendingRestart func() *acpwire.PendingRestart
 
@@ -242,6 +254,7 @@ func NewSessionManager(cfg SessionManagerConfig, opts ...SessionManagerOption) *
 		options:        cfg.Options,
 		configWritten:  cfg.ConfigWritten,
 		pendingRestart: cfg.PendingRestart,
+		listening:      cfg.Listening,
 		sessions:       map[string]*app.Runtime{},
 		seq:            map[*app.Runtime]uint64{},
 		closeOnce:      map[*app.Runtime]*sync.Once{},
@@ -648,6 +661,21 @@ func (m *SessionManager) Load(ctx context.Context, params json.RawMessage) (any,
 	if err != nil {
 		return nil, err
 	}
+	// A listening host owns its sessions, so a load for one it is already
+	// serving adopts that runtime: the session never went away, and replacing
+	// it would cancel the turn the agent kept running. The new connection is
+	// replayed the transcript it is missing and nothing else changes (fast
+	// restart, R2).
+	if m.listening {
+		if live, ok := m.liveRuntime(p.SessionID); ok {
+			m.log().Debug("session load adopted the live runtime",
+				"session_id", p.SessionID)
+			if err := m.replay(ctx, live); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		}
+	}
 	if err := m.replaceExisting(ctx, p.SessionID, cancel); err != nil {
 		return nil, err
 	}
@@ -675,6 +703,16 @@ func (m *SessionManager) Resume(ctx context.Context, params json.RawMessage) (an
 	p, err := m.decodeLifecycleParams(params, "session/resume", true)
 	if err != nil {
 		return nil, err
+	}
+	// Adopted for Load's reason, and without its replay: session/resume must
+	// not send the transcript, but the session it names is equally the host's
+	// to keep serving (fast restart, R2).
+	if m.listening {
+		if _, ok := m.liveRuntime(p.SessionID); ok {
+			m.log().Debug("session resume adopted the live runtime",
+				"session_id", p.SessionID)
+			return map[string]any{}, nil
+		}
 	}
 	if err := m.replaceExisting(ctx, p.SessionID, cancel); err != nil {
 		return nil, err
@@ -886,6 +924,22 @@ func (m *SessionManager) Get(id string) (*app.Runtime, bool) {
 	defer m.mu.RUnlock()
 	rt, ok := m.sessions[id]
 	return rt, ok
+}
+
+// liveRuntime reports the runtime this host is already serving id with, when
+// there is one and it has not started closing. It is what makes a load on a
+// listening host an adoption rather than a replacement (fast restart, R2): the
+// session belongs to the host, so a client that reconnects finds the runtime
+// that never went away — and with it, the turn still running on it.
+func (m *SessionManager) liveRuntime(id string) (*app.Runtime, bool) {
+	rt, ok := m.Get(id)
+	if !ok || rt == nil {
+		return nil, false
+	}
+	m.closeMu.Lock()
+	_, closing := m.closeOnce[rt]
+	m.closeMu.Unlock()
+	return rt, !closing
 }
 
 // Service returns the client-seam service of the session's current

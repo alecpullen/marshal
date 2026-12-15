@@ -179,6 +179,10 @@ func newAgentHost(cfg runConfig) (*agentHost, error) {
 		Notify:         sink.Notify,
 		ConfigWritten:  recordWrote(cfg.record),
 		PendingRestart: recordPending(cfg.record),
+		// A host that serves successive connections owns its sessions: a load
+		// for one it is already serving adopts the live runtime rather than
+		// replacing it (fast restart, R2).
+		Listening: cfg.listening,
 	}, WithSessionManagerLogger(log))
 
 	h := &agentHost{
@@ -271,6 +275,13 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 	var tm *TurnManager
 	tm = NewTurnManager(TurnManagerConfig{
 		Drain: drain,
+		// turns is the host's ledger, not this connection's. It is what makes
+		// session/turn answer for a turn the agent kept running after the
+		// connection that sent its prompt closed, and what lets a cancel on a
+		// later connection reach that turn (fast restart, R2). Leaving it out
+		// gives every connection a ledger of its own, so the connection that
+		// reattaches reads a record nothing ever wrote to.
+		Turns: turns,
 		Lookup: func(sessionID string) (*TurnRuntime, bool) {
 			rt, ok := manager.Get(sessionID)
 			if !ok || rt == nil {

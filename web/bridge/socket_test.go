@@ -361,7 +361,7 @@ func TestReattachRefusesADeadProcess(t *testing.T) {
 		t.Fatalf("write the dead record: %v", err)
 	}
 
-	if conn, _, err := tr.reattach(); err != nil || conn != nil {
+	if conn, _, _, err := tr.reattach(); err != nil || conn != nil {
 		t.Fatalf("reattach = %v, %v; want no connection to process %d, which has exited", conn, err, deadPID)
 	}
 
@@ -402,7 +402,7 @@ func TestRecordWithADeadProcessIsRemovedWithItsSocket(t *testing.T) {
 		t.Fatalf("write the dead record: %v", err)
 	}
 
-	if conn, _, err := tr.reattach(); err != nil || conn != nil {
+	if conn, _, _, err := tr.reattach(); err != nil || conn != nil {
 		t.Fatalf("reattach = %v, %v; want no connection to a dead process", conn, err)
 	}
 	if _, err := os.Stat(tr.recordPath()); !os.IsNotExist(err) {
@@ -444,7 +444,7 @@ func TestRecordWithALivePIDAndNothingListeningIsRemoved(t *testing.T) {
 		t.Fatalf("write the record: %v", err)
 	}
 
-	if conn, _, err := tr.reattach(); err != nil || conn != nil {
+	if conn, _, _, err := tr.reattach(); err != nil || conn != nil {
 		t.Fatalf("reattach = %v, %v; want no connection when nothing listens on the path", conn, err)
 	}
 	if _, err := os.Stat(tr.recordPath()); !os.IsNotExist(err) {

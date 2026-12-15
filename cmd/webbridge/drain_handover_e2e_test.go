@@ -253,54 +253,57 @@ func TestHandoverDeployActivatesWithoutWaitingForTheTurn(t *testing.T) {
 // rather than ended — is what the test above proves on a real socket, and the
 // rest of the plan's Task 5 wants the turn *finished* on the new process.
 //
-// WHAT IS ACTUALLY WRONG. This corrects the note an earlier round committed,
-// which blamed plan 2's pickup for never asking session/turn. It does ask it:
-// the new process sends session/turn on every reattach. The turn is gone by
-// then. Established by instrumenting this fixture:
+// WHAT WAS ACTUALLY WRONG, and what is left. Established by instrumenting this
+// fixture, and by probes (a turn ledger that named its writer and reader, a
+// reattach that named its process, an ask hub that named its connection).
 //
-//  1. Confirmed: the turn is *ended* at the hangup, not carried. The child is
-//     detached correctly (Child.Detach, detach=true socketServed=true) and the
-//     agent process survives and reattaches — but the agent logs
-//     "turn failed: context canceled" the moment the control connection closes,
-//     before the new process exists. The agent's own durable-handler context is
-//     not the one cancelled (a probe on it never fired); the turn's work context
-//     is. That context is rt.BeginWork(slotCtx), which also cancels when
-//     rt.workCtx does, and rt.workCtx is `context.WithCancel(ctx)` of the
-//     StartRuntime ctx (internal/app/runtime.go:2115) — which for a listening
-//     agent is the session/new request context of the connection that created
-//     the session. A local experiment passing StartRuntime a host-lifetime
-//     context (context.WithoutCancel) removes the "context canceled" failure,
-//     so that rooting is a real defect in R2 for socket-served agents.
+//  1. FIXED — the turn ledger was private per connection. newTurnManagerFor
+//     accepted `turns *turnLedger` and never put it in TurnManagerConfig, so
+//     every connection built its own: the connection that reattached asked a
+//     record nothing had written to, and answered running=false with no last
+//     turn for a turn that demonstrably ran. internal/acp/host.go now passes
+//     it, so session/turn answers on any connection.
 //
-//  2. Confirmed, and independently fatal: the reattach path calls session/load,
-//     and SessionManager.Load replaces a live runtime for the same id
-//     (replaceExisting → TurnCanceller + closeRuntimeOnce). Skipping the load
-//     for a reattached child and adopting the session the agent never lost
-//     removes session/load from the trace.
+//  2. FIXED — the session runtime was rooted in the connection that created it.
+//     StartRuntime's ctx became rt.workCtx (internal/app/runtime.go), so a
+//     control-plane hangup cancelled the runtime's work context and ended every
+//     turn on it. Both listening entry points (internal/acp/listen.go) now root
+//     it in the host's lifetime, which is what "sessions belong to the host"
+//     already said.
 //
-//  3. NOT yet explained, and why this test still cannot pass. With both of the
-//     above applied locally, the question is still not offered again and
-//     session/turn on the new process answers running=false with no last turn
-//     either — so nothing names a turn that demonstrably ran. Whatever ends or
-//     loses it is a third defect, not yet located.
+//  3. FIXED — session/load replaced the live runtime. Its replaceExisting
+//     cancels the turn, which is exactly what a reattach must not do. On a
+//     listening host, Load and Resume now adopt a live runtime for the same id
+//     (replaying the transcript to the new connection) instead of replacing it.
+//     With 1–3, the turn survives the hand-over: /api/agents reports it running
+//     on the new process, where it previously reported idle.
 //
-// So the remaining work is in plan 2's R2 territory, not this plan's: root a
-// listening agent's session runtime in the host's lifetime rather than the
-// creating connection's request context, make the reattach adopt an
-// already-live session instead of session/loading it, and find the remaining
-// path that clears the turn ledger. Nothing here reaches into the coordinator
-// to force it, and no partial fix is committed: each changes production
-// behaviour on its own.
+//  4. FIXED — the reattach handshake threw its read-ahead away. askAgentIdentity
+//     read the socket through a bufio.Scanner and discarded it, so a frame the
+//     agent sent immediately after its identity answer — which is exactly when
+//     it re-sends a held ask — was lost with the scanner's buffer.
+//     web/bridge/socket.go now keeps the reader and hands it to the child's
+//     read loop (readHalf's src).
+//
+// WHAT IS STILL MISSING, and why this test cannot pass yet. With all four
+// applied, the re-sent question still does not reach the bridge: an instrumented
+// run shows the agent's ask hub waking on the new connection and writing
+// session/request_question, and the bridge's handleChildRequest is never
+// entered for it — so the ask neither parks nor is declined, and the turn stays
+// parked on a question nothing re-offers. That is plan 2's R2 decision 1
+// ("outbound asks wait for the next connection") not holding end to end for a
+// socket-served agent, and it is where this work stops.
 //
 // It is skipped, not deleted: the assertions below are the acceptance criteria
 // for closing it, and they are already written against the production routes.
 // Set MARSHAL_HANDOVER_E2E=1 to run it.
 func TestHandoverDeployKeepsTheTurnAndCompletesTheStep(t *testing.T) {
 	if os.Getenv("MARSHAL_HANDOVER_E2E") == "" {
-		t.Skip("blocked on R2 for socket-served agents: the hangup ends the turn " +
-			"(the session runtime's work context is rooted in the creating connection) and " +
-			"session/load on reattach replaces the live runtime; a third, unlocated defect " +
-			"then leaves session/turn reporting no running and no last turn")
+		t.Skip("blocked on R2 for socket-served agents: the turn now survives the hand-over " +
+			"(shared turn ledger, a runtime rooted in the host, a load that adopts the live " +
+			"session, a reattach handshake that keeps its read-ahead), but the question it is " +
+			"parked on is never re-offered — the agent writes session/request_question on the " +
+			"new connection and the bridge never handles it")
 	}
 	d := newE2EDrain(t)
 	effect := func(name string) string { return "echo " + name + " >> " + filepath.Join(d.dir, "effects.log") }

@@ -1,0 +1,127 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/app_mode.dart';
+import 'package:marshal_app/src/client/preference_store.dart';
+
+/// The store a test keeps its preferences in: the same map the real
+/// `studio.json` is, without a file.
+class _MemoryStore implements PreferenceStore {
+  final values = <String, String>{};
+
+  @override
+  String? read(String key) => values[key];
+
+  @override
+  void write(String key, String value) => values[key] = value;
+}
+
+void main() {
+  // Native apps D3, task 1: the question is asked once, on a machine that has
+  // no Marshal, and never of somebody who already uses the app.
+  group('what a start does', () {
+    test('a first start with no choice shows the first-run screen', () {
+      expect(startOf(saved: null, localDaemonAnswers: false), AppStart.ask);
+    });
+
+    test('a saved run here starts as the app always has', () {
+      expect(
+        startOf(saved: AppMode.runHere, localDaemonAnswers: false),
+        AppStart.runHere,
+      );
+    });
+
+    test('a saved connect reaches the addresses and no local daemon', () {
+      expect(
+        startOf(saved: AppMode.connect, localDaemonAnswers: true),
+        AppStart.connect,
+      );
+    });
+
+    test('a daemon already running is taken as run here, without asking', () {
+      // The point of the rule: an app that finds a daemon answering is one
+      // somebody already uses, so the question would be new noise for them.
+      expect(
+        startOf(saved: null, localDaemonAnswers: true),
+        AppStart.runHere,
+      );
+    });
+
+    test('the saved choice wins over what this start finds', () {
+      expect(
+        startOf(saved: AppMode.connect, localDaemonAnswers: false),
+        AppStart.connect,
+      );
+      expect(
+        startOf(saved: AppMode.runHere, localDaemonAnswers: true),
+        AppStart.runHere,
+      );
+    });
+  });
+
+  group('the choice kept on this device', () {
+    test('nothing saved is no choice, and reads as run here', () {
+      final mode = AppModeStore(_MemoryStore());
+
+      expect(mode.mode, isNull, reason: 'no choice has been made');
+      expect(mode.supported, isTrue);
+      expect(
+        mode.runsHere,
+        isTrue,
+        reason: 'an app with nothing saved keeps doing what it always did',
+      );
+    });
+
+    test('a chosen mode is saved and read back by the next start', () {
+      final store = _MemoryStore();
+      AppModeStore(store).choose(AppMode.connect);
+
+      expect(store.read(AppModeStore.key), 'connect');
+      final next = AppModeStore(store);
+      expect(next.mode, AppMode.connect);
+      expect(next.runsHere, isFalse);
+    });
+
+    test('choosing the same mode again writes nothing twice', () {
+      final store = _MemoryStore();
+      final mode = AppModeStore(store)..choose(AppMode.runHere);
+      var notified = 0;
+      mode.addListener(() => notified++);
+
+      mode.choose(AppMode.runHere);
+
+      expect(notified, 0);
+      expect(store.read(AppModeStore.key), 'runHere');
+    });
+
+    test('a value this build did not write is no choice at all', () {
+      // Another version's name, or a hand-edited file: it is not a mode this
+      // build can honour, so the next start asks rather than failing.
+      final mode = AppModeStore(_MemoryStore()..write(AppModeStore.key, 'tray'));
+
+      expect(mode.mode, isNull);
+      expect(
+        startOf(saved: mode.mode, localDaemonAnswers: false),
+        AppStart.ask,
+      );
+    });
+
+    test('a build with no store keeps the choice for this visit only', () {
+      final mode = AppModeStore(null);
+
+      expect(mode.supported, isFalse);
+      mode.choose(AppMode.connect);
+
+      expect(mode.mode, AppMode.connect);
+      expect(AppModeStore(null).mode, isNull);
+    });
+
+    test('a change is reported to whoever draws the app', () {
+      final mode = AppModeStore(_MemoryStore());
+      var notified = 0;
+      mode.addListener(() => notified++);
+
+      mode.choose(AppMode.connect);
+
+      expect(notified, 1);
+    });
+  });
+}

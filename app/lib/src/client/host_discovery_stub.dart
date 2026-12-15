@@ -1,3 +1,4 @@
+import 'app_mode.dart';
 import 'bridge_client.dart';
 import 'host.dart';
 import 'relayed_transport.dart';
@@ -23,7 +24,14 @@ import 'url_hosts.dart';
 ///
 /// A page no daemon served — opened from a file, or from a test harness — finds
 /// nothing rather than a host that cannot answer.
-Future<List<HostSpec>> discoverHosts({UrlHosts? urls}) async {
+///
+/// [mode] is a desktop's choice (native apps D3) and a page has none: it was
+/// served by a daemon, which is the host it starts from, so the parameter is
+/// accepted and ignored rather than narrowing what a page can reach.
+Future<List<HostSpec>> discoverHosts({
+  UrlHosts? urls,
+  AppMode mode = AppMode.runHere,
+}) async {
   final page = Uri.base;
   if (page.scheme != 'http' && page.scheme != 'https') {
     // No page's daemon to reach. The addresses the person typed are still

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show Listenable, kIsWeb;
 
+import 'src/client/app_mode.dart';
 import 'src/client/bridge_client.dart';
 import 'src/client/contract.g.dart';
 import 'src/client/fleet_profiles.dart';
@@ -117,7 +118,17 @@ Future<void> main() async {
   // "Getting set up" card does not come back for a host that was ready before.
   final preferenceStore = openPreferenceStore();
   final urlHosts = UrlHosts(preferenceStore);
-  final hosts = HostRegistry(discovery: () => discoverHosts(urls: urlHosts));
+  // Whether this desktop app runs Marshal here or reaches one elsewhere (D3).
+  // It is this device's choice, kept beside the addresses it added, and
+  // discovery reads it on every pass: *connect* answers only those addresses
+  // and never runs the marshal binary at all.
+  final appMode = AppModeStore(preferenceStore);
+  final hosts = HostRegistry(
+    discovery: () => discoverHosts(
+      urls: urlHosts,
+      mode: appMode.runsHere ? AppMode.runHere : AppMode.connect,
+    ),
+  );
   final store = FleetStore(
     hosts,
     setupMemory: SetupMemory(

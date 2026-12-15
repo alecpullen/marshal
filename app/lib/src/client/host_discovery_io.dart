@@ -1,5 +1,6 @@
 import '../daemon/cli.dart';
 import '../daemon/status.dart';
+import 'app_mode.dart';
 import 'bridge_client.dart';
 import 'host.dart';
 import 'transport.dart';
@@ -23,8 +24,39 @@ const localHostName = 'local';
 /// — a phone, or a desktop told to reach a Marshal elsewhere — still lists
 /// them. One that does not answer is kept and marked unreachable by the fleet,
 /// never dropped (F1 decision 8).
-Future<List<HostSpec>> discoverHosts({DaemonCli? cli, UrlHosts? urls}) async {
-  return [...await _daemonHosts(cli ?? DaemonCli()), ..._urlHosts(urls)];
+///
+/// In [AppMode.connect] the daemon part is not discovered at all (native apps
+/// D3): there is no local daemon to ask, the binary is not run, and the hosts
+/// are only the addresses the person added. That is the whole of the
+/// difference the mode makes here — the same list, one way in.
+Future<List<HostSpec>> discoverHosts({
+  DaemonCli? cli,
+  UrlHosts? urls,
+  AppMode mode = AppMode.runHere,
+}) async {
+  return [
+    if (mode == AppMode.runHere) ...await _daemonHosts(cli ?? DaemonCli()),
+    ..._urlHosts(urls),
+  ];
+}
+
+/// Whether a daemon is answering on this machine right now, asked the one way
+/// the app asks: `marshal daemon status --json`, through the tray's [DaemonCli]
+/// (D3, task 1).
+///
+/// It is what decides a first start: a machine with a daemon already answering
+/// is one where the app already runs, so *run here* is taken without asking
+/// rather than putting a question in front of somebody who has been using the
+/// app for months. A binary that is not there, says nothing, or answers a
+/// document this app does not speak is no daemon: the start asks instead of
+/// guessing.
+Future<bool> localDaemonAnswers({DaemonCli? cli}) async {
+  final status = await _status(cli ?? DaemonCli());
+  final daemon = status?.daemon;
+  return status != null &&
+      status.answering &&
+      daemon != null &&
+      daemon.socket.isNotEmpty;
 }
 
 /// The hosts the local daemon knows: itself, and each tunnel it keeps.

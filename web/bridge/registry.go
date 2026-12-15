@@ -1454,6 +1454,17 @@ func (r *Registry) awaitPermission(ctx context.Context, params json.RawMessage) 
 	}
 	ch := make(chan Decision, 1)
 	r.permMu.Lock()
+	// A request the child has already superseded is dead on arrival: its
+	// cancel func has fired, so nothing can answer it, and registering it
+	// would clobber the live request that replaced it under the same key.
+	// Checked under the lock so an older request can never register after
+	// a newer one: the child cancels a superseded request before it spawns
+	// the handler for its successor, so once the successor holds this lock
+	// the older handler can only ever see a cancelled context.
+	if ctx.Err() != nil {
+		r.permMu.Unlock()
+		return nil, errRequestCancelled
+	}
 	key := requestKey{Session: req.SessionID, ID: req.ToolCallID}
 	r.permissions[key] = ch
 	r.permParams[key] = params
@@ -1537,6 +1548,13 @@ func (r *Registry) awaitQuestion(ctx context.Context, params json.RawMessage) (a
 	}
 	ch := make(chan Answers, 1)
 	r.quesMu.Lock()
+	// The same guard as awaitPermission: a question whose cancel func has
+	// already fired cannot be answered, and registering it would clobber
+	// the live request that superseded it.
+	if ctx.Err() != nil {
+		r.quesMu.Unlock()
+		return nil, errRequestCancelled
+	}
 	key := requestKey{Session: req.SessionID, ID: req.QuestionID}
 	r.questions[key] = ch
 	r.quesParams[key] = params

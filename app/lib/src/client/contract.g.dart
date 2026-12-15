@@ -3329,6 +3329,7 @@ class CoordinatorTask {
     required this.projects,
     this.scope,
     this.host,
+    this.factoryCursor,
     required this.createdAt,
     required this.updatedAt,
     this.rawEnums = const {},
@@ -3354,6 +3355,11 @@ class CoordinatorTask {
   /// Host is the serving daemon's identity (its socket path), so a client can
   /// tell this task apart from one with the same ID on another host.
   final String? host;
+  /// FactoryCursor is where this conversation's factory catch-up last read to
+  /// (factory-manager design D9). It is opaque, it is the bridge's to write —
+  /// factory_changes stores the cursor it answers when a session bound to this
+  /// task asks without one — and it is absent from a task that has never read.
+  final String? factoryCursor;
   final String createdAt;
   final String updatedAt;
 
@@ -3387,6 +3393,7 @@ class CoordinatorTask {
         (value) => _object(value, CoordinatorScopeEntry.fromJson),
       ),
       host: json['host'] as String?,
+      factoryCursor: json['factoryCursor'] as String?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
       rawEnums: rawEnums,
@@ -3413,6 +3420,9 @@ class CoordinatorTask {
     }
     if (host != null) {
       json['host'] = host;
+    }
+    if (factoryCursor != null) {
+      json['factoryCursor'] = factoryCursor;
     }
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;
@@ -23285,6 +23295,7 @@ class SpawnRequest {
     this.name,
     this.mode,
     this.auto,
+    this.verify,
     this.prompt,
     this.plan,
     this.isolated,
@@ -23309,6 +23320,11 @@ class SpawnRequest {
   /// Auto accompanies Mode as a starting default. It is a pointer so an
   /// absent value stays distinguishable from an explicit false.
   final bool? auto;
+  /// Verify asks for the build-and-test grant beside the starting tuple: an
+  /// Ask session may then run build and test commands that write nothing in
+  /// the workspace, and still cannot edit. Nil leaves the grant off, which is
+  /// what every caller got before the field existed.
+  final bool? verify;
   final String? prompt;
   /// Plan starts a planning thread: the agent plans Prompt and changes
   /// nothing until the person says so. It needs a prompt.
@@ -23332,6 +23348,7 @@ class SpawnRequest {
       name: json['name'] as String?,
       mode: json['mode'] as String?,
       auto: json['auto'] as bool?,
+      verify: json['verify'] as bool?,
       prompt: json['prompt'] as String?,
       plan: json['plan'] as bool?,
       isolated: json['isolated'] as bool?,
@@ -23357,6 +23374,9 @@ class SpawnRequest {
     }
     if (auto != null) {
       json['auto'] = auto;
+    }
+    if (verify != null) {
+      json['verify'] = verify;
     }
     if (prompt != null) {
       json['prompt'] = prompt;

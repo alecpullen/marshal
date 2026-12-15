@@ -142,6 +142,17 @@ func (a *factoryAPI) ListAll() []FactoryItem {
 	return a.factoryList(true)
 }
 
+// ChangedSince answers the items whose last write is above seq, the sequence now,
+// and the bridge time a cursor is made of (factory-manager design D9). The
+// journal's order is the store's, so this is a pass-through: nothing about a
+// change is derived twice.
+func (a *factoryAPI) ChangedSince(seq uint64) ([]FactoryItem, uint64, time.Time) {
+	if a.store == nil {
+		return nil, 0, time.Time{}
+	}
+	return a.store.ChangedSince(seq)
+}
+
 // factoryList renders the items one caller asked for, with each submission's
 // size counted over the whole journal rather than over the slice returned.
 func (a *factoryAPI) factoryList(includeDiscarded bool) []FactoryItem {

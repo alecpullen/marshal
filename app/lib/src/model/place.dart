@@ -152,14 +152,21 @@ class Place {
   const Place.marshal({String? host, String? id})
     : this(PlaceKind.marshal, host: host, id: id);
 
-  /// A Marshal conversation that has no task yet: what New opens.
+  /// A Marshal conversation that has no task yet: what New opens, and what Ask
+  /// Marshal starts when no conversation is open on the item's host.
   ///
   /// [draft] is its own id, minted by the app rather than the daemon, so two
   /// drafts never share a composer and the first send's request id is the
   /// draft's own — a retry creates the task once. The task it becomes is
   /// `/marshal/<host>/<task>`, and this link never resolves to one.
-  const Place.marshalDraft(String draft)
-    : this(PlaceKind.marshal, draft: draft);
+  ///
+  /// [host] names the daemon whose coordinator answers, for the paths that
+  /// already know it — Ask Marshal opened on a Floor item, say. It is omitted
+  /// when the person chose New themselves: the sidebar's entry restores the
+  /// selected host's conversation, and a host-less draft is resolved the same
+  /// way.
+  const Place.marshalDraft(String draft, {String? host})
+    : this(PlaceKind.marshal, host: host, draft: draft);
 
   /// A plan run a link names by its agent id (plan 3.1).
   ///
@@ -472,13 +479,20 @@ Place _placeOf(List<String> parts) {
       // last one, or its recent ones and New. `/marshal/<task>` names a task
       // and asks the hosts which one holds it; `/marshal/<host>/<task>` names
       // the host as well; `/marshal/new/<draft>` is a draft New opened, which
-      // is no task yet. `new` is a host's position, which is what reserves it.
+      // is no task yet, and `/marshal/<host>/new/<draft>` is a draft started
+      // for a host already known (Ask Marshal on a Floor item). `new` is a
+      // host's position, which is what reserves it.
       if (parts.length == 1) return const Place.marshal();
       if (parts.length == 2) return Place.marshal(id: parts[1]);
-      if (parts.length != 3) return _unknown;
-      return parts[1] == marshalNewSegment
-          ? Place.marshalDraft(parts[2])
-          : Place.marshal(host: parts[1], id: parts[2]);
+      if (parts.length == 3) {
+        return parts[1] == marshalNewSegment
+            ? Place.marshalDraft(parts[2])
+            : Place.marshal(host: parts[1], id: parts[2]);
+      }
+      if (parts.length == 4 && parts[2] == marshalNewSegment) {
+        return Place.marshalDraft(parts[3], host: parts[1]);
+      }
+      return _unknown;
   }
   return _unknown;
 }
@@ -560,19 +574,23 @@ String _conversationPath(Place place) {
   return '/$conversationSegment/${Uri.encodeComponent(host)}/$encoded';
 }
 
-/// `/marshal`, `/marshal/new/<draft>`, `/marshal/<task>` or
-/// `/marshal/<host>/<task>`: the path [parsePlace] reads back as a Marshal
-/// place.
+/// `/marshal`, `/marshal/new/<draft>`, `/marshal/<host>/new/<draft>`,
+/// `/marshal/<task>` or `/marshal/<host>/<task>`: the path [parsePlace] reads
+/// back as a Marshal place.
 String _marshalPath(Place place) {
   final draft = place.draft;
+  final host = place.host;
   if (draft != null) {
-    return '/$marshalSegment/$marshalNewSegment/'
-        '${Uri.encodeComponent(draft)}';
+    final encoded = Uri.encodeComponent(draft);
+    if (host == null) {
+      return '/$marshalSegment/$marshalNewSegment/$encoded';
+    }
+    return '/$marshalSegment/${Uri.encodeComponent(host)}'
+        '/$marshalNewSegment/$encoded';
   }
   final id = place.id;
   if (id == null) return '/$marshalSegment';
   final encoded = Uri.encodeComponent(id);
-  final host = place.host;
   if (host == null) return '/$marshalSegment/$encoded';
   return '/$marshalSegment/${Uri.encodeComponent(host)}/$encoded';
 }

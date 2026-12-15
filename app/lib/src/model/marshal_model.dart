@@ -1022,6 +1022,25 @@ class MarshalModel extends ChangeNotifier {
   /// reused: a reused one would replay whatever task it first created.
   String newDraft() => 'marshal-${_now().millisecondsSinceEpoch}-${++_drafts}';
 
+  /// The composer text the Floor's *Ask Marshal* opens with (factory-manager
+  /// design D10): the item's title in emphasis and, in brackets, the link that
+  /// opens it on the Floor, followed by the colon that asks for the rest.
+  ///
+  /// It is text and nothing else: the call that opens Marshal sends no turn, so
+  /// a person's question is the one that arrives.
+  static String askAboutText({required String title, required String link}) =>
+      'About *$title* ($link): ';
+
+  /// Puts [text] in the composer of [taskId], or of [draft] when no task is
+  /// named, with the cursor after it. It sends nothing.
+  void prefillComposer({required String text, String? taskId, String? draft}) {
+    final key = taskId != null
+        ? viewKeyForTask(taskId)
+        : (draft == null ? null : viewKeyForDraft(draft));
+    if (key == null) return;
+    viewFor(key).draft = text;
+  }
+
   /// Reads this host's tasks and opens what the link named: a task, a draft,
   /// or the task the host's person read last.
   ///
@@ -1475,13 +1494,16 @@ class MarshalModel extends ChangeNotifier {
   /// The place an entry's destination opens, or null when it names nothing
   /// this build can honour.
   ///
-  /// The daemon writes `/thread/<id>`, `/inbox` and `/pulls`. A thread is
-  /// qualified with the host that served the read, because the task is
-  /// host-local and a host-less link would be resolved against whichever host
-  /// answers first — the wrong thread when two hosts hold one id. Everything
-  /// else is a place this build has no reason to open from an ask, so it is
-  /// dropped rather than guessed at (a bare `parsePlace` would answer the
-  /// Overview).
+  /// The daemon writes `/thread/<id>`, `/inbox`, `/pulls` and — for a factory
+  /// item whose next move is the person's — `/floor?item=<id>` (factory-manager
+  /// D1/D10). A thread is qualified with the host that served the read, because
+  /// the task is host-local and a host-less link would be resolved against
+  /// whichever host answers first — the wrong thread when two hosts hold one
+  /// id. A Floor link is not qualified: its item names the host itself when the
+  /// host is not this one, and the bridge writes a local decision's destination
+  /// with the host deliberately left out. Everything else is a place this build
+  /// has no reason to open from an ask, so it is dropped rather than guessed at
+  /// (a bare `parsePlace` would answer the Overview).
   Place? _destinationOf(String? destination) {
     final path = (destination ?? '').trim();
     if (path.isEmpty) return null;
@@ -1493,6 +1515,9 @@ class MarshalModel extends ChangeNotifier {
             : Place(PlaceKind.thread, host: host, id: place.id),
       PlaceKind.inbox => const Place.inbox(),
       PlaceKind.pulls => const Place(PlaceKind.pulls),
+      // The Floor link carries its own query, item and all, so the parsed
+      // place is returned unchanged: rebuilding it would drop the item.
+      PlaceKind.floor => place,
       _ => null,
     };
   }

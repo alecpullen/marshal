@@ -75,6 +75,7 @@ class FleetStore extends ChangeNotifier {
         lastContact: owner.lastContact,
         via: owner.via,
         destination: owner.destination,
+        url: owner.url,
       ),
   ]);
 
@@ -1217,6 +1218,7 @@ class HostView {
     required this.lastContact,
     this.via,
     this.destination,
+    this.url,
     this.tunnel,
   });
 
@@ -1230,6 +1232,11 @@ class HostView {
 
   /// The SSH destination this host is reached over, or null.
   final String? destination;
+
+  /// The address this host is reached at, when the person added it by one
+  /// (`https://box.tailnet.ts.net`), or null for a host found through a
+  /// daemon (native apps D1).
+  final Uri? url;
 
   /// The SSH tunnel the local daemon keeps for this host, or null when
   /// nothing reported one.
@@ -1250,6 +1257,7 @@ class HostView {
     lastContact: lastContact,
     via: via,
     destination: destination,
+    url: url,
     tunnel: tunnel,
   );
 

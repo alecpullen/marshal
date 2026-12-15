@@ -123,12 +123,55 @@ class BridgeUnreachable implements Exception {
   String toString() => 'BridgeUnreachable: ${cause ?? 'no answer'}';
 }
 
+/// Nothing answered because the secure connection's certificate was not
+/// accepted: one this device does not trust, one whose name does not cover the
+/// address, or one that has expired. It is [BridgeUnreachable] — nothing
+/// answered — and not a sign-out, which no retry or reload clears.
+///
+/// It is its own failure rather than a bare [BridgeUnreachable] because a form
+/// has to tell a reader which of the two happened: "nothing answered" is a
+/// wrong address or a daemon that is down, a refused certificate is the
+/// address's certificate.
+class CertificateProblem extends BridgeUnreachable {
+  const CertificateProblem(this.reason, [super.cause]);
+
+  /// What the platform said about the certificate, kept for a log and a test.
+  final String reason;
+
+  @override
+  String toString() => 'CertificateProblem: $reason';
+}
+
 /// The bridge refused the request's credentials. It is terminal: the same
 /// token cannot start working, so a stream stops rather than reconnecting
 /// (F1 decision 6).
 class Unauthorized extends BridgeFailure {
   Unauthorized([String message = 'the bridge refused the token'])
     : super(401, message);
+}
+
+/// The address answered with a redirect: the operator's proxy wants a browser
+/// sign-in, which this app cannot give it yet (native apps D2).
+///
+/// It is [Unauthorized], because it is exactly the terminal refusal a browser
+/// reads its proxy's redirect as (one-daemon D13) — nothing a retry does
+/// clears it — and it carries where the proxy pointed, so a reader can see
+/// what asked to sign them in. It is never followed: this app shows no login
+/// page, and the page a redirect names is not the daemon's answer.
+class SignInRequired extends Unauthorized {
+  SignInRequired({this.location})
+    : super(
+        location == null
+            ? words
+            : '$words (it sent the app to ${location.toString()})',
+      );
+
+  /// The address the proxy redirected to, or null when it named none.
+  final Uri? location;
+
+  /// What this failure says, before the address it was sent to.
+  static const words =
+      'this address asks for a browser sign-in, which this app cannot do yet';
 }
 
 /// The failure one non-2xx answer becomes.
@@ -196,3 +239,8 @@ abstract interface class Transport {
 
 /// Opens the transport that reaches a local daemon over its unix socket.
 Transport unixTransport(String socketPath) => impl.unixTransport(socketPath);
+
+/// Opens the transport that reaches a daemon at [base], the address its proxy
+/// publishes (native apps D1): `https://box.tailnet.ts.net`, or the same with
+/// the path the proxy mounts it under.
+Transport httpsTransport(Uri base) => impl.httpsTransport(base);

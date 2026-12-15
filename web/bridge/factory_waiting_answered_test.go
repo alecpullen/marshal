@@ -109,3 +109,39 @@ func TestCheckingItemWhoseChecksAnsweredIsTheWorkers(t *testing.T) {
 		t.Fatalf("health counts %d items that should be moving, want 1", got)
 	}
 }
+
+// TestRunningReviewIsNotCountedIdle proves the count and the reason hold only
+// for an item with nothing in flight: a checking item whose checks finished on
+// its head while its review turn is still dispatched is the worker's move, not
+// the scheduler deriving a step, and health must not count it as idle.
+func TestRunningReviewIsNotCountedIdle(t *testing.T) {
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	item := answeredCheckingItem(t, s, now)
+	// The park-join starts the review beside the checks: its effect is still
+	// dispatched while CI on the round head reports complete.
+	item, err = s.Update(item.ID, "dispatch-review", item.Version, json.RawMessage(`{"dispatch":true}`), func(dst *FactoryItem) error {
+		dst.Effects = append(dst.Effects, FactoryEffect{ID: "review", Kind: "review", Status: "dispatched", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1, CreatedAt: now.Add(-30 * time.Minute)})
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	api := &factoryAPI{store: s, controller: c}
+
+	st := api.Statuses(context.Background()).Statuses[item.ID]
+	if st.WaitingOn != contract.FactoryWaitingWorker {
+		t.Fatalf("waitingOn = %q, want %q: its review turn is still running", st.WaitingOn, contract.FactoryWaitingWorker)
+	}
+	if st.WaitingReason != "" {
+		t.Fatalf("waitingReason = %q, want none: a review turn is running, not the scheduler about to derive a step", st.WaitingReason)
+	}
+	if got := c.Health().IdleItems; got != 0 {
+		t.Fatalf("health counts %d items that should be moving, want 0: the review is running", got)
+	}
+}

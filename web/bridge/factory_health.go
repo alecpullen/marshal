@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // factorySchedulerHealth is what the Run loop remembers about its own passes:
@@ -149,7 +151,15 @@ func (c *FactoryController) countIdleItems() int {
 	now := c.now()
 	n := 0
 	for _, i := range items {
-		if q.checksAnswered(i, factoryWaitingSince(i), now) {
+		// The same reading the item's status takes: the worker is the one who
+		// moves next and its checks have answered. An item the queue names a
+		// reason for (a person's decision, an ask, a provider hold, a lane, a
+		// slot, a disk floor) is not owed a step and is not counted.
+		on, since := q.waitingOn(i, now)
+		if on != contract.FactoryWaitingWorker {
+			continue
+		}
+		if q.checksAnswered(i, since, now) {
 			n++
 		}
 	}

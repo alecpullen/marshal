@@ -606,6 +606,15 @@ func (q *factoryQueueContext) checksAnswered(i FactoryItem, since, now time.Time
 	if q == nil || q.c == nil || i.State != "checking" || len(i.Rounds) == 0 {
 		return false
 	}
+	// Nothing is in flight or prepared: the derivation returns no step while an
+	// effect is not completed, which is not the scheduler owing the item its
+	// next step — a running review or a provider-held continuation is the
+	// worker's move or a gate's, and never checks that have answered.
+	for _, e := range i.Effects {
+		if e.Status != "completed" {
+			return false
+		}
+	}
 	r := i.Rounds[len(i.Rounds)-1]
 	head := r.HeadSHA
 	if head == "" {

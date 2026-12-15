@@ -63,6 +63,15 @@ func TestFactoryStepClassifierKeepsTheWorkersOwnWork(t *testing.T) {
 		"address the review findings",
 		"task 2: the controller",
 		"task 3: the documentation",
+		// A CI state the worker makes true, or an artifact it diagnoses, is
+		// the worker's own work: reading it is a repair round, not a wait on
+		// a run that cannot exist before publication.
+		"make the checks green",
+		"make the CI green",
+		"turn the checks green",
+		"make the conformance job green",
+		"read the CI logs and fix the flake",
+		"check the check-run logs and fix the assertion",
 	} {
 		if factoryFactoryStep(item) {
 			t.Fatalf("a remaining item of the worker's own work reads as the factory's step: %q", item)

@@ -1074,10 +1074,13 @@ var factoryFactoryStepPublish = regexp.MustCompile(`\b(?:push(?:es|ed|ing)?|publ
 // request's review") are required rather than the bare word: "review the
 // generated code", "checks the output" and "the pull request description" are a
 // worker's own work, and telling a round to complete with real work left is the
-// error this test must not make.
+// error this test must not make. Bare "CI" and an artifact such as "the CI
+// logs" are not a run either: "read the CI logs and fix the flake" is a repair
+// round, while "read the first CI run" waits on a run that cannot exist until
+// the worker completes.
 var factoryFactoryStepSubject = regexp.MustCompile(
-	`\bci\b|\bci[/-]|` +
-		`\bcheck (?:run|suite)s?\b|\bci workflow\b|\bworkflow run\b|\bci pipeline\b|\bconformance job\b|` +
+	`\bci\s+(?:run|runs|check|checks|job|jobs|workflow|workflows|pipeline|pipelines|build|builds)\b|` +
+		`\bcheck[- ]?(?:run|suite)s?\b|\bworkflow run\b|` +
 		`\bpush (?:landed|lands|succeeded|succeeds|finished|finishes|completed|completes|went through)\b|` +
 		`\b(?:the|its|their) checks\b|` +
 		`\bchecks? (?:pass|passes|passed|fail|fails|failed|run|runs|ran|finish|finishes|finished|complete|completes|completed|green|red|arrive|arrives)\b|` +
@@ -1087,10 +1090,17 @@ var factoryFactoryStepSubject = regexp.MustCompile(
 )
 
 // factoryFactoryStepReading says the item reads or waits on that subject rather
-// than repairing the code around it. Without it "fix the failing CI job" — the
-// worker's own work, and the most common remaining item after a CI failure —
-// would read as the factory's step.
-var factoryFactoryStepReading = regexp.MustCompile(`\b(?:read|reads|reading|check|checks|checking|wait|waits|waiting|watch|watching|confirm|confirms|confirming|verify|verifies|verifying|await|awaiting|see|seeing|look|looking|green|red|passes|passed|fails|failed|results?|status|logs?)\b`)
+// than repairing the code around it. Only observation and waiting count: a CI
+// state the worker makes true ("make the checks green") and an artifact it
+// diagnoses ("read the CI logs") are not a wait on a run that cannot exist
+// before publication.
+var factoryFactoryStepReading = regexp.MustCompile(`\b(?:read|reads|reading|check|checks|checking|wait|waits|waiting|watch|watching|confirm|confirms|confirming|verify|verifies|verifying|await|awaiting|see|seeing|look|looking|observe|observes|observing)\b`)
+
+// factoryFactoryStepRepair names work of the worker's own: a step that changes
+// the code or its checks cannot be only the factory's, even when it also says
+// it will read a CI run. "Read the CI logs and fix the flake" is a repair;
+// "read the Forge conformance job's first CI run" waits on the factory's run.
+var factoryFactoryStepRepair = regexp.MustCompile(`\b(?:fix|fixes|fixing|make|makes|making|turn|turns|turning|update|updates|updating|add|adds|adding|implement|implements|implementing|change|changes|changing|repair|repairs|repairing|debug|debugs|debugging|resolve|resolves|resolving|address|addresses|addressing|investigate|investigates|investigating|ensure|ensures|ensuring|write|writes|writing|refactor|refactors|refactoring|remove|removes|removing|delete|deletes|deleting)\b`)
 
 // factoryFactoryStep reports whether one remaining item names a step the
 // factory takes after the worker completes.
@@ -1100,6 +1110,9 @@ func factoryFactoryStep(item string) bool {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "push back", ""), "pushback", "")
 	if factoryFactoryStepPublish.MatchString(text) {
 		return true
+	}
+	if factoryFactoryStepRepair.MatchString(text) {
+		return false
 	}
 	return factoryFactoryStepReading.MatchString(text) && factoryFactoryStepSubject.MatchString(text)
 }

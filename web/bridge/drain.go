@@ -987,8 +987,14 @@ func (c *drainCoordinator) StartWithYield(instanceID string, target, previous dr
 		if c.rec.Target.ID == target.ID {
 			// The same request arriving twice reports the operation in flight;
 			// a yield asked for on the repeat is still recorded, because it is
-			// the operator's request, not a second operation.
+			// the operator's request, not a second operation. It is recorded only
+			// while the operation waits: once it is activating or settled there
+			// is nothing left to shorten, and the repeat answers with the
+			// operation rather than writing a revision SetYield would refuse.
 			if yield && !c.rec.Yield {
+				if err := c.yieldPhaseRefusalLocked(); err != nil {
+					return c.statusLocked(), nil
+				}
 				return c.applyYieldLocked()
 			}
 			return c.statusLocked(), nil
@@ -1049,16 +1055,28 @@ func (c *drainCoordinator) SetYield(instanceID, drainID string) (contract.DrainS
 	if !c.held || c.rec.RequestID != drainID {
 		return c.statusLocked(), fmt.Errorf("%w: no drain %q on this instance", ErrDrainGone, drainID)
 	}
-	switch c.rec.Phase {
-	case drainstate.PhaseInstalling, drainstate.PhaseDraining, drainstate.PhaseTargetChanged:
-	case drainstate.PhaseActivating, drainstate.PhaseActive:
-		return c.statusLocked(), fmt.Errorf("%w: drain %q is under way", ErrDrainActivating, drainID)
-	case drainstate.PhaseWithdrawing, drainstate.PhaseWithdrawn:
-		return c.statusLocked(), fmt.Errorf("%w: drain %q is being withdrawn", ErrDrainWithdrawing, drainID)
-	default:
-		return c.statusLocked(), fmt.Errorf("%w: drain %q settled as %q", ErrDrainGone, drainID, c.rec.Phase)
+	if err := c.yieldPhaseRefusalLocked(); err != nil {
+		return c.statusLocked(), err
 	}
 	return c.applyYieldLocked()
+}
+
+// yieldPhaseRefusalLocked reports why the operation in flight cannot take a
+// yield, or nil when it can. A yield only shortens a wait, so it is accepted
+// while the operation waits and refused once it is activating or settled. Both
+// entry points consult it, so a repeat of the request that started the drain
+// agrees with SetYield about the same state.
+func (c *drainCoordinator) yieldPhaseRefusalLocked() error {
+	switch c.rec.Phase {
+	case drainstate.PhaseInstalling, drainstate.PhaseDraining, drainstate.PhaseTargetChanged:
+		return nil
+	case drainstate.PhaseActivating, drainstate.PhaseActive:
+		return fmt.Errorf("%w: drain %q is under way", ErrDrainActivating, c.rec.RequestID)
+	case drainstate.PhaseWithdrawing, drainstate.PhaseWithdrawn:
+		return fmt.Errorf("%w: drain %q is being withdrawn", ErrDrainWithdrawing, c.rec.RequestID)
+	default:
+		return fmt.Errorf("%w: drain %q settled as %q", ErrDrainGone, c.rec.RequestID, c.rec.Phase)
+	}
 }
 
 // applyYieldLocked records the yield on the operation in flight. It is the one

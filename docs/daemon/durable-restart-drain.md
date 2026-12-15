@@ -81,6 +81,8 @@ The Factory records the step as `yielded`, not completed and not failed: its rou
 
 Once a yielded effect's outcome is recorded, the dispatch's own reservation is released, so activation proceeds as soon as every running worker turn has reached its boundary.
 
+A yield is recorded on the operation and never cleared, so a settled record still reports `yield: true`. It says the operation was asked to pause turns, which is what `marshal daemon status --json` reports it for; it is not a claim that anything is still paused. Asking a yield of an operation that is already activating or settled is refused, and the status says which phase it is in.
+
 ## Closing the last race
 
 The bridge owns one coordinator per daemon instance. Serialize drain transitions with admission to the operations the bridge owns, including in-flight child creation, recovery, scheduler dispatch and management actions that change work ownership. Register an operation before its first side effect. A child starting or recycling counts from reservation through registration or verified exit. Suppress independent child recycling and idle teardown where either could invalidate a drain acknowledgement.

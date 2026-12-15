@@ -2386,7 +2386,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	}
 	idx := len(i.Effects) - 1
 	e := &i.Effects[idx]
-	if e.ID != effectID || e.Status == "completed" || e.Status == "uncertain" || outcome.EffectID != effectID || !outcome.Confirmed {
+	if e.ID != effectID || e.Status == "completed" || e.Status == "uncertain" || e.Status == "yielded" || outcome.EffectID != effectID || !outcome.Confirmed {
 		return i, ErrFactoryConflict
 	}
 	e.Status = "completed"

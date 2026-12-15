@@ -41,6 +41,13 @@ var factoryYieldHeldPoll = 50 * time.Millisecond
 // it did before this existed, rather than being cut short.
 var factoryYieldHeldTimeout = 2 * time.Minute
 
+// factoryYieldEndTimeout bounds the wait for a cancelled turn to be reported as
+// no longer running. It only has to cover the agent unwinding the turn it was
+// just told to stop, so it is short: a turn that does not report its end is
+// released anyway, because leaving the session held would wedge every later
+// turn of that worker.
+var factoryYieldEndTimeout = 30 * time.Second
+
 // effectYieldRequested reports whether the journal recorded the operator's
 // yield request on effectID of itemID. Execute reads it after its turn ends to
 // tell a `cancelled` yield from a `cancelled` failure.
@@ -170,72 +177,150 @@ func (w *factoryWorkers) yieldTurn(ctx context.Context, item FactoryItem, effect
 	if _, err := rt.reg.Hold(ctx, worker.SessionID, true); err != nil {
 		return err
 	}
-	// 3. Wait until session/turn reports this turn held.
-	if err := w.waitForTurnHeld(ctx, rt, worker.SessionID, effect.TurnID); err != nil {
-		// The turn never reached the boundary, so nothing was ended: release the
-		// hold and leave the step running, exactly as a drain that does not
-		// yield it would.
-		if _, rerr := rt.reg.Hold(context.WithoutCancel(ctx), worker.SessionID, false); rerr != nil {
-			slog.Default().Warn("webbridge: release a yield's hold", "session", worker.SessionID, "err", rerr)
-		}
+	// The hold is per-session state on the agent, and a resumed step prompts the
+	// same live session — an agent process outlives the daemon's re-exec (plan 1)
+	// and a worker session is reused across steps. So the hold must not outlive
+	// this call on any path, or the resumed turn blocks at its first checkpoint
+	// forever. Every branch below releases it; the successful one waits for the
+	// turn to end first.
+	defer w.releaseYieldHold(ctx, rt, worker.SessionID)
+
+	// 3. Wait until session/turn reports the turn held.
+	turnID, held, err := w.waitForTurnHeld(ctx, rt, item, effect)
+	if err != nil || !held {
+		// Nothing was ended: either the turn never reached a boundary, or no turn
+		// was running to pause it. The step's own ending decides it, exactly as
+		// in a drain that does not yield it.
 		return err
 	}
 	// 4. End it at that boundary. The turn's `cancelled` ending is read as a
 	// yield because the journal recorded the request first.
-	return rt.reg.Cancel(ctx, worker.SessionID)
+	if err := rt.reg.Cancel(ctx, worker.SessionID); err != nil {
+		return err
+	}
+	// 5. Wait for the turn to end before releasing the hold. The release is what
+	// lets a held turn run again, so it must not arrive while this one is still
+	// unwinding: a turn that took the release as its cue could manage another
+	// call before the cancel reached it.
+	endCtx, cancelEnd := context.WithTimeout(ctx, factoryYieldEndTimeout)
+	defer cancelEnd()
+	if err := w.waitForTurnEnd(endCtx, rt, worker.SessionID, turnID); err != nil {
+		slog.Default().Warn("webbridge: wait for a yielded turn to end", "session", worker.SessionID, "err", err)
+	}
+	return nil
 }
 
-// waitForTurnHeld blocks until the turn named turnID reports itself held, or is
-// no longer running. The agent records the hold before it parks, so this is a
-// few polls of a fact that has already happened.
-func (w *factoryWorkers) waitForTurnHeld(ctx context.Context, rt *agentRuntime, sessionID, turnID string) error {
+// releaseYieldHold clears a hold this yield took. It never uses the caller's
+// context, which a withdrawn drain or a closing daemon may already have
+// cancelled: leaving the hold set would wedge the session it belongs to.
+func (w *factoryWorkers) releaseYieldHold(ctx context.Context, rt *agentRuntime, sessionID string) {
+	if _, err := rt.reg.Hold(context.WithoutCancel(ctx), sessionID, false); err != nil {
+		slog.Default().Warn("webbridge: release a yield's hold", "session", sessionID, "err", err)
+	}
+}
+
+// journalledTurn is the turn the journal currently names for effectID. The yield
+// reads it before it cancels anything, because the journal is what tells a
+// continuation's turn apart from an unrelated one.
+func (w *factoryWorkers) journalledTurn(itemID, effectID string) (string, bool) {
+	if w == nil || w.fleet == nil || w.fleet.factory == nil {
+		return "", false
+	}
+	c := w.fleet.factory
+	if c.store == nil {
+		return "", false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	item, err := c.store.Get(itemID)
+	if err != nil {
+		return "", false
+	}
+	for n := len(item.Effects) - 1; n >= 0; n-- {
+		if item.Effects[n].ID == effectID {
+			return item.Effects[n].TurnID, true
+		}
+	}
+	return "", false
+}
+
+// waitForTurnHeld blocks until the turn the effect names reports itself held, or
+// until no turn is running. It reports the turn that reached the boundary and
+// whether it got there.
+//
+// The turn it ends is not always the one the journal named when the yield began:
+// a delegated continuation admitted around the same moment records its own turn a
+// moment later. The journal is re-read before any cancel rather than treating a
+// different running turn as an ending, so a cancel never lands in a turn this
+// yield did not name — which is what keeps decision 3's "no tool call is cut
+// short" true.
+func (w *factoryWorkers) waitForTurnHeld(ctx context.Context, rt *agentRuntime, item FactoryItem, effect FactoryEffect) (string, bool, error) {
+	sessionID := effect.Worker.SessionID
+	turnID := effect.TurnID
 	deadline := time.Now().Add(factoryYieldHeldTimeout)
 	tick := time.NewTicker(factoryYieldHeldPoll)
 	defer tick.Stop()
 	for {
 		state, err := rt.reg.Turn(ctx, sessionID)
 		if err != nil {
-			return fmt.Errorf("factory: read the turn while yielding: %w", err)
+			return turnID, false, fmt.Errorf("factory: read the turn while yielding: %w", err)
 		}
-		if state.Running == nil || state.Running.TurnID != turnID {
-			// The turn ended before it could be held: there is nothing left to
-			// pause, and its own ending decides the step.
-			return nil
-		}
-		if state.Running.Held {
-			return nil
+		switch {
+		case state.Running == nil:
+			// No turn is running, so there is no call to cut short: the turn
+			// ended before the hold could pause it, and its own ending decides
+			// the step.
+			return turnID, false, nil
+		case state.Running.TurnID == turnID:
+			if state.Running.Held {
+				return turnID, true, nil
+			}
+		default:
+			// A different turn is running than the one the journal named. A
+			// continuation admitted while this waited is the reachable case, and
+			// its own turn id is written to the journal within the admission
+			// timeout. Adopt it once the journal says so; until then, wait rather
+			// than cancel a turn whose identity is unconfirmed.
+			if next, ok := w.journalledTurn(item.ID, effect.ID); ok && next != "" && next != turnID {
+				turnID = next
+				continue
+			}
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("factory: the turn did not reach a safe point to yield")
+			return turnID, false, fmt.Errorf("factory: the turn did not reach a safe point to yield")
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return turnID, false, ctx.Err()
 		case <-tick.C:
 		}
 	}
 }
 
 // factoryResumedFromYield reports whether a worker step continues one the
-// operator paused: the effect immediately before it is the park a yield wrote,
-// and the effect before that park is the yielded step of the same kind.
+// operator paused.
+//
+// The journal a yield leaves is [yielded, park, resume, step]: the park un-parks
+// the worker, the resume reloads its saved session, and only then is the step
+// derived — so the resume, not the park, is the effect immediately before the
+// step. The step is recognised by that whole chain, which the yield's own
+// `yielded` status pins: an ordinary wait's park has no yielded effect behind it.
+//
+// The chain is accepted across a fresh resume too. A worker whose process was
+// gone resumes in a new session, and that session is the one with no memory of
+// the paused turn — exactly the reader the carry-on note exists for.
 func factoryResumedFromYield(item FactoryItem, effect FactoryEffect) bool {
 	n := len(item.Effects)
-	if n < 3 {
+	if n < 4 || effect.Kind != "implement" && effect.Kind != "review" {
 		return false
 	}
-	park := item.Effects[n-2]
-	yielded := item.Effects[n-3]
-	if park.Kind != "park" || park.ResumeTo != effect.Kind {
+	resume := item.Effects[n-2]
+	park := item.Effects[n-3]
+	yielded := item.Effects[n-4]
+	if resume.Kind != "resume" || park.Kind != "park" || park.ResumeTo != effect.Kind {
 		return false
 	}
-	if yielded.Kind != effect.Kind || yielded.Status != "yielded" {
-		return false
-	}
-	if effect.Worker != nil && yielded.Worker != nil && effect.Worker.AgentID != yielded.Worker.AgentID {
-		return false
-	}
-	return true
+	return yielded.Kind == effect.Kind && yielded.Status == "yielded"
 }
 
 // yieldFactoryTurns pauses every running Factory worker turn at a safe point,
@@ -264,6 +349,14 @@ func (f *Fleet) yieldFactoryTurns(ctx context.Context) {
 		}
 		if e.TurnID == "" || e.YieldRequested || e.Worker == nil {
 			// No turn to pause, already asked, or no worker: nothing yields.
+			continue
+		}
+		if d := e.Delegated; d != nil && (d.State == factoryDelegatedWaiting || d.State == factoryDelegatedPrepared) {
+			// The turn this effect dispatched has already ended and the work is
+			// on the worker's child sessions. There is no turn in the worker's
+			// own session to pause, and holding it would only stall the
+			// continuation that follows — so it is left to its children, exactly
+			// as a drain that does not yield it does.
 			continue
 		}
 		if err := workers.yieldTurn(ctx, item, e); err != nil {

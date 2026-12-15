@@ -1105,6 +1105,14 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 		return result, err
 	}
 	if turn.StopReason != "end_turn" {
+		if turn.StopReason == "cancelled" && w.yieldRequested(item, effect) {
+			// The operator asked this turn to pause and the journal recorded the
+			// request before the hold was sent. A delegated continuation is a
+			// dispatched worker turn like any other, so it is recorded as
+			// yielded — the same round continues on the new build and no
+			// decision is raised (R5 decision 4).
+			return result, ErrFactoryYielded
+		}
 		return result, fmt.Errorf("%w: worker turn ended with %q", ErrFactoryWorkerFailed, turn.StopReason)
 	}
 	after, err := rt.reg.Stack(ctx, worker.SessionID, 0)

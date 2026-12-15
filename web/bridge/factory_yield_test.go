@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -214,13 +215,23 @@ func TestYieldWaitsForTheRunningToolCall(t *testing.T) {
 	effect := fx.collectEffect(t, "turn-1")
 
 	var turns atomic.Int32
+	var cancelled atomic.Bool
 	fx.tr.results = map[string]json.RawMessage{
 		"session/hold":     json.RawMessage(`{"held":true}`),
 		"session/end_work": json.RawMessage(`{"items":[]}`),
 		"session/turn":     json.RawMessage(`{"running":{"turnId":"turn-1"}}`),
 	}
 	fx.tr.onRequest = func(method string) error {
-		if method != "session/turn" {
+		if method == "session/cancel" {
+			// The turn is over once its cancel has been processed, which is
+			// what the yield's release waits for.
+			cancelled.Store(true)
+			fx.tr.mu.Lock()
+			fx.tr.results["session/turn"] = json.RawMessage(`{"last":{"turnId":"turn-1","stopReason":"cancelled"}}`)
+			fx.tr.mu.Unlock()
+			return nil
+		}
+		if method != "session/turn" || cancelled.Load() {
 			return nil
 		}
 		// The turn is between calls only once it reports itself held; before
@@ -341,5 +352,243 @@ func TestInteractiveTurnIsNotYielded(t *testing.T) {
 	}
 	if methods := fx.methods(); indexOf(methods, "session/hold") >= 0 {
 		t.Fatalf("methods = %v, want nothing held for a foreign session", methods)
+	}
+}
+
+// yieldFrames is a snapshot of the frames the fixture's transport saw, in order.
+func (f *turnFixture) yieldFrames() []capturedFrame {
+	f.tr.mu.Lock()
+	defer f.tr.mu.Unlock()
+	return append([]capturedFrame(nil), f.tr.seen...)
+}
+
+// holdFrames finds the first hold-on, hold-off and cancel in frames, as indexes,
+// or -1 for one that was never sent.
+func holdFrames(frames []capturedFrame) (on, off, cancel int) {
+	on, off, cancel = -1, -1, -1
+	for n, fr := range frames {
+		switch {
+		case fr.method == "session/cancel":
+			if cancel < 0 {
+				cancel = n
+			}
+		case fr.method != "session/hold":
+		case strings.Contains(fr.params, `"on":false`):
+			if off < 0 {
+				off = n
+			}
+		default:
+			if on < 0 {
+				on = n
+			}
+		}
+	}
+	return on, off, cancel
+}
+
+// TestYieldReleasesTheHoldAfterTheCancel: the hold a yield takes is released once
+// the turn it ended has ended.
+//
+// A hold is per-session state on the agent, and the resumed step prompts that
+// same live session — an agent process survives the daemon's re-exec and a
+// worker session is reused across steps. A hold left set makes the resumed turn
+// admit and then block at its first checkpoint forever, spending no round and
+// making none (fast restart 5, R5 decisions 3 and 4).
+func TestYieldReleasesTheHoldAfterTheCancel(t *testing.T) {
+	fx := newTurnFixture(t, "yield-releases-hold")
+	effect := fx.collectEffect(t, "turn-1")
+	fx.tr.results = map[string]json.RawMessage{
+		"session/hold":     json.RawMessage(`{"held":true}`),
+		"session/end_work": json.RawMessage(`{"items":[]}`),
+		"session/turn":     json.RawMessage(`{"running":{"turnId":"turn-1","held":true}}`),
+	}
+	fx.tr.onRequest = func(method string) error {
+		if method == "session/cancel" {
+			// The turn is over once its cancel has been processed.
+			fx.tr.mu.Lock()
+			fx.tr.results["session/turn"] = json.RawMessage(`{"last":{"turnId":"turn-1","stopReason":"cancelled"}}`)
+			fx.tr.mu.Unlock()
+		}
+		return nil
+	}
+
+	if err := fx.workers().yieldTurn(context.Background(), fx.item, effect); err != nil {
+		t.Fatalf("yieldTurn: %v", err)
+	}
+	frames := fx.yieldFrames()
+	on, off, cancel := holdFrames(frames)
+	if on < 0 || cancel < 0 {
+		t.Fatalf("frames = %v, want a hold and a cancel", frames)
+	}
+	if off < 0 {
+		t.Fatalf("frames = %v, want the hold released: a held session wedges the resumed turn", frames)
+	}
+	if off < cancel {
+		t.Fatalf("frames = %v, want the release after the cancel", frames)
+	}
+}
+
+// TestYieldReleasesTheHoldWhenNothingIsRunning: the turn can end in the window
+// between the request being recorded and the first read. Nothing is then
+// cancelled, but the hold that was already sent is released all the same — an
+// idle session left held stalls the worker's next effect.
+func TestYieldReleasesTheHoldWhenNothingIsRunning(t *testing.T) {
+	fx := newTurnFixture(t, "yield-hold-idle")
+	effect := fx.collectEffect(t, "turn-1")
+	fx.tr.results = map[string]json.RawMessage{
+		"session/hold":     json.RawMessage(`{"held":true}`),
+		"session/end_work": json.RawMessage(`{"items":[]}`),
+		"session/turn":     json.RawMessage(`{"last":{"turnId":"turn-1","stopReason":"end_turn"}}`),
+	}
+
+	if err := fx.workers().yieldTurn(context.Background(), fx.item, effect); err != nil {
+		t.Fatalf("yieldTurn: %v", err)
+	}
+	frames := fx.yieldFrames()
+	on, off, cancel := holdFrames(frames)
+	if on < 0 {
+		t.Fatalf("frames = %v, want the hold that was sent", frames)
+	}
+	if cancel >= 0 {
+		t.Fatalf("frames = %v, want no cancel of a turn that is not running", frames)
+	}
+	if off < 0 {
+		t.Fatalf("frames = %v, want the hold released onto an idle session", frames)
+	}
+}
+
+// TestYieldSkipsADelegatedTurnWaitingOnChildren: an effect whose parent turn has
+// ended and whose work is on the worker's child sessions has no turn in the
+// worker's own session to pause. Marking and holding it would stall the
+// continuation that follows, so it is left to its children.
+func TestYieldSkipsADelegatedTurnWaitingOnChildren(t *testing.T) {
+	fx := newTurnFixture(t, "yield-skips-delegated")
+	current, err := fx.store.Get(fx.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.store.Update(fx.item.ID, "delegated", current.Version, json.RawMessage(`{}`), func(dst *FactoryItem) error {
+		e := &dst.Effects[len(dst.Effects)-1]
+		e.TurnID = "turn-1"
+		e.Delegated = &FactoryDelegatedTurn{
+			EffectID: e.ID, WorkerID: fx.worker.AgentID, SessionID: fx.worker.SessionID,
+			ParentTurnID: "turn-1", ChildIDs: []int64{7}, State: factoryDelegatedWaiting,
+		}
+		return nil
+	}, time.Now()); err != nil {
+		t.Fatalf("seed a delegated turn: %v", err)
+	}
+
+	fx.fleet.yieldFactoryTurns(context.Background())
+	if methods := fx.methods(); indexOf(methods, "session/hold") >= 0 {
+		t.Fatalf("methods = %v, want nothing held: the work is on the child sessions", methods)
+	}
+	saved, err := fx.store.Get(fx.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := saved.Effects[len(saved.Effects)-1]; last.YieldRequested {
+		t.Fatalf("effect = %+v, want no yield request recorded for a delegated turn", last)
+	}
+}
+
+// TestYieldedContinuationIsAYield: a delegated continuation is a dispatched
+// worker turn like any other, so a cancel the journal asked for settles it as a
+// yield — not as a failed step for a person to decide.
+func TestYieldedContinuationIsAYield(t *testing.T) {
+	fx := newTurnFixture(t, "yielded-continuation")
+	worker := fx.worker
+	d := &FactoryDelegatedTurn{
+		EffectID: "op1", WorkerID: worker.AgentID, SessionID: worker.SessionID,
+		ParentTurnID: "turn:1", ContinuationID: "cont-1", State: factoryDelegatedDispatched,
+	}
+	fx.item.Approvals = []FactoryApproval{{Plan: "plan", Spec: "spec"}}
+	fx.liveTurn(t,
+		synthTurnStack(t, "turn:1", "do the work", nil, ""),
+		synthTurnStack(t, "turn:2", "Continuation ID: cont-1", nil, ""))
+	// liveTurn replaces the scripted results, so these are set after it: the
+	// children are proven settled, so the continuation is really sent.
+	fx.tr.results["session/status"] = delegatedStatus(t, true)
+	fx.tr.results["session/prompt"] = json.RawMessage(`{"stopReason":"cancelled"}`)
+
+	effect := fx.effect()
+	effect.Delegated = d
+	effect.TurnID = "turn:1"
+	fx.markYield(t, effect.ID)
+
+	if _, err := fx.workers().Continue(context.Background(), fx.item, effect); !errors.Is(err, ErrFactoryYielded) {
+		t.Fatalf("Continue = %v, want ErrFactoryYielded for a continuation the operator paused", err)
+	}
+	if err := fx.settleYielded(effect); err != nil {
+		t.Fatalf("settleYielded: %v", err)
+	}
+	saved, err := fx.store.Get(fx.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Decision != nil {
+		t.Fatalf("decision = %+v, want none: a yielded continuation is not a failure", saved.Decision)
+	}
+	var yielded, park *FactoryEffect
+	for n := range saved.Effects {
+		switch {
+		case saved.Effects[n].Status == "yielded":
+			yielded = &saved.Effects[n]
+		case saved.Effects[n].Kind == "park":
+			park = &saved.Effects[n]
+		}
+	}
+	if yielded == nil || yielded.ID != "op1" {
+		t.Fatalf("effects = %+v, want op1 yielded", saved.Effects)
+	}
+	if park == nil || park.ResumeTo != "implement" {
+		t.Fatalf("park = %+v, want a park that resumes implement", park)
+	}
+}
+
+// TestYieldResumesWithTheCarryOnNote: the journal a yield leaves is
+// [yielded, park, resume, step], so the resume — not the park — is the effect
+// immediately before the step. The step is recognised across that chain, fresh
+// resume included, and the prompt it is sent carries the carry-on note.
+func TestYieldResumesWithTheCarryOnNote(t *testing.T) {
+	worker := FactoryWorker{AgentID: "agent-1", SessionID: "s1", Role: "implementer"}
+	item := FactoryItem{
+		Approvals: []FactoryApproval{{Revision: 1, Plan: "plan", Spec: "spec"}},
+		Effects: []FactoryEffect{
+			{ID: "op1", Kind: "implement", Status: "yielded", WorkerRole: "implementer", Round: 1, Worker: &worker},
+			{ID: "park1", Kind: "park", Status: "completed", WorkerRole: "implementer", Round: 1, ResumeTo: "implement", Worker: &worker},
+			{ID: "resume1", Kind: "resume", Status: "completed", WorkerRole: "implementer", Worker: &worker},
+			{ID: "op2", Kind: "implement", Status: "dispatched", WorkerRole: "implementer", Round: 1, Worker: &worker},
+		},
+	}
+	step := item.Effects[3]
+	if !factoryResumedFromYield(item, step) {
+		t.Fatal("the step after a yield's park and resume was not recognised as a continuation of it")
+	}
+	prompt, err := buildFactoryPrompt(item, step, nil, nil, factoryResumedFromYield(item, step))
+	if err != nil {
+		t.Fatalf("buildFactoryPrompt: %v", err)
+	}
+	if !strings.Contains(prompt, "paused for a daemon update") {
+		t.Fatalf("prompt does not tell the session to carry on:\n%s", prompt)
+	}
+
+	// A fresh resume runs in a new session, which has no memory of the paused
+	// turn: the note matters most there, so the chain is accepted across it.
+	fresh := item
+	fresh.Effects = append([]FactoryEffect(nil), item.Effects...)
+	freshWorker := FactoryWorker{AgentID: "agent-2", SessionID: "s2", Role: "implementer"}
+	fresh.Effects[3].Worker = &freshWorker
+	if !factoryResumedFromYield(fresh, fresh.Effects[3]) {
+		t.Fatal("a fresh resume lost the carry-on note: its new session is the one that needs it")
+	}
+
+	// An ordinary wait's park has no yielded step behind it, so it is not a
+	// yield and gets the ordinary prompt.
+	ordinary := item
+	ordinary.Effects = append([]FactoryEffect(nil), item.Effects...)
+	ordinary.Effects[0].Status = "completed"
+	if factoryResumedFromYield(ordinary, ordinary.Effects[3]) {
+		t.Fatal("an ordinary park and resume was read as a yield")
 	}
 }

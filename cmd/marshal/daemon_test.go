@@ -3114,6 +3114,13 @@ func TestDrainCLI(t *testing.T) {
 			{name: "a drain and a withdrawal are different requests", args: []string{"restart", "--drain", "--cancel-drain", "op-1"}},
 			{name: "an expected target belongs to a drain", args: []string{"restart", "--target", "pair-next"}},
 			{name: "an expected target belongs to a withdrawal's own operation", args: []string{"restart", "--cancel-drain", "op-1", "--target", "pair-next"}},
+			{name: "a withdrawal never asks for a yield", args: []string{"restart", "--cancel-drain", "op-1", "--yield"}},
+			{name: "a yield and a withdrawal are different requests", args: []string{"restart", "--cancel-drain", "op-1", "--yield-drain", "op-1"}},
+			{name: "a yield belongs to the drain it is made with", args: []string{"restart", "--yield"}},
+			{name: "a yield is asked once", args: []string{"restart", "--drain", "--yield", "--yield-drain", "op-1"}},
+			{name: "a yield on a waiting drain is not made with a new one", args: []string{"restart", "--drain", "--yield-drain", "op-1"}},
+			{name: "a yield and a supersede are different requests", args: []string{"restart", "--drain", "--yield", "--supersede", "op-1"}},
+			{name: "a supersede belongs to a drain", args: []string{"restart", "--supersede", "op-1"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				daemonTestEnv(t)
@@ -3218,6 +3225,100 @@ func TestDrainCLI(t *testing.T) {
 			if !strings.Contains(out, want) {
 				t.Errorf("receipt %q does not name %q", out, want)
 			}
+		}
+	})
+
+	t.Run("a yield is asked of the drain the request starts", func(t *testing.T) {
+		daemonTestEnv(t)
+		var starts []drainStartCall
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:        drainDaemonInfo(stagedDrain(4)),
+			drainStarts: &starts,
+			startDrainWithYield: func(instanceID, targetID string, observed uint64, yield bool) (daemon.DrainStatus, error) {
+				if !yield {
+					t.Error("the drain was started without the operator's yield")
+				}
+				return daemon.DrainStatus{
+					InstanceID:  "inst-1",
+					OperationID: "op-1",
+					Revision:    5,
+					Phase:       contract.DrainPhaseInstalling,
+					Target:      &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"},
+					ObservedAt:  1700000000000,
+					Yield:       true,
+				}, nil
+			},
+		})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"restart", "--drain", "--yield"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("restart --drain --yield: %v\nstderr: %s", err, stderr.String())
+		}
+		if len(starts) != 1 || !starts[0].yield {
+			t.Fatalf("starts = %+v, want one start carrying the yield", starts)
+		}
+		if out := stdout.String(); !strings.Contains(out, "yield: running Factory worker turns") {
+			t.Errorf("receipt %q does not say the yield is on", out)
+		}
+	})
+
+	t.Run("a yield is asked of a drain that already waits", func(t *testing.T) {
+		daemonTestEnv(t)
+		var yields []drainYieldCall
+		waiting := drainDaemonInfo(stagedDrain(4))
+		waiting.Drain.OperationID = "op-1"
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:        waiting,
+			drainYields: &yields,
+			setDrainYield: func(instanceID, drainID string) (daemon.DrainStatus, error) {
+				if instanceID != "inst-1" || drainID != "op-1" {
+					t.Errorf("yield asked for instance %q drain %q, want inst-1/op-1", instanceID, drainID)
+				}
+				return daemon.DrainStatus{
+					InstanceID:  "inst-1",
+					OperationID: "op-1",
+					Revision:    6,
+					Phase:       contract.DrainPhaseDraining,
+					Target:      &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"},
+					ObservedAt:  1700000000000,
+					Yield:       true,
+				}, nil
+			},
+		})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"restart", "--yield-drain", "op-1"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("restart --yield-drain: %v\nstderr: %s", err, stderr.String())
+		}
+		if len(yields) != 1 || yields[0].drainID != "op-1" {
+			t.Fatalf("yields = %+v, want one ask naming op-1", yields)
+		}
+		if out := stdout.String(); !strings.Contains(out, "yield: running Factory worker turns") {
+			t.Errorf("receipt %q does not say the yield is on", out)
+		}
+	})
+
+	t.Run("a yield for an operation the daemon does not hold is refused", func(t *testing.T) {
+		daemonTestEnv(t)
+		var yields []drainYieldCall
+		waiting := drainDaemonInfo(stagedDrain(4))
+		waiting.Drain.OperationID = "op-1"
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:        waiting,
+			drainYields: &yields,
+		})
+		err := runDaemon(context.Background(), []string{"restart", "--yield-drain", "op-9"},
+			strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil {
+			t.Fatal("a yield aimed at another operation succeeded, want an error")
+		}
+		if !strings.Contains(err.Error(), "op-9") || !strings.Contains(err.Error(), "op-1") {
+			t.Errorf("error = %q, want it to name both operations", err)
+		}
+		if len(yields) != 0 {
+			t.Errorf("a refused yield still asked the daemon: %v", yields)
 		}
 	})
 

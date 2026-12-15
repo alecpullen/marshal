@@ -1620,6 +1620,8 @@ func drainFlagConflict(now, drain bool, target, cancelDrain, supersede string, y
 		return errors.New(prefix + "--cancel-drain and --yield-drain are different requests: one takes the drain back, the other shortens it")
 	case supersede != "" && now:
 		return errors.New(prefix + "--supersede and --now are different requests: a supersede keeps the drain that lets the work finish")
+	case supersede != "" && yield:
+		return errors.New(prefix + "--yield and --supersede are different requests: a supersede retargets a drain already waiting, so ask its yield with --yield-drain")
 	case supersede != "" && !drain:
 		return errors.New(prefix + "--supersede belongs to --drain: it retargets the drain that is already waiting")
 	case target != "" && !drain:

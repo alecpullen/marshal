@@ -137,11 +137,22 @@ func TestFullDrainWithYieldActivatesAfterEveryWorkerReachesABoundary(t *testing.
 	}
 	effect := item.Effects[len(item.Effects)-1]
 
-	// The live agent answers a hold and reports the turn held at the boundary.
+	// The live agent answers a hold and reports the turn held at the boundary;
+	// once its cancel lands the turn is over, which is what the yield's release
+	// waits for before it clears the hold.
 	fx.tr.results = map[string]json.RawMessage{
 		"session/hold":     json.RawMessage(`{"held":true}`),
 		"session/end_work": json.RawMessage(`{"items":[]}`),
 		"session/turn":     json.RawMessage(`{"running":{"turnId":"turn-1","held":true}}`),
+	}
+	fx.tr.onRequest = func(method string) error {
+		if method != "session/cancel" {
+			return nil
+		}
+		fx.tr.mu.Lock()
+		fx.tr.results["session/turn"] = json.RawMessage(`{"last":{"turnId":"turn-1","stopReason":"cancelled"}}`)
+		fx.tr.mu.Unlock()
+		return nil
 	}
 
 	if err := ctl.dispatch(ctx, item, effect); err != nil {

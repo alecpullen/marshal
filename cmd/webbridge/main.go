@@ -29,6 +29,7 @@ import (
 	"marshal/internal/daemon"
 	"marshal/internal/procenv"
 	"marshal/web/bridge"
+	"marshal/web/bridge/contract"
 	"marshal/web/bridge/drainstate"
 )
 
@@ -36,9 +37,11 @@ import (
 // A plain `go build` leaves it empty and versionString reports "dev".
 var version = ""
 
-// versionString renders the one-line version banner printed by --version.
+// versionString renders the banner printed by --version: the build's version
+// word on the first line, which every reader of that word finds where it always
+// was, and the daemon–agent control levels on the second (fast restart, R3).
 func versionString() string {
-	return fmt.Sprintf("webbridge %s", daemonVersion())
+	return fmt.Sprintf("webbridge %s\n%s", daemonVersion(), contract.ControlVersionLine())
 }
 
 // daemonVersion is the bare version: the stamped release version, else the

@@ -93,6 +93,17 @@ type Pair struct {
 	Digest string `json:"digest,omitempty"`
 	// HostDigest is the paired host marshal executable's content digest.
 	HostDigest string `json:"hostDigest,omitempty"`
+	// ControlLevel is the daemon–agent control level the pair's bridge reports,
+	// and AcceptsControlLevel the oldest agent level it drives (fast restart,
+	// R3). Both are zero for a pair staged before the levels existed, which is
+	// read as "cannot hand over" rather than as compatible: a hand-over needs a
+	// level it can compare, and silence is not one.
+	//
+	// They live on the pair rather than only on its artifacts because the
+	// recorded target is what a waiting drain is decided against, including by
+	// a process that restored the record and has no staging of its own to read.
+	ControlLevel        int `json:"controlLevel,omitempty"`
+	AcceptsControlLevel int `json:"acceptsControlLevel,omitempty"`
 }
 
 // Record is one daemon instance's drain operation.

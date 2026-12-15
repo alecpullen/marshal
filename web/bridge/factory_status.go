@@ -520,9 +520,10 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 	// item reads the queue the others make, and the pass must not see two
 	// different journals.
 	all := a.store.List()
-	items := func() []FactoryItem { return all }
+	var queue *factoryQueueContext
+	queue = a.controller.queueContextFor(all)
 	for _, item := range all {
-		if st, ok := a.factoryItemStatus(ctx, item, items, now); ok {
+		if st, ok := a.factoryItemStatus(ctx, item, queue, now); ok {
 			out.Statuses[item.ID] = st
 		}
 	}
@@ -550,8 +551,8 @@ func (a *factoryAPI) Status(ctx context.Context, id string) (FactoryItemStatus, 
 	if err != nil {
 		return FactoryItemStatus{}, err
 	}
-	items := func() []FactoryItem { return all }
-	st, ok := a.factoryItemStatus(ctx, item, items, a.statusNow())
+	queue := a.controller.queueContextFor(all)
+	st, ok := a.factoryItemStatus(ctx, item, queue, a.statusNow())
 	if !ok {
 		return FactoryItemStatus{}, ErrFactoryNotFound
 	}
@@ -562,11 +563,11 @@ func (a *factoryAPI) Status(ctx context.Context, id string) (FactoryItemStatus, 
 // item has one at all.
 //
 // It is the body both the full read and the single-item route call, so the two
-// answers are one answer. items is the journal view the admitted actions are
-// probed against, read once by the caller rather than per item: approving or
-// discarding one item reads the queue the others make, and each read must see
-// one journal.
-func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, items factoryItems, now time.Time) (FactoryItemStatus, bool) {
+// answers are one answer. queue is what the queue's reasons derived once for
+// this read — the journal snapshot, the host's gates and the waits the
+// scheduler remembers — so the admitted actions and the wait are read from one
+// journal rather than re-read per item.
+func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, queue *factoryQueueContext, now time.Time) (FactoryItemStatus, bool) {
 	if item.State == "discarded" {
 		// A discarded draft never ran, so there is no step, worker or
 		// checkout to describe. It has no status line (spec 1 D4).
@@ -579,7 +580,7 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, it
 		Next:             next,
 		NextRound:        factoryNextRound(item, next),
 		RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
-		Actions:          factoryAdmittedActions(item, nil, items, now),
+		Actions:          factoryAdmittedActions(item, nil, queue.itemsFunc(), now),
 	}
 	if continuing, ok := factoryContinuing(item); ok {
 		// The item is working through a hand-back: the status line says how
@@ -601,7 +602,7 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, it
 		st.Held = a.fleet.factoryHold(item)
 	}
 	if a.controller != nil {
-		st.WaitingOn, st.WaitingSince = a.controller.factoryWaitingOn(item, now)
+		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
 		if obs, at, ok := a.controller.LastObservation(item.ID); ok {
 			if obs.PR != nil {
 				st.Mergeable = obs.PR.Mergeable

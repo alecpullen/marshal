@@ -163,10 +163,17 @@ jobs:
           set -eu
           port=${{ matrix.port }}
           name="forge-conformance-${{ matrix.product }}"
+          net="$name-net"
           prefix=${{ matrix.envprefix }}
+          # The instance and its runner share a user-defined network so the
+          # runner can address the instance by container name. The bridge
+          # gateway cannot stand in for that: the port below is published on
+          # 127.0.0.1 only, so a sibling container's connection to the gateway
+          # is refused (measured — the name answers, the gateway does not).
+          docker network create "$net"
           # Install-free: the instance starts installed, with registration off and
           # Actions on, which is the shape the rollout's instance has.
-          docker run -d --name "$name" -p "127.0.0.1:$port:3000" \
+          docker run -d --name "$name" --network "$net" -p "127.0.0.1:$port:3000" \
             -e "${prefix}__database__DB_TYPE=sqlite3" \
             -e "${prefix}__security__INSTALL_LOCK=true" \
             -e "${prefix}__service__DISABLE_REGISTRATION=true" \
@@ -218,6 +225,7 @@ jobs:
           set -eu
           port=${{ matrix.port }}
           name="forge-conformance-${{ matrix.product }}"
+          net="$name-net"
           runner="$name-runner"
           labels=ubuntu-latest:docker://node:20-bookworm
           # The route and the method are the product's, not GitHub's: Gitea
@@ -235,12 +243,15 @@ jobs:
           # error that echoes the command would print it. Masked for the same
           # reason as the instance's token.
           echo "::add-mask::$token"
-          gateway="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$name")"
+          # The runner reaches the instance by container name on the shared
+          # network. Its published port binds 127.0.0.1, so the bridge gateway
+          # is not reachable from a sibling container.
+          instance_url="http://$name:3000"
           if [ "${{ matrix.runner_env_only }}" = "true" ]; then
             # act_runner registers from these variables alone and daemonises.
-            docker run -d --name "$runner" \
+            docker run -d --name "$runner" --network "$net" \
               -v /var/run/docker.sock:/var/run/docker.sock \
-              -e GITEA_INSTANCE_URL="http://$gateway:3000" \
+              -e GITEA_INSTANCE_URL="$instance_url" \
               -e GITEA_RUNNER_REGISTRATION_TOKEN="$token" \
               -e GITEA_RUNNER_NAME="$runner" \
               -e GITEA_RUNNER_LABELS="$labels" \
@@ -248,9 +259,9 @@ jobs:
           else
             # forgejo-runner 13 reads no registration from the environment: it
             # registers once, keeps what it learned, then daemonises.
-            docker run -d --name "$runner" \
+            docker run -d --name "$runner" --network "$net" \
               -v /var/run/docker.sock:/var/run/docker.sock \
-              -e INSTANCE="http://$gateway:3000" \
+              -e INSTANCE="$instance_url" \
               -e REGISTRATION_TOKEN="$token" \
               -e RUNNER_NAME="$runner" \
               -e RUNNER_LABELS="$labels" \
@@ -324,8 +335,9 @@ jobs:
       - name: Remove the containers
         if: always()
         run: |
-          docker rm -f "forge-conformance-${{ matrix.product }}" \
-            "forge-conformance-${{ matrix.product }}-runner" 2>/dev/null || true
+          name="forge-conformance-${{ matrix.product }}"
+          docker rm -f "$name" "$name-runner" 2>/dev/null || true
+          docker network rm "$name-net" 2>/dev/null || true
 
   usability:
     name: Scripted usability

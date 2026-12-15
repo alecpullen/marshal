@@ -59,9 +59,14 @@ var factoryCommandSurfaces = map[string]factorySurface{
 
 	// The run controls, all through factory_act: retry, stop, drop a need,
 	// adopt a head, reconcile, recover, answer a continued run's delivery
-	// decision, and stop a stuck worker (design D4). What an item admits now is
-	// its status's `actions`, so one tool with one action argument is the whole
-	// surface.
+	// decision, stop a stuck worker's runtime, and change an approved item's
+	// routes (design D4). What an item admits now is its status's `actions`, so
+	// one tool with one action argument is the whole surface. The set is
+	// factoryRunControls', which is also that tool's own `action` enum, so the
+	// two cannot disagree about how many controls there are. The last three
+	// arrived with the commands themselves (#416, #421, #433) and this record
+	// was not brought with them, which is the drift
+	// TestEveryCommandKindHasASurface exists to catch.
 	"retry":           {Tool: factoryToolAct},
 	"stop":            {Tool: factoryToolAct},
 	"drop_need":       {Tool: factoryToolAct},

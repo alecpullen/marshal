@@ -1,0 +1,66 @@
+{
+  "ProviderUsageList": {
+    "providers": [
+      {
+        "provider": "codex",
+        "plan": "plus",
+        "windows": [
+          {
+            "label": "5 hours",
+            "used": 0.5,
+            "resetsAt": "2026-12-13T12:00:00Z"
+          }
+        ],
+        "observedAt": "2026-12-13T10:00:00Z",
+        "source": "response",
+        "ageSeconds": 90
+      },
+      {
+        "provider": "ollama-cloud",
+        "windows": [
+          {
+            "label": "month",
+            "used": 0.28,
+            "resetsAt": "2026-10-15T09:30:00Z"
+          }
+        ],
+        "balances": [
+          {
+            "label": "included",
+            "remaining": 72.5,
+            "allowance": 100,
+            "currency": "USD"
+          }
+        ],
+        "observedAt": "2026-12-13T09:59:00Z",
+        "source": "poll",
+        "ageSeconds": 150,
+        "error": "provider \"ollama-cloud\": balance endpoint answered 503"
+      }
+    ]
+  },
+  "ProviderUsage": {
+    "provider": "codex",
+    "plan": "plus",
+    "windows": [
+      {
+        "label": "week",
+        "used": 0.12
+      }
+    ],
+    "observedAt": "2026-12-13T10:00:00Z",
+    "source": "response",
+    "ageSeconds": 90
+  },
+  "UsageWindow": {
+    "label": "5 hours",
+    "used": 0.5,
+    "resetsAt": "2026-12-13T12:00:00Z"
+  },
+  "UsageBalance": {
+    "label": "included",
+    "remaining": 72.5,
+    "allowance": 100,
+    "currency": "USD"
+  }
+}

@@ -312,7 +312,7 @@ func (q *factoryQueueContext) laneClaimants() []factoryLaneClaimant {
 // step gate applies before a lane, in the order it applies them; the lane count
 // itself is left to the caller.
 func (q *factoryQueueContext) laneClaimant(i FactoryItem) (factoryLaneClaimant, bool) {
-	if !factoryOwnsState(i.State) || q.lanesH[i.ID] || factoryEffectInFlight(i) {
+	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) || q.lanesH[i.ID] || factoryEffectInFlight(i) {
 		return factoryLaneClaimant{}, false
 	}
 	// A decision, and a worker parked on a request only a person answers, are
@@ -364,7 +364,13 @@ func (q *factoryQueueContext) laneStep(i FactoryItem) (kind, role string, ok boo
 		return e.Kind, e.WorkerRole, true
 	}
 	if w, found := q.standingLaneWant(i); found {
-		if w.kind == "" && !factoryLaneStarted(i) {
+		if w.kind == "" {
+			if factoryLaneStarted(i) {
+				// A started item's want always names the step it waits for; an
+				// empty kind here names no step a lane could run, so it is not
+				// a claimant rather than a claimant with an empty step.
+				return "", "", false
+			}
 			// A fresh item's want names no step: it starts by spawning an
 			// implementer.
 			return "spawn", "implementer", true

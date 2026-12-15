@@ -13149,22 +13149,42 @@ class FactoryHostSettingsState {
 }
 
 /// FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
-/// many of them an item holds now, and one entry per item the controller owns.
+/// many of them an item holds now, how many are free, the order the next freed
+/// lanes would be handed out in, and one entry per item the controller owns.
+///
+/// Free is the lanes less the lanes an item holds now, never below zero.
+///
+/// Next is the claim order: the items that would take the next freed lanes, in
+/// the order the scheduler hands them out, each with the step it would run
+/// there. It is computed with the scheduler's own comparator over the items the
+/// lane gate considers, so a client shows the order the lanes will go in and
+/// never derives it (factory queue page design D1).
 class FactoryQueueStatus {
   const FactoryQueueStatus({
     required this.lanes,
     required this.held,
+    required this.free,
+    required this.next,
     required this.items,
   });
 
   final int lanes;
   final int held;
+  /// Free is how many lanes are free right now: Lanes less Held, never
+  /// below zero.
+  final int free;
+  final List<FactoryQueueNext> next;
   final List<FactoryQueueEntry> items;
 
   factory FactoryQueueStatus.fromJson(Map<String, dynamic> json) {
     return FactoryQueueStatus(
       lanes: (json['lanes'] as num).toInt(),
       held: (json['held'] as num).toInt(),
+      free: (json['free'] as num).toInt(),
+      next: _list(
+        json['next'],
+        (value) => _object(value, FactoryQueueNext.fromJson),
+      ),
       items: _list(
         json['items'],
         (value) => _object(value, FactoryQueueEntry.fromJson),
@@ -13176,9 +13196,57 @@ class FactoryQueueStatus {
     final json = <String, dynamic>{};
     json['lanes'] = lanes;
     json['held'] = held;
+    json['free'] = free;
+    json['next'] = [
+      for (final value in next) value.toJson(),
+    ];
     json['items'] = [
       for (final value in items) value.toJson(),
     ];
+    return json;
+  }
+}
+
+/// FactoryQueueNext is one item in the queue's claim order: the item that would
+/// take the next freed lane, and the step it would run there.
+///
+/// Step names the step in words a client maps: the effect kind and the worker
+/// role it runs on. The two effect kinds that need a lane are spawn and resume,
+/// and a worker is an implementer or a reviewer, so a step is one of
+/// spawn_implementer, spawn_reviewer, resume_implementer or resume_reviewer.
+///
+/// Started reports whether the item has already started — it has a worker, a
+/// round or a pull request of its own, or it is past the queued state. A
+/// queued item with none of those starts fresh. EffectivePriority is the tier
+/// the scheduler uses, the same value a FactoryQueueEntry carries.
+class FactoryQueueNext {
+  const FactoryQueueNext({
+    required this.itemID,
+    required this.step,
+    required this.started,
+    required this.effectivePriority,
+  });
+
+  final String itemID;
+  final String step;
+  final bool started;
+  final String effectivePriority;
+
+  factory FactoryQueueNext.fromJson(Map<String, dynamic> json) {
+    return FactoryQueueNext(
+      itemID: json['itemId'] as String,
+      step: json['step'] as String,
+      started: json['started'] as bool,
+      effectivePriority: json['effectivePriority'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['step'] = step;
+    json['started'] = started;
+    json['effectivePriority'] = effectivePriority;
     return json;
   }
 }

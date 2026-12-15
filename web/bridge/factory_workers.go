@@ -346,15 +346,22 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	if err != nil {
 		return result, err
 	}
-	if obs.Dirty && worker.Role == "reviewer" {
-		return result, fmt.Errorf("factory: reviewer checkout changed")
-	}
 	result.HeadSHA, result.TreeSHA, result.BaseSHA = obs.HeadSHA, obs.TreeSHA, item.BaseSHA
 	if obs.HeadSHA == "" || obs.TreeSHA == "" {
 		return result, fmt.Errorf("factory: checkout Git state unavailable")
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
+	}
+	// A reviewer's checks write — caches, test output, a rendered screen — so the
+	// checkout it finishes in is not by itself evidence that it edited the code.
+	// git's own status separates the two: a tracked file a check changed and a
+	// file it left behind are named in the item's history and in the review's
+	// summary, and undone before the reviewer is parked (design D4).
+	if worker.Role == "reviewer" {
+		if err := w.reviewerCheckoutAfterReview(ctx, worker, effect, &result); err != nil {
+			return result, err
+		}
 	}
 	// A completed implementation is published as this head, so every child of
 	// the worker session that owned an isolated workspace must have reached it.
@@ -443,6 +450,101 @@ func (w *factoryWorkers) reviewChangedPaths(ctx context.Context, item FactoryIte
 		return nil
 	}
 	return paths
+}
+
+// reviewerCheckoutAfterReview reads what a review's own checks left changed in
+// the reviewer's checkout, resets it to the head the review read, and records
+// what it found on the outcome (design D4). A reviewer's checks write — caches,
+// test output, a rendered screen — so the checkout it finishes in is not
+// evidence that it edited the code; git's own status is, and a tracked file it
+// changed or a file it added is reported and undone before the reviewer is
+// parked. A checkout the checks left as it was records nothing.
+func (w *factoryWorkers) reviewerCheckoutAfterReview(ctx context.Context, worker FactoryWorker, effect FactoryEffect, result *FactoryOutcome) error {
+	dirty, err := w.resetReviewerCheckout(ctx, worker, effect.ExpectedHead)
+	if err != nil {
+		return err
+	}
+	if len(dirty) == 0 {
+		return nil
+	}
+	result.ReviewerDirtyPaths = dirty
+	if result.Report != nil {
+		result.Report.Summary = factoryReviewerDirtySummary(result.Report.Summary, dirty)
+	}
+	return nil
+}
+
+// factoryReviewerDirtySummary is the review's own summary with the line a
+// modified checkout adds (design D4): the review is still its findings, and the
+// line says in the same place that its checks ran on a checkout that changed.
+func factoryReviewerDirtySummary(summary string, paths []string) string {
+	line := "The review's checks ran on a modified checkout (" + strings.Join(paths, ", ") + "); the checkout was reset to the reviewed head."
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		return line
+	}
+	return summary + "\n\n" + line
+}
+
+// factoryPorcelainPaths reads the paths git's `status --porcelain` reports, one
+// per line, dropping the index/worktree columns. A rename reports
+// `old -> new`, and the new path is what the checkout carries now.
+func factoryPorcelainPaths(out string) []string {
+	paths := make([]string, 0, 4)
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if len(line) < 4 {
+			continue
+		}
+		path := strings.TrimSpace(line[3:])
+		if path == "" {
+			continue
+		}
+		if i := strings.Index(path, " -> "); i >= 0 {
+			path = path[i+4:]
+		}
+		paths = append(paths, path)
+	}
+	return paths
+}
+
+// resetReviewerCheckout reads what a review's checks left changed in the
+// reviewer's checkout and puts the checkout back at the head the review read
+// (design D4). It answers the paths it found — empty for a checkout the checks
+// left as it was — and nothing at all is judged here: a check that wrote a
+// build directory the repository ignores changed nothing git reports, so neither
+// the reset nor the report touches it.
+//
+// The reset is git's own: a hard reset to the reviewed head restores every
+// tracked file, and a clean removes the untracked files and directories. Ignored
+// paths are left alone, which is what makes an ignored build directory survive.
+func (w *factoryWorkers) resetReviewerCheckout(ctx context.Context, worker FactoryWorker, head string) ([]string, error) {
+	if w == nil || w.fleet == nil || w.fleet.git == nil || head == "" {
+		return nil, nil
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.Project == "" {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	// A path with non-ASCII characters would otherwise come back C-quoted
+	// ("caf\303\251.go"), which names nothing a person could look for.
+	out, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "-c", "core.quotePath=false", "status", "--porcelain")
+	if err != nil {
+		return nil, fmt.Errorf("factory: reviewer checkout status: %w", err)
+	}
+	paths := factoryPorcelainPaths(string(out))
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if _, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "reset", "--hard", head); err != nil {
+		return paths, fmt.Errorf("factory: reset reviewer checkout: %w", err)
+	}
+	if _, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "clean", "-fd"); err != nil {
+		return paths, fmt.Errorf("factory: clean reviewer checkout: %w", err)
+	}
+	return paths, nil
 }
 
 func factoryFinal(raw json.RawMessage) (id, message string, hasMessage bool) {
@@ -957,15 +1059,20 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	if err != nil {
 		return result, err
 	}
-	if obs.Dirty && worker.Role == "reviewer" {
-		return result, fmt.Errorf("factory: reviewer checkout changed")
-	}
 	result.HeadSHA, result.TreeSHA, result.BaseSHA = obs.HeadSHA, obs.TreeSHA, item.BaseSHA
 	if obs.HeadSHA == "" || obs.TreeSHA == "" {
 		return result, fmt.Errorf("factory: checkout Git state unavailable")
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
+	}
+	// A continuation is the same review's second turn, so it is held to the same
+	// checkout rule: what its checks changed is named and undone before the
+	// reviewer is parked (design D4).
+	if worker.Role == "reviewer" {
+		if err := w.reviewerCheckoutAfterReview(ctx, worker, effect, &result); err != nil {
+			return result, err
+		}
 	}
 	// A continuation completes the same implementation, so it is subject to the
 	// same integration check: every isolated child of the session must have

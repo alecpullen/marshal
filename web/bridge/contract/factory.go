@@ -586,6 +586,12 @@ type FactoryOutcome struct {
 	// base. A bridge-internal carrier, never on the wire: the controller reads
 	// it to name the conflicting needs by title when it raises the decision.
 	StackConflict []string `json:"-"`
+	// ReviewerDirtyPaths is the paths a review's own checks left changed in the
+	// reviewer's checkout, which the bridge reset to the reviewed head before
+	// the reviewer was parked (design D4). A bridge-internal carrier, never on
+	// the wire: the controller journals the event from it, and the line the
+	// review's summary carries is already inside the report.
+	ReviewerDirtyPaths []string `json:"-"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a

@@ -421,6 +421,12 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
           'the implementer will merge it';
     case 'parked_waiting':
       return 'The worker was parked while the item waits';
+    case 'reviewer_checkout_dirty':
+      // A review's checks changed the checkout and the bridge reset it before
+      // the reviewer was parked (reviewer verify D4). The bridge's message names
+      // the paths, and stays the entry's detail.
+      return 'The review’s checks changed the checkout; it was reset before the '
+          'reviewer was parked';
     case 'operator_attestation':
       return 'You said the worker had stopped';
     case 'answer_by_policy':

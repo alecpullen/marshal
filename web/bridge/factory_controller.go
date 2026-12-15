@@ -2619,6 +2619,14 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			review.Findings = factoryCappedRepairFindings(i, *r, review.Findings, outcome.ChangedPaths)
 			r.Review = &review
 			r.FinishedAt = now
+			// A review whose checks changed the checkout is recorded as the fact
+			// it is (design D4): the paths the bridge found and reset, named in
+			// the history beside the review they belong to. Nothing was refused,
+			// so no decision is raised — the review stands, and the person and
+			// the implementer can see what its checks touched.
+			if len(outcome.ReviewerDirtyPaths) > 0 {
+				i.History = append(i.History, FactoryEvent{At: now, Kind: "reviewer_checkout_dirty", EffectID: effectID, Message: "the review's checks changed the checkout: " + strings.Join(outcome.ReviewerDirtyPaths, ", ") + "; it was reset to the reviewed head"})
+			}
 		}
 	case "park", "resume":
 		for n := range i.Workers {

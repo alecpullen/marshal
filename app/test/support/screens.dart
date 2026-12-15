@@ -1834,7 +1834,7 @@ final _auditRecords = <contract.AuditRecord>[
     route: 'POST /api/factory/items/{id}/commands',
     iDs: {'id': 'w-2'},
     item: 'w-2',
-    kind: 'merge',
+    kind: 'merge_pr',
     status: 409,
     reason: 'the item is not ready to merge',
   ),

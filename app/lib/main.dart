@@ -15,6 +15,7 @@ import 'src/client/preference_store.dart';
 import 'src/client/url_hosts.dart';
 import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
+import 'src/menu/model.dart' show TrayHostLine, TrayReach, trayUnavailablePreference;
 import 'src/model/access_model.dart';
 import 'src/model/agents_model.dart';
 import 'src/model/agent_registry_model.dart';
@@ -215,6 +216,9 @@ Future<void> main() async {
     urlHosts: urlHosts,
     mode: kIsWeb ? null : appMode,
     stopDaemon: kIsWeb ? null : stopLocalDaemon,
+    trayUnavailable: kIsWeb
+        ? null
+        : () => preferenceStore?.read(trayUnavailablePreference),
   );
   // The appearance and density General sets are the window's, so the root is
   // what listens: every screen is drawn under the theme the person chose, not
@@ -708,8 +712,38 @@ Future<void> main() async {
   );
   factory.start();
   signals.start();
-  await startTray();
+  // The tray follows the mode (native apps D3): run here keeps the menu it
+  // always had, and connect reports what this app can reach of each address it
+  // holds and runs no daemon command at all. A desktop with no menu-bar item —
+  // a Linux session without AppIndicator — keeps running as the window, and
+  // the reason is written once for Settings to say.
+  await startTray(
+    mode: kIsWeb ? null : appMode,
+    hosts: () => trayHostLines(hosts),
+    onTrayUnavailable: (reason) =>
+        preferenceStore?.write(trayUnavailablePreference, reason),
+  );
 }
+
+/// What this app can reach of each address it holds, in the tray's four words
+/// (native apps D3).
+///
+/// It is read from the fleet's own reach — the stream each host follows — so
+/// the tray and the Studio never disagree about whether a host is answering.
+List<TrayHostLine> trayHostLines(HostRegistry hosts) => [
+  for (final host in hosts.hosts)
+    TrayHostLine(name: host.name, reach: _trayReach(host.reach)),
+];
+
+/// The fleet's reach in the tray's words. A host still dialling has not
+/// answered, which is the same thing the menu can say of one that has stopped:
+/// nothing is reachable at that address just now.
+TrayReach _trayReach(HostReach reach) => switch (reach) {
+  HostReach.live => TrayReach.connected,
+  HostReach.stale => TrayReach.stale,
+  HostReach.unauthorized => TrayReach.signedOut,
+  HostReach.unreachable || HostReach.connecting => TrayReach.unreachable,
+};
 
 /// The place the page at [page] names, as this build reads it (F8 decision 2).
 ///
@@ -970,6 +1004,7 @@ class _Sections {
     required this.urlHosts,
     required this.mode,
     required this.stopDaemon,
+    required this.trayUnavailable,
   }) {
     _automations = PerHost<_Automations>(
       (host) => _Automations(
@@ -996,6 +1031,7 @@ class _Sections {
         urlHosts: urlHosts,
         mode: mode,
         stopDaemon: stopDaemon,
+        trayUnavailable: trayUnavailable,
       ),
       dispose: (models) => models.dispose(),
     );
@@ -1026,6 +1062,11 @@ class _Sections {
   /// mode row asks before leaving *run here*, and this is what acts on the
   /// answer.
   final Future<void> Function()? stopDaemon;
+
+  /// Why this desktop shows no menu-bar item, or null when it has one (native
+  /// apps D3, task 3). Read when Settings builds its rows, so a reason the tray
+  /// only learned at startup is what the section says.
+  final String? Function()? trayUnavailable;
 
   /// Every host's signals, re-read whenever an Automations section writes:
   /// the Overview's card and the inbox's asks are that read's (spec D4).
@@ -1362,6 +1403,7 @@ class _Settings {
     required UrlHosts urlHosts,
     required AppModeStore? mode,
     required Future<void> Function()? stopDaemon,
+    required this.trayUnavailable,
   }) : hosts = studioHostsModel(
          store: store,
          registry: registry,
@@ -1386,6 +1428,7 @@ class _Settings {
          // command the menu runs and nothing else.
          mode: mode,
          stopDaemon: stopDaemon,
+         trayUnavailable: trayUnavailable,
          keyboard: [for (final key in threadKeys) (key.key, key.description)],
          daemonReader: client.daemon,
        ) {
@@ -1431,6 +1474,11 @@ class _Settings {
 
   final FactorySettingsModel factory;
   final GeneralModel general;
+
+  /// Why this desktop shows no menu-bar item, or null when it has one (native
+  /// apps D3, task 3). It is read when General's rows are built, so the reason
+  /// the tray learned at startup is what the section says.
+  final String? Function()? trayUnavailable;
 
   /// Disposes the eleven models this set built, and nothing that is not its
   /// own: the store, the preferences and the host registry are the window's.

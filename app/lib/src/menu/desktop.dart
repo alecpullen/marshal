@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:launch_at_startup/launch_at_startup.dart';
 
+import '../client/app_mode.dart';
 import '../daemon/cli.dart';
 import '../daemon/status.dart';
 import '../ui/shell/window_host.dart';
+import 'host.dart';
 import 'model.dart';
 import 'render.dart';
 
@@ -19,10 +21,22 @@ const pollInterval = Duration(seconds: 5);
 
 /// Starts the tray on a machine that has one: the menu-bar item, the menu on
 /// the daemon's state, and the Studio window it opens.
-Future<void> startTray() async {
+///
+/// [mode] is the choice made on this device (native apps D3). In *connect* mode
+/// the tray reports what this app can reach of the addresses it holds and
+/// offers no daemon command at all; [hosts] is where that is read from, and
+/// [onTrayUnavailable] is told once when the OS refuses a menu-bar item.
+Future<void> startTray({
+  AppModeStore? mode,
+  List<TrayHostLine> Function()? hosts,
+  void Function(String reason)? onTrayUnavailable,
+}) async {
   await TrayApp(
     cli: DaemonCli(),
     window: WindowController(ChannelWindowHost()),
+    mode: mode,
+    hosts: hosts,
+    onTrayUnavailable: onTrayUnavailable,
   ).start();
 }
 
@@ -44,36 +58,85 @@ Future<void> stopLocalDaemon() => DaemonCli().run(const ['daemon', 'stop']);
 /// TrayApp keeps the menu on the daemon's state and runs the commands the
 /// menu offers. A failure is shown in the menu and written to the log; it is
 /// never thrown at a user who has no window to read it in.
+///
+/// [mode] decides which menu this app has at all (native apps D3). In
+/// *connect* mode there is no local daemon: the menu reports the addresses the
+/// app reaches, runs no `marshal` command, and offers no daemon action.
 class TrayApp {
-  TrayApp({required this.cli, required this.window});
+  TrayApp({
+    required this.cli,
+    required this.window,
+    this.mode,
+    this.hosts,
+    this.onTrayUnavailable,
+    TrayHost? host,
+  }) : _injectedHost = host;
 
   final DaemonCli cli;
 
   /// The Studio's window, which "Open Studio" opens or focuses.
   final WindowController window;
 
-  late final RenderHost _host = RenderHost(onSelect: select, log: cli.log);
+  /// Whether this desktop app runs Marshal here or connects elsewhere (D3), or
+  /// null where the question does not exist. Read on every poll, so a mode the
+  /// person changes in Settings reaches the menu without a restart.
+  final AppModeStore? mode;
+
+  /// The hosts a *connect* app reaches, as the app knows them right now. It is
+  /// read on each poll: the tray never dials one itself.
+  final List<TrayHostLine> Function()? hosts;
+
+  /// Told once with the reason the OS would not give this app a menu-bar item.
+  /// A Linux session with no AppIndicator support has none; the app still runs
+  /// and this is what Settings says about it.
+  final void Function(String reason)? onTrayUnavailable;
+
+  /// A host the caller supplied — a test's — used instead of the real tray.
+  final TrayHost? _injectedHost;
+
+  late final TrayHost _host =
+      _injectedHost ?? RenderHost(onSelect: select, log: cli.log);
 
   DaemonStatus? _status;
   String? _failure;
   bool _marshalMissing = false;
   bool _launchAtLogin = false;
 
+  /// Whether the OS has refused a menu-bar item, so this app runs with no
+  /// icon. It is reported once and never retried: a session that has no tray
+  /// will not grow one.
+  bool _trayUnavailable = false;
+
+  /// Whether this app reaches Marshal elsewhere rather than running it here.
+  bool get _connects => mode != null && !mode!.runsHere;
+
   /// start draws the menu once and then keeps it current. It returns as soon
   /// as the tray is up; the poll keeps the isolate alive.
   Future<void> start() async {
     launchAtStartup.setup(appName: 'Marshal', appPath: cli.executable);
     _launchAtLogin = await _readLaunchAtLogin();
-    await _refresh();
-    Timer.periodic(pollInterval, (_) => _refresh());
+    await refresh();
+    Timer.periodic(pollInterval, (_) => refresh());
   }
 
-  /// _refresh re-reads the status and redraws the menu. A failed read keeps
-  /// the last good status: a daemon restarting for a second is not a reason
-  /// to empty the menu. A missing binary is the exception (§5): there is no
-  /// status left to keep, the menu names `marshal not found`, and the daemon
-  /// actions are dropped with it.
-  Future<void> _refresh() async {
+  /// refresh re-reads what the menu reports and redraws it — the poll's own
+  /// tick. A test drives the menu through this, because the tray itself needs
+  /// a display and a menu bar.
+  ///
+  /// A failed read keeps the last good status: a daemon restarting for a
+  /// second is not a reason to empty the menu. A missing binary is the
+  /// exception (§5): there is no status left to keep, the menu names
+  /// `marshal not found`, and the daemon actions are dropped with it.
+  ///
+  /// In *connect* mode nothing is asked: the menu is built from what the app
+  /// itself reaches, so no `marshal` command runs at all.
+  Future<void> refresh() async {
+    if (_connects) {
+      _status = null;
+      _failure = null;
+      _marshalMissing = false;
+      return _show();
+    }
     var missing = false;
     try {
       _status = await cli.status();
@@ -90,16 +153,31 @@ class TrayApp {
   }
 
   Future<void> _show() async {
-    await _host.show(
-      menuFor(
-        appVersion: appVersion,
-        logExists: cli.logExists,
-        launchAtLogin: _launchAtLogin,
-        status: _status,
-        failure: _failure,
-        marshalMissing: _marshalMissing,
-      ),
-    );
+    final menu = _connects
+        ? connectMenuFor(
+            hosts: hosts?.call() ?? const [],
+            launchAtLogin: _launchAtLogin,
+            failure: _failure,
+          )
+        : menuFor(
+            appVersion: appVersion,
+            logExists: cli.logExists,
+            launchAtLogin: _launchAtLogin,
+            status: _status,
+            failure: _failure,
+            marshalMissing: _marshalMissing,
+          );
+    try {
+      await _host.show(menu);
+    } catch (error) {
+      // A desktop with no AppIndicator has no menu-bar item to draw into. The
+      // app is still the Studio's window, so it keeps running and the reason
+      // is reported once (native apps D3, task 3).
+      if (_trayUnavailable) return;
+      _trayUnavailable = true;
+      onTrayUnavailable?.call(error.toString());
+      cli.log('tray: no menu-bar item: $error');
+    }
   }
 
   /// select runs one menu item, by its id, as a click does.
@@ -107,19 +185,23 @@ class TrayApp {
   /// The tray itself needs a display and a menu bar (no test here has one), so
   /// this is the entry point a test drives the menu through: everything below
   /// it is the menu's rules.
+  ///
+  /// A *connect* app runs no `marshal` command (D3): its menu offers none, and
+  /// an id that reached one anyway does nothing rather than running it.
   Future<void> select(String id) async {
     switch (id) {
       case 'studio':
         return window.show();
       case 'fleet':
-        return _run(const ['fleet']);
+        return _daemonCommand(const ['fleet']);
       case 'install':
-        return _run(const ['daemon', 'install']);
+        return _daemonCommand(const ['daemon', 'install']);
       case 'start':
-        return _run(const ['daemon', 'start']);
+        return _daemonCommand(const ['daemon', 'start']);
       case 'stop':
-        return _run(const ['daemon', 'stop']);
+        return _daemonCommand(const ['daemon', 'stop']);
       case 'log':
+        if (_connects) return;
         return cli.open(cli.logPath);
       case 'login':
         return _toggleLaunchAtLogin();
@@ -128,7 +210,19 @@ class TrayApp {
         // by both runners), not a `dart:io` exit: the Runner owns the app's
         // life, and the window is the one thing that can end it.
         return window.quit();
+      default:
+        // A host row (`host:<name>`) or an id this build does not know: the
+        // menu draws those disabled, so nothing is asked of the app.
+        return;
     }
+  }
+
+  /// Runs one daemon command, unless this app has no daemon to command. In
+  /// *connect* mode the menu does not offer these, and nothing here runs a
+  /// `marshal` binary.
+  Future<void> _daemonCommand(List<String> args) async {
+    if (_connects) return;
+    await _run(args);
   }
 
   /// _run runs one daemon command, reports a failure in the log, and then
@@ -141,7 +235,7 @@ class TrayApp {
       _failure = error.toString();
       await _host.notify(error.toString());
     }
-    await _refresh();
+    await refresh();
   }
 
   Future<void> _toggleLaunchAtLogin() async {
@@ -158,7 +252,7 @@ class TrayApp {
       _failure = error.toString();
       await _host.notify(error.toString());
     }
-    await _refresh();
+    await refresh();
   }
 
   Future<bool> _readLaunchAtLogin() async {

@@ -6,7 +6,14 @@
 library;
 
 /// Starts the menu-bar item on a platform that has one. A browser has none.
-Future<void> startTray() async {}
+///
+/// The parameters are the desktop's alone (native apps D3): a page has no mode
+/// to honour, no tray icon to report a host in, and no login item.
+Future<void> startTray({
+  Object? mode,
+  List<Object> Function()? hosts,
+  void Function(String reason)? onTrayUnavailable,
+}) async {}
 
 /// Installs this machine's daemon. A browser runs no daemon, so there is
 /// nothing to install: the first-run screen that offers it is a desktop's

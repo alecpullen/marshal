@@ -180,6 +180,7 @@ class GeneralModel extends SectionModel<GeneralSetting> {
     required this.preferences,
     this.mode,
     this.stopDaemon,
+    this.trayUnavailable,
     this.keyboard = const [],
     this.daemonReader,
     DateTime Function()? now,
@@ -191,6 +192,7 @@ class GeneralModel extends SectionModel<GeneralSetting> {
     required this.preferences,
     this.mode,
     this.stopDaemon,
+    this.trayUnavailable,
     this.keyboard = const [],
     DaemonInfo? daemon,
     DateTime Function()? now,
@@ -214,6 +216,14 @@ class GeneralModel extends SectionModel<GeneralSetting> {
   /// It stops the service and nothing else: the mode row never uninstalls, so
   /// a person who returns to *run here* finds the daemon still there.
   final Future<void> Function()? stopDaemon;
+
+  /// Why this desktop shows no menu-bar item, read when the rows are built, or
+  /// null when it has one (native apps D3, task 3).
+  ///
+  /// A Linux session with no AppIndicator support has no tray to draw into. The
+  /// app still runs — its window is the Studio — and this is what says so once,
+  /// here, rather than failing to start or repeating it in a dialog.
+  final String? Function()? trayUnavailable;
 
   /// The thread screen's keys, as (key, what it does). The screen reads the
   /// same list to bind them, so this can never describe a different map.
@@ -330,6 +340,7 @@ class GeneralModel extends SectionModel<GeneralSetting> {
   List<GeneralSetting> _modeSetting() {
     final store = mode;
     if (store == null) return const [];
+    final tray = trayUnavailable?.call();
     return [
       GeneralSetting(
         id: 'mode',
@@ -339,9 +350,14 @@ class GeneralModel extends SectionModel<GeneralSetting> {
             'one elsewhere',
         value: store.runsHere ? 'runHere' : 'connect',
         choices: _modeChoices,
-        note:
-            'Changing this never removes this machine’s daemon: leaving *run '
-            'here* asks whether to stop it or leave it running. $deviceOnly',
+        note: [
+          'Changing this never removes this machine’s daemon: leaving *run '
+              'here* asks whether to stop it or leave it running. $deviceOnly',
+          // Said once, here, where a person looks for it — a desktop with no
+          // menu-bar item is still the Studio's window (task 3).
+          if (tray != null && tray.trim().isNotEmpty)
+            'This desktop has no menu-bar item, so the app is its window: $tray',
+        ].join(' '),
       ),
     ];
   }

@@ -189,8 +189,13 @@ class _QueueMemoryTransport implements Transport {
   );
 }
 
-FactoryQueueStatus _emptyQueueStatus() =>
-    FactoryQueueStatus(lanes: 2, held: 0, free: 2, next: const [], items: const []);
+FactoryQueueStatus _emptyQueueStatus() => FactoryQueueStatus(
+  lanes: 2,
+  held: 0,
+  free: 2,
+  next: const [],
+  items: const [],
+);
 
 FactoryQueueStatus _queueState(
   List<Map<String, Object?>> items, {

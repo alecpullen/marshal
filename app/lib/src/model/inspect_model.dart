@@ -110,11 +110,17 @@ class InspectModel extends ChangeNotifier {
     modelRequest = null;
     if (nodeId == null) {
       _facts = const InspectFacts();
+      // A read for the previous node may still be in flight. Its guarded
+      // `finally` will skip this selection's seq, so the spinner it set must
+      // be cleared here — otherwise clearing the tab leaves it spinning.
+      _loading = false;
+      _error = null;
       _notify();
       return;
     }
     final client = _client;
     if (client == null) {
+      _loading = false;
       _notify();
       return;
     }

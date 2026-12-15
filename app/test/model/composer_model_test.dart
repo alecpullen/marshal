@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
@@ -241,5 +243,24 @@ void main() {
     expect(cleared, [3], reason: 'only the revision this device read');
     expect(view.draft, isEmpty);
     model.dispose();
+  });
+
+  test('a send that answers after dispose notifies nobody', () async {
+    // The thread can close while a prompt is still in flight. Its answer must
+    // not reach a disposed ChangeNotifier — that asserts in a debug/test build.
+    final gate = Completer<void>();
+    final model = ComposerModel(
+      prompt: (_) => gate.future,
+      steer: (_) async {},
+      cancel: () async {},
+      setMode: (_) async {},
+      access: () async =>
+          AccessState(mode: 'act', auto: false, system: false, revision: 1),
+      view: view,
+    );
+    final sending = model.send('fix the login bug');
+    model.dispose();
+    gate.complete();
+    await sending;
   });
 }

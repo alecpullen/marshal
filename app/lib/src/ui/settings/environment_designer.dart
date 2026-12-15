@@ -261,6 +261,10 @@ class _EnvironmentDesignerState extends State<EnvironmentDesigner> {
           Text(model.saveError!, style: e.body.tint(e.err)),
           const SizedBox(height: Space.s12),
         ],
+        if (model.publishError != null) ...[
+          Text(model.publishError!, style: e.body.tint(e.err)),
+          const SizedBox(height: Space.s12),
+        ],
         Wrap(
           spacing: Space.s8,
           runSpacing: Space.s8,

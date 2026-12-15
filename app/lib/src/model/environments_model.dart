@@ -86,8 +86,16 @@ class BuildLog extends ChangeNotifier {
     stream.start();
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    // A cached EnvironmentModel can outlive the designer that opened this log,
+    // so both owners may dispose it. Stopping a stream and cancelling a
+    // subscription are idempotent, but ChangeNotifier.dispose is not: a second
+    // call asserts in debug and test builds. Guard the whole teardown.
+    if (_disposed) return;
+    _disposed = true;
     _subscription?.cancel();
     _stream?.stop();
     super.dispose();

@@ -1419,6 +1419,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       unawaited(SystemNavigator.selectMultiEntryHistory());
       WidgetsBinding.instance.addObserver(this);
     }
+    // A host the fleet stops listing keeps no queue here: the store notifies
+    // precisely when the registry adds or drops a host, so this is where the
+    // cache is pruned rather than only on a screen-wide re-read.
+    widget.store.addListener(_pruneQueues);
     _followPage();
     _reread();
   }
@@ -1454,6 +1458,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     if (widget.startPage != null) {
       WidgetsBinding.instance.removeObserver(this);
     }
+    widget.store.removeListener(_pruneQueues);
     _tuiNoticeTimer?.cancel();
     _unsaved.dispose();
     _searchFocus.dispose();

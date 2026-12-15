@@ -48,46 +48,81 @@ class WebTransport implements Transport {
   }
 
   @override
-  Stream<String> lines(Request request) async* {
-    // The controller exists so a reader that goes away takes the connection
-    // with it: a stopped stream must not leave a request open on the bridge
-    // until it notices nobody is reading (F1 decision 7).
+  Stream<String> lines(Request request) {
+    // Owned rather than `async*`: cancelling the subscription aborts the fetch
+    // underneath a read still parked on a quiet stream. An `async*` body only
+    // runs its `finally` when it next resumes — on the daemon's next line — so
+    // `stop()` could leave a browser request open indefinitely (F1 decision 7).
     final abort = web.AbortController();
     web.ReadableStreamDefaultReader? reader;
-    try {
-      final response = await _fetch(request, signal: abort.signal);
-      await _check(response);
-      final body = response.body;
-      if (body == null) return;
+    var cancelled = false;
+    var released = false;
+    late final StreamController<String> controller;
 
-      reader = body.getReader() as web.ReadableStreamDefaultReader;
-      // The decoder spans chunks: a chunk boundary can fall inside a
-      // character's UTF-8 bytes, and decoding each chunk on its own would throw
-      // on the split character and kill the stream.
-      final decoder = LineDecoder();
-      while (true) {
-        final result = await reader.read().toDart;
-        if (result.done) break;
-        final value = result.value;
-        if (value == null) continue;
-        for (final line in decoder.add((value as JSUint8Array).toDart)) {
-          yield line;
-        }
-      }
-      // A last line the body did not terminate is still a line.
-      for (final line in decoder.close()) {
-        yield line;
-      }
-    } finally {
-      // Order matters: aborting the request is what makes a pending `read`
-      // fail, so the lock can then be released without a pending request.
+    void abortRead() {
+      // Aborting is what rejects a pending `read`; cancel and release the
+      // reader once, from either cancel or the pump's own teardown.
       abort.abort();
       final current = reader;
-      if (current != null) {
+      if (current != null && !released) {
+        released = true;
         current.cancel().toDart.ignore();
         current.releaseLock();
       }
     }
+
+    Future<void> pump() async {
+      try {
+        final response = await _fetch(request, signal: abort.signal);
+        await _check(response);
+        final body = response.body;
+        if (body == null || cancelled) return;
+
+        final current = body.getReader() as web.ReadableStreamDefaultReader;
+        reader = current;
+        // The decoder spans chunks: a chunk boundary can fall inside a
+        // character's UTF-8 bytes, and decoding each chunk on its own would
+        // throw on the split character and kill the stream.
+        final decoder = LineDecoder();
+        while (true) {
+          final result = await current.read().toDart;
+          if (cancelled || controller.isClosed) return;
+          if (result.done) break;
+          final value = result.value;
+          if (value == null) continue;
+          for (final line in decoder.add((value as JSUint8Array).toDart)) {
+            if (cancelled || controller.isClosed) return;
+            controller.add(line);
+          }
+        }
+        // A last line the body did not terminate is still a line.
+        if (cancelled || controller.isClosed) return;
+        for (final line in decoder.close()) {
+          if (cancelled || controller.isClosed) return;
+          controller.add(line);
+        }
+      } catch (error, stack) {
+        // A failure caused by our own cancel is what the cancel asked for; it
+        // has no reader left to reach. A real failure reaches the stream.
+        if (cancelled || controller.isClosed) return;
+        controller.addError(error, stack);
+      } finally {
+        abortRead();
+        if (!controller.isClosed) await controller.close();
+      }
+    }
+
+    controller = StreamController<String>(
+      onListen: () => unawaited(pump()),
+      onCancel: () {
+        // Cancel takes the connection with it at once rather than waiting for
+        // the next line to wake the pump. The pump's `finally` then closes the
+        // controller; abortRead is guarded so either order is safe.
+        cancelled = true;
+        abortRead();
+      },
+    );
+    return controller.stream;
   }
 
   /// Sends the request and answers the response, before its body is read.

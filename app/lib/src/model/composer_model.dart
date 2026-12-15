@@ -729,6 +729,16 @@ class ComposerModel extends ChangeNotifier {
   /// Whether [dispose] has run: a read this model started may still land.
   bool _disposed = false;
 
+  /// A send, receipt read, stop or mode change can answer after the thread
+  /// that owned this composer closed. Guard notifications here so every
+  /// post-`await` site inherits the guard rather than repeating it, as the
+  /// other `ChangeNotifier` models do.
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
   @override
   void dispose() {
     _disposed = true;

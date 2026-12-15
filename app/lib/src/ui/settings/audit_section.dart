@@ -104,13 +104,15 @@ class _AuditFilters extends StatelessWidget {
             ),
             for (final person in people)
               MenuChoice(
-                person,
-                'Only what $person did',
-                onSelect: () => model.filterPerson(person),
+                person.label,
+                'Only what ${person.label} did',
+                onSelect: () => model.filterPerson(person.value),
               ),
           ],
           anchor: (context, toggle) => Btn(
-            model.person.isEmpty ? 'Person: anyone' : 'Person: ${model.person}',
+            model.person.isEmpty
+                ? 'Person: anyone'
+                : 'Person: ${_personLabel(model)}',
             onTap: toggle,
           ),
         ),
@@ -179,6 +181,14 @@ class _AuditFilters extends StatelessWidget {
           Btn('Clear the filters', onTap: model.clearFilters),
       ],
     );
+  }
+
+  /// The person in force, by the words their menu listed them under.
+  static String _personLabel(AuditLogModel model) {
+    for (final person in model.people) {
+      if (person.value == model.person) return person.label;
+    }
+    return model.person;
   }
 
   /// The project in force, by the name its menu listed it under.

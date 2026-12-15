@@ -329,6 +329,18 @@ void main() {
 
     await model.load();
 
-    expect(model.people, ['alice', 'bob', 'the owner']);
+    // Sorted by the words a row shows, and each carrying the value the route's
+    // `actor` filter matches by: the owner is filtered as "owner", never as
+    // "the owner", which names no record.
+    expect(model.people.map((person) => person.label), [
+      'alice',
+      'bob',
+      'the owner',
+    ]);
+    expect(model.people.map((person) => person.value), [
+      'alice',
+      'bob',
+      'owner',
+    ]);
   });
 }

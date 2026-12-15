@@ -193,6 +193,36 @@ String auditActorWords(Actor actor) {
   };
 }
 
+/// The value the route's `actor` filter matches a record by: a person's name
+/// where the kind is `person`, else the kind itself ("owner", "client").
+///
+/// It is not [auditActorWords]: the route matches an actor by its kind or its
+/// name, and "the owner" is neither.
+String auditActorValue(Actor actor) {
+  final name = actor.name?.trim() ?? '';
+  if (actor.kind == auditActorPerson && name.isNotEmpty) return name;
+  final kind = actor.kind.trim();
+  if (kind.isNotEmpty) return kind;
+  return name;
+}
+
+/// One person the filter offers, as the words a row shows them by and the value
+/// the route matches them by. Both are needed: a menu says "the owner" and the
+/// filter sends "owner".
+@immutable
+class AuditPerson implements Comparable<AuditPerson> {
+  const AuditPerson(this.label, this.value);
+
+  /// What a person is called where a row and a menu name them.
+  final String label;
+
+  /// What the route's `actor` filter matches them by.
+  final String value;
+
+  @override
+  int compareTo(AuditPerson other) => label.compareTo(other.label);
+}
+
 /// One record of the audit log, worded for a person: who did it, what they did,
 /// what the record's own route was, and what became of it.
 @immutable
@@ -200,6 +230,7 @@ class AuditRow {
   const AuditRow({
     required this.id,
     required this.who,
+    required this.person,
     required this.what,
     required this.detail,
     required this.at,
@@ -218,6 +249,11 @@ class AuditRow {
 
   /// Who it was attributed to: "alice", "the owner", "the MCP client neararc".
   final String who;
+
+  /// The value the route's `actor` filter matches by: a person's name, or the
+  /// actor kind where the kind is what names them ("owner"). It is not [who] —
+  /// the words "the owner" match no record.
+  final String person;
 
   /// What they did, in plain language: "approved Factory reliability 2".
   final String what;
@@ -330,10 +366,17 @@ class AuditLogModel extends SectionModel<AuditRow> {
   /// none did.
   String? get moreError => _moreError;
 
-  /// Every person the rows name, sorted: the filter's choices come from the
+  /// Every person the rows name, sorted by the words a row shows them by, with
+  /// the value the route's filter matches them by. The choices come from the
   /// records themselves, because no account list exists to take them from.
-  List<String> get people =>
-      {for (final row in items) row.who}.toList()..sort();
+  List<AuditPerson> get people {
+    final seen = <String, AuditPerson>{};
+    for (final row in items) {
+      if (row.person.isEmpty) continue;
+      seen[row.person] = AuditPerson(row.who, row.person);
+    }
+    return seen.values.toList()..sort();
+  }
 
   /// Every project the rows name, sorted, with the project's title where the
   /// Studio holds it.
@@ -495,6 +538,7 @@ class AuditLogModel extends SectionModel<AuditRow> {
     return AuditRow(
       id: '${record.ts}|$route',
       who: auditActorWords(record.actor),
+      person: auditActorValue(record.actor),
       what: name.isEmpty ? word : '$word $name',
       detail: route.isEmpty
           ? [record.method ?? '', record.route ?? ''].where((s) => s.isNotEmpty).join(' ')

@@ -296,6 +296,104 @@ void main() {
     }
   });
 
+  // Native apps 3, task 1: the phone is a platform, and the split is held by
+  // tests rather than by a binary that fails at run time (native apps D6).
+  test('the phone build is decided in client/, behind one seam', () {
+    // The app asks a native platform what it is in the one lane allowed to
+    // import dart:io, and every other file reads the answer through the
+    // conditional import — as the transports are chosen. A second
+    // `Platform.isAndroid` anywhere would be a second answer to "is this a
+    // phone", and the two would eventually disagree.
+    final asking = [
+      for (final file in lib)
+        if (RegExp(r'Platform\.isAndroid').hasMatch(file.code)) file.path,
+    ];
+    expect(
+      asking,
+      ['$client/platform_io.dart'],
+      reason:
+          'the phone split is asked of the platform once, in '
+          '$client/platform_io.dart:\n${asking.join('\n')}',
+    );
+    for (final path in [
+      '$client/platform.dart',
+      '$client/platform_io.dart',
+      '$client/platform_stub.dart',
+    ]) {
+      expect(
+        File(path).existsSync(),
+        isTrue,
+        reason: '$path is the phone seam; it has moved',
+      );
+    }
+    // The phone is an _io platform, so the seam's native half must be the one
+    // that asks; the stub is what a browser build gets, and it says no.
+    final io = dartFilesUnder(client)
+        .firstWhere((file) => file.path == '$client/platform_io.dart');
+    expect(io.directiveUris, contains('dart:io'));
+    final stub = dartFilesUnder(client)
+        .firstWhere((file) => file.path == '$client/platform_stub.dart');
+    expect(stub.directiveUris, isNot(contains('dart:io')));
+    // A phone runs no Marshal: the composition root starts the tray only on a
+    // build that does, so the phone never draws a menu-bar item, and never
+    // spawns a binary it does not have.
+    expect(
+      RegExp(r'\n\s*if \(runsLocalDaemon\) await startTray\(\);')
+          .hasMatch(File('lib/main.dart').readAsStringSync()),
+      isTrue,
+      reason:
+          'lib/main.dart starts the tray for a build that runs Marshal here, '
+          'and never on the phone',
+    );
+  });
+
+  test('the Android runner is Marshal, and allows no clear text', () {
+    // The phone's runner is a real artifact rather than a folder someone
+    // remembered to make: the id it installs as, the permission it needs, and
+    // the one rule about transport that is a manifest fact (native apps D1,
+    // D5).
+    const runner = 'android/app/src/main/AndroidManifest.xml';
+    final manifest = File(runner);
+    expect(manifest.existsSync(), isTrue, reason: '$runner has moved');
+    final code = manifest.readAsStringSync();
+    // HTTPS only, with no exception: a daemon on a tailnet is published by
+    // `tailscale serve`, which has a valid certificate, so clear text is never
+    // the way in (plan 3, task 1).
+    expect(
+      code,
+      contains('android:usesCleartextTraffic="false"'),
+      reason: 'the phone reaches HTTPS only, and says so',
+    );
+    expect(
+      code,
+      isNot(contains('usesCleartextTraffic="true"')),
+      reason: 'no clear-text exception is added to the phone build',
+    );
+    expect(
+      code,
+      isNot(contains('networkSecurityConfig')),
+      reason: 'no network-security config relaxes clear text either',
+    );
+    expect(
+      code,
+      contains('android.permission.INTERNET'),
+      reason: 'the app reaches its daemon over the network',
+    );
+    final module = File('android/app/build.gradle.kts');
+    expect(module.existsSync(), isTrue, reason: 'the runner module has moved');
+    final gradle = module.readAsStringSync();
+    for (final fact in ['applicationId = "dev.marshal.app"', 'minSdk = 24']) {
+      expect(gradle, contains(fact), reason: 'the phone build names $fact');
+    }
+    // The keystore and its passwords are the repository's secrets, never its
+    // files (D5).
+    expect(
+      File('android/.gitignore').readAsStringSync(),
+      allOf(contains('key.properties'), contains('*.jks')),
+      reason: 'a release key is kept out of the repository',
+    );
+  });
+
   test('every exemption points at something that exists', () {
     // Without this, renaming or deleting what a rule exempts would turn the
     // rule into a no-op that still passes.

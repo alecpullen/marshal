@@ -2,6 +2,7 @@ import '../daemon/cli.dart';
 import '../daemon/status.dart';
 import 'bridge_client.dart';
 import 'host.dart';
+import 'platform.dart' show isPhone;
 import 'transport.dart';
 import 'url_hosts.dart';
 
@@ -23,7 +24,18 @@ const localHostName = 'local';
 /// — a phone, or a desktop told to reach a Marshal elsewhere — still lists
 /// them. One that does not answer is kept and marked unreachable by the fleet,
 /// never dropped (F1 decision 8).
-Future<List<HostSpec>> discoverHosts({DaemonCli? cli, UrlHosts? urls}) async {
+///
+/// A phone asks no daemon and looks for no socket at all (native apps D6): `marshal` is not
+/// installed there, so the binary is never spawned and the only hosts
+/// discovered are the ones the person added. [runsDaemon] says which of the
+/// two this call is — it is the build's own answer by default, and a test asks
+/// for the other to pin the split down.
+Future<List<HostSpec>> discoverHosts({
+  DaemonCli? cli,
+  UrlHosts? urls,
+  bool? runsDaemon,
+}) async {
+  if (!(runsDaemon ?? !isPhone)) return _urlHosts(urls);
   return [...await _daemonHosts(cli ?? DaemonCli()), ..._urlHosts(urls)];
 }
 

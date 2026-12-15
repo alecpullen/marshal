@@ -1,0 +1,80 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id("dev.flutter.flutter-gradle-plugin")
+}
+
+// A release build is signed with the keystore the repository's secrets provide
+// (native apps D5: the APK is sideloaded, so it has to carry a key that stays
+// the same between releases). CI writes `android/key.properties` from those
+// secrets before it builds; the file and the keystore it names are gitignored
+// and never enter the repository. A build without them — a developer's, or CI's
+// debug APK on a pull request — falls back to the debug key, which installs but
+// is not what a release is signed with.
+val keystore: Properties? = file("key.properties").takeIf { it.exists() }?.let {
+    Properties().apply { it.inputStream().use { stream -> load(stream) } }
+}
+
+android {
+    namespace = "dev.marshal.app"
+    compileSdk = flutter.compileSdkVersion
+    ndkVersion = flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        // The one id this app is known by, on the phone and in the release its
+        // APK is attached to.
+        applicationId = "dev.marshal.app"
+        // 24 is Flutter 3.50's own floor (`flutter.minSdkVersion`), named here
+        // so the phones the app installs on is a fact in this file rather than
+        // in whichever Flutter release built it.
+        minSdk = 24
+        targetSdk = flutter.targetSdkVersion
+        // The version comes from pubspec.yaml, so the APK names the same
+        // version the other bundles do; CI passes --build-number for the code
+        // sideloading compares.
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+    }
+
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore.getProperty("storeFile"))
+                storePassword = keystore.getProperty("storePassword")
+                keyAlias = keystore.getProperty("keyAlias")
+                keyPassword = keystore.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = if (keystore != null) {
+                signingConfigs.getByName("release")
+            } else {
+                // No keystore: `flutter build apk --release` still produces an
+                // installable APK, signed with the debug key. It is not a
+                // release artifact, and the release job refuses to run without
+                // the secrets rather than publishing one.
+                signingConfigs.getByName("debug")
+            }
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+flutter {
+    source = "../.."
+}

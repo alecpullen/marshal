@@ -589,6 +589,7 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
+      "before",
       "limit",
       "state",
       "view"
@@ -600,7 +601,6 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
-      "before",
       "limit",
       "state",
       "view"
@@ -1189,6 +1189,13 @@
     "method": "providerTemplates",
     "http": "GET",
     "path": "/api/models/templates",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "providerUsage",
+    "http": "GET",
+    "path": "/api/models/usage",
     "query": [],
     "body": []
   },

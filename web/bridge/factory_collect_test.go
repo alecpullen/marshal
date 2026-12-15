@@ -35,9 +35,10 @@ func newTurnFixture(t *testing.T, request string) *turnFixture {
 		t.Fatal(err)
 	}
 	mustGit(t, root, "add", "-A")
-	// A pinned date, so the two fixtures this test builds — one per path —
-	// commit to the same id. The test compares their heads; a wall-clock date
-	// would make that a race between git calls in different seconds.
+	// The seed commit is dated by hand: TestFactoryCollectedReportMatchesExecute
+	// compares two checkouts' HEADs, and a commit stamped by the wall clock
+	// differs between two checkouts of the same tree whenever the second ticks
+	// between them.
 	mustGitAt(t, root, "2026-01-01T00:00:00Z", "commit", "-m", "seed")
 
 	s, err := OpenFactoryStore(t.TempDir())

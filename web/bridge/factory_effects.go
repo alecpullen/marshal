@@ -613,6 +613,18 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			oldHead = item.PRs[len(item.PRs)-1].HeadSHA
 		}
 		head, tree, conflicts, err := f.git.Restack(ctx, item, *e.Worker, oldBase, newBase)
+		var offBase *factoryRestackOffBase
+		if errors.As(err, &offBase) {
+			// The branch does not stand on the base the journal replays from, so
+			// there is nothing to rebase and nothing was changed. That is not an
+			// outcome nobody can read: the branch has to take the new base by the
+			// merge the implementer makes, as it does for a rebase git could not
+			// apply, and the paths a merge would conflict in are named for it.
+			out.BaseSHA = newBase
+			out.Error = factoryRestackOffBaseReason(newBase, offBase.OldBase, offBase.Paths)
+			out.Confirmed = true
+			return out, nil
+		}
 		if err != nil {
 			return out, fmt.Errorf("%w: restack: %v", ErrFactoryUncertain, err)
 		}

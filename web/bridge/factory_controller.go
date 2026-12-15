@@ -3606,32 +3606,28 @@ func factoryEffectInFlight(i FactoryItem) bool {
 }
 
 // factoryScheduleOrder is the order one tick visits the journal's items in
-// (spec §3.2): the items that have already started, then the ones that have
-// not, each group in the queue's order. That order is the rank a person set,
-// and — for items carrying none — approval time and then id, exactly as the
-// queue is read, so the scheduler starts work in the order the person sees it.
-// An item with an effect in flight is left out of the order: it is reconciled
-// by the passes before this one, and it must not stop the items behind it from
-// advancing.
+// (spec §3.2, priority design D3): the better effective priority first, then the
+// items that have already started before the ones that have not, then the
+// queue's own order — the rank a person set and, for items carrying none,
+// approval time and id.
+//
+// It is the lane gate's comparator (factoryLaneBefore), so the order a pass
+// visits items in and the order the gate reads them can never disagree. An item
+// with an effect in flight is left out: it is reconciled by the passes before
+// this one, and it must not stop the items behind it from advancing.
 func factoryScheduleOrder(items []FactoryItem) []FactoryItem {
-	started := make([]FactoryItem, 0, len(items))
-	fresh := make([]FactoryItem, 0, len(items))
+	eff := factoryEffectivePriorities(items)
+	order := make([]FactoryItem, 0, len(items))
 	for _, i := range items {
 		if factoryEffectInFlight(i) {
 			continue
 		}
-		if len(i.Effects) > 0 {
-			started = append(started, i)
-			continue
-		}
-		fresh = append(fresh, i)
+		order = append(order, i)
 	}
-	byRank := func(group []FactoryItem) {
-		sort.SliceStable(group, func(a, b int) bool { return factoryRankLess(group[a], group[b]) })
-	}
-	byRank(started)
-	byRank(fresh)
-	return append(started, fresh...)
+	sort.SliceStable(order, func(a, b int) bool {
+		return factoryLaneBefore(order[a], order[b], eff)
+	})
+	return order
 }
 
 // factoryLanesNow is how many lanes this factory may run: the host setting
@@ -3673,9 +3669,23 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 		}
 		owned = append(owned, i)
 	}
-	sort.SliceStable(owned, func(a, b int) bool { return factoryRankLess(owned[a], owned[b]) })
+	// The queue is read in effective priority order, then by rank within each
+	// tier, from one derivation over the same snapshot the entries are built
+	// from (priority design D3). The entry carries the tier, the effective tier
+	// and the item that raised it, so a client renders what the scheduler used
+	// rather than re-deriving it.
+	eff := factoryEffectivePriorities(queue.items)
+	sort.SliceStable(owned, func(a, b int) bool { return factoryQueueBefore(owned[a], owned[b], eff) })
 	for _, i := range owned {
-		entry := FactoryQueueEntry{ItemID: i.ID, Rank: i.Rank, Lane: factoryHoldsLane(i)}
+		priority := eff[i.ID]
+		entry := FactoryQueueEntry{
+			ItemID:            i.ID,
+			Rank:              i.Rank,
+			Lane:              factoryHoldsLane(i),
+			Priority:          priority.Own,
+			EffectivePriority: priority.Effective,
+			InheritedFrom:     priority.InheritedFrom,
+		}
 		if entry.Lane {
 			status.Held++
 		}
@@ -5837,10 +5847,15 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		i.State = "queued"
 		i.ApprovedAt = now
 		if i.Rank == "" {
-			// A newly approved item joins the bottom of the queue: after the rank
-			// the queue already ends at, and above nothing. An item that carries a
-			// rank was already put there by a person, and keeps it.
-			i.Rank = factoryRankBetween(factoryLastRank(items), "")
+			// A newly approved item joins the bottom of its own priority tier:
+			// after the rank that tier already ends at, and above nothing. An
+			// urgent item approved now must not land below a low item's rank,
+			// where its tier would still show it first but its neighbours would
+			// be read from the wrong tier. An item that carries a rank was
+			// already put there by a person, and keeps it.
+			all := factoryItemsOf(items)
+			eff := factoryEffectivePriorities(all)
+			i.Rank = factoryRankBetweenUnique(factoryLastRankInTier(all, eff, factoryPriorityTier(i.Priority)), "", all)
 		}
 		if p != nil {
 			// An approval's attribution is journalled beside the approval it
@@ -5877,7 +5892,9 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		i.State = "stopping"
 	case "rank":
-		return factoryApplyRank(i, c, items)
+		return factoryApplyRank(i, c, items, p, now)
+	case "set_priority":
+		return factoryApplySetPriority(i, c, p, items, now)
 	case "set_edges":
 		return factoryApplySetEdges(i, c, view)
 	case "drop_need":

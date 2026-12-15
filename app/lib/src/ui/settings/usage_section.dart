@@ -56,10 +56,16 @@ class _SeriesChart extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('Cost by ${model.by}', style: e.small.tint(e.muted)),
+            Text(
+              'Cost by ${model.by == 'item' ? 'work item' : model.by}',
+              style: e.small.tint(e.muted),
+            ),
             const SizedBox(height: Space.s8),
             Chart(
               unit: 'usd',
+              // A day's series is as long as its window; any other grouping
+              // can have a bar per project or work item, so its tail folds.
+              limit: model.by == 'day' ? null : 8,
               bars: [
                 for (final (key, cost) in series)
                   ChartBar(label: key, value: cost),
@@ -109,7 +115,8 @@ class _UsageDetail extends StatelessWidget {
               for (final (value, label) in usageGroupings)
                 RowItem(
                   name: label,
-                  description: 'One series entry per $value',
+                  description:
+                      'One series entry per ${value == 'item' ? 'work item' : value}',
                   value: model.by == value ? 'Current' : null,
                   selected: model.by == value,
                   onTap: () => model.groupBy(value),

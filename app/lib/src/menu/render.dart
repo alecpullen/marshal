@@ -33,6 +33,24 @@ class RenderHost with TrayListener implements TrayHost {
   @override
   Future<void> notify(String message) async => log(message);
 
+  /// A click on the icon opens the menu. On macOS the plugin attaches the menu
+  /// to the status item only for the click that asks for it, so a menu set
+  /// with `setContextMenu` alone never opens; Linux's AppIndicator opens its
+  /// menu itself and has no pop-up to ask for, which is logged, not thrown.
+  @override
+  void onTrayIconMouseDown() => _popUp();
+
+  @override
+  void onTrayIconRightMouseDown() => _popUp();
+
+  Future<void> _popUp() async {
+    try {
+      await trayManager.popUpContextMenu();
+    } catch (error) {
+      log('popUpContextMenu: $error');
+    }
+  }
+
   /// The icon is set once: `assets/tray.png` is a black-on-transparent
   /// template image, so macOS themes it for the menu bar's current
   /// appearance and a Linux host draws the same alpha.

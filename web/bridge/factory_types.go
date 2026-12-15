@@ -121,6 +121,15 @@ type (
 	FactoryDiscardRequest = contract.FactoryDiscardRequest
 	// FactoryDiscardResult is contract.FactoryDiscardResult.
 	FactoryDiscardResult = contract.FactoryDiscardResult
+	// FactorySetPriorityItem is contract.FactorySetPriorityItem: one item a
+	// budgeted priority request moves, and the version the caller read it at.
+	FactorySetPriorityItem = contract.FactorySetPriorityItem
+	// FactorySetPriorityRequest is contract.FactorySetPriorityRequest:
+	// POST /api/factory/priority's body.
+	FactorySetPriorityRequest = contract.FactorySetPriorityRequest
+	// FactorySetPriorityResult is contract.FactorySetPriorityResult: the items
+	// it moved, in the request's order.
+	FactorySetPriorityResult = contract.FactorySetPriorityResult
 	// FactorySourcesRefreshRequest is contract.FactorySourcesRefreshRequest:
 	// what a refresh of a draft's recorded sources says, which is the request id
 	// and the version the caller read.

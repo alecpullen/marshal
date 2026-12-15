@@ -94,7 +94,8 @@ func withPromptRunner(t testing.TB, m Model, r service.Runner) Model {
 // stubSession wraps the adapter's session for tests that need a value only
 // events or a call produce: patch adjusts every Status read, onSendNow sees
 // each SendNow request before the adapter does, onRefreshSheet sees each
-// RefreshSheet request, onAddNote sees each Note before the adapter does, and
+// RefreshSheet request, onAddNote sees each Note before the adapter does,
+// onAcceptEnd answers an end acceptance without reaching the adapter, and
 // sheetPatch adjusts every Sheet read.
 type stubSession struct {
 	acpclient.Session
@@ -103,6 +104,7 @@ type stubSession struct {
 	onRefreshSheet func(acpwire.SheetRefresh)
 	onAddNote      func(acpwire.Note)
 	onDismissNote  func()
+	onAcceptEnd    func(acpwire.EndAcceptParams) (acpwire.EndDecision, error)
 	sheetPatch     func(*acpwire.SessionSheet)
 }
 
@@ -144,6 +146,17 @@ func (s *stubSession) DismissNotice(ctx context.Context) error {
 		s.onDismissNote()
 	}
 	return s.Session.DismissNotice(ctx)
+}
+
+// AcceptEnd lets a test refuse an end on purpose. A cancelled context is not a
+// way to do that: the call is already on the wire, and the adapter can answer it
+// before the caller notices, so the refusal is a race that a loaded machine
+// loses. This hook is the deterministic refusal.
+func (s *stubSession) AcceptEnd(ctx context.Context, params acpwire.EndAcceptParams) (acpwire.EndDecision, error) {
+	if s.onAcceptEnd != nil {
+		return s.onAcceptEnd(params)
+	}
+	return s.Session.AcceptEnd(ctx, params)
 }
 
 func (s *stubSession) Sheet(subagentID int64) acpwire.SessionSheet {

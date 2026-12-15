@@ -180,6 +180,9 @@ func factoryDryRunItem(key string, c FactoryCreate, sources map[string]string) F
 		Sources:      sources,
 		Needs:        c.Needs,
 		NotAlongside: c.NotAlongside,
+		// The resolved tier rather than the sparse stored one: a dry run says
+		// what the item would be, and "" is not a tier a client can render.
+		Priority: factoryPriorityTier(c.Priority),
 	}
 }
 

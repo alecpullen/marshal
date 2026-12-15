@@ -65,6 +65,21 @@ func factoryRepairRounds(i FactoryItem) int {
 	return n
 }
 
+// factoryRetryRoundsNeeded is how many rounds a retry of the item has to buy for
+// it to derive the step its stop interrupted. A round-stopping decision is only
+// cleared by a grant that extends the allowance after the newest finished round,
+// so the simulated grant is the difference between the repairs spent and the
+// repairs allowed, counting the one the retry runs — never the raw number of
+// rounds the journal holds, which merges, questions and resumes pad without
+// spending anything (design D1).
+func factoryRetryRoundsNeeded(i FactoryItem) int {
+	need := factoryRepairRounds(i) + 1 - factoryAllowance(i)
+	if need < 1 {
+		need = 1
+	}
+	return need
+}
+
 // factoryRoundOpensRepair reports whether the implement round the pass would
 // open is a new repair that spends one more of the approval's rounds. A turn
 // that runs in a round the journal already holds spends nothing more — the
@@ -491,10 +506,7 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 				// as the initial approval grant.
 				cleared.Grants = append(cleared.Grants, FactoryGrant{ID: "synthetic-initial"})
 			}
-			need := len(cleared.Rounds) + 1 - factoryAllowance(cleared)
-			if need < 1 {
-				need = 1
-			}
+			need := factoryRetryRoundsNeeded(cleared)
 			cleared.Grants = append(cleared.Grants, FactoryGrant{
 				ID:               "synthetic-retry",
 				AdditionalRounds: need,
@@ -777,7 +789,12 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		switch {
 		case sameRound:
 			// The round is already in the journal and this turn answers it, so
-			// there is nothing to open and nothing to append.
+			// there is nothing to open and nothing to append. What the round is
+			// for can still change: a turn that continues it after an answered
+			// question or an interruption is exactly the cause the round had not
+			// recorded when it opened, so its causes are re-derived and merged in
+			// (design D1, D2).
+			factoryRestampRoundCauses(i, len(i.Rounds)-1, len(i.Effects)-1)
 		case len(i.Rounds) > 0 && i.Rounds[len(i.Rounds)-1].Number == round && i.Rounds[len(i.Rounds)-1].ImplementEffectID == "":
 			// The round a new_pr choice started (factoryDeliveryRoundAwaited) is
 			// this implement's: it keeps the base and the start the choice
@@ -3219,7 +3236,7 @@ func (c *FactoryController) RequestRepair(itemID, requestID, reason string) (Fac
 		case "draft", "closed", "stopped", "discarded":
 			return fmt.Errorf("%w: item %s is %s", ErrFactoryConflict, dst.ID, dst.State)
 		}
-		if len(dst.Rounds) >= factoryAllowance(*dst) {
+		if factoryRepairRounds(*dst) >= factoryAllowance(*dst) {
 			dst.Grants = append(dst.Grants, FactoryGrant{
 				ID: requestID, Reason: reason, AdditionalRounds: 1, At: c.now(),
 			})

@@ -176,6 +176,13 @@ func factoryApplyDeliveryChoice(i *FactoryItem, c FactoryCommand, p *factoryPrin
 		if len(i.Approvals) > 0 {
 			revision = i.Approvals[len(i.Approvals)-1].Revision
 		}
+		// The round carries no causes (design D1). It is not one the factory
+		// derived from the journal: the person's own delivery choice opened it,
+		// and none of the vocabulary's seven names it — it is neither the first
+		// implementation nor a repair of anything, though the implement that
+		// takes it (factoryDeliveryRoundAwaited) runs it as an ordinary round.
+		// It therefore records nothing, which is how a round journalled before
+		// causes existed reads: it spends the allowance as rounds always did.
 		i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: revision, BaseSHA: target, StartedAt: now})
 		e := factoryNextBased(i, "spawn", "implementer", 0, target, now)
 		e.Worker = nil

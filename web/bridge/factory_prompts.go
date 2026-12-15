@@ -1420,17 +1420,19 @@ func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
 // D1, D4), in the order the contract lists them. A round may carry several: a
 // conflict found while a hand-back was in flight is both.
 //
-// A first round is the work itself, so it repairs nothing and its cause is
-// first. Every other round with no cause at all is one the derivation cannot
-// state; the controller raises a decision rather than sending it
-// (factoryRoundRepairsNothing), so it is a round no cause explains and it
+// A first round is the work itself, so its cause is first — and it is also the
+// round an item asks its first question in, and the round a restart or a
+// confirmed stop interrupts, so first is named beside whatever that round's own
+// turns go on to make it. Every other round with no cause at all is one the
+// derivation cannot state; the controller raises a decision rather than sending
+// it (factoryRoundRepairsNothing), so it is a round no cause explains and it
 // counts as rounds always did.
 func factoryRoundCauseNames(i FactoryItem, round, at int) []string {
-	if round <= 1 {
-		return []string{contract.FactoryRoundCauseFirst}
-	}
 	c := factoryRoundCausesOf(i, round, at)
 	var names []string
+	if round <= 1 {
+		names = append(names, contract.FactoryRoundCauseFirst)
+	}
 	if len(c.Checks) > 0 {
 		names = append(names, contract.FactoryRoundCauseCI)
 	}
@@ -1452,6 +1454,77 @@ func factoryRoundCauseNames(i FactoryItem, round, at int) []string {
 		names = append(names, contract.FactoryRoundCauseResume)
 	}
 	return names
+}
+
+// factoryRestampRoundCauses re-derives the causes of the round at position
+// roundAt and merges them into what the round already recorded, for a turn that
+// continues that round rather than opening one (design D1, D2). A continuing turn
+// is exactly the question the person answered and the implement a restart, a
+// recovery or a confirmed stop interrupted, and neither appends a round, so
+// without this the journal never records either cause — while what the round was
+// opened for stays true and is kept.
+func factoryRestampRoundCauses(i *FactoryItem, roundAt, at int) {
+	if i == nil || roundAt < 0 || roundAt >= len(i.Rounds) {
+		return
+	}
+	r := &i.Rounds[roundAt]
+	if _, continues := factoryRoundContinuesAt(*i, r.Number, at); !continues {
+		// Only a turn that continues the round re-opens what the round is for.
+		// A round that published keeps the reason it recorded: a pre-push repair
+		// or a retried turn answers evidence that round already holds, and
+		// re-deriving it would charge the round for the round before it.
+		return
+	}
+	merged := append([]string(nil), r.Causes...)
+	for _, name := range factoryRoundCauseNames(*i, r.Number, at) {
+		if factoryCauseNamed(merged, name) {
+			continue
+		}
+		merged = append(merged, name)
+	}
+	r.Causes = factoryCausesInOrder(merged)
+}
+
+// factoryCauseNamed reports whether a round's recorded causes name cause.
+func factoryCauseNamed(causes []string, cause string) bool {
+	for _, c := range causes {
+		if c == cause {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryCausesInOrder sorts a round's causes into the order the contract lists
+// them, so the journal's record does not depend on the order the causes were
+// discovered in. A name not in the vocabulary is kept, after the known ones, so
+// a cause from a newer journal survives an older binary's rewrite.
+func factoryCausesInOrder(causes []string) []string {
+	if len(causes) < 2 {
+		return causes
+	}
+	order := map[string]int{
+		contract.FactoryRoundCauseFirst:        0,
+		contract.FactoryRoundCauseCI:           1,
+		contract.FactoryRoundCauseReview:       2,
+		contract.FactoryRoundCauseContinuation: 3,
+		contract.FactoryRoundCauseConflict:     4,
+		contract.FactoryRoundCauseQuestion:     5,
+		contract.FactoryRoundCauseResume:       6,
+	}
+	rank := func(name string) int {
+		if n, ok := order[name]; ok {
+			return n
+		}
+		return len(order)
+	}
+	out := append([]string(nil), causes...)
+	for n := 1; n < len(out); n++ {
+		for m := n; m > 0 && rank(out[m]) < rank(out[m-1]); m-- {
+			out[m], out[m-1] = out[m-1], out[m]
+		}
+	}
+	return out
 }
 
 // factoryRoundTurn is the newest implement turn journalled in round r other than
@@ -1548,7 +1621,7 @@ func factoryRoundFreeResumes(i FactoryItem, r FactoryRound) int {
 	return turns
 }
 
-// factoryRoundContinues reports whether the round a derivation at position at
+// factoryRoundContinuesAt reports whether the round a derivation at position at
 // continues the round the journal already holds, and which round that is: the
 // round published nothing, and its newest implement turn other than the effect
 // at that position ended in a question the person has answered or with no report

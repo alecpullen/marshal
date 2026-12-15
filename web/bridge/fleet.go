@@ -163,6 +163,18 @@ type Fleet struct {
 	// (bridge.SourceBuild's rule).
 	buildVersion string
 
+	// agentTransport is how a host agent and a project child are run: "socket"
+	// (the default, and what an empty value means) serves ACP on a unix socket
+	// of its own so the agent outlives the daemon; "pipe" keeps the stdio pipes
+	// of before (fast restart, R1 decision 9). Containerized agents ignore it.
+	// It is set before the first child is built and read only from there.
+	agentTransport string
+
+	// closeDetaches marks this fleet's close as a re-exec or an activation
+	// rather than a stop: agents and project children that can outlive this
+	// process are detached instead of ended (fast restart, R1 decision 6).
+	closeDetaches atomic.Bool
+
 	// runner executes container-runtime commands for derived-image builds.
 	// Nil means the real runner (exec.Command); tests inject a fake so the
 	// derive path is exercisable without a daemon.
@@ -215,6 +227,12 @@ type Fleet struct {
 	// worktree prep). Nil when git was not found at startup; local-path
 	// spawns still work, git-sourced spawns fail with a clear error.
 	git *gitRunner
+	// unpushedMu guards unpushed, the commit count each worker checkout was
+	// last counted at. A status read is made for every item on every poll and
+	// the count is a git walk, so it is kept keyed on the two heads it was
+	// taken between (fast statuses spec D3).
+	unpushedMu sync.Mutex
+	unpushed   map[string]factoryUnpushed
 	// creds resolves credential references for registered repos.
 	creds *CredentialStore
 	// secrets holds secret values. Never nil after NewFleet: the
@@ -663,6 +681,12 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		f.git = g
 	}
 	f.netlog = NewNetLog(stateDir)
+	// The records and sockets of agents that died with the process image that
+	// ran them are removed once, here: a key this image never opens would
+	// otherwise keep its record for good, and spec R1 promises the sweep
+	// (fast restart, R1). An agent that is still running keeps its record,
+	// because the new image reattaches to it when it opens that key.
+	sweepAgentRecords(stateDir)
 	f.blockedSeen = make(map[string]time.Time)
 	f.blockedPending = make(map[string]networkBlockDelta)
 	f.spawnClaimLocks = make(map[string]*sync.Mutex)
@@ -678,6 +702,11 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		// a host process.
 		if a.Workspace == nil {
 			child := &Child{MarshalBin: marshalBin}
+			// A host agent is socket-served unless the fleet is set to pipes
+			// (fast restart, R1): its control channel is a socket of its own
+			// under the state directory, so a re-executed daemon reattaches to
+			// the process instead of starting a new one.
+			child.Socket = f.socketOptions(a.ID)
 			// The own child serves viewers on a socket of its own, beside
 			// the project children's (decision 1). The directory is created
 			// before anything listens on it, as buildProjectChild does. A
@@ -4840,6 +4869,10 @@ func (d *fleetDrain) thaw(ctx context.Context, owner string, child *Child) {
 }
 
 func (f *Fleet) Close() {
+	// A re-exec or an activation leaves the agents running for the next image
+	// to reattach to; any other exit ends them, as it always has (fast
+	// restart, R1 decision 6).
+	detach := f.closeDetaches.Load()
 	f.closeOnce.Do(func() { close(f.done) })
 	// Start-up recovery is stopped first, and waited for a bounded time: an
 	// attempt in flight may still be starting a runtime, and it must not be
@@ -4848,7 +4881,7 @@ func (f *Fleet) Close() {
 	f.stopRecovery()
 	f.closeAllTerminals()
 	f.stopControl()
-	f.stopProjectChildren()
+	f.stopProjectChildren(detach)
 	f.stopEgress()
 	f.mu.Lock()
 	rts := make([]*agentRuntime, 0, len(f.runtimes))
@@ -4872,12 +4905,16 @@ func (f *Fleet) Close() {
 		_ = backlog.Close()
 	}
 
-	// The bridge is going away; the agents are not. Detaching leaves
-	// each container running under its name, so Open reattaches to it
-	// on the next start instead of spawning a duplicate.
+	// The bridge is going away. On a re-exec or an activation the agents are
+	// not: detaching leaves each container running under its name and each
+	// socket-served agent serving its own socket, so Open reattaches to it on
+	// the next start instead of spawning a duplicate. On a plain stop a
+	// socket-served agent is stopped rather than detached — a daemon that is
+	// stopping must not leave agents behind — while a container keeps the
+	// behaviour it always had (fast restart, R1 decision 6).
 	//
 	// An agent on a project's child is skipped: stopProjectChildren has
-	// already stopped that child, and it holds no work of the agent's to
+	// already dealt with that child, and it holds no work of the agent's to
 	// reattach to (P4 D10).
 	var wg sync.WaitGroup
 	for _, rt := range rts {
@@ -4885,7 +4922,24 @@ func (f *Fleet) Close() {
 			continue
 		}
 		wg.Add(1)
-		go func(rt *agentRuntime) { defer wg.Done(); rt.child.Detach() }(rt)
+		go func(rt *agentRuntime) {
+			defer wg.Done()
+			if !detach && rt.child.socketServed() {
+				rt.child.Stop()
+				return
+			}
+			rt.child.Detach()
+		}(rt)
 	}
 	wg.Wait()
 }
+
+// SetCloseDetaches marks this fleet's close as a re-exec or an activation: the
+// agents and project children that can outlive this process are detached
+// instead of stopped, so the next daemon image reattaches to them (fast restart,
+// R1 decision 6).
+//
+// It is set by the daemon when it decides to replace its process image, and
+// nowhere else: a signal, a plain stop and a failed listener all take the
+// stop path, which is what makes a stop still end the agents.
+func (f *Fleet) SetCloseDetaches(detach bool) { f.closeDetaches.Store(detach) }

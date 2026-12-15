@@ -121,12 +121,22 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
 
 AGENT = "__AGENT__"
 LOG = os.environ.get("E2E_GATE_LOG", "")
+
+# The identity token the daemon started this process with. It is read and
+# removed before the scripted agent is spawned, so the child never inherits the
+# secret a reattach is checked against (cmd/marshal does the same).
+_token = ""
+# The streams main() was started with, so one connection can borrow them and
+# give them back afterwards.
+_stdin = sys.stdin
+_stdout = sys.stdout
 
 _lock = threading.Lock()
 _drain = ""
@@ -146,9 +156,45 @@ def _log(line: dict) -> None:
         return
 
 
+class _Discard:
+    """Where frames go while no client is connected."""
+
+    def write(self, _text):
+        return 0
+
+    def flush(self):
+        return
+
+
+_DISCARD = _Discard()
+
+
+def _set_streams(reader, writer) -> None:
+    """Point this process's ACP streams at one client.
+
+    Everything below reads `sys.stdin` and writes `sys.stdout`, because the pipe
+    shape is what this gate served first. Under `--listen` the one live control
+    connection is what those mean, so it is swapped in for the length of the
+    connection and given back when the client goes away.
+    """
+    sys.stdin = reader
+    sys.stdout = _DISCARD if writer is None else writer
+
+
+def _emit(line: str) -> None:
+    """Write one frame to the live client, if a client is connected."""
+    try:
+        sys.stdout.write(line + "\\n")
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        # The client hung up between the frame arriving and this write. There
+        # is nowhere for it to go; the next connection asks for the state it
+        # needs (session/stack), so nothing that matters is lost.
+        return
+
+
 def _out(frame: dict) -> None:
-    sys.stdout.write(json.dumps(frame) + "\\n")
-    sys.stdout.flush()
+    _emit(json.dumps(frame))
 
 
 def _gate() -> dict:
@@ -261,8 +307,7 @@ def _relay(proc) -> None:
         try:
             frame = json.loads(line)
         except json.JSONDecodeError:
-            sys.stdout.write(line + "\\n")
-            sys.stdout.flush()
+            _emit(line)
             continue
         if "method" not in frame and "id" in frame:
             # The gate's new state is computed under the lock and the log line
@@ -278,19 +323,50 @@ def _relay(proc) -> None:
                     state = _gate_locked()
             if finished:
                 _log({"method": "turn_finished", "id": frame["id"], "state": state})
-        sys.stdout.write(line + "\\n")
-        sys.stdout.flush()
+        _emit(line)
 
 
-def main() -> int:
-    proc = subprocess.Popen(
-        [sys.executable, AGENT] + sys.argv[1:],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-    )
-    threading.Thread(target=_pump, args=(proc,), daemon=True).start()
+def _parse_args(argv: list[str]):
+    """Split the invocation into the gate's own flags and the child's.
+
+    The bridge starts a project child as `acp --viewers unix://<sock>
+    --listen unix://<sock> --orphan-after 10m` (web/bridge/socket.go). This
+    process serves the control socket itself — it is the process the daemon
+    dialled, so it is the process a reattach handshake must reach — so
+    `--listen` and `--orphan-after` are taken here, and every other argument
+    goes to the scripted agent unchanged.
+    """
+    listen = ""
+    child: list[str] = []
+    i = 0
+    while i < len(argv):
+        name, sep, inline = argv[i].partition("=")
+        if sep:
+            value, step = inline, 1
+        elif i + 1 < len(argv) and not argv[i + 1].startswith("--"):
+            value, step = argv[i + 1], 2
+        else:
+            value, step = "", 1
+        if name in ("--listen", "--orphan-after"):
+            if name == "--listen":
+                listen = value
+        else:
+            child.append(argv[i])
+            if step == 2:
+                child.append(value)
+        i += step
+    return listen, child
+
+
+def _unix_path(address: str) -> str:
+    """The path in a `unix://` address, or "" when it names none."""
+    if address.startswith("unix://"):
+        return address[len("unix://") :]
+    return address
+
+
+def _serve(proc) -> None:
+    """Answer one client until it hangs up."""
     global _epoch
     for line in sys.stdin:
         line = line.strip()
@@ -301,6 +377,14 @@ def main() -> int:
         except json.JSONDecodeError:
             continue
         method = frame.get("method", "")
+        if method == "agent/identity":
+            # The reattach handshake (web/bridge/socket.go, askAgentIdentity).
+            # This process holds the socket and the token, so it answers: a
+            # daemon that re-executed reconnects here rather than starting a
+            # second gate on the same path.
+            if "id" in frame:
+                _out({"jsonrpc": "2.0", "id": frame["id"], "result": {"token": _token, "pid": os.getpid()}})
+            continue
         if method in ("daemon/drain_install", "daemon/drain_state", "daemon/drain_thaw"):
             params = frame.get("params") or {}
             if method == "daemon/drain_install":
@@ -330,6 +414,66 @@ def main() -> int:
                 _epoch += 1
         proc.stdin.write(line + "\\n")
         proc.stdin.flush()
+
+
+def _serve_unix(path: str, proc) -> int:
+    """Serve ACP on `path`, one connection at a time.
+
+    `internal/acp.ListenAndServe` serves the same way: a hang-up ends one
+    connection, not the sessions it opened. That is what lets this child
+    survive a daemon re-exec — the new daemon dials the socket again instead of
+    the fixture starting a second gate.
+    """
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(path)
+    listener.listen(8)
+    try:
+        while True:
+            conn, _ = listener.accept()
+            try:
+                stream = conn.makefile("rw", encoding="utf-8", newline="\\n")
+                _set_streams(stream, stream)
+                try:
+                    _serve(proc)
+                finally:
+                    _set_streams(_stdin, None)
+                    stream.close()
+            except OSError:
+                # A client that went between accept and read: one connection
+                # ended, never a reason to stop listening.
+                continue
+            finally:
+                conn.close()
+    finally:
+        listener.close()
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv if argv is None else argv)
+    global _token
+    _token = os.environ.pop("MARSHAL_AGENT_TOKEN", "")
+    listen, child_args = _parse_args(argv[1:])
+    proc = subprocess.Popen(
+        [sys.executable, AGENT] + child_args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    threading.Thread(target=_pump, args=(proc,), daemon=True).start()
+    path = _unix_path(listen)
+    if path:
+        return _serve_unix(path, proc)
+    _set_streams(_stdin, _stdout)
+    _serve(proc)
     try:
         proc.stdin.close()
     except OSError:
@@ -698,6 +842,7 @@ class RemoteOperatorFixture:
         self._stage_studio(self.worker, studio)
         self._stage_studio(self.home, studio)
         self._write_launchers(marshal)
+        self._require_socket_served()
         self.marshal = marshal
         # The worker's children are the gate-serving child, so a drain asked of
         # it is answered by the process that is really running the work.
@@ -955,6 +1100,87 @@ class RemoteOperatorFixture:
             0o700,
         )
         self.gate_marshal = gate
+
+    def _require_socket_served(self) -> None:
+        """Prove each stand-in child answers `--listen`, before anything uses it.
+
+        Since fast restart R1 the daemon starts every host agent and project
+        child on a control socket (`acp --listen unix://<sock>`,
+        web/bridge/socket.go), so a stand-in that speaks only stdio leaves that
+        socket unbound. The daemon then waits out its 30-second dial timeout
+        inside whichever request asked for an agent, and every later check
+        reads "the worker is down" — which is how this last failed in CI, from a
+        bare `timed out` with no stderr. Probing here makes the defect name
+        itself instead.
+        """
+        for name, wrapper in (
+            ("marshal-fixture", self.fixture_marshal),
+            ("marshal-gate", self.gate_marshal),
+        ):
+            path = os.path.join(self.bin, f"probe-{name}.sock")
+            token = f"probe-{name}"
+            env = {k: v for k, v in os.environ.items() if not k.startswith("E2E_AGENT_")}
+            env["MARSHAL_AGENT_TOKEN"] = token
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            proc = subprocess.Popen(
+                [wrapper, "acp", "--listen", "unix://" + path, "--orphan-after", "1m"],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                _wait_until(
+                    lambda: os.path.exists(path) or proc.poll() is not None,
+                    f"`{name} acp --listen unix://…` to bind a control socket",
+                    timeout=15.0,
+                )
+                if not os.path.exists(path):
+                    detail = ""
+                    if proc.returncode is not None and proc.stderr is not None:
+                        detail = (proc.stderr.read() or "").strip()[-400:]
+                    raise FixtureBroken(
+                        f"the fixture's `{name}` exited (status {proc.returncode}) without "
+                        "binding the control socket it was given; a child must serve "
+                        "`acp --listen unix://…`, or every agent spawn waits out the "
+                        "bridge's dial timeout" + (f": {detail}" if detail else "")
+                    )
+                got = self._ask_identity(path)
+                if got != token:
+                    raise FixtureBroken(
+                        f"the fixture's `{name}` answered agent/identity with {got!r}, not "
+                        "the token it was started with; a daemon that re-executed could not "
+                        "reattach to it"
+                    )
+            finally:
+                self._kill_group(proc)
+                try:
+                    proc.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+
+    @staticmethod
+    def _ask_identity(path: str) -> str:
+        """Ask a probe child `agent/identity` and return the token it answers."""
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(10.0)
+            conn.connect(path)
+            conn.sendall(b'{"jsonrpc":"2.0","id":1,"method":"agent/identity"}\n')
+            with conn.makefile("r", encoding="utf-8") as reader:
+                line = reader.readline()
+        try:
+            return (json.loads(line).get("result") or {}).get("token", "")
+        except (json.JSONDecodeError, AttributeError):
+            return ""
 
     def _write_remote_marshal(self) -> None:
         """The remote `marshal daemon status --json` the tunnel asks for.

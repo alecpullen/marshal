@@ -46,6 +46,11 @@ var factoryTimelineDecisionKinds = map[string]bool{
 	"retarget_unavailable": true,
 	"repeated_failure":     true,
 	"delivery_decision":    true,
+	// A pre-push check that failed three times in a row on one round, and one
+	// that could not run at all, are both questions only a person answers: the
+	// implementer is never asked to fix the host (design C4, C5).
+	"prepush_failed":      true,
+	"prepush_unavailable": true,
 }
 
 // factoryTimelineStepKinds is what each step the controller journals counts as.

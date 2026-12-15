@@ -27,4 +27,4 @@
 │                                                          ││                                      │
 │                                                          ││                                      │
 ╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
-local ●  j/k file J/K scroll 1/3 tab n spawn  ⏎ open                                    ?help q quit
+local ●  j/k file J/K scroll 1/3 tab n spawn  F floor  ⏎ open                           ?help q quit

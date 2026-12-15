@@ -2,9 +2,9 @@
 
 **Factory key** `verification-1`
 
-**Needs** Rounds that count 2, item `d35bd9ffe13c25361cabe939f8dce42a` when outstanding. Use the handoff rules in references.md for CI speed plans 3 and 4.
+**Needs** None. Start from a base that contains the merged CI speed implementations listed in references.md.
 
-**Goal** Implement the existing pre-push proposal using approved check profiles and a safe agent-side runner (D1–D2).
+**Goal** Extend the shipped pre-push checks with approved profiles and a safe agent-side runner (D1–D2).
 
 **Architecture** Use a driver-only ACP operation and one controller boundary before publication. Keep same-round repair and existing CI gates.
 
@@ -33,7 +33,7 @@ Use the current execution base and the existing Factory lifecycle. Keep web/ sta
 
 ## Task 2: Run the check from an immutable candidate
 
-**Files** Add internal/verification/{runner,runner_test}.go, internal/acpwire/verification.go, internal/acp/verification.go and update internal/acp/host.go. Add scripts/ci/prepush.sh if the CI speed equivalent is absent.
+**Files** Add internal/verification/{runner,runner_test}.go, internal/acpwire/verification.go, internal/acp/verification.go and update internal/acp/host.go. Extend the existing scripts/ci/prepush.sh and scripts/ci/prepush_test.sh only where needed for typed results.
 
 - [ ] Add failing coverage. TestVerificationRunner covers viewer and mismatched session refusal, missing sandbox capability, exact committed candidate and base, cancellation, log limits, dirty original worktree, local fixture, and test versus setup failure.
 - [ ] Run `scripts/test.sh quick ./internal/verification ./internal/acp -run TestVerificationRunner` and confirm the test reaches the missing behaviour.
@@ -42,13 +42,13 @@ Use the current execution base and the existing Factory lifecycle. Keep web/ sta
 
 ## Task 3: Wire the same-round pre-publish retry
 
-**Files** Extend web/bridge/{factory_controller.go,factory_effects.go,factory_recovery.go,factory_prompts.go,factory_timeline.go,contract/factory.go} and add factory_prepublish_test.go.
+**Files** Extend web/bridge/{factory_prepush.go,factory_controller.go,factory_effects.go,factory_recovery.go,factory_prompts.go,factory_timeline.go,contract/factory.go} and add factory_prepublish_test.go.
 
-- [ ] Add failing coverage. TestFactoryPrePublish covers pass, confirmed failure, same-round retry, maximum repeat, unavailable, timeout, pause, stale evidence, work before first push, prior pushed head, restart and another eligible item progressing during a slow check.
+- [ ] Add failing coverage. TestFactoryPrePublish covers pass, confirmed failure, same-round retry, maximum repeat, unavailable, timeout, pause, stale evidence, first publish, update rollback, prior pushed head, restart and another eligible item progressing during a slow check.
 - [ ] Run `scripts/test.sh quick ./web/bridge -run TestFactoryPrePublish` and confirm the test reaches the missing behaviour.
-- [ ] Implement the pre-push effect or seam already used by CI speed 4 if present. Record check intent and result separately from publish. Carry compact failure evidence into the implementer prompt using common same-round and repeated-failure machinery from round causes. Hold the push until the check is terminal. Bind the next push to the checked candidate, and never substitute the local candidate for the remote lease. Expose stage timing using the existing timeline.
+- [ ] Use factoryRunPrePushForPush and its existing publish and update call sites. Add a profile-specific executor and typed evidence to the existing pre-push record while keeping legacy command configs intact. Journal check intent and outcome before the push can proceed, using the existing effect recovery model. Carry compact failure evidence via the existing same-round retry and repeat cap. Hold the push until the check passes. Bind the next push to the checked candidate, and never substitute the local candidate for the remote lease. Expose stage timing using the existing timeline.
 - [ ] Repeat the focused test and commit the completed task.
 
 ## Acceptance
 
-Run `scripts/test.sh quick ./internal/verification ./internal/acp ./web/bridge/...`. Prove an initial candidate can fail, be repaired without spending a new round, pass and publish exactly once, with normal CI and review. Document the existing CI speed plan chosen for this change and the unsupported workspace behaviour.
+Run `scripts/test.sh quick ./internal/verification ./internal/acp ./web/bridge/...`. Prove an initial candidate can fail, be repaired without spending a new round, pass and publish exactly once, with normal CI and review. Document the existing hooks extended by this change and how unsupported workspaces surface a decision. Add a compatibility test proving legacy configured commands keep their existing behavior.

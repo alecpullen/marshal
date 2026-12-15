@@ -21,6 +21,7 @@ import 'src/menu/model.dart'
 import 'src/model/access_model.dart';
 import 'src/model/agents_model.dart';
 import 'src/model/agent_registry_model.dart';
+import 'src/model/audit_log_model.dart';
 import 'src/model/backlog_model.dart';
 import 'src/model/bots_model.dart';
 import 'src/model/child_thread_model.dart';
@@ -91,6 +92,7 @@ import 'src/ui/library/sessions_tab.dart';
 import 'src/ui/library/skills_tab.dart';
 import 'src/ui/settings/access_section.dart';
 import 'src/ui/settings/agents_section.dart';
+import 'src/ui/settings/audit_section.dart';
 import 'src/ui/settings/connections_section.dart';
 import 'src/ui/settings/environment_designer.dart';
 import 'src/ui/settings/environments_section.dart';
@@ -216,6 +218,9 @@ Future<void> main() async {
   final sections = _Sections(
     hosts: hosts,
     store: store,
+    // The work items, so an audit record names an item by its title rather
+    // than by its id (who-did-what plan 3, task 2).
+    factory: factory,
     preferences: preferences,
     signals: signals,
     urlHosts: urlHosts,
@@ -1045,6 +1050,7 @@ class _Sections {
   _Sections({
     required this.hosts,
     required this.store,
+    required this.factory,
     required this.preferences,
     required this.signals,
     required this.urlHosts,
@@ -1071,7 +1077,9 @@ class _Sections {
     _settings = PerHost<_Settings>(
       (host) => _Settings(
         _clientFor(host)!,
+        host: host,
         store: store,
+        factoryStore: factory,
         preferences: preferences,
         registry: hosts,
         urlHosts: urlHosts,
@@ -1092,6 +1100,11 @@ class _Sections {
 
   final HostRegistry hosts;
   final FleetStore store;
+
+  /// The work items, so the Audit section names one by its title rather than
+  /// by its id (who-did-what plan 3, task 2).
+  final FactoryStore factory;
+
   final GeneralPreferences preferences;
 
   /// The hosts this device reaches at an address of their own, kept in its
@@ -1385,6 +1398,21 @@ class _Sections {
             AccessSection(model: models.access, state: state),
         SettingsSectionKind.factory: (state) =>
             FactorySection(model: models.factory, state: state),
+        SettingsSectionKind.audit: (state) => AuditSection(
+          model: models.audit,
+          state: state,
+          // A record names the item, session or project it changed; opening
+          // one is the same leave any place asks (who-did-what D5). A build
+          // with no way out draws the record as a fact.
+          onOpenItem: (id) => _open?.call(
+            Place(PlaceKind.thread, host: host, id: id),
+          ),
+          onOpenSession: (id) => _open?.call(
+            Place(PlaceKind.thread, host: host, id: id),
+          ),
+          onOpenProject: (root) =>
+              _open?.call(Place.conversation(host: host, id: root)),
+        ),
         SettingsSectionKind.general: (state) =>
             GeneralSection(model: models.general, state: state),
       },
@@ -1483,7 +1511,9 @@ class _Library {
 class _Settings {
   _Settings(
     BridgeClient client, {
+    required this.host,
     required this.store,
+    required FactoryStore factoryStore,
     required this.preferences,
     required HostRegistry registry,
     required UrlHosts urlHosts,
@@ -1505,6 +1535,14 @@ class _Settings {
        notifications = NotificationsModel(client),
        access = AccessModel(client, viaWebListener: kIsWeb),
        agents = AgentsModel(client),
+       audit = AuditLogModel(
+         client,
+         titles: _SettingsTitles(
+           host: host,
+           store: store,
+           factory: factoryStore,
+         ),
+       ),
        factory = FactorySettingsModel(client),
        general = GeneralModel(
          preferences: preferences,
@@ -1532,6 +1570,7 @@ class _Settings {
       notifications,
       access,
       agents,
+      audit,
       general,
     ]) {
       unawaited(model.load());
@@ -1553,6 +1592,13 @@ class _Settings {
   final NotificationsModel notifications;
   final AccessModel access;
   final AgentsModel agents;
+
+  /// What changed on this host, newest first (who-did-what D5, plan 3).
+  final AuditLogModel audit;
+
+  /// The host these models answer for, so a record's ids are looked up where
+  /// they live: this host's items, sessions and projects.
+  final String host;
 
   /// The ACP registry this host installs from, built beside the section that
   /// browses it (plan 3 Task 9).
@@ -1580,6 +1626,7 @@ class _Settings {
       notifications,
       access,
       agents,
+      audit,
       general,
     ]) {
       model.dispose();
@@ -1587,6 +1634,45 @@ class _Settings {
     agentRegistry.dispose();
     factory.dispose();
   }
+}
+
+/// What the Studio already holds about the things an audit record names, on
+/// one host: an item's title, a session's, a project's.
+///
+/// It reads the stores the window already polls rather than fetching
+/// anything: a record is written by the daemon and outlives the screen that
+/// reads it, so the row names what is loaded and falls back to a short id for
+/// everything else (who-did-what plan 3, task 1).
+class _SettingsTitles implements AuditTitles {
+  _SettingsTitles({
+    required this.host,
+    required this.store,
+    required this.factory,
+  });
+
+  final String host;
+  final FleetStore store;
+  final FactoryStore factory;
+
+  @override
+  String? item(String id) {
+    final held = factory.byId(host, id);
+    final title = held?.title.trim() ?? '';
+    return title.isEmpty ? null : title;
+  }
+
+  @override
+  String? session(String id) {
+    for (final hosted in store.sessions(host: host)) {
+      if (hosted.row.sessionID != id) continue;
+      final title = hosted.row.title?.trim() ?? '';
+      if (title.isNotEmpty) return title;
+    }
+    return null;
+  }
+
+  @override
+  String? project(String root) => null;
 }
 
 /// The composer's paperclip: the host's own file dialog, and the bytes of the

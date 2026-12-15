@@ -4,6 +4,7 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'age.dart';
+import 'fleet_store.dart' show describeFailure;
 import 'merge_order.dart' show shortItemID;
 import 'section_model.dart';
 
@@ -99,6 +100,10 @@ const auditWording = <String, AuditWording>{
   'POST /api/daemon/drain/withdraw': AuditWording('withdrew a drain'),
   'POST /api/daemon/recover': AuditWording('asked the daemon to recover'),
   'POST /api/prune': AuditWording('pruned the disk'),
+  // The MCP endpoint. A record here names the tool it called in `tool`, which
+  // the row reads as the thing the sentence ends with (D3): "the MCP client
+  // neararc called marshal_work_item".
+  'POST /mcp': AuditWording('called'),
   // Projects, sessions and agents.
   'POST /api/projects': AuditWording('added project', subject: AuditSubject.project),
   'DELETE /api/projects': AuditWording('removed project', subject: AuditSubject.project),
@@ -257,15 +262,27 @@ class AuditLogModel extends SectionModel<AuditRow> {
       _now = now ?? DateTime.now;
 
   /// A model already holding its records, for a test or the gallery.
+  ///
+  /// [person], [surface], [project] and [item] are the filters the records
+  /// were read under, so a fixture can show a list already narrowed the way
+  /// the section narrows one.
   AuditLogModel.fixture({
     List<AuditRecord> records = const [],
     String nextCursor = '',
     bool noLog = false,
     AuditTitles? titles,
     DateTime Function()? now,
+    String person = '',
+    String surface = '',
+    String project = '',
+    String item = '',
   }) : _client = null,
        _titles = titles ?? const ShortIds(),
        _now = now ?? DateTime.now {
+    _person = person;
+    _surface = surface;
+    _project = project;
+    _item = item;
     _records = records;
     _cursor = nextCursor;
     _noLog = noLog;
@@ -400,9 +417,9 @@ class AuditLogModel extends SectionModel<AuditRow> {
       _cursor = page?.nextCursor ?? '';
       replaceItems(_rows());
     } on BridgeFailure catch (failure) {
-      _moreError = failure.message;
+      _moreError = describeFailure(failure);
     } catch (error) {
-      _moreError = error.toString();
+      _moreError = describeFailure(error);
     } finally {
       _loadingMore = false;
       notifyListeners();
@@ -470,7 +487,10 @@ class AuditLogModel extends SectionModel<AuditRow> {
     final wording = auditWording[route];
     final word = _verb(record, wording);
     final (subject, subjectId) = _subject(record, wording);
-    final name = _nameOf(subject, subjectId);
+    // An MCP call names the tool it called rather than an id: its route is the
+    // endpoint, and the tool is the thing the record is about (D3).
+    final tool = record.tool?.trim() ?? '';
+    final name = tool.isNotEmpty ? tool : _nameOf(subject, subjectId);
     final refused = record.status >= 400;
     return AuditRow(
       id: '${record.ts}|$route',

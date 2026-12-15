@@ -546,9 +546,13 @@ class FloorList extends StatelessWidget {
 /// can be in: an empty floor and a floor whose read failed both still say what
 /// the factory is doing. It wraps rather than scrolling sideways at 390 (D10).
 class FloorHealthBar extends StatelessWidget {
-  const FloorHealthBar({super.key, required this.health});
+  const FloorHealthBar({super.key, required this.health, this.onOpenTimeline});
 
   final FloorHealthLine health;
+
+  /// Opens the Timeline view (D9's link). Null draws the link inert, as a
+  /// caller with no Timeline to show does.
+  final VoidCallback? onOpenTimeline;
 
   @override
   Widget build(BuildContext context) {
@@ -577,14 +581,9 @@ class FloorHealthBar extends StatelessWidget {
           'Lost in 12h ${_durationLabel(health.lostRecent)}',
           style: e.monoSmall.tint(e.warn),
         ),
-      // The way to the Timeline view, which plan 5 builds: the tab and this
-      // link are disabled together rather than promising a view that is not
-      // there.
-      Tip(
-        message: 'Coming in the next update',
-        onTapOwned: false,
-        child: Btn('Timeline →', onTap: null),
-      ),
+      // The way to the Timeline view (D8, D9): the lost time beside it is the
+      // sum this view reads, so the link goes where the number came from.
+      Btn('Timeline →', onTap: onOpenTimeline),
     ];
     return Wrap(
       spacing: Space.s12,

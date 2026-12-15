@@ -3534,6 +3534,35 @@ func typedApproval(mode string) func(PermissionRequest) PermissionDecision {
 	}
 }
 
+// TestAccessGrantAnnouncementCarriesVerify pins the report half of carrying
+// verify through the access commit: a grant made while the session holds verify
+// announces the verify it still holds, so a client following mode_changed does
+// not see the grant flap off on a system or editing grant.
+func TestAccessGrantAnnouncementCarriesVerify(t *testing.T) {
+	f := newAccessTurnFixture(t, config.Default(), []session.AccessIntent{
+		{System: true, Reason: "read outside the workspace"},
+	})
+	on := true
+	if _, err := f.state.ApplyInteraction(interaction.Patch{Verify: &on}); err != nil {
+		t.Fatalf("ApplyInteraction: %v", err)
+	}
+	f.client.decide = typedApproval("")
+
+	if err := f.awaitTurn(t, f.start()); err != nil {
+		t.Fatalf("PromptTurn: %v", err)
+	}
+	updates := f.modeChangedUpdates()
+	if len(updates) != 1 {
+		t.Fatalf("mode_changed updates = %#v, want exactly one commit", updates)
+	}
+	if got, ok := updates[0]["verify"].(bool); !ok || !got {
+		t.Fatalf("announced verify = %#v, want true: the grant is part of the tuple", updates[0]["verify"])
+	}
+	if got := f.state.AccessState(); !got.Verify {
+		t.Fatalf("committed access state = %+v, want verify preserved", got)
+	}
+}
+
 // The grant is applied before the tool can observe it, and only then is the
 // committed state announced.
 func assertAccessState(t *testing.T, got, want session.AccessState) {

@@ -1002,7 +1002,7 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 				ProjectID:   projectID,
 				Ask:         occurrenceFactoryWords(item),
 				Thread:      item.ID,
-				Destination: "/thread/" + url.PathEscape(occurrenceLocalHost) + "/" + url.PathEscape(item.ID),
+				Destination: factoryFloorLink(occurrenceLocalHost, item.ID),
 			})
 		}
 	}

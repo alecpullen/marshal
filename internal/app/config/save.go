@@ -401,6 +401,7 @@ func writeSections(file *configFile, cfg Config, def Config) {
 			PreviewListen:      strutil.Ptr(cfg.Daemon.PreviewListen),
 			PreviewURL:         strutil.Ptr(cfg.Daemon.PreviewURL),
 			ProjectsDir:        strutil.Ptr(cfg.Daemon.ProjectsDir),
+			AgentTransport:     strutil.Ptr(cfg.Daemon.AgentTransport),
 			StudioDrainControl: strutil.Ptr(cfg.Daemon.StudioDrainControl),
 		}
 	}

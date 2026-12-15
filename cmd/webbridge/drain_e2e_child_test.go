@@ -17,7 +17,7 @@ import (
 	"fmt"
 	"os"
 
-	"marshal/internal/acp"
+	"marshal/internal/acp/acpchildtest"
 	"marshal/internal/daemon"
 )
 
@@ -46,29 +46,20 @@ func init() {
 }
 
 // runE2EACPChild serves the marshal child roles: `acp --viewers unix://PATH`
-// for a project, and a bare `acp` for the bridge's control agent.
+// for a project, a bare `acp` for the bridge's control agent, and — since fast
+// restart R1 — `acp --listen unix://PATH` with or without a viewer socket, which
+// is how a host agent and a project child are run by default.
+//
+// The dispatch is acpchildtest's, the same one test/daemon and
+// test/factorysubagents use, so all three stand-ins for `marshal acp` accept one
+// argument shape.
 func runE2EACPChild(args []string) {
-	ctx := context.Background()
-	var err error
-	switch {
-	case len(args) == 0:
-		err = acp.Run(ctx, os.Stdin, os.Stdout, os.Stderr)
-	case len(args) == 2 && args[0] == "--viewers":
-		network, path, aerr := acp.ParseListenAddr(args[1])
-		if aerr != nil {
-			fmt.Fprintf(os.Stderr, "marshal acp: %v\n", aerr)
-			os.Exit(2)
-		}
-		if network != "unix" {
-			fmt.Fprintf(os.Stderr, "marshal acp: --viewers takes a unix socket, got %s://\n", network)
-			os.Exit(2)
-		}
-		err = acp.RunWithViewers(ctx, os.Stdin, os.Stdout, os.Stderr, path)
-	default:
-		fmt.Fprintf(os.Stderr, "marshal acp: unexpected arguments %q\n", args)
+	child, err := acpchildtest.Parse(append([]string{"acp"}, args...))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(2)
 	}
-	if err != nil {
+	if err := child.Serve(context.Background(), os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "marshal acp: %v\n", err)
 		os.Exit(1)
 	}

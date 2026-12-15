@@ -4,6 +4,12 @@ import 'dart:io';
 
 import 'transport.dart';
 
+// A native build reaches a daemon two ways: down the local daemon's unix
+// socket, and over HTTPS at an address a proxy publishes (native apps D1). The
+// second is a file of its own because it is a different way in — no socket, a
+// real host, a certificate — and both answer the one interface.
+export 'transport_https_io.dart' show httpsTransport;
+
 /// The local daemon's transport: every request goes down [socketPath], whatever
 /// host the base URL names (internal/daemon/client.go does the same).
 Transport unixTransport(String socketPath) => _UnixTransport(socketPath);

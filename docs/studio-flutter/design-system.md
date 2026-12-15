@@ -22,7 +22,7 @@ document disagree, this document wins; F0 brings the code into line.
    one-pixel border. A background fill appears only for selection, hover,
    code, a changed diff line, or `surface` and `card` elevation fills **only**
    through the kit's `Surface` component (`SurfaceLevel.surface` for structural
-   chrome and bays; `SurfaceLevel.card` for selectable cards and DAG nodes).
+   chrome; `SurfaceLevel.card` for selectable objects and DAG nodes).
    Never draw ad-hoc tinted headers or arbitrary fills in screens.
 3. **Colour means status.** Amber needs you, green passed, red failed, coral
    is the action. Nothing is coloured to decorate or to tell categories
@@ -42,8 +42,8 @@ other file contains a colour value.
 | Token | Dark | Light | Use |
 |---|---|---|---|
 | `bg` | `#0C0D10` | `#F7F4EE` | Ground canvas (DAG floor, app root) |
-| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: icon rail, telemetry bar, pipeline bays, inspector drawer, worker rack |
-| `card` | `#181B23` | `#FFFFFF` | Selectable objects: work-order cards, DAG nodes, rack slots |
+| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: icon rail, telemetry bar, worker rack, item panel |
+| `card` | `#181B23` | `#FFFFFF` | Selectable objects: list rows, DAG nodes, rack slots |
 | `border` | `#262B36` | `#DDD6CA` | Every 1px border and hairline |
 | `fg` | `#ECE9E4` | `#1E1B18` | Primary text and neutral data marks |
 | `muted` | `#9EA4B0` | `#5C544C` | Secondary text, labels, metadata |
@@ -235,8 +235,6 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
 | `Rail` | A 52px desktop vertical icon navigation rail | `RailItem` icons carry required tooltips, an active accent bar, an optional count badge, and a trailing footer slot |
 | `TelemetryBar` | A 48px Factory Floor header bar | Title, optional subtitle, host status chips, optional spend `Meter`, filter chip slot, and single primary action button |
-| `PipelineBay` | A numbered assembly-line station column | The Floor draws five (Plan, Implement, Checks, Review, Ready); the Checks station's cards say "N of M checks passed" (error tint when one failed) or "Waiting for checks to start". Ordinal, label, count, `SurfaceLevel.surface`, vertical stack of children, and empty placeholder |
-| `OrderCard` | A selectable work-order card | `SurfaceLevel.card`, accent selection border, code/project mono header, status `Dot`, title, `Segments` progress strip, and footer facts (the right-hand fact may take two lines, so a narrow station does not cut "2 of 5 checks passed") |
 | `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Cubic Bezier status conduits and clickable node cards; fits columns on wide/medium and stacks vertically on narrow with no horizontal scroll |
 | `WorkerRack` | The Factory Floor's workers, folded to one line | Closed it is a `Press` line: a chevron, the label ("Workers") and one summary of facts the caller wrote — "8 of 8 lanes busy · 1 needs you · 5 running · 31 parked" — with a dot beside the label only while a worker needs the person or has failed. Opened, it lists the running workers first, then the lanes as compact chips, then the parked group (see "The worker rack folds" in §10). A worker is a card: the status dot, the role, a word for any state but running, its age, then the item, what it is doing, one progress row for each thing counted (`RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero), the children line (`RackSlotData.childrenLine`, see §10), and one faint mono line for its host and model route. Wide, the cards are tiles up to `Layout.rackSlotMax`; below `Layout.narrow` the rack is a list, one full-width card for each worker, whose lines wrap, and every line that opens something meets the 44 target. The rack is controlled: `open`/`onToggle` and `parkedOpen`/`onToggleParked`, which the Floor keeps with its attention list's folding choices (`rack`, `rack:parked`; closed unless a person opens them). With no `onToggle` it is always open |
 | `TuiAttachBtn` | A standardized `Open in TUI` handoff button | Required tooltip naming the exact `marshal attach …` command |
@@ -517,6 +515,10 @@ that adds to the kit without changing this document, or that works around
 the kit inside a screen, is not merged.
 
 Token values change only here and in `tokens.dart`, together.
+
+The Floor's attention list replaced the assembly line (floor-attention D1), so
+`PipelineBay` and `OrderCard` left the kit: an item is now a row in a list, not
+a card in a station, and nothing draws either any more.
 
 ### `RankedList` (added for the factory queue)
 

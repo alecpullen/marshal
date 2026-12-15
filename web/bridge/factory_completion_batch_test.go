@@ -814,11 +814,17 @@ func TestCompletionBatchConcurrentConfirmation(t *testing.T) {
 	}
 
 	// An active run has to be decided, not assumed: a batch that does not say
-	// what happens to the turn it runs beside is refused.
+	// what happens to the turn it runs beside is refused. The run is active
+	// because a step that starts a turn is dispatched — an unparked worker
+	// between turns is not one (factory reliability, finding 3).
 	runStore, runItem := batchJournal(t, now, 12)
 	running, err := runStore.Update(runItem.ID, "running", runItem.Version, json.RawMessage(`{"running":true}`), func(dst *FactoryItem) error {
 		dst.State = "implementing"
 		dst.Workers = []FactoryWorker{{AgentID: "agent", SessionID: "session", Role: "implementer"}}
+		dst.Effects = append(dst.Effects, FactoryEffect{
+			ID: "implement-running", Kind: "implement", Status: "dispatched",
+			WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+		})
 		return nil
 	}, now)
 	if err != nil {

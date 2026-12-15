@@ -21,6 +21,13 @@ const pinToSideLabel = 'Pin to side';
 /// The same control, once the item is a panel: it returns the item to a modal.
 const popOutLabel = 'Pop out';
 
+/// The control that opens Marshal's conversation on this host about the item
+/// (factory-manager design D10). It is drawn only when the host serves Marshal's
+/// destination and the session reading the Floor may read the item's project,
+/// because otherwise the conversation could not answer; it opens Marshal with
+/// the item in the composer and sends nothing.
+const askMarshalLabel = 'Ask Marshal';
+
 /// The preference a browser keeps the pinned state under (D6).
 const floorPinnedPreference = 'floor.pinned';
 
@@ -122,6 +129,7 @@ class FloorItemView extends StatefulWidget {
     this.onOpenFullPage,
     this.onOpenItem,
     this.onSteerWorker,
+    this.onAskMarshal,
     this.attachCommand,
   });
 
@@ -194,7 +202,10 @@ class FloorItemView extends StatefulWidget {
   final Future<void> Function(RecoveryChoice choice)? onRetryWork;
   final Future<void> Function({bool stopped})? onReconcile;
   final Future<void> Function()? onComplete;
-  final Future<void> Function()? onMergeAndComplete;
+
+  /// Merges the reviewed pull request and completes the item, carrying the run
+  /// choice the person picked while the run is active.
+  final Future<void> Function(String runChoice)? onMergeAndComplete;
   final Future<void> Function()? onReopen;
   final VoidCallback? onProposeChange;
   final Future<void> Function(String needID)? onDropNeed;
@@ -216,6 +227,12 @@ class FloorItemView extends StatefulWidget {
 
   /// Opens another item in the same view: a need or a dependent (D5).
   final void Function(String host, String id)? onOpenItem;
+
+  /// Opens Marshal's conversation on this host about this item (factory-manager
+  /// design D10). Null hides the action: the host serves no Marshal destination,
+  /// or the session reading the Floor may not read the item's project, and a
+  /// conversation that could not answer is worse than no control.
+  final VoidCallback? onAskMarshal;
 
   final Future<void> Function(String sessionId, String text)? onSteerWorker;
 
@@ -456,26 +473,12 @@ class _FloorItemViewState extends State<FloorItemView> {
   /// What the item's worker is waiting on: who asks, then the inbox's own card
   /// for the request, so it is answered here as it is in the inbox.
   Widget _workerAskCard(model.Ask ask) {
-    final e = Ember.of(context);
-    return Column(
+    return WorkerAskCard(
       key: const ValueKey('floor-item-worker-ask'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: Space.s4),
-          child: Text(
-            '${roleWords(widget.workerAskRole.trim())} is waiting on you',
-            style: e.small.tint(e.muted),
-          ),
-        ),
-        const SizedBox(height: Space.s4),
-        AnswerableAsk(
-          ask: ask,
-          placement: AskPlacement.thread,
-          now: widget.now,
-          onAnswer: widget.onAnswerWorkerAsk,
-        ),
-      ],
+      role: widget.workerAskRole,
+      ask: ask,
+      now: widget.now,
+      onAnswer: widget.onAnswerWorkerAsk,
     );
   }
 
@@ -570,6 +573,17 @@ class _FloorItemViewState extends State<FloorItemView> {
             'Open full page',
             icon: Glyphs.chevron_right,
             onTap: widget.onOpenFullPage,
+          ),
+        ),
+      // Ask Marshal: the conversation, opened on this item (factory-manager
+      // design D10). It sends nothing by itself, so it is an ordinary action and
+      // not one of the ask's own.
+      if (widget.onAskMarshal != null)
+        sized(
+          Btn(
+            askMarshalLabel,
+            icon: Glyphs.text_bubble,
+            onTap: widget.onAskMarshal,
           ),
         ),
     ];

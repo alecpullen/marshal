@@ -1399,13 +1399,43 @@ type FactoryWorkerAsk struct {
 	Role string `json:"role,omitempty"`
 	// Kind is "approval" or "question".
 	Kind PendingKind `json:"kind"`
+	// SessionID is the session that issued the request. An answer must name it:
+	// a tool call's or a question's id is unique only within its session, so an
+	// answer sent by id alone can reach another agent's request.
+	SessionID string `json:"sessionId,omitempty"`
 	// RequestID is the toolCallId or questionId the answer is posted to.
 	RequestID string `json:"requestId"`
 	// Text is what is being asked, in the agent's own words, clipped to a line.
 	Text string `json:"text,omitempty"`
+	// Questions is what a question request asks, in the agent's order, so a
+	// card offers the options the agent framed rather than a free-text box for
+	// a choice it already named. Empty for an approval.
+	Questions []FactoryWorkerAskQuestion `json:"questions,omitempty"`
 	// Since is when the bridge first saw the request parked, or zero when it
 	// did not see it arrive.
 	Since time.Time `json:"since"`
+}
+
+// FactoryWorkerAskQuestion is one question of a worker's parked question
+// request, as the agent asked it.
+type FactoryWorkerAskQuestion struct {
+	// Text is what is asked.
+	Text string `json:"text"`
+	// Options are the answers offered, in the agent's order. Empty for a
+	// question asked in the agent's own words.
+	Options []FactoryWorkerAskOption `json:"options,omitempty"`
+	// Multi is true when the answer may name several options.
+	Multi bool `json:"multi,omitempty"`
+}
+
+// FactoryWorkerAskOption is one answer a question offers.
+type FactoryWorkerAskOption struct {
+	// Label is what a person reads.
+	Label string `json:"label"`
+	// Value is what the agent reads, and the label when the agent named none.
+	Value string `json:"value"`
+	// Description is what choosing it means, as the agent wrote it.
+	Description string `json:"description,omitempty"`
 }
 
 // FactoryRevisionAssessment is a planner's recorded judgement about one

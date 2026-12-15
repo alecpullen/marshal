@@ -139,6 +139,28 @@ class FactoryStore extends ChangeNotifier {
   // statuses could not be read keeps the ones it had while its items stay
   // readable.
   final _statuses = <String, Map<String, FactoryItemStatus>>{};
+
+  /// The last timeline each item served, by `host|id`. A failure keeps the
+  /// answer and records why beside it; [timelineIsStale] is true only when
+  /// there is an older answer left to show.
+  final _timelines = <String, FactoryTimeline>{};
+  final _timelineFailures = <String, String>{};
+
+  /// The ids a Timeline screen is showing on each host lifetime. Calling
+  /// [readTimelines] replaces this selection, so the ordinary item-list poll
+  /// refreshes only these rows and items held open by [open].
+  final _timelineShown = <Host, ({Set<String> ids, DateTime since})>{};
+
+  /// The fixed start of each open item's twelve-hour window. Recomputing this
+  /// from every poll would make every read a new range instead of an
+  /// incremental refresh.
+  final _openTimelineSince = <(Host, String), DateTime>{};
+  static const _openTimelineWindow = Duration(hours: 12);
+
+  /// One serial batch queue per host lifetime. Each batch starts at most four
+  /// requests at once, and a later poll cannot overlap the batch before it.
+  final _timelineReads = <Host, Future<void>>{};
+
   // How the factory's own machinery is doing, per host (legibility spec D8):
   // the scheduler, the forge's pause, the items that cannot be read, and any
   // new build waiting to load. It is read beside the statuses and kept the same
@@ -317,13 +339,39 @@ class FactoryStore extends ChangeNotifier {
   /// read by its id and added.
   void open(String host, String id) {
     final key = _key(host, id);
+    final first = !_open.containsKey(key);
     _open[key] = (_open[key] ?? 0) + 1;
+    if (first) {
+      final owner = _ownerOf(host);
+      if (owner != null) {
+        final since = _openTimelineSince.putIfAbsent((
+          owner,
+          id,
+        ), () => _now().subtract(_openTimelineWindow).toUtc());
+        // A Timeline view that also shows this item keeps its own window: the
+        // item's view clips its twelve hours out of whatever the read holds, so
+        // reading from the hold's start would evict the spans older than this
+        // instant from the axis behind the panel (D6, D8).
+        final shown = _timelineShown[owner];
+        final shownSince = shown != null && shown.ids.contains(id)
+            ? shown.since
+            : null;
+        unawaited(
+          _queueTimelines(owner, {
+            id: shownSince != null && shownSince.isBefore(since)
+                ? shownSince
+                : since,
+          }),
+        );
+      }
+    }
     unawaited(_readOpened(host, id));
   }
 
   /// Releases one hold taken by [open]. The row stays until the next list
   /// read, which replaces it with its summary or, for an item that has closed,
-  /// drops it.
+  /// drops it. Its timeline remains cached but is no longer polled unless a
+  /// Timeline screen still shows it.
   void close(String host, String id) {
     final key = _key(host, id);
     final held = _open[key] ?? 0;
@@ -334,6 +382,8 @@ class FactoryStore extends ChangeNotifier {
     _open.remove(key);
     _openProbed.remove(key);
     _detailFailure.remove(key);
+    final owner = _ownerOf(host);
+    if (owner != null) _openTimelineSince.remove((owner, id));
   }
 
   /// Reads an open item's whole record again, for a screen whose read failed.
@@ -375,6 +425,66 @@ class FactoryStore extends ChangeNotifier {
   /// (legibility spec D1): an older bridge, a host that has not answered yet, or
   /// a statuses read that failed while the item itself stayed readable.
   FactoryItemStatus? statusOf(String host, String id) => _statuses[host]?[id];
+
+  /// The item's last-read timeline, or null when none has been read.
+  FactoryTimeline? timelineOf(String host, String id) =>
+      _timelines[_key(host, id)];
+
+  /// Why [id]'s last timeline read failed, or null after a successful read.
+  /// This also distinguishes a first-read error from an unread timeline.
+  String? timelineFailure(String host, String id) =>
+      _timelineFailures[_key(host, id)];
+
+  /// Whether the timeline shown for [id] is an older answer whose refresh
+  /// failed. A failed first read is an error, not a stale timeline.
+  bool timelineIsStale(String host, String id) {
+    final key = _key(host, id);
+    return _timelines.containsKey(key) && _timelineFailures.containsKey(key);
+  }
+
+  /// Reads the timelines of [ids] on [host] for [since], at most four at a
+  /// time, keeping each until its next read. The call notifies once after the
+  /// whole batch, and individual failures leave any last good answer stale.
+  ///
+  /// The ids also become the host's shown Timeline selection: each ordinary
+  /// store poll refreshes that selection and open items, never every item.
+  /// Replacing the selection changes the rows polled; [hideTimelines] stops
+  /// the Timeline screen's reads without dropping what it already read.
+  Future<void> readTimelines(
+    String host,
+    Iterable<String> ids,
+    DateTime since,
+  ) async {
+    final owner = _ownerOf(host);
+    if (owner == null || _disposed) return;
+    final shown = ids.toSet();
+    final start = since.toUtc();
+    _timelineShown[owner] = (ids: shown, since: start);
+    await _queueTimelines(owner, {
+      for (final id in shown) id: _timelineSinceFor(owner, id, start),
+    });
+  }
+
+  /// Stops polling the selection a Timeline screen installed with
+  /// [readTimelines]. Cached timelines and any open item's reads remain.
+  void hideTimelines(String host) {
+    final owner = _ownerOf(host);
+    if (owner != null) _timelineShown.remove(owner);
+  }
+
+  /// Stops polling every Timeline selection, on every host lifetime: the view
+  /// closed, or it is changing range and about to install the rows the new one
+  /// shows. Hiding needs no list of hosts, so a host the new range leaves with
+  /// no rows at all cannot keep polling the selection the old range installed.
+  void hideAllTimelines() {
+    _timelineShown.clear();
+  }
+
+  DateTime _timelineSinceFor(Host owner, String id, DateTime since) {
+    final opened = _openTimelineSince[(owner, id)];
+    if (opened != null && opened.isBefore(since)) return opened;
+    return since;
+  }
 
   /// How [host]'s factory itself is doing, or null when its bridge said nothing
   /// (legibility spec D8): an older bridge, a host that has not answered yet, or
@@ -581,8 +691,12 @@ class FactoryStore extends ChangeNotifier {
       if (_disposed) return;
     }
     if (route != _FactoryRead.items) return;
-    // Progress and the recovery tick follow the list pass, not the whole
-    // refresh: a derived status still being read cannot defer either one.
+    // Timelines, progress and the recovery tick follow the list pass, not the
+    // whole refresh: a derived status still being read cannot defer them.
+    // Timeline reads are their own bounded batches and never hold the list.
+    for (final owner in owners) {
+      unawaited(_refreshShownTimelines(owner));
+    }
     unawaited(_readProgress(owners));
     if (_started) _schedule(hasActiveItems ? activePoll : idlePoll);
   }
@@ -872,6 +986,199 @@ class FactoryStore extends ChangeNotifier {
     } catch (_) {
       // Kept as it was: a health read that failed says nothing new.
     }
+  }
+
+  /// Reads only the rows a Timeline screen or an open item currently shows.
+  /// The selection's original window is retained rather than moved with now.
+  Future<void> _refreshShownTimelines(Host owner) {
+    if (!_isCurrentOwner(owner)) return Future<void>.value();
+    final requests = <String, DateTime>{};
+    final shown = _timelineShown[owner];
+    if (shown != null) {
+      for (final id in shown.ids) {
+        requests[id] = _timelineSinceFor(owner, id, shown.since);
+      }
+    }
+    for (final entry in _openTimelineSince.entries) {
+      if (!identical(entry.key.$1, owner)) continue;
+      final id = entry.key.$2;
+      // An item the Timeline view also shows keeps whichever window starts
+      // earlier. The open view clips its own twelve hours out of what the read
+      // holds (`floorTimelineTotals`), while the view's axis needs the whole
+      // range: taking the later window here would narrow a held 3 d timeline to
+      // twelve hours and evict the spans the axis is drawing (D6, D8).
+      final shownSince = requests[id];
+      if (shownSince != null && !entry.value.isBefore(shownSince)) continue;
+      requests[id] = entry.value;
+    }
+    return _queueTimelines(owner, requests);
+  }
+
+  /// Serializes one host's batches, each of which has four requests in flight
+  /// at most. A late answer is fenced by its Host object, not just its name.
+  Future<void> _queueTimelines(Host owner, Map<String, DateTime> requests) {
+    if (requests.isEmpty || !_isCurrentOwner(owner)) {
+      return Future<void>.value();
+    }
+    final previous = _timelineReads[owner];
+    late final Future<void> current;
+    current = (previous ?? Future<void>.value())
+        .then((_) => _readTimelineBatch(owner, requests))
+        .whenComplete(() {
+          if (identical(_timelineReads[owner], current)) {
+            _timelineReads.remove(owner);
+          }
+        });
+    _timelineReads[owner] = current;
+    return current;
+  }
+
+  Future<void> _readTimelineBatch(
+    Host owner,
+    Map<String, DateTime> requests,
+  ) async {
+    if (!_isCurrentOwner(owner)) return;
+    final entries = requests.entries.toList(growable: false);
+    for (var start = 0; start < entries.length; start += 4) {
+      final end = start + 4 < entries.length ? start + 4 : entries.length;
+      await Future.wait([
+        for (final entry in entries.sublist(start, end))
+          _readTimeline(owner, entry.key, entry.value),
+      ]);
+      if (!_isCurrentOwner(owner)) return;
+    }
+    // One batch is one redraw, however many rows answered or failed.
+    notifyListeners();
+  }
+
+  Future<void> _readTimeline(Host owner, String id, DateTime since) async {
+    final key = _key(owner.name, id);
+    final previous = _timelines[key];
+    final incremental = previous != null && _sameTimelineRange(previous, since);
+    final askSince = incremental
+        ? _nextTimelineSince(previous) ?? since
+        : since;
+    try {
+      final read = await owner.client.factoryTimeline(id, since: askSince);
+      if (!_isCurrentOwner(owner)) return;
+      _timelines[key] = incremental ? _mergeTimelines(previous, read) : read;
+      _timelineFailures.remove(key);
+    } catch (error) {
+      if (!_isCurrentOwner(owner)) return;
+      // The last good timeline remains visible; its age and this failure are
+      // what let a screen call it stale rather than claiming it disappeared.
+      _timelineFailures[key] = describeFailure(error);
+    }
+  }
+
+  static bool _sameTimelineRange(FactoryTimeline held, DateTime since) {
+    final start = DateTime.tryParse(held.since);
+    return start != null && start.toUtc().isAtSameMomentAs(since.toUtc());
+  }
+
+  /// The next read starts at the earliest still-open span. With none open it
+  /// starts where the last answer ended, so all closed spans stay cached.
+  static DateTime? _nextTimelineSince(FactoryTimeline held) {
+    DateTime? earliest;
+    for (final span in held.spans) {
+      if (!_timelineSpanIsOpen(span)) continue;
+      final start = DateTime.tryParse(span.start)?.toUtc();
+      if (start == null) continue;
+      if (earliest == null || start.isBefore(earliest)) earliest = start;
+    }
+    return earliest ?? DateTime.tryParse(held.until)?.toUtc();
+  }
+
+  /// Overlays an incremental answer on the spans already held. Start and kind
+  /// identify a span; the new answer's until moves the right edge, while since
+  /// remains the original window's left edge. Totals come from the merged,
+  /// clipped spans rather than adding the two answers' overlapping totals.
+  static FactoryTimeline _mergeTimelines(
+    FactoryTimeline held,
+    FactoryTimeline read,
+  ) {
+    final since = DateTime.tryParse(held.since)?.toUtc();
+    final until = DateTime.tryParse(read.until)?.toUtc();
+    // An older daemon's empty answer has no window to merge into.
+    if (since == null || until == null) return read;
+    final bySpan = <(String, String), FactoryTimelineSpan>{
+      for (final span in held.spans) (_spanStartKey(span), span.kind): span,
+      for (final span in read.spans) (_spanStartKey(span), span.kind): span,
+    };
+    final spans = <FactoryTimelineSpan>[];
+    final totals = <String, int>{};
+    for (final span in bySpan.values) {
+      final clipped = _clipTimelineSpan(span, since, until);
+      if (clipped == null) continue;
+      spans.add(clipped);
+      final start = DateTime.parse(clipped.start).toUtc();
+      final end = _timelineSpanIsOpen(clipped)
+          ? until
+          : DateTime.parse(clipped.end).toUtc();
+      final seconds = end.difference(start).inSeconds;
+      if (seconds > 0) {
+        totals[clipped.kind] = (totals[clipped.kind] ?? 0) + seconds;
+      }
+    }
+    spans.sort((left, right) {
+      final byStart = DateTime.parse(left.start)
+          .compareTo(DateTime.parse(right.start));
+      if (byStart != 0) return byStart;
+      final leftOpen = _timelineSpanIsOpen(left);
+      final rightOpen = _timelineSpanIsOpen(right);
+      if (leftOpen != rightOpen) return leftOpen ? 1 : -1;
+      if (!leftOpen) {
+        final byEnd = DateTime.parse(left.end)
+            .compareTo(DateTime.parse(right.end));
+        if (byEnd != 0) return byEnd;
+      }
+      return left.kind.compareTo(right.kind);
+    });
+    return FactoryTimeline(
+      itemID: read.itemID,
+      since: held.since,
+      until: read.until,
+      spans: List.unmodifiable(spans),
+      totals: Map.unmodifiable(totals),
+    );
+  }
+
+  static String _spanStartKey(FactoryTimelineSpan span) =>
+      DateTime.tryParse(span.start)?.toUtc().toIso8601String() ?? span.start;
+
+  static bool _timelineSpanIsOpen(FactoryTimelineSpan span) {
+    final end = DateTime.tryParse(span.end);
+    return end != null && end.year == 1;
+  }
+
+  static FactoryTimelineSpan? _clipTimelineSpan(
+    FactoryTimelineSpan span,
+    DateTime since,
+    DateTime until,
+  ) {
+    final originalStart = DateTime.parse(span.start).toUtc();
+    final open = _timelineSpanIsOpen(span);
+    final originalEnd = open ? null : DateTime.parse(span.end).toUtc();
+    final start = originalStart.isBefore(since) ? since : originalStart;
+    final end = originalEnd != null && originalEnd.isAfter(until)
+        ? until
+        : originalEnd;
+    if (open) {
+      if (!until.isAfter(start)) return null;
+    } else if (end == null || !end.isAfter(start)) {
+      return null;
+    }
+    if (start.isAtSameMomentAs(originalStart) &&
+        (open || end!.isAtSameMomentAs(originalEnd!))) {
+      return span;
+    }
+    return FactoryTimelineSpan(
+      kind: span.kind,
+      start: start.toIso8601String(),
+      end: open ? span.end : end!.toIso8601String(),
+      effectID: span.effectID,
+      decisionID: span.decisionID,
+    );
   }
 
   /// What the bridge last said about how many of [id]'s plan tasks its
@@ -1751,15 +2058,25 @@ class FactoryStore extends ChangeNotifier {
   /// on — never a value the surface assembled (F6 decision 5). The bridge
   /// refuses a blank node id (400) and a merge that leaves the item's active
   /// run undecided (409), so both are resolved here: [mergeTargetOf] finds the
-  /// identity and [runActiveOfItem] decides whether a run choice must be named.
+  /// identity, and [runActiveOfItem] says whether one of [mergeRunStop] or
+  /// [mergeRunContinue] has to be named with it.
+  ///
+  /// [runChoice] is the person's own answer, asked by the item page while the
+  /// run is active: a merge finishes a reviewed item, so a run that keeps going
+  /// is chosen rather than assumed (factory reliability, finding 3). A merge
+  /// that names no choice while the run is active is not sent at all: it is a
+  /// command the bridge answers 409.
   Future<FactoryItem> mergeAndComplete(
     String host,
     String id, {
     String strategy = 'squash',
+    String runChoice = '',
   }) {
     final item = byId(host, id);
     final target = item == null ? null : mergeTargetOf(item);
     if (target == null) throw StateError(noMergeTargetNote);
+    final active = runActiveOfItem(item!);
+    if (active && runChoice.isEmpty) throw StateError(noMergeRunChoiceNote);
     return command(
       host,
       id,
@@ -1777,7 +2094,9 @@ class FactoryStore extends ChangeNotifier {
           ],
           'strategy': strategy,
           'completeAfter': true,
-          if (runActiveOfItem(item!)) 'runChoice': mergeRunChoice,
+          // Only a run that is still working has a choice to record: nothing
+          // is asked, and nothing is cancelled, for an item between turns.
+          if (active) 'runChoice': runChoice,
         },
       }),
     );
@@ -2257,6 +2576,10 @@ class FactoryStore extends ChangeNotifier {
     _fetching.removeWhere((key) => identical(key.$1, owner));
     _generations.remove(owner);
     _commandGenerations.remove(owner);
+    _timelineShown.remove(owner);
+    _openTimelineSince.removeWhere((key, _) => identical(key.$1, owner));
+    // The requests themselves finish; their Host fence keeps the answers out.
+    _timelineReads.remove(owner);
     _progressPending.remove(owner);
     _dropProgressHints(owner);
   }
@@ -2379,6 +2702,9 @@ class FactoryStore extends ChangeNotifier {
       // — the same repository, the same worker — would otherwise draw another
       // host's cause and unpushed work until the next statuses read.
       _statuses.remove(name);
+      // Timelines and their failures are host-scoped for the same reason.
+      _timelines.removeWhere((key, _) => key.startsWith('$name|'));
+      _timelineFailures.removeWhere((key, _) => key.startsWith('$name|'));
       // Health is per host too, and about that host's daemon: a host added
       // again must not open on the troubles the host it replaced reported.
       _health.remove(name);
@@ -2419,6 +2745,9 @@ class FactoryStore extends ChangeNotifier {
     _flights.clear();
     _generations.clear();
     _commandGenerations.clear();
+    _timelineShown.clear();
+    _openTimelineSince.clear();
+    _timelineReads.clear();
     _wanted.clear();
     _fetching.clear();
     _dropAllProgressWork(dropCache: true);

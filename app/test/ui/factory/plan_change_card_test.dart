@@ -1,0 +1,219 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/floor_list_model.dart'
+    show planChangeWaitingLabel;
+import 'package:marshal_app/src/model/revision_model.dart';
+import 'package:marshal_app/src/ui/factory/plan_change_card.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
+
+import '../../support/kit.dart';
+
+/// The plan change card (plan change review plan, tasks 2 and 3): the approved
+/// plan against the proposed one, the assessment's state, and the three
+/// commands the person can send from it.
+void main() {
+  final now = DateTime.utc(2026, 12, 15, 12);
+
+  /// One proposal as the journal holds it, read as the page reads it.
+  PlanChangeView change({
+    String status = 'awaiting_authorization',
+    String assessmentState = 'unavailable',
+    FactoryRevisionAssessment? assessment,
+    String approved = '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
+    String proposed = '## Task 1\nRead the item.\n## Task 2\nShip it later.\n',
+  }) => PlanChangeView(
+    id: 'rev-1',
+    version: 3,
+    baseRevision: 1,
+    baseHash: 'hash-1',
+    candidateHash: 'candidate-rev-1',
+    status: status,
+    assessmentState: assessmentState,
+    assessment: assessment,
+    createdBy: 'studio',
+    createdAt: DateTime.utc(2026, 12, 15, 9),
+    approved: approved,
+    proposed: proposed,
+  );
+
+  FactoryRevisionAssessment assessed({
+    String recommendation = 'amend',
+    String strategy = 'wait_safe',
+  }) => FactoryRevisionAssessment.fromJson({
+    'classification': 'scope_change',
+    'reason': 'the delivery is cut differently',
+    'recommendation': recommendation,
+    'strategy': strategy,
+    'assessorId': 'planner-1',
+    'candidateHash': 'candidate-rev-1',
+    'baseRevision': 1,
+  });
+
+  testWidgets('shows the changed lines, the assessment and who proposed it', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(),
+        now: now,
+        onAuthorize: (_, _) async {},
+        onReject: () async {},
+        onWithdraw: () async {},
+      ),
+    );
+
+    expect(find.text(planChangeWaitingLabel), findsOneWidget);
+    // The changed lines, in the kit's diff: the removed line and the added one.
+    expect(find.text('Approve it.'), findsOneWidget);
+    expect(find.text('Ship it later.'), findsOneWidget);
+    // An assessment that never ran reads as nobody having judged the change.
+    expect(find.text('Not assessed'), findsOneWidget);
+    expect(find.text('Proposed by studio'), findsOneWidget);
+    // The three commands a person can send from the card.
+    expect(find.text('Authorize'), findsOneWidget);
+    expect(find.text('Reject'), findsOneWidget);
+    expect(find.text('Withdraw'), findsOneWidget);
+  });
+
+  testWidgets('authorizes with the defaults, each choice saying what it does', (
+    tester,
+  ) async {
+    String? routing;
+    String? strategy;
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(),
+        now: now,
+        onAuthorize: (r, s) async {
+          routing = r;
+          strategy = s;
+        },
+      ),
+    );
+
+    await tester.tap(find.text('Authorize'));
+    await tester.pumpAndSettle();
+
+    // Both choices are offered, and each says what it does in a sentence.
+    expect(find.text('Amend'), findsOneWidget);
+    expect(find.text('Follow up'), findsOneWidget);
+    expect(find.text(planRoutingSentence('amend')), findsOneWidget);
+    expect(find.text(planRoutingSentence('follow_up')), findsOneWidget);
+    expect(find.text('Wait for a safe point'), findsOneWidget);
+    expect(find.text(planStrategySentence('interrupt')), findsOneWidget);
+
+    // Unassessed, so the defaults stand: amend, at a safe point.
+    await tester.tap(find.text('Authorize').last);
+    await tester.pumpAndSettle();
+    expect(routing, 'amend');
+    expect(strategy, 'wait_safe');
+  });
+
+  testWidgets('follows the assessment’s recommendation when there is one', (
+    tester,
+  ) async {
+    String? routing;
+    String? strategy;
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(
+          assessmentState: 'assessed',
+          assessment: assessed(recommendation: 'follow_up', strategy: 'hold'),
+        ),
+        now: now,
+        onAuthorize: (r, s) async {
+          routing = r;
+          strategy = s;
+        },
+      ),
+    );
+
+    expect(find.textContaining('The assessment recommends'), findsOneWidget);
+    await tester.tap(find.text('Authorize'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Authorize').last);
+    await tester.pumpAndSettle();
+    expect(routing, 'follow_up');
+    expect(strategy, 'hold');
+  });
+
+  testWidgets('rejects and withdraws the change', (tester) async {
+    var rejected = false;
+    var withdrawn = false;
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(),
+        now: now,
+        onReject: () async => rejected = true,
+        onWithdraw: () async => withdrawn = true,
+      ),
+    );
+
+    await tester.tap(find.text('Reject'));
+    await tester.pumpAndSettle();
+    expect(rejected, isTrue);
+
+    await tester.tap(find.text('Withdraw'));
+    await tester.pumpAndSettle();
+    expect(withdrawn, isTrue);
+  });
+
+  testWidgets('a stale proposal says so and offers to propose it again', (
+    tester,
+  ) async {
+    var reproposed = false;
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(),
+        now: now,
+        onAuthorize: (_, _) async => throw BridgeFailure(
+          409,
+          'proposal rev-1 was written against revision 1, which is no longer '
+          'active: authorize a fresh proposal',
+        ),
+        onRepropose: () async => reproposed = true,
+      ),
+    );
+
+    await tester.tap(find.text('Authorize'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Authorize').last);
+    await tester.pumpAndSettle();
+
+    // The bridge's own words, and the one thing that clears them.
+    expect(find.textContaining('is no longer active'), findsOneWidget);
+    final again = find.textContaining('Propose this change against revision 2');
+    expect(again, findsOneWidget);
+    await tester.tap(again);
+    await tester.pumpAndSettle();
+    expect(reproposed, isTrue);
+  });
+
+  testWidgets('an authorized change applies at the next step, and offers Retry', (
+    tester,
+  ) async {
+    var retried = false;
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(status: 'authorized'),
+        now: now,
+        itemStopped: true,
+        onRetry: () async => retried = true,
+      ),
+    );
+
+    expect(find.textContaining('applies at the item’s next step'), findsOneWidget);
+    // It is not an ask any more: no Authorize on a change already authorized.
+    expect(find.text('Authorize'), findsNothing);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(retried, isTrue);
+  });
+}

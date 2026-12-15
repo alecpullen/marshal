@@ -2728,6 +2728,79 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind, itemState: 'ready'),
     },
   ),
+  // A plan change waiting for the person (plan change review plan, task 2):
+  // the approved plan against the proposed one as changed lines, the
+  // assessment's state — "Not assessed", which is what the shipped daemon's
+  // proposals carry — and who proposed it. The card's three commands are
+  // wired, so the Authorize sheet, Reject and Withdraw are drawn.
+  ScreenCase(
+    name: 'work item · a plan change waiting',
+    ready: () => _workItemScreen(
+      itemState: 'implementing',
+      decisionKind: null,
+      proposals: [planProposal()],
+      planChangeActions: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'implementing',
+          decisionKind: null,
+          proposals: [planProposal()],
+          planChangeActions: true,
+        ),
+    },
+  ),
+  // The same change with a planner's judgement on it: the card says what the
+  // assessment recommends, and the sheet's defaults follow it.
+  ScreenCase(
+    name: 'work item · a plan change assessed',
+    ready: () => _workItemScreen(
+      itemState: 'implementing',
+      decisionKind: null,
+      proposals: [
+        planProposal(assessmentState: 'assessed', assessment: planChangeAssessment),
+      ],
+      planChangeActions: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'implementing',
+          decisionKind: null,
+          proposals: [
+            planProposal(
+              assessmentState: 'assessed',
+              assessment: planChangeAssessment,
+            ),
+          ],
+          planChangeActions: true,
+        ),
+    },
+  ),
+  // Authorized but not yet applied: the change applies at the item's next
+  // step, and the decision the item is stopped on is Retry beside it.
+  ScreenCase(
+    name: 'work item · a plan change authorized',
+    ready: () => _workItemScreen(
+      itemState: 'needs_input',
+      decisionKind: 'worker_failed',
+      proposals: [planProposal(status: 'authorized')],
+      planChangeActions: true,
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          itemState: 'needs_input',
+          decisionKind: 'worker_failed',
+          proposals: [planProposal(status: 'authorized')],
+          planChangeActions: true,
+        ),
+    },
+  ),
   // A ready item whose merge waits on a need (factory reliability 10): the
   // card names the need by short id and title, opens it, and draws Merge and
   // complete disabled with the sentence that says what brings it.
@@ -4519,6 +4592,9 @@ contract.FactoryItem _workItem({
   // Whether the history names who did each thing, as a journal written after
   // actors existed does (who-did-what D3).
   bool named = false,
+  // The plan changes the journal holds for this item (plan change review plan,
+  // task 2): one proposal each, in the shape the bridge writes them.
+  List<Map<String, Object?>> proposals = const [],
 }) => contract.FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -4711,6 +4787,9 @@ contract.FactoryItem _workItem({
             ],
         },
   if (delivery != null) 'delivery': delivery.toJson(),
+  // The plan changes the journal holds, oldest first (plan change review plan,
+  // task 2). An item with none is drawn exactly as it was before they existed.
+  if (proposals.isNotEmpty) 'proposals': proposals,
   'history': legible
       ? _legibilityHistory(decisionKind ?? '')
       : <Object?>[
@@ -4790,6 +4869,53 @@ const List<String> leftForPersonSteps = [
   'Run the suite on Fedora (needs a Fedora machine)',
   'Publish the package (needs a registry token)',
 ];
+
+/// One plan change as the journal holds it (plan change review plan, task 2):
+/// the candidate, the approved revision it was written against, its state and
+/// how its assessment ended.
+///
+/// The candidate differs from the draft's plan, so the card draws changed lines
+/// rather than an empty comparison. `assessmentState` is `unavailable` by
+/// default, which is what the shipped daemon's proposals carry: it wires no
+/// plan-revision planner.
+Map<String, Object?> planProposal({
+  String id = 'rev-plan-change',
+  int version = 3,
+  String status = 'awaiting_authorization',
+  String assessmentState = 'unavailable',
+  String plan =
+      '## Task 1\nRead the plan change.\n## Task 2\nAuthorize it.\n'
+      '## Task 3\nShip it.\n',
+  String createdBy = 'studio',
+  Map<String, Object?>? assessment,
+}) => {
+  'id': id,
+  'version': version,
+  'baseRevision': 1,
+  'baseHash': 'hash-1',
+  'plan': plan,
+  'spec': 'Ship the work item thread.',
+  'candidateHash': 'candidate-$id',
+  'createdBy': createdBy,
+  'autoAssess': true,
+  'status': status,
+  'assessmentState': assessmentState,
+  'assessment': ?assessment,
+  'createdAt': '2026-11-17T04:10:00Z',
+  'updatedAt': '2026-11-17T04:10:00Z',
+};
+
+/// A planner's recorded judgement, as an assessed proposal carries one: what
+/// the change touches, the routing it recommends and when it should apply.
+const Map<String, Object?> planChangeAssessment = {
+  'classification': 'scope_change',
+  'reason': 'the second task decides how the delivery is cut',
+  'recommendation': 'amend',
+  'strategy': 'wait_safe',
+  'assessorId': 'planner-1',
+  'candidateHash': 'candidate-rev-plan-change',
+  'baseRevision': 1,
+};
 
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep
@@ -4923,6 +5049,8 @@ Widget _workItemScreen({
   bool named = false,
   List<WorkerAskView> workerAsk = const [],
   List<String> leftForPerson = const [],
+  List<Map<String, Object?>> proposals = const [],
+  bool planChangeActions = false,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -4945,6 +5073,7 @@ Widget _workItemScreen({
       discardedReason: discardedReason,
       leftForPerson: leftForPerson,
       named: named,
+      proposals: proposals,
     ),
     items: items,
     status: status,
@@ -4973,6 +5102,14 @@ Widget _workItemScreen({
   // The workers parked on a request for the person, as the item page draws
   // them (factory reliability finding 7).
   workerAsks: workerAsk,
+  // The plan change waiting for the person, and the three commands a host
+  // sends from its card (plan change review plan, tasks 2 and 3).
+  onAuthorizePlanChange: planChangeActions
+      ? (routing, strategy) async {}
+      : null,
+  onRejectPlanChange: planChangeActions ? () async {} : null,
+  onWithdrawPlanChange: planChangeActions ? () async {} : null,
+  onReproposePlanChange: planChangeActions ? () async {} : null,
   onAnswerWorkerAsk: workerAsk.isEmpty
       ? null
       : (ask, action, {reply, answers}) async {},

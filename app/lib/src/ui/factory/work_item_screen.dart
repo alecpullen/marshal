@@ -12,6 +12,7 @@ import 'activity_block.dart';
 import 'agents_tab.dart';
 import 'item_asks.dart';
 import 'checks_tab.dart';
+import 'plan_change_card.dart';
 import 'plan_tab.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
@@ -162,6 +163,10 @@ class WorkItemScreen extends StatefulWidget {
     this.onDeliveryChoice,
     this.workerAsks = const [],
     this.onAnswerWorkerAsk,
+    this.onAuthorizePlanChange,
+    this.onRejectPlanChange,
+    this.onWithdrawPlanChange,
+    this.onReproposePlanChange,
   });
 
   final WorkItemView item;
@@ -305,6 +310,26 @@ class WorkItemScreen extends StatefulWidget {
   /// Answers a worker's request, the way the inbox answers one. Null leaves the
   /// card drawn without a control that would do nothing.
   final AnswerAsk? onAnswerWorkerAsk;
+
+  /// Authorizes the plan change waiting for the person, with the routing and
+  /// the strategy they chose (plan change review plan, task 3). Null leaves the
+  /// card's Authorize drawn without a control that would do nothing, which is
+  /// what a host that cannot send revision commands gets.
+  final Future<void> Function(String routing, String strategy)?
+  onAuthorizePlanChange;
+
+  /// Rejects the plan change: the question is closed and the work keeps the
+  /// revision it was started under. Null leaves the action off.
+  final Future<void> Function()? onRejectPlanChange;
+
+  /// Withdraws the plan change, freeing the item for a replacement. Null
+  /// leaves the action off.
+  final Future<void> Function()? onWithdrawPlanChange;
+
+  /// Proposes the same change again against the revision that is approved now,
+  /// which is what a proposal written against a revision that has moved is
+  /// answered with. Null leaves the offer off.
+  final Future<void> Function()? onReproposePlanChange;
 
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
@@ -455,6 +480,29 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               onAnswer: widget.onAnswerWorkerAsk,
             ),
           ],
+        ],
+        // The plan change waiting for the person comes before the item's other
+        // asks: it decides what the work is, so nothing else on the item is
+        // worth answering first (plan change review plan, task 2).
+        if (item.planChange case final change?) ...[
+          const SizedBox(height: Space.s16),
+          PlanChangeCard(
+            change: change,
+            now: _now,
+            itemStopped: item.asks.isNotEmpty || item.decisionKind.isNotEmpty,
+            onAuthorize: widget.onAuthorizePlanChange,
+            onReject: widget.onRejectPlanChange,
+            onWithdraw: widget.onWithdrawPlanChange,
+            onRepropose: widget.onReproposePlanChange,
+            // The change applies at the item's next step, and a decision the
+            // item is stopped on is what stops one from being taken: Retry
+            // beside the sentence is the one action that moves it on.
+            onRetry: widget.item.planChange?.authorizedNotApplied == true
+                ? widget.onRetryWork == null
+                      ? null
+                      : () => widget.onRetryWork!(const RecoveryChoice())
+                : null,
+          ),
         ],
         if (item.asks.isNotEmpty ||
             item.completionReceipt != null ||

@@ -133,6 +133,7 @@ FactoryItem factoryItem({
   FactorySubmissionRef? submission,
   FactoryStack? stack,
   List<String> leftForPerson = const [],
+  List<FactoryRevisionProposal> proposals = const [],
 }) => FactoryItem.fromJson({
   'id': id,
   'title': title,
@@ -187,6 +188,8 @@ FactoryItem factoryItem({
   'submission': ?submission?.toJson(),
   'stack': ?stack?.toJson(),
   if (leftForPerson.isNotEmpty) 'leftForPerson': leftForPerson,
+  if (proposals.isNotEmpty)
+    'proposals': [for (final proposal in proposals) proposal.toJson()],
   'createdAt': '2026-11-17T09:00:00Z',
   'approvedAt': '2026-11-17T09:05:00Z',
   'updatedAt': (updatedAt ?? DateTime.utc(2026, 11, 17, 10)).toIso8601String(),

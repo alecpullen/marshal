@@ -5,7 +5,6 @@ import 'package:marshal_app/src/model/floor_list_model.dart'
     show planChangeWaitingLabel;
 import 'package:marshal_app/src/model/revision_model.dart';
 import 'package:marshal_app/src/ui/factory/plan_change_card.dart';
-import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../support/kit.dart';
 

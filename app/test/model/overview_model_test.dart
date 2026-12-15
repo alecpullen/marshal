@@ -500,8 +500,9 @@ void main() {
     final inbox = InboxModel(fixture.store, client: fixture.clientFor);
     addTearDown(inbox.dispose);
 
-    // The bridge answers oldest first (/api/audit is the audit tail, which
-    // reads oldest first), so event 0 is the oldest and event 9 the newest.
+    // The bridge answers oldest first (/api/audit/events is the audit tail,
+    // which reads oldest first), so event 0 is the oldest and event 9 the
+    // newest.
     // The card is the newest six of them, drawn newest first: the last event
     // the bridge sent leads, and the window's oldest six are dropped.
     final audit = [

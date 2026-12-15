@@ -26111,7 +26111,8 @@ class UsageReport {
   }
 }
 
-/// AuditEvent is one row of GET /api/audit?limit=, newest first.
+/// AuditEvent is one row of GET /api/audit/events?limit=, newest first. The
+/// request log is GET /api/audit; this is the security-event feed beside it.
 class AuditEvent {
   const AuditEvent({
     required this.ts,

@@ -2825,6 +2825,12 @@ class WorkItemView {
           ? 'None required'
           : config.expectedChecks.map((check) => check.name).join(', '),
     ),
+    WorkItemSetting(
+      'Pre-push check',
+      'Runs in the checkout before a round is pushed; a failure goes straight '
+          'back to the implementer',
+      _prePushCheck(config.prePushCheck),
+    ),
     if (approval != null)
       WorkItemSetting(
         'Approved revision',
@@ -2832,6 +2838,18 @@ class WorkItemView {
         '${approval.revision}',
       ),
   ];
+
+  /// The project's own pre-push check as one read-only line: the command, and
+  /// the bound it runs under when the project stated one. A project that names
+  /// none pushes exactly as it always did (design C4).
+  static String _prePushCheck(FactoryPrePushCheck? check) {
+    if (check == null || check.command.isEmpty) return 'None';
+    final command = check.command.join(' ');
+    final bound = check.timeoutSeconds;
+    return bound == null || bound <= 0
+        ? command
+        : '$command · ${bound}s timeout';
+  }
 
   /// One wire check in the model's vocabulary: only a finished conclusion can
   /// pass or fail, and anything else is still on its way.

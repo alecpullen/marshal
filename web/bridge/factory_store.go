@@ -1558,6 +1558,9 @@ func factoryNormalize(r *FactoryCreate) error {
 			return factoryInputRefusal("config.expectedChecks", "invalid check identity")
 		}
 	}
+	if err := factoryValidatePrePushCheck(c.PrePushCheck); err != nil {
+		return err
+	}
 	// The edges are normalized here, where a draft is made, so a sorted and
 	// de-duplicated list is what the journal stores. Whether an edge may exist
 	// at all is a question about the journal's other items, which only the

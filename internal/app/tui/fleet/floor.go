@@ -1079,7 +1079,7 @@ func floorAttentionLine(orders []floorOrder) string {
 // floorOrders reads the items the bridge served as the list's orders: each
 // item's stage, thread status and one-line summary are the Studio's own
 // derivations, copied here so a row says what the Floor says.
-func floorOrders(items []contract.FactoryItemSummary, statuses map[string]contract.FactoryItemStatus, queue *contract.FactoryQueueStatus) []floorOrder {
+func floorOrders(host string, items []contract.FactoryItemSummary, statuses map[string]contract.FactoryItemStatus, queue *contract.FactoryQueueStatus) []floorOrder {
 	waiting := make(map[string]string, len(items))
 	asks := make(map[string]*contract.FactoryWorkerAsk, len(items))
 	if queue != nil {
@@ -1105,6 +1105,7 @@ func floorOrders(items []contract.FactoryItemSummary, statuses map[string]contra
 		stage := floorStageOf(item)
 		threadStatus := floorThreadStatusOf(item, held, reason)
 		order := floorOrder{
+			Host:    host,
 			Item:    item,
 			Stage:   stage,
 			Status:  threadStatus,

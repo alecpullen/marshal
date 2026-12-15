@@ -95,5 +95,6 @@ The *left for a person* list is carried on the item, written into the pull reque
 6. [A worker never waits on the factory's own steps](plans/2026-12-15-06-factory-steps-plan.md): D4. Pushing, CI and review are the factory's steps after a worker completes, and a retry's reason reaches the worker.
 7. [A plan change waiting for you is shown, and you can authorize it](plans/2026-12-15-07-plan-change-review-plan.md): D6. What stays the person's must be visible as theirs. The Studio can send a proposed plan change, but nothing shows one waiting and nothing authorizes it.
 8. [The Floor survives an unreadable item, and a recovery stop names its step](plans/2026-12-15-08-floor-legibility-plan.md): D6. One item the Studio could not decode emptied the whole Floor, and a restack's uncertain outcome was titled "lost track of the worker".
+9. [A ready item that goes back to work returns its pull request to draft](plans/2026-12-16-09-ready-pr-draft-plan.md): D6. Three items sat in *Waiting on checks* for hours, finished and green, because a refused merge or an answered need conflict sent them back to work with their pull requests still marked ready, and the ready step only fires on a draft.
 
 The plans are independent of one another. Plan 6 does not run alongside plan 4, because both change the implementer prompt's rules.

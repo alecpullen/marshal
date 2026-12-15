@@ -864,6 +864,9 @@ func (s *Server) startDrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The kind of the operation is decided over the agents running now, so the
+	// facts are published before the request that decides it (fast restart, R3).
+	s.fleet.refreshDrainAgents()
 	st, err := d.c.Start(req.InstanceID, catalog.Selected.Pair, s.fleet.runningPair(catalog), observed)
 	if err != nil {
 		s.writeDrainRefusal(w, d, st, err)

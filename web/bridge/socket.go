@@ -98,6 +98,13 @@ type agentRecord struct {
 	// binary reported when it was started.
 	Marshal string `json:"marshal"`
 	Version string `json:"version"`
+	// ControlLevel is the daemon–agent control protocol level the process's
+	// build speaks (fast restart, R3): the level the daemon that started it
+	// recorded, refreshed from agent/identity whenever the process is
+	// reattached. Zero is a build that names none — one started before the
+	// levels existed — and the hand-over decision reads zero as "cannot be shown
+	// to be drivable", which is the full drain.
+	ControlLevel int `json:"controlLevel,omitempty"`
 	// StartedAt is when the process was started, for an operator reading the
 	// record and for the daemon's own diagnostics.
 	StartedAt time.Time `json:"started_at"`
@@ -150,6 +157,10 @@ type socketTransport struct {
 	// rather than starting one, so a caller that must not confuse the two can
 	// ask after Open what actually happened.
 	reused bool
+	// controlLevel is the daemon–agent control protocol level the agent's build
+	// speaks (fast restart, R3), recorded with the process at start and refreshed
+	// from the process's own agent/identity answer on every reattach.
+	controlLevel int
 
 	// dialTimeout overrides how long Open waits for a freshly started agent to
 	// bind its socket, and reattachWait overrides the shorter wait for one it
@@ -166,6 +177,7 @@ func newSocketTransport(bin, dir string, args, env []string, opts SocketServeOpt
 	return &socketTransport{
 		bin: bin, dir: dir, args: args, env: env,
 		stateDir: opts.StateDir, key: opts.Key, version: opts.Version,
+		controlLevel: opts.ControlLevel,
 	}
 }
 
@@ -180,6 +192,16 @@ type SocketServeOptions struct {
 	Key string
 	// Version is the build the agent runs.
 	Version string
+	// ControlLevel is the daemon–agent control protocol level the marshal binary
+	// this agent is started from speaks (fast restart, R3). The daemon records it
+	// with the process, so a *later* daemon deciding a hand-over can tell what it
+	// is reattaching to without running that build again; a reattach refreshes it
+	// from the process's own agent/identity answer.
+	//
+	// It is the daemon's own level because a pair's marshal and webbridge are one
+	// build. An agent a daemon did not start here — a container image's — has no
+	// record, and reports none rather than inheriting this.
+	ControlLevel int
 }
 
 // socketPath is the control socket's host-side path.
@@ -307,8 +329,12 @@ func (s *socketTransport) reattach() (net.Conn, *agentRecord, error) {
 		return nil, nil, nil
 	}
 	// The token is the second half of the same proof: only the process that
-	// was started with it answers with it.
-	token, _, err := askAgentIdentity(conn, rec.PID)
+	// was started with it answers with it. The control level the process reports
+	// is the third thing this handshake is for (fast restart, R3): it is the
+	// running build's own claim, which is what a later hand-over decision has to
+	// compare, and it is written back to the record so the answer survives this
+	// connection.
+	token, _, level, err := askAgentIdentity(conn, rec.PID)
 	if err != nil {
 		// The peer is the recorded process, so the record is not wrong; the
 		// agent did not answer in time. Leave the record where it is.
@@ -319,6 +345,19 @@ func (s *socketTransport) reattach() (net.Conn, *agentRecord, error) {
 		_ = conn.Close()
 		s.removeRecord(rec)
 		return nil, nil, nil
+	}
+	if level != rec.ControlLevel {
+		// The process is the one recorded and it says it speaks another level:
+		// the record's is stale (a build replaced under it, or one written by a
+		// daemon that could not ask). The process's own answer wins.
+		rec.ControlLevel = level
+		if err := writeAgentRecord(s.recordPath(), rec); err != nil {
+			// An unwritten record is a record that misdescribes a live agent, so
+			// it is refused rather than driven: the next attempt reattaches and
+			// tries again.
+			_ = conn.Close()
+			return nil, nil, fmt.Errorf("bridge: record the agent's control level: %w", err)
+		}
 	}
 	return conn, &rec, nil
 }
@@ -368,13 +407,14 @@ func (s *socketTransport) start() (io.WriteCloser, io.ReadCloser, io.ReadCloser,
 	}
 
 	rec := agentRecord{
-		Key:       s.key,
-		PID:       cmd.Process.Pid,
-		Token:     token,
-		Socket:    socket,
-		Marshal:   s.bin,
-		Version:   s.version,
-		StartedAt: time.Now(),
+		Key:          s.key,
+		PID:          cmd.Process.Pid,
+		Token:        token,
+		Socket:       socket,
+		Marshal:      s.bin,
+		Version:      s.version,
+		ControlLevel: s.controlLevel,
+		StartedAt:    time.Now(),
 	}
 	if err := writeAgentRecord(s.recordPath(), rec); err != nil {
 		// The agent is running and unrecorded; it must not be left behind.
@@ -558,15 +598,15 @@ const identityCallID = 1
 // reading from the bare connection. Any notification buffered past the answer
 // is lost, which is what a reattach costs anyway: the bridge rebuilds every
 // view from the agent's stack.
-func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, err error) {
+func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, controlLevel int, err error) {
 	if err := conn.SetDeadline(time.Now().Add(reattachDialTimeout)); err != nil {
-		return "", 0, err
+		return "", 0, 0, err
 	}
 	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 
 	request := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"agent/identity"}`, identityCallID)
 	if _, err := io.WriteString(conn, request+"\n"); err != nil {
-		return "", 0, err
+		return "", 0, 0, err
 	}
 	// The reader is deliberately not kept: this connection is closed by the
 	// caller unless the answer matches, and a matching answer is followed by
@@ -580,8 +620,9 @@ func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, err er
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Result *struct {
-				Token string `json:"token"`
-				PID   int    `json:"pid"`
+				Token        string `json:"token"`
+				PID          int    `json:"pid"`
+				ControlLevel int    `json:"controlLevel"`
 			} `json:"result"`
 			Error *struct {
 				Message string `json:"message"`
@@ -598,20 +639,20 @@ func askAgentIdentity(conn net.Conn, wantPID int) (token string, pid int, err er
 			continue
 		}
 		if frame.Error != nil {
-			return "", 0, errors.New(frame.Error.Message)
+			return "", 0, 0, errors.New(frame.Error.Message)
 		}
 		if frame.Result == nil {
-			return "", 0, errors.New("bridge: agent/identity answered without a result")
+			return "", 0, 0, errors.New("bridge: agent/identity answered without a result")
 		}
 		if wantPID != 0 && frame.Result.PID != wantPID {
-			return "", frame.Result.PID, fmt.Errorf("bridge: agent/identity names process %d, want %d", frame.Result.PID, wantPID)
+			return "", frame.Result.PID, 0, fmt.Errorf("bridge: agent/identity names process %d, want %d", frame.Result.PID, wantPID)
 		}
-		return frame.Result.Token, frame.Result.PID, nil
+		return frame.Result.Token, frame.Result.PID, frame.Result.ControlLevel, nil
 	}
 	if err := sc.Err(); err != nil {
-		return "", 0, err
+		return "", 0, 0, err
 	}
-	return "", 0, errors.New("bridge: the agent hung up before answering agent/identity")
+	return "", 0, 0, errors.New("bridge: the agent hung up before answering agent/identity")
 }
 
 // dialAgentSocket polls until the agent binds its socket or the timeout

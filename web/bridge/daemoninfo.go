@@ -190,6 +190,11 @@ func (s *Server) drainStatusOf(d *fleetDrain) contract.DrainStatus {
 	if d == nil {
 		return contract.DrainStatus{}
 	}
+	// A status read reports the kind the operation would have right now, and
+	// that is a fact about the agents running now: publishing them before the
+	// read is what keeps "handover" from outliving the pipe-served agent that
+	// makes it a full drain (fast restart, R3).
+	s.fleet.refreshDrainAgents()
 	st := d.c.Status()
 	if s.fleet != nil && s.fleet.stateDir != "" {
 		if catalog, err := drainstate.LoadCatalog(s.fleet.stateDir); err == nil {

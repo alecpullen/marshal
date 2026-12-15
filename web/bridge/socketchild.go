@@ -1,5 +1,7 @@
 package bridge
 
+import "marshal/web/bridge/contract"
+
 // SetAgentTransport picks how a host agent and a project child are run: "socket"
 // serves ACP on a unix socket of its own, so the agent outlives a daemon re-exec,
 // and "pipe" keeps the stdio pipes of before (fast restart, R1 decision 9).
@@ -37,5 +39,15 @@ func (f *Fleet) socketOptions(key string) *SocketServeOptions {
 	if !f.socketServed() {
 		return nil
 	}
-	return &SocketServeOptions{StateDir: f.stateDir, Key: key, Version: f.buildVersion}
+	return &SocketServeOptions{
+		StateDir: f.stateDir,
+		Key:      key,
+		Version:  f.buildVersion,
+		// The agent runs this daemon's own marshal binary, and a pair is one
+		// build: the level it speaks is this daemon's level. Recording it lets a
+		// later daemon decide a hand-over without running that build again
+		// (fast restart, R3); a reattach refreshes it from the process itself,
+		// which is what makes an agent left on an older build honest.
+		ControlLevel: contract.ControlProtocolLevel,
+	}
 }

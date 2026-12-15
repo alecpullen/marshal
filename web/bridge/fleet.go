@@ -404,6 +404,12 @@ type Fleet struct {
 	// request names the generation this daemon runs from while a sweep may hold
 	// sweepMu through a build check.
 	ownExe atomic.Pointer[string]
+	// drainAgentSnapshot is the live agents the hand-over decision reads (fast
+	// restart, R3), published as a snapshot so the coordinator can read it under
+	// its own lock without calling back into the fleet — the lock order that
+	// would deadlock. refreshDrainAgents rebuilds it wherever the set can have
+	// changed; every path that decides the kind refreshes first.
+	drainAgentSnapshot atomic.Pointer[[]drainAgentFact]
 
 	// intakeMu guards intakeStore, the journal of work the drain gate deferred
 	// (plan 3 task 2). It is a pointer rather than a value so a fleet that never
@@ -4591,6 +4597,12 @@ func (f *Fleet) InstallDrainGates(ctx context.Context) []string {
 	if d == nil || !d.busy() {
 		return nil
 	}
+	// The kind of the operation is decided over the agents that are running now,
+	// and this pass is the one every waiting drain goes through before anything
+	// decides it: publishing the facts here is what lets a pipe-served agent
+	// started during the wait turn a hand-over into a full drain (fast restart,
+	// R3).
+	f.refreshDrainAgents()
 	var asked []string
 	for _, owner := range d.ownerIDs() {
 		if child, reg := f.drainOwnerFor(owner); child != nil {

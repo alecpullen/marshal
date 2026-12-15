@@ -267,6 +267,16 @@ type drainCoordinatorConfig struct {
 	// daemon's coordinator is always built with this set
 	// (InstallDrainCoordinator).
 	VerifyTarget func(target drainstate.Pair) error
+	// Agents reports the agents running right now, for the hand-over decision
+	// (fast restart, R3): each one's name, whether its control channel survives
+	// the daemon, and the control level its build reports.
+	//
+	// It is called with the coordinator's lock held, so it must be a lock-free
+	// read — the fleet publishes a snapshot it rebuilds on its own time, and
+	// this reads it. It is nil for a fixture with no agents, which is read as an
+	// empty set: nothing is running, so there is nothing a hand-over would fail
+	// to carry.
+	Agents func() []drainAgentFact
 	// Now and NewID are injected: a test drives a fixed clock and deterministic
 	// identities, and nothing here reads a global.
 	Now   func() time.Time
@@ -305,6 +315,9 @@ type drainCoordinator struct {
 	// verifyTarget re-reads the build a record names from the instance's own
 	// catalog. Nil is a fixture with no catalog, and verifies nothing.
 	verifyTarget func(target drainstate.Pair) error
+	// agents reports the live agents for the hand-over decision. Nil is a
+	// fixture with no agents.
+	agents func() []drainAgentFact
 
 	// rec is the committed record and held says whether the instance has one.
 	// The record is the intent: a phase it does not have is a phase this
@@ -368,6 +381,7 @@ func newDrainCoordinator(cfg drainCoordinatorConfig) (*drainCoordinator, error) 
 		now:          cfg.Now,
 		newID:        cfg.NewID,
 		verifyTarget: cfg.VerifyTarget,
+		agents:       cfg.Agents,
 		owners:       map[string]*drainOwner{},
 		reservations: map[string]*drainReservation{},
 		blockerSince: map[string]blockerHold{},
@@ -440,11 +454,18 @@ func (f *Fleet) InstallDrainCoordinator(bootID string) error {
 		InstanceID:   id,
 		BootID:       bootID,
 		VerifyTarget: func(target drainstate.Pair) error { return verifyStagedTarget(f.stateDir, target) },
+		// The hand-over decision reads this snapshot, never the fleet: the
+		// coordinator decides under its own lock, and a call back into the fleet
+		// from there is the lock order that deadlocks (fast restart, R3).
+		Agents: f.drainAgentFacts,
 	})
 	if err != nil {
 		return err
 	}
 	f.SetDrainCoordinator(c)
+	// Publish what is running before anything decides a kind: an install is the
+	// first moment a restored operation can be asked about.
+	f.refreshDrainAgents()
 	// A build can be replaced under an operation that is already waiting, with
 	// nobody asking for an activation in between. The sweep re-reads the staged
 	// pair so that change becomes a recorded phase of its own rather than a
@@ -688,6 +709,12 @@ func (c *drainCoordinator) applyWithdrawnLocked(drainstate.Record) {
 // It is also where the operation's timing is kept current: the blockers are
 // measured as this transition sees them, the longest hold so far travels with the
 // record, and the activating commit is the moment the wait ended (R8).
+//
+// And it is where the operation's kind is recomputed, on every transition (R3).
+// A waiting drain is decided over the work that is running now, not the work
+// that was running when it was asked for: an agent started on the pipe fallback
+// while the drain waits turns a hand-over into a full drain, and the record says
+// so from the next transition on.
 func (c *drainCoordinator) nextRecordLocked(phase string) drainstate.Record {
 	now := c.now().UTC()
 	c.trackBlockersLocked(now)
@@ -696,10 +723,26 @@ func (c *drainCoordinator) nextRecordLocked(phase string) drainstate.Record {
 	next.SourceBootID = c.bootID
 	next.UpdatedAt = now
 	next.LongestBlocker = c.longest
+	plan := c.planLocked(next.Target)
+	next.Kind, next.FullReason = plan.Kind, plan.FullReason
 	if phase == drainstate.PhaseActivating && next.ActivatedAt.IsZero() {
 		next.ActivatedAt = now
 	}
 	return next
+}
+
+// planLocked is how the operation recorded for target would end right now: a
+// hand-over when the pair can drive every live agent, a full drain otherwise.
+//
+// It reads the fleet's published agent facts and nothing else, so it is safe
+// under the coordinator's lock, and it leaves the record alone: reporting the
+// kind is a read, and the next transition is what writes it.
+func (c *drainCoordinator) planLocked(target drainstate.Pair) drainPlan {
+	var agents []drainAgentFact
+	if c.agents != nil {
+		agents = c.agents()
+	}
+	return c.planFor(target, agents)
 }
 
 // currentBlockerHoldsLocked is the set of blockers holding admission right now,
@@ -724,6 +767,93 @@ func (c *drainCoordinator) currentBlockerHoldsLocked() map[string]blockerHold {
 		out[r.ID] = blockerHold{kind: r.Kind, name: "admission reservation"}
 	}
 	return out
+}
+
+// drainAgentFact is one live agent process as the hand-over decision sees it
+// (fast restart, R3): whether its control channel survives the daemon, and the
+// control level its build reports.
+//
+// It is a fact about a process, not about an owner: a project child and a fleet
+// agent both appear here, and an agent that is not socket-served appears with
+// SocketServed false rather than being left out. Leaving it out would be the one
+// reading a hand-over must never take — silence as compatibility.
+type drainAgentFact struct {
+	// Name is how the agent is shown, never a path.
+	Name string
+	// SocketServed says the agent's control channel is a socket a re-executed
+	// daemon reattaches to, rather than a pipe that dies with the daemon.
+	SocketServed bool
+	// ControlLevel is the daemon–agent control level its build reports, or zero
+	// when it reports none.
+	ControlLevel int
+}
+
+// drainPlan is how one operation will end, and why.
+type drainPlan struct {
+	Kind       string
+	FullReason string
+}
+
+// handoverPlan is what a pair that can drive the agents already running is: a
+// hand-over, and no reason a full drain would need.
+var handoverPlan = drainPlan{Kind: drainstate.KindHandover}
+
+// fullPlan is a full drain with the reason it cannot hand over.
+func fullPlan(format string, args ...any) drainPlan {
+	return drainPlan{Kind: drainstate.KindFull, FullReason: fmt.Sprintf(format, args...)}
+}
+
+// planFor is Decision 2 of fast restart R3: whether this daemon can hand the
+// agents it is running to target.
+//
+// Two things decide it, and both have to hold:
+//
+//   - every live agent is socket-served, so the next process can reconnect to
+//     the process rather than to a pipe a re-exec closes; and
+//   - the target's bridge accepts the control level every live agent's build
+//     reports, so the daemon that comes up can actually drive them.
+//
+// Anything else is a full drain, and it says why. A pair that names no level is
+// not compatible: a record staged before the levels existed carries zeros, and
+// comparing a zero would silently accept an agent of any level.
+//
+// It is a pure function of the target and the facts, which is what lets the
+// coordinator call it under its own lock: the facts are a lock-free snapshot the
+// fleet publishes, never a call back into it.
+func (c *drainCoordinator) planFor(target drainstate.Pair, agents []drainAgentFact) drainPlan {
+	if target.AcceptsControlLevel <= 0 {
+		// Nothing to compare against. A pair staged before the levels existed,
+		// or one whose bridge named none, cannot be shown to drive anything.
+		return fullPlan("the staged pair names no daemon–agent control level, so it cannot be shown to drive the agents already running")
+	}
+	var notSocket, unreadable, tooOld, tooNew []string
+	for _, a := range agents {
+		switch {
+		case !a.SocketServed:
+			notSocket = append(notSocket, a.Name)
+		case a.ControlLevel <= 0:
+			unreadable = append(unreadable, a.Name)
+		case a.ControlLevel < target.AcceptsControlLevel:
+			tooOld = append(tooOld, a.Name)
+		case a.ControlLevel > target.ControlLevel:
+			tooNew = append(tooNew, a.Name)
+		}
+	}
+	switch {
+	case len(notSocket) > 0:
+		return fullPlan("these agents are not socket-served, so a new daemon could not reattach to them: %s",
+			strings.Join(notSocket, ", "))
+	case len(unreadable) > 0:
+		return fullPlan("these agents report no daemon–agent control level, so the staged pair cannot be shown to drive them: %s",
+			strings.Join(unreadable, ", "))
+	case len(tooOld) > 0:
+		return fullPlan("the staged pair drives agents from control level %d, and these agents are older: %s",
+			target.AcceptsControlLevel, strings.Join(tooOld, ", "))
+	case len(tooNew) > 0:
+		return fullPlan("the staged pair speaks control level %d, and these agents are newer: %s",
+			target.ControlLevel, strings.Join(tooNew, ", "))
+	}
+	return handoverPlan
 }
 
 // drainBlockerOwner is the kind the timing records for a registered work owner.
@@ -799,6 +929,12 @@ func (c *drainCoordinator) statusLocked() contract.DrainStatus {
 			st.ActivatedAt = c.rec.ActivatedAt.UTC().UnixMilli()
 		}
 		st.SupersededFrom = c.rec.SupersededFrom
+		// The kind is reported as the operation would end right now, not as the
+		// last transition wrote it: a pipe-served agent started during the wait
+		// turns a hand-over into a full drain, and an operator watching a host
+		// has to see that before the next transition happens (R3).
+		plan := c.planLocked(c.rec.Target)
+		st.Kind, st.FullReason = plan.Kind, plan.FullReason
 	}
 	if c.longest != nil {
 		st.LongestBlocker = &contract.DrainBlockerHeld{
@@ -990,6 +1126,10 @@ func (c *drainCoordinator) Start(instanceID string, target, previous drainstate.
 		return c.statusLocked(), errors.New("bridge: a drain operation could not be given an identity")
 	}
 	now := c.now().UTC()
+	// The kind is part of the request: a hand-over or a full drain is what the
+	// operation was asked for, given the agents running now, and an operator
+	// reads it before anything waits (fast restart, R3).
+	plan := c.planLocked(target)
 	next := drainstate.Record{
 		RequestID:    requestID,
 		Phase:        drainstate.PhaseInstalling,
@@ -998,6 +1138,8 @@ func (c *drainCoordinator) Start(instanceID string, target, previous drainstate.
 		Previous:     previous,
 		RequestedAt:  now,
 		UpdatedAt:    now,
+		Kind:         plan.Kind,
+		FullReason:   plan.FullReason,
 	}
 	if c.held {
 		// A retry is a new request linked to the outcome it retries, never a

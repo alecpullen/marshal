@@ -1150,8 +1150,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		// one, or one the bridge's git could not settle, is the person's, and
 		// falls to the check below as it always has.
 		if factoryPRHeadAdvanced(i, observed) {
+			ready := i.State == "ready"
 			factoryAdoptForwardHead(&i, *observed.PR, now)
 			p = i.PRs[len(i.PRs)-1]
+			if ready {
+				// A ready pull request is never rewritten under its checks: the adopted
+				// head returns it to draft, and its checks and a review of it follow.
+				return i, factoryDeriveAdoptedHeadDraft(&i, now), nil
+			}
 		}
 		// A stacked item's base is a branch its needs move, and the forge never
 		// moves the base it reported, so a difference the stack itself explains
@@ -1202,6 +1208,16 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			e := factoryNext(&i, "set_draft", "", 0, now)
 			i.State = "checking"
 			return i, e, nil
+		}
+		if len(i.Rounds) > 0 && factoryRoundReviewOfAnOlderHead(i, i.Rounds[len(i.Rounds)-1]) {
+			// The head the ready pull request stands on is one an adoption moved the
+			// item onto, and the round's review is of the head the adoption replaced.
+			// The pull request goes back to draft, and that head's checks and a review
+			// of it run before it merges, exactly as a person's adoption's do (design
+			// D2): the adopted head is the round's head, so the comparison above reads
+			// it as such rather than stopping the item a second time as "PR revision
+			// changed after review". Nothing was revoked, so no decision is raised.
+			return i, factoryDeriveAdoptedHeadDraft(&i, now), nil
 		}
 		if observed.PR == nil || observed.CI == nil {
 			e := factoryNext(&i, "set_draft", "", 0, now)
@@ -2861,6 +2877,13 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// conflict, and the restack is the next step (spec §4.3).
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_pending", EffectID: effectID, Message: i.Stack.BaseBranch})
 			factoryChecksStarted(&i, now, "the pull request went back to draft for the restack onto the base a need moved to; the item waits on that head's checks")
+			break
+		}
+		if factoryDraftForAdoptedHead(i, effectID) {
+			// The ready pull request returned to draft because it stands on a head an
+			// adoption moved the item onto: nothing was revoked, and that head's
+			// checks and its review are the next steps (design D2).
+			factoryChecksStarted(&i, now, "the adopted head went back to draft so its checks and its review run before it merges")
 			break
 		}
 		if factoryDraftForConflict(i, effectID) {

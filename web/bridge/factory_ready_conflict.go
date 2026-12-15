@@ -73,6 +73,40 @@ func factoryDraftForConflict(i FactoryItem, effectID string) bool {
 	return false
 }
 
+// factoryEventReadyAdoptedHead marks the set_draft a ready item derives because it
+// stands on a head an adoption moved it onto that no review has read yet. Like the
+// conflict draft it is a step of the run, never a revocation: the adopted head's
+// checks and its review follow, and no decision is raised (design D2).
+const factoryEventReadyAdoptedHead = "ready_head_adopted"
+
+// factoryDraftForAdoptedHead reports whether effectID is the set_draft a ready item
+// derived for a head an adoption moved it onto: the head the item stands on is
+// reviewed again before the pull request merges.
+func factoryDraftForAdoptedHead(i FactoryItem, effectID string) bool {
+	if effectID == "" {
+		return false
+	}
+	for _, ev := range i.History {
+		if ev.Kind == factoryEventReadyAdoptedHead && ev.EffectID == effectID {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryDeriveAdoptedHeadDraft derives the set_draft a ready pull request takes when
+// the head it stands on is one an adoption moved the item onto. A ready pull request
+// is never rewritten under its reviewer or its checks, so it steps back to draft, and
+// the adopted head's checks and a review of it run before it merges again (design D2).
+func factoryDeriveAdoptedHeadDraft(i *FactoryItem, now time.Time) *FactoryEffect {
+	e := factoryNext(i, "set_draft", "", 0, now)
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventReadyAdoptedHead, EffectID: e.ID,
+		Message: fmt.Sprintf("delivery PR #%d stands on head %s, which no review has read; returning it to draft so that head's checks and review run before it merges",
+			i.PRs[len(i.PRs)-1].Number, factorySeedShortSHA(i.Rounds[len(i.Rounds)-1].HeadSHA))})
+	i.State = "checking"
+	return e
+}
+
 // factoryConflictRepairOwed reports whether the journal owes the item a conflict
 // repair that the next observation has to carry the target head for: a ready item
 // whose merge the forge refused for conflicts, or one whose conflict draft is

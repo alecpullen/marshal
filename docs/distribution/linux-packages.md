@@ -284,9 +284,11 @@ Verified against real tooling on a Fedora 44 host, in rootless containers:
   `Stop Daemon` moved it to `Marshal — daemon stopped` with `Start Daemon`.
   That is *run here*, chosen through the tray and observed after each click.
 - **The AppImage does the same on a base Arch install.** Run from the image on
-  an Arch system with `gtk3` and no AppIndicator package, the item registered —
-  the bundled stack resolving where the system has none — and the same panel
-  read the menu back. Choosing `Install Marshal Daemon…` copied `marshal` and
+  an Arch system with `gtk3` and no AppIndicator package — extracted and run,
+  because a container has no FUSE, which is the runtime's own
+  `APPIMAGE_EXTRACT_AND_RUN` path — the item registered: the bundled stack
+  resolving where the system has none. The same panel read the menu back.
+  Choosing `Install Marshal Daemon…` copied `marshal` and
   `webbridge` to `~/.local/bin`, wrote a unit naming
   `…/.local/bin/webbridge` and `--marshal-bin …/.local/bin/marshal`, and left no
   `/tmp/` or `.mount_` path in it. The menu then offered

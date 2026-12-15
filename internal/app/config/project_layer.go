@@ -35,6 +35,17 @@ func applyProjectLayer(file *configFile, merged Config, layers Layers) {
 	if file.Tools != nil && reflect.DeepEqual(merged.Tools, user.Tools) {
 		file.Tools = nil
 	}
+	// [daemon] is compared with Retired cleared: it is derived by the merge
+	// (it names the retired keys a file still sets), so letting it decide
+	// would keep a default-valued section merely because the project layer
+	// mentions a retired key. The write path nils it for the same reason.
+	if file.Daemon != nil {
+		mergedDaemon, userDaemon := merged.Daemon, user.Daemon
+		mergedDaemon.Retired, userDaemon.Retired = nil, nil
+		if reflect.DeepEqual(mergedDaemon, userDaemon) {
+			file.Daemon = nil
+		}
+	}
 	if file.Web != nil && reflect.DeepEqual(merged.Web, user.Web) {
 		file.Web = nil
 	}

@@ -110,6 +110,7 @@ func TestRestoreSecretsInvertsTheMask(t *testing.T) {
 			"anthropic": {APIKey: "sk-ant-8901"},
 			"local":     {BaseURL: "http://localhost:11434"},
 		},
+		Daemon:  DaemonConfig{WebProxySecret: "proxy-secret-9876"},
 		Web:     WebConfig{SearchKey: "search-key-2345", SearchURL: "https://search"},
 		Desktop: DesktopConfig{Enabled: true, CDPURL: "ws://user:hunter2@localhost:9222"},
 	}
@@ -119,6 +120,31 @@ func TestRestoreSecretsInvertsTheMask(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, cfg) {
 		t.Fatalf("RestoreSecrets(RedactSecrets(cfg)) = %+v, want %+v", got, cfg)
+	}
+}
+
+// TestRestoreSecretsRestoresTheProxySecret pins the [daemon] branch: a masked
+// web_proxy_secret must resolve to the stored secret, not be written back as
+// the mask, and an unmatched mask must fail naming that path. Without the
+// branch a masked secret passes every whole-config round trip unchanged and
+// lands in the project file (who-did-what D1, D2).
+func TestRestoreSecretsRestoresTheProxySecret(t *testing.T) {
+	stored := Config{Daemon: DaemonConfig{WebProxySecret: "proxy-secret-9876"}}
+	masked := MaskSecrets(stored)
+	masked.Daemon.WebProxySecret = strutil.MaskKey(stored.Daemon.WebProxySecret)
+
+	got, err := RestoreSecrets(masked, nil, stored)
+	if err != nil {
+		t.Fatalf("RestoreSecrets: %v", err)
+	}
+	if got.Daemon.WebProxySecret != "proxy-secret-9876" {
+		t.Fatalf("web_proxy_secret = %q, want the stored secret", got.Daemon.WebProxySecret)
+	}
+
+	_, err = RestoreSecrets(Config{Daemon: DaemonConfig{WebProxySecret: "••••zzzz"}}, nil, stored)
+	want := "config: daemon.web_proxy_secret: no stored secret matches its mask"
+	if err == nil || err.Error() != want {
+		t.Fatalf("unmatched mask error = %v, want %q", err, want)
 	}
 }
 

@@ -213,7 +213,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
 | `Rows` | A list of name, description, value, and optionally a day's `Spark` | Every settings-style list |
-| `RankedList` | A ranked list of work, with a drag handle and Move up/Move down on each row | The only list whose order a person sets. A row is its rank, its title and why it sits there in words; the list never re-sorts itself, and a move is reported to its caller as `from`/`to`. Dragging is never the only way: every row's arrows move it one place, so ranking works without a pointer. Not for a list whose order someone else owns — that is `Rows` |
+| `RankedList` | A ranked list of work, with a drag handle and Move up/Move down on each row | The only list whose order a person sets. A row is its rank, its title and why it sits there in words; the list never re-sorts itself, and a move is reported to its caller as `from`/`to`. Dragging is never the only way: every row's arrows move it one place, so ranking works without a pointer. A row may name a `group` — a quiet `Label` separates it from a different neighbour's group, while one index space still spans every row — and may carry a `trailing` control, which sits beside the arrows on a wide row and under the title below `Layout.narrow`. Not for a list whose order someone else owns — that is `Rows` |
 | `NavRow` | A row of the sidebar | An icon, a label, an optional count; a project's row has a disclosure chevron instead of an icon. Only threads carry a status, in a `ThreadRow` |
 | `PageBody` | Title, subtitle, actions, content | Every page that is not a thread |
 | `AskCard` | Something waiting on the user | The only way an ask is shown. Primary is the action the caller marks, at most one and first; a question's options are equals, so none of them is. Its optional `detail` sits between the context and the actions: what the answer is read against, when a paragraph cannot carry it (a stopped item's open findings) |
@@ -551,6 +551,20 @@ a card in a station, and nothing draws either any more.
 What it is: a list of work whose order a person sets — one row per item, with
 its rank, its title, one line of why it sits there in words, a drag handle to
 its left and Move up / Move down to its right.
+
+A row may name a `group` (factory queue priority D8): when it is non-null and
+differs from the preceding row's group, the list inserts a quiet `Label` above
+the row, with a `Hairline` separating it from the section before. Groups are
+labels on one continuous list, never separate lists: dragging and the arrows
+still move a row across a group boundary, and the move is reported in the one
+index space `0..items.length-1`. A list with no groups draws exactly as it did
+before.
+
+A row may carry a `trailing` control — the queue's priority picker, for
+instance. On a row at least `Layout.narrow` wide it sits between the title and
+the arrows; below `Layout.narrow` it wraps beneath the title and reason inside
+the same column, so a 390-pixel phone at twice the text size never overflows
+and the control never takes the row's tap area.
 
 When to use it: a list an operator ranks themselves, so far only the Factory
 Floor's waiting queue. The order is the caller's: the list hands back the row

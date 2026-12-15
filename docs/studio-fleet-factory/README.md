@@ -4,6 +4,41 @@ This is the full product planning archive developed with Alec on 10–11 Novembe
 
 Start with the [design and decision record](design-notes.md), which distinguishes approved directions, proposals, deferred work and unresolved questions. The [journey map and gap inventory](journey-map.md) connects the flows. [Environment feasibility research](environment-feasibility.md) records the portable runtime direction and its unverified integration points.
 
+## What a forge must offer
+
+Whoever connects an instance — Marshal's own Gitea, or a customized Forgejo such
+as NearArc's — needs to know what the factory asks of it. A repository declares
+its forge as `github`, `gitea` or `forgejo`; the factory then probes the
+instance and records what it reports.
+
+**Required.** A repository that cannot do these is refused at preflight, with
+the missing operation named:
+
+- read a head's commit statuses — that is the CI evidence on this family;
+- find a pull request by its head and base branches, and read one back;
+- write a pull request's draft state; on Gitea and Forgejo that is the
+  work-in-progress title prefix, so the instance must accept a title edit;
+- merge a pull request guarded by the head commit it was reviewed at
+  (`head_commit_id`). A merge with no such guard is refused, because the factory
+  will not merge a pull request somebody else has pushed to.
+
+**Optional.** Each one present is used; each one absent degrades one thing and
+refuses nothing:
+
+- a run's jobs, and a job's log — a failed check then carries the job's log, or
+  the job's own page where that is all the instance serves;
+- base retarget, so a dependent's pull request moves onto another base;
+- branch delete, so an integration branch is retired rather than left behind;
+- writing a pull request's description.
+
+The instance's own API description (`swagger.v1.json`) decides this, not its
+version, which is how a customized instance is met without an allowlist of
+versions. An instance that serves no description is probed by trying the
+read-only endpoints, where an answer is present and a 404 is absent. The answer
+is recorded on the repository, read-only; a repository whose declared kind
+disagrees with the instance keeps working and carries a notice naming the kind
+to declare.
+
 ## Planning documents
 
 - [Product design and decisions](design-notes.md): optional project factories within the fleet manager, conversational planning and handoff, forge/CI/review, mobile/PWA, notifications, environments, hosts and recovery.
@@ -18,6 +53,7 @@ Start with the [design and decision record](design-notes.md), which distinguishe
 - [Factory convergence](factory-convergence-design.md): draft design for review rounds that end. Only blocking and should-fix findings block readiness, a repair round's review checks the repair, the factory stops with `not_converging` when three reviews do not improve, and the person can accept an item with its known findings, listed on the pull request. Four plans: [severity gate](plans/2026-12-10-factory-convergence-1-severity-gate-plan.md), [repair reviews](plans/2026-12-10-factory-convergence-2-repair-reviews-plan.md), [stop and accept](plans/2026-12-10-factory-convergence-3-stop-and-accept-plan.md) and [Studio](plans/2026-12-10-factory-convergence-4-studio-plan.md).
 - [Partial hand-back](design-notes.md#5-factory-review-and-repair-loop): how an implementer that commits part of the plan and names what remains is continued rather than stopped for a person. §5 records the fourth synthesis outcome (`partial`, with `remaining`), the continuation of the same session in a new round against the allowance, the two `no_progress` stops (no new commit, or the same remaining list twice), the `exhausted` decision that carries the list, that publishing waits for the finished turn, and the `handed_back` and `continued` history kinds with the status's `continuing` count. Implemented across `internal/agent`'s synthesizer, the bridge's report reading and controller, and the Studio's status line; unit tests plus `TestFactoryEndToEndPartialHandBack` cover it.
 - [Studio-side factory report synthesis](factory-report-synthesis-design.md): approved direction (Mode A on the item's implementer model) so factory workers finish in plain markdown and the Studio/bridge always synthesizes and stamps the canonical `FactoryReport` JSON through `host/synthesize_report`. Three plans: [engine and ACP RPC](plans/2026-12-12-factory-report-synthesis-1-engine-and-acp-plan.md), [bridge wiring and recovery](plans/2026-12-12-factory-report-synthesis-2-bridge-wiring-plan.md), and [plain-markdown prompts cutover](plans/2026-12-12-factory-report-synthesis-3-markdown-prompts-plan.md).
+- [Pre-push check](factory-prepush-check-spec.md): decision C4 of the CI-speed work. A project may name a quick check in its factory configuration; the factory runs it in the item's checkout before either push it makes — a round's publish, and the merge of a target branch that moved — sends a failure straight back to the implementer in the same round, and raises a decision after three failures in a row. `scripts/ci/prepush.sh` is Marshal's own instance of it, and `scripts/ci/prepush_test.sh` exercises that script against throwaway checkouts.
 - [Initial bootstrap scope](bootstrap-factory-scope.md) and [source compatibility assessment](bootstrap-compatibility.md).
 - [Original bootstrap design draft](bootstrap-factory-design.md) and [original implementation plan](bootstrap-factory-plan.md).
 - [Earlier exploration overview](early-exploration-readme.md), retained as historical context; the decision record takes precedence over its older open-question lists.
@@ -35,6 +71,8 @@ Start with the [design and decision record](design-notes.md), which distinguishe
 - [Studio UI/UX alignment: fleet manager and software factory](studio-uiux-alignment-design.md): the implemented Fleet-first Studio redesign. The design fixes the route contract, the Fleet projection and its section order, responsive navigation at phone/tablet/desktop widths, state ownership for the fleet and factory stores, the accessibility and browser-evidence rules, and three delivery slices with file ownership. §16 holds the per-slice implementation records — commits, browser results, test counts, screenshot locations and known baseline failures — and all three slices are implemented on branch `feat/studio-uiux-alignment` and verified in browsers.
 - [Studio UI/UX alignment implementation plan](plans/2026-11-15-studio-uiux-alignment-plan.md): the approved task-by-task execution plan that delivered that redesign, from the route contract through the Fleet home, shared factory state, navigation, the project factory, handoff, and browser verification.
 
+**Forge choice in the Studio.** The Flutter Studio's repository connection sheet offers GitHub, Gitea and Forgejo. A Gitea or Forgejo repository requires its API base, pre-filled from the repository URL's host as `https://<host>/api/v1` and editable. After a repository is saved, its Connections row and detail show the forge's factory capability report (`GET /api/repos/{id}/factory-capabilities`): the operations present and, for a required one that is missing, the reason the instance gave. For Gitea and Forgejo the expected-checks editor offers commit status contexts only and asks for no App id, and it can list the contexts seen on the target branch's recent commits (`GET /api/repos/{id}/status-contexts`). The factory's screens say "the forge" wherever the wording is not GitHub's alone. This is plan 5 of the [factory forges](../factory-forges/design.md) work; the instance probe that fills the report's product and version is plan 3's.
+
 ### Implementation status
 
 This redesign is delivered, not pending. Each slice's evidence is in §16 of the design.
@@ -47,7 +85,7 @@ Unit and type baselines are unchanged across the redesign: as the last slice rec
 
 **Known baseline browser failures.** Three `project settings` cases — `role overrides follow the agent default independently and reset`, `a stale save warns, keeps the edit, and offers reload`, and `unsaved edits are confirmed before in-app navigation` — fail at all three viewports because the credential-free fixture bridge serves no model profiles, so the "Model profile" select offers no `gamma` option. They are pre-existing, reproduced at the base commit `f42a7c59` at the two widths that existed then, and recorded in §16. No other case fails.
 
-**What the browser evidence proves.** The mocked-presentation cases answer the fleet, inbox, project factory, handoff and session reads from Playwright fixtures. They are evidence about rendering and navigation only — never live agent execution, a real session event, or a factory state the bridge accepted or persisted. The isolated fixture bridge has no GitHub credential and `factoryAPI.preflight` requires one, so no create, approval, retry or recovery reaches the bridge in any case.
+**What the browser evidence proves.** The mocked-presentation cases answer the fleet, inbox, project factory, handoff and session reads from Playwright fixtures. They are evidence about rendering and navigation only — never live agent execution, a real session event, or a factory state the bridge accepted or persisted. The isolated fixture bridge has no forge credential, and `factoryAPI.preflight` requires one for a repository whose forge supports what the factory needs (observe CI, find, read and draft a pull request, and merge one guarded by its reviewed head), so no create, approval, retry or recovery reaches the bridge in any case.
 
 **Planned, not implemented.** The planning workspace, voice capture, the extensible workflow editor, host management, richer connection and environment flows, merge, and cross-device continuity remain product direction. They are reachable in the Studio UI as roadmap pages, which a real-bridge browser case asserts are planned and read-only; appearing there is not the same as being implemented.
 

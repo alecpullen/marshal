@@ -417,6 +417,13 @@ func loopbackPort(addr string) string {
 	if _, err := strconv.Atoi(port); err != nil {
 		return ""
 	}
+	// Port 0 is "give me any free port": the kernel picks one, so the address
+	// never collides with another listener and must not be reported as if it
+	// had. Without this, two instances configured with :0 look like one
+	// conflict over a port neither of them holds.
+	if port == "0" {
+		return ""
+	}
 	return port
 }
 
@@ -574,6 +581,8 @@ func specFromArgs(inst Instance, argv []string, home string) (UnitSpec, error) {
 			spec.ProjectsDir = value
 		case "--studio-dir":
 			spec.StudioDir = value
+		case "--agent-transport":
+			spec.AgentTransport = value
 		case "--studio-drain-control":
 			spec.StudioDrainControl = true
 		case "--secrets":

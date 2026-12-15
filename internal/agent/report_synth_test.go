@@ -883,6 +883,52 @@ func TestSynthesizeBoundsManyChoices(t *testing.T) {
 	}
 }
 
+// TestSynthesizeCarriesPersonOnly pins factory reliability finding 9 in the
+// engine: the flag the synthesizer transcribed survives on a question, is
+// dropped from a turn that asked none, and is dropped when the question has no
+// ways forward for it to qualify.
+func TestSynthesizeCarriesPersonOnly(t *testing.T) {
+	withFlag := strings.Replace(synthImplementerQuestion,
+		`  "narration": null`, `  "personOnly": true,
+  "narration": null`, 1)
+
+	t.Run("a question keeps it", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{text: withFlag})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Only a person can decide which branch to target."})
+		if res.PersonOnly == nil || !*res.PersonOnly {
+			t.Fatalf("personOnly = %v, want true", res.PersonOnly)
+		}
+	})
+
+	t.Run("an answer without it leaves it absent", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerQuestion})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Which branch should I target?"})
+		if res.PersonOnly != nil {
+			t.Fatalf("personOnly = %v, want absent", *res.PersonOnly)
+		}
+	})
+
+	t.Run("a completed turn carries none", func(t *testing.T) {
+		answer := strings.Replace(withFlag, `"outcome": "needs_input"`, `"outcome": "complete"`, 1)
+		answer = strings.Replace(answer, `"summary": ""`, `"summary": "Added the retry guard."`, 1)
+		answer = strings.Replace(answer, `"narration": null`, `"narration": {"issue": "the upload retried", "approach": "refresh the token"}`, 1)
+		p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Done."})
+		if res.PersonOnly != nil {
+			t.Fatalf("a completed turn carried personOnly: %v", *res.PersonOnly)
+		}
+	})
+
+	t.Run("a question with no choices drops it", func(t *testing.T) {
+		answer := `{"outcome": "needs_input", "summary": "", "question": "which?", "reason": "several", "choices": [], "personOnly": true, "narration": null}`
+		p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "which one?"})
+		if res.PersonOnly != nil {
+			t.Fatalf("a question with no choices carried personOnly: %v", *res.PersonOnly)
+		}
+	})
+}
+
 // mustMarshal renders v as JSON, failing the test on error.
 func mustMarshal(t *testing.T, v any) []byte {
 	t.Helper()

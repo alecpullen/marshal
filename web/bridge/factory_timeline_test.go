@@ -114,6 +114,33 @@ func TestTimelineQuestionIsPersonUntilAnswered(t *testing.T) {
 	requireTimelineTotals(t, got, map[string]int64{"working": 1200, "person": 600})
 }
 
+// TestTimelinePolicyAnswerEndsThePersonWait proves a question the factory
+// answered itself stops being the person's time at the answer, not at the first
+// step after it (factory reliability finding 9). The two differ whenever the
+// resume has to wait — for a free lane, or for a paused provider — and the tail
+// between the answer and the resume is nobody's waiting on the person.
+func TestTimelinePolicyAnswerEndsThePersonWait(t *testing.T) {
+	i := FactoryItem{
+		ID: "item-policy-answer",
+		Effects: []FactoryEffect{
+			{ID: "e-implement", Kind: "implement", Status: "completed", CreatedAt: timelineAt(0)},
+			{ID: "e-resume", Kind: "resume", Status: "dispatched", CreatedAt: timelineAt(35)},
+		},
+		History: []FactoryEvent{
+			{At: timelineAt(10), Kind: "effect_completed", EffectID: "e-implement"},
+			{At: timelineAt(10), Kind: "question", Message: "should the guard cover the batch path?"},
+			{At: timelineAt(20), Kind: "answer_by_policy", Message: "leave the batch path alone"},
+		},
+	}
+	got := factoryTimeline(i, timelineAt(0), timelineAt(40))
+	requireTimelineSpans(t, got,
+		"working 09:00-09:10 e-implement",
+		"person 09:10-09:20",
+		"working 09:35-open e-resume",
+	)
+	requireTimelineTotals(t, got, map[string]int64{"working": 900, "person": 600})
+}
+
 // TestTimelineUncertainRestackIsLostUntilSettled proves an effect the item
 // dispatched and could not account for reads as lost time, not as work: the
 // restack ran uncertain, and the entry that settled it (restack_not_run) closes

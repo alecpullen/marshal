@@ -1,0 +1,30 @@
+╭─ Floor ───────────────────────────────────────────────── Stage─╮╭─ Item ─────────────────────────╮
+│ Plan (1)                                                       ││ Merge the queue view           │
+│ Draft the queue view                                        3h ││                                │
+│   ▰▱▱▱▱ Ship the plan?                          ⏎ Review plans ││ now       Ready to merge       │
+│ Implement (1)                                                  ││                                │
+│ Land the queue view                                     1h 30m ││                                │
+│   ▰▰▱▱▱ Implementing                                           ││                                │
+│ Checks (1)                                                     ││                                │
+│ Wait on CI                                                 20m ││                                │
+│   ▰▰▰▱▱ Waiting for checks to start                            ││                                │
+│ Ready (1)                                                      ││                                │
+│ Merge the queue view                                       45m ││                                │
+│   ▰▰▰▰▰ Ready to merge                          ⏎ Complete     ││                                │
+│ Queued (1)                                                     ││                                │
+│ Build the queue view                                        2h ││                                │
+│   ▰▱▱▱▱ Waits for draft the queue view                         ││                                │
+│ Merged today (1)                                               ││                                │
+│ Ship the queue view                                      18:13 ││                                │
+│   ▰▰▰▰▰ Merged and completed                                   ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+│                                                                ││                                │
+╰────────────────────────────────────────────────────────────────╯╰────────────────────────────────╯
+local ●  1 need you · 1 waiting on checks · 1 running · 1 queued                        ?help q quit

@@ -1,0 +1,1170 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/floor_list_model.dart';
+import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/queue_model.dart';
+import 'package:marshal_app/src/model/work_item_model.dart'
+    show Stage, completeLabel;
+
+import 'support.dart';
+
+/// The attention list's model (floor-attention spec D3, D4, D9): who has each
+/// item's next move, how long it has waited, and the factory's one health
+/// line. Every case reads the same way the shell does — the Floor's own orders,
+/// with the bridge's statuses beside them — so a test that passes here is a
+/// list the Floor can draw.
+void main() {
+  final now = DateTime.utc(2026, 12, 12, 12);
+
+  /// One bridge status: who the item waits on, since when, and the cause that
+  /// words a stop.
+  FactoryItemStatus statusOf({
+    String id = 'item-1',
+    String? waitingOn,
+    String waitingSince = '',
+    String cause = '',
+    String next = '',
+  }) => FactoryItemStatus(
+    itemID: id,
+    cause: cause,
+    next: next,
+    nextRound: 0,
+    retryNeedsRounds: false,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: now.toIso8601String(),
+    waitingOn: waitingOn,
+    waitingSince: waitingSince,
+  );
+
+  /// The Floor's orders over [items], exactly as the shell builds them.
+  List<FloorOrderSummary> ordersOf(
+    List<({String host, FactoryItem item})> items,
+  ) => buildFloorModel(
+    items: items,
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+  ).allOrders;
+
+  /// One item that waits on [waitingOn] since [ago].
+  ({String host, FactoryItem item}) itemWaiting(
+    String id, {
+    String? waitingOn,
+    Duration ago = const Duration(hours: 1),
+    String state = 'implementing',
+    String title = '',
+    FactoryDecision? decision,
+    List<String> needs = const [],
+    FactorySubmissionRef? submission,
+    String? rank,
+    List<FactoryPR> prs = const [],
+    List<FactoryEffect> effects = const [],
+    FactoryCompletion? completion,
+    DateTime? updatedAt,
+    FactoryStack? stack,
+  }) => (
+    host: 'strix',
+    item: factoryItem(
+      id: id,
+      title: title.isEmpty ? 'Work item $id' : title,
+      state: state,
+      decision: decision,
+      needs: needs,
+      submission: submission,
+      rank: rank,
+      prs: prs,
+      effects: effects,
+      completion: completion,
+      updatedAt: updatedAt,
+      stack: stack,
+    ),
+  );
+
+  /// A question a person has to answer, as the bridge journals one.
+  FactoryDecision question(String text) => FactoryDecision.fromJson({
+    'id': 'dec-1',
+    'kind': 'question',
+    'question': text,
+    'reason': '',
+    'effectId': 'effect-1',
+    'createdAt': '2026-12-12T03:35:00Z',
+  });
+
+  /// An item whose merge batch completed, with its pull request merged.
+  FactoryCompletion mergedCompletion(String at) => FactoryCompletion.fromJson({
+    'status': 'complete',
+    'records': [
+      {
+        'id': 'rec-1',
+        'at': at,
+        'actor': 'you',
+        'goal': 'ship it',
+        'criteria': '',
+        'links': <Object?>[],
+      },
+    ],
+  });
+
+  group('waiting on', () {
+    test('items group by who has the next move', () {
+      final orders = ordersOf([
+        itemWaiting(
+          'item-you',
+          waitingOn: 'person',
+          decision: question('Ship it?'),
+        ),
+        itemWaiting('item-working', waitingOn: 'worker', state: 'implementing'),
+        itemWaiting('item-checks', waitingOn: 'checks', state: 'checking'),
+        itemWaiting('item-queued', waitingOn: 'need', state: 'queued'),
+        itemWaiting(
+          'item-merged',
+          waitingOn: 'none',
+          state: 'ready',
+          prs: [factoryPR(number: 412, state: 'merged')],
+          completion: mergedCompletion(now.toIso8601String()),
+        ),
+      ]);
+      final statuses = {
+        for (final order in orders)
+          (order.host, order.item.id): statusOf(
+            id: order.item.id,
+            waitingOn: waitWordsOf(order.item),
+            waitingSince: now
+                .subtract(const Duration(hours: 2))
+                .toIso8601String(),
+          ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+
+      expect(groups.map((group) => group.title), [
+        'Waiting on you',
+        'Agents working',
+        'Waiting on checks',
+        'Queued',
+        'Merged today',
+      ]);
+      expect(groups.map((group) => group.count), [1, 1, 1, 1, 1]);
+      expect(groups.map((group) => group.key), [
+        'you',
+        'working',
+        'checks',
+        'queued',
+        'merged',
+      ]);
+    });
+
+    test('the longest wait comes first', () {
+      final orders = ordersOf([
+        itemWaiting(
+          'item-short',
+          waitingOn: 'person',
+          decision: question('A?'),
+        ),
+        itemWaiting('item-long', waitingOn: 'person', decision: question('B?')),
+      ]);
+      final statuses = {
+        ('strix', 'item-short'): statusOf(
+          id: 'item-short',
+          waitingOn: 'person',
+          waitingSince: now
+              .subtract(const Duration(minutes: 45))
+              .toIso8601String(),
+        ),
+        ('strix', 'item-long'): statusOf(
+          id: 'item-long',
+          waitingOn: 'person',
+          waitingSince: now
+              .subtract(const Duration(hours: 8, minutes: 23))
+              .toIso8601String(),
+        ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+
+      final you = groups.first;
+      expect(you.title, 'Waiting on you');
+      expect(you.rows.map((row) => row.order.item.id), [
+        'item-long',
+        'item-short',
+      ]);
+      expect(you.rows.first.forLabel, '8h 23m');
+      expect(you.rows.last.forLabel, '45m');
+    });
+
+    test(
+      'an item without a status falls back by its thread status, with no time',
+      () {
+        final orders = ordersOf([
+          itemWaiting('item-draft', state: 'draft'),
+          itemWaiting('item-running', state: 'implementing'),
+          itemWaiting('item-idle', state: 'ready'),
+        ]);
+
+        final groups = floorListGroups(
+          orders,
+          const {},
+          FloorGrouping.waitingOn,
+          now,
+        );
+
+        // A ready item with no status is the person's merge, not an idle one.
+        expect(groups.map((group) => group.key), ['ready', 'you', 'working']);
+        for (final group in groups) {
+          for (final row in group.rows) {
+            // Never a guessed time: the bridge said nothing, so there is none.
+            expect(row.forLabel, isEmpty);
+            expect(row.since, isNull);
+          }
+        }
+        expect(groups.first.rows.single.order.item.id, 'item-idle');
+        expect(groups[1].rows.single.order.item.id, 'item-draft');
+        expect(groups.last.rows.single.order.item.id, 'item-running');
+      },
+    );
+
+    test('a forge-failing item sits in waiting on checks', () {
+      final orders = ordersOf([
+        itemWaiting('item-forge', waitingOn: 'forge', state: 'checking'),
+      ]);
+      final statuses = {
+        ('strix', 'item-forge'): statusOf(
+          id: 'item-forge',
+          waitingOn: 'forge',
+          waitingSince: now
+              .subtract(const Duration(hours: 8))
+              .toIso8601String(),
+          cause: 'forge_unreachable',
+        ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+
+      final checks = groups.single;
+      expect(checks.title, 'Waiting on checks');
+      expect(
+        checks.rows.single.nowLine,
+        "GitHub can't be read; the factory retries",
+      );
+    });
+
+    test('a question is answered and a plan is reviewed', () {
+      final orders = ordersOf([
+        itemWaiting(
+          'item-q',
+          waitingOn: 'person',
+          decision: question('Ship it?'),
+        ),
+        itemWaiting('item-draft', waitingOn: 'person', state: 'draft'),
+      ]);
+      final statuses = {
+        ('strix', 'item-q'): statusOf(
+          id: 'item-q',
+          waitingOn: 'person',
+          waitingSince: now
+              .subtract(const Duration(hours: 1))
+              .toIso8601String(),
+        ),
+        ('strix', 'item-draft'): statusOf(
+          id: 'item-draft',
+          waitingOn: 'person',
+          waitingSince: now
+              .subtract(const Duration(hours: 2))
+              .toIso8601String(),
+        ),
+      };
+
+      final rows = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      ).single.rows;
+
+      final byId = {for (final row in rows) row.order.item.id: row};
+      expect(byId['item-q']!.action, 'Answer');
+      expect(byId['item-q']!.nowLine, 'Ship it?');
+      expect(byId['item-draft']!.action, 'Review plans');
+    });
+
+    test('a merge older than today is left out', () {
+      final yesterday = now.subtract(const Duration(days: 1));
+      final orders = ordersOf([
+        itemWaiting(
+          'item-today',
+          waitingOn: 'none',
+          state: 'ready',
+          prs: [factoryPR(number: 411, state: 'merged')],
+          completion: mergedCompletion(
+            DateTime.utc(2026, 12, 12, 4).toIso8601String(),
+          ),
+        ),
+        itemWaiting(
+          'item-yesterday',
+          waitingOn: 'none',
+          state: 'ready',
+          prs: [factoryPR(number: 410, state: 'merged')],
+          completion: mergedCompletion(yesterday.toIso8601String()),
+          updatedAt: yesterday,
+        ),
+        // Waiting on nobody and not merged: it is not work with a next move.
+        itemWaiting('item-draft', waitingOn: 'none', state: 'draft'),
+      ]);
+      final statuses = {
+        for (final order in orders)
+          (order.host, order.item.id): statusOf(
+            id: order.item.id,
+            waitingOn: 'none',
+          ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+
+      final merged = groups.single;
+      expect(merged.title, 'Merged today');
+      expect(merged.rows.map((row) => row.order.item.id), ['item-today']);
+      expect(merged.rows.single.forLabel, '04:00');
+    });
+  });
+
+  group('programme', () {
+    test('a programme names what blocks it', () {
+      final submission = FactorySubmissionRef(
+        id: 'sub-1',
+        title: 'The queue spec',
+        position: 1,
+        size: 2,
+      );
+      final orders = ordersOf([
+        itemWaiting(
+          'item-first',
+          waitingOn: 'person',
+          title: 'Draft the queue spec',
+          decision: question('Approve the plan?'),
+          submission: submission,
+          rank: 'a1',
+        ),
+        itemWaiting(
+          'item-second',
+          waitingOn: 'need',
+          title: 'Build the queue spec',
+          state: 'queued',
+          needs: ['item-first'],
+          submission: FactorySubmissionRef(
+            id: 'sub-1',
+            title: 'The queue spec',
+            position: 2,
+            size: 2,
+          ),
+          rank: 'a2',
+        ),
+      ]);
+      final statuses = {
+        ('strix', 'item-first'): statusOf(
+          id: 'item-first',
+          waitingOn: 'person',
+          waitingSince: now
+              .subtract(const Duration(hours: 3))
+              .toIso8601String(),
+        ),
+        ('strix', 'item-second'): statusOf(
+          id: 'item-second',
+          waitingOn: 'need',
+          waitingSince: now
+              .subtract(const Duration(hours: 2))
+              .toIso8601String(),
+        ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.programme,
+        now,
+      );
+
+      final programme = groups.single;
+      expect(programme.title, 'The queue spec');
+      expect(programme.key, 'programme:sub-1');
+      expect(programme.rows.map((row) => row.order.item.id), [
+        'item-first',
+        'item-second',
+      ]);
+      expect(
+        programme.blockerLine,
+        'Blocked on you: Draft the queue spec holds 1 more',
+      );
+      expect(programme.mergedLine, '0 of 2 merged');
+      expect(programme.progress, hasLength(2));
+      // The row says where it sits in the programme and which pull request it
+      // reached.
+      expect(programme.rows.first.programmeLine, 'The queue spec · 1 of 2');
+    });
+
+    test('items without a submission group as other work items', () {
+      final orders = ordersOf([
+        itemWaiting(
+          'item-sub',
+          waitingOn: 'person',
+          submission: FactorySubmissionRef(
+            id: 'sub-1',
+            title: 'A programme',
+            position: 1,
+            size: 1,
+          ),
+        ),
+        itemWaiting('item-loose', waitingOn: 'person'),
+      ]);
+      final statuses = {
+        for (final order in orders)
+          (order.host, order.item.id): statusOf(
+            id: order.item.id,
+            waitingOn: 'person',
+            waitingSince: now
+                .subtract(const Duration(hours: 1))
+                .toIso8601String(),
+          ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.programme,
+        now,
+      );
+
+      expect(groups.map((group) => group.title), [
+        'A programme',
+        'Other work items',
+      ]);
+      expect(groups.last.key, 'other');
+      expect(groups.last.rows.single.order.item.id, 'item-loose');
+    });
+  });
+
+  group('stage', () {
+    test("stage grouping keeps the assembly line's order", () {
+      final orders = ordersOf([
+        itemWaiting('item-plan', state: 'draft'),
+        itemWaiting('item-implement', state: 'implementing'),
+        itemWaiting('item-checks', state: 'checking'),
+        itemWaiting('item-review', state: 'reviewing'),
+        itemWaiting('item-ready', state: 'ready'),
+        itemWaiting('item-queued', waitingOn: 'lane', state: 'queued'),
+      ]);
+      // Every item waits on a party that is not the scheduler's, so each is
+      // drawn in its own stage's group; the queued one is the scheduler's.
+      const waiting = {
+        'item-plan': 'person',
+        'item-implement': 'worker',
+        'item-checks': 'checks',
+        'item-review': 'worker',
+        'item-ready': 'person',
+        'item-queued': 'lane',
+      };
+      final statuses = {
+        for (final order in orders)
+          (order.host, order.item.id): statusOf(
+            id: order.item.id,
+            waitingOn: waiting[order.item.id],
+            waitingSince: now
+                .subtract(const Duration(hours: 1))
+                .toIso8601String(),
+          ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.stage,
+        now,
+      );
+
+      expect(groups.map((group) => group.title), [
+        'Plan',
+        'Implement',
+        'Checks',
+        'Review',
+        'Ready',
+        'Queued',
+      ]);
+      expect(groups.map((group) => group.key), [
+        'stage:plan',
+        'stage:implement',
+        'stage:checks',
+        'stage:review',
+        'stage:ready',
+        'stage:queued',
+      ]);
+    });
+
+    test('a queued item is grouped by the scheduler, not by its stage', () {
+      final orders = ordersOf([
+        itemWaiting('item-waiting', state: 'implementing', waitingOn: 'need'),
+      ]);
+      final statuses = {
+        ('strix', 'item-waiting'): statusOf(
+          id: 'item-waiting',
+          waitingOn: 'need',
+          waitingSince: now
+              .subtract(const Duration(hours: 1))
+              .toIso8601String(),
+        ),
+      };
+
+      final groups = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.stage,
+        now,
+      );
+
+      expect(groups.single.title, 'Queued');
+      // The row still says the stage it is at: stage is a fact about the item
+      // in every grouping (D3, D4).
+      expect(groups.single.rows.single.order.stage, Stage.implement);
+    });
+  });
+
+  group('health line', () {
+    test('a stopped scheduler is reported', () {
+      final line = floorHealthLine(scheduler: 'stopped');
+
+      expect(line.scheduler, 'stopped');
+      expect(line.schedulerKnown, isTrue);
+    });
+
+    test('a bridge that says nothing is not drawn as a running factory', () {
+      expect(floorHealthLine().scheduler, 'unknown');
+      expect(floorHealthLine(scheduler: '').schedulerKnown, isFalse);
+    });
+
+    test('lost now counts uncertain items', () {
+      final orders = ordersOf([
+        itemWaiting(
+          'item-uncertain',
+          waitingOn: 'worker',
+          effects: [
+            FactoryEffect.fromJson({
+              'id': 'effect-1',
+              'kind': 'implement',
+              'status': 'uncertain',
+              'workerRole': 'implementer',
+              'round': 1,
+              'approvalRevision': 1,
+              'expectedHead': 'head-1',
+              'expectedBase': 'base-1',
+              'createdAt': '2026-12-12T03:35:00Z',
+            }),
+          ],
+        ),
+        itemWaiting(
+          'item-recovery',
+          waitingOn: 'person',
+          decision: FactoryDecision.fromJson({
+            'id': 'dec-2',
+            'kind': 'recovery',
+            'question': '',
+            'reason': 'The worker may still be running',
+            'effectId': 'effect-2',
+            'createdAt': '2026-12-12T04:00:00Z',
+          }),
+        ),
+        itemWaiting('item-fine', waitingOn: 'checks', state: 'checking'),
+      ]);
+
+      final line = floorHealthLine(scheduler: 'running', orders: orders);
+
+      expect(line.lostNow, 2);
+    });
+
+    test('lost in 12h is left out when no timeline was read', () {
+      final line = floorHealthLine(scheduler: 'running');
+
+      expect(line.lostRecent, Duration.zero);
+      expect(line.hasLostRecent, isFalse);
+    });
+
+    test('lanes busy is what the queue holds', () {
+      final line = floorHealthLine(scheduler: 'running', lanes: 3, held: 2);
+
+      expect(line.lanes, 3);
+      expect(line.lanesBusy, 2);
+    });
+  });
+
+  group('folded groups', () {
+    test('queued and merged fold at every width', () {
+      final folded = defaultFloorFolded(const [
+        FloorListGroup(key: 'you', title: 'Waiting on you', rows: []),
+        FloorListGroup(key: 'queued', title: 'Queued', rows: []),
+        FloorListGroup(key: 'merged', title: 'Merged today', rows: []),
+      ], narrow: false);
+
+      expect(folded, {'queued', 'merged'});
+    });
+
+    test('a narrow list folds the programmes that block nobody', () {
+      const blocked = FloorListGroup(
+        key: 'programme:blocked',
+        title: 'Blocked programme',
+        rows: [],
+        blockerLine: 'Blocked on you: A holds 1 more',
+      );
+      const free = FloorListGroup(
+        key: 'programme:free',
+        title: 'Free programme',
+        rows: [],
+      );
+
+      expect(defaultFloorFolded(const [blocked, free], narrow: true), {
+        'programme:free',
+      });
+      expect(defaultFloorFolded(const [blocked, free], narrow: false), isEmpty);
+    });
+
+    test('a stored choice is kept for its group and no other', () {
+      const groups = [
+        FloorListGroup(key: 'you', title: 'Waiting on you', rows: []),
+        FloorListGroup(key: 'queued', title: 'Queued', rows: []),
+        FloorListGroup(key: 'merged', title: 'Merged today', rows: []),
+        FloorListGroup(key: 'stage:queued', title: 'Queued', rows: []),
+      ];
+
+      // A person opened Queued and said nothing about the rest.
+      final stored = floorFoldedValue({'queued': false});
+      expect(stored, 'queued:0');
+
+      final folded = resolvedFloorFolded(
+        groups,
+        narrow: false,
+        overrides: floorFoldedOf(stored),
+      );
+      // Their choice holds, every group they did not touch keeps its default —
+      // including Stage's own Queued, which is a different key.
+      expect(folded, isNot(contains('queued')));
+      expect(folded, containsAll(['merged', 'stage:queued']));
+    });
+
+    test('a group the model does not hold is resolved by its own key', () {
+      // The narrow list draws one group the model never builds: the Workers
+      // rack, whose key belongs to the list. Resolving only the model's groups
+      // used to drop it, so tapping that heading did nothing at all.
+      const groups = [
+        FloorListGroup(key: 'you', title: 'Waiting on you', rows: []),
+        FloorListGroup(key: 'merged', title: 'Merged today', rows: []),
+      ];
+
+      final open = resolvedFloorFolded(
+        groups,
+        narrow: true,
+        overrides: const {},
+        extraKeys: const ['workers'],
+      );
+      // It folds by no default: a list that opens it opens it.
+      expect(open, isNot(contains('workers')));
+
+      final folded = resolvedFloorFolded(
+        groups,
+        narrow: true,
+        overrides: floorFoldedOf(floorFoldedValue({'workers': true})),
+        extraKeys: const ['workers'],
+      );
+      expect(folded, contains('workers'));
+      // The model's own groups still take their defaults beside it.
+      expect(folded, contains('merged'));
+    });
+
+    test('a key of its own may carry a colon', () {
+      // "stage:queued" and "programme:<id>" both do, so the flag is read from
+      // the last colon rather than the first.
+      expect(floorFoldedOf('stage:queued:1'), {'stage:queued': true});
+      expect(floorFoldedOf('programme:sub-1:0'), {'programme:sub-1': false});
+      expect(floorFoldedOf(''), isEmpty);
+      expect(floorFoldedOf(null), isEmpty);
+    });
+  });
+
+  group('ready to merge', () {
+    /// A stack on [needs], each one not yet merged unless named in [merged].
+    FactoryStack stackOn(List<String> needs, {Set<String> merged = const {}}) =>
+        FactoryStack.fromJson({
+          'baseBranch': 'factory/${needs.first}',
+          'kind': 'need',
+          'state': 'stacked',
+          'needs': [
+            for (final need in needs)
+              {
+                'itemId': need,
+                'headSha': 'head-$need',
+                'merged': merged.contains(need),
+              },
+          ],
+        });
+
+    /// The groups of [items] when each waits on the person since its own age.
+    List<FloorListGroup> groupsOf(
+      List<({String host, FactoryItem item})> items,
+      Map<String, Duration> ages,
+    ) {
+      final orders = ordersOf(items);
+      final statuses = {
+        for (final order in orders)
+          (order.host, order.item.id): statusOf(
+            id: order.item.id,
+            waitingOn: 'person',
+            waitingSince: now.subtract(ages[order.item.id]!).toIso8601String(),
+          ),
+      };
+      return floorListGroups(orders, statuses, FloorGrouping.waitingOn, now);
+    }
+
+    test('a ready item the bridge says waits on the person comes first', () {
+      final groups = groupsOf(
+        [
+          itemWaiting(
+            'item-ask',
+            state: 'needs_input',
+            decision: question('Which branch?'),
+          ),
+          itemWaiting('item-ready', state: 'ready'),
+        ],
+        {
+          'item-ask': const Duration(hours: 9),
+          'item-ready': const Duration(hours: 1),
+        },
+      );
+
+      expect(groups.map((group) => group.key), ['ready', 'you']);
+      expect(groups.first.title, 'Ready to merge');
+      final row = groups.first.rows.single;
+      expect(row.order.item.id, 'item-ready');
+      expect(row.group, FloorWaitGroup.ready);
+      expect(row.forLabel, '1h');
+      expect(row.nowLine, 'Ready to merge');
+      // The row's button is the finish ask's own primary action.
+      expect(row.action, completeLabel);
+      expect(row.action, 'Complete');
+    });
+
+    test('a ready item that holds a decision stays in Waiting on you', () {
+      final groups = groupsOf(
+        [
+          itemWaiting(
+            'item-failed',
+            state: 'ready',
+            decision: FactoryDecision.fromJson({
+              'id': 'dec-2',
+              'kind': 'completion_merge_conflict',
+              'question': '',
+              'reason': 'The merge did not go through',
+              'effectId': 'effect-2',
+              'createdAt': '2026-12-12T03:35:00Z',
+            }),
+          ),
+        ],
+        {'item-failed': const Duration(hours: 2)},
+      );
+
+      expect(groups.map((group) => group.key), ['you']);
+      expect(groups.single.rows.single.group, FloorWaitGroup.you);
+    });
+
+    test('a ready item with no status falls back into Ready to merge', () {
+      final groups = floorListGroups(
+        ordersOf([itemWaiting('item-ready', state: 'ready')]),
+        const {},
+        FloorGrouping.waitingOn,
+        now,
+      );
+
+      expect(groups.map((group) => group.key), ['ready']);
+      expect(groups.single.rows.single.since, isNull);
+    });
+
+    test('the oldest ready item comes first', () {
+      final groups = groupsOf(
+        [
+          itemWaiting('item-new', state: 'ready'),
+          itemWaiting('item-old', state: 'ready'),
+          itemWaiting('item-mid', state: 'ready'),
+        ],
+        {
+          'item-new': const Duration(minutes: 30),
+          'item-old': const Duration(hours: 5),
+          'item-mid': const Duration(hours: 2),
+        },
+      );
+
+      expect(groups.single.rows.map((row) => row.order.item.id), [
+        'item-old',
+        'item-mid',
+        'item-new',
+      ]);
+    });
+
+    test('a stacked item sorts after the unmerged need it stands on', () {
+      final groups = groupsOf(
+        [
+          // Ready longest, but its need has not merged: it waits for it.
+          itemWaiting(
+            'item-top',
+            state: 'ready',
+            title: 'The top of the stack',
+            stack: stackOn(['item-base']),
+          ),
+          itemWaiting('item-other', state: 'ready'),
+          itemWaiting('item-base', state: 'ready', title: 'The base'),
+        ],
+        {
+          'item-top': const Duration(hours: 6),
+          'item-other': const Duration(hours: 3),
+          'item-base': const Duration(hours: 1),
+        },
+      );
+
+      final rows = groups.single.rows;
+      expect(rows.map((row) => row.order.item.id), [
+        'item-base',
+        'item-top',
+        'item-other',
+      ]);
+      expect(rows[1].nowLine, 'Ready to merge after the base');
+      expect(rows[0].nowLine, 'Ready to merge');
+    });
+
+    test('a need that has merged does not hold a stacked item back', () {
+      final groups = groupsOf(
+        [
+          itemWaiting(
+            'item-top',
+            state: 'ready',
+            stack: stackOn(['item-base'], merged: {'item-base'}),
+          ),
+          itemWaiting('item-base', state: 'ready'),
+        ],
+        {
+          'item-top': const Duration(hours: 6),
+          'item-base': const Duration(hours: 1),
+        },
+      );
+
+      expect(groups.single.rows.map((row) => row.order.item.id), [
+        'item-top',
+        'item-base',
+      ]);
+      expect(groups.single.rows.first.nowLine, 'Ready to merge');
+    });
+
+    test('Programme and Stage groupings are unchanged', () {
+      final orders = ordersOf([itemWaiting('item-ready', state: 'ready')]);
+      final statuses = {
+        ('strix', 'item-ready'): statusOf(
+          id: 'item-ready',
+          waitingOn: 'person',
+        ),
+      };
+
+      expect(
+        floorListGroups(
+          orders,
+          statuses,
+          FloorGrouping.stage,
+          now,
+        ).map((group) => group.key),
+        ['stage:ready'],
+      );
+      expect(
+        floorListGroups(
+          orders,
+          statuses,
+          FloorGrouping.programme,
+          now,
+        ).map((group) => group.key),
+        ['other'],
+      );
+    });
+  });
+
+  group('a queued row says what it waits for', () {
+    /// The Now line of the one queued row [statuses] produces.
+    String queuedLine(
+      ({String host, FactoryItem item}) item,
+      Map<(String, String), FactoryItemStatus> statuses,
+    ) {
+      final groups = floorListGroups(
+        ordersOf([item]),
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+      final queued = groups.singleWhere((group) => group.key == 'queued');
+      return queued.rows.single.nowLine;
+    }
+
+    test('a lane is named as a lane', () {
+      final item = itemWaiting('item-1', state: 'queued');
+      expect(
+        queuedLine(item, {('strix', 'item-1'): statusOf(waitingOn: 'lane')}),
+        'Waits for a free lane',
+      );
+    });
+
+    test('a need the Floor can name is named', () {
+      final items = [
+        itemWaiting('item-1', waitingOn: 'person', title: 'The queue spec'),
+        itemWaiting('item-2', state: 'queued', needs: const ['item-1']),
+      ];
+      final statuses = {
+        ('strix', 'item-1'): statusOf(id: 'item-1', waitingOn: 'person'),
+        ('strix', 'item-2'): statusOf(id: 'item-2', waitingOn: 'need'),
+      };
+      final groups = floorListGroups(
+        ordersOf(items),
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+      final queued = groups.singleWhere((group) => group.key == 'queued');
+      expect(queued.rows.single.nowLine, 'Waits for the queue spec');
+    });
+
+    test('a need the Floor does not hold is not called a lane', () {
+      // The bridge says it waits on a need, but the item it needs is not on
+      // this Floor — another project's work, filtered out of the orders.
+      final item = itemWaiting(
+        'item-2',
+        state: 'queued',
+        needs: const ['elsewhere'],
+      );
+      expect(
+        queuedLine(item, {('strix', 'item-2'): statusOf(waitingOn: 'need')}),
+        'Waits for a need',
+      );
+    });
+
+    test('a need with no item listed is not called a lane either', () {
+      final item = itemWaiting('item-2', state: 'queued');
+      expect(
+        queuedLine(item, {('strix', 'item-2'): statusOf(waitingOn: 'need')}),
+        'Waits for a need',
+      );
+    });
+
+    test('an item waiting on a party the bridge named anew claims no lane', () {
+      // A party a newer bridge named is drawn in Queued, and nothing said why
+      // it waits, so the row does not invent a free lane.
+      final item = itemWaiting('item-3', state: 'implementing');
+      expect(
+        queuedLine(item, {
+          ('strix', 'item-3'): statusOf(id: 'item-3', waitingOn: 'newer'),
+        }),
+        'Waits for its turn',
+      );
+    });
+  });
+  // A worker agent parked on a request only a person answers: the bridge's
+  // queue reports it as `ask`, and the row says what is asked in the words the
+  // queue's own reason uses, never the bare "Waits for you".
+  group('a worker that asks', () {
+    Map<String, Object?> ask({
+      String kind = 'approval',
+      String text = 'Subagent will use glm-5.3-flash. Approve?',
+    }) => {
+      'agentId': 'agent-reviewer',
+      'role': 'reviewer',
+      'kind': kind,
+      'requestId': 'req-1',
+      'text': text,
+      'since': '2026-12-12T09:00:00Z',
+    };
+
+    /// The Floor's orders for one reviewing item the queue says waits on the
+    /// person, joined with [entry]'s ask the way the shell joins the queue.
+    List<FloorOrderSummary> ordersWith({
+      Map<String, Object?>? ask,
+      String state = 'reviewing',
+      FactoryDecision? decision,
+    }) {
+      final item = factoryItem(
+        id: 'item-1',
+        title: 'Factory reliability 2',
+        state: state,
+        decision: decision,
+      );
+      return buildFloorModel(
+        items: [(host: 'strix', item: item)],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        queueHost: 'strix',
+        queueRows: [
+          QueueRow(
+            entry: FactoryQueueEntry.fromJson({
+              'itemId': 'item-1',
+              'lane': true,
+              'waiting': 'person',
+              'ask': ?ask,
+            }),
+            item: item,
+            on: const [],
+          ),
+        ],
+      ).allOrders;
+    }
+
+    FloorListRow rowOf(
+      List<FloorOrderSummary> orders, {
+      String waitingOn = 'person',
+    }) {
+      final statuses = {
+        for (final order in orders)
+          (order.host, order.item.id): statusOf(
+            id: order.item.id,
+            waitingOn: waitingOn,
+            waitingSince: now
+                .subtract(const Duration(hours: 2))
+                .toIso8601String(),
+          ),
+      };
+      return floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      ).expand((group) => group.rows).single;
+    }
+
+    test('the row says what is asked, as the queue\'s reason does', () {
+      final row = rowOf(ordersWith(ask: ask()));
+
+      expect(row.group, FloorWaitGroup.you);
+      expect(
+        row.nowLine,
+        'Waiting for you: Subagent will use glm-5.3-flash. Approve?',
+      );
+      expect(row.action, 'Answer');
+      expect(row.order.workerAsk?.agentID, 'agent-reviewer');
+      expect(row.order.workerAsk?.kind, PendingKind.pendingApproval);
+    });
+
+    test('a question reads the same way', () {
+      final row = rowOf(
+        ordersWith(
+          ask: ask(kind: 'question', text: 'Keep the old shim?'),
+        ),
+      );
+
+      expect(row.nowLine, 'Waiting for you: Keep the old shim?');
+      expect(row.order.workerAsk?.kind, PendingKind.pendingQuestion);
+    });
+
+    test('an ask with no text is still just "Waits for you"', () {
+      final row = rowOf(ordersWith(ask: ask(text: '')));
+
+      expect(row.nowLine, 'Waits for you');
+      expect(row.action, 'Answer');
+    });
+
+    test('a person wait the queue gave no ask for says nothing more', () {
+      final row = rowOf(ordersWith());
+
+      expect(row.order.workerAsk, isNull);
+      expect(row.nowLine, 'Waits for you');
+      expect(row.action, 'Open');
+    });
+
+    test('an item holding a decision shows the decision, not an ask', () {
+      final row = rowOf(
+        ordersWith(
+          ask: ask(),
+          state: 'needs_input',
+          decision: question('Ship it?'),
+        ),
+      );
+
+      expect(row.nowLine, 'Ship it?');
+    });
+
+    test('a ready item whose worker asks is answered, not merged', () {
+      final row = rowOf(ordersWith(ask: ask(), state: 'ready'));
+
+      expect(row.group, FloorWaitGroup.you);
+      expect(row.action, 'Answer');
+    });
+
+    test('an item the queue joined to no ask is never given one', () {
+      final orders = buildFloorModel(
+        items: [(host: 'strix', item: factoryItem(id: 'item-1'))],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+      ).allOrders;
+
+      expect(orders.single.workerAsk, isNull);
+    });
+
+    test('an ask of another host\'s queue is not joined', () {
+      final item = factoryItem(id: 'item-1', state: 'reviewing');
+      final orders = buildFloorModel(
+        items: [(host: 'other', item: item)],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        queueHost: 'strix',
+        queueRows: [
+          QueueRow(
+            entry: FactoryQueueEntry.fromJson({
+              'itemId': 'item-1',
+              'lane': true,
+              'waiting': 'person',
+              'ask': ask(),
+            }),
+            item: item,
+            on: const [],
+          ),
+        ],
+      ).allOrders;
+
+      expect(orders.single.workerAsk, isNull);
+    });
+  });
+}
+
+/// The `waitingOn` word an item of these fixtures would be served, from what
+/// the fixture itself says. Only the grouping test needs it, and it is derived
+/// from the item rather than written beside each one so the two cannot drift.
+String? waitWordsOf(FactoryItem item) => switch (item.id) {
+  'item-you' => 'person',
+  'item-working' => 'worker',
+  'item-checks' => 'checks',
+  'item-queued' => 'need',
+  'item-merged' => 'none',
+  _ => null,
+};

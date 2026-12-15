@@ -32,11 +32,13 @@ var factoryRunControls = []string{
 
 // factoryActionKinds is every kind a status may offer, in the fixed order it
 // serves them: the run controls in factoryRunControls' order, then the three
-// kinds that keep a tool of their own. A client renders them in this order
-// rather than rediscovering one.
+// kinds that keep a tool of their own, then the business outcome's four
+// (factory-manager design D6). A client renders them in this order rather than
+// rediscovering one.
 var factoryActionKinds = []string{
 	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "stop_worker", "discard",
 	"set_route", "approve", "answer", "accept",
+	"merge_pr", "merge_and_complete", "complete", "reopen",
 }
 
 // The arguments a probe sends where the kind demands one. They are never
@@ -66,6 +68,10 @@ func factoryActionToolOf(kind string) string {
 		return factoryToolAnswerQuestion
 	case "accept":
 		return factoryToolAccept
+	case "merge_pr", "merge_and_complete":
+		return factoryToolMerge
+	case "complete", "reopen":
+		return factoryToolComplete
 	}
 	return ""
 }
@@ -81,16 +87,46 @@ func factoryActionToolOf(kind string) string {
 // the same step the status describes.
 func factoryAdmittedActions(i FactoryItem, view factoryItemView, items factoryItems, now time.Time) []string {
 	out := make([]string, 0, len(factoryActionKinds))
+	// Every probe applies its command to a deep copy of the item, so a probe
+	// that mutates cannot reach the item being served. One encoding of the item
+	// answers all of them (fast statuses spec D3): re-encoding the plan and the
+	// spec for every kind was most of the status read's cost on a journal of
+	// real items, where the text is a page long and an approval duplicates it.
+	probeCopy := factoryProbeCopies(i)
 	for _, kind := range factoryActionKinds {
-		if factoryAdmitsAction(kind, i, view, items, now) {
+		if factoryAdmitsAction(kind, i, probeCopy, view, items, now) {
 			out = append(out, kind)
 		}
 	}
 	return out
 }
 
+// factoryProbeCopies answers a fresh deep copy of the item each time it is
+// called: the item encoded once, decoded once per probe.
+//
+// An encoded and decoded value is precisely what factoryCopy answers, so a probe
+// still runs against an item of its own that no other probe and no reader can
+// see. It simply does not pay the encode again for each kind, which is the half
+// of the copy that the served item's text dominates.
+func factoryProbeCopies(i FactoryItem) func() FactoryItem {
+	encoded, err := json.Marshal(i)
+	if err != nil {
+		// A value that will not encode is copied the long way, so a probe still
+		// never shares the served item.
+		return func() FactoryItem { return factoryCopy(i) }
+	}
+	return func() FactoryItem {
+		var probe FactoryItem
+		if err := json.Unmarshal(encoded, &probe); err != nil {
+			return factoryCopy(i)
+		}
+		return probe
+	}
+}
+
 // factoryAdmitsAction reports whether one kind is admitted by this item now.
-func factoryAdmitsAction(kind string, i FactoryItem, view factoryItemView, items factoryItems, now time.Time) bool {
+// probeCopy answers the copy the kind is applied to.
+func factoryAdmitsAction(kind string, i FactoryItem, probeCopy func() FactoryItem, view factoryItemView, items factoryItems, now time.Time) bool {
 	switch kind {
 	case "reconcile", "recover", "stop_worker", "adopt_head":
 		// These four are settled before the journal's apply — the first two by
@@ -106,7 +142,7 @@ func factoryAdmitsAction(kind string, i FactoryItem, view factoryItemView, items
 		// to offer.
 		return false
 	}
-	probe := factoryCopy(i)
+	probe := probeCopy()
 	if factoryApplyCommandFrom(&probe, cmd, nil, true, nil, view, items, now) != nil {
 		return false
 	}
@@ -151,6 +187,25 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		// that takes one, so the placeholder never reaches a journal.
 		cmd.Answer = factoryActionProbeText
 		cmd.Reason = factoryActionProbeText
+	case "merge_pr", "merge_and_complete":
+		// A merge is probed with the evidence the item's own journal holds: the
+		// pull requests it linked, at the heads it recorded. No forge call is
+		// made, which is what lets a status offer a merge without one
+		// (legibility D1). An item that links nothing has nothing to merge and
+		// is offered none.
+		prs := factoryMergeProbePRs(i)
+		if len(prs) == 0 {
+			return FactoryCommand{}, false
+		}
+		cmd.Completion = &FactoryCompletionCommand{
+			PRs:      prs,
+			Strategy: "squash",
+			// The kind decides the completion intent, and the run choice is the
+			// caller's when the item's run is active; the probe only asks whether
+			// the item admits the merge at all.
+			CompleteAfter: kind == "merge_and_complete",
+			RunChoice:     "continue",
+		}
 	case "set_route":
 		// Whether the item takes a route change does not depend on which model
 		// the person will name, so the probe names one of its own. It is never
@@ -165,6 +220,30 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		cmd.Delivery = &FactoryDeliveryChoice{Choice: "finish"}
 	}
 	return cmd, true
+}
+
+// factoryMergeProbePRs is the reviewed set a merge probe carries: the pull
+// requests the item's journal links, at the heads it recorded, in link order.
+//
+// It is the evidence the bridge already holds rather than a fresh forge read
+// (design D6, decision 9), so the served `actions` can report a merge without
+// the status making a forge call. A link that names no number, node, head or
+// base is skipped rather than filled in: a probe must not invent what a review
+// would check.
+func factoryMergeProbePRs(i FactoryItem) []FactoryCompletionPR {
+	completion := factoryCompletionOf(i)
+	out := make([]FactoryCompletionPR, 0, len(completion.Links))
+	for _, link := range completion.Links {
+		pr := link.PR
+		if pr.Number <= 0 || strings.TrimSpace(pr.NodeID) == "" || strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
+			continue
+		}
+		out = append(out, FactoryCompletionPR{
+			RepoID: link.RepoID, Number: pr.Number, NodeID: pr.NodeID,
+			HeadSHA: pr.HeadSHA, BaseRef: pr.BaseRef,
+		})
+	}
+	return out
 }
 
 // factoryActionOutsideApply admits the kinds the controller settles before the
@@ -313,6 +392,30 @@ func factoryActSummary(action string, items []FactoryItem, args factorySummaryAr
 		}
 	}
 	return verb + " " + title
+}
+
+// factoryMergeSummary words a merge for the person who confirms it: what
+// merges, for which item, and whether the item is called done afterwards. The
+// bridge words it, as it words factory_act's (design D5), so the confirmation
+// says what it does whichever client shows it.
+func factoryMergeSummary(item FactoryItem, complete bool, count int) string {
+	prs := "its reviewed pull request"
+	if count != 1 {
+		prs = fmt.Sprintf("its %d reviewed pull requests", count)
+	}
+	title := "*" + item.Title + "*"
+	if complete {
+		return fmt.Sprintf("Merge %s for %s and complete it", prs, title)
+	}
+	return fmt.Sprintf("Merge %s for %s", prs, title)
+}
+
+// factoryCompleteSummary words a completion or a reopening.
+func factoryCompleteSummary(item FactoryItem, reopen bool) string {
+	if reopen {
+		return "Reopen *" + item.Title + "*"
+	}
+	return "Complete *" + item.Title + "*"
 }
 
 // factoryActionWords is how one action is said: the verb a sentence starts

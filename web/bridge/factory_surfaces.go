@@ -110,22 +110,14 @@ var factoryCommandSurfaces = map[string]factorySurface{
 		StudioOnly: "retrying an assessment attempt is the planner's own bookkeeping of an attempt it claimed; a client claims a fresh assessment instead",
 	},
 
-	// The business outcome. Declaring an item done, reopening it, or merging its
-	// pull request is a statement about the work rather than an action on the
-	// run, and the code says so where it refuses a client. The two evidence
-	// commands are here for a different reason, which is written beside them.
-	"complete": {
-		StudioOnly: "declaring the business outcome is a person's decision about work they reviewed; an MCP client's grant is over named actions of a run, and this is not one of them",
-	},
-	"reopen": {
-		StudioOnly: "reopening retires a declared outcome, which is the same person's decision in reverse",
-	},
-	"merge_pr": {
-		StudioOnly: "merging a pull request is the business outcome itself, and a client may not declare it",
-	},
-	"merge_and_complete": {
-		StudioOnly: "merging and completing states the business outcome, and a client may not declare it",
-	},
+	// The business outcome (factory-manager design D6, plan 6). Merging a
+	// reviewed set and declaring the outcome are one capability with its own
+	// authority: a receipt for the exact item and head, or a standing grant the
+	// bridge recorded for merge itself. Nothing else implies either.
+	"complete":           {Tool: factoryToolComplete},
+	"reopen":             {Tool: factoryToolComplete},
+	"merge_pr":           {Tool: factoryToolMerge},
+	"merge_and_complete": {Tool: factoryToolMerge},
 	// link_pr and refresh_pr_evidence do not depend on Studio-only state — the
 	// forge evidence is resolved by the controller for whoever asks. They are
 	// deliberately not run controls, and the reason is the served action list:
@@ -168,6 +160,11 @@ var factoryReadSurfaces = map[string]factorySurface{
 	// and a client asking for one reads the same set.
 	"GET /api/factory/backlog/{id}": {Tool: factoryToolBacklogList},
 
+	// One item's status is read out of the status tool's answer, which returns
+	// every item's status of the project: the same function derives both (fast
+	// statuses spec D1), so a client asking for one item reads the same set.
+	"GET /api/factory/items/{id}/status": {Tool: factoryToolStatus},
+
 	// The Studio's own surfaces. Each is about the screen rather than the work:
 	// the settings version a form polls, the host settings it writes, the local
 	// drafts it edits, and the live progress line of a running worker.
@@ -205,6 +202,7 @@ var factoryToolCapability = map[string]string{
 	factoryToolActivity:   factoryCapabilityRead,
 	factoryToolTranscript: factoryCapabilityRead,
 	factoryToolTimeline:   factoryCapabilityRead,
+	factoryToolChanges:    factoryCapabilityRead,
 	factoryToolQueue:      factoryCapabilityRead,
 
 	// Authoring: creating and submitting a draft, then changing or ending one.
@@ -223,6 +221,10 @@ var factoryToolCapability = map[string]string{
 	// The run controls share one authority (design D4).
 	factoryToolAct: factoryCapabilityOperate,
 
+	// The business outcome shares one authority of its own (design D6).
+	factoryToolMerge:    factoryCapabilityMerge,
+	factoryToolComplete: factoryCapabilityMerge,
+
 	// Assessments and the backlog keep their own capabilities.
 	factoryToolRevisionPending: factoryCapabilityAssessPlanChanges,
 	factoryToolRevisionClaim:   factoryCapabilityAssessPlanChanges,
@@ -238,6 +240,7 @@ var factoryListedCapabilities = []string{
 	factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
 	factoryCapabilityAnswerQuestion, factoryCapabilityApproveAndQueue,
 	factoryCapabilityAssessPlanChanges, factoryCapabilityBacklog, factoryCapabilityOperate,
+	factoryCapabilityMerge,
 }
 
 // factoryToolsFor returns the factory tools this principal may call on at least

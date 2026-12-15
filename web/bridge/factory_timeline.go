@@ -46,6 +46,11 @@ var factoryTimelineDecisionKinds = map[string]bool{
 	"retarget_unavailable": true,
 	"repeated_failure":     true,
 	"delivery_decision":    true,
+	// A pre-push check that failed three times in a row on one round, and one
+	// that could not run at all, are both questions only a person answers: the
+	// implementer is never asked to fix the host (design C4, C5).
+	"prepush_failed":      true,
+	"prepush_unavailable": true,
 }
 
 // factoryTimelineStepKinds is what each step the controller journals counts as.
@@ -494,6 +499,12 @@ func factoryTimelineDecisionEnd(i FactoryItem, n int) (time.Time, bool) {
 // retry, recover, approve and accept — and the controller journals restack_not_run
 // or a `*_cleared` note when it ends a wait itself.
 //
+// answer_by_policy is one of those: the factory took the worker's own
+// recommendation, so the person stopped being waited on at that entry rather
+// than at the first effect after it. Without it a policy-answered question's
+// person span ran on into the resumed step — seconds in the ordinary case, and
+// the whole hold when the resume had to wait for a free lane.
+//
 // Two entries it writes for a wait it ends after seeing the world itself are
 // named here too: stop_observed_idle, where a stop found the turn and its child
 // work terminal and cleared the recovery decision that had asked about them, and
@@ -501,7 +512,7 @@ func factoryTimelineDecisionEnd(i FactoryItem, n int) (time.Time, bool) {
 // decision with it. Both are the moment the person stopped being waited on.
 func factoryTimelineClearsDecision(kind string) bool {
 	switch kind {
-	case "answer", "retry", "recover", "approve", "accept", "restack_not_run", "stop_observed_idle", "pr_closed":
+	case "answer", "answer_by_policy", "retry", "recover", "approve", "accept", "restack_not_run", "stop_observed_idle", "pr_closed":
 		return true
 	}
 	return strings.HasSuffix(kind, "_cleared")

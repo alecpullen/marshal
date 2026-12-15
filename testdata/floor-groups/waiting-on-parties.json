@@ -1,0 +1,191 @@
+{
+  "name": "waiting on: one group per party",
+  "host": "strix",
+  "now": "2026-12-12T12:00:00Z",
+  "grouping": "waitingOn",
+  "base": {
+    "id": "item",
+    "title": "Work item",
+    "state": "implementing",
+    "stage": "",
+    "repoId": "repo-1",
+    "projectRoot": "/home/u/alpha",
+    "hostId": "local",
+    "branch": "factory/item",
+    "baseSha": "base-1",
+    "version": 1,
+    "draft": {
+      "requestId": "req-1",
+      "title": "Work item",
+      "plan": "## Task 1\nRead it.\n",
+      "spec": "Ship it.",
+      "config": {
+        "repoId": "repo-1",
+        "projectRoot": "/home/u/alpha",
+        "hostId": "local",
+        "targetBranch": "main",
+        "workspace": "",
+        "native": true,
+        "implementerRouting": null,
+        "reviewerRouting": null,
+        "reviewerInstructions": "",
+        "implementerAuto": true,
+        "expectedChecks": [],
+        "noRequiredCiAcknowledged": true,
+        "maxRounds": 3,
+        "ciPollSeconds": 30,
+        "ciWaitSeconds": 900
+      }
+    },
+    "createdAt": "2026-12-12T01:00:00Z",
+    "approvedAt": "2026-12-12T01:05:00Z",
+    "updatedAt": "2026-12-12T10:00:00Z"
+  },
+  "orders": [
+    {
+      "stage": "implement",
+      "status": "needsYou",
+      "summary": "Ship it?",
+      "item": {
+        "id": "item-you",
+        "title": "Draft the queue view",
+        "state": "implementing",
+        "decision": {
+          "id": "dec-1",
+          "kind": "question",
+          "question": "Ship it?",
+          "reason": "",
+          "effectId": "effect-1",
+          "createdAt": "2026-12-12T03:35:00Z"
+        }
+      }
+    },
+    {
+      "stage": "implement",
+      "status": "running",
+      "summary": "Implementing",
+      "item": { "id": "item-working", "title": "Build the queue view", "state": "implementing" }
+    },
+    {
+      "stage": "checks",
+      "status": "running",
+      "summary": "Waiting for checks to start",
+      "item": { "id": "item-checks", "title": "Land the queue view", "state": "checking" }
+    },
+    {
+      "stage": "checks",
+      "status": "running",
+      "summary": "Waiting for checks to start",
+      "item": { "id": "item-forge", "title": "Read the forge", "state": "checking" }
+    },
+    {
+      "stage": "plan",
+      "status": "idle",
+      "summary": "Planning",
+      "item": {
+        "id": "item-need",
+        "title": "Restack the queue view",
+        "state": "queued",
+        "needs": ["item-you"]
+      }
+    },
+    {
+      "stage": "plan",
+      "status": "idle",
+      "summary": "Planning",
+      "item": { "id": "item-lane", "title": "Wait for a lane", "state": "queued" }
+    },
+    {
+      "stage": "ready",
+      "status": "ready",
+      "summary": "Merged",
+      "item": {
+        "id": "item-merged",
+        "title": "Ship the queue view",
+        "state": "ready",
+        "prs": [
+          {
+            "number": 412,
+            "url": "https://forge.test/o/r/pull/412",
+            "nodeId": "node-412",
+            "headRef": "factory/item-merged",
+            "baseRef": "main",
+            "headSha": "head-412",
+            "baseSha": "base-1",
+            "state": "merged",
+            "draft": false
+          }
+        ],
+        "completion": {
+          "status": "complete",
+          "records": [
+            {
+              "id": "rec-1",
+              "at": "2026-12-12T04:00:00Z",
+              "actor": "you",
+              "goal": "ship it",
+              "criteria": "",
+              "links": []
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "statuses": {
+    "item-you": { "waitingOn": "person", "waitingSince": "2026-12-12T10:00:00Z" },
+    "item-working": { "waitingOn": "worker", "waitingSince": "2026-12-12T10:00:00Z" },
+    "item-checks": { "waitingOn": "checks", "waitingSince": "2026-12-12T10:00:00Z" },
+    "item-forge": { "waitingOn": "forge", "waitingSince": "2026-12-12T10:00:00Z" },
+    "item-need": { "waitingOn": "need", "waitingSince": "2026-12-12T10:00:00Z" },
+    "item-lane": { "waitingOn": "lane", "waitingSince": "2026-12-12T10:00:00Z" },
+    "item-merged": { "waitingOn": "none" }
+  },
+  "groups": [
+    {
+      "key": "you",
+      "title": "Waiting on you",
+      "rows": [
+        { "item": "item-you", "for": "2h", "now": "Ship it?", "action": "Answer" }
+      ]
+    },
+    {
+      "key": "working",
+      "title": "Agents working",
+      "rows": [
+        { "item": "item-working", "for": "2h", "now": "Implementing" }
+      ]
+    },
+    {
+      "key": "checks",
+      "title": "Waiting on checks",
+      "rows": [
+        { "item": "item-checks", "for": "2h", "now": "Waiting for checks to start" },
+        {
+          "item": "item-forge",
+          "for": "2h",
+          "now": "GitHub can't be read; the factory retries"
+        }
+      ]
+    },
+    {
+      "key": "queued",
+      "title": "Queued",
+      "rows": [
+        { "item": "item-lane", "for": "2h", "now": "Waits for a free lane" },
+        {
+          "item": "item-need",
+          "for": "2h",
+          "now": "Waits for draft the queue view"
+        }
+      ]
+    },
+    {
+      "key": "merged",
+      "title": "Merged today",
+      "rows": [
+        { "item": "item-merged", "for": "04:00", "now": "Merged and completed" }
+      ]
+    }
+  ]
+}

@@ -3,23 +3,37 @@ import '../daemon/status.dart';
 import 'bridge_client.dart';
 import 'host.dart';
 import 'transport.dart';
+import 'url_hosts.dart';
 
 /// The name the local daemon's host is known by.
 const localHostName = 'local';
 
 /// Finds the hosts a native app can reach: the local daemon, when its status
-/// document names a socket, and then each host that daemon keeps a tunnel to,
-/// dialled over the tunnel's own socket.
+/// document names a socket, then each host that daemon keeps a tunnel to,
+/// dialled over the tunnel's own socket, and then the hosts the person added
+/// by their address (native apps D1).
 ///
 /// The daemon is asked through the tray's [DaemonCli], so the app learns every
 /// socket from the document rather than computing a path (F1 decision 4, one
 /// daemon D9). The hosts are that daemon's tunnels: the app runs no `fleet`
 /// command, and holds no token of its own.
-Future<List<HostSpec>> discoverHosts({DaemonCli? cli}) async {
-  final command = cli ?? DaemonCli();
+///
+/// The URL hosts are this device's own, kept in its preferences, so they are
+/// answered whether or not a local daemon runs: a build with no daemon at all
+/// — a phone, or a desktop told to reach a Marshal elsewhere — still lists
+/// them. One that does not answer is kept and marked unreachable by the fleet,
+/// never dropped (F1 decision 8).
+Future<List<HostSpec>> discoverHosts({DaemonCli? cli, UrlHosts? urls}) async {
+  return [...await _daemonHosts(cli ?? DaemonCli()), ..._urlHosts(urls)];
+}
+
+/// The hosts the local daemon knows: itself, and each tunnel it keeps.
+///
+/// A daemon that did not answer, or one whose document names no socket, is no
+/// way to reach anything through it, so this part is empty — and the URL hosts
+/// are still listed.
+Future<List<HostSpec>> _daemonHosts(DaemonCli command) async {
   final status = await _status(command);
-  // A daemon that did not answer, or one whose document names no socket, is
-  // no way to reach anything: the hosts are that daemon's tunnels.
   final daemon = status?.daemon;
   if (status == null || !status.answering || daemon == null) return const [];
   if (daemon.socket.isEmpty) return const [];
@@ -49,6 +63,68 @@ Future<List<HostSpec>> discoverHosts({DaemonCli? cli}) async {
           ),
         ),
   ];
+}
+
+/// The hosts the person added by their account's address, each reached the way
+/// a browser reaches a daemon: over HTTPS at the URL its proxy publishes
+/// (native apps D1).
+///
+/// The address is the transport, so nothing is dialled here: a host that does
+/// not answer is discovered all the same, and its reach is what the fleet says
+/// it is.
+List<HostSpec> _urlHosts(UrlHosts? urls) => [
+  for (final host in urls?.read() ?? const <UrlHost>[])
+    HostSpec(
+      name: host.name,
+      kind: HostKind.server,
+      url: host.url,
+      client: BridgeClient(httpsTransport(host.url)),
+    ),
+];
+
+/// Asks [url] for its daemon document, and answers what came back in words a
+/// form shows as they stand (native apps D2).
+///
+/// It is the read the add form makes before it saves a host, so a person sees
+/// a Marshal daemon's name and version before the host is kept, and is told
+/// plainly when the address answers nothing, answers with a certificate this
+/// device will not accept, wants a browser sign-in, or is not a Marshal daemon
+/// at all.
+Future<UrlHostAnswer> probeUrlHost(Uri url) async {
+  try {
+    final info = await BridgeClient(httpsTransport(url)).daemon();
+    return UrlHostAnswer.answered(version: info.version, profile: info.profile);
+  } on SignInRequired catch (failure) {
+    // The proxy's own words already say a browser sign-in is wanted and this
+    // app cannot give one; the address it pointed at is worth keeping.
+    return UrlHostAnswer.failed(failure.message);
+  } on CertificateProblem {
+    return UrlHostAnswer.failed(
+      'the certificate at ${url.host} was not accepted by this device, so the '
+      'app cannot talk to it. It may be self-signed, expired, or for another '
+      'name.',
+    );
+  } on Unauthorized {
+    return UrlHostAnswer.failed(
+      'the proxy at ${url.host} refused the request: this app holds no '
+      'credential of its own, and the network is what admits it.',
+    );
+  } on BridgeUnreachable {
+    return UrlHostAnswer.failed('nothing answered at ${url.host}.');
+  } on BridgeFailure catch (failure) {
+    return UrlHostAnswer.failed(
+      '${url.host} answered HTTP ${failure.status}, but not as a Marshal '
+      'daemon.',
+    );
+  } on FormatException {
+    return UrlHostAnswer.failed(
+      '${url.host} answered, but not as a Marshal daemon.',
+    );
+  } on TypeError {
+    return UrlHostAnswer.failed(
+      '${url.host} answered, but not as a Marshal daemon.',
+    );
+  }
 }
 
 /// The daemon's status document, or null when there is no document to read: a

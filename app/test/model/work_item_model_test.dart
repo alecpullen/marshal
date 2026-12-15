@@ -1,4 +1,4 @@
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide matches;
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
@@ -24,6 +24,10 @@ void main() {
       'stopping': (Stage.plan, ThreadStatus.running, 'Stopping'),
       'stopped': (Stage.plan, ThreadStatus.idle, 'Stopped'),
       'closed': (Stage.plan, ThreadStatus.idle, 'Closed'),
+      // A draft thrown away before it was approved: terminal, at the end
+      // stage, and idle because nothing will run for it (factory-authoring 1
+      // D1).
+      'discarded': (Stage.plan, ThreadStatus.idle, 'Discarded'),
     };
     for (final MapEntry(key: state, value: want) in table.entries) {
       final item = factoryItem(state: state);
@@ -223,6 +227,132 @@ void main() {
           'previous worker agent-1 stopped: done',
         ).text,
         'You said the worker had stopped',
+      );
+    });
+
+    test('a policy answer names the choice it took and the options it passed '
+        'over', () {
+      // The factory took the worker's own in-scope recommendation and cleared
+      // the question, so the card that offered every choice goes with it. The
+      // options are still journalled on the report that asked, and the answer
+      // names that report's effect (factory reliability finding 9).
+      final asked = FactoryEffect.fromJson({
+        'id': 'effect-1',
+        'kind': 'implement',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T09:10:00Z',
+        'outcome': {
+          'effectId': 'effect-1',
+          'stopReason': 'completed',
+          'error': '',
+          'headSha': 'head-1',
+          'treeSha': 'tree-1',
+          'baseSha': 'base-1',
+          'worker': null,
+          'pr': null,
+          'confirmed': true,
+          'report': {
+            'operationId': 'effect-1',
+            'outcome': 'needs_input',
+            'summary': '',
+            'question': 'Should the guard also cover the batch path?',
+            'reason': 'The plan is silent on the batch path.',
+            'baseSha': 'base-1',
+            'headSha': 'head-1',
+            'inputsAccessible': true,
+            'findings': <Object?>[],
+            'choices': [
+              {'label': 'Leave the batch path alone', 'recommended': true},
+              {'label': 'Cover the batch path too'},
+            ],
+          },
+        },
+      });
+      final entry = activityOf(
+        factoryItem(
+          effects: [asked],
+          history: [
+            factoryEvent(
+              1,
+              'answer_by_policy',
+              'Leave the batch path alone',
+              effectId: 'effect-1',
+            ),
+          ],
+        ),
+      ).single;
+
+      expect(
+        entry.text,
+        'The factory took its own recommendation: Leave the batch path alone',
+      );
+      expect(entry.detail, 'Also offered: Cover the batch path too');
+      expect(entry.who, 'The factory');
+    });
+
+    test('a policy answer with nothing passed over keeps the bridge’s words', () {
+      // One choice was offered and taken: there is no other option to name, so
+      // the entry keeps the detail it always had rather than an empty line.
+      final chosenOnly = FactoryEffect.fromJson({
+        'id': 'effect-1',
+        'kind': 'implement',
+        'status': 'completed',
+        'workerRole': 'implementer',
+        'round': 1,
+        'approvalRevision': 1,
+        'worker': null,
+        'expectedHead': 'head-1',
+        'expectedBase': 'base-1',
+        'createdAt': '2026-11-17T09:10:00Z',
+        'outcome': {
+          'effectId': 'effect-1',
+          'stopReason': 'completed',
+          'error': '',
+          'headSha': 'head-1',
+          'treeSha': 'tree-1',
+          'baseSha': 'base-1',
+          'worker': null,
+          'pr': null,
+          'confirmed': true,
+          'report': {
+            'operationId': 'effect-1',
+            'outcome': 'needs_input',
+            'summary': '',
+            'question': 'Which inspection?',
+            'reason': 'the plan names one',
+            'baseSha': 'base-1',
+            'headSha': 'head-1',
+            'inputsAccessible': true,
+            'findings': <Object?>[],
+            'choices': [
+              {'label': 'The tree', 'recommended': true},
+            ],
+          },
+        },
+      });
+      final entry = activityOf(
+        factoryItem(
+          effects: [chosenOnly],
+          history: [
+            factoryEvent(
+              1,
+              'answer_by_policy',
+              'The tree',
+              effectId: 'effect-1',
+            ),
+          ],
+        ),
+      ).single;
+      expect(
+        entry.detail,
+        'The tree',
+        reason: 'nothing was passed over, so the bridge’s message stands',
       );
     });
 
@@ -617,6 +747,44 @@ void main() {
     // The bridge's own sentence is the whole body: the Studio adds nothing.
     expect(ask.body, 'the plan names two');
     expect(ask.body, isNot(contains('cannot answer')));
+  });
+
+  test('a merged delivery waits on the person, not on implementing', () {
+    // The bridge journals a delivery decision once its completion merged the
+    // delivery pull request, and records the step it merged from (`set_ready`)
+    // rather than a stage. The item waits on the person's choice, so it reads
+    // as merged and needing them, never as work still going (factory
+    // reliability, finding 3).
+    final item = factoryItem(
+      state: 'needs_input',
+      stage: 'set_ready',
+      decision: FactoryDecision.fromJson({
+        'id': 'decision-1',
+        'kind': 'delivery_decision',
+        'question': '',
+        'reason':
+            'the completion merged delivery pull request #412; decide what '
+            'the continued run does next',
+        'effectId': 'effect-1',
+        'createdAt': '2026-11-17T09:40:00Z',
+      }),
+      prs: [factoryPR(state: 'merged')],
+    );
+
+    expect(stageOf(item), Stage.ready);
+    final view = WorkItemView.of('local', item);
+    expect(view.stageWords, deliveryStageWords);
+    expect(view.stageWords, isNot(contains('Implementing')));
+    expect(threadOfItem('local', item).headline, deliveryWaitingWords);
+    // The card it waits on is the delivery choice's own, with its three
+    // answers: one question, not a stop.
+    final ask = view.asks.single;
+    expect(ask.title, deliveryAskTitle);
+    expect(ask.actions, [
+      const AskAction(finishHereLabel, primary: true),
+      const AskAction(newPullRequestLabel),
+      const AskAction(handOverLabel),
+    ]);
   });
 
   test('a failure is offered a retry, and never an answer', () {
@@ -1529,9 +1697,9 @@ void main() {
       expect(copy.explanation, contains('kept in the checkout'));
     });
 
-    test('a forge stop says GitHub', () {
+    test('a forge stop names the forge, not one product', () {
       final copy = stopCopyOf('ci_unavailable', 'forge_unreachable');
-      expect(copy.title, "GitHub can't be reached");
+      expect(copy.title, "The forge can't be reached");
       expect(copy.explanation, contains('pull request'));
     });
 
@@ -1539,7 +1707,7 @@ void main() {
       final copy = stopCopyOf('ci_unavailable', 'forge_retrying');
       expect(
         copy.title,
-        'GitHub has been unreachable for a while',
+        'The forge has been unreachable for a while',
         reason:
             'a stop that clears itself is not the same stop as a dead forge',
       );
@@ -1560,7 +1728,7 @@ void main() {
       final blocked = stopCopyOf('ci_unavailable', 'checks_blocked');
       final unreachable = stopCopyOf('ci_unavailable', 'forge_unreachable');
       expect(blocked.title, "The checks can't pass as they are");
-      expect(unreachable.title, "GitHub can't be reached");
+      expect(unreachable.title, "The forge can't be reached");
       expect(blocked.explanation, isNot(unreachable.explanation));
     });
 
@@ -1593,6 +1761,165 @@ void main() {
         reason: 'a bridge that names no round still says what happens',
       );
       expect(nextStepNote('', 0), isNull);
+    });
+  });
+
+  // A worker parked on a request for the person (factory reliability finding
+  // 7): the work item model carries it, and the needs-you filter agrees with
+  // the status about it rather than calling the item merely running.
+  group('a worker parked on a request', () {
+    FactoryWorkerAsk parked({
+      String requestID = 'tc-9',
+      String agentID = 'ag-rev',
+      String? role = 'reviewer',
+      String? sessionID = 'sess-rev',
+      PendingKind kind = PendingKind.pendingApproval,
+      String? text = 'Subagent will use glm-5.3-flash. Approve?',
+      List<FactoryWorkerAskQuestion>? questions,
+    }) => FactoryWorkerAsk(
+      agentID: agentID,
+      role: role,
+      kind: kind,
+      sessionID: sessionID,
+      requestID: requestID,
+      text: text,
+      questions: questions,
+      since: '2026-11-17T08:00:00Z',
+    );
+
+    FactoryItemStatus statusWith(List<FactoryWorkerAsk?> asks) =>
+        FactoryItemStatus(
+          itemID: 'item-1',
+          retryNeedsRounds: false,
+          unpushed: 0,
+          unpushedKnown: false,
+          observedAt: '2026-11-17T09:00:00Z',
+          waitingOn: 'person',
+          waitingSince: '2026-11-17T08:00:00Z',
+          asks: asks,
+        );
+
+    test('is on the work item model with its role, kind, words, session and '
+        'id', () {
+      final item = factoryItem(
+        id: 'item-1',
+        state: 'reviewing',
+        workers: [
+          factoryWorker(
+            agentId: 'ag-rev',
+            sessionId: 'sess-record',
+            role: 'reviewer',
+          ),
+        ],
+      );
+      final view = WorkItemView.of(
+        'local',
+        item,
+        status: statusWith([parked(sessionID: 'sess-reported')]),
+      );
+
+      final workerAsk = view.workerAsks.single;
+      expect(workerAsk.id, 'tc-9');
+      expect(workerAsk.agentID, 'ag-rev');
+      expect(workerAsk.role, 'reviewer');
+      expect(workerAsk.isQuestion, isFalse);
+      expect(workerAsk.text, 'Subagent will use glm-5.3-flash. Approve?');
+      expect(
+        workerAsk.sessionID,
+        'sess-reported',
+        reason: "the bridge's own session wins over the worker record",
+      );
+      expect(workerAsk.parkedSince, DateTime.utc(2026, 11, 17, 8));
+      // It is drawn where the item is shown, not as a row of the item's own
+      // asks, so answering it is not offered twice.
+      expect(view.asks, isEmpty);
+    });
+
+    test("falls back to the worker record's session when the request names "
+        'none', () {
+      final item = factoryItem(
+        workers: [factoryWorker(agentId: 'ag-rev', sessionId: 'sess-record')],
+      );
+      final view = WorkItemView.of(
+        'local',
+        item,
+        status: statusWith([parked(sessionID: null)]),
+      );
+
+      expect(view.workerAsks.single.sessionID, 'sess-record');
+    });
+
+    test("two workers parked are two asks, in the bridge's order", () {
+      final item = factoryItem(
+        workers: [
+          factoryWorker(
+            agentId: 'ag-impl',
+            sessionId: 'sess-impl',
+            role: 'implementer',
+          ),
+          factoryWorker(
+            agentId: 'ag-rev',
+            sessionId: 'sess-rev',
+            role: 'reviewer',
+          ),
+        ],
+      );
+      final view = WorkItemView.of(
+        'local',
+        item,
+        status: statusWith([
+          parked(agentID: 'ag-rev', sessionID: 'sess-rev'),
+          parked(
+            agentID: 'ag-impl',
+            role: 'implementer',
+            sessionID: 'sess-impl',
+            kind: PendingKind.pendingQuestion,
+            text: 'Which branch?',
+          ),
+        ]),
+      );
+
+      expect(
+        [for (final ask in view.workerAsks) (ask.agentID, ask.isQuestion)],
+        [('ag-rev', false), ('ag-impl', true)],
+      );
+    });
+
+    test('is what needs the person, on the status and the filter alike', () {
+      final item = factoryItem(id: 'a', state: 'reviewing');
+      final other = factoryItem(id: 'b', state: 'implementing');
+      final status = statusWith([parked()]);
+
+      expect(statusOfItem(item, waiting: 'person'), ThreadStatus.needsYou);
+      expect(matches(item, ItemFilter.needsYou, status: status), isTrue);
+      expect(
+        matches(item, ItemFilter.needsYou),
+        isFalse,
+        reason: 'without a status the worker ask is not visible to the filter',
+      );
+      expect(
+        [
+          for (final kept in filterItems(
+            [other, item],
+            ItemFilter.current,
+            statusOf: (each) => each.id == 'a' ? status : null,
+          ))
+            kept.id,
+        ],
+        ['a', 'b'],
+        reason: 'an item whose worker waits comes before one still running',
+      );
+      expect(
+        [
+          for (final kept in filterItems(
+            [item, other],
+            ItemFilter.needsYou,
+            statusOf: (each) => each.id == 'a' ? status : null,
+          ))
+            kept.id,
+        ],
+        ['a'],
+      );
     });
   });
 }

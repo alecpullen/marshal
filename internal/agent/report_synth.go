@@ -67,7 +67,7 @@ const (
 const synthesizeImplementerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "remaining", "narration"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "narration"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete", "partial"]},
     "summary": {"type": "string"},
@@ -86,6 +86,7 @@ const synthesizeImplementerSchema = `{
         }
       }
     },
+    "personOnly": {"type": "boolean"},
     "remaining": {"type": "array", "items": {"type": "string"}},
     "narration": {
       "type": "object",
@@ -124,7 +125,7 @@ const synthesizeImplementerSchema = `{
 const synthesizeReviewerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "inputsAccessible", "findings"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
     "summary": {"type": "string"},
@@ -143,6 +144,7 @@ const synthesizeReviewerSchema = `{
         }
       }
     },
+    "personOnly": {"type": "boolean"},
     "inputsAccessible": {"type": "boolean"},
     "findings": {
       "type": "array",
@@ -572,6 +574,9 @@ func synthesizeNormalizeRemaining(remaining []string) []string {
 func synthesizeNormalizeChoices(res *acpwire.SynthesizeReportResult, outcome string) {
 	if outcome != acpwire.SynthesizeOutcomeNeedsInput {
 		res.Choices = nil
+		// personOnly describes a question, so a turn that asked none carries
+		// nothing a person-only flag could mean.
+		res.PersonOnly = nil
 		return
 	}
 	kept := make([]acpwire.SynthesizeChoice, 0, len(res.Choices))
@@ -588,6 +593,10 @@ func synthesizeNormalizeChoices(res *acpwire.SynthesizeReportResult, outcome str
 	}
 	if len(kept) == 0 {
 		kept = nil
+		// A question with no ways forward has nothing the factory could take,
+		// so a person-only flag beside it would only say the obvious. It is
+		// dropped here as the bridge drops it at parse time.
+		res.PersonOnly = nil
 	}
 	res.Choices = kept
 }
@@ -889,7 +898,8 @@ Rules:
 - When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
 - findings is an empty array only when the reviewer completed the review and found nothing.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a reason when the review was cut off or never reached a verdict. Never report "incomplete" work as "complete".
-- When the question offered the person ways forward — a list of options, one of them the reviewer's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the reviewer's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.`
+- When the question offered the person ways forward — a list of options, one of them the reviewer's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the reviewer's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.
+- Set personOnly true only when the turn said plainly that only a person can decide, and said why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access the reviewer does not have, or it would edit another feature's files. That is the turn's own sentence, not your judgement of the question: when it said nothing of the kind, leave personOnly false, because the factory then takes the recommended choice and the reviewer carries on. Never set personOnly true for an offer the turn expected a person to pick from.`
 	}
 
 	return `You turn a coding agent's finished turn into one JSON report. The agent already did the work; you are transcribing what it did, not doing it and not re-checking it.
@@ -903,6 +913,7 @@ Rules:
 - These two are not interchangeable. A hand-back names what is left and can be resumed exactly where it stopped; a cut-off turn cannot be resumed, because nothing in it says what is missing. When the turn names what remains, answer "partial". When you cannot tell what it did or what is left, answer "incomplete". Never answer "complete" for either, and never answer "partial" for a turn you could not read.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something or waiting on a decision.
 - When the question offered the person ways forward — a list of options, one of them the worker's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the worker's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.
+- Set personOnly true only when the turn said plainly that only a person can decide, and said why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access the worker does not have, or it would edit another feature's files. That is the turn's own sentence, not your judgement of the question: when it said nothing of the kind, leave personOnly false, because the factory then takes the recommended choice and the worker carries on. Never set personOnly true for an offer the turn expected a person to pick from.
 - Ground every field in the turn's own messages and the supplied git context. Do not invent files, commands, tests, results or commit subjects.
 - Copy any mention of a discarded or abandoned subagent into narration.limitations verbatim; the caller checks that accounting.
 - excerpts: at most 6, each with a repository-relative path exactly as the turn wrote it, an optional language tag, and the code itself. Leave out an excerpt whose path you are unsure of rather than guessing.`

@@ -1083,6 +1083,46 @@ func (s *coordinatorStore) SetTaskStatus(taskID string, status contract.Coordina
 	return rec.Task, true, nil
 }
 
+// SetTaskFactoryCursor records where one task's factory catch-up read to
+// (factory-manager design D9). It is the bridge's own bookkeeping: the cursor is
+// opaque, factory_changes writes the one it answered under the task the calling
+// session holds, and nothing else reads a meaning into it.
+//
+// It reports changed=false when the cursor already stands, so a conversation
+// that read nothing new costs no disk write. The revision moves when it does
+// change, because the cursor is part of what a client reconnecting to the task
+// reads.
+func (s *coordinatorStore) SetTaskFactoryCursor(taskID, cursor string) (contract.CoordinatorTask, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.writable(); err != nil {
+		return contract.CoordinatorTask{}, false, err
+	}
+	rec, ok := s.tasks[taskID]
+	if !ok {
+		return contract.CoordinatorTask{}, false, ErrCoordinatorNotFound
+	}
+	if rec.Task.FactoryCursor == cursor {
+		return rec.Task, false, nil
+	}
+	rec.Task.FactoryCursor = cursor
+	rec.Task.Revision++
+	rec.Task.UpdatedAt = s.now().UTC()
+	if err := s.persistLocked(func(doc *coordinatorDocument) bool {
+		for n := range doc.Tasks {
+			if doc.Tasks[n].Task.ID == taskID {
+				doc.Tasks[n] = rec
+				return true
+			}
+		}
+		return false
+	}); err != nil {
+		return contract.CoordinatorTask{}, false, err
+	}
+	s.tasks[taskID] = rec
+	return rec.Task, true, nil
+}
+
 // UpdateAssignment applies mutate to one assignment and writes it atomically.
 //
 // mutate reports whether it changed anything; an unchanged assignment is not

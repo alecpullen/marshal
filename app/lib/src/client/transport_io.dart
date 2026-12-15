@@ -4,6 +4,12 @@ import 'dart:io';
 
 import 'transport.dart';
 
+// A native build reaches a daemon two ways: down the local daemon's unix
+// socket, and over HTTPS at an address a proxy publishes (native apps D1). The
+// second is a file of its own because it is a different way in — no socket, a
+// real host, a certificate — and both answer the one interface.
+export 'transport_https_io.dart' show httpsTransport;
+
 /// The local daemon's transport: every request goes down [socketPath], whatever
 /// host the base URL names (internal/daemon/client.go does the same).
 Transport unixTransport(String socketPath) => _UnixTransport(socketPath);
@@ -40,9 +46,12 @@ Map<String, String> _headers(HttpClientResponse response) {
   return headers;
 }
 
-/// Reads a non-2xx answer and fails with it. A success is left to the caller.
+/// Reads a non-2xx answer and fails with it. A success is left to the caller,
+/// and so is a 304: it answers a request that named a validator, and it says
+/// the caller's copy is current, which is not a failure.
 Future<void> _check(HttpClientResponse response) async {
-  if (response.statusCode >= 200 && response.statusCode < 300) {
+  if (response.statusCode >= 200 && response.statusCode < 300 ||
+      response.statusCode == HttpStatus.notModified) {
     return;
   }
   final body = await response.transform(utf8.decoder).join();
@@ -81,11 +90,16 @@ class _UnixTransport implements Transport {
   Uri get _base => Uri.parse('http://localhost');
 
   Future<HttpClientResponse> _open(HttpClient client, Request request) async {
-    final httpRequest = await client.openUrl(
-      request.method,
-      _uri(_base, request),
-    );
-    return _writeBody(httpRequest, request).close();
+    try {
+      final httpRequest = await client.openUrl(
+        request.method,
+        _uri(_base, request),
+      );
+      return await _writeBody(httpRequest, request).close();
+    } on SocketException catch (error) {
+      // The socket is not there, or refused the connection: no daemon answered.
+      throw BridgeUnreachable(error);
+    }
   }
 
   @override

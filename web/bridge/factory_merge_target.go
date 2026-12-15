@@ -30,12 +30,18 @@ const (
 // pull request: the branch the factory built, tested and can bring up to date.
 // A linked pull request of somebody else's is merged on the person's review
 // alone, as it always was.
+//
+// The identity compared is the forge's own id, like everywhere else on the
+// merge path: a forge that reports no node id still has to recognise its own
+// delivery pull request, or the target-currency guard would be skipped rather
+// than applied (factoryForgeID, factoryMergeStepID).
 func factoryDeliveryStep(i FactoryItem, step FactoryMergeStep) bool {
 	if len(i.PRs) == 0 {
 		return false
 	}
 	p := i.PRs[len(i.PRs)-1]
-	return p.NodeID != "" && p.NodeID == step.NodeID && p.Number == step.Number
+	id := factoryForgeID(p)
+	return id != "" && id == factoryMergeStepID(step) && p.Number == step.Number
 }
 
 // factoryUpdateOwed reports whether a merge the batch declined because the
@@ -145,6 +151,27 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 		out.Error = factoryUpdateConflictReason(target, conflicts)
 		out.Confirmed = true
 		return out, nil
+	}
+	// The project's own quick check runs here too: a target merge git makes
+	// cleanly can still not build, and CI finding that costs a whole round for
+	// the same reason a failed publish does (design C4). It runs on the merged
+	// tree, before anything is pushed, with the target commit in
+	// MARSHAL_CHECK_BASE. A merge that changed nothing has nothing new to check:
+	// the head it would push is the one already checked when it was published.
+	if head != oldHead {
+		a, _, err := f.git.checkout(item, *e.Worker)
+		if err != nil {
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
+		if factoryRunPrePushForPush(ctx, item, a.Project, target, &out) {
+			// Nothing is pushed, and the merge is undone, so the checkout is
+			// exactly where it was: the implementer answers the check in the
+			// round it is already in, on the target it could not merge.
+			if err := f.git.UndoTargetMerge(ctx, item, *e.Worker, oldHead); err != nil {
+				return out, fmt.Errorf("%w: undo update: %v", ErrFactoryUncertain, err)
+			}
+			return out, nil
+		}
 	}
 	head, tree, err := f.git.Publish(ctx, item, *e.Worker, oldHead)
 	if err != nil {

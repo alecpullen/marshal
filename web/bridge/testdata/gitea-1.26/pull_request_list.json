@@ -1,0 +1,22 @@
+[
+  {
+    "id": 41,
+    "number": 7,
+    "index": 7,
+    "title": "marshal/factory/item-a1b2c3",
+    "state": "open",
+    "draft": false,
+    "merged": false,
+    "mergeable": true,
+    "html_url": "https://code.example.com/owner/repo/pulls/7",
+    "updated_at": "2026-12-12T09:04:00Z",
+    "head": {
+      "ref": "marshal/factory/item-a1b2c3",
+      "sha": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
+    },
+    "base": {
+      "ref": "main",
+      "sha": "6b2f0d9c4a1e3b7d5c8f0a2e4d6b8c1f3a5e7d90"
+    }
+  }
+]

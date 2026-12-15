@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show Listenable, kIsWeb;
 
 import 'src/client/bridge_client.dart';
@@ -9,6 +11,7 @@ import 'src/client/host.dart';
 import 'src/client/host_discovery_stub.dart'
     if (dart.library.io) 'src/client/host_discovery_io.dart';
 import 'src/client/preference_store.dart';
+import 'src/client/url_hosts.dart';
 import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
 import 'src/model/access_model.dart';
@@ -106,13 +109,15 @@ import 'src/ui/thread/thread_screen.dart' show threadKeys;
 /// browser the page is the window, and [startTray] is the stub.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final hosts = HostRegistry(discovery: discoverHosts);
   // This device's own preferences: a build with a store keeps them (browser
   // storage on the web, `studio.json` on a desktop) and a test build keeps
-  // none. It is opened before the fleet store because the store remembers in
-  // it which hosts were set up once, so the Overview's "Getting set up" card
-  // does not come back for a host that was ready before.
+  // none. It is opened before the hosts because the addresses the person
+  // added are kept in it (native apps D1), and before the fleet store because
+  // the store remembers in it which hosts were set up once, so the Overview's
+  // "Getting set up" card does not come back for a host that was ready before.
   final preferenceStore = openPreferenceStore();
+  final urlHosts = UrlHosts(preferenceStore);
+  final hosts = HostRegistry(discovery: () => discoverHosts(urls: urlHosts));
   final store = FleetStore(
     hosts,
     setupMemory: SetupMemory(
@@ -183,6 +188,7 @@ Future<void> main() async {
     store: store,
     preferences: preferences,
     signals: signals,
+    urlHosts: urlHosts,
   );
   // The appearance and density General sets are the window's, so the root is
   // what listens: every screen is drawn under the theme the person chose, not
@@ -194,6 +200,11 @@ Future<void> main() async {
         brightness: preferences.brightness,
         home: Studio(
           density: preferences.density,
+          // The Floor's grouping and its folded groups are this device's own
+          // (floor-attention D4, D10): they go through the same store the
+          // appearance and density do, so a reload opens on the same list.
+          readPreference: preferenceStore?.read,
+          writePreference: preferenceStore?.write,
           store: store,
           inbox: inbox,
           pulls: pulls,
@@ -277,6 +288,10 @@ Future<void> main() async {
             // restart, plan 6 task 3). Without it the receipt drew "Queued"
             // with no machine named and nothing to open.
             host: thread.host,
+            // The paperclip opens the host's own file dialog. The composer
+            // decides whether what came back is text: a filter would refuse a
+            // text file that has no extension and offer a binary named .txt.
+            pick: pickTextFile,
           ),
           // The new-work dialog starts on the thread's own host and may start
           // on any other that answers with a project (spec D10, P8 plan 2
@@ -340,6 +355,34 @@ Future<void> main() async {
             read: preferenceStore?.read,
             save: preferenceStore?.write,
           ),
+          // Whether this session may read one project's factory work, which is
+          // what offers the Floor's *Ask Marshal* on an item (factory-manager
+          // design D10): the project's Marshal access `read`, which GET
+          // /api/marshal/access answers. A project this host does not list, an
+          // identity it does not carry, and a read that fails all offer nothing
+          // rather than a conversation that could not answer.
+          canAskMarshal: (host, root) async {
+            BridgeClient? client;
+            for (final owner in hosts.hosts) {
+              if (owner.name == host) {
+                client = owner.client;
+                break;
+              }
+            }
+            if (client == null) return false;
+            for (final project in store.projects(host: host)) {
+              if (project.root != root) continue;
+              final projectID = project.mcpProjectID;
+              if (projectID == null || projectID.isEmpty) return false;
+              try {
+                final view = await client.marshalAccess(projectId: projectID);
+                return view.effective.read ?? false;
+              } catch (_) {
+                return false;
+              }
+            }
+            return false;
+          },
           // A project thread's handoff (agent-first Studio, tasks 7-8): the
           // coordinated task its work was handed to, the assignments and the
           // result reported back. The route is keyed by the project's canonical
@@ -395,6 +438,9 @@ Future<void> main() async {
               state: InspectorState(),
               body: (tab) => inspectorBody(models, tab),
               start: models.start,
+              // The composer's "@" menu searches the same files this tab
+              // draws, so a mention is a path the person can see.
+              files: () => models.files.knownFiles,
               dispose: () {
                 models.dispose();
               },
@@ -578,6 +624,12 @@ Future<void> main() async {
               // The Defaults tab's model pickers offer the refs this host
               // serves, read the same way the retry card reads them.
               readModels: () => retryModelChoices(client),
+              // The expected-checks editor writes checks for the project's own
+              // forge: its repository says which one, and a Gitea or Forgejo
+              // repository reports CI as commit statuses.
+              readRepos: client.repos,
+              readStatusContexts: (repoID, branch) =>
+                  client.statusContexts(repoID, branch: branch),
               projectOfAgent: (agentID) {
                 for (final agent in store.agents()) {
                   if (agent.id == agentID) return agent.project;
@@ -670,6 +722,7 @@ HostsModel studioHostsModel({
   required FleetStore store,
   required HostRegistry registry,
   required BridgeClient client,
+  required UrlHosts urlHosts,
 }) => HostsModel(
   () => store.hosts,
   // A host that stops answering, or answers again, moves its row without the
@@ -681,6 +734,12 @@ HostsModel studioHostsModel({
   profiles: _hostsCommands(registry),
   rediscover: registry.discover,
   forget: registry.forget,
+  // The hosts the person added by their address are this device's own, kept in
+  // its preferences rather than in the daemon's fleet file (native apps D1).
+  urlHosts: urlHosts,
+  // What answers at an address is read before a host is kept there: the add
+  // form shows the daemon's version and profile, or why nothing answered (D2).
+  probeUrl: probeUrlHost,
   // The tunnels the local daemon keeps, as `GET /api/daemon` reports them. A
   // browser has no daemon of its own to ask (D7).
   tunnels: kIsWeb
@@ -850,6 +909,7 @@ class _Sections {
     required this.store,
     required this.preferences,
     required this.signals,
+    required this.urlHosts,
   }) {
     _automations = PerHost<_Automations>(
       (host) => _Automations(
@@ -873,6 +933,7 @@ class _Sections {
         store: store,
         preferences: preferences,
         registry: hosts,
+        urlHosts: urlHosts,
       ),
       dispose: (models) => models.dispose(),
     );
@@ -888,6 +949,11 @@ class _Sections {
   final HostRegistry hosts;
   final FleetStore store;
   final GeneralPreferences preferences;
+
+  /// The hosts this device reaches at an address of their own, kept in its
+  /// preferences (native apps D1). One store under every host, as the fleet's
+  /// host list is one.
+  final UrlHosts urlHosts;
 
   /// Every host's signals, re-read whenever an Automations section writes:
   /// the Overview's card and the inbox's asks are that read's (spec D4).
@@ -1221,10 +1287,12 @@ class _Settings {
     required this.store,
     required this.preferences,
     required HostRegistry registry,
+    required UrlHosts urlHosts,
   }) : hosts = studioHostsModel(
          store: store,
          registry: registry,
          client: client,
+         urlHosts: urlHosts,
        ),
        environments = EnvironmentsModel(client),
        connections = ConnectionsModel(client),
@@ -1233,7 +1301,7 @@ class _Settings {
        network = NetworkModel(client),
        usage = UsageModel(client),
        notifications = NotificationsModel(client),
-       access = AccessModel(client),
+       access = AccessModel(client, viaWebListener: kIsWeb),
        agents = AgentsModel(client),
        factory = FactorySettingsModel(client),
        general = GeneralModel(
@@ -1305,4 +1373,18 @@ class _Settings {
     agentRegistry.dispose();
     factory.dispose();
   }
+}
+
+/// The composer's paperclip: the host's own file dialog, and the bytes of the
+/// file it chose. Null when the person closed it without choosing.
+///
+/// The dialog offers every file rather than filtering by extension. Whether a
+/// file is text is decided from its bytes — a text file may have no extension,
+/// and a binary may be named `.txt` — and the composer is where that rule
+/// lives, so a filter here would only be a second, disagreeing opinion.
+Future<({String name, Uint8List bytes})?> pickTextFile() async {
+  const group = XTypeGroup(label: 'Text files');
+  final file = await openFile(acceptedTypeGroups: const [group]);
+  if (file == null) return null;
+  return (name: file.name, bytes: await file.readAsBytes());
 }

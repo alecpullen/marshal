@@ -1,0 +1,29 @@
+{
+  "note": "The Floor links the bridge writes for a factory item (factory-manager design D10). web/bridge/factory_floor_link_test.go checks the bridge builds each link, and app/test/model/floor_link_test.dart checks the Studio's parser reads it back as the same item — so the two sides of one link format cannot drift. The value is one query value, encoded once: the Studio splits the decoded value at its first slash, so a host and an id stay separable for an id the journal mints (hex, never holding a slash).",
+  "links": [
+    {
+      "why": "an item of this daemon's own, which leaves the host out",
+      "host": "",
+      "id": "0a1b2c3d4e5f",
+      "link": "/floor?item=0a1b2c3d4e5f"
+    },
+    {
+      "why": "the same item, with the local host named: the same link",
+      "host": "local",
+      "id": "0a1b2c3d4e5f",
+      "link": "/floor?item=0a1b2c3d4e5f"
+    },
+    {
+      "why": "another host's item, which names its host before the id",
+      "host": "strix",
+      "id": "0a1b2c3d4e5f",
+      "link": "/floor?item=strix%2F0a1b2c3d4e5f"
+    },
+    {
+      "why": "a host whose name needs encoding survives as one value",
+      "host": "a b",
+      "id": "0a1b2c3d4e5f",
+      "link": "/floor?item=a+b%2F0a1b2c3d4e5f"
+    }
+  ]
+}

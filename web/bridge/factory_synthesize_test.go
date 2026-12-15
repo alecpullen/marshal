@@ -225,6 +225,68 @@ func TestFactorySynthesizeNeedsInputCarriesChoices(t *testing.T) {
 	}
 }
 
+// TestFactorySynthesizeNeedsInputCarriesPersonOnly pins factory reliability
+// finding 9 on the synthesis path, which is the path production takes: the
+// synthesizer transcribes the worker's own sentence about who can decide into
+// the report's flag, and the flag is kept only beside a choice list it could
+// qualify.
+func TestFactorySynthesizeNeedsInputCarriesPersonOnly(t *testing.T) {
+	flag := func(v bool) *bool { return &v }
+	for _, tc := range []struct {
+		name       string
+		personOnly *bool
+		choices    []FactoryChoice
+		want       bool
+	}{
+		{
+			name:    "an in-scope recommendation needs nobody",
+			choices: []FactoryChoice{{Label: "Leave the batch path alone", Recommended: true}, {Label: "Cover it too"}},
+			want:    false,
+		},
+		{
+			name:       "a question only a person can decide stays a person's",
+			personOnly: flag(true),
+			choices:    []FactoryChoice{{Label: "Leave the batch path alone", Recommended: true}, {Label: "Cover it too"}},
+			want:       true,
+		},
+		{
+			name:       "a flag with no choices is dropped",
+			personOnly: flag(true),
+			want:       false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newSynthFixture(t, "s1")
+			base, _, _ := delegatedRepo(t, fx.dw)
+			fx.dw.item.BaseSHA = base
+			fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+				return factorySynthResponse{
+					Outcome:    "needs_input",
+					Question:   "Should the guard also cover the batch path?",
+					Reason:     "The plan is silent on the batch path.",
+					Choices:    tc.choices,
+					PersonOnly: tc.personOnly,
+				}, nil
+			}
+			fx.dw.script(t, 0,
+				synthTurnStack(t, "turn:1", "do the work", nil, ""),
+				synthTurnStack(t, "turn:2", "do the work", nil, "Should the guard also cover the batch path?"),
+				nil)
+			effect := FactoryEffect{ID: "op1", Kind: "implement", Worker: &fx.dw.workers[0], ExpectedBase: base}
+			out, err := fx.workers.Execute(context.Background(), fx.dw.item, effect)
+			if err != nil {
+				t.Fatalf("a question was refused: %v", err)
+			}
+			if out.Report == nil || out.Report.Outcome != "needs_input" {
+				t.Fatalf("the synthesized question was not accepted: %+v", out.Report)
+			}
+			if out.Report.PersonOnly != tc.want {
+				t.Fatalf("personOnly = %v, want %v", out.Report.PersonOnly, tc.want)
+			}
+		})
+	}
+}
+
 // TestFactorySynthesizedCompleteTurnDropsChoices pins the other side: a
 // completed turn never carries a question's choices, whatever the synthesizer
 // volunteered.

@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func startWatcher(t *testing.T, root string, runs *int32) func() {
@@ -169,5 +171,50 @@ func TestWatcherStopsOnCancel(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Run did not stop on cancel")
+	}
+}
+
+// TestWatcherRunWaitsForInFlightPassOnChannelClose pins the shutdown drain on
+// the closed-channel path. Run leaves its loop when fsnotify's event channel
+// closes, and a pass started moments earlier may still be indexing into
+// SQLite: returning then tells the caller the watcher has stopped while a
+// write is still in flight. The substituted event channel is the seam that
+// makes that path reachable without a real inotify failure.
+func TestWatcherRunWaitsForInFlightPassOnChannelClose(t *testing.T) {
+	root := t.TempDir()
+	events := make(chan fsnotify.Event, 1)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+
+	w := NewWatcher(root, 20*time.Millisecond, func(context.Context) error {
+		started <- struct{}{}
+		<-release
+		return nil
+	}, nil)
+	w.events = events
+	stop, exited := startWatcherWith(t, w)
+	defer stop()
+
+	events <- fsnotify.Event{Name: filepath.Join(root, "a.go"), Op: fsnotify.Write}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the indexing pass never started")
+	}
+
+	// Close the event channel: Run leaves its loop at once, while the pass
+	// above is still blocked inside the callback.
+	close(events)
+	select {
+	case <-exited:
+		t.Fatal("Run returned while an indexing pass was still in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after the in-flight pass finished")
 	}
 }

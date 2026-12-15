@@ -7,10 +7,11 @@ import 'package:flutter/services.dart'
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
-import '../../model/dag_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_store.dart';
+import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
+import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/marshal_model.dart';
 import '../../model/model_choices.dart';
@@ -57,7 +58,7 @@ import '../../model/work_item_model.dart'
         steerWorker,
         threadOfItem,
         workerStateOf;
-import '../floor/floor_inspector.dart';
+import '../floor/floor_item_view.dart';
 import '../floor/floor_screen.dart';
 import '../floor/parked_transcript_body.dart';
 import '../floor/transcript_modal.dart';
@@ -68,6 +69,7 @@ import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
 import '../factory/revision_sheet.dart';
 import '../factory/run_screen.dart';
+import '../factory/stop_confirm.dart';
 import '../factory/work_item_screen.dart';
 import '../kit/kit.dart';
 import '../marshal/marshal_place.dart';
@@ -144,11 +146,18 @@ class ThreadInspector {
     required this.state,
     required this.body,
     required this.start,
+    this.files,
     this.dispose,
   });
 
   final InspectorState state;
   final Widget Function(InspectorTab tab) body;
+
+  /// The file paths this thread's Files tab already knows, for the composer's
+  /// "@" menu: the mention list reads the same model the tab draws, so a file
+  /// a person can see in the inspector is one they can mention. Null on a
+  /// build with no file model, which offers no mentions.
+  final List<String> Function()? files;
 
   /// Starts the reads the tab models own. Called once, when the thread place
   /// opens: a tab that draws what its model holds has nothing to draw until
@@ -822,6 +831,66 @@ StateKind? fleetStateKind({
   return null;
 }
 
+/// The Floor's state and the words that go with it, from what the fleet says
+/// ([fleet], [fleetFailure]) and what the factory's own list read said.
+///
+/// Orders that were read stay on screen: a failed refresh over them is `stale`,
+/// so the data is kept and marked, never wiped. A first read that failed has no
+/// orders to keep, and says so as one `error` with its sentence. It is never
+/// `empty` and never `stale`, because the floor was not found empty: it was not
+/// read, and a stale mark with nothing under it claims data that was never
+/// there.
+///
+/// A [factory] of null is a Floor with no factory list to read, or a fleet not
+/// read yet: the fleet's own answer stands.
+(StateKind?, String?) floorStateKind({
+  required StateKind? fleet,
+  required String? fleetFailure,
+  required FactoryStore? factory,
+  required List<HostView> hosts,
+  required bool hasOrders,
+}) {
+  if (factory == null || hosts.isEmpty) return (fleet, fleetFailure);
+  final refused = hosts.where((host) => host.refused).firstOrNull;
+  if (!hasOrders && fleet == StateKind.unauthorized) {
+    return (fleet, refused?.name);
+  }
+  final failure = hosts
+      .map((host) => factory.failure(host.name))
+      .nonNulls
+      .firstOrNull;
+  if (hasOrders) {
+    // A host can answer the order list before its fleet stream connects.
+    if (failure != null ||
+        hosts.any((host) => !host.live && host.reach.name != 'connecting')) {
+      return (StateKind.stale, failure);
+    }
+    return (null, null);
+  }
+  if (hosts.any(
+    (host) =>
+        !host.refused &&
+        !factory.loaded(host.name) &&
+        factory.failure(host.name) == null,
+  )) {
+    return (StateKind.loading, null);
+  }
+  if (failure != null) {
+    if (hosts.any((host) => factory.loaded(host.name))) {
+      // Read before and empty, and the refresh failed: what was read stands.
+      return (StateKind.stale, failure);
+    }
+    // Nothing was ever read. A host the fleet knows is away says so as such;
+    // anything else is the read's own failure, as an error.
+    final away = fleet == StateKind.unavailable;
+    return (away ? fleet : StateKind.error, failure);
+  }
+  if (hosts.every((host) => host.live || host.reach.name == 'connecting')) {
+    return (null, null);
+  }
+  return (fleet, null);
+}
+
 /// What a queue read that failed before anything was read says, in the design
 /// system's states (§7): a host the fleet cannot reach, or a bridge that
 /// cannot serve the queue at all, is `unavailable`; a token the host refuses is
@@ -863,6 +932,7 @@ class Studio extends StatefulWidget {
     this.composerFor,
     this.newWorkFor,
     this.marshalFor,
+    this.canAskMarshal,
     this.memory,
     this.shareFor,
     this.inspectorFor,
@@ -885,6 +955,8 @@ class Studio extends StatefulWidget {
     this.density = Density.comfortable,
     this.initialPlace = const Place.floor(),
     this.startPage,
+    this.readPreference,
+    this.writePreference,
   });
 
   final FleetStore store;
@@ -964,6 +1036,15 @@ class Studio extends StatefulWidget {
   /// It is keyed by the host because a task is host-local: the same task id on
   /// another daemon names a different task.
   final MarshalModel Function(String host)? marshalFor;
+
+  /// Whether the session reading the Floor may read one project's factory work,
+  /// which is what offers *Ask Marshal* on an item (factory-manager design D10).
+  ///
+  /// It is the project's Marshal access `read`, which `GET /api/marshal/access`
+  /// answers. Null — an app that wires no access read — leaves the action out:
+  /// a conversation that could not read the work could not answer, and a
+  /// control that opens one would be a promise it cannot keep.
+  final Future<bool> Function(String host, String projectRoot)? canAskMarshal;
 
   /// Where this window remembers the project it selected last and the thread
   /// it read there (agent-first Studio, task 2). Null keeps a memory this
@@ -1082,6 +1163,14 @@ class Studio extends StatefulWidget {
   /// The place a deep link names.
   final Place initialPlace;
 
+  /// Reads this device's own preferences, or null where the build keeps none
+  /// (a test, and a desktop without its config dir). The Floor keeps its
+  /// grouping and its folded groups here (floor-attention D4, D10).
+  final String? Function(String key)? readPreference;
+
+  /// Keeps one of this device's preferences.
+  final void Function(String key, String value)? writePreference;
+
   /// The place the page's own address names, when the app was started by
   /// opening a link (F8 decision 2). Null leaves [initialPlace] in charge: a
   /// test, and a window the tray opened, name their place.
@@ -1110,9 +1199,55 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _notice;
   String? _tuiNotice;
   Timer? _tuiNoticeTimer;
-  String? _floorItemId;
+
+  /// The Floor's open item, with the host it lives on: a reading id can exist on
+  /// two hosts, so the selection names the pair (floor-attention D5, D6).
+  ({String host, String id})? _floorSelection;
   String? _floorProjectFilter;
   String? _floorHostFilter;
+
+  /// How the Floor's attention list groups its rows (floor-attention D4) and
+  /// which groups a person has folded (D10). Both are this device's, read from
+  /// and kept in the preference store, so a reload opens on the same list.
+  late FloorGrouping _floorGrouping = floorGroupingOf(
+    widget.readPreference?.call(floorGroupingPreference),
+  );
+
+  /// The folding choices this device kept, by group key. Empty when it kept
+  /// none, which leaves every group to the default its width and grouping give
+  /// it — only the screen knows the width, so it resolves them.
+  late Map<String, bool> _floorFoldOverrides = _readFloorFolded();
+
+  Map<String, bool> _readFloorFolded() =>
+      floorFoldedOf(widget.readPreference?.call(floorFoldedPreference));
+
+  /// Whether a work item is pinned to the side (floor-attention D6), as this
+  /// device last chose. It is not offered below `Layout.medium`, where the
+  /// Floor has no side to pin to, so a pinned preference opens as a modal
+  /// there and becomes a panel again when the window widens.
+  late bool _floorPinned =
+      widget.readPreference?.call(floorPinnedPreference) == 'true';
+
+  /// The text *Ask Marshal* put in a draft's composer, by draft or task id
+  /// (factory-manager design D10). It is kept here rather than in the place
+  /// because the address carries an id, not prose; the Marshal region applies
+  /// it to its own model and sends nothing.
+  final _marshalAbout = <String, String>{};
+
+  /// How many drafts *Ask Marshal* has opened, so each has its own id: a reused
+  /// draft id would replay whatever task it first created.
+  int _askMarshalDrafts = 0;
+
+  /// The window the Floor's Timeline view draws (floor-attention D8), read
+  /// from and kept in the preference store so a reload opens on the same one.
+  late FloorRange _floorRange = floorRangeOf(
+    widget.readPreference?.call(floorRangePreference),
+  );
+
+  /// The view the Floor is showing, as the screen last reported it. Only the
+  /// Timeline reads every shown item's timeline (D8), so the reads follow this
+  /// rather than running on every poll for every row.
+  FloorView _floorView = FloorView.list;
 
   /// The host scope the shell's switcher names, or null for every host: what
   /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
@@ -1317,6 +1452,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         drafts: draftsNow(),
         approve: queue.approveTogether,
         initialSubmission: submissionID,
+        // A submission that went wrong together is thrown away together
+        // (factory-authoring 1 §4.3): the same all-or-nothing request the item
+        // page's own action sends, and the Floor says how many went. A refusal
+        // is rethrown to the sheet, which keeps the drafts and shows why.
+        onDiscard: (ids, reason) async {
+          final ended = await factory.discardMany(host, ids, reason: reason);
+          if (!mounted || ended.isEmpty) return;
+          setState(() {
+            _notice = ended.length == 1
+                ? 'Discarded 1 draft'
+                : 'Discarded ${ended.length} drafts';
+          });
+        },
         // The edges sheet answers ids; a row shows the titles, so the draft
         // comes back with its edges in the words the list reads.
         onEditEdges: (id) async {
@@ -1718,8 +1866,179 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // Overview's setup card and a "Set up a model" link open the host they
       // name.
       _place = next;
+      // A Floor link names the item it opens (floor-attention D10), and the
+      // item it opens is the one the address names: a reload, Back and a
+      // notification all land on the same ask.
+      _floorSelection = next.floorItem;
     });
     _writeAddress(next);
+  }
+
+  /// Opens [id] on [host] in the Floor's item surface, and names it in the
+  /// address (floor-attention D10). Closing it clears both.
+  ///
+  /// It writes with a replace rather than a push, so Back leaves the Floor
+  /// rather than closing the item the person just opened.
+  void _showFloorItem(String? host, String? id) {
+    setState(
+      () => _floorSelection = id == null || id.isEmpty
+          ? null
+          : (host: host ?? floorLocalHost, id: id),
+    );
+    if (_place.kind != PlaceKind.floor) return;
+    final query = {..._place.query};
+    if (id == null || id.isEmpty) {
+      query.remove(linkItemKey);
+    } else {
+      final link = Place.floorWithItem(host ?? floorLocalHost, id);
+      query[linkItemKey] = link.query[linkItemKey]!;
+    }
+    final next = _place.withQuery(Map<String, String>.unmodifiable(query));
+    setState(() => _place = next);
+    _writeAddress(next, replace: true);
+  }
+
+  /// Opens Marshal on the item's host with the item in the composer, and sends
+  /// nothing (factory-manager design D10).
+  ///
+  /// A conversation already open on that host is used as it is, because the
+  /// person is asking inside it; otherwise a new draft is started, so asking
+  /// about a second item never overwrites a task's composer. The text is kept
+  /// here and handed to the Marshal region, which applies it to the composer
+  /// the place names.
+  void _askMarshalAbout(FloorOrderSummary order) {
+    final host = order.host;
+    final title = order.item.title.trim().isEmpty
+        ? order.code
+        : order.item.title.trim();
+    final text = MarshalModel.askAboutText(
+      title: title,
+      link: formatPlace(Place.floorWithItem(host, order.item.id)),
+    );
+    final open = _place.kind == PlaceKind.marshal && _place.host == host
+        ? _place.id
+        : null;
+    if (open != null) {
+      _marshalAbout[open] = text;
+      _go(Place.marshal(host: host, id: open));
+      return;
+    }
+    final draft = 'marshal-about-${++_askMarshalDrafts}';
+    _marshalAbout[draft] = text;
+    // The item's host travels with the draft: on a fleet-wide Floor the
+    // selected scope (or the first live host) is not necessarily the host
+    // that holds the item, and a conversation opened on the wrong daemon
+    // could not answer for it (factory-manager D10).
+    _go(Place.marshalDraft(draft, host: host));
+  }
+
+  /// Reads every shown item's timeline for the Floor's Timeline view (D8),
+  /// grouped by host so each host's store reads its own.
+  ///
+  /// It runs only while that view is the one on screen: the list and the queue
+  /// never ask for every item's timeline, and a store poll then refreshes only
+  /// what is still shown.
+  Future<void> _readFloorTimelines(FloorModel model, DateTime now) async {
+    final factory = widget.factory;
+    if (factory == null || _floorView != FloorView.timeline) return;
+    final since = floorRangeSince(_floorRange, now);
+    // Every row the axis can draw, whatever the model's own set reaches back
+    // to: a merge older than the range is off the axis and is not read — plus
+    // every owned item, which the health line's twelve-hour sum is gated on
+    // (D9) and which includes a merge earlier today that no 12 h axis draws.
+    final byHost = <String, List<String>>{};
+    for (final order in floorTimelineReads(
+      model.timelineOrders,
+      model.allOrders,
+      _floorRange,
+      now,
+    )) {
+      byHost.putIfAbsent(order.host, () => []).add(order.item.id);
+    }
+    // Clear first: a host the new range leaves with no rows must stop polling
+    // the selection the old range installed, rather than refresh it for the
+    // rest of the session.
+    factory.hideAllTimelines();
+    for (final entry in byHost.entries) {
+      await factory.readTimelines(entry.key, entry.value, since);
+    }
+  }
+
+  /// Stops the Timeline view's reads when the person leaves it. Each host's
+  /// cached timelines stay, so returning to the view draws at once.
+  ///
+  /// Every selection is dropped, not just the shown hosts' ones: a host can
+  /// hold a selection the current range no longer draws, and leaving the view
+  /// is the moment nothing shows it any more.
+  void _hideFloorTimelines() {
+    widget.factory?.hideAllTimelines();
+  }
+
+  /// What the Timeline view says about its own read (D8, §7): loading before
+  /// the first answer, empty when there is nothing to trace, stale when a
+  /// refresh failed over an older answer, unavailable when the host serves no
+  /// timeline route at all, and error when the first read failed.
+  StateKind? _floorTimelineState(FloorModel model, DateTime now) {
+    final factory = widget.factory;
+    final orders = floorTimelineOrders(model.timelineOrders, _floorRange, now);
+    if (factory == null || orders.isEmpty) return null;
+    var read = 0;
+    var failed = 0;
+    var stale = 0;
+    var unavailable = 0;
+    for (final order in orders) {
+      final id = order.item.id;
+      final timeline = factory.timelineOf(order.host, id);
+      if (timeline != null) {
+        read++;
+        // A bridge without the route answers no window at all.
+        if (timeline.until.trim().isEmpty) unavailable++;
+      }
+      if (factory.timelineFailure(order.host, id) != null) {
+        failed++;
+        if (timeline != null) stale++;
+      }
+    }
+    if (read == 0) {
+      if (failed > 0) return StateKind.error;
+      return _floorView == FloorView.timeline ? StateKind.loading : null;
+    }
+    if (unavailable == orders.length) return StateKind.unavailable;
+    if (stale > 0) return StateKind.stale;
+    return null;
+  }
+
+  /// The Timeline view's words: the first read that failed, in the bridge's
+  /// own words, or null when nothing failed.
+  String? _floorTimelineDetail(FloorModel model, DateTime now) {
+    final factory = widget.factory;
+    if (factory == null) return null;
+    for (final order in floorTimelineOrders(
+      model.timelineOrders,
+      _floorRange,
+      now,
+    )) {
+      final why = factory.timelineFailure(order.host, order.item.id);
+      if (why != null) return 'The item timeline could not be read: $why';
+    }
+    return null;
+  }
+
+  /// What the Floor says about an item a link named that its host does not hold,
+  /// or null when the link named one it does, or named none at all
+  /// (floor-attention D10).
+  ///
+  /// [items] is every (host, id) the store holds, not the Floor's filtered view:
+  /// a project or host filter hides an item from the list without removing it
+  /// from the host, so asking the filtered model would report a live item as
+  /// gone.
+  String? _missingFloorItem(Iterable<(String, String)> items) {
+    final wanted = _place.floorItem;
+    if (wanted == null) return null;
+    for (final (host, id) in items) {
+      if (host == wanted.host && id == wanted.id) return null;
+    }
+    return 'That work item is no longer on this host';
   }
 
   /// Remembers the thread a thread place shows, and its project, so selecting
@@ -2084,6 +2403,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           now: widget.store.now,
           density: widget.density,
           onRetry: () => unawaited(factory.refresh(thread.host)),
+          // A worker's request is answered here as it is in Needs you: the
+          // inbox owns the ask, and the item's status is asked for again once
+          // an answer lands, so the card leaves when the bridge says so.
+          inbox: widget.inbox,
+          onWorkerAsked: () => unawaited(factory.refresh(thread.host)),
           // A need, and a merge that waits for one, open another item's
           // thread: the item's screen is where a person decides about it.
           onOpenItem: (id) =>
@@ -2097,6 +2421,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               ? null
               : () => unawaited(_editEdges(thread.host, thread.id)),
           backlog: widget.backlogFor,
+          // The item is in no list once it is discarded, so the page gives way
+          // to the Floor and says how many drafts went with it.
+          onDiscarded: (count) {
+            navigation.go(const Place.floor());
+            setState(() {
+              _notice = count == 1
+                  ? 'Discarded 1 draft'
+                  : 'Discarded $count drafts';
+            });
+          },
         );
       }
       if (build != null && thread != null) {
@@ -2455,6 +2789,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       host: host,
       taskId: place.id,
       draft: place.draft,
+      about: _marshalAbout[place.draft ?? place.id],
       build: build,
       threadStore: widget.threadStore,
       composerFor: widget.composerFor,
@@ -2781,44 +3116,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       anyAgents: store.agents(host: hostFilter).isNotEmpty,
       hosts: hosts,
     );
-    final factory = widget.factory;
-    if (factory == null || !_read || hosts.isEmpty) return (fleet, _failure);
-    final refused = hosts.where((host) => host.refused).firstOrNull;
-    if (!hasOrders && fleet == StateKind.unauthorized) {
-      return (fleet, refused?.name);
-    }
-    final failure = hosts
-        .map((host) => factory.failure(host.name))
-        .nonNulls
-        .firstOrNull;
-    if (hasOrders) {
-      // A host can answer the order list before its fleet stream connects.
-      if (failure != null ||
-          hosts.any((host) => !host.live && host.reach.name != 'connecting')) {
-        return (StateKind.stale, failure);
-      }
-      return (null, null);
-    }
-    if (hosts.any(
-      (host) =>
-          !host.refused &&
-          !factory.loaded(host.name) &&
-          factory.failure(host.name) == null,
-    )) {
-      return (StateKind.loading, null);
-    }
-    if (failure != null) {
-      return (
-        hosts.any((host) => factory.loaded(host.name))
-            ? StateKind.stale
-            : fleet ?? StateKind.error,
-        failure,
-      );
-    }
-    if (hosts.every((host) => host.live || host.reach.name == 'connecting')) {
-      return (null, null);
-    }
-    return (fleet, null);
+    return floorStateKind(
+      fleet: fleet,
+      fleetFailure: _failure,
+      factory: _read ? widget.factory : null,
+      hosts: hosts,
+      hasOrders: hasOrders,
+    );
   }
 
   Widget _buildFloor(PlaceNavigation navigation) {
@@ -2833,13 +3137,26 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       usageByRole: _spendByRole,
     );
     final hostFilter = _floorHostFilter;
-    final items = [
+    final allItems = [
       if (widget.factory != null)
         for (final host in store.hosts)
-          if (hostFilter == null || host.name == hostFilter)
-            for (final item in widget.factory!.items(host: host.name))
-              (host: host.name, item: item),
+          for (final item in widget.factory!.items(host: host.name))
+            (host: host.name, item: item),
     ];
+    // What the Floor draws, which the host filter narrows and the project filter
+    // narrows again. [allItems] stays whole for the one question that must not
+    // be answered from a filtered view: whether an item a link named exists on
+    // its host at all.
+    final items = [
+      for (final entry in allItems)
+        if (hostFilter == null || entry.host == hostFilter) entry,
+    ];
+    // Whether the link that opened the Floor named an item its host does not
+    // hold, asked of everything the store has rather than of the filtered view
+    // (floor-attention D10).
+    final missing = _missingFloorItem([
+      for (final entry in allItems) (entry.host, entry.item.id),
+    ]);
     final workerIds = widget.factory?.workerAgentIds ?? const <String>{};
     final independentAgents = [
       for (final host in store.hosts)
@@ -2904,7 +3221,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         readyPullCount: widget.pulls?.readyCount ?? 0,
         spend: overview.spend,
         projectFilter: _floorProjectFilter,
-        selectedItemId: _floorItemId,
+        selectedItemId: _floorSelection?.id,
+        selectedItemHost: _floorSelection?.host,
         queueRows: queue?.rows ?? const [],
         lanes: queue?.lanes ?? 0,
         held: queue?.held ?? 0,
@@ -2917,12 +3235,92 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         hostFilter: hostFilter,
         hasOrders: floorModel.allOrders.isNotEmpty,
       );
+      // Who has each item's next move, as the bridge derived it (floor-attention
+      // D2): the list never infers a party, or a time, from history prose.
+      final statuses = {
+        for (final entry in items)
+          (entry.host, entry.item.id): ?widget.factory?.statusOf(
+            entry.host,
+            entry.item.id,
+          ),
+      };
+      // The Timeline view's rows (D8) and the health line's lost time (D9),
+      // both read from the timelines the store already holds. Nothing is
+      // fetched here: the view's own opening is what asks for them.
+      final timelineGroups = floorTimelineRows(
+        floorModel.timelineOrders,
+        (host, id) => widget.factory?.timelineOf(host, id),
+        _floorRange,
+        store.now,
+        _showFloorItem,
+        // The same statuses the list is built from, so a programme's rows are
+        // in the same oldest-wait-first order as the list beside them.
+        statuses: statuses,
+      );
+      final lostRecent = floorLostInTwelveHours(
+        floorModel.allOrders,
+        (host, id) => widget.factory?.timelineOf(host, id),
+      );
       return FloorScreen(
         model: floorModel,
         now: store.now,
         state: state,
         stateDetail: detail,
         staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
+        // The attention list's three groupings, its folded groups and its one
+        // health line (D3, D4, D9).
+        groups: floorListGroups(
+          floorModel.allOrders,
+          statuses,
+          _floorGrouping,
+          store.now,
+        ),
+        grouping: _floorGrouping,
+        foldOverrides: _floorFoldOverrides,
+        health: floorHealthLine(
+          scheduler: queueHost == null
+              ? null
+              : widget.factory?.healthOf(queueHost)?.scheduler,
+          orders: floorModel.allOrders,
+          statuses: statuses,
+          lanes: queue?.lanes ?? 0,
+          held: queue?.held ?? 0,
+          lostRecent: lostRecent ?? Duration.zero,
+          lostRecentKnown: lostRecent != null,
+        ),
+        onGrouping: (grouping) {
+          setState(() => _floorGrouping = grouping);
+          widget.writePreference?.call(floorGroupingPreference, grouping.name);
+        },
+        onFolded: (overrides) {
+          setState(() => _floorFoldOverrides = overrides);
+          widget.writePreference?.call(
+            floorFoldedPreference,
+            floorFoldedValue(overrides),
+          );
+        },
+        // The Timeline view (D8): its rows, its window and its read, which
+        // starts when the view opens and stops when the person leaves it.
+        timelineGroups: timelineGroups,
+        timelineRange: _floorRange,
+        onTimelineRange: (range) {
+          setState(() => _floorRange = range);
+          widget.writePreference?.call(floorRangePreference, range.name);
+          unawaited(_readFloorTimelines(floorModel, store.now));
+        },
+        timelineState: _floorTimelineState(floorModel, store.now),
+        timelineDetail: _floorTimelineDetail(floorModel, store.now),
+        timelineStaleAge: _floorStaleAge(store),
+        onRetryTimeline: () =>
+            unawaited(_readFloorTimelines(floorModel, store.now)),
+        onViewChanged: (view) {
+          _floorView = view;
+          if (view == FloorView.timeline) {
+            unawaited(_readFloorTimelines(floorModel, store.now));
+          } else {
+            _hideFloorTimelines();
+          }
+        },
         onRetry: () {
           unawaited(_reread());
           if (detail != null) unawaited(widget.factory?.refresh(hostFilter));
@@ -2942,7 +3340,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onNewWorkOrder: (widget.newWorkFor != null || widget.handoffFor != null)
             ? () => unawaited(_openFloorNewWorkOrder(navigation, floorModel))
             : null,
-        onSelectOrder: (_, id) => setState(() => _floorItemId = id),
+        onSelectOrder: (host, id) => _showFloorItem(host, id),
         onSelectProject: (project) =>
             setState(() => _floorProjectFilter = project),
         onSelectHost: (host) => setState(() {
@@ -2963,40 +3361,100 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             subagentId: subagentId,
           ),
         ),
-        inspectorBuilder: (order, node) => _FloorInspectorHost(
-          key: ValueKey(
-            'floor-inspector/${order.host}/${order.item.id}/${node.id}',
-          ),
-          order: order,
-          node: node,
-          now: store.now,
-          factory: widget.factory,
-          readModels: () => retryModelChoices(widget.inbox.client(order.host)),
-          steerWorker: (sessionId, text) =>
-              steerWorker(widget.inbox.client(order.host), sessionId, text),
-          onAttachTui: _copyTuiCommand,
-          onOpenTranscript: () {
-            final id = (node.agentId != null && node.agentId!.isNotEmpty)
-                ? node.agentId!
-                : order.item.id;
-            final orderTitle = order.item.title.trim().isEmpty
-                ? order.code
-                : order.item.title.trim();
-            unawaited(
-              _openFloorTranscriptModal(
-                context,
-                navigation,
-                host: order.host,
-                id: id,
-                title: '${node.title} · $orderTitle',
-                subtitle: node.workerLabel.isNotEmpty
-                    ? '${order.host} · ${node.workerLabel}'
-                    : '${order.host} · ${order.code} · ${node.badge}',
-                status: node.status,
+        // The one item surface (floor-attention D5, D6): the same content as a
+        // modal, as a pinned panel and as the phone's sheet. The host builds
+        // it, because the store and the commands are the shell's; the screen
+        // decides where it opens.
+        itemBuilder:
+            (
+              order, {
+              required status,
+              required pinned,
+              required twoColumns,
+              required scrollToAsk,
+              required showTitle,
+              required onOpenItem,
+              onTogglePin,
+              onClose,
+            }) => _FloorItemHost(
+              key: ValueKey('floor-item/${order.host}/${order.item.id}'),
+              order: order,
+              status: status,
+              now: store.now,
+              pinned: pinned,
+              twoColumns: twoColumns,
+              scrollToAsk: scrollToAsk,
+              showTitle: showTitle,
+              onOpenItem: onOpenItem,
+              onTogglePin: onTogglePin,
+              onClose: onClose,
+              factory: widget.factory,
+              inbox: widget.inbox,
+              // The queue is read again once a worker's request is answered: its
+              // `ask` is the bridge's answer about the fleet, which no stream
+              // carries to it.
+              onWorkerAsked: () =>
+                  unawaited(queue?.refresh() ?? Future.value()),
+              readModels: () =>
+                  retryModelChoices(widget.inbox.client(order.host)),
+              steerWorker: (sessionId, text) =>
+                  steerWorker(widget.inbox.client(order.host), sessionId, text),
+              onAttachTui: _copyTuiCommand,
+              onOpenTranscript: () {
+                final worker = order.item.workers.isEmpty
+                    ? null
+                    : order.item.workers.first;
+                final id = worker == null || worker.agentID.trim().isEmpty
+                    ? order.item.id
+                    : worker.agentID;
+                final orderTitle = order.item.title.trim().isEmpty
+                    ? order.code
+                    : order.item.title.trim();
+                unawaited(
+                  _openFloorTranscriptModal(
+                    context,
+                    navigation,
+                    host: order.host,
+                    id: id,
+                    title: orderTitle,
+                    subtitle: '${order.host} · ${order.code}',
+                  ),
+                );
+              },
+              // The full page keeps the tabs the item's own screen draws: the
+              // plan, the specification, the settings and the diff (D5).
+              onOpenFullPage: () => navigation.go(
+                Place(PlaceKind.thread, host: order.host, id: order.item.id),
               ),
-            );
-          },
-        ),
+              // Ask Marshal (factory-manager design D10): the conversation,
+              // opened on this item, sending nothing. It is offered only when
+              // the host serves Marshal's destination and the session may read
+              // the item's project.
+              onAskMarshal: widget.marshalFor == null
+                  ? null
+                  : () => _askMarshalAbout(order),
+              canAskMarshal: widget.canAskMarshal == null
+                  ? null
+                  : () => widget.canAskMarshal!(
+                      order.host,
+                      order.item.projectRoot,
+                    ),
+            ),
+        pinned: _floorPinned,
+        onPinned: (pinned) {
+          setState(() => _floorPinned = pinned);
+          widget.writePreference?.call(
+            floorPinnedPreference,
+            pinned ? 'true' : 'false',
+          );
+        },
+        onCloseOrder: () => _showFloorItem(null, null),
+        // The item a link named is not on this floor: say so once, rather than
+        // opening nothing (floor-attention D10).
+        missingItem: missing,
+        // And the item it named is opened, as a row's tap opens one. A Floor
+        // reached another way names none, so it opens nothing.
+        linkedItem: missing == null ? _place.floorItem : null,
       );
     }
 
@@ -3852,6 +4310,9 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
     // else would, and Changes would draw loading forever.
     _inspector?.start();
     _composer = widget.composerFor?.call(widget.thread, _view);
+    // The composer's "@" menu searches the same files this thread's inspector
+    // draws, so a mention is a path the person can see and the agent can open.
+    _composer?.setFiles(_inspector?.files);
     _share = widget.shareFor?.call(widget.thread.host, widget.thread.id);
     // The handoff this thread is the source of: read once here, and its answer
     // is what the transcript's band draws. A thread nothing was handed off from
@@ -4077,6 +4538,7 @@ class _MarshalRegion extends StatefulWidget {
     required this.navigation,
     this.threadStore,
     this.composerFor,
+    this.about,
     this.now,
   });
 
@@ -4087,6 +4549,11 @@ class _MarshalRegion extends StatefulWidget {
 
   /// The draft New opened and the link named, or null.
   final String? draft;
+
+  /// The text the composer starts with, when the place was opened with one:
+  /// the Floor's *Ask Marshal* asks about an item, and puts the item in the
+  /// box (factory-manager design D10). Null is an ordinary open.
+  final String? about;
 
   final MarshalModel Function(String host) build;
 
@@ -4125,12 +4592,31 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   void initState() {
     super.initState();
     _follow();
+    _applyAbout();
   }
 
   @override
   void didUpdateWidget(_MarshalRegion old) {
     super.didUpdateWidget(old);
     if (old.taskId != widget.taskId || old.draft != widget.draft) _follow();
+    if (old.about != widget.about ||
+        old.taskId != widget.taskId ||
+        old.draft != widget.draft) {
+      _applyAbout();
+    }
+  }
+
+  /// Puts the text the place was opened with in the composer it names, with the
+  /// cursor after it, and sends nothing (factory-manager design D10): a
+  /// person's question is the first turn Marshal sees, not this.
+  void _applyAbout() {
+    final about = widget.about;
+    if (about == null || about.isEmpty) return;
+    _model.prefillComposer(
+      text: about,
+      taskId: widget.taskId,
+      draft: widget.draft,
+    );
   }
 
   @override
@@ -4291,6 +4777,9 @@ class _WorkItemPlace extends StatefulWidget {
     this.readModels,
     this.onSetEdges,
     this.backlog,
+    this.onDiscarded,
+    this.inbox,
+    this.onWorkerAsked,
   });
 
   final model.ThreadRef thread;
@@ -4304,6 +4793,12 @@ class _WorkItemPlace extends StatefulWidget {
   /// Builds the item's project's backlog (queue spec §6.4). Null leaves a
   /// finding as a fact, with no action that could only fail.
   final BacklogModel Function(String host, String root)? backlog;
+
+  /// What a finished discard does next: the shell leaves the item's page for
+  /// the Floor and says how many drafts went (factory-authoring 1 §4.3). The
+  /// item's own widget cannot navigate — the place and the notice are the
+  /// page's — so the count is handed out and the page takes it from there.
+  final void Function(int count)? onDiscarded;
 
   /// Reads PLACEHOLDER, once, when the screen opens:
   /// what a retry may route the implementer to. Null leaves the current
@@ -4328,11 +4823,42 @@ class _WorkItemPlace extends StatefulWidget {
 
   final VoidCallback? onRetry;
 
+  /// The inbox, which owns the ask a worker's request is and posts its answer:
+  /// the same card answers here as in Needs you, with the same sending and
+  /// failure states. Null leaves the request unanswerable here rather than
+  /// drawing a control that could only fail.
+  final InboxModel? inbox;
+
+  /// Asks again what the host's items are doing, after a worker's request was
+  /// answered: the card leaves when the bridge stops reporting it, not before.
+  final VoidCallback? onWorkerAsked;
+
   @override
   State<_WorkItemPlace> createState() => _WorkItemPlaceState();
 }
 
 class _WorkItemPlaceState extends State<_WorkItemPlace> {
+  /// The requests this item's workers are parked on, as asks a person answers
+  /// here (factory reliability finding 7).
+  ///
+  /// The work item model already carries them from the bridge's derived
+  /// status, with the role and the session an answer names; the inbox knows how
+  /// to answer one, and refuses a request it cannot name a session for.
+  List<WorkerAskView> _workerAsks(String host, WorkItemView view) {
+    final inbox = widget.inbox;
+    if (inbox == null) return const [];
+    final asks = <WorkerAskView>[];
+    for (final worker in view.workerAsks) {
+      final ask = inbox.workerAskFor(
+        host,
+        worker.request,
+        sessionId: worker.sessionID,
+      );
+      if (ask != null) asks.add((role: worker.role, ask: ask));
+    }
+    return asks;
+  }
+
   /// The bridge's refusal of the last action, in its own words: a conflict is
   /// not an error the person made, and the action stays available.
   String? _error;
@@ -4374,6 +4900,10 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   @override
   void initState() {
     super.initState();
+    // The list holds summaries. The item's own page reads its rounds, plan and
+    // journal, so it holds the item open: the store fetches the whole record
+    // and keeps it current while this page is up.
+    widget.factory.open(widget.thread.host, widget.thread.id);
     _syncTrackedItem();
     widget.factory.addListener(_factoryChanged);
     widget.pulls?.addListener(_changed);
@@ -4399,13 +4929,17 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       widget.pulls?.addListener(_changed);
     }
     if (oldWidget.thread.host != widget.thread.host ||
-        oldWidget.thread.id != widget.thread.id) {
+        oldWidget.thread.id != widget.thread.id ||
+        !identical(oldWidget.factory, widget.factory)) {
+      oldWidget.factory.close(oldWidget.thread.host, oldWidget.thread.id);
+      widget.factory.open(widget.thread.host, widget.thread.id);
       _syncTrackedItem();
     }
   }
 
   @override
   void dispose() {
+    widget.factory.close(widget.thread.host, widget.thread.id);
     widget.factory.removeListener(_factoryChanged);
     widget.pulls?.removeListener(_changed);
     _backlog?.dispose();
@@ -4441,7 +4975,12 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   Widget build(BuildContext context) {
     final host = widget.thread.host;
     final item = widget.factory.byId(host, widget.thread.id);
-    if (item == null) return _missing(context, host);
+    // The page reads what a summary leaves out, so it draws once the item's
+    // whole record has arrived: loading until then, and the bridge's words if
+    // it could not be read.
+    if (item == null || !widget.factory.isFull(host, widget.thread.id)) {
+      return _missing(context, host);
+    }
     final pulls = widget.pulls?.forThread(widget.thread) ?? const <PullView>[];
     // The host's items go with the item, so a need's state and "Needed by" are
     // read from the items themselves rather than guessed (factory-queue
@@ -4485,6 +5024,12 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+      // The files this draft was built from, re-read at the refs it recorded
+      // (factory-authoring 4 D2). Only a draft with a recorded source offers it,
+      // which the tab decides from the item it draws.
+      onRefreshSources: item.state == 'draft'
+          ? () => store.refreshSources(host, item.id)
+          : null,
       // A review finding can be sent to the item's project backlog (queue spec
       // §6.4). Null when the host wired no backlog: the finding stays a fact.
       onAddToBacklog: switch (_backlogFor(host, item.projectRoot)) {
@@ -4511,6 +5056,19 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       },
 
       item: view,
+      // A worker's request is answered where the item is shown: the bridge's
+      // status names each parked worker, and the inbox owns the ask (factory
+      // reliability finding 7).
+      workerAsks: _workerAsks(host, view),
+      onAnswerWorkerAsk: widget.inbox == null
+          ? null
+          : (ask, action, {reply, answers}) {
+              unawaited(
+                widget.inbox!
+                    .answer(ask, action, reply: reply, answers: answers)
+                    .whenComplete(() => widget.onWorkerAsked?.call()),
+              );
+            },
       now: widget.now,
       pulls: pulls,
       conflict: _error ?? store.conflictOf(host, item.id),
@@ -4567,9 +5125,21 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       ),
       models: _models,
       onComplete: () => _command(() => store.complete(host, item.id)),
-      onMergeAndComplete: () => _merge(host, item.id),
+      onMergeAndComplete: (runChoice) => _merge(host, item.id, runChoice),
       onReopen: () => _command(() => store.reopen(host, item.id)),
       onStop: () => _command(() => store.stopItem(host, item.id)),
+      // A discard ends the draft and everything that needs it in one request,
+      // then leaves for the Floor: the item is in no list any more, so its own
+      // page is the one place it cannot stay (factory-authoring 1 §4.3).
+      onDiscard: (ids, reason) => _discard(host, item.id, ids, reason),
+      dependents: [
+        for (final each in store.liveDependentsOf(host, {item.id}))
+          (
+            id: each.id,
+            title: each.title.trim().isEmpty ? each.id : each.title.trim(),
+            isDraft: each.state == 'draft',
+          ),
+      ],
       pullActionsFor: widget.pulls == null
           ? null
           : (context, pull) =>
@@ -4618,8 +5188,38 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// Merges the reviewed pull request and completes the item. The identity is
   /// the item's own record of the reviewed pull request, resolved inside the
   /// store, so nothing the surface assembled can be merged (F6 decision 5).
-  Future<void> _merge(String host, String id) async {
-    await _command(() => widget.factory.mergeAndComplete(host, id));
+  /// [runChoice] is the answer the item page's confirmation collected about a
+  /// run that is still working; it is empty when nothing was in a turn.
+  Future<void> _merge(String host, String id, String runChoice) async {
+    await _command(
+      () => widget.factory.mergeAndComplete(host, id, runChoice: runChoice),
+    );
+  }
+
+  /// Discards [ids] and reports how many went (factory-authoring 1 §4.3). One
+  /// item is the single-item command; more than one is the all-or-nothing
+  /// request, because a chain that needs each other only goes together.
+  ///
+  /// The page navigates and says how many, through [onDiscarded]: the place
+  /// and the notice belong to the shell, not to the item's own widget.
+  Future<void> _discard(
+    String host,
+    String id,
+    List<String> ids,
+    String reason,
+  ) async {
+    try {
+      if (ids.length == 1) {
+        await widget.factory.discard(host, id, reason: reason);
+      } else {
+        await widget.factory.discardMany(host, ids, reason: reason);
+      }
+      if (!mounted) return;
+      setState(() => _error = null);
+      widget.onDiscarded?.call(ids.length);
+    } catch (error) {
+      if (mounted) setState(() => _error = describeFailure(error));
+    }
   }
 
   /// The item until the store has it: loading while the first read is in
@@ -4627,9 +5227,14 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   Widget _missing(BuildContext context, String host) {
     final retry = StateAction(
       'Read the factory again',
-      onTap: widget.onRetry ?? () {},
+      onTap: () {
+        widget.onRetry?.call();
+        widget.factory.reread(host, widget.thread.id);
+      },
     );
-    final failure = widget.factory.failure(host);
+    final failure =
+        widget.factory.failure(host) ??
+        widget.factory.detailFailure(host, widget.thread.id);
     return PageBody(
       title: widget.thread.title,
       children: [
@@ -5034,39 +5639,95 @@ class _RunPlaceState extends State<_RunPlace> {
       RunScreen(model: _model, now: widget.now);
 }
 
-class _FloorInspectorHost extends StatefulWidget {
-  const _FloorInspectorHost({
+class _FloorItemHost extends StatefulWidget {
+  const _FloorItemHost({
     super.key,
     required this.order,
-    required this.node,
+    required this.status,
     required this.now,
+    required this.pinned,
+    required this.twoColumns,
+    required this.scrollToAsk,
+    required this.showTitle,
+    this.onOpenItem,
+    this.onTogglePin,
+    this.onClose,
     this.factory,
+    this.inbox,
+    this.onWorkerAsked,
     required this.readModels,
     required this.steerWorker,
     required this.onAttachTui,
     required this.onOpenTranscript,
+    required this.onOpenFullPage,
+    this.onAskMarshal,
+    this.canAskMarshal,
   });
 
   final FloorOrderSummary order;
-  final FloorDagNode node;
+
+  /// Who has the item's next move, as the Floor's list worked it out.
+  final FloorWaitGroup status;
   final DateTime now;
+
+  /// How the Floor is showing it: pinned to the side, in two columns, opened at
+  /// its ask, with its title in the sheet's row rather than its own header.
+  final bool pinned;
+  final bool twoColumns;
+  final bool scrollToAsk;
+  final bool showTitle;
+
+  /// Opens another item in the same view: a need or a dependent.
+  final void Function(String host, String id)? onOpenItem;
+  final VoidCallback? onTogglePin;
+  final VoidCallback? onClose;
   final FactoryStore? factory;
+
+  /// The inbox a worker's request is answered through, as an agent's is.
+  final InboxModel? inbox;
+
+  /// Called once a worker's request was answered, so the queue that reported it
+  /// is read again.
+  final VoidCallback? onWorkerAsked;
   final Future<List<ModelChoice>> Function() readModels;
   final Future<void> Function(String sessionId, String text) steerWorker;
   final void Function(String command) onAttachTui;
   final VoidCallback onOpenTranscript;
 
+  /// Opens the full work item page, which keeps the plan, specification,
+  /// settings and diff tabs the item's own screen draws (D5).
+  final VoidCallback onOpenFullPage;
+
+  /// Opens Marshal's conversation on this host about the item (factory-manager
+  /// design D10). Null when the host serves no Marshal destination.
+  final VoidCallback? onAskMarshal;
+
+  /// Whether the session reading the Floor may read the item's project, which
+  /// is what *Ask Marshal* is offered on: a conversation that could not read
+  /// the work could not answer. Null — an app that wires no access read — hides
+  /// the action.
+  final Future<bool> Function()? canAskMarshal;
+
   @override
-  State<_FloorInspectorHost> createState() => _FloorInspectorHostState();
+  State<_FloorItemHost> createState() => _FloorItemHostState();
 }
 
-class _FloorInspectorHostState extends State<_FloorInspectorHost> {
+class _FloorItemHostState extends State<_FloorItemHost> {
   String? _error;
   List<ModelChoice> _models = const [];
+
+  /// Whether this session may read the item's project, so *Ask Marshal* is
+  /// offered (factory-manager design D10). It starts false and the read is
+  /// asked once: an action that appears a moment late is better than one that
+  /// opens a conversation which cannot answer.
+  bool _canAskMarshal = false;
 
   @override
   void initState() {
     super.initState();
+    // The Floor lists summaries; the inspector shows more of the order than a
+    // card does, so the order it shows is held open and read whole.
+    widget.factory?.open(widget.order.host, widget.order.item.id);
     if (widget.factory != null) {
       unawaited(
         widget.readModels().then((models) {
@@ -5074,6 +5735,31 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
         }),
       );
     }
+    final canAsk = widget.canAskMarshal;
+    if (canAsk != null) {
+      unawaited(
+        canAsk().then((allowed) {
+          if (mounted && allowed) setState(() => _canAskMarshal = true);
+        }),
+      );
+    }
+  }
+
+  @override
+  void didUpdateWidget(_FloorItemHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final was = (oldWidget.order.host, oldWidget.order.item.id);
+    final now = (widget.order.host, widget.order.item.id);
+    if (was != now || !identical(oldWidget.factory, widget.factory)) {
+      oldWidget.factory?.close(was.$1, was.$2);
+      widget.factory?.open(now.$1, now.$2);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.factory?.close(widget.order.host, widget.order.item.id);
+    super.dispose();
   }
 
   Future<void> _command(Future<Object?> Function() action) async {
@@ -5083,6 +5769,17 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
     } catch (error) {
       if (mounted) setState(() => _error = describeFailure(error));
     }
+  }
+
+  /// The ask's Stop, through the sheet the work item page puts in front of the
+  /// same control: the two surfaces draw one button, so they must not differ in
+  /// what a tap costs.
+  Future<void> _confirmStop(FactoryStore store) async {
+    final host = widget.order.host;
+    final id = widget.order.item.id;
+    if (!await confirmStopWork(context)) return;
+    if (!mounted) return;
+    await _command(() => store.stopItem(host, id));
   }
 
   Future<void> _propose(
@@ -5112,20 +5809,6 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
     model.dispose();
   }
 
-  String? _steerSessionId(WorkItemView view) {
-    final agentId = widget.node.agentId?.trim() ?? '';
-    if (agentId.isNotEmpty) {
-      for (final w in widget.order.item.workers) {
-        if (w.agentID == agentId || w.sessionID == agentId) {
-          return w.sessionID.isNotEmpty ? w.sessionID : w.agentID;
-        }
-      }
-      return agentId;
-    }
-    if (view.workerID.isNotEmpty) return view.workerID;
-    return null;
-  }
-
   @override
   Widget build(BuildContext context) {
     final order = widget.order;
@@ -5135,23 +5818,96 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
     final view = WorkItemView.of(
       host,
       item,
+      // The host's items go with the item, so a need's state and "Needed by"
+      // are read from the items themselves rather than guessed — the same
+      // argument the work item page makes for the same view
+      // (factory-queue decision 7).
+      items: store?.items(host: host) ?? const [],
       held: order.held,
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store?.statusOf(host, item.id),
     );
-    final steerId = _steerSessionId(view);
+    final inbox = widget.inbox;
+    final workerAsk = order.workerAsk;
+    // The request's card follows the inbox, which keeps its sending and its
+    // failure: the Floor shows what the answer did, in the bridge's words.
+    // The answer names the worker's own session, from the item's worker
+    // record: a request's id is unique only within its session.
+    final sessionId = workerAsk == null ? '' : workerSessionOf(item, workerAsk);
+    if (inbox == null || workerAsk == null || sessionId.isEmpty) {
+      return _inspector(context, view, null);
+    }
+    return ListenableBuilder(
+      listenable: inbox,
+      builder: (context, _) => _inspector(
+        context,
+        view,
+        inbox.workerAskFor(host, workerAsk, sessionId: sessionId),
+      ),
+    );
+  }
 
-    return FloorInspector(
+  Widget _inspector(
+    BuildContext context,
+    WorkItemView view,
+    inbox.Ask? workerAsk,
+  ) {
+    final order = widget.order;
+    final host = order.host;
+    final item = order.item;
+    final store = widget.factory;
+    final inbox = widget.inbox;
+    // The item's worker, for the transcript and the TUI handoff: the item's own
+    // record names it, and a view that names none falls back to no control
+    // rather than to an item id that is not a session.
+    final worker = item.workers.isEmpty ? null : item.workers.first;
+    final attachId = worker == null
+        ? ''
+        : (worker.agentID.trim().isEmpty
+              ? worker.sessionID.trim()
+              : worker.agentID.trim());
+    final attachCommand = attachId.isEmpty
+        ? null
+        : tuiAttachCommand(agentId: attachId, host: host);
+    return FloorItemView(
       order: order,
-      node: widget.node,
+      status: widget.status,
       now: widget.now,
+      pinned: widget.pinned,
+      twoColumns: widget.twoColumns,
+      scrollToAsk: widget.scrollToAsk,
+      showTitle: widget.showTitle,
       itemView: view,
+      // The item's own twelve hours (D7), from the read the store made when
+      // this item opened. Null until it answers, which leaves the section out
+      // rather than drawing an empty track.
+      timeline: _itemTimeline(store, host, item.id),
       models: _models,
+      workerAsk: workerAsk,
+      workerAskRole: order.workerAsk?.role ?? '',
+      attachCommand: attachCommand,
+      onOpenItem: widget.onOpenItem,
+      onTogglePin: widget.onTogglePin,
+      onClose: widget.onClose,
+      onAnswerWorkerAsk: inbox == null
+          ? null
+          : (ask, action, {reply, answers}) {
+              unawaited(
+                inbox
+                    .answer(ask, action, reply: reply, answers: answers)
+                    .whenComplete(() => widget.onWorkerAsked?.call()),
+              );
+            },
       conflict: _error ?? store?.conflictOf(host, item.id),
       outcome: store?.outcomeOf(host, item.id),
       onAttachTui: widget.onAttachTui,
       onOpenTranscript: widget.onOpenTranscript,
+      onOpenFullPage: widget.onOpenFullPage,
+      // Ask Marshal is offered only once the session's read on the item's
+      // project is known, so a conversation that could not answer is never an
+      // action (factory-manager design D10).
+      onAskMarshal: _canAskMarshal ? widget.onAskMarshal : null,
       onApprove: store == null
           ? null
           : () => _command(() => store.approve(host, item.id)),
@@ -5176,6 +5932,13 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       onStopWorker: store == null
           ? null
           : () => store.stopWorker(host, item.id, view.decisionID),
+      // The ask's own Stop: the page's stop of the item (a convergence ask draws
+      // it), wired here so the control a person sees does what it says. It
+      // takes the page's confirmation: one tap must not end a run (§9).
+      onStop: store == null ? null : () => _confirmStop(store),
+      onDropNeed: store == null
+          ? null
+          : (needID) => _command(() => store.dropNeed(host, item.id, needID)),
       onDeliveryChoice: store == null
           ? null
           : (choice, brief) => store.deliveryChoice(
@@ -5210,16 +5973,43 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
           : () => _command(() => store.complete(host, item.id)),
       onMergeAndComplete: store == null
           ? null
-          : () => _command(() => store.mergeAndComplete(host, item.id)),
+          : (runChoice) => _command(
+              () => store.mergeAndComplete(host, item.id, runChoice: runChoice),
+            ),
       onReopen: store == null
           ? null
           : () => _command(() => store.reopen(host, item.id)),
       onProposeChange: store == null
           ? null
           : () => unawaited(_propose(context, host, view)),
-      onSteerPlanner: steerId == null
-          ? null
-          : (text) => widget.steerWorker(steerId, text),
+    );
+  }
+
+  /// The item's own timeline as the item view draws it (D7): the twelve hours
+  /// the store read when this item opened, or null until that read answers or
+  /// when the bridge serves no timeline route (its window is empty).
+  FloorItemTimeline? _itemTimeline(
+    FactoryStore? store,
+    String host,
+    String id,
+  ) {
+    final timeline = store?.timelineOf(host, id);
+    if (timeline == null) return null;
+    var since = DateTime.tryParse(timeline.since);
+    final until = DateTime.tryParse(timeline.until);
+    if (since == null || until == null) return null;
+    // An incremental refresh keeps the range's first left edge while its right
+    // one moves, so a held timeline's window grows past the twelve hours the
+    // heading names. The track is drawn over the trailing twelve, which is
+    // what the person is being shown, and the chips clip to the same window.
+    const window = Duration(hours: 12);
+    final trailing = until.subtract(window);
+    if (since.isBefore(trailing)) since = trailing;
+    return FloorItemTimeline(
+      since: since,
+      until: until,
+      spans: floorTimelineSpans(timeline, widget.now),
+      totals: floorTimelineTotals(timeline, window: window),
     );
   }
 }

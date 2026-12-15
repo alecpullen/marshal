@@ -489,12 +489,18 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 				// both need consent would otherwise overwrite each other and
 				// strand the first caller's ResponseChan.
 				cfg.consentMu.Lock()
-				approved, denied := requestSubagentConsent(ctx, state, fmt.Sprintf("Subagent will use %s @ %s (different model/provider/cost than parent %s @ %s). Approve?", preview.Model, preview.Provider, cfg.parentModel, cfg.parentProvider))
+				approved, denied, consentErr := requestSubagentConsent(ctx, state, fmt.Sprintf("Subagent will use %s @ %s (different model/provider/cost than parent %s @ %s). Approve?", preview.Model, preview.Provider, cfg.parentModel, cfg.parentProvider))
 				cfg.consentMu.Unlock()
 				if !approved {
 					state.ExitSubagentWork(workID)
 					if denied {
 						return registry.ToolResult{}, fmt.Errorf("agent.run: user denied subagent model change to %s @ %s", preview.Model, preview.Provider)
+					}
+					if consentErr != nil {
+						// Wrapping preserves errors.Is, so a steering
+						// interruption of this wait reaches the caller as the
+						// steering signal instead of a plain consent failure.
+						return registry.ToolResult{}, fmt.Errorf("agent.run: consent request cancelled: %w", consentErr)
 					}
 					return registry.ToolResult{}, fmt.Errorf("agent.run: consent request cancelled")
 				}
@@ -623,18 +629,29 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 		childUse, useErr := acquireChildWorkspaceUse(childCtx, record, string(workID))
 		if useErr != nil {
 			cancel()
+			// The card is already registered above, so this refusal has to settle
+			// it: leaving the view SubagentRunning would keep a zombie card whose
+			// done channel never closes (agent.await on it would block until the
+			// session ends) and whose stop group would leak for the life of the
+			// conversation. The dispatch never started, so the card fails with the
+			// lease error and nothing else happens to it.
 			state.ExitSubagentWork(workID)
 			cfg.workspaces.complete(ctx, state, record, subagentwork.OutcomeFailed, 0)
+			state.FinishSubagent(view.ID, "", fmt.Errorf("agent.run: lease the child workspace: %w", useErr))
+			state.ClearSubagentStopGroup(view.ID)
 			return registry.ToolResult{}, fmt.Errorf("agent.run: lease the child workspace: %w", useErr)
 		}
+		// releaseUse drops the child's shared root-use lease exactly once. Every
+		// settlement path calls it BEFORE announcing completion (ExitSubagentWork,
+		// FinishSubagent, which closes the done channel an agent.await caller is
+		// blocked on): a caller told the child is done may immediately run
+		// agent.integrate/agent.discard, which take the exclusive target lock and
+		// are refused with ErrTargetBusy while this lease is still held. The
+		// deferred call below is only a fallback for an early return.
+		releaseUse := sync.OnceFunc(func() { _ = childUse.Release(true) })
 		go func() {
 			defer cancel()
-			if childUse != nil {
-				// Registered first so it runs LAST: the lease covers the child's
-				// whole model lifetime, including the record, report and stop-group
-				// settlement below.
-				defer func() { _ = childUse.Release(true) }()
-			}
+			defer releaseUse()
 			// The completion path re-observes and settles its own copy of the
 			// record: the dispatch receipt below was built from the record as
 			// it stood at allocation, and sharing the variable would race the
@@ -675,6 +692,11 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 					}
 					cfg.workspaces.complete(childCtx, state, completed, subagentwork.OutcomeFailed, panicReportID)
 					state.PushSubagentReport(panicReport)
+					// Release the workspace lease before the child is announced
+					// terminal: the caller unblocked by FinishSubagent may
+					// immediately run agent.integrate/agent.discard, which take
+					// the exclusive target lock.
+					releaseUse()
 					state.ExitSubagentWork(workID)
 					state.FinishSubagent(view.ID, "", fmt.Errorf("subagent %d panicked: %v", view.ID, r))
 					// Mirror the normal completion path: the panicked child's
@@ -790,6 +812,11 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 			// there is no happens-before edge and the caller can race the
 			// report push / ExitSubagent.
 			state.PushSubagentReport(report)
+			// Release the workspace lease BEFORE the child is announced terminal.
+			// A WaitSubagent caller unblocks on FinishSubagent's done close and may
+			// immediately run agent.integrate/agent.discard, which take the
+			// exclusive target lock this shared lease refuses with ErrTargetBusy.
+			releaseUse()
 			state.ExitSubagentWork(workID)
 			state.FinishSubagent(view.ID, summary, runErr)
 			// The child finished on its own, so its explicit-stop group is done:
@@ -983,18 +1010,24 @@ func newSubagentConsentID() string {
 	return subagentConsentIDPrefix + rand.Text()
 }
 
-// requestSubagentConsent sets a pending approval on the session state and
-// blocks until the user responds. Returns (true, false) when approved,
-// (false, true) when explicitly denied, and (false, false) when the
-// context is cancelled (e.g. shutdown). The approval uses the existing
-// PendingToolCall mechanism so the TUI renders the standard approve/deny
-// panel — the consent reason is displayed as the approval reason.
-func requestSubagentConsent(ctx context.Context, state *session.State, reason string) (approved, denied bool) {
-	if ctx.Err() != nil {
-		return false, false
+// requestSubagentConsent registers a consent prompt on the session state and
+// blocks until the user answers it. The prompt is registered as a canonical
+// approval (RegisterApproval) so it has a settle signal, exactly as an
+// ordinary tool approval does; the TUI renders the standard approve/deny panel
+// and the consent reason is displayed as the approval reason.
+//
+// It returns (approved, denied, err): approved is true only for an explicit
+// approval, denied is true only for an explicit denial, and err reports why
+// the wait ended without an answer. A cancelled prompt is never reported as a
+// denial — it comes back as (false, false, cause), so a steering interruption
+// reaches the caller as the steering signal and can be settled like any other
+// interrupted call rather than surfacing as "the user denied consent".
+func requestSubagentConsent(ctx context.Context, state *session.State, reason string) (approved, denied bool, err error) {
+	if cause := consentCancelCause(ctx); cause != nil {
+		return false, false, cause
 	}
 	if state.InteractionState().Auto {
-		return true, false
+		return true, false, nil
 	}
 	ch := make(chan session.UserApprovalDecision, 1)
 	tc := &session.PendingToolCall{
@@ -1018,11 +1051,11 @@ func requestSubagentConsent(ctx context.Context, state *session.State, reason st
 			break
 		}
 		if ctx.Err() != nil || session.SteeringRequested(ctx) {
-			return false, false
+			return false, false, consentCancelCause(ctx)
 		}
 		select {
 		case <-ctx.Done():
-			return false, false
+			return false, false, consentCancelCause(ctx)
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -1030,26 +1063,58 @@ func requestSubagentConsent(ctx context.Context, state *session.State, reason st
 	for {
 		changed := state.InteractionChanged()
 		if state.InteractionState().Auto {
+			// Settle the registered prompt as approved rather than returning
+			// around it: an unsettled registration leaves the permission
+			// request parked on the bridge. The delivery below then answers
+			// this wait like any other decision.
 			_, _ = state.ResolveApproval(key, session.UserApprovalDecision{Approved: true}, nil)
 		}
 		select {
 		case d := <-ch:
 			if d.Canceled {
-				return false, false
+				// A cancelled prompt is not a denial: never report it as one.
+				// Carry the cause so a steering interruption arrives as the
+				// steering signal and the caller settles the call the way every
+				// other interrupted call is settled.
+				return false, false, consentCancelCause(ctx)
 			}
-			return d.Approved, !d.Approved
+			return d.Approved, !d.Approved, nil
 		case <-ctx.Done():
-			state.CancelPrompt(key, session.SteeringTurnContext(ctx).Err())
+			// Settle the registered prompt as interrupted with the reason the
+			// wait ended, so the bridge's permission request is not left parked
+			// and its own resolution is not fabricated here.
+			cause := consentCancelCause(ctx)
+			state.CancelPrompt(key, cause)
+			// An answer that already won the claim completes first and is never
+			// rolled back by the cancellation above; prefer it.
 			select {
 			case d := <-ch:
 				if !d.Canceled {
-					return d.Approved, !d.Approved
+					return d.Approved, !d.Approved, nil
 				}
 			default:
 			}
-			return false, false
+			// Report WHY the wait ended. A steering interruption must come back
+			// as the steering signal, not as a generic "consent cancelled", so
+			// the caller's steeringStopped check recognises the user's own
+			// keystroke and settles the call the way every other interrupted
+			// call is settled.
+			return false, false, cause
 		case <-changed:
 			continue
 		}
 	}
+}
+
+// consentCancelCause reports why a consent wait must not continue: the steering
+// signal when the user's own interruption cancelled it, otherwise the context's
+// own error. Nil means the wait may run.
+func consentCancelCause(ctx context.Context) error {
+	if err := session.CheckSteering(ctx); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
 }

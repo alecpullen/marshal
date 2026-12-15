@@ -96,6 +96,33 @@ type ReviewFinding struct {
 	ReportedSeverity string `json:"reportedSeverity,omitempty"`
 }
 
+// FactoryPrePushCheck is a project's own quick check: the command the factory
+// runs in a work item's checkout before it pushes a round (design C4).
+//
+// Command is a list of arguments and never a shell string, so what runs is
+// exactly what the project configured and no quoting is a second language. Env
+// names variables only: their values are read from the host's own environment,
+// so a journal never stores a secret. A zero TimeoutSeconds means the default
+// bound, and the field is omitted when unset, so a configuration that names no
+// timeout writes the bytes it always did.
+type FactoryPrePushCheck struct {
+	Command        []string `json:"command"`
+	TimeoutSeconds int      `json:"timeoutSeconds,omitempty"`
+	Env            []string `json:"env,omitempty"`
+}
+
+// FactoryPrePush is what one round's pre-push check did: the command that ran,
+// how long it took, whether it passed, and how many times in a row it has
+// failed on this round. The round carries it so the item's timeline can say a
+// check ran and what it cost, and so the factory knows when repeated failures
+// are a question for a person rather than another repair (C4).
+type FactoryPrePush struct {
+	Command        []string `json:"command"`
+	DurationMillis int64    `json:"durationMillis"`
+	Passed         bool     `json:"passed"`
+	Failures       int      `json:"failures,omitempty"`
+}
+
 type FactoryConfig struct {
 	RepoID               string            `json:"repoId"`
 	ProjectRoot          string            `json:"projectRoot"`
@@ -126,6 +153,11 @@ type FactoryConfig struct {
 	// follow-up reviews fall back to ReviewerRouting. It is omitted when empty,
 	// so journals written before it existed keep their bytes.
 	FollowUpReviewerRouting json.RawMessage `json:"followUpReviewerRouting,omitempty"`
+	// PrePushCheck is the quick check the factory runs in the item's checkout
+	// before it pushes a round (design C4). It is optional and omitted when the
+	// project names none, so a configuration written before it existed keeps
+	// its bytes and publishes exactly as it did.
+	PrePushCheck *FactoryPrePushCheck `json:"prePushCheck,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -326,9 +358,17 @@ type FactoryWorker struct {
 }
 
 type FactoryPR struct {
-	Number  int    `json:"number"`
-	URL     string `json:"url"`
-	NodeID  string `json:"nodeId"`
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+	NodeID string `json:"nodeId"`
+	// ForgeID is the forge's own stable identity for the pull request: GitHub's
+	// node id, or the numeric id a Gitea-like forge gives it. It is what the
+	// factory keys a pull request by, so identity never depends on a field only
+	// one forge has. NodeID stays beside it because GitHub's own GraphQL calls
+	// are asked for one. It is omitted when empty, so a journal written before
+	// it existed keeps its bytes; a reader fills it from NodeID
+	// (factoryForgeID).
+	ForgeID string `json:"forgeId,omitempty"`
 	HeadRef string `json:"headRef"`
 	BaseRef string `json:"baseRef"`
 	HeadSHA string `json:"headSha"`
@@ -393,6 +433,18 @@ type FactoryReport struct {
 	// bridge (design C1, C2). It is omitted when empty and appended last, so a
 	// report journalled before it existed replays unchanged.
 	Choices []FactoryChoice `json:"choices,omitempty"`
+	// PersonOnly says that only a person can decide the question the report
+	// asked. It is set for a question whose answer changes what the work is
+	// rather than how it is done: product intent, a change to the approved
+	// scope, a conflict between the plan and the spec, access the worker does
+	// not have, or an edit to another feature's files. It is absent — the
+	// factory's own default — for a question the worker could settle itself by
+	// taking its recommended choice, which is what lets the factory carry on
+	// with that choice instead of stopping for a person (factory reliability
+	// finding 9). A report with no recommendation and no choices is unaffected:
+	// there is nothing for the factory to take, so the question waits whatever
+	// this says.
+	PersonOnly bool `json:"personOnly,omitempty"`
 	// Remaining is what a partial implementer turn says is left of the plan:
 	// one entry per piece of plan work, in the turn's own words. It is present
 	// only on the `partial` outcome, which is an implementer's deliberate
@@ -490,6 +542,12 @@ type FactoryRound struct {
 	// drops it. It is omitted when there is none, and appended last, so a
 	// round journalled before acceptance existed replays unchanged.
 	Acceptance *FactoryAcceptance `json:"acceptance,omitempty"`
+	// PrePush is the pre-push check this round's latest publish ran, when the
+	// project configured one: the command, how long it took, whether it passed
+	// and how many times in a row it has failed on this round. It is omitted
+	// when no check ran, so a round journalled before it existed replays
+	// unchanged and the item's timeline can say what the check cost (C4).
+	PrePush *FactoryPrePush `json:"prePush,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -534,16 +592,25 @@ type FactoryEffect struct {
 }
 
 type FactoryOutcome struct {
-	EffectID   string         `json:"effectId"`
-	StopReason string         `json:"stopReason"`
-	Error      string         `json:"error"`
-	HeadSHA    string         `json:"headSha"`
-	TreeSHA    string         `json:"treeSha"`
-	BaseSHA    string         `json:"baseSha"`
-	Worker     *FactoryWorker `json:"worker"`
-	PR         *FactoryPR     `json:"pr"`
-	Report     *FactoryReport `json:"report"`
-	Confirmed  bool           `json:"confirmed"`
+	EffectID   string `json:"effectId"`
+	StopReason string `json:"stopReason"`
+	Error      string `json:"error"`
+	// Output is a failed pre-push check's last 64 KiB of output, cut the way a
+	// check log is. It is set only on a `prepush_failed` stop, and omitted
+	// otherwise, so every other outcome keeps the bytes it always wrote.
+	Output string `json:"output,omitempty"`
+	// PrePush is the pre-push check this effect ran, when the project named
+	// one: the command, how long it took and whether it passed. The controller
+	// copies it onto the round, where the item's activity and timeline read it.
+	// It is omitted when no check ran.
+	PrePush   *FactoryPrePush `json:"prePush,omitempty"`
+	HeadSHA   string          `json:"headSha"`
+	TreeSHA   string          `json:"treeSha"`
+	BaseSHA   string          `json:"baseSha"`
+	Worker    *FactoryWorker  `json:"worker"`
+	PR        *FactoryPR      `json:"pr"`
+	Report    *FactoryReport  `json:"report"`
+	Confirmed bool            `json:"confirmed"`
 	// Delegated is the waiting turn a worker effect hands back instead of a
 	// result: the turn launched children it did not prove settled, so the report
 	// it wrote before they settled is early and is never applied. It is omitted
@@ -562,6 +629,10 @@ type FactoryOutcome struct {
 	// beside the effect is what persists, and a recovered outcome is proved
 	// from the session's own transcript instead.
 	Continuation string `json:"-"`
+	// StackConflict is the heads a stack or restack could not merge into one
+	// base. A bridge-internal carrier, never on the wire: the controller reads
+	// it to name the conflicting needs by title when it raises the decision.
+	StackConflict []string `json:"-"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a
@@ -609,6 +680,12 @@ type FactoryDecision struct {
 	// decision journalled before it existed, so replay is unchanged and a
 	// reader that meets none draws the free reply alone.
 	Choices []FactoryChoice `json:"choices,omitempty"`
+	// PersonOnly is the asking report's own flag, copied here with the choices:
+	// true means only a person can decide, so the factory never answers this
+	// question with a recommendation of its own. It is absent on every other
+	// kind, and on every decision journalled before it existed, so replay is
+	// unchanged and an absent flag reads as "the factory may answer it".
+	PersonOnly bool `json:"personOnly,omitempty"`
 }
 
 // FactoryProvenance attributes one journaled factory mutation to the MCP
@@ -759,6 +836,135 @@ type FactoryItem struct {
 	Stack *FactoryStack `json:"stack,omitempty"`
 }
 
+// FactoryItemSummary is one work item as the list surfaces read it: what
+// `GET /api/factory/items?view=summary` answers for each item, in place of the
+// whole record `FactoryItem` carries.
+//
+// The whole record grows with every round, effect and journal entry an item
+// accumulates; on a factory that has run for weeks the list was tens of
+// megabytes and a phone polled it every five seconds. A summary is bounded:
+// its size does not depend on how many rounds the item has run. The Studio
+// reads the list as summaries and fetches the full record, by id, when an item
+// is opened (`GET /api/factory/items/{id}`, unchanged).
+//
+// The JSON is a subset of FactoryItem's with the same names, so a client that
+// reads a FactoryItem reads a summary, with these differences:
+//
+//   - Rounds holds the item's latest round only, with its narration and check
+//     log tails left out, and RoundCount says how many there are.
+//   - Approvals holds the latest approval only, without its plan and spec text.
+//     Draft is the draft without its plan and spec text. PlanHead and PlanTasks
+//     stand for the plan text that Draft or the latest approval would carry.
+//   - Effects holds the effects a list surface reads: the latest, any still
+//     prepared or dispatched, each worker's spawn effect, and each worker's
+//     latest delegated turn, with their reports left out.
+//   - History holds the journal's tail, from the oldest of the markers a list
+//     reads (a wait for checks, a conflict) or the last twenty entries, at most
+//     two hundred.
+//   - Proposals, and every free-text body (spec, plan, narration, finding
+//     bodies, log tails), are left out. Everything else is the item's own.
+//
+// Which field is here is decided by who reads it. The audit of
+// app/lib/src/model/, in the order a reader appears:
+//
+//   - floor_model.dart (an order's card, its stage strip and its summary line):
+//     State, Stage, Title, ProjectRoot, RepoID, Decision, Completion, PRs,
+//     Workers, RoundCount and the latest round's CI checks and review (the
+//     checks that failed, the findings a repair answers), the approval's or
+//     the draft's Config (MaxRounds, TargetBranch), the latest approval's
+//     Revision, PlanHead and PlanTasks (the plan stage's line), History
+//     (a conflict being repaired, a long checks wait).
+//   - rack_model.dart (the worker rack): Workers, Effects (a worker's spawn
+//     effect for its state, a delegated turn that is waiting), Title,
+//     ProjectRoot, PlanTasks (the plan-task count a worker's progress is read
+//     against).
+//   - queue_model.dart, nav_model.dart, inbox_model.dart (the queue, the
+//     project lists and the asks): ID, Title, State, ProjectRoot, RepoID, Rank,
+//     Needs, NotAlongside, Submission, Stack, Decision, Completion, UpdatedAt,
+//     CreatedAt, ApprovedAt, Version, PlanHead for a draft's approval ask.
+//   - work_item_model.dart (status, stage, the ask an item raises): the fields
+//     above, and the latest round's review and CI, the latest effect, and the
+//     latest approval's Revision.
+//   - factory_store.dart (polling, commands, the checks a project editor
+//     offers): Version, State, Workers, PRs, Completion, and the latest round's
+//     CI checks.
+//   - merge_target.dart: Effects' status, Workers, Completion.
+//
+// A field a list surface starts to read has to be added here on purpose; one
+// that only the item page reads (the rounds' history, narration, the plan and
+// spec text, the whole journal, proposals) is read from the full record, which
+// the Studio fetches when the item is opened.
+//
+// The summary list leaves out closed and discarded items by default, because
+// they are the bulk of a long-running factory and no list surface draws them:
+// a closed item that a listed item needs is kept, so the need resolves. Closed
+// items are read through the paged request (`state=closed`, newest first). The
+// full list (no `view`) stays available: it is what older Studio builds and
+// clients that read evidence off the list call, and it is retired only when
+// no supported build still sends it.
+type FactoryItemSummary struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	State       string `json:"state"`
+	Stage       string `json:"stage"`
+	RepoID      string `json:"repoId"`
+	ProjectRoot string `json:"projectRoot"`
+	HostID      string `json:"hostId"`
+	Branch      string `json:"branch"`
+	BaseSHA     string `json:"baseSha"`
+	Version     uint64 `json:"version"`
+	// Draft is the draft without its plan and spec text; PlanHead and PlanTasks
+	// stand for the plan.
+	Draft FactoryCreate `json:"draft"`
+	// Approvals is the latest approval alone, without its plan and spec text.
+	Approvals []FactoryApproval `json:"approvals"`
+	Grants    []FactoryGrant    `json:"grants"`
+	// Rounds is the latest round alone; RoundCount is how many the item has.
+	Rounds   []FactoryRound   `json:"rounds"`
+	Workers  []FactoryWorker  `json:"workers"`
+	PRs      []FactoryPR      `json:"prs"`
+	Effects  []FactoryEffect  `json:"effects"`
+	Decision *FactoryDecision `json:"decision"`
+	History  []FactoryEvent   `json:"history"`
+	// Completion and Delivery are the item's own: both are small.
+	Completion *FactoryCompletion     `json:"completion,omitempty"`
+	Delivery   *FactoryDeliveryRecord `json:"delivery,omitempty"`
+	CreatedAt  time.Time              `json:"createdAt"`
+	ApprovedAt time.Time              `json:"approvedAt"`
+	UpdatedAt  time.Time              `json:"updatedAt"`
+	Rank       string                 `json:"rank,omitempty"`
+	// The queue's edges and the submission and stack an item belongs to.
+	Needs          []string              `json:"needs,omitempty"`
+	NotAlongside   []string              `json:"notAlongside,omitempty"`
+	BacklogEntryID string                `json:"backlogEntryId,omitempty"`
+	Submission     *FactorySubmissionRef `json:"submission,omitempty"`
+	Stack          *FactoryStack         `json:"stack,omitempty"`
+	// RoundCount is how many rounds the item has run, of which Rounds holds
+	// the latest.
+	RoundCount int `json:"roundCount"`
+	// PlanHead is the first line of the plan that is not a heading, trimmed and
+	// cut to 240 characters, and PlanTasks the numbers its `## Task N` headings
+	// name, in order and each once. The plan is the latest approval's, else the
+	// draft's. They are what a list reads of the plan text.
+	PlanHead  string `json:"planHead"`
+	PlanTasks []int  `json:"planTasks"`
+}
+
+// FactoryItemPage is the paged answer for `GET /api/factory/items?view=summary
+// &state=closed`: closed items, newest first, and the cursor that asks for the
+// ones after them. NextBefore is empty on the last page.
+type FactoryItemPage struct {
+	Items      []FactoryItemSummary `json:"items"`
+	NextBefore string               `json:"nextBefore,omitempty"`
+	Total      int                  `json:"total"`
+	// ClosedWorkerIDs is the agent id of every worker of the closed items the
+	// default list leaves out. A worker is the factory's own agent for ever, and
+	// a client that lists agents separately needs to know which ones these are
+	// without reading the closed items to find out. It is set on the default
+	// list only.
+	ClosedWorkerIDs []string `json:"closedWorkerIds,omitempty"`
+}
+
 type FactoryCommand struct {
 	RequestID                    string          `json:"requestId"`
 	Kind                         string          `json:"kind"`
@@ -884,6 +1090,30 @@ type FactoryDiscardRequest struct {
 // ended, in the request's order, each in the state the discard left it.
 type FactoryDiscardResult struct {
 	Items []FactoryItem `json:"items"`
+}
+
+// FactorySourcesRefreshRequest is POST
+// /api/factory/items/{id}/sources/refresh's body: the request id the journal
+// records and the version the caller read.
+//
+// It names no text and no source. The draft's own record already says which
+// files it was built from, so "refresh" is the whole request: re-read those
+// files at the refs they recorded and replace the text where one moved
+// (factory-authoring 4 D2).
+type FactorySourcesRefreshRequest struct {
+	RequestID       string `json:"requestId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+}
+
+// FactorySourcesRefreshResult is that route's answer: the draft as the refresh
+// left it, and one entry per field whose file had moved.
+//
+// Refreshed is empty when every file still holds what the draft recorded, and
+// no record is written in that case at all: a refresh that changes nothing is
+// not an event in the journal.
+type FactorySourcesRefreshResult struct {
+	Item      FactoryItem            `json:"item"`
+	Refreshed []FactorySourceRefresh `json:"refreshed"`
 }
 
 // FactoryContentDigest is the size and SHA-256 of one item's plan and
@@ -1069,12 +1299,22 @@ type FactoryHostSettings struct {
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
 // stored settings, the host's agent-slot limit, the lanes actually in use —
-// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+// min(lanes, slotLimit / the workers one item can hold) — and the ETag naming
+// the exact stored bytes.
 type FactoryHostSettingsState struct {
 	Settings  FactoryHostSettings `json:"settings"`
 	SlotLimit int                 `json:"slotLimit"`
-	Effective int                 `json:"effective"` // min(lanes, slotLimit)
-	ETag      string              `json:"etag"`
+	Effective int                 `json:"effective"` // min(lanes, laneCeiling)
+	// LaneCeiling is the most lanes this host's slots can run: one item per
+	// lane, and one item per the workers it can hold at once. A client caps a
+	// lane count at it without having to know that rule.
+	LaneCeiling int `json:"laneCeiling"`
+	// EffectiveReason says why Effective is below Settings.Lanes — the host's
+	// slot count and the workers one work item can hold at once — so a person
+	// who stored more lanes than the host can run is told what happened to
+	// them. It is empty when nothing capped the count.
+	EffectiveReason string `json:"effectiveReason,omitempty"`
+	ETag            string `json:"etag"`
 }
 
 // FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
@@ -1088,9 +1328,13 @@ type FactoryQueueStatus struct {
 // FactoryQueueEntry is one item's place in the queue: the rank it is ordered
 // by, whether it holds a lane, and why it is waiting when it is not running.
 //
-// Waiting is one of lane, disk, need, not_alongside, provider, ci or person,
-// and empty when the item is not waiting. On names the items a need or a
-// not_alongside wait refers to; every other reason names none.
+// Waiting is one of lane, disk, need, not_alongside, provider, slot, ci or
+// person, and empty when the item is not waiting. On names the items a need or
+// a not_alongside wait refers to; every other reason names none.
+//
+// A slot wait is a step that needs an agent slot and found none: its lane is
+// free behind the question, and a slot comes back when a worker elsewhere
+// finishes. It is neither a lane wait nor a person's move.
 //
 // A provider wait is an item the scheduler holds back because the model
 // provider its next turn runs on is paused after a limit (HTTP 429, usage or
@@ -1105,7 +1349,7 @@ type FactoryQueueEntry struct {
 	ItemID   string            `json:"itemId"`
 	Rank     string            `json:"rank,omitempty"`
 	Lane     bool              `json:"lane"`
-	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | provider | ci | person
+	Waiting  string            `json:"waiting,omitempty"`  // lane | disk | need | not_alongside | provider | slot | ci | person
 	On       []string          `json:"on,omitempty"`       // the items a need or not_alongside wait names
 	Provider string            `json:"provider,omitempty"` // the paused provider a provider wait names
 	Until    *time.Time        `json:"until,omitempty"`    // when that provider's pause lifts
@@ -1124,13 +1368,43 @@ type FactoryWorkerAsk struct {
 	Role string `json:"role,omitempty"`
 	// Kind is "approval" or "question".
 	Kind PendingKind `json:"kind"`
+	// SessionID is the session that issued the request. An answer must name it:
+	// a tool call's or a question's id is unique only within its session, so an
+	// answer sent by id alone can reach another agent's request.
+	SessionID string `json:"sessionId,omitempty"`
 	// RequestID is the toolCallId or questionId the answer is posted to.
 	RequestID string `json:"requestId"`
 	// Text is what is being asked, in the agent's own words, clipped to a line.
 	Text string `json:"text,omitempty"`
+	// Questions is what a question request asks, in the agent's order, so a
+	// card offers the options the agent framed rather than a free-text box for
+	// a choice it already named. Empty for an approval.
+	Questions []FactoryWorkerAskQuestion `json:"questions,omitempty"`
 	// Since is when the bridge first saw the request parked, or zero when it
 	// did not see it arrive.
 	Since time.Time `json:"since"`
+}
+
+// FactoryWorkerAskQuestion is one question of a worker's parked question
+// request, as the agent asked it.
+type FactoryWorkerAskQuestion struct {
+	// Text is what is asked.
+	Text string `json:"text"`
+	// Options are the answers offered, in the agent's order. Empty for a
+	// question asked in the agent's own words.
+	Options []FactoryWorkerAskOption `json:"options,omitempty"`
+	// Multi is true when the answer may name several options.
+	Multi bool `json:"multi,omitempty"`
+}
+
+// FactoryWorkerAskOption is one answer a question offers.
+type FactoryWorkerAskOption struct {
+	// Label is what a person reads.
+	Label string `json:"label"`
+	// Value is what the agent reads, and the label when the agent named none.
+	Value string `json:"value"`
+	// Description is what choosing it means, as the agent wrote it.
+	Description string `json:"description,omitempty"`
 }
 
 // FactoryRevisionAssessment is a planner's recorded judgement about one
@@ -1246,10 +1520,16 @@ type FactoryCompletionCommand struct {
 }
 
 // FactoryCompletionPR is one pull request a user reviewed for a merge batch.
+//
+// ForgeID is the forge's own identity for the pull request, which is what the
+// batch keys a reviewed merge by. NodeID is kept for a client built before it
+// existed: a command that names only that is read as the forge id it also is
+// (factoryCompletionPRID).
 type FactoryCompletionPR struct {
 	RepoID  string `json:"repoId"`
 	Number  int    `json:"number"`
 	NodeID  string `json:"nodeId"`
+	ForgeID string `json:"forgeId,omitempty"`
 	HeadSHA string `json:"headSha"`
 	BaseRef string `json:"baseRef"`
 }
@@ -1288,9 +1568,15 @@ type FactoryCompletionRecord struct {
 }
 
 type FactoryMergeStep struct {
-	RepoID   string `json:"repoId"`
-	Number   int    `json:"number"`
+	RepoID string `json:"repoId"`
+	Number int    `json:"number"`
+	// NodeID and ForgeID are the reviewed pull request's identities: the
+	// factory keys a step by the forge's own id (ForgeID), and NodeID is kept
+	// because a journal written before ForgeID existed carries only it, which
+	// a reader reads as the forge id it also is (factoryMergeStepID). GitHub
+	// fills both.
 	NodeID   string `json:"nodeId"`
+	ForgeID  string `json:"forgeId,omitempty"`
 	HeadSHA  string `json:"headSha"`
 	BaseRef  string `json:"baseRef"`
 	Strategy string `json:"strategy"`

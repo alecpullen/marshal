@@ -67,6 +67,13 @@ type projectChild struct {
 	// process ends until the new generation's handshake is done (decision 4).
 	recycling chan struct{}
 
+	// startMu serializes a child's start against itself and against the stop of
+	// a child whose handshake failed. A failed process still holds the viewer
+	// socket path until it has exited, so a replacement must not be started
+	// until that cleanup is done. It is separate from mu, which the start holds
+	// for the whole handshake, and from stopMu, which a stop waits on.
+	startMu sync.Mutex
+
 	// stopMu guards stopping, the marker a resolver waits on so no
 	// replacement child is started while the previous process still holds the
 	// viewer socket path. It is separate from mu because a stop blocks on the
@@ -141,6 +148,12 @@ func markProjectChildEnv(env []string) []string {
 
 // projectChildForRoot builds root's child from the seam when a test set one,
 // else the local process a project child normally is.
+//
+// A project child is socket-served unless the fleet is set to pipes (fast
+// restart, R1): its control channel is a socket of its own under the state
+// directory, so a re-executed daemon reattaches to the process instead of
+// starting a new one. Its viewer socket is named on the command line as it
+// always was, so a client's attach path does not change.
 func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 	if f.newProjectChild != nil {
 		return f.newProjectChild(root, socket)
@@ -149,6 +162,7 @@ func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 		MarshalBin: f.marshalBin,
 		Args:       []string{"--viewers", "unix://" + socket},
 		Dir:        root,
+		Socket:     f.socketOptions(root),
 	}, nil
 }
 
@@ -184,11 +198,24 @@ func (f *Fleet) projectChildFor(ctx context.Context, root string) (*projectChild
 	if err := f.startProjectChild(ctx, pc); err != nil {
 		// A child that could not come up must not be found again by the next
 		// caller: drop this exact entry and let the next call build a fresh
-		// one.
-		f.forgetProjectChild(pc)
+		// one. Only an entry with nothing running is dropped: a concurrent
+		// caller that succeeded in starting this same child while this one
+		// failed keeps the entry and the child it started.
+		if !f.projectChildLive(pc) {
+			f.forgetProjectChild(pc)
+		}
 		return nil, err
 	}
 	return pc, nil
+}
+
+// projectChildLive reports whether pc still holds a child that started and has
+// not been cleared, so a failed start does not throw away an entry a concurrent
+// caller brought up.
+func (f *Fleet) projectChildLive(pc *projectChild) bool {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	return pc.child != nil && pc.ready
 }
 
 // forgetProjectChild removes pc from the map, if it is still the entry there.
@@ -263,6 +290,12 @@ func (f *Fleet) startProjectChild(ctx context.Context, pc *projectChild) error {
 	}
 	defer drain.finish(res)
 
+	// One start at a time per child, and a failed child's process is fully
+	// stopped before the lock is released: a replacement that bound the same
+	// viewer socket while the failed process still held it would fail to bind,
+	// so the cleanup is inside the same critical section as the start.
+	pc.startMu.Lock()
+	defer pc.startMu.Unlock()
 	child, err := f.startProjectChildLocked(ctx, pc)
 	if child != nil {
 		// A child whose handshake failed is unusable. It is stopped here, off
@@ -295,15 +328,25 @@ func (f *Fleet) projectChildReady(pc *projectChild) bool {
 
 // projectChildUsable reports whether pc is still the fleet's live entry for
 // its root. A nil projects map means the fleet is closing.
+//
+// A concurrent caller's failed start can drop the entry while this caller is
+// bringing the same child up — the two share one projectChild — so an empty slot
+// is taken back by the live one rather than failing a start that did come up. A
+// slot holding a different child is a genuine replacement, and this one is
+// stopped.
 func (f *Fleet) projectChildUsable(pc *projectChild) error {
 	f.projMu.Lock()
 	defer f.projMu.Unlock()
 	if f.projects == nil {
 		return fmt.Errorf("bridge: fleet is closing")
 	}
-	if f.projects[pc.root] != pc {
+	if f.projects[pc.root] == pc {
+		return nil
+	}
+	if f.projects[pc.root] != nil {
 		return fmt.Errorf("bridge: project child for %s was reaped", pc.root)
 	}
+	f.projects[pc.root] = pc
 	return nil
 }
 
@@ -379,9 +422,6 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 		// so an acknowledgement the previous process gave is never carried into
 		// this one.
 		f.drainOwners().bind(drainOwnerProject(pc.root), "project "+pc.root, child.Generation())
-		// A child nothing has attached to yet lingers rather than living on
-		// forever (decision 4).
-		f.armLinger(pc)
 	}
 
 	hctx, cancel := context.WithTimeout(ctx, controlHandshakeTimeout)
@@ -393,6 +433,11 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 		pc.child, pc.ready = nil, false
 		return child, err
 	}
+	// A child nothing has attached to yet lingers rather than living on
+	// forever (decision 4). It is armed only once the handshake has finished:
+	// the start is an attach, and an armed timer running down during a slow
+	// handshake would reap the very child the caller is waiting for.
+	f.armLinger(pc)
 	// A pinned root's child holds it, so nothing reaps it and a restart comes
 	// back to a root that is still held (decision 2). A hold that fails is
 	// logged and the start goes on: an attach is never refused because of a
@@ -647,8 +692,11 @@ func (f *Fleet) rearmLinger(pc *projectChild) {
 	f.armProjectLinger(pc)
 }
 
-// stopProjectChildren stops every project child; Close calls it.
-func (f *Fleet) stopProjectChildren() {
+// stopProjectChildren ends every project child; Close calls it. A detaching
+// close leaves the socket-served ones running instead, so the next daemon image
+// reattaches to them (fast restart, R1 decision 6); a pipe-served child cannot
+// outlive the daemon and is stopped either way, as Detach itself does.
+func (f *Fleet) stopProjectChildren(detach bool) {
 	f.projMu.Lock()
 	children := make([]*projectChild, 0, len(f.projects))
 	for _, pc := range f.projects {
@@ -662,8 +710,28 @@ func (f *Fleet) stopProjectChildren() {
 		wg.Add(1)
 		go func(pc *projectChild) {
 			defer wg.Done()
+			if detach {
+				pc.detach()
+				return
+			}
 			pc.stop()
 		}(pc)
 	}
 	wg.Wait()
+}
+
+// detach leaves a project child's agent running for the next daemon image to
+// reattach to, instead of stopping it (fast restart, R1 decision 6). A child on
+// pipes is ended by its own Detach, which is the only thing it can do: a bare
+// process has no name to reattach by.
+func (pc *projectChild) detach() {
+	pc.cancelLinger()
+	pc.mu.Lock()
+	child := pc.child
+	pc.child, pc.ready = nil, false
+	pc.mu.Unlock()
+	if child == nil {
+		return
+	}
+	child.Detach()
 }

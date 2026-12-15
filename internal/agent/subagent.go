@@ -1066,12 +1066,18 @@ func newSubagentConsentID() string {
 // denial — it comes back as (false, false, cause), so a steering interruption
 // reaches the caller as the steering signal and can be settled like any other
 // interrupted call rather than surfacing as "the user denied consent".
+//
+// Auto does not answer it. Auto is the person's standing grant for tool
+// approvals — it says the workspace may be written without asking — while this
+// prompt is about what the run will cost. Answering it here made the gate
+// unreachable for every session with Auto on: on strix a factory implementer
+// (started with the approval's implementerAuto) ran a child at 4.4x its own
+// rate, the tool call was recorded not_required, and no consent request ever
+// appeared. A person's own session with Auto on must see it for the same
+// reason. The factory answers its workers' consents itself (design D7).
 func requestSubagentConsent(ctx context.Context, state *session.State, reason string) (approved, denied bool, err error) {
 	if cause := consentCancelCause(ctx); cause != nil {
 		return false, false, cause
-	}
-	if state.InteractionState().Auto {
-		return true, false, nil
 	}
 	ch := make(chan session.UserApprovalDecision, 1)
 	tc := &session.PendingToolCall{
@@ -1105,14 +1111,6 @@ func requestSubagentConsent(ctx context.Context, state *session.State, reason st
 	}
 	defer state.ClearPrompt(key)
 	for {
-		changed := state.InteractionChanged()
-		if state.InteractionState().Auto {
-			// Settle the registered prompt as approved rather than returning
-			// around it: an unsettled registration leaves the permission
-			// request parked on the bridge. The delivery below then answers
-			// this wait like any other decision.
-			_, _ = state.ResolveApproval(key, session.UserApprovalDecision{Approved: true}, nil)
-		}
 		select {
 		case d := <-ch:
 			if d.Canceled {
@@ -1144,8 +1142,6 @@ func requestSubagentConsent(ctx context.Context, state *session.State, reason st
 			// keystroke and settles the call the way every other interrupted
 			// call is settled.
 			return false, false, cause
-		case <-changed:
-			continue
 		}
 	}
 }

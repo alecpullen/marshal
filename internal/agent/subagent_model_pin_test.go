@@ -9,6 +9,7 @@ import (
 
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/interaction"
 	"marshal/internal/llm/pricing"
 	"marshal/internal/tools/registry"
 )
@@ -42,23 +43,29 @@ func pinResolver(req SubagentRequest) (SubagentModelPreview, error) {
 
 // pinToolResult is what one agent.run call did.
 type pinToolResult struct {
-	started    bool
-	childModel string
-	consent    bool
-	err        error
+	started     bool
+	childModel  string
+	consent     bool
+	consentRisk string
+	err         error
 }
 
-// runPinnedAgentRun drives one agent.run on a session built from settings (nil
-// for a person's own session, which binds no snapshot) and reports what it did.
-// The consent the handler would raise is denied, so a run that asks stops there
+// runAgentRun drives one agent.run on a session built from settings (nil for a
+// person's own session, which binds no snapshot) and reports what it did. The
+// consent the handler would raise is denied, so a run that asks stops there
 // instead of waiting.
-func runPinnedAgentRun(t *testing.T, settings *session.SubagentSettings, args string) pinToolResult {
+func runAgentRun(t *testing.T, settings *session.SubagentSettings, auto bool, args string) pinToolResult {
 	t.Helper()
 	var opts []session.Option
 	if settings != nil {
 		opts = append(opts, session.WithSubagentSettings(*settings))
 	}
 	state := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{}, opts...)
+	if auto {
+		if _, err := state.ApplyInteraction(interaction.Patch{Auto: &auto}); err != nil {
+			t.Fatalf("turn auto on: %v", err)
+		}
+	}
 	var got pinToolResult
 	consent := make(chan struct{}, 1)
 	stop := make(chan struct{})
@@ -71,6 +78,7 @@ func runPinnedAgentRun(t *testing.T, settings *session.SubagentSettings, args st
 			default:
 			}
 			if pending := state.PendingApproval(); pending != nil {
+				got.consentRisk = pending.Risk
 				consent <- struct{}{}
 				pending.Respond(session.UserApprovalDecision{Approved: false})
 				return
@@ -156,7 +164,7 @@ func TestFactoryWorkerChildrenArePinnedToTheApprovedModel(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			settings := session.SubagentSettings{Enabled: true, Model: tc.allowed, Pinned: true, Concurrency: 2}
-			got := runPinnedAgentRun(t, &settings, `{"prompt":"x","description":"y","model":"`+tc.childModel+`"}`)
+			got := runAgentRun(t, &settings, false, `{"prompt":"x","description":"y","model":"`+tc.childModel+`"}`)
 			if got.err == nil {
 				t.Fatalf("a child on %s was not refused", tc.childModel)
 			}
@@ -188,7 +196,7 @@ func TestPinnedWorkerStartsTheAllowedChildWithoutConsent(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			settings := session.SubagentSettings{Enabled: true, Model: "ollama-cloud/deepseek-v4-pro:0813", Pinned: true, Concurrency: 2}
-			got := runPinnedAgentRun(t, &settings, tc.args)
+			got := runAgentRun(t, &settings, false, tc.args)
 			if got.err != nil {
 				t.Fatalf("the allowed child was refused: %v", got.err)
 			}
@@ -206,7 +214,7 @@ func TestPinnedWorkerStartsTheAllowedChildWithoutConsent(t *testing.T) {
 	// With no approved model, the child the worker names nothing for keeps
 	// normal child routing, which is the worker's own route.
 	settings := session.SubagentSettings{Enabled: true, Pinned: true, Concurrency: 2}
-	got := runPinnedAgentRun(t, &settings, `{"prompt":"x","description":"y"}`)
+	got := runAgentRun(t, &settings, false, `{"prompt":"x","description":"y"}`)
 	if got.err != nil || !got.started || got.childModel != "" {
 		t.Fatalf("the child of a pin with no model = started %v model %q err %v, want the inherited route", got.started, got.childModel, got.err)
 	}
@@ -218,7 +226,7 @@ func TestPinnedWorkerStartsTheAllowedChildWithoutConsent(t *testing.T) {
 // TestUnpinnedSessionStillAsksForAnotherModel: a person's own session binds no
 // snapshot, may name any model, and gets the cost consent exactly as today.
 func TestUnpinnedSessionStillAsksForAnotherModel(t *testing.T) {
-	got := runPinnedAgentRun(t, nil, `{"prompt":"x","description":"y","model":"ollama-cloud/deepseek-v4-pro:0813"}`)
+	got := runAgentRun(t, nil, false, `{"prompt":"x","description":"y","model":"ollama-cloud/deepseek-v4-pro:0813"}`)
 	if !got.consent {
 		t.Fatal("a person's session was not asked about a child on a more expensive model")
 	}
@@ -231,7 +239,7 @@ func TestUnpinnedSessionStillAsksForAnotherModel(t *testing.T) {
 	// A session that binds settings but pins no model is the same: the pin is
 	// what refuses another model, not the snapshot's existence.
 	settings := session.SubagentSettings{Enabled: true, Model: "ollama-cloud/deepseek-v4.1-flash", Concurrency: 2}
-	got = runPinnedAgentRun(t, &settings, `{"prompt":"x","description":"y","model":"ollama-cloud/deepseek-v4-pro:0813"}`)
+	got = runAgentRun(t, &settings, false, `{"prompt":"x","description":"y","model":"ollama-cloud/deepseek-v4-pro:0813"}`)
 	if !got.consent {
 		t.Fatal("an unpinned snapshot was not asked about a more expensive child")
 	}

@@ -166,6 +166,19 @@ type TurnManagerConfig struct {
 	// work (durable restart, plan 2 task 3). Nil disables that: an embedded
 	// session with no owner keeps ordinary admission.
 	Drain *drainGate
+	// Turns is the host's record of the turns it is running and of the last
+	// one each session finished. It outlives every connection, so session/turn
+	// answers on any of them and a cancel arriving on the next connection still
+	// reaches a turn that outlived the one that started it (fast restart, R2).
+	// Nil gives the manager a ledger of its own, which is what a test or an
+	// embedded session wants.
+	Turns *turnLedger
+	// Origin is the connection this manager was built for, and ConnOwner
+	// reports the one the host serves now. A turn that ends when they differ
+	// ended with its prompt's answer already lost, so its end is announced as a
+	// session/update instead. Both nil means never announce.
+	Origin    *Server
+	ConnOwner func() *Server
 }
 
 // Turn-stop causes. An explicit cancellation is a request to stop the
@@ -203,6 +216,10 @@ type activeTurn struct {
 	// session manager, which is exactly what close and replacement do: they
 	// detach first, then cancel.
 	state *session.State
+	// turnID is the turn's identity for the whole of its life: the session's
+	// own stop-group identity when it has one, the slot's otherwise. It is what
+	// session/turn reports before and after the reconnect (fast restart, R2).
+	turnID string
 	// stopGroup is the turn's registered stop group, published once the turn
 	// actually starts. Nil until then (and forever when the runtime has no
 	// state), which is how a cancel tells "nothing to target yet" apart from
@@ -299,6 +316,17 @@ type TurnManager struct {
 	// default const. Access is safe without a mutex because it is set
 	// only during construction and read only in CancelAndWait.
 	cancelTimeout time.Duration
+
+	// turns records each session's running turn and its last finished one. It
+	// is the host's when the config supplied one, so a turn that outlived its
+	// connection is found from the next one (fast restart, R2), and the
+	// manager's own otherwise. Never nil.
+	turns *turnLedger
+	// origin is the connection this manager was built for; connOwner reports
+	// the one the host serves now. A turn that ends after its connection was
+	// replaced announces its end through the new one (R2).
+	origin    *Server
+	connOwner func() *Server
 }
 
 // sddRun is one session's in-flight (possibly gated) SDD run.
@@ -334,6 +362,15 @@ func NewTurnManager(cfg TurnManagerConfig) *TurnManager {
 		clientBusy:      map[string]bool{},
 		busySet:         map[string]bool{},
 		drain:           cfg.Drain,
+		turns:           cfg.Turns,
+		origin:          cfg.Origin,
+		connOwner:       cfg.ConnOwner,
+	}
+	if tm.turns == nil {
+		// A manager built without the host's ledger still answers session/turn
+		// and still lets its own cancel reach its own turn: a test and an
+		// embedded session get the same surface without a host to share it with.
+		tm.turns = newTurnLedger()
 	}
 	if cfg.Perms != nil {
 		tm.bridge = NewPermissionBridge(cfg.Perms)
@@ -1208,6 +1245,17 @@ func (m *TurnManager) runTurn(
 		}
 	}
 
+	// The turn's identity for its whole life, and the record a reconnecting
+	// client reads before it can be told anything: whoever asks next finds the
+	// same turn under the same id (fast restart, R2). The session's own stop
+	// group names it when the session has state; otherwise the slot's own id is
+	// all there is, and it is just as stable for the turn's life.
+	slot.turnID = slot.id
+	if token := slot.stopGroup.Load(); token != nil && token.TurnID() != "" {
+		slot.turnID = token.TurnID()
+	}
+	m.recordTurnBegin(sessionID, slot.turnID, time.Now(), func() { m.cancelTurn(slot) })
+
 	runErr := make(chan error, 1)
 	go func() {
 		runErr <- run(turnCtx, arg)
@@ -1842,7 +1890,27 @@ func (m *TurnManager) finishTurn(
 		m.flushStack(sessionID, rt.State, false)
 		m.sendTelemetry(sessionID, rt)
 	}
+	// Record what the turn did before its result leaves this connection: a
+	// client that reattaches reads it from session/turn, and the connection
+	// that replaces this one is told the turn ended when it did not send it
+	// (fast restart, R2).
+	m.recordTurnEnd(sessionID, slot.turnID, turnStopReason(result), rt)
 	return result, err
+}
+
+// turnStopReason reads the stop reason out of a finished turn's wire result.
+// A result that names none (a follower's, a run that failed before its result
+// took shape) reports the empty reason rather than a guess.
+func turnStopReason(result any) string {
+	switch v := result.(type) {
+	case PromptTurnResult:
+		return v.StopReason
+	case SwarmTurnResult:
+		return v.StopReason
+	case SDDTurnResult:
+		return v.StopReason
+	}
+	return ""
 }
 
 // sendTelemetry sends the session_telemetry notification built from rt's
@@ -2345,6 +2413,26 @@ func (m *TurnManager) stopTurnWork(slot *activeTurn, cause string) {
 	}
 }
 
+// cancelTurn stops a running turn the way session/cancel on its own connection
+// does: the turn's attached commands are stopped through the session's service
+// first, the turn is marked client-cancelled so its result carries that stop
+// reason, and only then is its context cancelled.
+//
+// It is one function rather than three statements at each site because a cancel
+// that reaches a turn from another connection — the reattach case — must do
+// exactly what one on the turn's own connection does. Skipping any step there
+// left the commands to die by context cascade and the ledger's last entry, and
+// the turn-end update built from it, carrying an empty stop reason instead of
+// "cancelled" (fast restart, R2 decision 3).
+func (m *TurnManager) cancelTurn(slot *activeTurn) {
+	if slot == nil {
+		return
+	}
+	m.stopTurnWork(slot, cancelCause)
+	slot.clientCancelled.Store(true)
+	slot.cancel()
+}
+
 // Cancel is the notification handler for session/cancel. It marks the
 // active turn for the named session as client-cancelled, stops the commands
 // still attached to that turn, cancels its context, and returns immediately
@@ -2369,9 +2457,7 @@ func (m *TurnManager) Cancel(ctx context.Context, params json.RawMessage) (any, 
 		// Service acceptance first, then agent cancellation: a foreground
 		// command still attached to this turn is terminated, while a job that
 		// already detached keeps running.
-		m.stopTurnWork(slot, cancelCause)
-		slot.clientCancelled.Store(true)
-		slot.cancel()
+		m.cancelTurn(slot)
 		return nil, nil
 	}
 
@@ -2386,6 +2472,11 @@ func (m *TurnManager) Cancel(ctx context.Context, params json.RawMessage) (any, 
 			}
 		}
 	}
+	// A turn that outlived the connection that started it lives in the host's
+	// ledger, not in this connection's slots. Its cancel is still the session's
+	// to ask for, so the ask hub's held permission or question drains with it,
+	// exactly as a cancel on its own connection always did (fast restart, R2).
+	m.turns.cancel(p.SessionID)
 	return nil, nil
 }
 

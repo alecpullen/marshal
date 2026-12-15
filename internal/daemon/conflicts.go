@@ -593,10 +593,12 @@ func specFromArgs(inst Instance, argv []string, home string) (UnitSpec, error) {
 			spec.StudioDrainControl = true
 		case "--audit-retention-days":
 			if days, err := strconv.Atoi(value); err == nil {
-				spec.AuditRetentionDays = days
+				// A pointer, so an explicit 0 ("keep everything") is told
+				// from a unit that names no value at all. A unit whose number
+				// this is not keeps the flag as the operator's own argument
+				// rather than silently dropping it.
+				spec.AuditRetentionDays = &days
 			} else {
-				// Not a number this daemon wrote: keep it as the operator's
-				// own argument rather than silently dropping it.
 				spec.Carried = append(spec.Carried, name, value)
 			}
 		case "--secrets":

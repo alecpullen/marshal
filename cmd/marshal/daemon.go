@@ -958,6 +958,15 @@ func daemonUnitSpecInstanceWithConfig(inst daemon.Instance, webbridgeOverride, h
 	if agentTransport == config.AgentTransportSocket {
 		agentTransport = ""
 	}
+	// How long the audit log is kept ([daemon] audit_retention_days,
+	// who-did-what D4). The unit names a value only where it differs from the
+	// daemon's own default, so an install that never set it renders no flag;
+	// zero — "keep everything" — is a value and is written rather than omitted.
+	var auditRetentionDays *int
+	if cfg.Daemon.AuditRetentionDays != config.DefaultAuditRetentionDays {
+		days := cfg.Daemon.AuditRetentionDays
+		auditRetentionDays = &days
+	}
 	return daemon.UnitSpec{
 		Instance:           inst,
 		Webbridge:          webbridge,
@@ -985,9 +994,9 @@ func daemonUnitSpecInstanceWithConfig(inst daemon.Instance, webbridgeOverride, h
 		// forwarded request decides them ([daemon] studio_drain_control).
 		StudioDrainControl: cfg.Daemon.StudioDrainControl,
 		// How long the audit log is kept ([daemon] audit_retention_days,
-		// who-did-what D4). The unit writes it only where it differs from the
-		// daemon's own default.
-		AuditRetentionDays: cfg.Daemon.AuditRetentionDays,
+		// who-did-what D4): a value only where it differs from the daemon's
+		// own default, with zero written rather than read as unset.
+		AuditRetentionDays: auditRetentionDays,
 		AgentTransport:     agentTransport,
 		SecretsKey:         paths.SecretsKey,
 	}, cfg.Daemon.Retired, nil

@@ -612,11 +612,11 @@ var activationGateHold func()
 const socketReadyTimeout = 10 * time.Second
 
 // configDefaultAuditRetentionDays is how long an audit log month file is kept
-// when neither the unit's flag nor its variable says otherwise. It is the same
+// when neither the unit's flag nor its variable says otherwise. It is the one
 // default config.DefaultAuditRetentionDays gives an operator
-// ([daemon] audit_retention_days, who-did-what D4), stated here because this
-// binary takes its settings from flags rather than from the config file.
-const configDefaultAuditRetentionDays = 90
+// ([daemon] audit_retention_days, who-did-what D4), imported rather than
+// restated so the two cannot drift.
+const configDefaultAuditRetentionDays = appconfig.DefaultAuditRetentionDays
 
 // bootIDBytes is the entropy in one process generation's identity: an activation
 // is reported ready by a later generation than the one that recorded it, and a

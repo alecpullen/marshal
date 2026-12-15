@@ -159,6 +159,11 @@ type Child struct {
 	// newRuntime sets a container Transport (decision 6); "" for a host
 	// process, whose socket the runtime names itself.
 	ViewerSocket string
+	// Socket, when set, runs this child's agent on a control socket of its
+	// own instead of over pipes, so it outlives the daemon (fast restart, R1).
+	// Nil keeps the pipe transport, which is also the fallback on a platform
+	// where the peer's process ID cannot be read.
+	Socket *SocketServeOptions
 
 	// OnRestart is invoked after each unexpected exit, once the
 	// replacement process has spawned. Intended for session resume.
@@ -214,6 +219,41 @@ type Child struct {
 
 	stderrMu sync.Mutex
 	stderr   bytes.Buffer // bounded tail of the child's stderr
+}
+
+// socketServed reports whether this child's agent serves its control channel on
+// a socket of its own, so it can outlive the bridge (fast restart, R1). A
+// container's agent also can, but by a different route: its Detach leaves the
+// container running.
+func (c *Child) socketServed() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	tr := c.transport
+	c.mu.Unlock()
+	if tr == nil {
+		return c.Socket != nil && peerPIDSupported
+	}
+	_, ok := tr.(*socketTransport)
+	return ok
+}
+
+// SocketReattached reports whether this child's current generation reattached to
+// a recorded socket-served process, rather than starting a new one. It is how a
+// caller that must not claim an outcome for a killed turn distinguishes the
+// agent that answered from a fresh process standing in for it: a record's
+// process ID answers "alive" for a zombie the previous daemon image never
+// reaped (fast restart, R1).
+func (c *Child) SocketReattached() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	tr := c.transport
+	c.mu.Unlock()
+	st, ok := tr.(*socketTransport)
+	return ok && st.reusedProcess()
 }
 
 // keepaliveInterval is how often the bridge pings a quiet child so the
@@ -473,7 +513,11 @@ func (c *Child) spawn() error {
 		tr = c.Transport
 		if tr == nil {
 			args := append([]string{"acp"}, c.Args...)
-			tr = newProcessTransport(c.MarshalBin, c.Dir, args, c.Env)
+			if c.Socket != nil && peerPIDSupported {
+				tr = newSocketTransport(c.MarshalBin, c.Dir, args, c.Env, *c.Socket)
+			} else {
+				tr = newProcessTransport(c.MarshalBin, c.Dir, args, c.Env)
+			}
 		}
 	}
 

@@ -75,6 +75,12 @@ func helperCommand(mode string) (string, []string, []string) {
 }
 
 func runHelperChild(mode string) {
+	// A helper started with --listen is the fake socket-served agent (fast
+	// restart, R1): it answers on a unix socket rather than over stdio.
+	if addr := helperListenAddr(); addr != "" {
+		runHelperListener(addr)
+		return
+	}
 	fmt.Fprintln(os.Stderr, "helper ready")
 	// "orphan-pipe" spawns a grandchild that inherits this process's stdout
 	// — the bridge's stdout pipe — and keeps it open, records both pids on

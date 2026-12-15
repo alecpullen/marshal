@@ -314,7 +314,15 @@ Still unverified, and each needs something this repository cannot supply:
 - **Surviving a logout on Fedora.** Linger is verified to be enabled and the
   unit to be written with stable paths, but neither container has user systemd
   or a login manager, so no real logout ran. The `systemctl` and `loginctl`
-  answers came from stubs that record the calls and report a state.
+  answers came from stubs that record the calls and report a state. What real
+  logind did show, on a Fedora 44 host: with `Linger=yes`, a
+  `marshal-daemon.service` stayed `active (running)` with `NRestarts=0` while
+  the user's only login session was already dead — its leader pid gone, the
+  session and the user both in `State=closing`. That is the linger mechanism
+  working, which is what makes a logout survivable; it is not the packaged
+  install surviving one, because that host's unit comes from a developer
+  install, `/opt/marshal-app` was never installed there, and installing it
+  would have restarted the very unit hosting the check.
 - **The Arch run with *connect***. *Connect* is plan 2's mode and does not exist
   in this tree, so only the *run here* half is reachable; the remote-daemon half
   is unproven.

@@ -422,6 +422,9 @@ class _HostUrlFormState extends State<HostUrlForm> {
     setState(() {
       _adding = true;
       _failure = null;
+      // A check that succeeded a moment ago is not this attempt's answer: left
+      // in place it would sit above a new failure, contradicting it.
+      _answer = null;
     });
     try {
       final answer = await widget.model.addUrl(_draft);

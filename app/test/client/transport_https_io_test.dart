@@ -267,6 +267,48 @@ void main() {
     },
   );
 
+  test('a connection that drops after the headers is unreachable', () async {
+    // The answer's headers arrive and the body never finishes: the server
+    // promises 4096 bytes, writes a fragment, and the connection goes away. A
+    // request that got headers is not an answer — the same nothing-answered
+    // the browser transport reports for a body it could not read. It must not
+    // be the engine's own words: a form branches on the typed failures and
+    // would otherwise print a `SocketException`/`HttpException` at a reader.
+    //
+    // A raw socket, because this is a wire fact: an [HttpServer] would rather
+    // finish the body it promised than abandon it.
+    final raw = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(raw.close);
+    raw.listen((socket) async {
+      socket.write(
+        'HTTP/1.1 200 OK\r\n'
+        'Content-Type: application/json\r\n'
+        'Content-Length: 4096\r\n'
+        '\r\n'
+        '{"version":',
+      );
+      await socket.flush();
+      socket.destroy();
+    });
+
+    final failure =
+        await httpsTransport(Uri.parse('http://127.0.0.1:${raw.port}'))
+            .send(const Request(path: '/api/daemon'))
+            .then<Object?>((_) => null, onError: (Object error) => error);
+
+    expect(failure, isA<BridgeUnreachable>());
+    expect(
+      failure,
+      isNot(isA<BridgeFailure>()),
+      reason: 'a dropped connection is not an HTTP answer',
+    );
+    expect(
+      failure,
+      isNot(isA<CertificateProblem>()),
+      reason: 'the certificate was accepted; the body was cut off',
+    );
+  });
+
   test('a dropped stream reconnects and delivers what follows', () async {
     // The event stream the fleet rows follow, over this transport: the first
     // connection ends after one event, and the reconnect carries the next. It

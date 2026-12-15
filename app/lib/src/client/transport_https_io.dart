@@ -88,6 +88,28 @@ class _HttpsTransport implements Transport {
       // The address is not there, refused the connection, or the network
       // dropped it: no daemon answered.
       throw BridgeUnreachable(error);
+    } on HttpException catch (error) {
+      // The connection was made and the exchange failed before a whole answer
+      // arrived — a response cut off mid-header, or one the engine could not
+      // read. Nothing usable answered, so it is the same failure a refused
+      // connection is, and never the engine's own words.
+      throw BridgeUnreachable(error);
+    }
+  }
+
+  /// Reads an answer's whole body.
+  ///
+  /// A connection that drops after the headers rejects the read, and that is
+  /// an answer that never finished arriving: the same [BridgeUnreachable] a
+  /// request that got no headers is, as the browser transport's `_text` says
+  /// of a body it could not read. Without this the engine's own words would
+  /// escape — a `SocketException` or `HttpException` no model knows how to
+  /// word, reaching a reader through a form's generic handler.
+  Future<String> _body(HttpClientResponse response) async {
+    try {
+      return await response.transform(utf8.decoder).join();
+    } catch (error) {
+      throw BridgeUnreachable(error);
     }
   }
 
@@ -117,7 +139,7 @@ class _HttpsTransport implements Transport {
         location: location == null ? null : Uri.tryParse(location),
       );
     }
-    final body = await response.transform(utf8.decoder).join();
+    final body = await _body(response);
     throw bridgeFailure(status, body);
   }
 
@@ -127,7 +149,7 @@ class _HttpsTransport implements Transport {
     return Response(
       status: response.statusCode,
       headers: _headers(response),
-      body: await response.transform(utf8.decoder).join(),
+      body: await _body(response),
     );
   }
 

@@ -2702,6 +2702,32 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // The steps a worker could not do and left for a person (design D4): the
+  // page lists them under their own heading, and a ready item counts them in
+  // its Ready to merge row, so nothing is forgotten after the merge.
+  ScreenCase(
+    name: 'work item · left for a person',
+    ready: () =>
+        _workItemScreen(itemState: 'ready', leftForPerson: leftForPersonSteps),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'ready',
+          leftForPerson: leftForPersonSteps,
+        ),
+    },
+  ),
+  // The same order with nothing left for a person: no heading and nothing
+  // counted, which is the page every item drew before the list existed.
+  ScreenCase(
+    name: 'work item · nothing left for a person',
+    ready: () => _workItemScreen(itemState: 'ready'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, itemState: 'ready'),
+    },
+  ),
   // A ready item whose merge waits on a need (factory reliability 10): the
   // card names the need by short id and title, opens it, and draws Merge and
   // complete disabled with the sentence that says what brings it.
@@ -4489,6 +4515,7 @@ contract.FactoryItem _workItem({
   Map<String, Object?>? planFrom,
   Map<String, Object?>? specFrom,
   String? discardedReason,
+  List<String> leftForPerson = const [],
   // Whether the history names who did each thing, as a journal written after
   // actors existed does (who-did-what D3).
   bool named = false,
@@ -4744,6 +4771,7 @@ contract.FactoryItem _workItem({
                 },
             },
         ],
+  if (leftForPerson.isNotEmpty) 'leftForPerson': leftForPerson,
   'createdAt': '2026-11-17T03:40:00Z',
   'approvedAt': '2026-11-17T03:45:00Z',
   'updatedAt': '2026-11-17T04:05:00Z',
@@ -4754,6 +4782,14 @@ contract.FactoryItem _workItem({
 /// factory starts the reviewer when it pushes.
 contract.FactoryItem reviewingBesideChecksItem() =>
     _workItem(reviewingBesideChecks: true);
+
+/// The steps a worker could not do and left for a person (design D4): a
+/// release tag, a machine and a registry token it has no access for.
+const List<String> leftForPersonSteps = [
+  'Push the release tag (needs a push token)',
+  'Run the suite on Fedora (needs a Fedora machine)',
+  'Publish the package (needs a registry token)',
+];
 
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep
@@ -4886,6 +4922,7 @@ Widget _workItemScreen({
   String? discardedReason,
   bool named = false,
   List<WorkerAskView> workerAsk = const [],
+  List<String> leftForPerson = const [],
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -4906,6 +4943,7 @@ Widget _workItemScreen({
       planFrom: planFrom,
       specFrom: specFrom,
       discardedReason: discardedReason,
+      leftForPerson: leftForPerson,
       named: named,
     ),
     items: items,

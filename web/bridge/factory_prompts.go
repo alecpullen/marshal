@@ -191,6 +191,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		Choices          json.RawMessage   `json:"choices"`
 		PersonOnly       *bool             `json:"personOnly"`
 		Remaining        []string          `json:"remaining"`
+		LeftForPerson    []string          `json:"leftForPerson"`
 		Narration        *FactoryNarration `json:"narration"`
 		BaseSHA          string            `json:"-"`
 		HeadSHA          string            `json:"-"`
@@ -336,7 +337,7 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			return nil
 		}
 		return *wire.Findings
-	}(), Narration: wire.Narration, Remaining: wire.Remaining, Choices: choices, PersonOnly: personOnly}, nil
+	}(), Narration: wire.Narration, Remaining: wire.Remaining, LeftForPerson: factoryCleanLeftForPerson(wire.LeftForPerson), Choices: choices, PersonOnly: personOnly}, nil
 }
 
 // factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
@@ -898,7 +899,13 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
 	} else {
-		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
+		// The lead-in defers to the rules below rather than standing on its own:
+		// "if you are blocked, ask" left unchanged above the rules that settle
+		// the blocked cases a worker meets most (access, unrelated CI, whether
+		// to ship) is the same contradiction the choices paragraph carried, one
+		// line earlier (design D4).
+		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
+		b.WriteString(factoryImplementerStopsPrompt)
 		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		b.WriteString(factoryPrePushSection(item, effect))
@@ -1274,10 +1281,44 @@ func factoryRepairFindingsSection(review *FactoryReport) string {
 // carries are the bridge's to stamp, so neither role is asked for one.
 func factoryReportFieldsPrompt(kind string) string {
 	if kind == "review" {
-		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n" + factoryChoicesPrompt
+		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n" + factoryChoicesPrompt(kind)
 	}
 	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n" +
-		"If the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\n" + factoryChoicesPrompt
+		"If the plan cannot be finished in this turn, commit what is done and report `partial` with the remaining work, each item one piece of plan work in your own words: the factory continues this same session from your commits. Never report the plan finished for work you did not finish; an honest hand-back is continued, while a report that calls unfinished work finished is not.\n" + factoryChoicesPrompt(kind)
+}
+
+// factoryImplementerStopsPrompt is the implementer's standing rules for the
+// questions a person is never stopped for (design D4). They are fixed text, so
+// the prompt prefix stays cache-stable, and they settle the stops a week of
+// strix's factory raised most often: access no worker has, a CI failure in code
+// the branch does not touch, whether to ship work that is done, and asking
+// without a recommendation.
+//
+// Access is the rule the shared choices paragraph used to contradict: it named
+// missing access as a reason to stop, and an implementer has no way to give
+// itself a token or a machine. The step it cannot do is carried instead as left
+// for a person, on the item, in the pull request's body and in the Studio.
+const factoryImplementerStopsPrompt = "Settle these yourself; never stop the round for them:\n" +
+	"- Access you do not have — a push, a token, a machine, a live service, a release tag: do everything else, list each step you could not do and what it needs as left for a person, and complete.\n" +
+	"- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n" +
+	"- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n" +
+	"- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\n"
+
+// factoryChoicesOfferPrompt is the half of the choices guidance both roles
+// share: the ways forward are written under the question, one line each, and a
+// recommendation never widens the work.
+const factoryChoicesOfferPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\n"
+
+// factoryChoicesPersonOnlyPrompt is the half that says which questions are the
+// person's alone. A reviewer may name access it does not have: an input it
+// cannot read is a review that cannot be given. An implementer may not — design
+// D4 sends a step it lacks access for into its report as left for a person — so
+// it is told that here rather than left with the reviewer's wording.
+func factoryChoicesPersonOnlyPrompt(kind string) string {
+	if kind == "implement" {
+		return "Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, it would edit another feature's files, or the plan and the spec conflict. Missing access is not that question: it is left for a person in your report. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
+	}
+	return "Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 }
 
 // factoryChoicesPrompt is the one paragraph both roles' fields list closes
@@ -1299,8 +1340,9 @@ func factoryReportFieldsPrompt(kind string) string {
 // exactly the questions whose answer changes what the work is. Every other
 // question is one the worker would have answered itself had it been allowed to
 // continue, so the factory takes the recommendation and carries on.
-const factoryChoicesPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\n" +
-	"Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
+func factoryChoicesPrompt(kind string) string {
+	return factoryChoicesOfferPrompt + factoryChoicesPersonOnlyPrompt(kind)
+}
 
 // factoryRoundCauses is every reason a repair round exists, derived in one place
 // from the journal (design D4). A round may have several causes — a conflict

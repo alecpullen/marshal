@@ -734,7 +734,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				}
 				preview = nil
 			}
-			body, err := composeFactoryPRBody(round, preview, before.HeadSHA)
+			body, err := composeFactoryPRBody(round, preview, before.HeadSHA, item.LeftForPerson...)
 			if err != nil {
 				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 			}

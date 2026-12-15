@@ -10152,6 +10152,7 @@ class FactoryReport {
     this.choices,
     this.personOnly,
     this.remaining,
+    this.leftForPerson,
   });
 
   final String operationID;
@@ -10188,6 +10189,13 @@ class FactoryReport {
   /// omitted otherwise, so a report journalled before hand-backs existed
   /// keeps its bytes.
   final List<String>? remaining;
+  /// LeftForPerson is what the round could not do and left for a person: a
+  /// step it has no access for, one whose machine or service it does not have.
+  /// Each entry is the step and what it needs, in the turn's own words (design
+  /// D4). The steps are reported on a finished round, never asked about, so a
+  /// list does not make the report a question. It is omitted when empty and
+  /// appended last, so a report journalled before it existed keeps its bytes.
+  final List<String>? leftForPerson;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -10214,6 +10222,10 @@ class FactoryReport {
       personOnly: json['personOnly'] as bool?,
       remaining: _listOrNull(
         json['remaining'],
+        (value) => value as String,
+      ),
+      leftForPerson: _listOrNull(
+        json['leftForPerson'],
         (value) => value as String,
       ),
     );
@@ -10245,6 +10257,9 @@ class FactoryReport {
     }
     if (remaining != null) {
       json['remaining'] = remaining!;
+    }
+    if (leftForPerson != null) {
+      json['leftForPerson'] = leftForPerson!;
     }
     return json;
   }
@@ -11286,6 +11301,7 @@ class FactoryItem {
     this.backlogEntryID,
     this.submission,
     this.stack,
+    this.leftForPerson,
   });
 
   final String id;
@@ -11353,6 +11369,15 @@ class FactoryItem {
   /// stacks existed replays unchanged, and an item with no needs never
   /// carries one.
   final FactoryStack? stack;
+  /// LeftForPerson is what the item's workers could not do and left for a
+  /// person, gathered from their reports so no step is forgotten after the
+  /// merge (design D4): a push, a token, a machine, a live service. Each entry
+  /// is the step and what it needs, in the worker's own words. A later round
+  /// that reports the steps still open replaces the list, so one a worker did
+  /// is dropped, and a round that says nothing leaves it as it was. It is
+  /// omitted when empty and appended last, so an item journalled before it
+  /// existed replays unchanged.
+  final List<String>? leftForPerson;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
     return FactoryItem(
@@ -11435,6 +11460,10 @@ class FactoryItem {
         json['stack'],
         FactoryStack.fromJson,
       ),
+      leftForPerson: _listOrNull(
+        json['leftForPerson'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -11504,6 +11533,9 @@ class FactoryItem {
     }
     if (stack != null) {
       json['stack'] = stack!.toJson();
+    }
+    if (leftForPerson != null) {
+      json['leftForPerson'] = leftForPerson!;
     }
     return json;
   }

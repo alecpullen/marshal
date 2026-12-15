@@ -799,6 +799,7 @@ func (c *drainCoordinator) statusLocked() contract.DrainStatus {
 			st.ActivatedAt = c.rec.ActivatedAt.UTC().UnixMilli()
 		}
 		st.SupersededFrom = c.rec.SupersededFrom
+		st.Yield = c.rec.Yield
 	}
 	if c.longest != nil {
 		st.LongestBlocker = &contract.DrainBlockerHeld{
@@ -964,6 +965,16 @@ func reservationDetail(r drainReservation) string {
 // the explicit request that lifts the suppression of a withdrawn target; a
 // different build is the other way to lift it.
 func (c *drainCoordinator) Start(instanceID string, target, previous drainstate.Pair, observedRevision uint64) (contract.DrainStatus, error) {
+	return c.StartWithYield(instanceID, target, previous, observedRevision, false)
+}
+
+// StartWithYield records a new operation, optionally asking it to yield running
+// Factory worker turns at a safe point (R5).
+//
+// The yield is the operator's explicit request and nothing else sets it: it is
+// recorded on the operation so a daemon that restarts mid-drain still knows the
+// operator asked, and it is never cleared once set (Withdraw is the way back).
+func (c *drainCoordinator) StartWithYield(instanceID string, target, previous drainstate.Pair, observedRevision uint64, yield bool) (contract.DrainStatus, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.checkInstance(instanceID); err != nil {
@@ -974,6 +985,18 @@ func (c *drainCoordinator) Start(instanceID string, target, previous drainstate.
 	}
 	if c.liveLocked() {
 		if c.rec.Target.ID == target.ID {
+			// The same request arriving twice reports the operation in flight;
+			// a yield asked for on the repeat is still recorded, because it is
+			// the operator's request, not a second operation. It is recorded only
+			// while the operation waits: once it is activating or settled there
+			// is nothing left to shorten, and the repeat answers with the
+			// operation rather than writing a revision SetYield would refuse.
+			if yield && !c.rec.Yield {
+				if err := c.yieldPhaseRefusalLocked(); err != nil {
+					return c.statusLocked(), nil
+				}
+				return c.applyYieldLocked()
+			}
 			return c.statusLocked(), nil
 		}
 		return c.statusLocked(), fmt.Errorf("%w: %q is draining towards %q", ErrDrainConflict, c.rec.RequestID, c.rec.Target.ID)
@@ -998,6 +1021,7 @@ func (c *drainCoordinator) Start(instanceID string, target, previous drainstate.
 		Previous:     previous,
 		RequestedAt:  now,
 		UpdatedAt:    now,
+		Yield:        yield,
 	}
 	if c.held {
 		// A retry is a new request linked to the outcome it retries, never a
@@ -1005,6 +1029,66 @@ func (c *drainCoordinator) Start(instanceID string, target, previous drainstate.
 		next.PredecessorID = c.rec.RequestID
 	}
 	if err := c.commitLocked(observed, next, c.applyStartLocked); err != nil {
+		return c.statusLocked(), err
+	}
+	return c.statusLocked(), nil
+}
+
+// SetYield records the operator's request to yield running Factory worker turns
+// at a safe point on a drain already waiting (R5).
+//
+// It names the one operation, never "whatever is in flight", and it is
+// idempotent: a repeat reports the operation without writing another revision. A
+// yield cannot be unset — there is no argument that clears it — because the
+// request exists to shorten a wait that has already started; withdrawing the
+// drain is what takes it back.
+//
+// It is accepted while the operation waits (installing, draining or held at
+// target_changed). Once it is activating or settled there is nothing left to
+// shorten, and the refusal says so.
+func (c *drainCoordinator) SetYield(instanceID, drainID string) (contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
+		return c.statusLocked(), err
+	}
+	if !c.held || c.rec.RequestID != drainID {
+		return c.statusLocked(), fmt.Errorf("%w: no drain %q on this instance", ErrDrainGone, drainID)
+	}
+	if err := c.yieldPhaseRefusalLocked(); err != nil {
+		return c.statusLocked(), err
+	}
+	return c.applyYieldLocked()
+}
+
+// yieldPhaseRefusalLocked reports why the operation in flight cannot take a
+// yield, or nil when it can. A yield only shortens a wait, so it is accepted
+// while the operation waits and refused once it is activating or settled. Both
+// entry points consult it, so a repeat of the request that started the drain
+// agrees with SetYield about the same state.
+func (c *drainCoordinator) yieldPhaseRefusalLocked() error {
+	switch c.rec.Phase {
+	case drainstate.PhaseInstalling, drainstate.PhaseDraining, drainstate.PhaseTargetChanged:
+		return nil
+	case drainstate.PhaseActivating, drainstate.PhaseActive:
+		return fmt.Errorf("%w: drain %q is under way", ErrDrainActivating, c.rec.RequestID)
+	case drainstate.PhaseWithdrawing, drainstate.PhaseWithdrawn:
+		return fmt.Errorf("%w: drain %q is being withdrawn", ErrDrainWithdrawing, c.rec.RequestID)
+	default:
+		return fmt.Errorf("%w: drain %q settled as %q", ErrDrainGone, c.rec.RequestID, c.rec.Phase)
+	}
+}
+
+// applyYieldLocked records the yield on the operation in flight. It is the one
+// transition the two entry points share, so a repeat never writes a second
+// revision and a settled operation never takes one.
+func (c *drainCoordinator) applyYieldLocked() (contract.DrainStatus, error) {
+	if c.rec.Yield {
+		return c.statusLocked(), nil
+	}
+	next := c.nextRecordLocked(c.rec.Phase)
+	next.Yield = true
+	if err := c.commitLocked(c.rec.Revision, next, nil); err != nil {
 		return c.statusLocked(), err
 	}
 	return c.statusLocked(), nil

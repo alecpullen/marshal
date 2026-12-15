@@ -221,9 +221,13 @@ func (m Model) floorDetailStatus(id string) *contract.FactoryItemStatus {
 	return &status
 }
 
-// panelFloorDetail draws the right panel: the selected item as the Studio's
-// item modal draws it (D5), or the panel's own state before a read lands.
+// panelFloorDetail draws the right panel: the factory's health while h has it
+// open, else the selected item as the Studio's item modal draws it (D5), or the
+// panel's own state before a read lands.
 func (m Model) panelFloorDetail(outer, h int) string {
+	if m.healthOpen {
+		return m.panelFloorHealth(outer, h)
+	}
 	focused := m.focus == focusRight
 	f := m.state.Factory
 	switch {

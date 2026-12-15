@@ -37,6 +37,7 @@ const (
 	drainStartPath     = "/api/daemon/drain/start"
 	drainWithdrawPath  = "/api/daemon/drain/withdraw"
 	drainSupersedePath = "/api/daemon/drain/supersede"
+	drainYieldPath     = "/api/daemon/drain/yield"
 
 	// mcpPath is the bridge's MCP endpoint. It authenticates per client with
 	// that client's own credential rather than with the daemon's identity, so
@@ -1064,10 +1065,21 @@ type drainAnswer struct {
 // was not staged. A refusal is a *DrainRefusal, and a daemon without the routes
 // is ErrDrainUnsupported; neither is a reason to restart the hard way.
 func (c *Client) StartDrain(ctx context.Context, instanceID, targetID string, observedRevision uint64) (DrainStatus, error) {
+	return c.StartWithYield(ctx, instanceID, targetID, observedRevision, false)
+}
+
+// StartWithYield is StartDrain plus the operator's request that the new
+// operation yield running Factory worker turns at a safe point (R5).
+//
+// The yield is the operator's explicit request and never the default; it is
+// recorded on the operation, so a daemon that restarts mid-drain still knows it
+// was asked, and only withdrawing the drain takes it back.
+func (c *Client) StartWithYield(ctx context.Context, instanceID, targetID string, observedRevision uint64, yield bool) (DrainStatus, error) {
 	return c.drain(ctx, drainStartPath, instanceID, observedRevision, struct {
 		InstanceID string `json:"instanceId"`
 		TargetID   string `json:"targetId"`
-	}{InstanceID: instanceID, TargetID: targetID})
+		Yield      bool   `json:"yield,omitempty"`
+	}{InstanceID: instanceID, TargetID: targetID, Yield: yield})
 }
 
 // WithdrawDrain withdraws drainID and answers the operation the daemon holds.
@@ -1094,6 +1106,20 @@ func (c *Client) SupersedeDrain(ctx context.Context, instanceID, drainID, target
 		DrainID    string `json:"drainId"`
 		TargetID   string `json:"targetId"`
 	}{InstanceID: instanceID, DrainID: drainID, TargetID: targetID})
+}
+
+// SetDrainYield asks the waiting operation drainID to yield running Factory
+// worker turns at a safe point (R5), and answers the operation the daemon holds.
+//
+// It names the one operation, never "whatever is in flight", and it is
+// idempotent: a repeat reports the operation without writing another revision.
+// There is no argument that clears a yield — withdrawing the drain is the way
+// back — because the request exists to shorten a wait that has already started.
+func (c *Client) SetDrainYield(ctx context.Context, instanceID, drainID string) (DrainStatus, error) {
+	return c.drain(ctx, drainYieldPath, instanceID, 0, struct {
+		InstanceID string `json:"instanceId"`
+		DrainID    string `json:"drainId"`
+	}{InstanceID: instanceID, DrainID: drainID})
 }
 
 // drain issues one drain mutation. observed is carried as If-Match when it is

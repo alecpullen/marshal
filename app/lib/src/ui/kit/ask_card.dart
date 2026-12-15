@@ -17,7 +17,13 @@ enum AskKind {
   network('Network', Glyphs.globe, blocking: true),
   review('Review draft', Glyphs.text_bubble, blocking: false),
   intake('Intake', Glyphs.tray_arrow_down, blocking: false),
-  pull('Pull request', Glyphs.arrow_merge, blocking: false);
+  pull('Pull request', Glyphs.arrow_merge, blocking: false),
+
+  /// An agent stopped at its own budget, and a person may let it continue
+  /// (agent control, decision 4). It does not block work the way a question
+  /// does: the work is already stopped, and nothing is waiting on the answer
+  /// except the agent's next turn.
+  budgetPaused('Budget', Glyphs.exclamationmark_triangle, blocking: false);
 
   const AskKind(this.word, this.icon, {required this.blocking});
 

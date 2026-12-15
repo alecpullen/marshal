@@ -49,6 +49,28 @@ func (r *Registry) Turn(ctx context.Context, id string) (TurnState, error) {
 	return out, nil
 }
 
+// Hold pauses (on) or resumes (off) a session's agent before its next tool or
+// model call (session/hold). It reports the state the agent recorded.
+//
+// A held turn is between calls, which is what makes it safe to end there: the
+// bridge's restart yield holds a worker turn, waits for session/turn to report
+// it held, and only then cancels it (fast restart 5, R5 decision 3).
+func (r *Registry) Hold(ctx context.Context, id string, on bool) (bool, error) {
+	raw, err := r.call(ctx, id, "session/hold", "hold", map[string]any{"on": on})
+	if err != nil {
+		return false, err
+	}
+	var out struct {
+		Held bool `json:"held"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return false, fmt.Errorf("bridge: decode session/hold result: %w", err)
+		}
+	}
+	return out.Held, nil
+}
+
 // restoreWindow bounds how long a runtime restore parks the asks its agent
 // re-sends. A restore that never completes must not park them forever; it is a
 // var so a test can shrink it.

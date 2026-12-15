@@ -700,6 +700,11 @@ type DrainStatus struct {
 	// away from, newest last: one restart that installed three fixes can say
 	// what it replaced.
 	SupersededFrom []string `json:"supersededFrom,omitempty"`
+	// Yield is whether the operator asked this operation to yield running
+	// Factory worker turns at a safe point rather than wait for them (R5). It is
+	// never set on its own, and once set it stays set: withdrawing the operation
+	// is the way to take it back.
+	Yield bool `json:"yield,omitempty"`
 }
 
 // DrainBlockerHeld is the work that held a drain longest: what kind of hold it

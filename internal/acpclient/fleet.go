@@ -47,8 +47,13 @@ type FactoryState struct {
 	Statuses map[string]contract.FactoryItemStatus // by item ID
 	Health   *contract.FactoryHealth               // nil until read, or when the bridge does not say
 	Queue    *contract.FactoryQueueStatus          // nil until read
-	Loaded   bool                                  // a summary read has landed
-	Err      string                                // why the last read failed; "" when it did not
+	// Timelines is each item's journalled spans by item ID, read only while the
+	// Timeline view is shown (Floor D5, D6): the item's own journal over the
+	// window its row's track draws. An item with no entry has not been read
+	// yet, and its row is drawn empty rather than added late.
+	Timelines map[string]contract.FactoryTimeline
+	Loaded    bool   // a summary read has landed
+	Err       string // why the last read failed; "" when it did not
 	// Absent is this host having no factory at all: an older daemon, or a route
 	// that answers 404. It is not an error — the host simply has none — so a
 	// screen says so instead of drawing a failure.
@@ -160,6 +165,15 @@ type Fleet interface {
 	//
 	// Routes: none.
 	ShowFloor(shown bool)
+
+	// ShowTimeline says whether the Floor's Timeline view is on screen, so each
+	// item's spans are read only while somebody is looking at them, and read
+	// again when somebody starts (Floor D5, D6). It reads nothing itself: the
+	// next factory poll does, and State's Factory.Timelines carries what that
+	// read answered.
+	//
+	// Routes: GET /api/factory/items/{id}/timeline.
+	ShowTimeline(shown bool)
 }
 
 // FactoryItemView is one factory item as GET /api/factory/items/{id} answers
@@ -232,4 +246,5 @@ var FleetRoutes = []FleetRoute{
 	{Name: "FactoryItem", Routes: []string{"GET /api/factory/items/{id}"}},
 	{Name: "FactoryCommand", Routes: []string{"POST /api/factory/items/{id}/commands"}},
 	{Name: "ShowFloor"},
+	{Name: "ShowTimeline", Routes: []string{"GET /api/factory/items/{id}/timeline"}},
 }

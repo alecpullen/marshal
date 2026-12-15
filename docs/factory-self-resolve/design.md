@@ -92,5 +92,6 @@ The *left for a person* list is carried on the item, written into the pull reque
 3. [Complete and merge finishes the run](plans/2026-12-15-03-finish-on-merge-plan.md): D3.
 4. [Workers ask only what a person must decide](plans/2026-12-15-04-worker-questions-plan.md): D4.
 5. [Approved inputs are reachable](plans/2026-12-15-05-reachable-inputs-plan.md): D5.
+6. [A worker never waits on the factory's own steps](plans/2026-12-15-06-factory-steps-plan.md): D4. Pushing, CI and review are the factory's steps after a worker completes, and a retry's reason reaches the worker.
 
-The plans are independent of one another.
+The plans are independent of one another. Plan 6 does not run alongside plan 4, because both change the implementer prompt's rules.

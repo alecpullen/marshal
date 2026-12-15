@@ -905,6 +905,74 @@ void main() {
     },
   );
 
+  test('a timeline is read with an encoded id and a UTC since', () async {
+    fake.reply(
+      'GET',
+      '/api/factory/items/item%2Fone%20two/timeline',
+      const FakeReply(
+        200,
+        body:
+            '{"itemId":"item/one two",'
+            '"since":"2026-11-17T09:00:00Z",'
+            '"until":"2026-11-17T10:00:00Z",'
+            '"spans":[{"kind":"working",'
+            '"start":"2026-11-17T09:15:00Z",'
+            '"end":"2026-11-17T09:45:00Z","effectId":"effect-1"}],'
+            '"totals":{"working":1800}}',
+      ),
+    );
+
+    final timeline = await client.factoryTimeline(
+      'item/one two',
+      since: DateTime.parse('2026-11-17T11:00:00+02:00'),
+    );
+
+    expect(timeline.itemID, 'item/one two');
+    expect(timeline.spans.single.effectID, 'effect-1');
+    expect(timeline.totals, {'working': 1800});
+    expect(fake.requests.single.method, 'GET');
+    expect(
+      fake.requests.single.uri,
+      '/api/factory/items/item%2Fone%20two/timeline'
+      '?since=2026-11-17T09%3A00%3A00.000Z',
+    );
+  });
+
+  test('a host without the route gives an empty timeline', () async {
+    // The fake's unmatched-route 404 is what an older daemon's router sends:
+    // it does not carry the timeline route's unknown-item error.
+    final timeline = await client.factoryTimeline(
+      'item-1',
+      since: DateTime.utc(2026, 11, 17, 9),
+    );
+
+    expect(timeline.itemID, 'item-1');
+    expect(timeline.spans, isEmpty);
+    expect(timeline.totals, isEmpty);
+    expect(timeline.since, isEmpty);
+    expect(timeline.until, isEmpty);
+
+    // The same status with the route's own item error is a real missing item,
+    // not an older daemon, and follows factoryItem's ordinary failure path.
+    fake.reply(
+      'GET',
+      '/api/factory/items/item-1/timeline',
+      const FakeReply(404, body: '{"error":"unknown factory item"}'),
+    );
+    await expectLater(
+      client.factoryTimeline('item-1'),
+      throwsA(
+        isA<BridgeFailure>()
+            .having((failure) => failure.status, 'status', 404)
+            .having(
+              (failure) => failure.message,
+              'message',
+              'unknown factory item',
+            ),
+      ),
+    );
+  });
+
   // The capture-bound handoff route: a review posts the draft the person
   // approved, and the bridge rewrites its plan and specification from the
   // frozen snapshot. Pinning the path, the method and the decoded answer here

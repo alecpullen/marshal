@@ -3054,6 +3054,75 @@ class CredentialInput {
   }
 }
 
+/// ForgeProbe is what a probe of a repository's forge instance recorded, in the
+/// instance's own terms: the product it reports itself as (gitea or forgejo), its
+/// version, and which of the factory's operations its API offers (design F7).
+/// Notice says what a person should change when the declaration and the instance
+/// disagree. It is written by the bridge and read-only on the wire: a repository
+/// registers a forge, never a probe result.
+class ForgeProbe {
+  const ForgeProbe({
+    this.product,
+    this.version,
+    this.operations,
+    this.source,
+    this.notice,
+    this.probedAt,
+  });
+
+  final String? product;
+  final String? version;
+  /// Operations names the factory operations the instance's API offers, in
+  /// the factory's own words, so a refusal can repeat them.
+  final List<String>? operations;
+  /// Source says how the answer was reached: "description" when the instance's
+  /// published API description decided it, "endpoints" when it serves none and
+  /// the read-only endpoints answered instead.
+  final String? source;
+  /// Notice is what a person should change, such as declaring the kind the
+  /// instance actually reports. Empty when the declaration agrees.
+  final String? notice;
+  /// ProbedAt is when the answer was read.
+  final String? probedAt;
+
+  factory ForgeProbe.fromJson(Map<String, dynamic> json) {
+    return ForgeProbe(
+      product: json['product'] as String?,
+      version: json['version'] as String?,
+      operations: _listOrNull(
+        json['operations'],
+        (value) => value as String,
+      ),
+      source: json['source'] as String?,
+      notice: json['notice'] as String?,
+      probedAt: json['probedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (product != null) {
+      json['product'] = product;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    if (operations != null) {
+      json['operations'] = operations!;
+    }
+    if (source != null) {
+      json['source'] = source;
+    }
+    if (notice != null) {
+      json['notice'] = notice;
+    }
+    if (probedAt != null) {
+      json['probedAt'] = probedAt;
+    }
+    return json;
+  }
+}
+
 /// Repo is one registered repository: GET /api/repos' row and POST /api/repos'
 /// body (web/bridge/workspace.go).
 class Repo {
@@ -3069,6 +3138,7 @@ class Repo {
     this.watchLabel,
     this.lastPolled,
     this.lastPollErr,
+    this.probe,
   });
 
   final String id;
@@ -3077,7 +3147,9 @@ class Repo {
   final String? credRef;
   final String ownerID;
   /// Forge names the hosting provider's API family: github, gitea or
-  /// forgejo. Forgejo shares the Gitea implementation's /api/v1 shape.
+  /// forgejo. Gitea and Forgejo share one implementation of the API they
+  /// have in common and each is its own kind, because the instances
+  /// diverge (design F6).
   final String? forge;
   /// APIBase overrides the API root for a self-hosted instance.
   final String? apiBase;
@@ -3088,6 +3160,10 @@ class Repo {
   /// LastPolled and LastPollErr are what the poller last did.
   final String? lastPolled;
   final String? lastPollErr;
+  /// Probe is what the last probe of the instance recorded: the product it
+  /// reports, its version and which operations its API offers (design F7).
+  /// It is read-only on the wire.
+  final ForgeProbe? probe;
 
   factory Repo.fromJson(Map<String, dynamic> json) {
     return Repo(
@@ -3102,6 +3178,10 @@ class Repo {
       watchLabel: json['watchLabel'] as String?,
       lastPolled: json['lastPolled'] as String?,
       lastPollErr: json['lastPollErr'] as String?,
+      probe: _objectOrNull(
+        json['probe'],
+        ForgeProbe.fromJson,
+      ),
     );
   }
 
@@ -3133,6 +3213,9 @@ class Repo {
     }
     if (lastPollErr != null) {
       json['lastPollErr'] = lastPollErr;
+    }
+    if (probe != null) {
+      json['probe'] = probe!.toJson();
     }
     return json;
   }
@@ -12529,8 +12612,10 @@ class FactoryWorkerAsk {
     required this.agentID,
     this.role,
     required this.kind,
+    this.sessionID,
     required this.requestID,
     this.text,
+    this.questions,
     required this.since,
     this.rawEnums = const {},
   });
@@ -12541,10 +12626,18 @@ class FactoryWorkerAsk {
   final String? role;
   /// Kind is "approval" or "question".
   final PendingKind kind;
+  /// SessionID is the session that issued the request. An answer must name it:
+  /// a tool call's or a question's id is unique only within its session, so an
+  /// answer sent by id alone can reach another agent's request.
+  final String? sessionID;
   /// RequestID is the toolCallId or questionId the answer is posted to.
   final String requestID;
   /// Text is what is being asked, in the agent's own words, clipped to a line.
   final String? text;
+  /// Questions is what a question request asks, in the agent's order, so a
+  /// card offers the options the agent framed rather than a free-text box for
+  /// a choice it already named. Empty for an approval.
+  final List<FactoryWorkerAskQuestion>? questions;
   /// Since is when the bridge first saw the request parked, or zero when it
   /// did not see it arrive.
   final String since;
@@ -12564,8 +12657,13 @@ class FactoryWorkerAsk {
       agentID: json['agentId'] as String,
       role: json['role'] as String?,
       kind: kind,
+      sessionID: json['sessionId'] as String?,
       requestID: json['requestId'] as String,
       text: json['text'] as String?,
+      questions: _listOrNull(
+        json['questions'],
+        (value) => _object(value, FactoryWorkerAskQuestion.fromJson),
+      ),
       since: json['since'] as String,
       rawEnums: rawEnums,
     );
@@ -12578,11 +12676,96 @@ class FactoryWorkerAsk {
       json['role'] = role;
     }
     json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
     json['requestId'] = requestID;
     if (text != null) {
       json['text'] = text;
     }
+    if (questions != null) {
+      json['questions'] = [
+        for (final value in questions!) value.toJson(),
+      ];
+    }
     json['since'] = since;
+    return json;
+  }
+}
+
+/// FactoryWorkerAskQuestion is one question of a worker's parked question
+/// request, as the agent asked it.
+class FactoryWorkerAskQuestion {
+  const FactoryWorkerAskQuestion({
+    required this.text,
+    this.options,
+    this.multi,
+  });
+
+  /// Text is what is asked.
+  final String text;
+  /// Options are the answers offered, in the agent's order. Empty for a
+  /// question asked in the agent's own words.
+  final List<FactoryWorkerAskOption>? options;
+  /// Multi is true when the answer may name several options.
+  final bool? multi;
+
+  factory FactoryWorkerAskQuestion.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerAskQuestion(
+      text: json['text'] as String,
+      options: _listOrNull(
+        json['options'],
+        (value) => _object(value, FactoryWorkerAskOption.fromJson),
+      ),
+      multi: json['multi'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['text'] = text;
+    if (options != null) {
+      json['options'] = [
+        for (final value in options!) value.toJson(),
+      ];
+    }
+    if (multi != null) {
+      json['multi'] = multi;
+    }
+    return json;
+  }
+}
+
+/// FactoryWorkerAskOption is one answer a question offers.
+class FactoryWorkerAskOption {
+  const FactoryWorkerAskOption({
+    required this.label,
+    required this.value,
+    this.description,
+  });
+
+  /// Label is what a person reads.
+  final String label;
+  /// Value is what the agent reads, and the label when the agent named none.
+  final String value;
+  /// Description is what choosing it means, as the agent wrote it.
+  final String? description;
+
+  factory FactoryWorkerAskOption.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerAskOption(
+      label: json['label'] as String,
+      value: json['value'] as String,
+      description: json['description'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    json['value'] = value;
+    if (description != null) {
+      json['description'] = description;
+    }
     return json;
   }
 }
@@ -13471,6 +13654,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.asks,
     this.actions,
   });
 
@@ -13522,6 +13706,15 @@ class FactoryItemStatus {
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// Asks are the requests the item's worker agents are parked on when
+  /// WaitingOn is person and the item holds no decision of its own, else
+  /// empty: what each asks, which worker asks it, and the session and id an
+  /// answer names. More than one is possible — an implementer and a reviewer
+  /// can both be live on an item — so the page draws a card for each. They are
+  /// read from the fleet when the status is derived and never journalled, so a
+  /// card answers where the agent's own request is answered and leaves when
+  /// the next status read no longer carries it.
+  final List<FactoryWorkerAsk?>? asks;
   /// Actions is the command kinds this item admits now, in a fixed order
   /// (factory-manager design D4). It is derived by probing each kind against
   /// the same rules the controller refuses by, so an action offered here is
@@ -13555,6 +13748,10 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      asks: _listOrNull(
+        json['asks'],
+        (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
+      ),
       actions: _listOrNull(
         json['actions'],
         (value) => value as String,
@@ -13597,6 +13794,11 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (asks != null) {
+      json['asks'] = [
+        for (final value in asks!) value?.toJson(),
+      ];
+    }
     if (actions != null) {
       json['actions'] = actions!;
     }

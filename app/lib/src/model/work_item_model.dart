@@ -197,12 +197,23 @@ bool waitsOnPerson(String? waiting) => (waiting ?? '').trim() == 'person';
 
 /// Whether [item] belongs in [filter]. An unknown filter falls back to the
 /// current list rather than emptying it.
-bool matches(FactoryItem item, ItemFilter filter) => switch (filter) {
+///
+/// [status] is the bridge's derived status when the caller holds one: a
+/// worker parked on a request for the person is a person wait with no decision
+/// of the item's own, so it is only visible there. Give [matches] the same
+/// status [statusOfItem] is given, or the two disagree about an item whose
+/// worker is waiting (factory reliability finding 7).
+bool matches(
+  FactoryItem item,
+  ItemFilter filter, {
+  FactoryItemStatus? status,
+}) => switch (filter) {
   ItemFilter.needsYou =>
     !waitsForChecksItself(item) &&
         (item.decision != null ||
             item.state == 'draft' ||
-            item.state == 'needs_input'),
+            item.state == 'needs_input' ||
+            (status?.asks?.isNotEmpty ?? false)),
   ItemFilter.ready => item.state == 'ready',
   ItemFilter.history => isHistoricalItem(item),
   ItemFilter.current => !isHistoricalItem(item),
@@ -210,13 +221,23 @@ bool matches(FactoryItem item, ItemFilter filter) => switch (filter) {
 
 /// The items in [filter], needs-you first, then ready, then newest, with the
 /// id breaking a tie (web/ui/src/lib/studio/model.ts's `filterFactoryItems`).
-List<FactoryItem> filterItems(List<FactoryItem> items, ItemFilter filter) {
+///
+/// [statusOf] is how the caller reads an item's derived status; without one
+/// an item whose worker is parked reads as [matches] reads it with no status.
+List<FactoryItem> filterItems(
+  List<FactoryItem> items,
+  ItemFilter filter, {
+  FactoryItemStatus? Function(FactoryItem item)? statusOf,
+}) {
   final kept = [
     for (final item in items)
-      if (matches(item, filter)) item,
+      if (matches(item, filter, status: statusOf?.call(item))) item,
   ];
   kept.sort((a, b) {
-    final byRank = _rank(a).compareTo(_rank(b));
+    final byRank = _rank(
+      a,
+      status: statusOf?.call(a),
+    ).compareTo(_rank(b, status: statusOf?.call(b)));
     if (byRank != 0) return byRank;
     final byTime = lastActiveOfItem(b).compareTo(lastActiveOfItem(a));
     return byTime != 0 ? byTime : a.id.compareTo(b.id);
@@ -224,8 +245,8 @@ List<FactoryItem> filterItems(List<FactoryItem> items, ItemFilter filter) {
   return List.unmodifiable(kept);
 }
 
-int _rank(FactoryItem item) {
-  if (matches(item, ItemFilter.needsYou)) return 0;
+int _rank(FactoryItem item, {FactoryItemStatus? status}) {
+  if (matches(item, ItemFilter.needsYou, status: status)) return 0;
   return item.state == 'ready' ? 1 : 2;
 }
 
@@ -1650,6 +1671,65 @@ class WorkItemWorker {
   };
 }
 
+/// One request a work item's worker is parked on, as the bridge's derived
+/// status reports it (factory reliability finding 7).
+///
+/// The inbox owns the answer call, and the screens that show it are where a
+/// person answers it; this is the model layer's own read of the request, so a
+/// screen names the worker, the kind, the words and the session without
+/// reaching for the wire type, and the item page and the Floor project the
+/// same fields.
+class WorkItemWorkerAsk {
+  const WorkItemWorkerAsk({
+    required this.request,
+    required this.role,
+    required this.sessionID,
+  });
+
+  /// Reads one reported request, resolving the session an answer must name:
+  /// the bridge's own when it reports one, else the worker's record on
+  /// [item] ([workerSessionOf]).
+  factory WorkItemWorkerAsk.of(FactoryItem item, FactoryWorkerAsk request) =>
+      WorkItemWorkerAsk(
+        request: request,
+        role: request.role ?? '',
+        sessionID: workerSessionOf(item, request),
+      );
+
+  /// The bridge's report itself, which the inbox projects into an answerable
+  /// ask: its kind, words, question options and age are the bridge's own.
+  final FactoryWorkerAsk request;
+
+  /// The worker's role on the item (implementer, reviewer, …), in the bridge's
+  /// words.
+  final String role;
+
+  /// The session an answer names: the request's own, else the worker record's.
+  /// Empty when neither names one, which leaves the request unanswerable here
+  /// rather than answerable by id alone.
+  final String sessionID;
+
+  /// The tool call or question id the answer is posted to. Unique only within
+  /// [sessionID], which is why the session travels with it.
+  String get id => request.requestID;
+
+  /// The agent holding the request.
+  String get agentID => request.agentID;
+
+  /// Whether the worker asked a question rather than for an approval.
+  bool get isQuestion => request.kind == PendingKind.pendingQuestion;
+
+  /// What is being asked, in the agent's own words.
+  String get text => request.text ?? '';
+
+  /// When the bridge first saw the request parked, or null when it did not
+  /// see it arrive (the contract's zero time).
+  DateTime? get parkedSince {
+    final at = DateTime.tryParse(request.since);
+    return at == null || at.year <= 1 ? null : at;
+  }
+}
+
 /// One CI check as a work item's screen draws it (F6 decision 6).
 enum WorkItemCheckState { passed, failed, running, pending }
 
@@ -2322,6 +2402,7 @@ class WorkItemView {
     required this.activity,
     required this.now,
     required this.asks,
+    this.workerAsks = const [],
     required this.proposals,
     this.convergence,
     this.merge,
@@ -2434,6 +2515,14 @@ class WorkItemView {
       now: nowOf(item, status, now ?? DateTime.now()),
       conflict: conflictOfItem(item),
       asks: asksOf(host, item, held: held, status: status),
+      // The requests this item's workers are parked on, as the bridge's
+      // derived status reports them. The page answers one where the item is
+      // shown, so it is not also a row in [asks] (factory reliability
+      // finding 7).
+      workerAsks: [
+        for (final request in status?.asks ?? const <FactoryWorkerAsk?>[])
+          if (request != null) WorkItemWorkerAsk.of(item, request),
+      ],
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       activeMerge: activeMergeOf(item),
@@ -2561,6 +2650,11 @@ class WorkItemView {
 
   /// What it waits on a person for, pinned above its activity.
   final List<Ask> asks;
+
+  /// The requests this item's workers are parked on, as the bridge's derived
+  /// status reports them, in its order. They are drawn where the item is
+  /// shown, not as rows of [asks] (factory reliability finding 7).
+  final List<WorkItemWorkerAsk> workerAsks;
 
   /// The reviewed pull request its merge names, or null when the item holds
   /// no open one. A merge with no identity is drawn disabled rather than

@@ -76,6 +76,7 @@ import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
@@ -167,6 +168,7 @@ import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
+import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
@@ -2258,6 +2260,24 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
     },
   ),
+  // The Floor's Timeline view (floor-attention D8): every item's last twelve
+  // hours on one axis, grouped by programme, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · timeline',
+    ready: () => _floorTimeline(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorTimeline(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · timeline (narrow)',
+    ready: () => _floorTimeline(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorTimeline(state: kind),
+    },
+  ),
   // A worker card's children (factory subagents, D5): the counts line, the rows
   // it discloses, and the line the bridge's own reason replaces it with.
   ScreenCase(
@@ -2508,6 +2528,29 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _workItemScreen(state: kind),
+    },
+  ),
+  // A worker parked on a request for the person (factory reliability finding
+  // 7): the item page draws the request where the item is shown, naming the
+  // worker that waits, so a person told the item needs them has it to answer
+  // there.
+  ScreenCase(
+    name: 'work item · a reviewer waits on a consent',
+    ready: () => _workItemScreen(workerAsk: _reviewerConsent),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, workerAsk: _reviewerConsent),
+    },
+  ),
+  // Two workers parked at once — the implementer asks a question and the
+  // reviewer waits on a consent. Both cards carry the same request id, which is
+  // unique only within a session, so the page proves the keys do not collide.
+  ScreenCase(
+    name: 'work item · two workers wait',
+    ready: () => _workItemScreen(workerAsk: _twoWorkerAsks),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, workerAsk: _twoWorkerAsks),
     },
   ),
   // A draft with the action that ends it (factory-authoring 1 §4.3): the
@@ -4288,6 +4331,7 @@ Widget _workItemScreen({
   bool discardable = false,
   List<DiscardDependent> dependents = const [],
   String? discardedReason,
+  List<WorkerAskView> workerAsk = const [],
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -4321,7 +4365,64 @@ Widget _workItemScreen({
   onAdoptHead: adoptHead ? (_) async {} : null,
   onStopWorker: stopWorker ? () async {} : null,
   onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
+  // The workers parked on a request for the person, as the item page draws
+  // them (factory reliability finding 7).
+  workerAsks: workerAsk,
+  onAnswerWorkerAsk: workerAsk.isEmpty
+      ? null
+      : (ask, action, {reply, answers}) async {},
 );
+
+/// A reviewer parked on the subagent model-cost consent, as the item page draws
+/// it: an approval on the worker's own session (factory reliability finding 7).
+final List<WorkerAskView> _reviewerConsent = [
+  (
+    role: 'reviewer',
+    ask: model.Ask(
+      host: 'local',
+      id: 'tc-9',
+      sessionId: 'sess-rev',
+      kind: model.AskKind.approval,
+      thread: null,
+      title: 'Subagent will use glm-5.3-flash. Approve?',
+      body: '',
+      actions: const [
+        model.AskAction('Approve once', primary: true),
+        model.AskAction('Deny'),
+      ],
+      since: shellNow.subtract(const Duration(minutes: 20)),
+      source: AskSource.fleet,
+      scope: AskScope.everyone,
+    ),
+  ),
+];
+
+/// Two workers parked at once, each on the same per-session counter id: the
+/// implementer asks a question and the reviewer waits on a consent. The id is
+/// deliberately shared, because a tool call's id is unique only within its
+/// session (factory reliability finding 7).
+final List<WorkerAskView> _twoWorkerAsks = [
+  _reviewerConsent.single,
+  (
+    role: 'implementer',
+    ask: model.Ask(
+      host: 'local',
+      id: 'tc-9',
+      sessionId: 'sess-impl',
+      kind: model.AskKind.question,
+      thread: null,
+      title: 'Which branch?',
+      body: '',
+      actions: const [
+        model.AskAction('Reply', kind: model.AskActionKind.reply),
+      ],
+      questions: const [model.AskQuestion(text: 'Which branch?')],
+      since: shellNow.subtract(const Duration(minutes: 8)),
+      source: AskSource.fleet,
+      scope: AskScope.everyone,
+    ),
+  ),
+];
 
 /// What the bridge derived about [_workItem], as a card reads it
 /// (factory-legibility D1): its cause, the step it continues into, and whether
@@ -6231,6 +6332,182 @@ Widget _floorWith(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
 );
+
+/// The Floor's Timeline view on the morning of 12 December (floor-attention
+/// D8): the span the factory lost overnight, a person who has not answered, an
+/// item working now and one queued behind it — in one programme and one item
+/// standing alone, so both a programme heading and *Other work items* are
+/// drawn, with the axis above them.
+///
+/// The shapes are the real morning's: a lost span several hours long, and a
+/// person span still open at the right edge.
+Widget _floorTimeline({StateKind? state}) {
+  final now = DateTime.utc(2026, 12, 12, 11, 30);
+  final programme = contract.FactorySubmissionRef.fromJson({
+    'id': 'sub-intake',
+    'title': 'Intake labels',
+    'position': 1,
+    'size': 3,
+  });
+  final items = [
+    factoryItem(
+      id: 'fa-lost',
+      title: 'Restack the config loader',
+      state: 'needs_input',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+      submission: programme,
+      updatedAt: now,
+    ),
+    factoryItem(
+      id: 'fa-person',
+      title: 'Answer the reviewer about the retry',
+      state: 'needs_input',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+      submission: programme,
+      updatedAt: now,
+    ),
+    factoryItem(
+      id: 'fa-work',
+      title: 'Draw the attention list',
+      state: 'implementing',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+      submission: programme,
+      workers: [
+        factoryWorker(
+          agentId: 'ag-work',
+          sessionId: 'sess-work',
+          role: 'implementer',
+        ),
+      ],
+      updatedAt: now,
+    ),
+    factoryItem(
+      id: 'fa-alone',
+      title: 'Tidy the build scripts',
+      state: 'queued',
+      project: '/home/u/widgets',
+      repo: 'acme/widgets',
+      updatedAt: now,
+    ),
+  ];
+  final model = buildFloorModel(
+    items: [for (final item in items) (host: 'studio-box', item: item)],
+    independentAgents: const [],
+    hosts: const [],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    now: now,
+  );
+  contract.FactoryTimeline timeline(
+    String id,
+    List<Map<String, Object?>> spans,
+    Map<String, int> totals,
+  ) => contract.FactoryTimeline.fromJson({
+    'itemId': id,
+    'since': '2026-12-11T23:30:00Z',
+    'until': '2026-12-12T11:30:00Z',
+    'spans': spans,
+    'totals': totals,
+  });
+  const open = '0001-01-01T00:00:00Z';
+  final timelines = <String, contract.FactoryTimeline>{
+    'fa-lost': timeline(
+      'fa-lost',
+      [
+        {
+          'kind': 'lost',
+          'start': '2026-12-11T23:35:00Z',
+          'end': '2026-12-12T08:55:00Z',
+        },
+        {
+          'kind': 'working',
+          'start': '2026-12-12T08:55:00Z',
+          'end': '2026-12-12T09:20:00Z',
+        },
+        {
+          'kind': 'checks',
+          'start': '2026-12-12T09:20:00Z',
+          'end': '2026-12-12T10:05:00Z',
+        },
+        {'kind': 'lost', 'start': '2026-12-12T10:05:00Z', 'end': open},
+      ],
+      {'lost': 33600, 'working': 1500, 'checks': 2700},
+    ),
+    'fa-person': timeline(
+      'fa-person',
+      [
+        {
+          'kind': 'reviewing',
+          'start': '2026-12-12T01:00:00Z',
+          'end': '2026-12-12T02:10:00Z',
+        },
+        {'kind': 'person', 'start': '2026-12-12T02:10:00Z', 'end': open},
+      ],
+      {'reviewing': 4200, 'person': 33600},
+    ),
+    'fa-work': timeline(
+      'fa-work',
+      [
+        {
+          'kind': 'queued',
+          'start': '2026-12-11T23:30:00Z',
+          'end': '2026-12-12T10:40:00Z',
+        },
+        {'kind': 'working', 'start': '2026-12-12T10:40:00Z', 'end': open},
+      ],
+      {'queued': 40200, 'working': 3000},
+    ),
+    'fa-alone': timeline(
+      'fa-alone',
+      [
+        {'kind': 'queued', 'start': '2026-12-12T09:00:00Z', 'end': open},
+      ],
+      {'queued': 9000},
+    ),
+  };
+  return FloorScreen(
+    model: model,
+    now: now,
+    showTimeline: true,
+    groups: floorListGroups(
+      model.allOrders,
+      const {},
+      FloorGrouping.waitingOn,
+      now,
+    ),
+    timelineGroups: floorTimelineRows(
+      model.allOrders,
+      (_, id) => timelines[id],
+      FloorRange.twelveHours,
+      now,
+      (_, _) {},
+    ),
+    timelineRange: FloorRange.twelveHours,
+    timelineState: state,
+    // Only a failure says why it failed: the empty case says there is nothing
+    // to trace, in its own words, rather than a route error.
+    timelineDetail: switch (state) {
+      null || StateKind.loading || StateKind.empty => null,
+      _ =>
+        'The item timelines could not be read: the bridge said no such route.',
+    },
+    timelineStaleAge: '4m',
+    onTimelineRange: (_) {},
+    onRetryTimeline: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+    onPinned: (_) {},
+    onCloseOrder: () {},
+    onRetry: () {},
+  );
+}
 
 /// The children an implementer reports, as its card lists them: a failed child
 /// first, one that finished and was merged, and two still running with the

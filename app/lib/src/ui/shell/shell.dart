@@ -11,6 +11,7 @@ import '../../model/drafts_model.dart';
 import '../../model/factory_store.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
+import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/marshal_access_model.dart';
 import '../../model/marshal_model.dart';
@@ -1225,6 +1226,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   late bool _floorPinned =
       widget.readPreference?.call(floorPinnedPreference) == 'true';
 
+  /// The window the Floor's Timeline view draws (floor-attention D8), read
+  /// from and kept in the preference store so a reload opens on the same one.
+  late FloorRange _floorRange = floorRangeOf(
+    widget.readPreference?.call(floorRangePreference),
+  );
+
+  /// The view the Floor is showing, as the screen last reported it. Only the
+  /// Timeline reads every shown item's timeline (D8), so the reads follow this
+  /// rather than running on every poll for every row.
+  FloorView _floorView = FloorView.list;
+
   /// The host scope the shell's switcher names, or null for every host: what
   /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
   /// because the readers live here, and a scope narrowed to one daemon must
@@ -1874,6 +1886,98 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _writeAddress(next, replace: true);
   }
 
+  /// Reads every shown item's timeline for the Floor's Timeline view (D8),
+  /// grouped by host so each host's store reads its own.
+  ///
+  /// It runs only while that view is the one on screen: the list and the queue
+  /// never ask for every item's timeline, and a store poll then refreshes only
+  /// what is still shown.
+  Future<void> _readFloorTimelines(FloorModel model, DateTime now) async {
+    final factory = widget.factory;
+    if (factory == null || _floorView != FloorView.timeline) return;
+    final since = floorRangeSince(_floorRange, now);
+    // Every row the axis can draw, whatever the model's own set reaches back
+    // to: a merge older than the range is off the axis and is not read — plus
+    // every owned item, which the health line's twelve-hour sum is gated on
+    // (D9) and which includes a merge earlier today that no 12 h axis draws.
+    final byHost = <String, List<String>>{};
+    for (final order in floorTimelineReads(
+      model.timelineOrders,
+      model.allOrders,
+      _floorRange,
+      now,
+    )) {
+      byHost.putIfAbsent(order.host, () => []).add(order.item.id);
+    }
+    // Clear first: a host the new range leaves with no rows must stop polling
+    // the selection the old range installed, rather than refresh it for the
+    // rest of the session.
+    factory.hideAllTimelines();
+    for (final entry in byHost.entries) {
+      await factory.readTimelines(entry.key, entry.value, since);
+    }
+  }
+
+  /// Stops the Timeline view's reads when the person leaves it. Each host's
+  /// cached timelines stay, so returning to the view draws at once.
+  ///
+  /// Every selection is dropped, not just the shown hosts' ones: a host can
+  /// hold a selection the current range no longer draws, and leaving the view
+  /// is the moment nothing shows it any more.
+  void _hideFloorTimelines() {
+    widget.factory?.hideAllTimelines();
+  }
+
+  /// What the Timeline view says about its own read (D8, §7): loading before
+  /// the first answer, empty when there is nothing to trace, stale when a
+  /// refresh failed over an older answer, unavailable when the host serves no
+  /// timeline route at all, and error when the first read failed.
+  StateKind? _floorTimelineState(FloorModel model, DateTime now) {
+    final factory = widget.factory;
+    final orders = floorTimelineOrders(model.timelineOrders, _floorRange, now);
+    if (factory == null || orders.isEmpty) return null;
+    var read = 0;
+    var failed = 0;
+    var stale = 0;
+    var unavailable = 0;
+    for (final order in orders) {
+      final id = order.item.id;
+      final timeline = factory.timelineOf(order.host, id);
+      if (timeline != null) {
+        read++;
+        // A bridge without the route answers no window at all.
+        if (timeline.until.trim().isEmpty) unavailable++;
+      }
+      if (factory.timelineFailure(order.host, id) != null) {
+        failed++;
+        if (timeline != null) stale++;
+      }
+    }
+    if (read == 0) {
+      if (failed > 0) return StateKind.error;
+      return _floorView == FloorView.timeline ? StateKind.loading : null;
+    }
+    if (unavailable == orders.length) return StateKind.unavailable;
+    if (stale > 0) return StateKind.stale;
+    return null;
+  }
+
+  /// The Timeline view's words: the first read that failed, in the bridge's
+  /// own words, or null when nothing failed.
+  String? _floorTimelineDetail(FloorModel model, DateTime now) {
+    final factory = widget.factory;
+    if (factory == null) return null;
+    for (final order in floorTimelineOrders(
+      model.timelineOrders,
+      _floorRange,
+      now,
+    )) {
+      final why = factory.timelineFailure(order.host, order.item.id);
+      if (why != null) return 'The item timeline could not be read: $why';
+    }
+    return null;
+  }
+
   /// What the Floor says about an item a link named that its host does not hold,
   /// or null when the link named one it does, or named none at all
   /// (floor-attention D10).
@@ -2254,6 +2358,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           now: widget.store.now,
           density: widget.density,
           onRetry: () => unawaited(factory.refresh(thread.host)),
+          // A worker's request is answered here as it is in Needs you: the
+          // inbox owns the ask, and the item's status is asked for again once
+          // an answer lands, so the card leaves when the bridge says so.
+          inbox: widget.inbox,
+          onWorkerAsked: () => unawaited(factory.refresh(thread.host)),
           // A need, and a merge that waits for one, open another item's
           // thread: the item's screen is where a person decides about it.
           onOpenItem: (id) =>
@@ -3089,6 +3198,23 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             entry.item.id,
           ),
       };
+      // The Timeline view's rows (D8) and the health line's lost time (D9),
+      // both read from the timelines the store already holds. Nothing is
+      // fetched here: the view's own opening is what asks for them.
+      final timelineGroups = floorTimelineRows(
+        floorModel.timelineOrders,
+        (host, id) => widget.factory?.timelineOf(host, id),
+        _floorRange,
+        store.now,
+        _showFloorItem,
+        // The same statuses the list is built from, so a programme's rows are
+        // in the same oldest-wait-first order as the list beside them.
+        statuses: statuses,
+      );
+      final lostRecent = floorLostInTwelveHours(
+        floorModel.allOrders,
+        (host, id) => widget.factory?.timelineOf(host, id),
+      );
       return FloorScreen(
         model: floorModel,
         now: store.now,
@@ -3113,6 +3239,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           statuses: statuses,
           lanes: queue?.lanes ?? 0,
           held: queue?.held ?? 0,
+          lostRecent: lostRecent ?? Duration.zero,
+          lostRecentKnown: lostRecent != null,
         ),
         onGrouping: (grouping) {
           setState(() => _floorGrouping = grouping);
@@ -3124,6 +3252,28 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             floorFoldedPreference,
             floorFoldedValue(overrides),
           );
+        },
+        // The Timeline view (D8): its rows, its window and its read, which
+        // starts when the view opens and stops when the person leaves it.
+        timelineGroups: timelineGroups,
+        timelineRange: _floorRange,
+        onTimelineRange: (range) {
+          setState(() => _floorRange = range);
+          widget.writePreference?.call(floorRangePreference, range.name);
+          unawaited(_readFloorTimelines(floorModel, store.now));
+        },
+        timelineState: _floorTimelineState(floorModel, store.now),
+        timelineDetail: _floorTimelineDetail(floorModel, store.now),
+        timelineStaleAge: _floorStaleAge(store),
+        onRetryTimeline: () =>
+            unawaited(_readFloorTimelines(floorModel, store.now)),
+        onViewChanged: (view) {
+          _floorView = view;
+          if (view == FloorView.timeline) {
+            unawaited(_readFloorTimelines(floorModel, store.now));
+          } else {
+            _hideFloorTimelines();
+          }
         },
         onRetry: () {
           unawaited(_reread());
@@ -4544,6 +4694,8 @@ class _WorkItemPlace extends StatefulWidget {
     this.onSetEdges,
     this.backlog,
     this.onDiscarded,
+    this.inbox,
+    this.onWorkerAsked,
   });
 
   final model.ThreadRef thread;
@@ -4587,11 +4739,42 @@ class _WorkItemPlace extends StatefulWidget {
 
   final VoidCallback? onRetry;
 
+  /// The inbox, which owns the ask a worker's request is and posts its answer:
+  /// the same card answers here as in Needs you, with the same sending and
+  /// failure states. Null leaves the request unanswerable here rather than
+  /// drawing a control that could only fail.
+  final InboxModel? inbox;
+
+  /// Asks again what the host's items are doing, after a worker's request was
+  /// answered: the card leaves when the bridge stops reporting it, not before.
+  final VoidCallback? onWorkerAsked;
+
   @override
   State<_WorkItemPlace> createState() => _WorkItemPlaceState();
 }
 
 class _WorkItemPlaceState extends State<_WorkItemPlace> {
+  /// The requests this item's workers are parked on, as asks a person answers
+  /// here (factory reliability finding 7).
+  ///
+  /// The work item model already carries them from the bridge's derived
+  /// status, with the role and the session an answer names; the inbox knows how
+  /// to answer one, and refuses a request it cannot name a session for.
+  List<WorkerAskView> _workerAsks(String host, WorkItemView view) {
+    final inbox = widget.inbox;
+    if (inbox == null) return const [];
+    final asks = <WorkerAskView>[];
+    for (final worker in view.workerAsks) {
+      final ask = inbox.workerAskFor(
+        host,
+        worker.request,
+        sessionId: worker.sessionID,
+      );
+      if (ask != null) asks.add((role: worker.role, ask: ask));
+    }
+    return asks;
+  }
+
   /// The bridge's refusal of the last action, in its own words: a conflict is
   /// not an error the person made, and the action stays available.
   String? _error;
@@ -4789,6 +4972,19 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       },
 
       item: view,
+      // A worker's request is answered where the item is shown: the bridge's
+      // status names each parked worker, and the inbox owns the ask (factory
+      // reliability finding 7).
+      workerAsks: _workerAsks(host, view),
+      onAnswerWorkerAsk: widget.inbox == null
+          ? null
+          : (ask, action, {reply, answers}) {
+              unawaited(
+                widget.inbox!
+                    .answer(ask, action, reply: reply, answers: answers)
+                    .whenComplete(() => widget.onWorkerAsked?.call()),
+              );
+            },
       now: widget.now,
       pulls: pulls,
       conflict: _error ?? store.conflictOf(host, item.id),
@@ -5536,12 +5732,7 @@ class _FloorItemHostState extends State<_FloorItemHost> {
     // failure: the Floor shows what the answer did, in the bridge's words.
     // The answer names the worker's own session, from the item's worker
     // record: a request's id is unique only within its session.
-    final sessionId = workerAsk == null
-        ? ''
-        : item.workers
-              .where((w) => w.agentID == workerAsk.agentID)
-              .map((w) => w.sessionID)
-              .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+    final sessionId = workerAsk == null ? '' : workerSessionOf(item, workerAsk);
     if (inbox == null || workerAsk == null || sessionId.isEmpty) {
       return _inspector(context, view, null);
     }
@@ -5586,6 +5777,10 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       scrollToAsk: widget.scrollToAsk,
       showTitle: widget.showTitle,
       itemView: view,
+      // The item's own twelve hours (D7), from the read the store made when
+      // this item opened. Null until it answers, which leaves the section out
+      // rather than drawing an empty track.
+      timeline: _itemTimeline(store, host, item.id),
       models: _models,
       workerAsk: workerAsk,
       workerAskRole: order.workerAsk?.role ?? '',
@@ -5679,6 +5874,34 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       onProposeChange: store == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+    );
+  }
+
+  /// The item's own timeline as the item view draws it (D7): the twelve hours
+  /// the store read when this item opened, or null until that read answers or
+  /// when the bridge serves no timeline route (its window is empty).
+  FloorItemTimeline? _itemTimeline(
+    FactoryStore? store,
+    String host,
+    String id,
+  ) {
+    final timeline = store?.timelineOf(host, id);
+    if (timeline == null) return null;
+    var since = DateTime.tryParse(timeline.since);
+    final until = DateTime.tryParse(timeline.until);
+    if (since == null || until == null) return null;
+    // An incremental refresh keeps the range's first left edge while its right
+    // one moves, so a held timeline's window grows past the twelve hours the
+    // heading names. The track is drawn over the trailing twelve, which is
+    // what the person is being shown, and the chips clip to the same window.
+    const window = Duration(hours: 12);
+    final trailing = until.subtract(window);
+    if (since.isBefore(trailing)) since = trailing;
+    return FloorItemTimeline(
+      since: since,
+      until: until,
+      spans: floorTimelineSpans(timeline, widget.now),
+      totals: floorTimelineTotals(timeline, window: window),
     );
   }
 }

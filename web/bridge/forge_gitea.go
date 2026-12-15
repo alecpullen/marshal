@@ -16,18 +16,25 @@ import (
 	"marshal/web/bridge/contract"
 )
 
-// The Gitea family (Gitea and Forgejo, which forked from it and keeps
-// API compatibility) mirrors GitHub's route shape under an /api/v1
-// prefix. Three things differ, and only three:
+// The Gitea family — Gitea, and Forgejo which forked from it and keeps the
+// API — mirrors GitHub's route shape under an /api/v1 prefix. Three things
+// differ from GitHub, and only three:
 //
 //  1. Base URL       <host>/api/v1        vs https://api.github.com
 //  2. Auth header    "token <pat>"        vs "Bearer <pat>"
 //  3. PR identifier  "index"              vs "number"
 //
 // Everything else — paths, verbs, the fields we read — is shared, which
-// is why one interface serves both without contortion.
+// is why one implementation serves both kinds without contortion. Where the
+// two products have diverged from each other, the small readers in
+// forge_forgejo.go are the Forgejo side of it (design F6).
 type giteaForge struct {
 	client *http.Client
+	// product is the kind this forge was declared as: gitea or forgejo. The
+	// two share this implementation of the API they have in common, so this is
+	// what selects the Forgejo readers for the endpoints that differ, and what
+	// a probe that cannot tell the instance's product falls back to.
+	product string
 	// confirmsConflict is the factory's own checkout answering whether a head
 	// really conflicts with a base. Gitea's mergeable is a boolean that can
 	// read false while the server is still computing it, so a false is only a
@@ -37,7 +44,14 @@ type giteaForge struct {
 }
 
 func newGiteaForge(client *http.Client) Forge {
-	return &giteaForge{client: client}
+	return &giteaForge{client: client, product: ForgeProductGitea}
+}
+
+// newForgejoForge builds the Gitea-family forge for a forgejo repository: the
+// same implementation, with the product it was declared as recorded so a probe
+// that cannot say which it is still leaves the divergence in a sane place.
+func newForgejoForge(client *http.Client) Forge {
+	return &giteaForge{client: client, product: ForgeProductForgejo}
 }
 
 // apiBase returns the API root. Gitea requires an explicit APIBase

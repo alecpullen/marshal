@@ -67,7 +67,9 @@ func DiscoveryForgeFor(repo Repo, client *http.Client) (DiscoveryForge, error) {
 	case "github":
 		return &discoveryGitHubForge{client: client}, nil
 	case "gitea", "forgejo":
-		// Gitea and Forgejo, which forked from it and keeps API compatibility.
+		// Gitea, and Forgejo which forked from it and keeps the API, read the
+		// same way for discovery: every section this probe asks for has the
+		// same shape in both.
 		return &discoveryGiteaForge{client: client}, nil
 	default:
 		return nil, fmt.Errorf("forge %q: %w", repo.Forge, errDiscoveryUnsupported)

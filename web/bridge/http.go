@@ -877,7 +877,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/repos/{id}/issues/{number}/spawn", s.spawnFromIssue)
 	s.mux.HandleFunc("GET /api/disk", s.diskStatus)
 	s.mux.HandleFunc("POST /api/prune", s.pruneDisk)
-	s.mux.HandleFunc("GET /api/audit", s.listAudit)
+	s.mux.HandleFunc("GET /api/audit", s.auditPage)
+	// The security events the Studio's Overview has always shown, newest first
+	// and capped: what the daemon itself decided (a spawn refused, a gate
+	// overridden, a secret replaced). It moved off /api/audit when that route
+	// became the whole log, filtered and paged (who-did-what D4, D5).
+	s.mux.HandleFunc("GET /api/audit/events", s.listAudit)
 	s.mux.HandleFunc("POST /api/workspaces/{name}/ca/rotate", s.rotateWorkspaceCA)
 	s.mux.HandleFunc("POST /api/workspaces/{name}/shell", s.workspaceShellOpen)
 	s.mux.HandleFunc("GET /api/workspaces/{name}/shell/{tid}/events", s.workspaceShellEvents)

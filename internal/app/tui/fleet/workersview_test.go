@@ -138,6 +138,70 @@ func TestTheFleetsOwnSessionsAreListed(t *testing.T) {
 	}
 }
 
+// TestASessionParkedOnAQuestionNeedsYou pins the rest of the Studio's needs-you
+// set (thread_ref.dart's statusOfAgent): a pending request wins over everything,
+// and awaiting-question is a waiting state on its own, because the request's
+// payload may not have reached this client. Such a session is listed with the
+// live workers, counted in the summary's "needs you" and ordered first; and a
+// worker whose agent is parked on a question is never drawn as idle.
+func TestASessionParkedOnAQuestionNeedsYou(t *testing.T) {
+	m := workersScene(t)
+	for i, a := range m.state.Agents {
+		switch a.ID {
+		case "d-earlier":
+			// Awaiting a question whose payload this client has not seen.
+			m.state.Agents[i].Status = contract.AgentAwaitingQuestion
+		case "c-ready":
+			// An idle agent with a request parked on it: the request wins.
+			m.state.Agents[i].Pending = &contract.PendingRequest{
+				Kind: contract.PendingQuestion,
+				ID:   "q1",
+			}
+		}
+	}
+	_, rows := m.workerLines()
+	listed := make(map[string]floorRackSlot, len(rows))
+	for _, row := range rows {
+		listed[row.AgentID] = row
+	}
+	for _, id := range []string{"d-earlier", "c-ready"} {
+		slot, ok := listed[id]
+		if !ok {
+			t.Fatalf("the session parked on a request (%s) is not listed as a worker", id)
+		}
+		if slot.Status != floorNeedsYou {
+			t.Errorf("%s is drawn as status %d, want needs you", id, slot.Status)
+		}
+		if slot.Summary != "Waiting for you" {
+			t.Errorf("%s says %q, want it to say what it waits on", id, slot.Summary)
+		}
+	}
+	// Both are counted, and the section leads with one of them: needs you comes
+	// first in the Studio's rank.
+	if got := floorSummarizeRack(m.rackSlots()).needsYou; got != 3 {
+		t.Errorf("the summary counts %d needing you, want the 3 parked sessions", got)
+	}
+	if first, ok := m.selectedWorker(); !ok || first.Status != floorNeedsYou {
+		t.Errorf("the section leads with %+v, want a session that waits on a person", first)
+	}
+
+	// A worker whose agent is parked on a question is not corrected to idle: the
+	// item's record says it is reviewing, and only an agent that went idle ends
+	// a turn.
+	asking := workersScene(t)
+	for i, a := range asking.state.Agents {
+		if a.ID == "w-reviewer" {
+			asking.state.Agents[i].Status = contract.AgentAwaitingQuestion
+		}
+	}
+	_, rows = asking.workerLines()
+	for _, row := range rows {
+		if row.AgentID == "w-reviewer" && row.Status != floorRunning {
+			t.Errorf("the reviewer parked on a question is drawn as status %d, want it to keep reviewing", row.Status)
+		}
+	}
+}
+
 // TestPOpensTheParkedGroup pins plan 4 task 1: the parked sessions are folded
 // into a count, and p opens them, ordered as the Studio orders them — the
 // workers whose item waits on the person first, then the most recently active.

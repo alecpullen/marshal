@@ -206,7 +206,7 @@ func floorJSONString(raw json.RawMessage) string {
 // person does not need to read twice.
 var floorHTTPStatusPrefix = regexp.MustCompile(`^HTTP \d{3}:?\s*`)
 
-// floorLocalClockLabel is when at happens on the clock of the person reading:
+// floorLocalClockLabel is when it happens on the clock of the person reading:
 // "01:10" on now's own local day, with the date when it is another
 // (provider_words.dart's localClockLabel).
 func floorLocalClockLabel(at, now time.Time) string {

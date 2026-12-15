@@ -130,12 +130,14 @@ func floorRackSlots(host string, orders []floorOrder, agents []contract.AgentSta
 
 	// The fleet's own sessions, which no item holds: a running or waiting one
 	// is a worker of the floor too, and the Studio's rack lists it in the live
-	// group as "Planner" or "Agent" (buildWorkerRack's independentAgents).
+	// group as "Planner" or "Agent" (buildWorkerRack's independentAgents). The
+	// rack keeps the agents statusOfAgent calls running or needs you, and needs
+	// you covers a pending request as well as either awaiting state.
 	for _, agent := range agents {
 		if agent.ID == "" || seenAgentIDs[agent.ID] {
 			continue
 		}
-		if agent.Status != contract.AgentRunning && agent.Status != contract.AgentAwaitingApproval {
+		if agent.Status != contract.AgentRunning && !floorAgentNeedsYou(agent) {
 			continue
 		}
 		seenAgentIDs[agent.ID] = true
@@ -259,7 +261,7 @@ func floorIndependentSlot(host string, agent contract.AgentStatus, now time.Time
 		role = "Planner"
 	}
 	status := floorRunning
-	if agent.Status == contract.AgentAwaitingApproval {
+	if floorAgentNeedsYou(agent) {
 		status = floorNeedsYou
 	}
 	slot := floorRackSlot{
@@ -401,10 +403,22 @@ func floorWorkerIDOf(item contract.FactoryItemSummary) string {
 	return item.Workers[len(item.Workers)-1].AgentID
 }
 
+// floorAgentNeedsYou reports whether the fleet reports the agent parked on a
+// request for a person (thread_ref.dart's statusOfAgent): a pending request wins
+// over everything, and either awaiting state is enough on its own — including
+// awaiting-question, whose payload may not have reached the client yet.
+func floorAgentNeedsYou(a contract.AgentStatus) bool {
+	if a.Pending != nil {
+		return true
+	}
+	return a.Status == contract.AgentAwaitingApproval || a.Status == contract.AgentAwaitingQuestion
+}
+
 // floorAgentBusy reports whether the fleet reports the agent as busy: running a
-// turn, or parked on a request for a person (rack_model.dart's agentIsBusy).
+// turn, or parked on a request for a person (rack_model.dart's agentIsBusy,
+// whose ThreadRef status is statusOfAgent's).
 func floorAgentBusy(a contract.AgentStatus) bool {
-	return a.Status == contract.AgentRunning || a.Status == contract.AgentAwaitingApproval
+	return a.Status == contract.AgentRunning || floorAgentNeedsYou(a)
 }
 
 // floorWorkerSummary is what a worker's slot says beyond its role and item (the
@@ -423,12 +437,12 @@ func floorWorkerSummary(agent *contract.AgentStatus) string {
 	if title := strings.TrimSpace(agent.Title); title != "" {
 		return title
 	}
-	switch agent.Status {
-	case contract.AgentRunning:
-		return "Working"
-	case contract.AgentAwaitingApproval:
+	switch {
+	case floorAgentNeedsYou(*agent):
 		return "Waiting for you"
-	case contract.AgentIdle:
+	case agent.Status == contract.AgentRunning:
+		return "Working"
+	case agent.Status == contract.AgentIdle:
 		if strings.TrimSpace(agent.Activity) == "" {
 			return "Idle"
 		}

@@ -115,6 +115,7 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
+import 'package:marshal_app/src/model/plan_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
@@ -446,8 +447,15 @@ NavModel shellNavFor(Place place) => NavModel(
   ],
 );
 
+/// Settings at its General section, which the navigation fixtures open on.
+const _settingsAt = Place(PlaceKind.settings, section: 'general');
+
 /// The shell with its fixture data, in [state] when one is given.
-Widget _shell({StateKind? state, Place place = const Place.floor()}) {
+Widget _shell({
+  StateKind? state,
+  Place place = const Place.floor(),
+  bool expanded = false,
+}) {
   final nav = shellNavFor(place);
   return Shell(
     nav: nav,
@@ -455,8 +463,12 @@ Widget _shell({StateKind? state, Place place = const Place.floor()}) {
     place: place,
     state: state,
     now: shellNow,
+    initiallyExpanded: expanded,
     onRetry: () {},
     onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
     content: (_) => place.kind == PlaceKind.floor
         ? _floorScreen(state: state)
         : plannedPlace(place, nav),
@@ -604,46 +616,53 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
-Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
-    Overview(
-      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
-      now: shellNow,
-      hosts: shellHosts,
-      pulls: [
-        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-        _pull(
-          number: 132,
-          title: 'Fix flaky calendar test',
-          group: PullGroup.failing,
-          checkSummary: '1 failing: unit',
-          checks: const [
-            PullCheckView('build', PullCheckState.passed),
-            PullCheckView('unit', PullCheckState.failed),
-          ],
-        ),
+Widget _overview({
+  StateKind? state,
+  List<HostSetup> setups = const [],
+  List<PlanWarning> planWarnings = const [],
+}) => Overview(
+  overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
+  now: shellNow,
+  hosts: shellHosts,
+  // The warning each window at or above 90% raises, as the usage model hands
+  // them to the Overview (subscription usage design decision 4). They come
+  // from the readings, never from the bridge's attention feed.
+  planWarnings: planWarnings,
+  pulls: [
+    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
+    _pull(
+      number: 132,
+      title: 'Fix flaky calendar test',
+      group: PullGroup.failing,
+      checkSummary: '1 failing: unit',
+      checks: const [
+        PullCheckView('build', PullCheckState.passed),
+        PullCheckView('unit', PullCheckState.failed),
       ],
-      automations: [
-        TrippedWatch(
-          host: 'local',
-          name: 'the gate',
-          agent: 'Agent a-1',
-          action: 'Reroutes default to local/deepseek',
-          age: '4m',
-        ),
-        TrippedWatch(
-          host: 'studio',
-          name: 'the queue',
-          agent: 'studio',
-          action: 'Notifies you',
-          age: '12m',
-        ),
-      ],
-      manyHosts: true,
-      state: state,
-      onRetry: () {},
-      onSelect: (_) {},
-      onAnswer: (_, _, {reply, answers}) {},
-    );
+    ),
+  ],
+  automations: [
+    TrippedWatch(
+      host: 'local',
+      name: 'the gate',
+      agent: 'Agent a-1',
+      action: 'Reroutes default to local/deepseek',
+      age: '4m',
+    ),
+    TrippedWatch(
+      host: 'studio',
+      name: 'the queue',
+      agent: 'studio',
+      action: 'Notifies you',
+      age: '12m',
+    ),
+  ],
+  manyHosts: true,
+  state: state,
+  onRetry: () {},
+  onSelect: (_) {},
+  onAnswer: (_, _, {reply, answers}) {},
+);
 
 /// The schedules the Automations fixture lists: one that ran, one paused.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
@@ -1751,11 +1770,177 @@ RegistryInstall _installIn(String state) => switch (state) {
   ),
 };
 
+/// The subscription-plan readings the Connections, Usage and Overview fixtures
+/// draw (subscription usage design U5).
+///
+/// Three shapes the readers actually report: a legacy Ollama plan (two windows
+/// and no balance), a current one (a balance out of an allowance, and the month
+/// window it is spent from), and Codex's two windows. Every reading is taken
+/// four minutes ago, so it is old enough to show its age and too fresh to be
+/// stale.
+List<PlanReading> _planReadings() => [
+  PlanReading(
+    host: 'local',
+    provider: 'ollama-cloud',
+    windows: [
+      PlanWindow(
+        label: '5 hours',
+        used: .72,
+        resetAt: shellNow.add(const Duration(hours: 2, minutes: 18)),
+      ),
+      PlanWindow(
+        label: 'week',
+        used: .31,
+        resetAt: shellNow.add(const Duration(days: 3)),
+      ),
+    ],
+    observedAt: shellNow.subtract(const Duration(minutes: 4)),
+    source: 'poll',
+  ),
+  PlanReading(
+    host: 'local',
+    provider: 'ollama-cloud-pro',
+    plan: 'pro',
+    windows: [
+      PlanWindow(
+        label: 'month',
+        used: .275,
+        resetAt: shellNow.add(const Duration(days: 19)),
+      ),
+    ],
+    balances: [
+      PlanBalance(
+        label: 'included',
+        remaining: 72.5,
+        allowance: 100,
+        currency: 'USD',
+      ),
+      PlanBalance(label: 'purchased', remaining: 25, currency: 'USD'),
+    ],
+    observedAt: shellNow.subtract(const Duration(minutes: 4)),
+    source: 'poll',
+  ),
+  PlanReading(
+    host: 'local',
+    provider: 'chatgpt',
+    plan: 'plus',
+    windows: [
+      PlanWindow(
+        label: '5 hours',
+        used: .94,
+        resetAt: shellNow.add(const Duration(minutes: 41)),
+      ),
+      PlanWindow(
+        label: 'week',
+        used: .5,
+        resetAt: shellNow.add(const Duration(days: 2)),
+      ),
+    ],
+    observedAt: shellNow.subtract(const Duration(minutes: 2)),
+    source: 'response',
+  ),
+];
+
+/// The plan readings as the sections hold them, with the clock pinned to
+/// [shellNow] so an age and a reset read the same on every run.
+PlanUsageModel _plans() =>
+    PlanUsageModel.fixture(readings: _planReadings(), now: () => shellNow);
+
+/// The windows at or above 90%, as the Overview warns about them (decision 4).
+/// One, out of the fixture's three readers: Codex's five-hour window at 94% —
+/// the legacy plan's session window sits at 72 and reports no warning.
+List<PlanWarning> _planWarnings() => [
+  for (final reading in _plans().readings)
+    for (final window in reading.nearLimit)
+      PlanWarning(reading: reading, window: window),
+];
+
+/// The readings at the edges decision 2 names, for the screen cases that draw
+/// them: one old enough to be stale, one whose last attempt failed while its
+/// numbers stand, a provider that reports nothing at all (which draws nothing),
+/// and a plan name long enough to test the header's pill where it is narrowest.
+///
+/// [stale] is false for the state cases: a stale marker is a `StateMessage` of
+/// its own, and states_test allows a case to show only the state it is
+/// registered for. The stale rendering is drawn by the `ready` case, which is
+/// the one every gauntlet pumps first.
+PlanUsageModel _edgePlans({bool stale = true}) => PlanUsageModel.fixture(
+  readings: [
+    PlanReading(
+      host: 'local',
+      provider: 'ollama-cloud',
+      windows: [
+        PlanWindow(
+          label: '5 hours',
+          used: .72,
+          resetAt: shellNow.add(const Duration(hours: 2)),
+        ),
+      ],
+      // Twelve minutes: past the ten the design marks a reading stale at.
+      observedAt: shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
+      source: 'poll',
+    ),
+    PlanReading(
+      host: 'local',
+      provider: 'chatgpt',
+      plan: 'plus',
+      windows: [
+        PlanWindow(
+          label: '5 hours',
+          used: .94,
+          resetAt: shellNow.add(const Duration(minutes: 41)),
+        ),
+      ],
+      observedAt: shellNow.subtract(const Duration(minutes: 2)),
+      source: 'response',
+      error:
+          'the balance endpoint answered 429: you have reached your session '
+          'usage limit',
+    ),
+    // A provider the bridge names and reports nothing about, and which the
+    // local host has a row for: it must draw no meter at all.
+    PlanReading(
+      host: 'local',
+      provider: 'local',
+      observedAt: shellNow.subtract(const Duration(minutes: 1)),
+      source: 'poll',
+    ),
+    PlanReading(
+      host: 'local',
+      provider: 'ollama-cloud-pro',
+      plan: 'a plan name long enough that it has to be cut where it is drawn',
+      windows: [
+        PlanWindow(
+          label: 'month',
+          used: .34,
+          resetAt: shellNow.add(const Duration(days: 19)),
+        ),
+      ],
+      balances: [
+        PlanBalance(
+          label: 'included',
+          remaining: 66,
+          allowance: 100,
+          currency: 'USD',
+        ),
+      ],
+      observedAt: shellNow.subtract(const Duration(minutes: 3)),
+      source: 'poll',
+    ),
+  ],
+  now: () => shellNow,
+);
+
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
+///
+/// [plans] is the subscription-plan readings the Connections and Usage
+/// sections draw (subscription usage design U5): null is a build with no plan
+/// reader, which must draw no meter at all.
 Widget _settings({
   int section = 0,
   StateKind? state,
+  PlanUsageModel? plans,
   contract.CallerIdentity? identity = _signedInAsAlice,
 }) {
   final preferences = GeneralPreferences();
@@ -2128,8 +2313,12 @@ Widget _settings({
           ),
         ),
       ),
-      SettingsSectionKind.connections: (state) =>
-          ConnectionsSection(model: connections, state: state),
+      SettingsSectionKind.connections: (state) => ConnectionsSection(
+        model: connections,
+        state: state,
+        host: 'local',
+        plans: plans,
+      ),
       SettingsSectionKind.models: (state) =>
           ModelsSection(model: models, state: state),
       SettingsSectionKind.agents: (state) => AgentsSection(
@@ -2146,7 +2335,7 @@ Widget _settings({
       SettingsSectionKind.network: (state) =>
           NetworkSection(model: network, state: state),
       SettingsSectionKind.usage: (state) =>
-          UsageSection(model: usage, state: state),
+          UsageSection(model: usage, state: state, host: 'local', plans: plans),
       SettingsSectionKind.notifications: (state) =>
           NotificationsSection(model: notifications, state: state),
       SettingsSectionKind.access: (state) =>
@@ -2374,6 +2563,17 @@ final screens = <ScreenCase>[
     ready: () => _overview(),
     states: {
       for (final kind in requiredStates) kind: () => _overview(state: kind),
+    },
+  ),
+  // A plan window at or above 90% (subscription usage design decision 4): the
+  // warning names the provider, the host and the reset, and opens that host's
+  // Connections section.
+  ScreenCase(
+    name: 'overview · a plan near its limit',
+    ready: () => _overview(planWarnings: _planWarnings()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _overview(state: kind, planWarnings: _planWarnings()),
     },
   ),
   // A first run (first-run plan, task 3): the "Getting set up" card, on a new
@@ -3281,6 +3481,34 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _shell(state: kind),
     },
   ),
+  // The one navigation panel in each of its states (design-system.md
+  // §Navigation): expanded, and slim, over the app's places and over
+  // Settings' sections. Below `Layout.narrow` the expanded panel is the
+  // drawer beneath the app bar.
+  ScreenCase(
+    name: 'shell · navigation expanded',
+    ready: () => _shell(expanded: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shell(state: kind, expanded: true),
+    },
+  ),
+  ScreenCase(
+    name: 'shell · settings expanded',
+    ready: () => _shell(place: _settingsAt, expanded: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shell(state: kind, place: _settingsAt, expanded: true),
+    },
+  ),
+  ScreenCase(
+    name: 'shell · settings collapsed',
+    ready: () => _shell(place: _settingsAt),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shell(state: kind, place: _settingsAt),
+    },
+  ),
   ScreenCase(
     name: 'library · skills',
     ready: () => _library(tab: 0),
@@ -3491,6 +3719,33 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 2, state: kind),
     },
   ),
+  // The subscription plans a host's providers report (subscription usage design
+  // U5, decision 2): a legacy two-window plan, a current one with a balance and
+  // its month window, and Codex's two windows, all drawn above the rows.
+  ScreenCase(
+    name: 'settings · connections · plans',
+    ready: () => _settings(section: 2, plans: _plans()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 2, state: kind, plans: _plans()),
+    },
+  ),
+  // The same readers at the three edges decision 2 names (plan task 2): a
+  // reading old enough to be stale, one whose last attempt failed while its
+  // numbers stand, a provider that reports nothing, and a plan name long enough
+  // to test the pillar the header draws it in where the window is narrowest.
+  ScreenCase(
+    name: 'settings · connections · plans · stale and failed',
+    ready: () => _settings(section: 2, plans: _edgePlans()),
+    states: {
+      // The state cases carry the same readings but no stale one: a stale
+      // marker is its own `StateMessage`, and a state case may show only the
+      // state it is registered for.
+      for (final kind in requiredStates)
+        kind: () =>
+            _settings(section: 2, state: kind, plans: _edgePlans(stale: false)),
+    },
+  ),
   ScreenCase(
     name: 'settings · models',
     ready: () => _settings(section: 3),
@@ -3570,6 +3825,16 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 7, state: kind),
+    },
+  ),
+  // The *Plans* group above the spend chart (decision 3): absent without a
+  // reading, present with one.
+  ScreenCase(
+    name: 'settings · usage · plans',
+    ready: () => _settings(section: 7, plans: _plans()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 7, state: kind, plans: _plans()),
     },
   ),
   ScreenCase(

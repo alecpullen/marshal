@@ -3,6 +3,7 @@ import '../../model/fleet_store.dart' show HostView;
 import '../../model/nav_model.dart' show projectName;
 import '../../model/overview_model.dart';
 import '../../model/place.dart';
+import '../../model/plan_usage_model.dart';
 import '../../model/pulls_model.dart';
 import '../../model/setup_model.dart';
 import '../../model/source_state.dart';
@@ -11,6 +12,7 @@ import '../../model/watches_model.dart' show TrippedWatch;
 import '../kit/kit.dart';
 import '../inbox/answerable_ask.dart';
 import '../pulls/pull_facts.dart';
+import '../shared/plan_usage.dart';
 
 /// The Overview (F2 decision 8): what needs you, what is running, every
 /// project, and — beside them, or below on a narrow window — the hosts'
@@ -28,6 +30,7 @@ class Overview extends StatelessWidget {
     this.automations = const [],
     this.manyHosts = false,
     this.pulls = const [],
+    this.planWarnings = const [],
     this.state,
     this.onSelect,
     this.onAnswer,
@@ -55,6 +58,12 @@ class Overview extends StatelessWidget {
   /// (F5 decision 14). They sit directly under Needs you, and the place is one
   /// link away.
   final List<PullView> pulls;
+
+  /// The subscription-plan windows at or above 90% (subscription usage design
+  /// decision 4). They come from the usage model, never from the bridge's
+  /// attention feed, and a window that drops below the threshold takes its
+  /// warning with it.
+  final List<PlanWarning> planWarnings;
 
   /// The fleet's data state, when it is not ready (§7).
   final StateKind? state;
@@ -113,6 +122,7 @@ class Overview extends StatelessWidget {
             final main = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                ..._planWarnings(context),
                 ..._needsYou(context),
                 const SizedBox(height: Space.s24),
                 ..._pullRequests(context),
@@ -224,6 +234,29 @@ class Overview extends StatelessWidget {
                 : () => onSelect!(const Place(PlaceKind.automations)),
           ),
       ]),
+    ];
+  }
+
+  /// The subscription-plan warning: one row per window at or above 90%, each
+  /// naming its provider, its host and its reset, and opening that host's
+  /// Connections section where the meters are (decision 4).
+  ///
+  /// It comes from the usage model the Studio watches, never from the bridge's
+  /// attention feed, so it appears and goes as the readings move.
+  List<Widget> _planWarnings(BuildContext context) {
+    if (planWarnings.isEmpty) return const [];
+    final select = onSelect;
+    return [
+      PlanUsageWarnings(
+        warnings: planWarnings,
+        now: now,
+        onOpen: select == null
+            ? null
+            : (host) => select(
+                Place(PlaceKind.settings, host: host, section: 'connections'),
+              ),
+      ),
+      const SizedBox(height: Space.s24),
     ];
   }
 

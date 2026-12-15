@@ -78,12 +78,17 @@ class NavRow extends StatelessWidget {
           children: [
             if (expanded != null) _disclosure(e, expanded),
             if (icon != null) ...[
-              Icon(
-                icon,
-                size: Sizes.iconNav,
-                color: selected ? e.accent : e.muted,
+              // The icon sits in a cell of a button's width, so a row's mark
+              // is in the same place as the collapsed navigation panel's.
+              SizedBox(
+                width: Sizes.control,
+                child: Icon(
+                  icon,
+                  size: Sizes.iconNav,
+                  color: selected ? e.accent : e.muted,
+                ),
               ),
-              const SizedBox(width: Space.s8),
+              const SizedBox(width: Space.s4),
             ],
             Expanded(
               child: Text(

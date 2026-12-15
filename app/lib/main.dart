@@ -53,6 +53,7 @@ import 'src/model/per_host.dart';
 import 'src/model/place.dart';
 import 'src/model/place_host.dart' show placeHost, readOwner;
 import 'src/model/plan_handoff_model.dart';
+import 'src/model/plan_usage_model.dart';
 import 'src/model/project_model.dart';
 import 'src/model/pulls_model.dart';
 import 'src/model/pulls_store.dart';
@@ -104,6 +105,7 @@ import 'src/ui/settings/notifications_section.dart';
 import 'src/ui/settings/secrets_section.dart';
 import 'src/ui/settings/settings_place.dart';
 import 'src/ui/settings/usage_section.dart';
+import 'src/ui/shared/plan_usage.dart';
 import 'src/ui/shell/shell.dart';
 import 'src/ui/thread/thread_screen.dart' show threadKeys;
 
@@ -214,12 +216,22 @@ Future<void> main() async {
   // so each keeps one set of models per host, built when a person first opens
   // that host's place. A browser was served by the daemon it reaches, so the
   // mode row — and the question behind it — is a desktop's alone (D3).
+  //
+  // The subscription-plan readings are the one set that is fleet-wide: the
+  // Overview warns across hosts from it, and Connections and Usage read their
+  // own host out of the same holdings (subscription usage design decision 1).
+  // It reads nothing until a view opens (PlanUsageScope). A host that is not
+  // listed yet answers with the same failing client every other read uses,
+  // which the model keeps as that host's failure rather than taking the
+  // window down.
+  final planUsage = PlanUsageModel((name) => _maybeClientFor(hosts, name));
   final sections = _Sections(
     hosts: hosts,
     store: store,
     preferences: preferences,
     signals: signals,
     memory: memory,
+    plans: planUsage,
     urlHosts: urlHosts,
     mode: kIsWeb ? null : appMode,
     stopDaemon: kIsWeb ? null : stopLocalDaemon,
@@ -306,6 +318,10 @@ Future<void> main() async {
                 // (durable restart, plan 6 task 2).
                 onNavigation: sections.attachNavigation,
                 signals: signals,
+                // The subscription-plan readings the Overview warns about and
+                // Settings draws: one model for the window, read only while a
+                // view is open (subscription usage design decision 1).
+                plans: planUsage,
                 // A thread place opens its own session's transcript on the client
                 // that reaches its host (F3): the same client the inbox answers with.
                 // A session is opened on the bridge before it is followed, because a
@@ -1064,6 +1080,7 @@ class _Sections {
     required this.preferences,
     required this.signals,
     this.memory,
+    required this.plans,
     required this.urlHosts,
     required this.mode,
     required this.stopDaemon,
@@ -1139,6 +1156,12 @@ class _Sections {
   /// Every host's signals, re-read whenever an Automations section writes:
   /// the Overview's card and the inbox's asks are that read's (spec D4).
   final SignalsStore signals;
+
+  /// The subscription-plan readings every host reported (subscription usage
+  /// design decision 1). One model for the window, not one per host: the
+  /// Overview warns across hosts from it, and a Settings section reads the
+  /// host it is open on out of it.
+  final PlanUsageModel plans;
 
   /// Where this window opens a place, offered by the shell when it mounts.
   ///
@@ -1394,8 +1417,16 @@ class _Sections {
             state: state,
           ),
         ),
-        SettingsSectionKind.connections: (state) =>
-            ConnectionsSection(model: models.connections, state: state),
+        SettingsSectionKind.connections: (state) => PlanUsageScope(
+          model: plans,
+          hosts: {host},
+          child: ConnectionsSection(
+            model: models.connections,
+            state: state,
+            host: host,
+            plans: plans,
+          ),
+        ),
         SettingsSectionKind.models: (state) =>
             ModelsSection(model: models.models, state: state),
         SettingsSectionKind.agents: (state) => AgentsSection(
@@ -1412,8 +1443,16 @@ class _Sections {
             SecretsSection(model: models.secrets, state: state),
         SettingsSectionKind.network: (state) =>
             NetworkSection(model: models.network, state: state),
-        SettingsSectionKind.usage: (state) =>
-            UsageSection(model: models.usage, state: state),
+        SettingsSectionKind.usage: (state) => PlanUsageScope(
+          model: plans,
+          hosts: {host},
+          child: UsageSection(
+            model: models.usage,
+            state: state,
+            host: host,
+            plans: plans,
+          ),
+        ),
         SettingsSectionKind.notifications: (state) =>
             NotificationsSection(model: models.notifications, state: state),
         SettingsSectionKind.access: (state) =>

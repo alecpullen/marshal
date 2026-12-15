@@ -48,18 +48,19 @@ FactoryItem _ready({
 
 /// The needs the list holds, in the state the stack recorded: a need that
 /// has merged is closed.
-List<FactoryItem> _repo({bool baseMerged = false, bool otherMerged = false}) => [
-  factoryItem(
-    id: _base,
-    title: 'The base',
-    state: baseMerged ? 'closed' : 'ready',
-  ),
-  factoryItem(
-    id: _other,
-    title: 'The other',
-    state: otherMerged ? 'closed' : 'ready',
-  ),
-];
+List<FactoryItem> _repo({bool baseMerged = false, bool otherMerged = false}) =>
+    [
+      factoryItem(
+        id: _base,
+        title: 'The base',
+        state: baseMerged ? 'closed' : 'ready',
+      ),
+      factoryItem(
+        id: _other,
+        title: 'The other',
+        state: otherMerged ? 'closed' : 'ready',
+      ),
+    ];
 
 void main() {
   test('a ready item stacked on one unmerged need names that merge', () {
@@ -80,9 +81,7 @@ void main() {
   });
 
   test('a need that has merged is not named as a merge to wait for', () {
-    final item = _ready(
-      stack: _stackOn([_base, _other], merged: {_base}),
-    );
+    final item = _ready(stack: _stackOn([_base, _other], merged: {_base}));
     final order = mergeOrderOf(item, items: _repo(baseMerged: true));
 
     expect(order.kind, MergeOrderKind.blocked);
@@ -165,7 +164,10 @@ void main() {
     );
     expect(merge.primary, isFalse);
     expect(merge.note, contains('moves onto main by itself'));
-    expect(WorkItemView.of('local', item, items: repo).mergeOrder.blocked, isTrue);
+    expect(
+      WorkItemView.of('local', item, items: repo).mergeOrder.blocked,
+      isTrue,
+    );
   });
 
   test('the retarget window says the pull request is moving', () {
@@ -194,9 +196,12 @@ void main() {
   });
 
   test('a need says which items wait on its merge', () {
-    final need = factoryItem(id: _base, title: 'The base', state: 'ready', prs: [
-      factoryPR(baseRef: 'main'),
-    ]);
+    final need = factoryItem(
+      id: _base,
+      title: 'The base',
+      state: 'ready',
+      prs: [factoryPR(baseRef: 'main')],
+    );
     final dependent = _ready(stack: _stackOn([_base]));
     final ask = asksOf(
       'local',

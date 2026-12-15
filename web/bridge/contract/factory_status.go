@@ -67,6 +67,13 @@ type FactoryItemStatus struct {
 	// card answers where the agent's own request is answered and leaves when
 	// the next status read no longer carries it.
 	Asks []*FactoryWorkerAsk `json:"asks,omitempty"`
+	// PendingRevision names the plan change waiting for the person to
+	// authorize, reject or withdraw it, or is nil when none is: a proposal the
+	// journal holds as proposed or awaiting_authorization whose assessment has
+	// settled. It is what lets a client open the one thing being asked without
+	// reading the item's whole proposal history, and it names the proposal and
+	// the version an authorization sends (plan revisions spec D6).
+	PendingRevision *FactoryPendingPlanChange `json:"pendingRevision,omitempty"`
 	// Actions is the command kinds this item admits now, in a fixed order
 	// (factory-manager design D4). It is derived by probing each kind against
 	// the same rules the controller refuses by, so an action offered here is
@@ -117,6 +124,38 @@ type FactoryHold struct {
 	Step string `json:"step"`
 	// DrainID names the drain that holds admission, empty when it is not known.
 	DrainID string `json:"drainId,omitempty"`
+}
+
+// FactoryPendingPlanChange names the plan change waiting for the person: the
+// proposal whose authorization, rejection or withdrawal is the item's next
+// move, and the version a command against it must name.
+//
+// It is a pointer on the status because most items have none, and it is
+// derived on request like the rest of the status, never journalled.
+type FactoryPendingPlanChange struct {
+	// ID is the proposal's id, which every revision command names.
+	ID string `json:"id"`
+	// Version is the version the proposal had when the status was derived: a
+	// command written from a stale read is refused rather than applied to a
+	// proposal that has moved.
+	Version uint64 `json:"version"`
+	// BaseRevision and BaseHash name the approved revision the candidate was
+	// written against, so a client can send an authorization without reading
+	// the item's approvals.
+	BaseRevision uint64 `json:"baseRevision"`
+	BaseHash     string `json:"baseHash"`
+	// CandidateHash binds the exact candidate bytes the authorization names.
+	CandidateHash string `json:"candidateHash"`
+	// CreatedBy says who proposed it, and CreatedAt when.
+	CreatedBy string    `json:"createdBy,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	// Status is the proposal's own word for where it is: proposed or
+	// awaiting_authorization.
+	Status string `json:"status"`
+	// AssessmentState is how the planner's judgement ended, or not_requested
+	// when nothing assessed it. The shipped daemon has no planner, so it is
+	// unavailable and the person chooses the routing and the strategy.
+	AssessmentState string `json:"assessmentState,omitempty"`
 }
 
 // FactoryWorkerStatus is the newest worker of an item as the fleet holds it.

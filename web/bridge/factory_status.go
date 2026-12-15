@@ -602,6 +602,12 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	if a.controller != nil {
 		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
+		// The plan change the person has to answer travels with the status so
+		// a client opens the one thing being asked without reading the item's
+		// whole proposal history (plan change review plan, task 1). It is
+		// reported whether or not it is what the item waits on: an item can
+		// hold a decision and a plan change at once, and both are the person's.
+		st.PendingRevision = factoryPendingPlanChange(item)
 		// The request the worker is parked on travels with the status the
 		// item page already reads, so a person answers it there and the
 		// card leaves on the next read that no longer reports it. An item

@@ -36,6 +36,9 @@ type floorGolden struct {
 	// health shows the factory's health in the right panel with h (plan 4
 	// task 2).
 	health bool
+	// colour renders with the terminal's palette instead of NO_COLOR, so a test
+	// can pin a tint the text goldens cannot carry.
+	colour bool
 }
 
 // floorGoldens is the three widths the plan asks for — wide, narrow and the
@@ -315,7 +318,11 @@ func floorSceneState(sc floorGolden) acpclient.FleetState {
 // floorModel builds the Floor frame's model at its size, on the fixed clock.
 func floorModel(t *testing.T, sc floorGolden) Model {
 	t.Helper()
-	t.Setenv("NO_COLOR", "1")
+	if sc.colour {
+		t.Setenv("NO_COLOR", "")
+	} else {
+		t.Setenv("NO_COLOR", "1")
+	}
 	t.Setenv("TERM", "xterm-256color")
 
 	f := newFakeFleet()
@@ -338,6 +345,18 @@ func floorModel(t *testing.T, sc floorGolden) Model {
 	}
 	if sc.parked {
 		m, _ = press(t, m, tea.KeyPressMsg{Code: 'p', Text: "p"})
+		// The section takes at most a third of the column, so at the narrow widths
+		// the parked rows fall below the fold. The cursor is put on the first of
+		// them, which is what scrolls them into view: the frame pins the parked
+		// rows themselves, not just the heading that counts them.
+		if _, rows := m.workerLines(); len(rows) > 0 {
+			for i, row := range rows {
+				if row.Parked {
+					m.workerCursor = i
+					break
+				}
+			}
+		}
 	}
 	if sc.health {
 		// h shows the factory's health in the right panel (plan 4 task 2).

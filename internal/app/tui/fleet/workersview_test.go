@@ -10,8 +10,10 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"marshal/internal/app/tui/theme"
 	"marshal/web/bridge/contract"
 )
 
@@ -62,7 +64,7 @@ func TestWOpensAndClosesTheWorkersSection(t *testing.T) {
 func TestTheClosedSectionCarriesTheSummaryFacts(t *testing.T) {
 	m := floorModel(t, floorGolden{name: "floor-100x30", width: 100, height: 30})
 	line := ansi.Strip(m.floorWorkersSummary())
-	for _, want := range []string{"Workers", "1 of 2 lanes busy", "1 running", "1 idle", "2 parked"} {
+	for _, want := range []string{"Workers", "1 of 2 lanes busy", "1 needs you", "2 running", "1 idle", "2 parked"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the summary line %q does not say %q", line, want)
 		}
@@ -71,11 +73,68 @@ func TestTheClosedSectionCarriesTheSummaryFacts(t *testing.T) {
 		t.Errorf("the summary line counts a zero: %q", line)
 	}
 
-	// An empty factory has nothing to count, so it says so rather than drawing a
-	// line of zeroes.
+	// A factory with nothing live has nothing to count, so it says so rather than
+	// drawing a line of zeroes. The Floor's own sessions are counted too, so the
+	// scene's are cleared to leave the rack empty.
 	empty := floorModel(t, floorGolden{name: "floor-100x30-empty", width: 100, height: 30, empty: true})
+	empty.state.Agents = nil
 	if got := ansi.Strip(empty.floorWorkersSummary()); !strings.Contains(got, "none running") {
 		t.Errorf("an empty factory's summary = %q, want it to say nothing runs", got)
+	}
+}
+
+// TestTheFleetsOwnSessionsAreListed pins the Studio's rack, which the section
+// copies: an agent the factory's items do not hold is a worker of the floor
+// while it runs or waits on the person — counted in the summary and drawn in the
+// live group with its planning role — and an idle, failed or finished one is not.
+func TestTheFleetsOwnSessionsAreListed(t *testing.T) {
+	m := workersScene(t)
+	_, rows := m.workerLines()
+	roles := make(map[string]string, len(rows))
+	for _, row := range rows {
+		roles[row.AgentID] = row.Role
+	}
+	for _, id := range []string{"a-needs-you", "b-running"} {
+		if got := roles[id]; got != "Agent" {
+			t.Errorf("the fleet's own session %s is drawn as %q, want Agent", id, got)
+		}
+	}
+	for _, id := range []string{"c-ready", "d-earlier", "e-error"} {
+		if _, listed := roles[id]; listed {
+			t.Errorf("the idle or failed session %s is listed as a worker", id)
+		}
+	}
+	// A waiting session leads, as a worker whose item needs the person does.
+	slot, ok := m.selectedWorker()
+	if !ok || slot.AgentID != "a-needs-you" {
+		t.Fatalf("the section's first row is %+v, want the waiting session", slot)
+	}
+	if slot.ItemID != "" {
+		t.Errorf("the fleet's own session is drawn with item %q, want none", slot.ItemID)
+	}
+	if slot.Summary != "Waiting for you" || slot.RanFor != "2m" {
+		t.Errorf("the waiting session's row = %+v, want its status and when it last changed", slot)
+	}
+
+	// The role follows the session's own kind, as the Studio's rack labels it.
+	planning := workersScene(t)
+	for i, a := range planning.state.Agents {
+		if a.ID == "b-running" {
+			planning.state.Agents[i].Planning = true
+		}
+	}
+	_, rows = planning.workerLines()
+	for _, row := range rows {
+		if row.AgentID == "b-running" && row.Role != "Planner" {
+			t.Errorf("a planning session's role = %q, want Planner", row.Role)
+		}
+	}
+
+	// ⏎ on it opens its session, with the project the fleet reports for it.
+	opened, _ := press(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	opened, _ = press(t, opened, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if target := opened.Open(); target.AgentID != "a-needs-you" || target.Root != "/repo/marshal" {
+		t.Errorf("⏎ opened %+v, want the waiting session in its project", target)
 	}
 }
 
@@ -87,32 +146,45 @@ func TestPOpensTheParkedGroup(t *testing.T) {
 	if m.workersParked {
 		t.Fatal("the parked group is open before p")
 	}
-	if _, rows := m.workerLines(); len(rows) != 2 {
-		t.Fatalf("the closed parked group leaves %d selectable rows, want the 2 live workers", len(rows))
+	lines, rows := m.workerLines()
+	if len(rows) != 4 {
+		t.Fatalf("the closed parked group leaves %d selectable rows, want the 2 live workers and the fleet's own 2 sessions", len(rows))
 	}
-	body := ansi.Strip(m.View().Content)
-	if !strings.Contains(body, "2 parked") {
-		t.Errorf("the folded group does not say how many it hides:\n%s", body)
+	// The group is folded into a count: its heading is in the section's lines even
+	// when the open section scrolls past it, and the closed section's summary line
+	// says it too — which is all a person reads without opening the section.
+	folded := -1
+	for _, ln := range lines {
+		if ln.kind == floorWorkerLineParkedHeading {
+			folded = ln.count
+		}
+	}
+	if folded != 2 {
+		t.Errorf("the folded group counts %d, want 2", folded)
+	}
+	closedBody := ansi.Strip(floorModel(t, floorGolden{name: "floor-140x40", width: 140, height: 40}).View().Content)
+	if !strings.Contains(closedBody, "2 parked") {
+		t.Errorf("the closed section does not say how many it hides:\n%s", closedBody)
 	}
 
 	m, _ = press(t, m, tea.KeyPressMsg{Code: 'p', Text: "p"})
 	if !m.workersParked {
 		t.Fatal("p did not open the parked group")
 	}
-	_, rows := m.workerLines()
-	if len(rows) != 4 {
-		t.Fatalf("the open parked group leaves %d selectable rows, want the 2 live workers and 2 parked", len(rows))
+	_, rows = m.workerLines()
+	if len(rows) != 6 {
+		t.Fatalf("the open parked group leaves %d selectable rows, want the 4 live rows and 2 parked", len(rows))
 	}
 	// The parked rows are ordered by the Studio's rule: the planner parked on an
 	// item that waits on the person comes first, then the more recently active
 	// implementer.
-	if got := rows[2].AgentID; got != "w-planner" {
+	if got := rows[4].AgentID; got != "w-planner" {
 		t.Errorf("the first parked worker is %q, want the one whose item needs you (w-planner)", got)
 	}
-	if !rows[2].ItemNeedsYou || rows[2].Summary != floorParkedWords {
-		t.Errorf("the parked row = %+v, want it to say it is parked and that its item needs you", rows[2])
+	if !rows[4].ItemNeedsYou || rows[4].Summary != floorParkedWords {
+		t.Errorf("the parked row = %+v, want it to say it is parked and that its item needs you", rows[4])
 	}
-	if got := rows[3].AgentID; got != "w-impl-2" {
+	if got := rows[5].AgentID; got != "w-impl-2" {
 		t.Errorf("the second parked worker is %q, want w-impl-2", got)
 	}
 
@@ -218,9 +290,24 @@ func TestAWorkerIsOpenedWithEnter(t *testing.T) {
 	if m.focus != focusWorkers {
 		t.Fatalf("tab left the focus on panel %d, want the workers section", m.focus)
 	}
+	// The section leads with what needs the person — here the fleet's own waiting
+	// session — so the running implementer is found rather than assumed first.
+	_, rows := m.workerLines()
+	want := -1
+	for i, row := range rows {
+		if row.AgentID == "w-implement" {
+			want = i
+		}
+	}
+	if want < 0 {
+		t.Fatalf("the section lists no implementer: %+v", rows)
+	}
+	for m.workerCursor < want {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
 	slot, ok := m.selectedWorker()
 	if !ok || slot.AgentID != "w-implement" {
-		t.Fatalf("the section's first row is %+v, want the running implementer", slot)
+		t.Fatalf("the cursor's row is %+v, want the running implementer", slot)
 	}
 
 	opened, cmd := press(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -332,7 +419,7 @@ func TestTheRackOrdersLiveLanesAndParked(t *testing.T) {
 		Lanes: 2,
 		Items: []contract.FactoryQueueEntry{{ItemID: "item-run", Lane: true}},
 	}
-	slots := floorRackSlots(orders, nil, queue, fleetNow)
+	slots := floorRackSlots("local", orders, nil, nil, queue, fleetNow)
 
 	var live, lanes, parked []string
 	for _, slot := range slots {
@@ -448,6 +535,106 @@ func TestTheHealthRowsUseTheStudiosWords(t *testing.T) {
 	}
 }
 
+// TestTheHealthRowsCarryPausedProvidersAndARestart pins the Studio's last two
+// row kinds: a model provider paused by its own limit, in the provider's words,
+// and a new build waiting to load — or refusing to. Either is a warning, so
+// either turns the status line's health line, which is the half the plan's
+// warning bullet asks for.
+func TestTheHealthRowsCarryPausedProvidersAndARestart(t *testing.T) {
+	until := fleetNow.Add(90 * time.Minute)
+	health := &contract.FactoryHealth{
+		Scheduler: "running",
+		ProviderPauses: []contract.FactoryProviderPause{
+			{Provider: "ollama-cloud", Until: until, Reason: `HTTP 429: {"error":"you have reached your weekly usage limit"}`},
+			// A pause that has lifted is no pause at all.
+			{Provider: "openai", Until: fleetNow.Add(-time.Minute), Reason: "gone"},
+		},
+		Restart: &contract.DaemonRestart{WaitingFor: "the studio"},
+	}
+	rows := floorHealthRows("strix", health, fleetNow)
+	if len(rows) != 2 {
+		t.Fatalf("the health rows are %d, want the paused provider and the waiting build (%v)", len(rows), rows)
+	}
+	pause := rows[0]
+	if pause.Name != "Ollama Cloud" {
+		t.Errorf("the paused provider is named %q, want the display name Ollama Cloud", pause.Name)
+	}
+	if got := pause.Description; !strings.HasPrefix(got, "Paused until "+floorLocalClockLabel(until, fleetNow)) ||
+		!strings.HasSuffix(got, " — you have reached your weekly usage limit") {
+		t.Errorf("the paused provider says %q", got)
+	}
+	if pause.Value != "paused" {
+		t.Errorf("the paused provider's value = %q, want paused", pause.Value)
+	}
+	restart := rows[1]
+	if restart.Name != "Daemon" {
+		t.Errorf("the waiting build is named %q, want Daemon", restart.Name)
+	}
+	if want := "A new build is waiting to load (waiting for: the studio). " +
+		"Run `marshal daemon restart` on strix to load it now."; restart.Description != want {
+		t.Errorf("the waiting build says %q, want %q", restart.Description, want)
+	}
+
+	// A build that refused to start says why instead.
+	refused := floorHealthRows("strix", &contract.FactoryHealth{
+		Scheduler: "running",
+		Restart:   &contract.DaemonRestart{Refused: "port 7700 in use"},
+	}, fleetNow)
+	if len(refused) != 1 || refused[0].Description != "The new build failed to start: port 7700 in use" {
+		t.Errorf("a refused build's rows = %v", refused)
+	}
+
+	// Either row is what the Studio would warn about, so the status line turns.
+	for name, h := range map[string]*contract.FactoryHealth{
+		"a paused provider": {Scheduler: "running", ProviderPauses: health.ProviderPauses[:1]},
+		"a waiting build":   {Scheduler: "running", Restart: &contract.DaemonRestart{WaitingFor: "the studio"}},
+	} {
+		m := floorModel(t, floorGolden{name: "floor-100x30", width: 100, height: 30})
+		m.state.Factory.Health = h
+		if !m.floorHealthWarns() {
+			t.Errorf("%s does not warn", name)
+		}
+	}
+	// The panel draws them in the Studio's words.
+	m := floorModel(t, floorGolden{name: "floor-100x30", width: 100, height: 30, health: true})
+	m.state.Factory.Health = health
+	body := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Ollama Cloud", "Paused until", "reached your weekly usage", "Daemon", "waiting for: the studio"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the health panel does not carry %q:\n%s", want, body)
+		}
+	}
+}
+
+// TestAProvidersLimitIsOneLine pins the Studio's reading of a refusal: the HTTP
+// status is dropped, a JSON body is read down to its message, and the rest is
+// clipped to a line.
+func TestAProvidersLimitIsOneLine(t *testing.T) {
+	cases := map[string]string{
+		`HTTP 429: {"error":"slow down"}`:              "slow down",
+		`{"error":{"message":"weekly limit reached"}}`: "weekly limit reached",
+		`{"message":"quota exhausted"}`:                "quota exhausted",
+		"HTTP 503: the provider is down\nsecond line":  "the provider is down",
+		"not json at all":                              "not json at all",
+		"":                                             "",
+	}
+	for reason, want := range cases {
+		if got := floorProviderLimitWords(reason); got != want {
+			t.Errorf("floorProviderLimitWords(%q) = %q, want %q", reason, got, want)
+		}
+	}
+	// A long sentence is clipped to one line's worth and ends in an ellipsis.
+	long := strings.Repeat("x", 120)
+	got := floorProviderLimitWords(long)
+	if len([]rune(got)) != 90 || !strings.HasSuffix(got, "…") {
+		t.Errorf("a long limit is clipped to %q", got)
+	}
+	// A provider that names no words is shown as it is.
+	if got := floorProviderDisplayName("---"); got != "---" {
+		t.Errorf("a provider with no words = %q, want it as it came", got)
+	}
+}
+
 // TestTheWorkersSectionTakesAtMostAThirdOfTheColumn pins the section's height:
 // opened, it takes at most a third of the left column and scrolls, so the
 // attention list keeps the larger share.
@@ -469,4 +656,35 @@ func TestTheWorkersSectionTakesAtMostAThirdOfTheColumn(t *testing.T) {
 	if _, got := closed.floorLeftHeights(avail); got != floorWorkersSummaryRows {
 		t.Errorf("the closed section takes %d rows, want its one summary line", got)
 	}
+}
+
+// TestTheHealthLineIsDrawnInTheWarningColour pins the tint the goldens cannot:
+// they carry no escape sequences, so the status line's warning is pinned here
+// against the theme's own colour — and only while the Studio's health block has
+// a row to show.
+func TestTheHealthLineIsDrawnInTheWarningColour(t *testing.T) {
+	troubled := floorModel(t, floorGolden{name: "floor-140x40-health", width: 140, height: 40, health: true, colour: true})
+	if !troubled.floorHealthWarns() {
+		t.Fatal("the scene's troubles do not warn")
+	}
+	warn := lipgloss.NewStyle().Foreground(theme.Current().StatusWarning).Render(troubled.floorHealthLine())
+	if footer := floorFooterLine(troubled); !strings.Contains(footer, warn) {
+		t.Errorf("the health line is not drawn in the warning colour:\n%q", footer)
+	}
+
+	// A healthy factory's line stays muted, so the colour means something.
+	healthy := floorModel(t, floorGolden{name: "floor-140x40", width: 140, height: 40, colour: true})
+	if healthy.floorHealthWarns() {
+		t.Fatal("a factory that reports no trouble warns")
+	}
+	muted := lipgloss.NewStyle().Foreground(theme.Current().FGMuted).Render(healthy.floorHealthLine())
+	if footer := floorFooterLine(healthy); !strings.Contains(footer, muted) {
+		t.Errorf("the healthy health line is not muted:\n%q", footer)
+	}
+}
+
+// floorFooterLine is the frame's last line: the Floor layout's status line.
+func floorFooterLine(m Model) string {
+	lines := strings.Split(m.View().Content, "\n")
+	return lines[len(lines)-1]
 }

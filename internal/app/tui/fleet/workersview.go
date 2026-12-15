@@ -51,9 +51,19 @@ type floorWorkerLine struct {
 }
 
 // rackSlots is the workers section's slots as the last state has them: the
-// Floor's own orders, the fleet's agents, the host's queue and the clock.
+// Floor's own orders, the fleet's agents, the host's queue and the clock. The
+// agents the factory's items hold are its workers; what they do not hold is the
+// fleet's own, which the section lists beside them while it runs or waits.
 func (m Model) rackSlots() []floorRackSlot {
-	return floorRackSlots(m.floorOrderList(), m.state.Agents, m.state.Factory.Queue, m.now())
+	claimed := make(map[string]bool)
+	for _, item := range m.state.Factory.Items {
+		for _, worker := range item.Workers {
+			if worker.AgentID != "" {
+				claimed[worker.AgentID] = true
+			}
+		}
+	}
+	return floorRackSlots(m.state.Server, m.floorOrderList(), m.state.Agents, claimed, m.state.Factory.Queue, m.now())
 }
 
 // workerLines builds the section's display lines and its selectable rows: the
@@ -166,15 +176,6 @@ func (m Model) panelFloorWorkers(outer, h int) string {
 	return m.frame("Workers", strconv.Itoa(len(rows)), body, outer, h, focused)
 }
 
-// floorWorkersDisclosure is the chevron the section's headings carry: it points
-// at what w or p does next.
-func (m Model) floorWorkersDisclosure() string {
-	if m.workersOpen {
-		return glyph.DisclosureExpanded
-	}
-	return glyph.DisclosureCollapsed
-}
-
 // floorWorkersSummary is the closed section's line: its label, and the Studio's
 // summary facts — "8 of 8 lanes busy · 5 running · 31 parked" — which are what a
 // person reads without opening it.
@@ -193,7 +194,6 @@ func (m Model) floorWorkersSummary() string {
 // say.
 func (m Model) workerRowLine(slot floorRackSlot, inner int, selected bool) string {
 	role := padTo(m.plain(cut(slot.Role, floorWorkerRoleCells)), floorWorkerRoleCells)
-	id := padTo(m.plain(cut(shortID(slot.ItemID), floorWorkerIDCells)), floorWorkerIDCells)
 
 	detail, tail := slot.Summary, m.mutedCell(slot.RanFor)
 	if slot.Parked {
@@ -205,13 +205,20 @@ func (m Model) workerRowLine(slot floorRackSlot, inner int, selected bool) strin
 			tail = m.warn("Needs you")
 		}
 	}
-	detailCells := max(inner-floorWorkerRoleCells-floorWorkerIDCells-floorWorkerRanCells-3, 1)
-	segs := []string{
-		role, " ",
-		id, " ",
+	// A worker of an item carries its item's short id. One of the fleet's own
+	// sessions holds no item, so its row gives the id's cells to what it is
+	// doing rather than to a column of blanks.
+	detailCells := max(inner-floorWorkerRoleCells-floorWorkerRanCells-2, 1)
+	segs := []string{role, " "}
+	if slot.ItemID != "" {
+		id := padTo(m.plain(cut(shortID(slot.ItemID), floorWorkerIDCells)), floorWorkerIDCells)
+		detailCells = max(inner-floorWorkerRoleCells-floorWorkerIDCells-floorWorkerRanCells-3, 1)
+		segs = append(segs, id, " ")
+	}
+	segs = append(segs,
 		padTo(m.plain(cut(detail, detailCells)), detailCells), " ",
 		padLeft(tail, floorWorkerRanCells),
-	}
+	)
 	return padTo(m.joinSelection(segs, selected), inner)
 }
 

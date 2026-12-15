@@ -18,13 +18,13 @@
 │ Ship the queue view                                      18:13 ││                                │
 │   ▰▰▰▰▰ Merged and completed                                   ││                                │
 ╰────────────────────────────────────────────────────────────────╯│                                │
-╭─ Workers ─────────────────────────────────────────────────── 4─╮│                                │
-│ Implementer item-wor Land the queue view                2h 15m ││                                │
-│ Reviewer    item-che Last: gh pr checks                     2m ││                                │
-│ Lanes                                                          ││                                │
+╭─ Workers ─────────────────────────────────────────────────── 6─╮│                                │
+│   ↑ more                                                       ││                                │
 │ L1  item-wor                                                   ││                                │
 │ L2  Free                                                       ││                                │
 │ ▿ 2 parked                                                     ││                                │
-│   ↓ more                                                       ││                                │
+│ Planner     item-you Draft the queue view            Needs you ││                                │
+│ Implementer item-sec Build the queue view                      ││                                │
+│                                                                ││                                │
 ╰────────────────────────────────────────────────────────────────╯╰────────────────────────────────╯
 local ●  1 need you · 1 waiting on checks · 1 running · 1 queued                        ?help q quit

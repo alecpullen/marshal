@@ -14,11 +14,11 @@
 │ Queued (1)                                        ││                         │
 │   ↓ more                                          ││                         │
 ╰───────────────────────────────────────────────────╯│                         │
-╭─ Workers ────────────────────────────────────── 2─╮│                         │
+╭─ Workers ────────────────────────────────────── 4─╮│                         │
+│ Agent       Waiting for you                    2m ││                         │
+│ Agent       Working                            0m ││                         │
 │ Implementer item-wor Land the queue vi…    2h 15m ││                         │
 │ Reviewer    item-che Last: gh pr checks        2m ││                         │
-│ Lanes                                             ││                         │
-│ L1  item-wor                                      ││                         │
 │   ↓ more                                          ││                         │
 ╰───────────────────────────────────────────────────╯╰─────────────────────────╯
 local ●  1 need you · 1 waiting on checks · 1 running · 1 queued    ?help q quit

@@ -11,9 +11,12 @@ package fleet
 // the Studio's, so a person reading either client reads the same sentences.
 
 import (
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"marshal/web/bridge/contract"
 )
@@ -95,7 +98,125 @@ func floorHealthRows(host string, health *contract.FactoryHealth, now time.Time)
 				"The factory keeps trying",
 		})
 	}
+	// A paused model provider: its limit holds the turns on it, not the items,
+	// so the panel says which provider, until when and in the provider's words.
+	// Only a pause still in force is drawn, so the row goes when the pause lifts.
+	for _, pause := range health.ProviderPauses {
+		if pause.Until.IsZero() || pause.Until.Year() <= 1 || !pause.Until.After(now) {
+			continue
+		}
+		description := "Paused until " + floorLocalClockLabel(pause.Until, now)
+		if reason := floorProviderLimitWords(pause.Reason); reason != "" {
+			description += " — " + reason
+		}
+		rows = append(rows, floorHealthRow{
+			Name:        floorProviderDisplayName(pause.Provider),
+			Description: description,
+			Value:       "paused",
+		})
+	}
+	// A new build waiting to load. A build that refuses to start says why;
+	// otherwise the person is told what holds it and how to load it now.
+	if restart := health.Restart; restart != nil {
+		description := ""
+		if refused := strings.TrimSpace(restart.Refused); refused != "" {
+			description = "The new build failed to start: " + refused
+		} else {
+			description = "A new build is waiting to load"
+			if waitingFor := strings.TrimSpace(restart.WaitingFor); waitingFor != "" {
+				description += " (waiting for: " + waitingFor + ")"
+			}
+			description += ". Run `marshal daemon restart` on " + host + " to load it now."
+		}
+		rows = append(rows, floorHealthRow{Name: "Daemon", Description: description})
+	}
 	return rows
+}
+
+// floorProviderDisplayName is a provider's name as a person reads it: "Ollama
+// Cloud" for "ollama-cloud", and the provider's own string when it names no
+// words (provider_words.dart's providerDisplayName).
+func floorProviderDisplayName(provider string) string {
+	words := strings.FieldsFunc(provider, func(r rune) bool {
+		return r == '-' || r == '_' || unicode.IsSpace(r)
+	})
+	if len(words) == 0 {
+		return provider
+	}
+	for i, word := range words {
+		runes := []rune(word)
+		words[i] = strings.ToUpper(string(runes[0])) + string(runes[1:])
+	}
+	return strings.Join(words, " ")
+}
+
+// floorProviderLimitWords is a provider's limit in one line, as the bridge
+// carries it — `HTTP 429: {"error":"you have reached your weekly usage limit"}`:
+// the status prefix is dropped, a JSON body is read down to its message, and the
+// rest is clipped to a line. A body that is not JSON is shown as it came
+// (provider_words.dart's providerLimitWords).
+func floorProviderLimitWords(reason string) string {
+	const limit = 90
+	text := floorHTTPStatusPrefix.ReplaceAllString(strings.TrimSpace(reason), "")
+	if strings.HasPrefix(text, "{") {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(text), &body); err == nil {
+			if message := floorProviderMessage(body); message != "" {
+				text = message
+			}
+		}
+	}
+	text = strings.TrimSpace(strings.SplitN(text, "\n", 2)[0])
+	if runes := []rune(text); len(runes) > limit {
+		text = strings.TrimRight(string(runes[:limit-1]), " ") + "…"
+	}
+	return text
+}
+
+// floorProviderMessage is a provider's own sentence for a limit: its error's
+// message, its error as a string, or its message, whichever the body carries.
+func floorProviderMessage(body map[string]json.RawMessage) string {
+	if raw, ok := body["error"]; ok {
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &object); err == nil {
+			if message := floorJSONString(object["message"]); message != "" {
+				return message
+			}
+		}
+		if message := floorJSONString(raw); message != "" {
+			return message
+		}
+	}
+	return floorJSONString(body["message"])
+}
+
+// floorJSONString is a JSON string member, trimmed, or empty when it is not one.
+func floorJSONString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+// floorHTTPStatusPrefix is the status a provider's refusal opens with, which a
+// person does not need to read twice.
+var floorHTTPStatusPrefix = regexp.MustCompile(`^HTTP \d{3}:?\s*`)
+
+// floorLocalClockLabel is when at happens on the clock of the person reading:
+// "01:10" on now's own local day, with the date when it is another
+// (provider_words.dart's localClockLabel).
+func floorLocalClockLabel(at, now time.Time) string {
+	local := at.Local()
+	today := now.Local()
+	clock := local.Format("15:04")
+	if local.Year() == today.Year() && local.YearDay() == today.YearDay() {
+		return clock
+	}
+	return local.Format("2006-01-02") + " " + clock
 }
 
 // floorForgePaused reports whether the forge's limit is still in force: a pause

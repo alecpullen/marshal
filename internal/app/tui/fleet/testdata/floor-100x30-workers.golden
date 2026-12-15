@@ -17,14 +17,14 @@
 │ Merged today (1)                                               ││                                │
 │ Ship the queue view                                      18:13 ││                                │
 │   ▰▰▰▰▰ Merged and completed                                   ││                                │
-│                                                                ││                                │
 ╰────────────────────────────────────────────────────────────────╯│                                │
-╭─ Workers ─────────────────────────────────────────────────── 2─╮│                                │
+╭─ Workers ─────────────────────────────────────────────────── 4─╮│                                │
+│ Agent       Waiting for you                                 2m ││                                │
+│ Agent       Working                                         0m ││                                │
 │ Implementer item-wor Land the queue view                2h 15m ││                                │
 │ Reviewer    item-che Last: gh pr checks                     2m ││                                │
 │ Lanes                                                          ││                                │
 │ L1  item-wor                                                   ││                                │
-│ L2  Free                                                       ││                                │
-│ ▹ 2 parked                                                     ││                                │
+│   ↓ more                                                       ││                                │
 ╰────────────────────────────────────────────────────────────────╯╰────────────────────────────────╯
 local ●  1 need you · 1 waiting on checks · 1 running · 1 queued                        ?help q quit

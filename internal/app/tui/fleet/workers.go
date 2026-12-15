@@ -1,9 +1,9 @@
 package fleet
 
 // The Floor's workers section (Floor design D1, plan 4 task 1): the factory's
-// own workers, the host's lanes and the parked workers of the items still in
-// flight, under the attention list and collapsed to one summary line by
-// default.
+// own workers, the fleet's own sessions beside them, the host's lanes and the
+// parked workers of the items still in flight, under the attention list and
+// collapsed to one summary line by default.
 //
 // This is a port of the Studio's `app/lib/src/model/rack_model.dart`, and of the
 // parts of `floor_model.dart` that its queue projection and its health rows are
@@ -72,11 +72,22 @@ type floorRackSlot struct {
 //
 // orders is the Floor's own list — every open item and today's merges — so a
 // worker of an item that ended is not drawn, exactly as the Studio skips a
-// historical item (isHistoricalItem).
-func floorRackSlots(orders []floorOrder, agents []contract.AgentStatus, queue *contract.FactoryQueueStatus, now time.Time) []floorRackSlot {
+// historical item (isHistoricalItem). agents is the fleet's own report of every
+// session on host, and claimed names the agents the factory's items hold: what
+// the items do not claim is a session of the person's own, and the Studio's rack
+// lists the running and waiting ones beside the workers rather than leaving them
+// out (buildWorkerRack's independentAgents).
+func floorRackSlots(host string, orders []floorOrder, agents []contract.AgentStatus, claimed map[string]bool, queue *contract.FactoryQueueStatus, now time.Time) []floorRackSlot {
 	byAgent := make(map[string]contract.AgentStatus, len(agents))
 	for _, a := range agents {
 		byAgent[a.ID] = a
+	}
+	// Every agent an item has ever held is a worker, not the person's own: a
+	// historical worker started again by hand is still the factory's
+	// (factory_store.dart's workerAgentIds).
+	seenAgentIDs := make(map[string]bool, len(claimed))
+	for id := range claimed {
+		seenAgentIDs[id] = true
 	}
 
 	var live []floorRackSlot
@@ -89,6 +100,7 @@ func floorRackSlots(orders []floorOrder, agents []contract.AgentStatus, queue *c
 			if worker.AgentID == "" {
 				continue
 			}
+			seenAgentIDs[worker.AgentID] = true
 			if worker.Parked {
 				if parkedAgents[worker.AgentID] {
 					continue
@@ -115,6 +127,21 @@ func floorRackSlots(orders []floorOrder, agents []contract.AgentStatus, queue *c
 		kept = append(kept, slot)
 	}
 	parked = kept
+
+	// The fleet's own sessions, which no item holds: a running or waiting one
+	// is a worker of the floor too, and the Studio's rack lists it in the live
+	// group as "Planner" or "Agent" (buildWorkerRack's independentAgents).
+	for _, agent := range agents {
+		if agent.ID == "" || seenAgentIDs[agent.ID] {
+			continue
+		}
+		if agent.Status != contract.AgentRunning && agent.Status != contract.AgentAwaitingApproval {
+			continue
+		}
+		seenAgentIDs[agent.ID] = true
+		liveAgents[agent.ID] = true
+		live = append(live, floorIndependentSlot(host, agent, now))
+	}
 
 	sort.SliceStable(live, func(i, j int) bool {
 		if a, b := floorStatusRank(live[i].Status), floorStatusRank(live[j].Status); a != b {
@@ -220,6 +247,35 @@ func floorParkedSlot(order floorOrder, worker contract.FactoryWorker, agent cont
 // resting, and its conversation is kept.
 const floorParkedWords = "Parked · session saved"
 
+// floorIndependentSlot is one of the fleet's own sessions, which no item holds
+// (buildWorkerRack's independentAgents): the Studio draws it in the live group
+// with its planning role, its item-less row and what it is doing. The fleet's
+// report is all there is to go on, so its state is its own status — running or
+// waiting on a person — and its age is when it last changed, because a session
+// the factory did not spawn has no spawn record to time it from.
+func floorIndependentSlot(host string, agent contract.AgentStatus, now time.Time) floorRackSlot {
+	role := "Agent"
+	if agent.Planning {
+		role = "Planner"
+	}
+	status := floorRunning
+	if agent.Status == contract.AgentAwaitingApproval {
+		status = floorNeedsYou
+	}
+	slot := floorRackSlot{
+		Host:        host,
+		Role:        role,
+		AgentID:     agent.ID,
+		ProjectRoot: agent.Project,
+		Status:      status,
+		Summary:     floorWorkerSummary(&agent),
+	}
+	if at, ok := floorAgentActiveAt(agent); ok {
+		slot.RanFor = floorDurationLabel(now.Sub(at))
+	}
+	return slot
+}
+
 // floorLaneSlots is one slot per lane the host's queue runs, filled or free, in
 // lane order (the Studio's `_projectQueue`).
 func floorLaneSlots(queue *contract.FactoryQueueStatus, orders []floorOrder) []floorRackSlot {
@@ -228,11 +284,9 @@ func floorLaneSlots(queue *contract.FactoryQueueStatus, orders []floorOrder) []f
 	}
 	titleOf := make(map[string]string, len(orders))
 	rootOf := make(map[string]string, len(orders))
-	held := make(map[string]bool, len(orders))
 	for _, order := range orders {
 		titleOf[order.Item.ID] = floorTitleOf(order)
 		rootOf[order.Item.ID] = order.Item.ProjectRoot
-		held[order.Item.ID] = order.Status == floorIdle
 	}
 	var holding []contract.FactoryQueueEntry
 	for _, entry := range queue.Items {
@@ -247,19 +301,13 @@ func floorLaneSlots(queue *contract.FactoryQueueStatus, orders []floorOrder) []f
 			continue
 		}
 		entry := holding[i]
-		slot := floorRackSlot{
+		slots = append(slots, floorRackSlot{
 			Lane:        true,
 			Number:      i + 1,
 			ItemID:      entry.ItemID,
 			Title:       titleOf[entry.ItemID],
 			ProjectRoot: rootOf[entry.ItemID],
-			Status:      floorRunning,
-		}
-		// An order a daemon update holds keeps its lane and runs nothing.
-		if held[entry.ItemID] {
-			slot.Status = floorIdle
-		}
-		slots = append(slots, slot)
+		})
 	}
 	return slots
 }

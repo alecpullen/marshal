@@ -36,5 +36,5 @@
 │                                                                                              ││                                          │
 │                                                                                              ││                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯│                                          │
-▹ Workers · 1 of 2 lanes busy · 1 running · 1 idle · 2 parked                                   ╰──────────────────────────────────────────╯
+▹ Workers · 1 of 2 lanes busy · 1 needs you · 2 running · 1 idle · 2 parked                     ╰──────────────────────────────────────────╯
 local ●  1 need you · 1 waiting on checks · 1 running · 1 queued  j/k move  g Stage  w workers  h health  F agents  ⏎ open      ?help q quit

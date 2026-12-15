@@ -531,3 +531,77 @@ func TestVerifyTracksStderrRedirects(t *testing.T) {
 		t.Fatalf("ask+verify %q = %s (%+v), want allow", "go vet ./... 2> coverage.out", got.Decision, got.Reasons)
 	}
 }
+
+// TestVerifyAdmitsReadOperandsWithRedirect pins the other half of the operand
+// check: an operand a command only reads is not a write, so a redirect does not
+// turn a read of the checkout into a workspace write. Saving a diff, a log or a
+// file's contents outside the checkout is the reviewer idiom D3 asks for.
+func TestVerifyAdmitsReadOperandsWithRedirect(t *testing.T) {
+	root := verifyGrantTestWorkspace(t)
+	pe := verifyGrantTestEngine(t)
+	granted := verifyGrantState(interaction.ModeAsk, true)
+	scratch := os.TempDir()
+
+	for _, cmd := range []string{
+		"git diff HEAD~1 > " + filepath.Join(scratch, "marshal-verify-patch.diff"),
+		"git diff > " + filepath.Join(scratch, "marshal-verify-patch.diff"),
+		"git log --oneline > " + filepath.Join(scratch, "marshal-verify-log.txt"),
+		// The grep operand is a read of the workspace root; the only write is
+		// the redirect, and the repository ignores that path.
+		"grep -r foo . > " + filepath.Join(root, "coverage.out"),
+		"cat " + filepath.Join(root, "go.mod") + " > " + filepath.Join(scratch, "marshal-verify-inspect.md"),
+	} {
+		if got := evalVerifyCommand(t, pe, granted, root, cmd); got.Decision != DecisionAllow {
+			t.Errorf("ask+verify %q = %s (%+v), want allow", cmd, got.Decision, got.Reasons)
+		}
+	}
+
+	// The write operands beside a redirect are still writes: admitting the
+	// reads above must not be bought by dropping them (`notes.md` is what
+	// touch writes, even though the redirect points at an ignored path).
+	got := evalVerifyCommand(t, pe, granted, root,
+		"touch "+filepath.Join(root, "notes.md")+" > "+filepath.Join(root, "coverage.out"))
+	if got.Decision != DecisionDeny || !hasReason(got, ReasonVerifyRefused) {
+		t.Fatalf("ask+verify touch notes.md > coverage.out = %s (%+v), want a verify refusal", got.Decision, got.Reasons)
+	}
+}
+
+// TestVerifyRefusesScriptRedirectIntoWorkspace pins that expanding a repository
+// script keeps the statement's own redirect: the body decides what the script
+// writes, and the redirect is part of that, so a script whose body is admitted
+// cannot become a way of writing into the checkout.
+func TestVerifyRefusesScriptRedirectIntoWorkspace(t *testing.T) {
+	root := verifyGrantTestWorkspace(t)
+	pe := verifyGrantTestEngine(t)
+	granted := verifyGrantState(interaction.ModeAsk, true)
+
+	got := evalVerifyCommand(t, pe, granted, root, "scripts/ui-shots.sh shell > notes.md")
+	if got.Decision != DecisionDeny || !hasReason(got, ReasonVerifyRefused) {
+		t.Fatalf("ask+verify scripts/ui-shots.sh shell > notes.md = %s (%+v), want a verify refusal", got.Decision, got.Reasons)
+	}
+	// The same redirect to a path the repository ignores is admitted.
+	if got := evalVerifyCommand(t, pe, granted, root, "scripts/ui-shots.sh shell > coverage.out"); got.Decision != DecisionAllow {
+		t.Fatalf("ask+verify scripts/ui-shots.sh shell > coverage.out = %s (%+v), want allow", got.Decision, got.Reasons)
+	}
+}
+
+// TestVerifyChecksNullAndExternalOutputPaths pins the null device for a named
+// output path, and the reason a path that is merely outside every place a check
+// may write gets: the same discard a redirect to /dev/null makes, and a refusal
+// that names the effect rather than claiming a workspace write.
+func TestVerifyChecksNullAndExternalOutputPaths(t *testing.T) {
+	root := verifyGrantTestWorkspace(t)
+	pe := verifyGrantTestEngine(t)
+	granted := verifyGrantState(interaction.ModeAsk, true)
+
+	if got := evalVerifyCommand(t, pe, granted, root, "go build -o /dev/null ./cmd/marshal"); got.Decision != DecisionAllow {
+		t.Fatalf("ask+verify go build -o /dev/null = %s (%+v), want allow", got.Decision, got.Reasons)
+	}
+	got := evalVerifyCommand(t, pe, granted, root, "go build -o /opt/marshal-verify ./cmd/marshal")
+	if got.Decision != DecisionDeny {
+		t.Fatalf("ask+verify go build -o /opt/marshal-verify = %s, want deny", got.Decision)
+	}
+	if hasReasonMessage(got, "writes into the workspace") {
+		t.Fatalf("ask+verify go build -o /opt/marshal-verify reasons = %+v, want a reason other than a workspace write", got.Reasons)
+	}
+}

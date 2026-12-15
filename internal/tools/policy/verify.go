@@ -63,7 +63,15 @@ func expandVerifyScripts(in Input, a *ShellAnalysis, depth int) *ShellAnalysis {
 			expanded.Operations = append(expanded.Operations, op)
 			continue
 		}
-		expanded.Operations = append(expanded.Operations, expandVerifyScripts(in, body, depth+1).Operations...)
+		inner := expandVerifyScripts(in, body, depth+1).Operations
+		if len(op.WriteTargets) > 0 && len(inner) > 0 {
+			// The statement's own redirect is part of what running it writes,
+			// and the body's operations do not carry it: dropping it here
+			// would admit `scripts/ui-shots.sh shell > notes.md` (D1).
+			inner[0].WriteTargets = append(inner[0].WriteTargets, op.WriteTargets...)
+			inner[0].Effects |= ShellWrite
+		}
+		expanded.Operations = append(expanded.Operations, inner...)
 	}
 	return &expanded
 }
@@ -111,33 +119,64 @@ func verifyAdmitsOperation(in Input, op *ShellOperation) (PolicyReason, bool) {
 			return refuse("this command names an output path that cannot be resolved, so verify does not admit it")
 		}
 		for _, path := range append(paths, inCheckoutArtifactPaths(in, op)...) {
+			if isNullPath(path) {
+				// `go build -o /dev/null` discards its output exactly as a
+				// redirect to /dev/null does, and the redirect case is
+				// already exempt.
+				continue
+			}
 			target := verifyResolveTarget(in, op, path)
 			if !verifyTargetAdmits(in, target) {
-				return refuse("this command writes into the workspace: " + targetName(target))
+				return refuse(verifyWriteRefusal(target))
 			}
 		}
 		return PolicyReason{}, true
 	}
 
 	// Any other write is a write into the workspace unless every target it
-	// names resolves outside it, or inside it on an ignored path. A named write
-	// operand and a redirect are both writes, so both are checked: a redirect
-	// must not launder the operand beside it (`touch notes.md > coverage.out`
-	// creates notes.md too). A write with no placeable target fails closed:
-	// `git commit` rewrites the index without naming a path.
-	targets := op.WriteTargets
-	if len(op.Targets) > 0 {
-		targets = append(append([]ShellTarget{}, targets...), op.Targets...)
+	// writes resolves outside it, or inside it on an ignored path. Both a
+	// redirect and a named write operand are writes, so both are checked: a
+	// redirect must not launder the operand beside it (`touch notes.md >
+	// coverage.out` creates notes.md too). An operand the command only reads
+	// is not a write and is not checked: `git diff HEAD~1 > /tmp/patch.diff`
+	// writes nothing in the checkout, and naming HEAD~1 as a workspace write
+	// would refuse the reviewer idiom D3 asks for. A write with no placeable
+	// target fails closed: `git commit` rewrites the index without naming a
+	// path.
+	targets := make([]ShellTarget, 0, len(op.WriteTargets)+len(op.Targets))
+	targets = append(targets, op.WriteTargets...)
+	for _, target := range op.Targets {
+		if target.Effect&ShellWrite != 0 {
+			targets = append(targets, target)
+		}
 	}
 	if len(targets) == 0 {
 		return refuse("this command writes into the workspace")
 	}
 	for _, target := range targets {
 		if !verifyTargetAdmits(in, target) {
-			return refuse("this command writes into the workspace: " + targetName(target))
+			return refuse(verifyWriteRefusal(target))
 		}
 	}
 	return PolicyReason{}, true
+}
+
+// verifyWriteRefusal is the refusal for a write target that is not somewhere a
+// check may write. A target inside the workspace is a workspace write; one
+// anywhere else is a write outside the places a check may write, and saying so
+// keeps the reason true when the path is simply not a place checks write
+// (`-o $HOME/marshal`).
+func verifyWriteRefusal(target ShellTarget) string {
+	if target.Scope == ShellScopeWorkspace {
+		return "this command writes into the workspace: " + targetName(target)
+	}
+	return "this command writes outside the places a check may write: " + targetName(target)
+}
+
+// isNullPath reports whether a path is the null device, whose writes go
+// nowhere.
+func isNullPath(path string) bool {
+	return filepath.Clean(path) == "/dev/null" || filepath.Clean(path) == os.DevNull
 }
 
 // verifyTargetAdmits reports whether one write target is somewhere a check may

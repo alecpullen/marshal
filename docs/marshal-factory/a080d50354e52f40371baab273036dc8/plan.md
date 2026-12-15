@@ -2,7 +2,7 @@
 
 **Goal**: an Ask session can carry a verify grant that admits build and test commands whose writes stay outside the workspace. The file tools, workspace writes, publishing, destructive, environment, privilege and unclassified operations stay refused. A session asks for the grant when it is created, as it asks for `auto`.
 
-**Base**: current `origin/main`. **Design**: [Reviewers may run commands, never edit](../design.md), D1 and D2.
+**Base**: current `origin/main`. **Design**: [Reviewers may run commands, never edit](spec.md), D1 and D2.
 
 **Scope and assumptions**:
 

@@ -2237,8 +2237,10 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	if startAuto != nil {
 		policy["auto"] = *startAuto
 	}
-	// Verify travels beside the tuple exactly as Auto does: a lower layer may
-	// supply it, and an explicit false is a real request rather than omission.
+	// Verify travels beside the tuple as Auto does, with one difference: no
+	// lower layer supplies it. Auto has the workspace policy to inherit from,
+	// while verify has only the request that names it, so an absent value is
+	// simply off and an explicit false is a real request rather than omission.
 	if opts.Verify != nil {
 		policy["verify"] = *opts.Verify
 	}

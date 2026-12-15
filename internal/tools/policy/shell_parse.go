@@ -30,6 +30,7 @@ func AnalyzeShell(in ShellInput) (ShellAnalysis, error) {
 	a.walkFile(f)
 	a.resolveShellScopes()
 	classifyShellOperations(a.ops)
+	markOperandWrites(a.ops)
 	return ShellAnalysis{Input: in, Operations: a.ops, NoStatements: len(f.Stmts) == 0}, nil
 }
 

@@ -14,6 +14,50 @@ func classifyShellOperations(ops []ShellOperation) {
 	}
 }
 
+// markOperandWrites marks the operands an operation writes, so the target list
+// tells a write from a read: `go test ./pkg` reads ./pkg and writes only
+// caches, while `touch notes.md` writes notes.md. It runs after classification
+// because it reads what the classifier proved: an operation whose operands are
+// the files it writes is marked, and for every other operation an operand is a
+// read — the write, when there is one, is the redirect recorded in
+// WriteTargets.
+func markOperandWrites(ops []ShellOperation) {
+	for i := range ops {
+		op := &ops[i]
+		if !operandsAreWrites(op) {
+			continue
+		}
+		for t := range op.Targets {
+			op.Targets[t].Effect |= ShellWrite
+		}
+	}
+}
+
+// operandsAreWrites reports whether an operation's operands are the files it
+// writes. The classifier above has already proved the command writes; this says
+// which of its words the write lands on, so a policy that checks write targets
+// refuses `touch notes.md > coverage.out` (notes.md is written) without
+// refusing `git diff HEAD~1 > /tmp/patch.diff` (HEAD~1 is only read).
+func operandsAreWrites(op *ShellOperation) bool {
+	if op.Redirect {
+		// A redirect-only statement's every operand is a write; resolveTargets
+		// has already marked them, and this keeps that judgement here too.
+		return true
+	}
+	switch lastPathSegment(op.Executable.Value) {
+	case "tee", "cp", "mv", "touch", "mkdir", "rmdir", "ln", "chmod", "chown", "rm":
+		// The whole operand list is where these land. `cp a b` reads a as
+		// well, but which operand is which is per-command knowledge; marking
+		// both errs toward refusing, as the read-only ceiling always has.
+		return true
+	case "sed":
+		// `sed -n` is the bounded print query the classifier calls a read;
+		// every other form writes what it is given.
+		return !hasFlag(op, "-n")
+	}
+	return false
+}
+
 // classifyShellOperation assigns the effect set for one operation. Unknown
 // executables and unsupported syntax stay unknown rather than being guessed
 // read-only.

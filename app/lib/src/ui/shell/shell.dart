@@ -5125,7 +5125,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       ),
       models: _models,
       onComplete: () => _command(() => store.complete(host, item.id)),
-      onMergeAndComplete: () => _merge(host, item.id),
+      onMergeAndComplete: (runChoice) => _merge(host, item.id, runChoice),
       onReopen: () => _command(() => store.reopen(host, item.id)),
       onStop: () => _command(() => store.stopItem(host, item.id)),
       // A discard ends the draft and everything that needs it in one request,
@@ -5188,8 +5188,12 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// Merges the reviewed pull request and completes the item. The identity is
   /// the item's own record of the reviewed pull request, resolved inside the
   /// store, so nothing the surface assembled can be merged (F6 decision 5).
-  Future<void> _merge(String host, String id) async {
-    await _command(() => widget.factory.mergeAndComplete(host, id));
+  /// [runChoice] is the answer the item page's confirmation collected about a
+  /// run that is still working; it is empty when nothing was in a turn.
+  Future<void> _merge(String host, String id, String runChoice) async {
+    await _command(
+      () => widget.factory.mergeAndComplete(host, id, runChoice: runChoice),
+    );
   }
 
   /// Discards [ids] and reports how many went (factory-authoring 1 §4.3). One
@@ -5969,7 +5973,9 @@ class _FloorItemHostState extends State<_FloorItemHost> {
           : () => _command(() => store.complete(host, item.id)),
       onMergeAndComplete: store == null
           ? null
-          : () => _command(() => store.mergeAndComplete(host, item.id)),
+          : (runChoice) => _command(
+              () => store.mergeAndComplete(host, item.id, runChoice: runChoice),
+            ),
       onReopen: store == null
           ? null
           : () => _command(() => store.reopen(host, item.id)),

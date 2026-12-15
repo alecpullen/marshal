@@ -153,6 +153,9 @@ func Default() Config {
 		},
 		Daemon: DaemonConfig{
 			IdleSessionTimeout: 30 * time.Minute,
+			// Socket-served by default: a host agent and a project child
+			// outlive a daemon re-exec (fast restart, R1).
+			AgentTransport: AgentTransportSocket,
 		},
 		Desktop: DesktopConfig{
 			Enabled:          false,

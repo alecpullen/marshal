@@ -41,8 +41,8 @@ var fleetHostWait = 5 * time.Second
 var notifyOption = launch.WithNotify
 
 var acpRunner = acp.Run
-var acpListener = acp.ListenAndServe
-var acpListenerWithViewers = acp.ListenAndServeWithViewers
+var acpListener = acp.ListenAndServeWithOptions
+var acpListenerWithViewers = acp.ListenAndServeWithViewersOptions
 var acpViewersRunner = acp.RunWithViewers
 var historyRunner = runHistory
 var transcriptRunner = runTranscript
@@ -133,6 +133,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if err != nil {
 			return err
 		}
+		orphanAfter, err := acpOrphanAfterSpec(args[1:])
+		if err != nil {
+			return err
+		}
 		// Decision 3: the bridge names a container's viewer socket in the
 		// environment rather than a flag, so a marshal that predates this
 		// still starts. Read it once, here, and remove it again before any
@@ -141,6 +145,15 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if envViewers != "" {
 			os.Unsetenv(acp.ViewersEnv)
 		}
+		// The identity token is the same shape (fast restart, R1): the bridge
+		// names it in the environment, and it is read once and removed here,
+		// so no tool an agent runs inherits the secret a reattach is checked
+		// against.
+		token := os.Getenv(acp.AgentTokenEnv)
+		if token != "" {
+			os.Unsetenv(acp.AgentTokenEnv)
+		}
+		options := acp.ListenOptions{Token: token, OrphanAfter: orphanAfter}
 		if spec == "" {
 			// --viewers alone ignores the variable: stdio, with or without
 			// a viewer socket of its own.
@@ -164,13 +177,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			viewerSpec, viewerSource = envViewers, acp.ViewersEnv
 		}
 		if viewerSpec == "" {
-			return acpListener(ctx, network, addr, stderr)
+			return acpListener(ctx, network, addr, options, stderr)
 		}
 		path, err := acpUnixViewerPath(viewerSpec, viewerSource)
 		if err != nil {
 			return err
 		}
-		return acpListenerWithViewers(ctx, network, addr, path, stderr)
+		// A viewer socket named in the environment is a container's relay, which
+		// is the one viewer surface held to the container allowlist. A host agent
+		// and a project child name theirs with --viewers and keep the surface a
+		// --viewers child always had (fast restart, R1).
+		options.Containerized = viewerSource == acp.ViewersEnv
+		return acpListenerWithViewers(ctx, network, addr, path, options, stderr)
 	}
 	if len(args) > 0 && args[0] == "plugin" {
 		return pluginRunner(ctx, args[1:], stdin, stdout, stderr)
@@ -736,6 +754,43 @@ func acpUnixViewerPath(spec, source string) (string, error) {
 		return "", fmt.Errorf("marshal acp: %s takes a unix socket, got %s://", source, network)
 	}
 	return path, nil
+}
+
+// acpOrphanAfterSpec extracts --orphan-after DURATION (fast restart, R1). It
+// bounds how long a listening agent with no connection and no work lives on, so
+// an agent whose record was lost does not run forever. A zero or absent value
+// never ends the process, which is the containerized agent's shape: its
+// container's lifetime is the bound.
+func acpOrphanAfterSpec(args []string) (time.Duration, error) {
+	var d time.Duration
+	set := func(value string) error {
+		parsed, err := time.ParseDuration(value)
+		if err != nil {
+			return fmt.Errorf("marshal acp: --orphan-after: %w", err)
+		}
+		if parsed < 0 {
+			return fmt.Errorf("marshal acp: --orphan-after takes a non-negative duration")
+		}
+		d = parsed
+		return nil
+	}
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--orphan-after":
+			if i+1 >= len(args) {
+				return 0, fmt.Errorf("marshal acp: --orphan-after requires a duration")
+			}
+			if err := set(args[i+1]); err != nil {
+				return 0, err
+			}
+			i++
+		case strings.HasPrefix(args[i], "--orphan-after="):
+			if err := set(strings.TrimPrefix(args[i], "--orphan-after=")); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return d, nil
 }
 
 // recordPermanentTrust writes a permanent trust record for the current

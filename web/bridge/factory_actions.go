@@ -87,16 +87,46 @@ func factoryActionToolOf(kind string) string {
 // the same step the status describes.
 func factoryAdmittedActions(i FactoryItem, view factoryItemView, items factoryItems, now time.Time) []string {
 	out := make([]string, 0, len(factoryActionKinds))
+	// Every probe applies its command to a deep copy of the item, so a probe
+	// that mutates cannot reach the item being served. One encoding of the item
+	// answers all of them (fast statuses spec D3): re-encoding the plan and the
+	// spec for every kind was most of the status read's cost on a journal of
+	// real items, where the text is a page long and an approval duplicates it.
+	probeCopy := factoryProbeCopies(i)
 	for _, kind := range factoryActionKinds {
-		if factoryAdmitsAction(kind, i, view, items, now) {
+		if factoryAdmitsAction(kind, i, probeCopy, view, items, now) {
 			out = append(out, kind)
 		}
 	}
 	return out
 }
 
+// factoryProbeCopies answers a fresh deep copy of the item each time it is
+// called: the item encoded once, decoded once per probe.
+//
+// An encoded and decoded value is precisely what factoryCopy answers, so a probe
+// still runs against an item of its own that no other probe and no reader can
+// see. It simply does not pay the encode again for each kind, which is the half
+// of the copy that the served item's text dominates.
+func factoryProbeCopies(i FactoryItem) func() FactoryItem {
+	encoded, err := json.Marshal(i)
+	if err != nil {
+		// A value that will not encode is copied the long way, so a probe still
+		// never shares the served item.
+		return func() FactoryItem { return factoryCopy(i) }
+	}
+	return func() FactoryItem {
+		var probe FactoryItem
+		if err := json.Unmarshal(encoded, &probe); err != nil {
+			return factoryCopy(i)
+		}
+		return probe
+	}
+}
+
 // factoryAdmitsAction reports whether one kind is admitted by this item now.
-func factoryAdmitsAction(kind string, i FactoryItem, view factoryItemView, items factoryItems, now time.Time) bool {
+// probeCopy answers the copy the kind is applied to.
+func factoryAdmitsAction(kind string, i FactoryItem, probeCopy func() FactoryItem, view factoryItemView, items factoryItems, now time.Time) bool {
 	switch kind {
 	case "reconcile", "recover", "stop_worker", "adopt_head":
 		// These four are settled before the journal's apply — the first two by
@@ -112,7 +142,7 @@ func factoryAdmitsAction(kind string, i FactoryItem, view factoryItemView, items
 		// to offer.
 		return false
 	}
-	probe := factoryCopy(i)
+	probe := probeCopy()
 	if factoryApplyCommandFrom(&probe, cmd, nil, true, nil, view, items, now) != nil {
 		return false
 	}

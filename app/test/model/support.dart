@@ -125,6 +125,7 @@ FactoryItem factoryItem({
   List<FactoryApproval> approvals = const [],
   FactoryDecision? decision,
   FactoryCompletion? completion,
+  Map<String, dynamic>? prePushCheck,
   DateTime? updatedAt,
   String? rank,
   FactorySubmissionRef? submission,
@@ -161,6 +162,7 @@ FactoryItem factoryItem({
       'maxRounds': 3,
       'ciPollSeconds': 30,
       'ciWaitSeconds': 900,
+      'prePushCheck': ?prePushCheck,
     },
     // Where the text was read from, when the request named a file instead of
     // sending it (factory-authoring 4 D2).
@@ -422,6 +424,27 @@ FactoryWorker factoryWorker({
   'spawnEffectId': spawnEffectId ?? 'effect-$role',
   'parked': parked,
   'subagents': {'enabled': false, 'concurrency': 0},
+});
+
+/// One factory effect as the bridge journals it: a step of the item's run, in
+/// the status it holds, naming the worker it starts when it has one.
+FactoryEffect factoryEffect(
+  String kind, {
+  String status = 'dispatched',
+  String? id,
+  String workerRole = 'implementer',
+  FactoryWorker? worker,
+}) => FactoryEffect.fromJson({
+  'id': id ?? 'effect-$kind',
+  'kind': kind,
+  'status': status,
+  'workerRole': workerRole,
+  'round': 1,
+  'approvalRevision': 1,
+  'worker': worker?.toJson(),
+  'expectedHead': 'head-1',
+  'expectedBase': 'base-1',
+  'createdAt': '2026-11-17T09:00:00Z',
 });
 
 /// One linked pull request as a test writes one: the item's own record of the

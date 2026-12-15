@@ -143,11 +143,12 @@ func (f *Fleet) factoryRestoreRoute(a Agent) json.RawMessage {
 
 // reattachFactoryWorker brings an exact persisted, unparked factory worker back
 // after a daemon restart. A containerized worker is reattached only to an
-// already running container. A host worker's process died with the daemon, so
-// there is no live turn left to confirm: when no effect of the item is in
-// flight, its saved session is restored on a fresh runtime the way a parked
-// resume restores it (see restoreHostFactoryWorker). A host worker whose turn
-// may have been running stays interrupted for the recovery decision.
+// already running container. A host worker whose socket-served agent is still
+// running is reattached to that process the same way, so the turn it kept is
+// kept. A host worker whose agent is gone kept no turn: when no effect of the
+// item is in flight, its saved session is restored on a fresh runtime the way a
+// parked resume restores it (see restoreHostFactoryWorker), and otherwise the
+// item keeps the recovery decision.
 func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w FactoryWorker) error {
 	if w.Parked {
 		return nil
@@ -173,7 +174,12 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 	if err != nil || child == nil {
 		return ErrFactoryUncertain
 	}
-	if !child.Containerized {
+	if !child.Containerized && !f.hostWorkerReattachable(child) {
+		// No record names a live process, so there is nothing to reconnect to: a
+		// host worker's saved session is restored on a fresh runtime the way a
+		// parked resume restores it, unless something was in flight. Anything
+		// that is not reattachable keeps today's rule, where a host worker's
+		// process died with the daemon.
 		if !factoryHostWorkerRestorable(item) {
 			return ErrFactoryUncertain
 		}
@@ -184,23 +190,31 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 		}
 		return err
 	}
-	transport, ok := child.Transport.(*containerTransport)
-	if !ok {
-		return ErrFactoryUncertain
-	}
-	names, err := transport.listAgentContainers()
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, name := range names {
-		if name == transport.cfg.Name {
-			found = true
+	if child.Containerized {
+		// A containerized worker is reattached only to an already running
+		// container. A host worker is proved live by its record above, so it
+		// has no container to look for.
+		transport, ok := child.Transport.(*containerTransport)
+		if !ok {
+			return ErrFactoryUncertain
+		}
+		names, err := transport.listAgentContainers()
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, name := range names {
+			if name == transport.cfg.Name {
+				found = true
+			}
+		}
+		if !found {
+			return ErrFactoryUncertain
 		}
 	}
-	if !found {
-		return ErrFactoryUncertain
-	}
+	// The agent is still running — a recorded process answers its token, or the
+	// container is up — so the runtime below reattaches to it instead of
+	// starting a duplicate (fast restart, R1).
 	if err := f.slots.acquire(ctx); err != nil {
 		return err
 	}
@@ -214,11 +228,50 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 		}
 		return err
 	}
+	if !child.Containerized && rt != nil && rt.project == nil && rt.child != nil && !rt.child.SocketReattached() {
+		// The pre-check said a live process was recorded, but this runtime is a
+		// fresh process with no session: the agent died in the gap and the
+		// record only looked alive. Loading the saved session into a new process
+		// would claim an outcome for whatever turn the dead agent was running —
+		// exactly what the recovery decision exists to settle.
+		//
+		// An agent whose session lives on its project's shared child has no
+		// socket-served child of its own to judge: the child either kept the
+		// sessions or it is gone, and that is the project child's own reattach.
+		if !factoryHostWorkerRestorable(item) {
+			f.discardFailedFactoryRuntime(a.ID, rt)
+			return ErrFactoryUncertain
+		}
+	}
 	if err := f.restoreSession(ctx, rt, a); err != nil {
 		f.releaseAgent(a.ID, false)
 		return err
 	}
 	return nil
+}
+
+// hostWorkerReattachable reports whether a host worker's agent may still be
+// running on its own control socket, so reattachFactoryWorker can try to
+// reconnect to it rather than restore its saved session on a new process (fast
+// restart, R1).
+//
+// This is a hint, not the proof. It reads the record and asks whether its
+// process exists, which a zombie the previous image never reaped passes; and it
+// must not dial, because a key this image already serves — a project child it
+// started — answers one connection at a time and would make a live agent look
+// gone. The proof is the reattach itself: after the runtime starts,
+// reattachFactoryWorker asks the child whether it reattached
+// (Child.SocketReattached) and applies the old decision when it did not. A
+// worker on pipes has no record at all, so it answers false here.
+func (f *Fleet) hostWorkerReattachable(child *Child) bool {
+	if child == nil || !f.socketServed() || child.Socket == nil {
+		return false
+	}
+	rec, err := readAgentRecord(agentRecordPath(child.Socket.StateDir, child.Socket.Key))
+	if err != nil {
+		return false
+	}
+	return processAlive(rec.PID)
 }
 
 // factoryHostWorkerRestorable reports whether an item's unparked host worker can

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -76,6 +78,55 @@ func TestAuditRoutePagesNewestFirst(t *testing.T) {
 		if seen[i] != want[i] {
 			t.Fatalf("record %d = %q, want %q (all: %v)", i, seen[i], want[i], seen)
 		}
+	}
+}
+
+// TestAuditCursorPastASweptFileReadsOlderFiles pins that a page whose cursor
+// names a file the retention sweep removed resumes at the surviving older
+// files. The walk used to skip every file looking for the cursor's own name, so
+// a person paging back past the retention edge got a blank page that silently
+// ended the walk.
+func TestAuditCursorPastASweptFileReadsOlderFiles(t *testing.T) {
+	_, log := testServerWithRecords(t)
+	now := time.Now().UTC()
+
+	older := AuditRecord{
+		Actor:   Actor{Kind: ActorOwner},
+		Surface: AuditSurfaceSocket,
+		Method:  http.MethodPost,
+		Route:   "POST /api/test/older",
+		Status:  200,
+	}
+	if err := log.writeLine(now.AddDate(0, -2, 0), older); err != nil {
+		t.Fatalf("write the older month: %v", err)
+	}
+	sweptAt := now.AddDate(0, -1, 0)
+	sweptName := currentAuditName(sweptAt)
+	if err := log.writeLine(sweptAt, AuditRecord{
+		Actor:   Actor{Kind: ActorOwner},
+		Surface: AuditSurfaceSocket,
+		Method:  http.MethodPost,
+		Route:   "POST /api/test/swept",
+		Status:  200,
+	}); err != nil {
+		t.Fatalf("write the swept month: %v", err)
+	}
+	// Retention removes the file the cursor names, between one page and the
+	// next: the records on the far side of it are still there to read.
+	if err := os.Remove(filepath.Join(log.dir, sweptName)); err != nil {
+		t.Fatalf("remove the swept month: %v", err)
+	}
+
+	got, next, err := log.Records(AuditQuery{Cursor: sweptName + ":0", Limit: 10})
+	if err != nil {
+		t.Fatalf("read past a swept cursor: %v", err)
+	}
+	if len(got) != 1 || got[0].Route != older.Route {
+		t.Fatalf("cursor past a swept file answered %d record(s) %v, want the surviving %q",
+			len(got), got, older.Route)
+	}
+	if next != "" {
+		t.Fatalf("next cursor = %q, want none: the walk reached the oldest file", next)
 	}
 }
 

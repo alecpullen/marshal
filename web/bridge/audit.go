@@ -358,6 +358,34 @@ type auditFile struct {
 	roll  int
 }
 
+// auditFileKey reads a file name as the month and roll auditFiles sorts by, so
+// a cursor naming a file is placed on the same scale as the files it walks. A
+// name this log did not write has no key.
+func auditFileKey(name string) (auditFile, bool) {
+	m := auditFileName.FindStringSubmatch(name)
+	if m == nil {
+		return auditFile{}, false
+	}
+	roll := 0
+	if m[2] != "" {
+		n, err := strconv.Atoi(m[2])
+		if err != nil {
+			return auditFile{}, false
+		}
+		roll = n
+	}
+	return auditFile{name: name, month: m[1], roll: roll}, true
+}
+
+// olderThan reports whether f comes after cur in auditFiles' newest-first
+// order: an earlier month, or a rolled-aside file within the same month.
+func (f auditFile) olderThan(cur auditFile) bool {
+	if f.month != cur.month {
+		return f.month < cur.month
+	}
+	return f.roll > cur.roll
+}
+
 // auditFiles lists the log's month files, newest first. A directory that is
 // missing, or that is not a directory at all because nothing could ever be
 // written to it, has no files to list: reading a broken log answers nothing
@@ -375,18 +403,11 @@ func (a *AuditLog) auditFiles() ([]auditFile, error) {
 		if e.IsDir() {
 			continue
 		}
-		m := auditFileName.FindStringSubmatch(e.Name())
-		if m == nil {
-			continue
+		f, ok := auditFileKey(e.Name())
+		if !ok {
+			continue // not a month file this log wrote
 		}
-		roll := 0
-		if m[2] != "" {
-			roll, err = strconv.Atoi(m[2])
-			if err != nil {
-				continue
-			}
-		}
-		out = append(out, auditFile{name: e.Name(), month: m[1], roll: roll})
+		out = append(out, f)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].month != out[j].month {
@@ -466,16 +487,26 @@ func (a *AuditLog) Records(q AuditQuery) ([]AuditRecord, string, error) {
 		limit = maxAuditPage
 	}
 	startName, startLine, haveStart := parseAuditCursor(q.Cursor)
+	startKey, haveKey := auditFileKey(startName)
 
 	out := make([]AuditRecord, 0, limit)
 	started := !haveStart
 	for _, f := range files {
 		if !started {
-			if f.name != startName {
+			switch {
+			case f.name == startName:
+				started = true
+			case haveKey && f.olderThan(startKey):
+				// The cursor's own file is gone: the retention sweep took it
+				// between pages, or a roll replaced it. Continue with the
+				// surviving files older than it rather than answering a blank
+				// page that silently ends the walk.
+				started = true
+			default:
 				continue
 			}
-			started = true
 		}
+
 		lines, err := readAuditLines(filepath.Join(a.dir, f.name))
 		if err != nil {
 			return out, "", err

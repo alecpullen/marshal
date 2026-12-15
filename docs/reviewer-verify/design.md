@@ -59,15 +59,22 @@ It still gives no CI state, because design C3 starts the reviewer before the che
   Followed by a factory reviewer, each step parked on the person: first for Act, then for a child on another model.
 - **The fix:** the skill's description and the AGENTS.md paragraph say they are for a review a person asks for, and that a factory reviewer follows its own prompt. The review prompt says the same in one sentence, so a reviewer that loads the skill anyway knows which one wins.
 
-**D7. A factory reviewer's children run on the approved model.**
+**D7. Every factory worker's children run on the approved model.**
 
-- **Which model:** the approval's reviewer subagent settings already carry an optional model (`FactorySubagentSettings.Model`). When it is set, children run on it. When it is empty, children run on the reviewer's own route.
-- **A request for any other model:** the subagent's model-cost consent is refused by the factory, with the reason naming the model it may use, rather than parked on the person. On 15 December the reviewer asked for glm-5.4, at nine times glm-5.3-flash's price.
-- **Who it applies to:** implementers get the same rule, because an implementer's children are bound by the same snapshot.
+- **Which model:** the approval's subagent settings already carry an optional model (`FactorySubagentSettings.Model`, for implementers and for reviewers). When it is set, children run on it. When it is empty, children run on the worker's own route.
+- **Where it is enforced: when the child starts, not through consent.** A factory worker's `agent.run` that names any other model is refused before the child starts, with an error naming the model it may use, so the worker can retry on that one. This holds whatever the two models cost and whether or not their prices are known.
+- **Why consent is not enough:** in the five hours before 15 December's 00:20Z, factory workers on strix started these children, and not one raised a consent request:
+  - four on glm-5.3 from glm-5.3-flash;
+  - one on deepseek-v4-pro from glm-5.3-flash (948k tokens in);
+  - two on kimi-k3.1-pro from deepseek-v4.1-flash.
+
+  deepseek-v4-pro and kimi-k3.1-pro are Ollama Cloud's most expensive tier and draw heavily on the plan's usage. The consent rule (`modelChangeNeedsConsent` in `internal/agent/subagent.go`) asks only when both prices are known and differ more than twofold. Most of these models carry no price on strix, so it never asked. The one that is priced, deepseek-v4-pro at 66/198 against glm-5.3-flash's 15/50, should have asked and did not.
+- **Any consent request that still arrives** from a factory worker (a route the pin did not cover) is refused by the factory with the same reason, rather than parked on the person. On 15 December a reviewer asked for glm-5.4, at nine times glm-5.3-flash's price, and waited on the person for it.
+- **The missed consent is a bug of its own.** It is found and fixed with this work, because a person's own session relies on that prompt.
 
 ## Out of scope
 
-- Implementers. They already run in Act.
+- Implementers' modes. They already run in Act. D7 applies to them; D1 to D6 do not.
 - A verify grant for people's own sessions. The grant is general, but only the factory sets it for now. A settings switch can follow.
 - Sandboxing test code. A test can still write anywhere its process can. D4 catches what lands in the checkout, and the lane's container or host isolation is unchanged.
 

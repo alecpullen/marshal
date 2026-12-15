@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/environment_model.dart';
+import 'package:marshal_app/src/model/environments_model.dart' show BuildLog;
 
 /// The designer's scan (F7 decision 6): the source is the authority, and the
 /// layers are read from it — one layer per table the design names, however
@@ -24,6 +25,15 @@ path = "/cache"
 
   EnvironmentModel model() =>
       EnvironmentModel.fixture(name: 'go-service', source: source);
+
+  test('a log both owners dispose does not throw on the second call', () {
+    // A cached EnvironmentModel outlives the designer that opened its log, so
+    // the widget's dispose and the model's dispose can land on the same log.
+    // ChangeNotifier.dispose asserts on a second call in debug/test builds.
+    final log = BuildLog(null);
+    log.dispose();
+    expect(log.dispose, returnsNormally);
+  });
 
   test('a table written twice is one layer holding both blocks', () {
     final m = model();

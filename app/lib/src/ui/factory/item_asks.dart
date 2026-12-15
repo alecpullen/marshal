@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as model;
+import '../../model/merge_order.dart';
 import '../../model/merge_target.dart';
 import '../../model/model_choices.dart';
 import '../../model/work_item_model.dart';
@@ -10,6 +11,7 @@ import '../kit/kit.dart';
 import 'adopt_head_sheet.dart';
 import 'convergence_card.dart';
 import 'delivery_choice_sheet.dart';
+import 'merge_run_sheet.dart';
 import 'recovery_form.dart';
 
 /// What the item waits on a person for, as the cards its thread pins at the
@@ -49,6 +51,7 @@ class ItemAsks extends StatefulWidget {
     this.onAdoptHead,
     this.onStopWorker,
     this.onDeliveryChoice,
+    this.onOpenItem,
   });
 
   final WorkItemView item;
@@ -90,8 +93,10 @@ class ItemAsks extends StatefulWidget {
   /// Says the work counts as done.
   final Future<void> Function()? onComplete;
 
-  /// Merges the reviewed pull request and completes the item.
-  final Future<void> Function()? onMergeAndComplete;
+  /// Merges the reviewed pull request and completes the item, carrying the run
+  /// choice the person picked: [mergeRunStop] or [mergeRunContinue] while the
+  /// run is active, and empty when nothing is in a turn to decide about.
+  final Future<void> Function(String runChoice)? onMergeAndComplete;
 
   /// Reopens a completed item.
   final Future<void> Function()? onReopen;
@@ -133,6 +138,12 @@ class ItemAsks extends StatefulWidget {
   /// pull request, or hand over to a new item. It names the decision the item
   /// is blocked on itself, as the adoption does.
   final Future<void> Function(String choice, String brief)? onDeliveryChoice;
+
+  /// Opens another work item, as the attention list opens one: the merge a
+  /// ready item waits for is one tap away, and the card never names a need a
+  /// person cannot reach (factory reliability 10). Null on a host that cannot
+  /// navigate, which draws no such action.
+  final void Function(String itemID)? onOpenItem;
 
   @override
   State<ItemAsks> createState() => _ItemAsksState();
@@ -277,12 +288,22 @@ class _ItemAsksState extends State<ItemAsks> {
     if (asks.isEmpty && receipt == null && !hasConflict && !hasOutcome) {
       return const SizedBox.shrink();
     }
+    // A refusal for order is the bridge's sentence about branches; the Studio
+    // says it with the needs the item records, and keeps the bridge's own
+    // words below them (factory reliability 10).
+    final refusal = hasConflict
+        ? mergeOrderRefusalOf(conflict, widget.item.mergeOrder)
+        : null;
     final e = Ember.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (hasConflict) ...[
-          Text(conflict, style: e.small.tint(e.err)),
+          Text(refusal?.words ?? conflict, style: e.small.tint(e.err)),
+          if (refusal != null) ...[
+            const SizedBox(height: Space.s2),
+            Text(refusal.bridge, style: e.small.tint(e.muted)),
+          ],
           if (hasOutcome || asks.isNotEmpty || receipt != null)
             const SizedBox(height: Space.s8),
         ],
@@ -342,6 +363,7 @@ class _ItemAsksState extends State<ItemAsks> {
     final waiting = relativeAgeWords(widget.now, ask.since);
     final body = ask.body.trim();
     final convergence = _convergenceOf(ask);
+    final order = _mergeOrderOf(ask);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -356,10 +378,14 @@ class _ItemAsksState extends State<ItemAsks> {
           body: body.isEmpty ? null : body,
           // The findings sit between the reason and the answers: a person
           // deciding readiness sees what they are accepting before they accept
-          // (design C5).
-          detail: convergence == null
+          // (design C5). The merges a finish waits for sit there for the same
+          // reason: they are what the answer is read against, and each one
+          // opens its own item (factory reliability 10).
+          detail: convergence != null
+              ? ConvergenceFindings(view: convergence)
+              : order == null
               ? null
-              : ConvergenceFindings(view: convergence),
+              : _mergeOrderDetail(order),
           waiting: waiting,
           actions: [
             for (final action in _actions(ask))
@@ -500,6 +526,12 @@ class _ItemAsksState extends State<ItemAsks> {
     _ => true,
   };
 
+  /// Whether this host can open another item. A card on a host that cannot
+  /// navigate draws no action that opens one, rather than one that would do
+  /// nothing (§7), as it draws no adoption it cannot take.
+  bool _hostCanOpen(model.AskAction action) =>
+      action.kind != model.AskActionKind.open || widget.onOpenItem != null;
+
   /// Stops the worker's runtime and records it stopped, once the person
   /// confirmed what ends and what is kept. A refusal is the bridge's own
   /// answer — the worker is mid-turn, or its stop could not be confirmed — so
@@ -526,6 +558,36 @@ class _ItemAsksState extends State<ItemAsks> {
     });
   }
 
+  /// Merges the reviewed pull request, asking first what happens to the item's
+  /// own run while it is still working (factory reliability, finding 3).
+  ///
+  /// Stopping is offered first, so a run that keeps going is the person's
+  /// choice rather than the app's: the bridge refuses a batch that leaves an
+  /// active run undecided, and a merge that carried no choice is a command it
+  /// answers 409. Closing the sheet without choosing sends nothing.
+  Future<void> _mergeAndComplete(BuildContext context, model.Ask ask) async {
+    final merge = widget.onMergeAndComplete;
+    final target = widget.item.merge;
+    if (merge == null) return;
+    if (target == null) return;
+    if (_draft.isPending(ask.id)) return;
+    var choice = '';
+    if (widget.item.runActive) {
+      final stop = await Sheet.show<bool>(
+        context,
+        mergeRunSheet(
+          number: target.number,
+          base: target.baseRef,
+          onStop: () => Navigator.maybePop(context, true),
+          onKeepGoing: () => Navigator.maybePop(context, false),
+        ),
+      );
+      if (!mounted || stop == null) return;
+      choice = mergeRunChoiceOf(stop);
+    }
+    await _run(ask.id, () => merge(choice));
+  }
+
   /// One action of [ask]: offered while nothing is in flight, and drawn
   /// disabled with its reason when the item cannot take it.
   ///
@@ -547,6 +609,16 @@ class _ItemAsksState extends State<ItemAsks> {
         ask.kind == model.AskKind.completion &&
         action.label == _mergeLabel &&
         widget.item.merge == null;
+    // The merge the bridge would refuse for order: the pull request lands in
+    // a need's branch until that need has merged, so the control is drawn
+    // disabled with the sentence that says what brings it, as the one with no
+    // identity is (factory reliability 10).
+    final orderNote =
+        ask.kind == model.AskKind.completion &&
+            action.label == _mergeLabel &&
+            widget.item.merge != null
+        ? widget.item.mergeOrder.mergeNote
+        : null;
     // "Drop this need" needs a need to drop: a decision that names none, on an
     // item that lists no needs, leaves nothing for the command to take.
     final noNeed =
@@ -563,7 +635,8 @@ class _ItemAsksState extends State<ItemAsks> {
     final unaccepted = action.label == acceptLabel
         ? _convergenceOf(ask)?.acceptBlocker
         : null;
-    final blocked0 = merging || blocked || unaccepted != null;
+    final blocked0 =
+        merging || blocked || orderNote != null || unaccepted != null;
     return AskAction(
       action.label,
       primary: action.primary,
@@ -572,16 +645,17 @@ class _ItemAsksState extends State<ItemAsks> {
           : null,
       note: merging
           ? mergeActiveNote
-          : blocked
-          ? noMergeTargetNote
-          : unaccepted ??
-                (noNeed
-                    ? 'This decision names no need to drop'
-                    : unanswered
-                    ? _emptyAnswerNote
-                    // The model's own note says what the action does next
-                    // (factory-legibility D3).
-                    : problem ?? action.note),
+          : orderNote ??
+                (blocked
+                    ? noMergeTargetNote
+                    : unaccepted ??
+                          (noNeed
+                              ? 'This decision names no need to drop'
+                              : unanswered
+                              ? _emptyAnswerNote
+                              // The model's own note says what the action does
+                              // next (factory-legibility D3).
+                              : problem ?? action.note)),
     );
   }
 
@@ -600,7 +674,7 @@ class _ItemAsksState extends State<ItemAsks> {
     // fewer answer (§7), as with the acceptance.
     final offered = [
       for (final action in ask.actions)
-        if (_hostCanTake(action.label)) action,
+        if (_hostCanTake(action.label) && _hostCanOpen(action)) action,
     ];
     final convergence = _convergenceOf(ask);
     final actions = convergence == null
@@ -634,6 +708,32 @@ class _ItemAsksState extends State<ItemAsks> {
   /// stop on known findings (design C5).
   ConvergenceView? _convergenceOf(model.Ask ask) =>
       ask.kind == model.AskKind.recovery ? widget.item.convergence : null;
+
+  /// The items whose merges come before this finish, or null when the ask is
+  /// not the one a ready item waits on or nothing comes first.
+  ///
+  /// It is the card's `detail`: a person reading why Merge and complete is
+  /// drawn disabled sees which work lands first, and each name opens that
+  /// item (factory reliability 10).
+  MergeOrder? _mergeOrderOf(model.Ask ask) {
+    if (ask.kind != model.AskKind.completion) return null;
+    final order = widget.item.mergeOrder;
+    return order.blocked ? order : null;
+  }
+
+  /// The merges that come first, one `Rows` row each, opening their item.
+  Widget _mergeOrderDetail(MergeOrder order) {
+    final open = widget.onOpenItem;
+    return Rows([
+      for (final need in order.needs)
+        RowItem(
+          name: need.title.isEmpty ? need.shortID : need.title,
+          description: 'Its merge comes before this work',
+          value: need.shortID,
+          onTap: open == null ? null : () => open(need.id),
+        ),
+    ]);
+  }
 
   /// Asks the person why the findings may ship, and accepts them with that
   /// reason (design C5).
@@ -843,15 +943,22 @@ class _ItemAsksState extends State<ItemAsks> {
           await widget.onAnswer?.call(answer);
         });
       case model.AskKind.completion:
+        // The card's open action names the merge that comes first: it opens
+        // that item and posts nothing, as the attention list opens a row. The
+        // item is the first the order names, which is the one the action's
+        // label carries (factory reliability 10).
+        if (action.kind == model.AskActionKind.open) {
+          final need = widget.item.mergeOrder.first;
+          if (need != null) widget.onOpenItem?.call(need.id);
+          return;
+        }
         switch (action.label) {
           case 'Complete':
             _run(ask.id, () async {
               await widget.onComplete?.call();
             });
           case 'Merge and complete':
-            _run(ask.id, () async {
-              await widget.onMergeAndComplete?.call();
-            });
+            unawaited(_mergeAndComplete(context, ask));
           default:
             _run(ask.id, () async {
               await widget.onReopen?.call();

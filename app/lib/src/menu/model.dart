@@ -134,8 +134,17 @@ TrayMenu connectMenuFor({
 
 /// What a connect-mode menu says at a glance: how many addresses it holds, and
 /// how many of them answer.
+///
+/// An empty list is two different facts, and the menu tells them apart: no
+/// address added yet, or a read that failed, where the app cannot say what the
+/// addresses it does hold reach (native apps D3). Saying "no host added yet"
+/// over a list the app failed to read would name the wrong cause.
 String _connectLine(List<TrayHostLine> hosts, String? failure) {
-  if (hosts.isEmpty) return 'Marshal — no host added yet';
+  if (hosts.isEmpty) {
+    return failure != null
+        ? 'Marshal — status unavailable'
+        : 'Marshal — no host added yet';
+  }
   final connected = hosts.where((h) => h.reach == TrayReach.connected).length;
   final noun = hosts.length == 1 ? 'host' : 'hosts';
   final line = hosts.length == 1

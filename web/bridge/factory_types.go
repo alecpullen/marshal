@@ -21,6 +21,10 @@ type (
 	FactorySubagentSettings = contract.FactorySubagentSettings
 	// FactoryConfig is contract.FactoryConfig.
 	FactoryConfig = contract.FactoryConfig
+	// FactoryPrePushCheck is contract.FactoryPrePushCheck.
+	FactoryPrePushCheck = contract.FactoryPrePushCheck
+	// FactoryPrePush is contract.FactoryPrePush.
+	FactoryPrePush = contract.FactoryPrePush
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.
@@ -60,6 +64,8 @@ type (
 	FactoryDelegatedTurn = contract.FactoryDelegatedTurn
 	// FactoryEffect is contract.FactoryEffect.
 	FactoryEffect = contract.FactoryEffect
+	// FactoryPreTurn is contract.FactoryPreTurn.
+	FactoryPreTurn = contract.FactoryPreTurn
 	// FactoryOutcome is contract.FactoryOutcome.
 	FactoryOutcome = contract.FactoryOutcome
 	// FactoryDecision is contract.FactoryDecision.

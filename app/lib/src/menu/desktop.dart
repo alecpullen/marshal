@@ -108,6 +108,11 @@ class TrayApp {
   /// will not grow one.
   bool _trayUnavailable = false;
 
+  /// Whether a status read is already running. The poll fires every 5 seconds
+  /// and an action re-reads at once, so without this a slow daemon stacks
+  /// subprocess after subprocess in the app's isolate.
+  bool _refreshing = false;
+
   /// Whether this app reaches Marshal elsewhere rather than running it here.
   bool get _connects => mode != null && !mode!.runsHere;
 
@@ -129,28 +134,38 @@ class TrayApp {
   /// exception (§5): there is no status left to keep, the menu names
   /// `marshal not found`, and the daemon actions are dropped with it.
   ///
+  /// One read at a time: a tick that arrives while the last is still waiting on
+  /// a slow daemon skips rather than spawning a second `marshal` beside it.
+  ///
   /// In *connect* mode nothing is asked: the menu is built from what the app
   /// itself reaches, so no `marshal` command runs at all.
   Future<void> refresh() async {
-    if (_connects) {
-      _status = null;
-      _failure = null;
-      _marshalMissing = false;
-      return _show();
-    }
-    var missing = false;
+    if (_refreshing) return;
+    _refreshing = true;
     try {
-      _status = await cli.status();
-      _failure = null;
-    } on MarshalMissingException {
-      missing = true;
-      _status = null;
-      _failure = null;
-    } catch (error) {
-      _failure = error.toString();
+      if (_connects) {
+        _status = null;
+        _failure = null;
+        _marshalMissing = false;
+        await _show();
+        return;
+      }
+      var missing = false;
+      try {
+        _status = await cli.status();
+        _failure = null;
+      } on MarshalMissingException {
+        missing = true;
+        _status = null;
+        _failure = null;
+      } catch (error) {
+        _failure = error.toString();
+      }
+      _marshalMissing = missing;
+      await _show();
+    } finally {
+      _refreshing = false;
     }
-    _marshalMissing = missing;
-    await _show();
   }
 
   Future<void> _show() async {
@@ -204,7 +219,21 @@ class TrayApp {
   ///
   /// A *connect* app runs no `marshal` command (D3): its menu offers none, and
   /// an id that reached one anyway does nothing rather than running it.
+  ///
+  /// No branch throws: the tray plugin calls this from its own callback, where
+  /// an escaping error would reach the isolate with no window to show it in, so
+  /// a failure becomes the menu's own state and a line in the log.
   Future<void> select(String id) async {
+    try {
+      await _select(id);
+    } catch (error) {
+      _failure = error.toString();
+      await _host.notify(error.toString());
+      await _show();
+    }
+  }
+
+  Future<void> _select(String id) async {
     switch (id) {
       case 'studio':
         return window.show();

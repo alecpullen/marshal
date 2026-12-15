@@ -217,8 +217,9 @@ class WorkItemScreen extends StatefulWidget {
   /// Says the work counts as done.
   final Future<void> Function()? onComplete;
 
-  /// Merges the reviewed pull request and completes the item.
-  final Future<void> Function()? onMergeAndComplete;
+  /// Merges the reviewed pull request and completes the item, carrying the run
+  /// choice the person picked while the run is active.
+  final Future<void> Function(String runChoice)? onMergeAndComplete;
 
   /// Reopens a completed item.
   final Future<void> Function()? onReopen;
@@ -480,6 +481,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onAdoptHead: widget.onAdoptHead,
             onStopWorker: widget.onStopWorker,
             onDeliveryChoice: widget.onDeliveryChoice,
+            onOpenItem: widget.onOpenItem,
             // Stopping from an ask takes the same confirmation the header's
             // menu does: it is destructive either way (§9).
             onStop: widget.onStop == null ? null : () => _confirmStop(context),

@@ -193,6 +193,16 @@ class SelectionLayerState extends State<SelectionLayer> {
     _auto = null;
   }
 
+  /// A cancelled pointer — focus loss, a system gesture taking over — ends the
+  /// drag the way a release does: the auto-scroll timer is the only thing that
+  /// keeps running without it, and a timer waiting for an up that will never
+  /// come would scroll the transcript for ever.
+  void _cancel(PointerCancelEvent event) {
+    _last = null;
+    _auto?.cancel();
+    _auto = null;
+  }
+
   /// Scrolls while the pointer is held near an edge, taking the selection
   /// with it.
   void _tick() {
@@ -278,6 +288,7 @@ class SelectionLayerState extends State<SelectionLayer> {
           onPointerDown: _down,
           onPointerMove: _move,
           onPointerUp: _up,
+          onPointerCancel: _cancel,
           child: widget.child,
         ),
       ),

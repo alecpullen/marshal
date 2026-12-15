@@ -303,6 +303,28 @@ exit 2
       },
     );
 
+    test('a hosts read that failed is not read as no host added', () async {
+      final tray = _RecordingTray();
+      final app = TrayApp(
+        cli: DaemonCli(binary: '${dir.path}/not-a-marshal'),
+        window: WindowController(_RecordingWindow()),
+        mode: AppModeStore(null)..choose(AppMode.connect),
+        // The app's own read of what it reaches, on the poll's timer: a throw
+        // here used to be reported as an empty list, which is a different
+        // fact (native apps D3).
+        hosts: () => throw StateError('the fleet is not up yet'),
+        host: tray,
+      );
+
+      await app.refresh();
+
+      expect(
+        tray.last.item('status')!.label,
+        'Marshal — status unavailable',
+        reason: 'the app cannot say what the addresses it holds reach',
+      );
+    });
+
     test('one host reads as its own state, not a count', () async {
       final tray = _RecordingTray();
       final app = appFor(

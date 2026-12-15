@@ -1876,6 +1876,38 @@ func TestDaemonInstallWritesTheWebListener(t *testing.T) {
 	}
 }
 
+// TestDaemonInstallWritesTheAgentTransportFallback: [daemon] agent_transport
+// reaches the unit as --agent-transport, so a host that chose the pipe fallback
+// runs it. The default — the socket transport — writes nothing, leaving a unit
+// that predates the setting exactly as it was.
+func TestDaemonInstallWritesTheAgentTransportFallback(t *testing.T) {
+	home := daemonTestEnv(t)
+	daemonWriteUserConfig(t, home, "[daemon]\nagent_transport = \"pipe\"\n")
+
+	spec, _, err := daemonUnitSpec(daemonTestWebbridge(t), home)
+	if err != nil {
+		t.Fatalf("daemonUnitSpec: %v", err)
+	}
+	if spec.AgentTransport != "pipe" {
+		t.Fatalf("AgentTransport = %q, want pipe", spec.AgentTransport)
+	}
+	unit := daemonInstallUnit(t, home)
+	if !strings.Contains(unit, "<string>--agent-transport</string>\n\t\t<string>pipe</string>") {
+		t.Errorf("the unit does not carry --agent-transport pipe:\n%s", unit)
+	}
+}
+
+// TestDaemonInstallWritesNoAgentTransportByDefault: an install with no
+// [daemon] agent_transport writes no flag, because the daemon's own default is
+// the socket transport and the unit is then byte-for-byte what it always was.
+func TestDaemonInstallWritesNoAgentTransportByDefault(t *testing.T) {
+	home := daemonTestEnv(t)
+	unit := daemonInstallUnit(t, home)
+	if strings.Contains(unit, "--agent-transport") {
+		t.Errorf("a default install carries --agent-transport:\n%s", unit)
+	}
+}
+
 // TestDaemonInstallStudioSetsTheListener: --studio writes daemon.web_listen =
 // "unix" — the form that needs no D13 warning — and the unit the daemon runs
 // carries it (D3, D10).

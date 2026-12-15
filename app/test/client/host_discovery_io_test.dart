@@ -236,6 +236,41 @@ esac
     expect(hosts, isEmpty);
   });
 
+  test('a mistyped document degrades instead of throwing', () async {
+    // Each of these is a status document this app cannot read: a `daemon` that
+    // is a string, a `hosts` element that is not an object, and a mistyped
+    // field inside one. Each must reach the app as "no hosts", never as an
+    // uncaught TypeError escaping the tray's poll.
+    final documents = <Map<String, Object?>>[
+      {...statusDocument('${dir.path}/daemon.sock'), 'daemon': 'nope'},
+      {
+        ...statusDocument('${dir.path}/daemon.sock'),
+        'daemon': {
+          'socket': '${dir.path}/daemon.sock',
+          'hosts': ['not-an-object'],
+        },
+      },
+      {
+        ...statusDocument('${dir.path}/daemon.sock'),
+        'daemon': {
+          'socket': '${dir.path}/daemon.sock',
+          'hosts': [
+            {'name': 'box', 'socket': 42},
+          ],
+        },
+      },
+    ];
+
+    for (final document in documents) {
+      final binary = await fakeMarshal(document);
+      expect(
+        await discoverHosts(cli: DaemonCli(binary: binary)),
+        isEmpty,
+        reason: 'a document this app cannot read reaches no host',
+      );
+    }
+  });
+
   test('discovery runs only the status command', () async {
     // The app runs no `fleet` command and reads no profile: every host is one
     // the daemon's document names.

@@ -215,7 +215,15 @@ class StackStore extends ChangeNotifier {
   /// Opens the session's stream and follows it. The snapshot is the caller's
   /// to ask for, once it knows there is a session to read.
   void _follow(EventStream Function() open) {
-    if (_stream != null) return;
+    final existing = _stream;
+    if (existing != null) {
+      // A stream that was stopped — a refused token that has since been
+      // renewed — is started again. Reopening otherwise hands back a store
+      // that never receives another patch: the listeners are still attached,
+      // so nothing else would notice.
+      if (existing.state.value == StreamState.stopped) existing.start();
+      return;
+    }
     final stream = _stream = open();
     _events = stream.events.listen(_onEvent);
     _gaps = stream.gaps.listen((_) => onStreamGap());

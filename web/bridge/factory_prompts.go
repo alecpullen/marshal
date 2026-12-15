@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -1062,24 +1063,45 @@ func factoryOnlyFactorySteps(remaining []string) bool {
 	return true
 }
 
-// factoryFactoryStepWords are what a remaining item says when the step it names
-// is the factory's: the branch's publication, a check and its log, and the
-// review of the pull request.
-var factoryFactoryStepWords = []string{
-	"push", "publish", "ci ", " ci", "ci-", "checks", "check run", "workflow", "pipeline",
-	"job's", "jobs", "conformance job", "review", "pull request", "pr ",
-}
+// factoryFactoryStepPublish is the branch's publication, which is the factory's
+// alone: a worker is told never to push. Each form names the branch, the head or
+// the commits, so "add push notifications" is not it.
+var factoryFactoryStepPublish = regexp.MustCompile(`\b(?:push(?:es|ed|ing)?|publish(?:es|ed|ing)?)\s+(?:it\s+)?(?:the\s+|its\s+|your\s+|this\s+|these\s+|those\s+)?(?:branch|head|commit|commits|work|changes|pull request|pr)\b`)
+
+// factoryFactoryStepSubject is what a step the factory takes after the worker
+// completes acts on: the branch's push, a CI run and what it reports, or the
+// delivery pull request's review. The run itself and the possessive ("the pull
+// request's review") are required rather than the bare word: "review the
+// generated code", "checks the output" and "the pull request description" are a
+// worker's own work, and telling a round to complete with real work left is the
+// error this test must not make.
+var factoryFactoryStepSubject = regexp.MustCompile(
+	`\bci\b|\bci[/-]|` +
+		`\bcheck (?:run|suite)s?\b|\bci workflow\b|\bworkflow run\b|\bci pipeline\b|\bconformance job\b|` +
+		`\bpush (?:landed|lands|succeeded|succeeds|finished|finishes|completed|completes|went through)\b|` +
+		`\b(?:the|its|their) checks\b|` +
+		`\bchecks? (?:pass|passes|passed|fail|fails|failed|run|runs|ran|finish|finishes|finished|complete|completes|completed|green|red|arrive|arrives)\b|` +
+		`\b(?:pull request|pr)'?s (?:checks?|check runs?|ci|review|approval)\b|` +
+		`\breview (?:of|on) (?:the\s+|its\s+|that\s+)?(?:delivery\s+)?(?:pull request|pr)\b|` +
+		`\b(?:the|its|that) review (?:pass|passes|passed|run|runs|ran|is in|has (?:run|passed|landed)|comes?|arrives?)\b`,
+)
+
+// factoryFactoryStepReading says the item reads or waits on that subject rather
+// than repairing the code around it. Without it "fix the failing CI job" — the
+// worker's own work, and the most common remaining item after a CI failure —
+// would read as the factory's step.
+var factoryFactoryStepReading = regexp.MustCompile(`\b(?:read|reads|reading|check|checks|checking|wait|waits|waiting|watch|watching|confirm|confirms|confirming|verify|verifies|verifying|await|awaiting|see|seeing|look|looking|green|red|passes|passed|fails|failed|results?|status|logs?)\b`)
 
 // factoryFactoryStep reports whether one remaining item names a step the
 // factory takes after the worker completes.
 func factoryFactoryStep(item string) bool {
 	text := strings.ToLower(strings.Join(strings.Fields(item), " "))
-	for _, word := range factoryFactoryStepWords {
-		if strings.Contains(text, word) {
-			return true
-		}
+	// "Push back on the API proposal" is disagreement, not publication.
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "push back", ""), "pushback", "")
+	if factoryFactoryStepPublish.MatchString(text) {
+		return true
 	}
-	return false
+	return factoryFactoryStepReading.MatchString(text) && factoryFactoryStepSubject.MatchString(text)
 }
 
 // factoryUnintegratedSection renders, for a repair round, the subagents of the
@@ -1247,10 +1269,12 @@ func factoryDeliveryBriefSection(item FactoryItem, effect FactoryEffect) string 
 	return ""
 }
 
-// factoryLatestRetryGrant is the newest grant a person's retry journalled with a
-// reason, and whether the journal holds one. Index 0 is the approval's own
-// initial grant, which is the approval rather than a retry.
-func factoryLatestRetryGrant(i FactoryItem) (FactoryGrant, bool) {
+// factoryLatestPersonGrant is the newest grant a person journalled with a
+// reason, and whether the journal holds one: a retry carries one always, and so
+// does the repair a person asked for when the round allowance was spent
+// (RequestRepair). Index 0 is the approval's own initial grant, which is the
+// approval rather than either of them.
+func factoryLatestPersonGrant(i FactoryItem) (FactoryGrant, bool) {
 	for n := len(i.Grants) - 1; n >= 1; n-- {
 		if strings.TrimSpace(i.Grants[n].Reason) != "" {
 			return i.Grants[n], true
@@ -1259,26 +1283,43 @@ func factoryLatestRetryGrant(i FactoryItem) (FactoryGrant, bool) {
 	return FactoryGrant{}, false
 }
 
-// factoryRetryReasonSection tells the step a person's retry continues into why
-// they retried (design D4, self-resolving stops 6). The retry command journals
-// a grant that carries the person's reason, and the step dispatched after it is
-// the one the reason is about — a word to the worker, exactly as an answer to a
-// question is (factoryAnsweredQuestionSection).
+// factoryGrantIsRepairRequest reports whether a reason-carrying grant is the one
+// RequestRepair journals for a person who asked for a repair, rather than the
+// one the retry command journals. Both carry the person's words and reach the
+// same step; only the heading differs. RequestRepair journals its
+// "requested_repair" event beside the grant, with the same reason at the same
+// instant, which is what identifies it.
+func factoryGrantIsRepairRequest(i FactoryItem, grant FactoryGrant) bool {
+	reason := strings.TrimSpace(grant.Reason)
+	for _, e := range i.History {
+		if e.Kind == "requested_repair" && e.At.Equal(grant.At) && strings.TrimSpace(e.Message) == reason {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRetryReasonSection tells the step a person's instruction continues into
+// why they asked for it (design D4, self-resolving stops 6). The retry command
+// journals a grant that carries the person's reason, and so does the repair a
+// person asked for when the allowance was spent (RequestRepair); the step
+// dispatched after either is the one the reason is about — a word to the worker,
+// exactly as an answer to a question is (factoryAnsweredQuestionSection).
 //
-// Only the first implement or review effect dispatched after the retry carries
-// it: that is the step the retry continues into, and the worker keeps the words
-// in its own session from then on. A later round is a different piece of work
-// and is not shown it again. A second dispatch of the same effect (a retry of
-// the retry) is the same step and is shown it again. The section is per-item
+// Only the first implement or review effect dispatched after the grant carries
+// it: that is the step the instruction continues into, and the worker keeps the
+// words in its own session from then on. A later round is a different piece of
+// work and is not shown it again. A second dispatch of the same effect (a retry
+// of the retry) is the same step and is shown it again. The section is per-item
 // text at the end of the prompt, after everything the item already carried, so
-// a prompt for an item with no retry reason is byte for byte what it was.
+// a prompt for an item with no reason is byte for byte what it was.
 func factoryRetryReasonSection(item FactoryItem, effect FactoryEffect) string {
-	grant, ok := factoryLatestRetryGrant(item)
+	grant, ok := factoryLatestPersonGrant(item)
 	if !ok {
 		return ""
 	}
 	// The first implement or review effect the journal put at or after the
-	// retry is the step it continues into. The effect the prompt is for may not
+	// grant is the step it continues into. The effect the prompt is for may not
 	// be journalled yet — a prompt is built for the step the derivation just
 	// named — so it is that step when nothing journalled holds the place.
 	journalled := false
@@ -1300,16 +1341,17 @@ func factoryRetryReasonSection(item FactoryItem, effect FactoryEffect) string {
 		break
 	}
 	if !shown && journalled {
+		// A journalled step follows the grant and is not this one, so this one
+		// is not the step it continues into.
 		return ""
 	}
-	if !shown {
-		// Nothing journalled comes after the retry: this step does.
-		shown = true
+	// Nothing journalled comes at or after the grant, so the step being built
+	// is the one it continues into.
+	heading, why := "The person retried this step", "the retry was for"
+	if factoryGrantIsRepairRequest(item, grant) {
+		heading, why = "The person asked for this repair", "the request was for"
 	}
-	if !shown {
-		return ""
-	}
-	return fmt.Sprintf("The person retried this step, and their instruction for this step is:\n%s\nFollow it: it is what the retry was for. Do not ask the same question again.\n", strings.TrimSpace(grant.Reason))
+	return fmt.Sprintf("%s, and their instruction for this step is:\n%s\nFollow it: it is what %s. Do not ask the same question again.\n", heading, strings.TrimSpace(grant.Reason), why)
 }
 
 // factoryAnsweredQuestionText renders the answer section: the question, the

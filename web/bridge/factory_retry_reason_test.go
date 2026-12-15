@@ -97,6 +97,39 @@ func TestRetryReasonIsNotShownToALaterRound(t *testing.T) {
 	}
 }
 
+// TestRepairRequestReasonIsNotHeadedAsARetry pins the wording of the heading
+// against the grant's provenance. RequestRepair journals a grant with the
+// person's reason too, when the round allowance is spent, and that reason
+// reaches the step it unblocks the same way; telling that step "the person
+// retried this" would name a command the person did not send.
+func TestRepairRequestReasonIsNotHeadedAsARetry(t *testing.T) {
+	reason := "The last round broke the build on main; carry on from its commits."
+	i := retryReasonItem(t, reason)
+	at := i.Grants[len(i.Grants)-1].At.Add(time.Minute)
+	i.Grants = append(i.Grants, FactoryGrant{ID: "request-repair-1", Reason: reason, AdditionalRounds: 1, At: at})
+	i.History = append(i.History, FactoryEvent{At: at, Kind: "requested_repair", Message: reason})
+	effect := FactoryEffect{ID: "implement-3", Kind: "implement", WorkerRole: "implementer", Round: 2, CreatedAt: at.Add(time.Minute)}
+
+	section := factoryRetryReasonSection(i, effect)
+	if !strings.Contains(section, reason) {
+		t.Fatalf("the step the repair request continues into is not shown the reason: %q", section)
+	}
+	if strings.Contains(section, "retried") {
+		t.Fatalf("a repair request's reason is headed as a retry: %q", section)
+	}
+	if !strings.Contains(section, "instruction") {
+		t.Fatalf("the reason is not headed as the person's instruction: %q", section)
+	}
+
+	// The retry path keeps its own wording: the newest grant is the repair
+	// request's, and dropping it leaves the retry's.
+	only := retryReasonItem(t, reason)
+	effect = retryReasonStep(only)
+	if got := factoryRetryReasonSection(only, effect); !strings.Contains(got, "retried") {
+		t.Fatalf("a retry's reason is not headed as a retry: %q", got)
+	}
+}
+
 // TestPromptIsUnchangedWithoutARetryReason pins the cache-stable side of it: an
 // item with no retry reason produces byte for byte the prompt it always did,
 // and the step before the retry is never shown a reason.

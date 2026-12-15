@@ -21,14 +21,14 @@ func TestImplementerPromptNamesTheFactorysOwnSteps(t *testing.T) {
 	}
 	for _, want := range []string{
 		"pushing your branch",
-		"CI",
-		"review",
 		"after you complete",
-		"complete",
-		"report",
+		// A span of the rule itself, not a word the prompt already carried:
+		// "CI", "review", "complete" and "report" all appear above it in the
+		// stops rule and the report paragraph, so they would pass without it.
+		"is finished by completing this round: do everything that comes before it, then complete and name that step in your report as the factory's to do",
 	} {
 		if !strings.Contains(prompt, want) {
-			t.Fatalf("the implementer prompt does not name %q:\n%s", want, prompt)
+			t.Fatalf("the implementer prompt does not carry %q:\n%s", want, prompt)
 		}
 	}
 	// The rule is the factory's steps, not the reviewer's: a review prompt is
@@ -40,6 +40,67 @@ func TestImplementerPromptNamesTheFactorysOwnSteps(t *testing.T) {
 	}
 	if strings.Contains(review, factoryImplementerFactoryStepsPrompt) {
 		t.Fatalf("the reviewer's prompt carries the implementer's completion rule:\n%s", review)
+	}
+}
+
+// TestFactoryStepClassifierKeepsTheWorkersOwnWork pins the middle ground the
+// classifier must not cross. A remaining item that mentions "review", "checks",
+// "the pull request" or "CI" while asking for work of the worker's own is not
+// the factory's step: calling it one would tell a round to complete with real
+// work left, which is worse than one more hand-back. Only an item that names the
+// branch's publication, a CI run or the pull request's review — and reads or
+// waits on it — is the factory's.
+func TestFactoryStepClassifierKeepsTheWorkersOwnWork(t *testing.T) {
+	for _, item := range []string{
+		"review the generated code against the API spec",
+		"review my diff for leftover debug prints",
+		"update the pull request description template",
+		"fix the failing CI job",
+		"implement the workflow engine the new endpoint needs",
+		"add tests for the ingest pipeline",
+		"add push notifications to the app",
+		"push back on the API proposal in the design doc",
+		"address the review findings",
+		"task 2: the controller",
+		"task 3: the documentation",
+	} {
+		if factoryFactoryStep(item) {
+			t.Fatalf("a remaining item of the worker's own work reads as the factory's step: %q", item)
+		}
+	}
+	for _, item := range []string{
+		"once the factory publishes the branch, read the Forge conformance job's first CI run",
+		"check the delivery pull request's review",
+		"wait for the checks to pass on the delivery pull request's head",
+		"confirm the push landed",
+		"publish the branch",
+		"read the first CI run of the conformance job",
+	} {
+		if !factoryFactoryStep(item) {
+			t.Fatalf("a remaining item that reads the factory's own step does not read as one: %q", item)
+		}
+	}
+}
+
+// TestContinuationOfTheWorkersOwnReviewKeepsTheOrdinarySentence is the same
+// middle ground through the prompt the review named: a hand-back whose only
+// item is a review of the worker's own code is work the worker does, so the
+// round is told to do it rather than to complete.
+func TestContinuationOfTheWorkersOwnReviewKeepsTheOrdinarySentence(t *testing.T) {
+	i := completeHandBack(t, partialItem(t, 5), "e1", "head1", []string{"review the generated code against the API spec"})
+	next, effect, err := AdvanceFactory(i, FactoryObservation{}, i.Rounds[0].StartedAt.Add(2*time.Hour))
+	if err != nil || effect == nil {
+		t.Fatalf("deriving the continuation: %+v %v", effect, err)
+	}
+	prompt, err := BuildFactoryPrompt(next, *effect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "Finish the remaining items") {
+		t.Fatalf("a continuation whose only item is the worker's own review is not told to do it:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "step the factory takes after you complete") {
+		t.Fatalf("a continuation whose only item is the worker's own review is told to complete:\n%s", prompt)
 	}
 }
 

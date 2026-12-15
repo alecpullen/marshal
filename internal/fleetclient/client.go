@@ -77,6 +77,10 @@ type Client struct {
 	// It is written from the screen's goroutine and read by the poll's, so it is
 	// atomic rather than under mu.
 	floorShown atomic.Bool
+	// timelineShown is whether the Floor's Timeline view is on screen, so each
+	// item's spans are read only while somebody is looking at them (Floor D5).
+	// It is atomic for the same reason floorShown is.
+	timelineShown atomic.Bool
 	// factoryNudge asks the poll to read now instead of at its next tick.
 	factoryNudge chan struct{}
 
@@ -93,6 +97,9 @@ type Client struct {
 	// factoryDetailsAt is when the statuses, health and queue were last read.
 	factoryETag      string
 	factoryDetailsAt time.Time
+	// factoryTimelinesAt is when each item's timeline was last read, so the
+	// spans are refreshed with the summaries rather than on every tick.
+	factoryTimelinesAt time.Time
 
 	// lastEventID is the position a reconnect resumes from: the id of the last
 	// frame the client applied. Only the run goroutine reads and writes it.
@@ -877,6 +884,23 @@ func copyFactory(f acpclient.FactoryState) acpclient.FactoryState {
 			}
 		}
 		out.Queue = &queue
+	}
+	if f.Timelines != nil {
+		out.Timelines = make(map[string]contract.FactoryTimeline, len(f.Timelines))
+		for id, timeline := range f.Timelines {
+			copied := timeline
+			if timeline.Spans != nil {
+				copied.Spans = make([]contract.FactoryTimelineSpan, len(timeline.Spans))
+				copy(copied.Spans, timeline.Spans)
+			}
+			if timeline.Totals != nil {
+				copied.Totals = make(map[string]int64, len(timeline.Totals))
+				for kind, seconds := range timeline.Totals {
+					copied.Totals[kind] = seconds
+				}
+			}
+			out.Timelines[id] = copied
+		}
 	}
 
 	return out

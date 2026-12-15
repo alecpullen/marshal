@@ -75,13 +75,14 @@ type fakeFleet struct {
 	discardErr error
 
 	// The factory part: the reads and the command the Floor drives.
-	factoryItems    []string // the ids FactoryItem read
-	factoryItem     acpclient.FactoryItemView
-	factoryItemErr  error
-	factoryCommands []factoryCommandCall
-	factoryAnswer   contract.FactoryItem
-	factoryErr      error
-	floorShowings   []bool
+	factoryItems     []string // the ids FactoryItem read
+	factoryItem      acpclient.FactoryItemView
+	factoryItemErr   error
+	factoryCommands  []factoryCommandCall
+	factoryAnswer    contract.FactoryItem
+	factoryErr       error
+	floorShowings    []bool
+	timelineShowings []bool
 }
 
 // factoryCommandCall is one FactoryCommand call: the item it named and the
@@ -230,6 +231,11 @@ func (f *fakeFleet) FactoryCommand(_ context.Context, id string, cmd contract.Fa
 
 // ShowFloor records whether the Floor was shown.
 func (f *fakeFleet) ShowFloor(shown bool) { f.floorShowings = append(f.floorShowings, shown) }
+
+// ShowTimeline records whether the Floor's Timeline view was shown.
+func (f *fakeFleet) ShowTimeline(shown bool) {
+	f.timelineShowings = append(f.timelineShowings, shown)
+}
 
 // fire signals a change the way the client does.
 func (f *fakeFleet) fire() {

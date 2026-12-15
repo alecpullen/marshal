@@ -20,6 +20,50 @@ HostCapacity _host(String name) => HostCapacity(
 );
 
 void main() {
+  test('the timeline keeps an item merged before today, the list does not', () {
+    final now = DateTime(2026, 12, 12, 13, 5);
+    final model = buildFloorModel(
+      items: [
+        (host: 'local', item: factoryItem(id: 'open-1')),
+        (
+          host: 'local',
+          item: factoryItem(
+            id: 'merged-today',
+            state: 'closed',
+            prs: [factoryPR(number: 288, state: 'merged')],
+            updatedAt: now.subtract(const Duration(hours: 1)),
+          ),
+        ),
+        (
+          host: 'local',
+          item: factoryItem(
+            id: 'merged-yesterday',
+            state: 'closed',
+            prs: [factoryPR(number: 289, state: 'merged')],
+            updatedAt: now.subtract(const Duration(hours: 30)),
+          ),
+        ),
+      ],
+      independentAgents: const [],
+      hosts: [_host('local')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      now: now,
+    );
+
+    // The attention list draws open work and today's merges only (D1) …
+    expect(
+      model.allOrders.map((order) => order.item.id),
+      unorderedEquals(['open-1', 'merged-today']),
+    );
+    // … while the Timeline's axis reaches back three days (D8), so an item
+    // merged yesterday afternoon still has a row — and a read.
+    expect(
+      model.timelineOrders.map((order) => order.item.id),
+      unorderedEquals(['open-1', 'merged-today', 'merged-yesterday']),
+    );
+  });
+
   test('excludes historical items and always populates all 5 Stage keys', () {
     final model = buildFloorModel(
       items: [

@@ -76,6 +76,7 @@ import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
@@ -2255,6 +2256,24 @@ final screens = <ScreenCase>[
     ready: () => _floorScreen(),
     states: {
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
+  // The Floor's Timeline view (floor-attention D8): every item's last twelve
+  // hours on one axis, grouped by programme, at a desk and at 390.
+  ScreenCase(
+    name: 'floor · timeline',
+    ready: () => _floorTimeline(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorTimeline(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · timeline (narrow)',
+    ready: () => _floorTimeline(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorTimeline(state: kind),
     },
   ),
   // A worker card's children (factory subagents, D5): the counts line, the rows
@@ -6188,6 +6207,182 @@ Widget _floorWith(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
 );
+
+/// The Floor's Timeline view on the morning of 12 December (floor-attention
+/// D8): the span the factory lost overnight, a person who has not answered, an
+/// item working now and one queued behind it — in one programme and one item
+/// standing alone, so both a programme heading and *Other work items* are
+/// drawn, with the axis above them.
+///
+/// The shapes are the real morning's: a lost span several hours long, and a
+/// person span still open at the right edge.
+Widget _floorTimeline({StateKind? state}) {
+  final now = DateTime.utc(2026, 12, 12, 11, 30);
+  final programme = contract.FactorySubmissionRef.fromJson({
+    'id': 'sub-intake',
+    'title': 'Intake labels',
+    'position': 1,
+    'size': 3,
+  });
+  final items = [
+    factoryItem(
+      id: 'fa-lost',
+      title: 'Restack the config loader',
+      state: 'needs_input',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+      submission: programme,
+      updatedAt: now,
+    ),
+    factoryItem(
+      id: 'fa-person',
+      title: 'Answer the reviewer about the retry',
+      state: 'needs_input',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+      submission: programme,
+      updatedAt: now,
+    ),
+    factoryItem(
+      id: 'fa-work',
+      title: 'Draw the attention list',
+      state: 'implementing',
+      project: '/home/u/marshal',
+      repo: 'acme/marshal',
+      submission: programme,
+      workers: [
+        factoryWorker(
+          agentId: 'ag-work',
+          sessionId: 'sess-work',
+          role: 'implementer',
+        ),
+      ],
+      updatedAt: now,
+    ),
+    factoryItem(
+      id: 'fa-alone',
+      title: 'Tidy the build scripts',
+      state: 'queued',
+      project: '/home/u/widgets',
+      repo: 'acme/widgets',
+      updatedAt: now,
+    ),
+  ];
+  final model = buildFloorModel(
+    items: [for (final item in items) (host: 'studio-box', item: item)],
+    independentAgents: const [],
+    hosts: const [],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    now: now,
+  );
+  contract.FactoryTimeline timeline(
+    String id,
+    List<Map<String, Object?>> spans,
+    Map<String, int> totals,
+  ) => contract.FactoryTimeline.fromJson({
+    'itemId': id,
+    'since': '2026-12-11T23:30:00Z',
+    'until': '2026-12-12T11:30:00Z',
+    'spans': spans,
+    'totals': totals,
+  });
+  const open = '0001-01-01T00:00:00Z';
+  final timelines = <String, contract.FactoryTimeline>{
+    'fa-lost': timeline(
+      'fa-lost',
+      [
+        {
+          'kind': 'lost',
+          'start': '2026-12-11T23:35:00Z',
+          'end': '2026-12-12T08:55:00Z',
+        },
+        {
+          'kind': 'working',
+          'start': '2026-12-12T08:55:00Z',
+          'end': '2026-12-12T09:20:00Z',
+        },
+        {
+          'kind': 'checks',
+          'start': '2026-12-12T09:20:00Z',
+          'end': '2026-12-12T10:05:00Z',
+        },
+        {'kind': 'lost', 'start': '2026-12-12T10:05:00Z', 'end': open},
+      ],
+      {'lost': 33600, 'working': 1500, 'checks': 2700},
+    ),
+    'fa-person': timeline(
+      'fa-person',
+      [
+        {
+          'kind': 'reviewing',
+          'start': '2026-12-12T01:00:00Z',
+          'end': '2026-12-12T02:10:00Z',
+        },
+        {'kind': 'person', 'start': '2026-12-12T02:10:00Z', 'end': open},
+      ],
+      {'reviewing': 4200, 'person': 33600},
+    ),
+    'fa-work': timeline(
+      'fa-work',
+      [
+        {
+          'kind': 'queued',
+          'start': '2026-12-11T23:30:00Z',
+          'end': '2026-12-12T10:40:00Z',
+        },
+        {'kind': 'working', 'start': '2026-12-12T10:40:00Z', 'end': open},
+      ],
+      {'queued': 40200, 'working': 3000},
+    ),
+    'fa-alone': timeline(
+      'fa-alone',
+      [
+        {'kind': 'queued', 'start': '2026-12-12T09:00:00Z', 'end': open},
+      ],
+      {'queued': 9000},
+    ),
+  };
+  return FloorScreen(
+    model: model,
+    now: now,
+    showTimeline: true,
+    groups: floorListGroups(
+      model.allOrders,
+      const {},
+      FloorGrouping.waitingOn,
+      now,
+    ),
+    timelineGroups: floorTimelineRows(
+      model.allOrders,
+      (_, id) => timelines[id],
+      FloorRange.twelveHours,
+      now,
+      (_, _) {},
+    ),
+    timelineRange: FloorRange.twelveHours,
+    timelineState: state,
+    // Only a failure says why it failed: the empty case says there is nothing
+    // to trace, in its own words, rather than a route error.
+    timelineDetail: switch (state) {
+      null || StateKind.loading || StateKind.empty => null,
+      _ =>
+        'The item timelines could not be read: the bridge said no such route.',
+    },
+    timelineStaleAge: '4m',
+    onTimelineRange: (_) {},
+    onRetryTimeline: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+    onPinned: (_) {},
+    onCloseOrder: () {},
+    onRetry: () {},
+  );
+}
 
 /// The children an implementer reports, as its card lists them: a failed child
 /// first, one that finished and was merged, and two still running with the

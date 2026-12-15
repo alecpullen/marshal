@@ -19,6 +19,6 @@
 │   ▰▰▰▰▰ Merged and completed                      ││ 20:13  The work is rea… │
 │                                                   ││ 19:13  2 checks passed  │
 │                                                   ││ 18:13  publish          │
-│                                                   ││                         │
-╰───────────────────────────────────────────────────╯╰─────────────────────────╯
+╰───────────────────────────────────────────────────╯│                         │
+▹ Workers · 1 of 2 lanes busy · 1 needs you · 2 runn…╰─────────────────────────╯
 local ●  1 need you · 1 waiting on checks · 1 running · 1 queued    ?help q quit

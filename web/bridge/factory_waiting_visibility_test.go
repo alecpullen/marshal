@@ -50,7 +50,7 @@ func runningReviewer(t *testing.T, s *FactoryStore, request, agentID string, now
 		t.Fatal(err)
 	}
 	w := FactoryWorker{AgentID: agentID, SessionID: "session-" + request, Role: "reviewer", SpawnEffectID: created.ID + "-1"}
-	item, err := s.Update(created.ID, "shape", created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+	item, err := s.Update(created.ID, "shape-"+created.ID, created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
 		dst.State = "reviewing"
 		dst.ApprovedAt = now
 		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}

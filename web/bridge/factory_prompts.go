@@ -633,6 +633,27 @@ func factoryBuiltOnCut(s string) string {
 	return string(runes[:factoryBuiltOnMaxRunes]) + "…"
 }
 
+// factoryReviewerVerifyPrompt is what a reviewer is told about running commands
+// under the verify grant its spawn carries (design D3). It replaces the
+// read-only ask-mode sentence a reviewer used to get, which left running a check
+// with no route but a mode request that also grants editing.
+//
+// It is fixed text, never per-turn: the review prompt is a cache-stable prefix
+// for the reviewer's session, so nothing here varies with the turn. It names no
+// check state, because the reviewer starts on the pushed head while the required
+// checks are still running (design C3).
+const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but you cannot change the code. " +
+	"The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. " +
+	"For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. " +
+	"Editing the code under review would make your report describe something that is not the pull request.\n"
+
+// factoryReviewerScopePrompt is the one sentence that settles which review
+// procedure a factory reviewer follows (design D6). The repository's review
+// procedure — AGENTS.md's paragraph and
+// .marshal/skills/marshal-reviewing-work.md — is written for a review a person
+// asks for; a factory reviewer that loads it anyway is told here which wins.
+const factoryReviewerScopePrompt = "This is a factory review: the repository's review procedure is for a review a person asks for, and where the two differ this prompt wins.\n"
+
 // factoryReviewSeveritiesPrompt tells a reviewer what the three severities
 // mean, and what each one does. Only blocking and should-fix findings send the
 // change back for repair (decision C1): a nit is recorded in the pull request
@@ -655,6 +676,17 @@ func factoryDelegationCap(settings FactorySubagentSettings) int {
 	return settings.Concurrency
 }
 
+// factoryDelegationModelSentence tells a worker which model its children run on,
+// so it does not ask for another (design D7). An approval that names no model
+// leaves children on the worker's own route, which is what they inherit, and the
+// sentence says the rule that follows from that.
+func factoryDelegationModelSentence(settings FactorySubagentSettings) string {
+	if settings.Model == "" {
+		return "Your children run on the model this session runs on. A child on another model is refused by the factory, so do not ask for one.\n"
+	}
+	return "Your children run on " + settings.Model + ". A child on another model is refused by the factory, so do not ask for one.\n"
+}
+
 // factoryImplementerDelegationSection is what an implementer whose approved
 // snapshot enables subagents is told about delegating. The plan's own
 // "Parallel-safe with" marks say what may run in parallel; this section says
@@ -668,6 +700,7 @@ func factoryImplementerDelegationSection(settings FactorySubagentSettings) strin
 	var b strings.Builder
 	b.WriteString("Delegation:\n")
 	fmt.Fprintf(&b, "This approval allows subagents, up to %d at a time. A plan task marked \"Parallel-safe with\" another may be given to a child instead of done here; tasks the plan does not mark that way stay yours, in plan order.\n", factoryDelegationCap(settings))
+	b.WriteString(factoryDelegationModelSentence(settings))
 	b.WriteString("- Commit whatever the children need first, then call agent.run once per task, one task per child. Leave the workspace at its default: each child gets its own isolated worktree and branch.\n")
 	b.WriteString("- Tell each child to commit its own task, using the plan's commit title for that task.\n")
 	b.WriteString("- When a child finishes, inspect its candidate commit. Then either integrate it with agent.integrate, or abandon it with agent.discard and do that task yourself.\n")
@@ -688,6 +721,7 @@ func factoryReviewerDelegationSection(settings FactorySubagentSettings) string {
 	var b strings.Builder
 	b.WriteString("Delegation:\n")
 	fmt.Fprintf(&b, "This approval allows subagents, up to %d at a time. A large review may be split by area: give each child a disjoint set of paths and dispatch it with agent.run, passing \"workspace\": \"shared\" so it reads the checkout you are reviewing.\n", factoryDelegationCap(settings))
+	b.WriteString(factoryDelegationModelSentence(settings))
 	b.WriteString("Tell every child to read only and edit nothing. Merge their findings into your one report and remove what they duplicate; the findings you report are yours.\n")
 	return b.String()
 }
@@ -855,7 +889,9 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
 	b.WriteString(factorySourcePrompt("Spec", a.SpecFrom))
 	if effect.Kind == "review" {
-		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		b.WriteString(factoryReviewerVerifyPrompt)
+		b.WriteString(factoryReviewerScopePrompt)
 		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
 		b.WriteString(factoryReviewSeveritiesPrompt)
 		b.WriteString(factoryReviewerNeedsInputPrompt)

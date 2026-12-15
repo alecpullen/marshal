@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -248,5 +250,64 @@ func TestLastCallReportsMostRecent(t *testing.T) {
 	name, args, ok := tr.lastCall()
 	if !ok || name != "repo.search" || args != `{"query":"q"}` {
 		t.Fatalf("lastCall = (%q, %q, %v)", name, args, ok)
+	}
+}
+
+// TestRepeatNeverReadEditInjectsReadFirstHint pins the coaching that ends the
+// production retry loop: an edit refused because the file was never read this
+// session repeats, and the model re-sends the same edit instead of reading. From
+// the second identical failure the message names the file.read call to make.
+func TestRepeatNeverReadEditInjectsReadFirstHint(t *testing.T) {
+	tr := newProgressTracker()
+	const args = `{"path":"internal/app/app.go","old_string":"a","new_string":"b"}`
+	execErr := errors.New(`file internal/app/app.go was never read this session; call file.read on internal/app/app.go first, then retry the edit`)
+
+	// The FIRST failure gets no extra hint: the tool's own error already names
+	// the read, and the ladder only starts coaching from the nudge threshold.
+	count := tr.record("file.edit", args, hashToolResult(execErr.Error()), false)
+	if count != 1 {
+		t.Fatalf("first failure count = %d, want 1", count)
+	}
+	if tier := tr.failedRepeatTier("file.edit", args); tier != 0 {
+		t.Fatalf("first failure tier = %d, want 0 (below the nudge threshold)", tier)
+	}
+	if hint := neverReadEditHint("file.edit", json.RawMessage(args), execErr, 0); hint != "" {
+		t.Fatalf("the first failure already carried a hint: %q", hint)
+	}
+
+	// The identical retry is the loop the hint exists to break.
+	tr.record("file.edit", args, hashToolResult(execErr.Error()+" (retry)"), false)
+	tier := tr.failedRepeatTier("file.edit", args)
+	if tier < failedRepeatNudge {
+		t.Fatalf("repeated unread-file failure tier = %d, want at least %d", tier, failedRepeatNudge)
+	}
+	hint := neverReadEditHint("file.edit", json.RawMessage(args), execErr, tier)
+	if hint == "" {
+		t.Fatal("a repeated unread-file edit failure produced no read-first hint")
+	}
+	if !strings.Contains(hint, "file.read internal/app/app.go") {
+		t.Fatalf("hint does not name the exact file.read to make: %q", hint)
+	}
+	if !strings.Contains(hint, "file.edit") || !strings.Contains(hint, neverReadMarker) {
+		t.Fatalf("hint does not tie the failure to the tool that must be retried: %q", hint)
+	}
+
+	// Unrelated write failures, non-write tools, and below-threshold repeats
+	// never receive the directive: it is additive coaching, not a blanket note.
+	stale := errors.New("file internal/app/app.go changed on disk; the current region is shown below")
+	if hint := neverReadEditHint("file.edit", json.RawMessage(args), stale, tier); hint != "" {
+		t.Fatalf("a stale-file failure was coached as an unread file: %q", hint)
+	}
+	if hint := neverReadEditHint("shell.run", json.RawMessage(args), execErr, tier); hint != "" {
+		t.Fatalf("a non-write tool was coached to read: %q", hint)
+	}
+	if hint := neverReadEditHint("file.edit", json.RawMessage(args), execErr, failedRepeatNudge-1); hint != "" {
+		t.Fatalf("a below-threshold repeat was coached: %q", hint)
+	}
+	// file.write_patch carries its target inside the patch text, so the hint
+	// falls back to naming the tool rather than inventing a path.
+	patchHint := neverReadEditHint("file.write_patch", json.RawMessage(`{"patch":"x"}`), execErr, tier)
+	if !strings.Contains(patchHint, "file.write_patch") || strings.Contains(patchHint, "file.read  now") {
+		t.Fatalf("patch hint = %q, want it to name the tool without a blank path", patchHint)
 	}
 }

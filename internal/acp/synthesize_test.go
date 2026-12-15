@@ -61,10 +61,11 @@ func (p *synthStubProvider) Chat(_ context.Context, req schema.ChatRequest) (<-c
 
 // synthBuild records what the handler asked to build, and what it then ran.
 type synthBuild struct {
-	name string
-	pc   config.ProviderConfig
-	data string
-	prov *synthStubProvider
+	name     string
+	pc       config.ProviderConfig
+	data     string
+	prov     *synthStubProvider
+	sessions []string
 }
 
 // synthTestConfig is a user config with one local provider and a default slot,
@@ -86,8 +87,9 @@ func newSynthTestReporter(t *testing.T, cfg config.Config) (*SynthesizeReporter,
 	r := &SynthesizeReporter{
 		home: t.TempDir(),
 		load: func() (config.Config, error) { return cfg, nil },
-		buildProvider: func(name string, pc config.ProviderConfig, dataDir string, margin int) (provider.Provider, error) {
+		buildProvider: func(name string, pc config.ProviderConfig, dataDir string, margin int, sessionID string) (provider.Provider, error) {
 			rec.name, rec.pc, rec.data = name, pc, dataDir
+			rec.sessions = append(rec.sessions, sessionID)
 			rec.prov = &synthStubProvider{
 				caps:   schema.ProviderCapabilities{StructuredOutput: true, ToolCalling: true},
 				answer: synthTestComplete,
@@ -348,7 +350,7 @@ func TestHostSynthesizeReportRepairsOnce(t *testing.T) {
 	r := &SynthesizeReporter{
 		home: t.TempDir(),
 		load: func() (config.Config, error) { return cfg, nil },
-		buildProvider: func(name string, pc config.ProviderConfig, dataDir string, margin int) (provider.Provider, error) {
+		buildProvider: func(name string, pc config.ProviderConfig, dataDir string, margin int, sessionID string) (provider.Provider, error) {
 			return &synthSeqProvider{answers: []string{
 				`{"outcome":"complete","summary":"Done."}`,
 				synthTestComplete,

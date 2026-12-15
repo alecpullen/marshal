@@ -35,6 +35,19 @@ var stopGrace = 2 * time.Second
 // deterministically.
 var restartBackoff = 100 * time.Millisecond
 
+// reapGrace is how long supervise waits for a generation's stdout to reach
+// EOF before reaping it anyway. It is a var so tests can shrink it.
+//
+// The wait is there because exec's Wait closes the parent end of the pipes
+// as soon as the process exits, so reaping before the reads finish discards
+// a reply written just before exit. It must be bounded, though: a child
+// that leaves a grandchild holding its stdout open never closes that pipe,
+// and a supervisor that waits for EOF before Wait therefore never reaps the
+// child. The child stays a zombie for the daemon's whole lifetime, and a
+// re-exec — which keeps the process id — inherits it with no *Child left
+// that could reap it.
+var reapGrace = 2 * time.Second
+
 // stderrCap bounds the retained tail of the child's stderr stream.
 const stderrCap = 64 << 10
 
@@ -213,6 +226,23 @@ func (c *Child) socketServed() bool {
 	}
 	_, ok := tr.(*socketTransport)
 	return ok
+}
+
+// SocketReattached reports whether this child's current generation reattached to
+// a recorded socket-served process, rather than starting a new one. It is how a
+// caller that must not claim an outcome for a killed turn distinguishes the
+// agent that answered from a fresh process standing in for it: a record's
+// process ID answers "alive" for a zombie the previous daemon image never
+// reaped (fast restart, R1).
+func (c *Child) SocketReattached() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	tr := c.transport
+	c.mu.Unlock()
+	st, ok := tr.(*socketTransport)
+	return ok && st.reusedProcess()
 }
 
 // keepaliveInterval is how often the bridge pings a quiet child so the
@@ -579,11 +609,33 @@ func (c *Child) supervise() {
 
 		// Drain stdout before reaping. exec's Wait closes the pipes as
 		// soon as the process exits, and calling it before all reads
-		// have completed discards a reply written just before exit.
+		// have completed discards a reply written just before exit. The
+		// drain is bounded, though: a pipe that outlives its process is
+		// held open by a grandchild and may never reach EOF, and
+		// blocking on it would mean never reaping the child at all. Give
+		// it reapGrace, then reap regardless.
+		if readDone != nil {
+			select {
+			case <-readDone:
+			case <-time.After(reapGrace):
+			}
+		}
+		// Reap unconditionally: every iteration of this loop owns one
+		// generation's process, and only Wait releases it. Skipping this
+		// — on a timeout, an error, or a stop — leaves the child a zombie
+		// for the daemon's lifetime, unreachable by any later generation.
+		_ = tr.Wait()
+
+		// The generation is not over until its output has closed too:
+		// Wait closed the read end when it reaped a local process (so the
+		// reader is ending), but a transport that owns its streams — a
+		// container's socket, or a fake whose Wait is a no-op — may still
+		// be delivering frames this generation's callbacks belong to.
+		// Joining here also keeps this generation's readLoop from running
+		// against the replacement spawned below.
 		if readDone != nil {
 			<-readDone
 		}
-		_ = tr.Wait()
 
 		c.mu.Lock()
 		stopping := c.stopping
@@ -784,7 +836,15 @@ func (c *Child) readLoop(r io.Reader) {
 	// supervise reaps it and respawns, as it does for any exit. On a
 	// shutdown Stop and Detach close the pipe themselves and hand their
 	// pending requests errStopped.
+	//
+	// A closed pipe is not a fault: exec's Wait closes the read end when it
+	// reaps a generation whose stdout outlived it (a grandchild holds it),
+	// and supervise has already reaped this one. Report nothing and kill
+	// nothing — the supervisor's own exit path fails the pending requests.
 	if err := sc.Err(); err != nil {
+		if errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+			return
+		}
 		c.mu.Lock()
 		stopping := c.stopping
 		c.mu.Unlock()

@@ -79,7 +79,17 @@ func waitForDaemon(t *testing.T, client *http.Client) bridge.DaemonInfo {
 // so a test waiting on web.sock names the published one.
 func waitForDaemonAt(t *testing.T, client *http.Client, host string) bridge.DaemonInfo {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	return waitForDaemonWithin(t, client, host, 5*time.Second, nil)
+}
+
+// waitForDaemonWithin is waitForDaemonAt with the wait named and, when detail
+// is given, the reason a slow start has to explain itself attached to the
+// failure. A daemon started as a subprocess is the case that needs it: the
+// process's own output is the only record of why it never answered, and a wait
+// sized for a quiet laptop reports a loaded runner's slow start as a dead one.
+func waitForDaemonWithin(t *testing.T, client *http.Client, host string, timeout time.Duration, detail func() string) bridge.DaemonInfo {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
 	var last error
 	for time.Now().Before(deadline) {
 		info, err := tryDaemon(client, host)
@@ -89,7 +99,11 @@ func waitForDaemonAt(t *testing.T, client *http.Client, host string) bridge.Daem
 		last = err
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("the local daemon did not answer: %v", last)
+	if detail == nil {
+		t.Fatalf("the local daemon did not answer: %v", last)
+	} else {
+		t.Fatalf("the local daemon did not answer within %s: %v\n%s", timeout, last, detail())
+	}
 	return bridge.DaemonInfo{}
 }
 

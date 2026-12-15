@@ -57,9 +57,17 @@ type NetLog struct {
 	dir string
 	now func() time.Time
 
+	// fileMu serializes the day-file append against Requests' read, so a
+	// reader never observes a half-written line and two Appends never
+	// interleave their writes into the same file.
+	fileMu sync.Mutex
+
 	mu     sync.Mutex
 	byWS   map[netKey]*NetAgg
 	byAgnt map[netKey]*NetAgg
+	// prunedDay is the UTC day the aggregates were last pruned for. The
+	// prune runs at most once per day rather than on every Append.
+	prunedDay time.Time
 }
 
 // NewNetLog opens <stateDir>/network, deletes files older than 30 days,
@@ -179,6 +187,7 @@ func (n *NetLog) Append(records []EgressRecord) error {
 		byFile[name] = append(append(byFile[name], line...), '\n')
 	}
 	var firstErr error
+	n.fileMu.Lock()
 	for name, data := range byFile {
 		f, err := os.OpenFile(filepath.Join(n.dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		if err == nil {
@@ -191,10 +200,35 @@ func (n *NetLog) Append(records []EgressRecord) error {
 			firstErr = err
 		}
 	}
+	n.fileMu.Unlock()
 	for _, r := range records {
 		n.aggregate(r)
 	}
+	n.mu.Lock()
+	if day := n.now().UTC().Truncate(24 * time.Hour); !day.Equal(n.prunedDay) {
+		n.pruneLocked(n.now())
+	}
+	n.mu.Unlock()
 	return firstErr
+}
+
+// pruneLocked drops aggregates outside the in-memory retention window, so
+// a bridge that runs for weeks does not accumulate a row per host the
+// fleet has ever talked to. Callers hold n.mu.
+func (n *NetLog) pruneLocked(now time.Time) {
+	cutoff := now.UTC().Truncate(24*time.Hour).
+		AddDate(0, 0, -(netLogRebuildDays - 1)).UnixMilli()
+	for k, a := range n.byWS {
+		if a.LastSeen < cutoff {
+			delete(n.byWS, k)
+		}
+	}
+	for k, a := range n.byAgnt {
+		if a.LastSeen < cutoff {
+			delete(n.byAgnt, k)
+		}
+	}
+	n.prunedDay = now.UTC().Truncate(24 * time.Hour)
 }
 
 // Hosts returns aggregate rows: for one agent, for one workspace, or
@@ -278,11 +312,13 @@ func (n *NetLog) Agents(workspace string) []AgentTotals {
 // the filters, newest first, capped at 500.
 func (n *NetLog) Requests(workspace, agent string) []EgressRecord {
 	var all []EgressRecord
+	n.fileMu.Lock()
 	forEachRecord(filepath.Join(n.dir, dayName(n.now())), func(r EgressRecord) {
 		if (workspace == "" || r.Workspace == workspace) && (agent == "" || r.AgentID == agent) {
 			all = append(all, r)
 		}
 	})
+	n.fileMu.Unlock()
 	if len(all) > netLogMaxRequests {
 		all = all[len(all)-netLogMaxRequests:]
 	}

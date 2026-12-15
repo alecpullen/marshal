@@ -113,7 +113,7 @@ func TestFilterCodexModelsFallsBackToMaxContextWindow(t *testing.T) {
 func TestCodexModelsLiveFetch(t *testing.T) {
 	// Do not derive the expected version from the implementation constant:
 	// the endpoint accepts 0.0.0 but silently hides current models.
-	const wantCatalogVersion = "0.163.0"
+	const wantCatalogVersion = "0.177.4"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != codexModelsPath {
 			t.Errorf("path = %q, want %q", r.URL.Path, codexModelsPath)
@@ -281,6 +281,30 @@ func TestCodexModelsFallsBackToStaticOnEmptyCatalog(t *testing.T) {
 	}
 	if len(models) != 1 || models[0].ID != "gpt-5.6-luna" {
 		t.Fatalf("got %v, want the static fallback", modelIDs(models))
+	}
+}
+
+func TestCodexStaticFallbackIsMarked(t *testing.T) {
+	// The static list is a guess about what the endpoint serves, not a
+	// discovery. Marking it is what lets the model cache refuse to persist it
+	// (schema.HasFallback), so a failing catalog can never be stamped as fresh.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	engine, _ := codexTestEngine(t, codexTestToken("acct-abc"))
+	p := newTestCodex(t, server.URL, engine)
+
+	models, err := p.Models(t.Context())
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	if len(models) == 0 {
+		t.Fatal("Models returned no static fallback models")
+	}
+	if !schema.HasFallback(models) {
+		t.Fatalf("got %v, want the static fallback marked Fallback", modelIDs(models))
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -169,34 +171,47 @@ func (f *failAfterEmbedder) Embed(_ context.Context, texts []string) ([][]float3
 func (f *failAfterEmbedder) Model() string { return f.model }
 func (f *failAfterEmbedder) Dims() int     { return 2 }
 
-func TestReindexPersistsEarlierBatchesOnLaterFailure(t *testing.T) {
+func TestReindexVectorPhaseFailureKeepsChunksAndEarlierWork(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
 	e := &failAfterEmbedder{model: "m"}
 	ix := NewIndexer(database, e)
 
 	// a.go fills batch 1 exactly (64 chunks via the 50-line window step);
-	// b.go starts batch 2, which fails. a.go must already be persisted.
+	// b.go starts batch 2, which fails.
 	line := "func A(){}"
 	files := []repo.ScannedFile{
 		scanned("a.go", "h1", strings.Repeat(line+"\n", 64*50)),
 		scanned("b.go", "h2", strings.Repeat(line+"\n", 60)),
 	}
-	_, err := ix.Reindex(context.Background(), pid, files, nil)
-	if err == nil {
-		t.Fatal("expected embed failure on second batch")
+	st, err := ix.Reindex(context.Background(), pid, files, nil)
+	if err != nil {
+		t.Fatalf("a vector-phase failure must not abort the pass: %v", err)
+	}
+	if len(st.Warnings) == 0 || !strings.Contains(st.Warnings[0], "embedding") {
+		t.Fatalf("expected an embedding warning, got %#v", st.Warnings)
+	}
+	if st.FilesEmbedded != 1 {
+		t.Fatalf("FilesEmbedded = %d, want the one file whose batch succeeded", st.FilesEmbedded)
 	}
 
-	// The first file must already be persisted despite the overall failure.
-	state, err := database.ChunkedFiles(pid)
+	// Both files' chunks are durable: the chunk phase runs before any embed
+	// call, so a vector failure cannot cost the pass its chunk rows.
+	state, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	if _, ok := state["a.go"]; !ok {
-		t.Fatal("a.go was not persisted before the later batch failed")
+		t.Fatal("a.go has no chunks after a vector-phase failure")
 	}
-	if _, ok := state["b.go"]; ok {
-		t.Fatal("b.go should not be persisted (its batch failed)")
+	if _, ok := state["b.go"]; !ok {
+		t.Fatal("b.go has no chunks: a vector failure must not undo the chunk phase")
+	}
+	if state["a.go"].Model != "m" {
+		t.Fatalf("a.go model = %q, want m (its batch was embedded)", state["a.go"].Model)
+	}
+	if state["b.go"].Model != "" {
+		t.Fatalf("b.go model = %q, want empty (its batch failed)", state["b.go"].Model)
 	}
 }
 
@@ -219,13 +234,164 @@ func TestReindexEmitsProgress(t *testing.T) {
 	}
 }
 
-func TestReindexNilEmbedderIsNoop(t *testing.T) {
+// TestIndexWritesChunksWithoutAnEmbedder is the core of the fallback: a
+// project with no embedder still gets chunk rows and a lexical index.
+func TestIndexWritesChunksWithoutAnEmbedder(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
 	ix := NewIndexer(database, nil)
-	st, err := ix.Reindex(context.Background(), pid, []repo.ScannedFile{scanned("a.go", "h", "x")}, syms("a.go"))
-	if err != nil || (st != Stats{}) {
-		t.Fatalf("nil embedder should no-op: %+v err=%v", st, err)
+
+	st, err := ix.Reindex(context.Background(), pid, []repo.ScannedFile{scanned("a.go", "h1", "func F(){}")}, syms("a.go"))
+	if err != nil {
+		t.Fatalf("Reindex: %v", err)
+	}
+	if st.ChunksWritten == 0 {
+		t.Fatalf("ChunksWritten = 0: a project with no embedder must still write chunks")
+	}
+	if st.FilesEmbedded != 0 {
+		t.Fatalf("FilesEmbedded = %d, want 0 without an embedder", st.FilesEmbedded)
+	}
+	state, err := database.ChunkFileStates(pid)
+	if err != nil {
+		t.Fatalf("ChunkFileStates: %v", err)
+	}
+	stored, ok := state["a.go"]
+	if !ok {
+		t.Fatalf("a.go has no chunks: %#v", state)
+	}
+	if stored.FileHash != "h1" {
+		t.Fatalf("a.go hash = %q, want h1", stored.FileHash)
+	}
+	if stored.Model != "" {
+		t.Fatalf("a.go model = %q, want empty", stored.Model)
+	}
+	if n, err := database.CountModelVectors(pid, "m"); err != nil || n != 0 {
+		t.Fatalf("CountModelVectors = %d err=%v, want 0", n, err)
+	}
+	// The lexical index answers without any vector.
+	hits, err := database.SearchChunksLexical(pid, "func", "", 10)
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("lexical search = %#v err=%v, want a hit", hits, err)
+	}
+}
+
+func TestIndexWritesVectorsWhenAnEmbedderIsPresent(t *testing.T) {
+	database := newTestDB(t)
+	pid := mustCreateProject(t, database, "/tmp/p")
+	ix := NewIndexer(database, &fakeEmbedder{model: "m"})
+
+	st, err := ix.Reindex(context.Background(), pid, []repo.ScannedFile{scanned("a.go", "h1", "func F(){}")}, syms("a.go"))
+	if err != nil {
+		t.Fatalf("Reindex: %v", err)
+	}
+	if st.FilesEmbedded != 1 {
+		t.Fatalf("FilesEmbedded = %d, want 1", st.FilesEmbedded)
+	}
+	chunks, _, err := database.ChunkGeneration(pid)
+	if err != nil {
+		t.Fatalf("ChunkGeneration: %v", err)
+	}
+	n, err := database.CountModelVectors(pid, "m")
+	if err != nil {
+		t.Fatalf("CountModelVectors: %v", err)
+	}
+	if n != chunks {
+		t.Fatalf("CountModelVectors = %d, want %d (one vector per chunk)", n, chunks)
+	}
+}
+
+// TestModelChangeReembedsWithoutRechunking pins the vector overlay: the chunk
+// rows and their ids survive a model change, and only the vectors move.
+func TestModelChangeReembedsWithoutRechunking(t *testing.T) {
+	database := newTestDB(t)
+	pid := mustCreateProject(t, database, "/tmp/p")
+	files := []repo.ScannedFile{scanned("a.go", "h1", "func F(){}")}
+
+	if _, err := NewIndexer(database, &fakeEmbedder{model: "A"}).Reindex(context.Background(), pid, files, syms("a.go")); err != nil {
+		t.Fatalf("Reindex model A: %v", err)
+	}
+	before, err := database.FileChunkRows(pid, "a.go")
+	if err != nil || len(before) == 0 {
+		t.Fatalf("FileChunkRows before = %#v err=%v", before, err)
+	}
+
+	st, err := NewIndexer(database, &fakeEmbedder{model: "B"}).Reindex(context.Background(), pid, files, syms("a.go"))
+	if err != nil {
+		t.Fatalf("Reindex model B: %v", err)
+	}
+	if st.FilesEmbedded != 1 {
+		t.Fatalf("FilesEmbedded = %d on a model change, want 1", st.FilesEmbedded)
+	}
+	if st.ChunksWritten != 0 {
+		t.Fatalf("ChunksWritten = %d on a model change, want 0 (no re-chunking)", st.ChunksWritten)
+	}
+
+	after, err := database.FileChunkRows(pid, "a.go")
+	if err != nil {
+		t.Fatalf("FileChunkRows after: %v", err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("chunk rows changed: %d then %d", len(before), len(after))
+	}
+	for i := range before {
+		if before[i].ID != after[i].ID {
+			t.Fatalf("chunk id changed at %d: %d then %d", i, before[i].ID, after[i].ID)
+		}
+	}
+	if n, err := database.CountModelVectors(pid, "A"); err != nil || n != 0 {
+		t.Fatalf("CountModelVectors(A) = %d err=%v, want 0", n, err)
+	}
+	if n, err := database.CountModelVectors(pid, "B"); err != nil || n == 0 {
+		t.Fatalf("CountModelVectors(B) = %d err=%v, want non-zero", n, err)
+	}
+}
+
+// TestIndexContinuesAfterOneFileFails pins the per-file chunk-phase failure:
+// one unwritable file costs neither its neighbours nor the report's warnings.
+func TestIndexContinuesAfterOneFileFails(t *testing.T) {
+	database := newTestDB(t)
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"bad.go":  "package p\nfunc Bad(){}\n",
+		"good.go": "package p\nfunc Good(){}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pid := mustCreateProject(t, database, root)
+
+	// A trigger is how an index test forces a database error that applies to
+	// exactly one file.
+	if _, err := database.SQLDB().Exec(
+		`CREATE TRIGGER fail_bad_chunks BEFORE INSERT ON chunks WHEN NEW.file_path = 'bad.go'
+		 BEGIN SELECT RAISE(ABORT, 'forced failure'); END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	rep, err := Run(context.Background(), Deps{DB: database, Root: root}, pid)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	state, err := database.ChunkFileStates(pid)
+	if err != nil {
+		t.Fatalf("ChunkFileStates: %v", err)
+	}
+	if _, ok := state["good.go"]; !ok {
+		t.Fatalf("good.go was not indexed after bad.go failed: %#v", state)
+	}
+	if _, ok := state["bad.go"]; ok {
+		t.Fatalf("bad.go has chunks though its write failed: %#v", state)
+	}
+	var warned bool
+	for _, w := range rep.Warnings {
+		if strings.Contains(w, "bad.go") {
+			warned = true
+			break
+		}
+	}
+	if !warned {
+		t.Fatalf("report warnings do not name the failed file: %#v", rep.Warnings)
 	}
 }
 
@@ -265,12 +431,12 @@ func TestReindexTransientReadErrorKeepsExistingChunks(t *testing.T) {
 	if st.FilesEmbedded != 1 {
 		t.Fatalf("initial FilesEmbedded = %d, want 1", st.FilesEmbedded)
 	}
-	before, err := database.ChunkedFiles(pid)
+	before, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	if _, ok := before["a.go"]; !ok {
-		t.Fatalf("a.go missing from ChunkedFiles after the initial index: %#v", before)
+		t.Fatalf("a.go missing from ChunkFileStates after the initial index: %#v", before)
 	}
 
 	// Same path, same hash, content now unreadable: a transient failure,
@@ -282,9 +448,9 @@ func TestReindexTransientReadErrorKeepsExistingChunks(t *testing.T) {
 	if st.FilesPurged != 0 {
 		t.Fatalf("FilesPurged = %d after a transient read error, want 0", st.FilesPurged)
 	}
-	after, err := database.ChunkedFiles(pid)
+	after, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	if _, ok := after["a.go"]; !ok {
 		t.Fatalf("a.go was purged by a transient read error: %#v", after)
@@ -305,9 +471,9 @@ func TestReindexContentOmittedKeepsExistingChunks(t *testing.T) {
 	if _, err := ix.Reindex(ctx, pid, first, syms("a.go")); err != nil {
 		t.Fatalf("initial Reindex: %v", err)
 	}
-	state, err := database.ChunkedFiles(pid)
+	state, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	before, ok := state["a.go"]
 	if !ok {
@@ -322,9 +488,9 @@ func TestReindexContentOmittedKeepsExistingChunks(t *testing.T) {
 	if stats.FilesPurged != 0 {
 		t.Errorf("purged %d files, want 0", stats.FilesPurged)
 	}
-	after, err := database.ChunkedFiles(pid)
+	after, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	got, ok := after["a.go"]
 	if !ok {
@@ -355,9 +521,9 @@ func TestReindexDeletedFileIsPurged(t *testing.T) {
 	if st.FilesPurged != 1 {
 		t.Fatalf("FilesPurged = %d for a deleted file, want 1", st.FilesPurged)
 	}
-	after, err := database.ChunkedFiles(pid)
+	after, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	if _, ok := after["a.go"]; ok {
 		t.Fatalf("a.go still indexed after it was deleted: %#v", after)
@@ -388,13 +554,13 @@ func TestReindexAfterTransientReadErrorRecoversFile(t *testing.T) {
 	if st.FilesEmbedded != 1 {
 		t.Fatalf("FilesEmbedded = %d after recovery, want 1", st.FilesEmbedded)
 	}
-	after, err := database.ChunkedFiles(pid)
+	after, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	state, ok := after["a.go"]
 	if !ok {
-		t.Fatalf("a.go missing from ChunkedFiles after recovery: %#v", after)
+		t.Fatalf("a.go missing from ChunkFileStates after recovery: %#v", after)
 	}
 	if state.FileHash != "h2" {
 		t.Fatalf("a.go file hash = %q, want h2 (the file was not re-embedded)", state.FileHash)

@@ -1380,6 +1380,12 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		},
 	}
 	parentPricing := pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger())
+	// Whether that rate was actually stated. The parent's zero rate alone does
+	// not mean "free": a model absent from the built-in table with no
+	// [.pricing] override is unpriced (every model of a flat-fee subscription
+	// provider, ollama-cloud included), and the subagent cost gate must not
+	// read that as a free parent.
+	parentPricingKnown := pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing)
 	// The conversation's one owned-workspace service and the backend's own
 	// linked-worktree capability. Both are instance-scoped wiring: a config
 	// reload borrows the same service (and its records) rather than starting a
@@ -1425,13 +1431,14 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	// writes must serialize on the same gate. The lock is the caller's
 	// (buildAgentRunnerWithLock passes the runtime's stable lock so a config
 	// reload reuses the same gate in-flight children already hold).
-	subagentFactory, subagentResolver := buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, parentPricing, writeLock, nativeOpts, watchManager, commandService)
+	subagentFactory, subagentResolver := buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, parentPricing, parentPricingKnown, writeLock, nativeOpts, watchManager, commandService)
 	if err := reg.Register(agent.NewSubagentTool(
 		subagentFactory,
 		subagentResolver,
 		reg,
 		state,
 		agent.WithSubagentParentModel(route.Preset.Model, parentPricing),
+		agent.WithSubagentParentPricingKnown(parentPricingKnown),
 		agent.WithSubagentParentProvider(resolvedProvider.Name()),
 		agent.WithSubagentWorkspaceService(workspaceService),
 		agent.WithIsolatedWorktreeSupport(isolatedSupported),
@@ -1657,18 +1664,50 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		buildErr = rerr
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("new rollover controller: %w", rerr)
 	} else if rolloverCtrl != nil {
-		runner.Rollover = &agent.Rollover{
+		runner.SetRollover(&agent.Rollover{
 			Controller: rolloverCtrl,
 			State:      state,
+		})
+		// A State that already carries a generation is either a session being
+		// resumed or a live session whose runtime is being reloaded. In both
+		// cases the generation row exists (or existed) in SQLite and its
+		// boundary describes history the user can still see: reopening seq 0
+		// would insert a duplicate row and reset the boundary onto the leaf,
+		// dropping the whole transcript from the next turn's replay. Attach the
+		// rebuilt controller to the generation instead.
+		if gen := state.Generation(); gen.ID != "" {
+			// Resume carries the live generation forward: no row is inserted
+			// and the existing boundary is left untouched. The archive
+			// position comes from the generation's stored turns, so a resumed
+			// or reloaded controller continues their numbering instead of
+			// restarting at 0 onto sequence numbers the row already used. A
+			// controller rebuilt for a reload then inherits the live
+			// controller's position from CopyFrom, which is more accurate
+			// still: it knows the turns the current one has already written.
+			nextTurnSeq, seqErr := database.NextArchivedTurnSeq(gen.ID)
+			if seqErr != nil {
+				// Losing the archive position must not cost the session its
+				// history: the transcript and the replay boundary are intact,
+				// and only the numbering of future archive rows is affected.
+				state.Logger().Warn("rollover: archive position unavailable; resuming from 0",
+					"error", seqErr, "generation_id", gen.ID)
+				nextTurnSeq = 0
+			}
+			rolloverCtrl.Resume(gen.ID, gen.Seq, gen.SeedDigest, 0, nextTurnSeq)
+		} else {
+			// Start generation 0.
+			if err := rolloverCtrl.Start(ctx); err != nil {
+				buildErr = err
+				return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("rollover start: %w", err)
+			}
+			// Record generation 0 in session state with an explicit zero
+			// boundary. BeginGeneration would record the leaf message id, which
+			// is only right for a rollover that just archived everything up to
+			// it; here it would hide every message the session already holds (a
+			// resumed legacy session, or a reload that newly enabled rollover).
+			genID, genSeq, genSeed := rolloverCtrl.Current()
+			state.RestoreGeneration(genID, genSeq, genSeed, 0)
 		}
-		// Start generation 0.
-		if err := rolloverCtrl.Start(ctx); err != nil {
-			buildErr = err
-			return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("rollover start: %w", err)
-		}
-		// Record generation 0 in session state.
-		genID, genSeq, genSeed := rolloverCtrl.Current()
-		state.BeginGeneration(genID, genSeq, genSeed)
 	}
 
 	var snapSvc *snapshot.Rooted
@@ -1778,7 +1817,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		desktopCloser = closer
 	}
 
-	subagentFactory, _ = buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger()), writeLock, nativeOpts, watchManager, commandService)
+	subagentFactory, _ = buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger()), pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing), writeLock, nativeOpts, watchManager, commandService)
 	pipelineFactory := func(planPath string, overrides map[routing.AgentRole]string) PipelineRunner {
 		controller := buildPipelineController(cfg, state, reg, pol, resolver, database, projectID, skillIndex, commandRunner, planPath, modelProbe, overrides, commandService, images)
 		// A plan the controller cannot build must come back as a true nil
@@ -2094,7 +2133,7 @@ func (s roleRunnerSpec) newRunner(role agent.AgentRole, scope swarm.RegistryScop
 							l.Warn("pipeline rollover start failed; continuing without rollover", "role", role, "error", serr)
 						}
 					} else {
-						r.Rollover = &agent.Rollover{Controller: ctrl, State: runnerState}
+						r.SetRollover(&agent.Rollover{Controller: ctrl, State: runnerState})
 						r.CloseRolloverOnDone = true
 					}
 				}
@@ -2473,7 +2512,7 @@ func roleToolIterations(cfg config.Config, role agent.AgentRole) int {
 // children fall back to a filtered view of the parent registry (no native
 // command tools of their own), and those tests never execute a tool.
 func buildSubagentFactory(cfg config.Config, parentState *session.State, parentProvider provider.Provider, parentReg *registry.Registry, pol *policy.PolicyEngine, defaultModel string, router *routing.StaticRouter, resolver *routedProviderResolver, database *db.DB, projectID int64, parentPricing pricing.ModelPricing) (agent.SubagentRunnerFactory, agent.SubagentModelResolver) {
-	return buildSubagentFactoryWithLock(cfg, parentState, parentProvider, parentReg, pol, defaultModel, router, resolver, database, projectID, parentPricing, &swarm.WriteLock{}, native.Options{}, nil, nil)
+	return buildSubagentFactoryWithLock(cfg, parentState, parentProvider, parentReg, pol, defaultModel, router, resolver, database, projectID, parentPricing, false, &swarm.WriteLock{}, native.Options{}, nil, nil)
 }
 
 // buildSubagentFactoryWithLock returns a closure that constructs a fresh
@@ -2506,7 +2545,37 @@ func buildSubagentFactory(cfg config.Config, parentState *session.State, parentP
 // wrapper, or a scope with no command tools) simply leaves the child with no
 // command owner, and a dispatch through one fails clearly instead of
 // supervising commands into a registry nothing owns.
-func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State, parentProvider provider.Provider, parentReg *registry.Registry, pol *policy.PolicyEngine, defaultModel string, router *routing.StaticRouter, resolver *routedProviderResolver, database *db.DB, projectID int64, parentPricing pricing.ModelPricing, writeLock *swarm.WriteLock, baseNativeOpts native.Options, watchTransferrer agent.WatchTransferrer, commandService *conversationCommandService) (agent.SubagentRunnerFactory, agent.SubagentModelResolver) {
+// builtinSubagentRole reports the built-in role a name stands for.
+//
+// It is what lets agent.run treat a role name passed in its `agent` parameter as
+// the role request it plainly is, instead of refusing the whole call with
+// "custom agent not found". Only roles a child runner can actually be built for
+// are recognised; routing-only roles (router, summarizer, title, embedding) are
+// deliberately absent, because none of them is a dispatchable agent.
+func builtinSubagentRole(name string) (agent.AgentRole, bool) {
+	switch role := agent.AgentRole(strings.ToLower(strings.TrimSpace(name))); role {
+	case agent.RoleGeneral, agent.RoleSubtask, agent.RoleReviewer, agent.RolePlanner,
+		agent.RoleImplementer, agent.RoleTester, agent.RoleRepoScout:
+		return role, true
+	case "scout":
+		// The short spelling models reach for; RoleRepoScout is the role it
+		// names.
+		return agent.RoleRepoScout, true
+	}
+	return "", false
+}
+
+// builtinRoleForAgentParam reports the built-in role an agent.run call's `agent`
+// parameter stands for, and only when the call did not also name a role: an
+// explicit `role` is the caller's own answer, so the two are never mixed.
+func builtinRoleForAgentParam(req agent.SubagentRequest) (agent.AgentRole, bool) {
+	if strings.TrimSpace(req.Agent) == "" || strings.TrimSpace(string(req.Role)) != "" {
+		return "", false
+	}
+	return builtinSubagentRole(req.Agent)
+}
+
+func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State, parentProvider provider.Provider, parentReg *registry.Registry, pol *policy.PolicyEngine, defaultModel string, router *routing.StaticRouter, resolver *routedProviderResolver, database *db.DB, projectID int64, parentPricing pricing.ModelPricing, parentPricingKnown bool, writeLock *swarm.WriteLock, baseNativeOpts native.Options, watchTransferrer agent.WatchTransferrer, commandService *conversationCommandService) (agent.SubagentRunnerFactory, agent.SubagentModelResolver) {
 	// A child tool ceiling is opt-in. An unset value, like an explicit zero,
 	// leaves the child unlimited. Negative values are treated as unset.
 	subtaskIters := cfg.Agent.SubtaskIterations
@@ -2535,40 +2604,72 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 				return agent.SubagentModelPreview{}, fmt.Errorf("agent.run: %w", err)
 			}
 			return agent.SubagentModelPreview{
-				Model:    eroute.Preset.Model,
-				Provider: eroute.Preset.Provider,
-				Pricing:  pricing.Lookup(eroute.Preset.Provider, eroute.Preset.Model, eroute.Preset.Pricing, parentState.Logger()),
+				Model:        eroute.Preset.Model,
+				Provider:     eroute.Preset.Provider,
+				Pricing:      pricing.Lookup(eroute.Preset.Provider, eroute.Preset.Model, eroute.Preset.Pricing, parentState.Logger()),
+				PricingKnown: pricing.Known(eroute.Preset.Provider, eroute.Preset.Model, eroute.Preset.Pricing),
 			}, nil
 		}
 		if req.Role != "" && req.Agent == "" && router != nil {
 			if route, ok := router.ResolveRoleIfBound(routing.AgentRole(req.Role)); ok {
 				return agent.SubagentModelPreview{
-					Model:    route.Preset.Model,
-					Provider: route.Preset.Provider,
-					Pricing:  pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
+					Model:        route.Preset.Model,
+					Provider:     route.Preset.Provider,
+					Pricing:      pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
+					PricingKnown: pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing),
 				}, nil
 			}
 		}
 		if req.Agent != "" && router != nil {
+			roleName, builtinRoleMatches := builtinRoleForAgentParam(req)
 			route, err := router.ResolveCustomAgent(req.Agent, agent.RoleSubtask)
-			if err != nil {
+			switch {
+			case err == nil:
+				if req.Model == "" {
+					return agent.SubagentModelPreview{
+						Model:        route.Preset.Model,
+						Provider:     route.Preset.Provider,
+						Pricing:      pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
+						PricingKnown: pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing),
+					}, nil
+				}
+			case builtinRoleMatches:
+				// A built-in role name in `agent` is a role request, not a typo:
+				// preview the model the role is bound to, and fall through to
+				// the default preview when the role is unbound (exactly as an
+				// explicit `role` does).
+				if req.Model == "" {
+					if roleRoute, bound := router.ResolveRoleIfBound(roleName); bound {
+						return agent.SubagentModelPreview{
+							Model:        roleRoute.Preset.Model,
+							Provider:     roleRoute.Preset.Provider,
+							Pricing:      pricing.Lookup(roleRoute.Preset.Provider, roleRoute.Preset.Model, roleRoute.Preset.Pricing, parentState.Logger()),
+							PricingKnown: pricing.Known(roleRoute.Preset.Provider, roleRoute.Preset.Model, roleRoute.Preset.Pricing),
+						}, nil
+					}
+				}
+			default:
 				return agent.SubagentModelPreview{}, fmt.Errorf("agent.run: %w", err)
 			}
-			if req.Model == "" {
-				return agent.SubagentModelPreview{
-					Model:    route.Preset.Model,
-					Provider: route.Preset.Provider,
-					Pricing:  pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger()),
-				}, nil
-			}
 		}
-		return agent.SubagentModelPreview{Model: model, Provider: providerName, Pricing: parentPricing}, nil
+		// No explicit model, bound role or named agent: the child uses the
+		// parent's own route, so its price is the parent's — knownness included.
+		// Leaving it unknown would be wrong for an operator who stated a rate,
+		// and reading zero as free would be wrong for everyone else.
+		return agent.SubagentModelPreview{Model: model, Provider: providerName, Pricing: parentPricing, PricingKnown: parentPricingKnown}, nil
 	})
 
 	return func(req agent.SubagentRequest) (*agent.Runner, *session.State, error) {
 		// A named custom agent may narrow the child's immutable ceiling. Its
 		// Mode/Auto are restrictions only; the live owner tuple still decides.
 		childCeiling := interaction.Ceiling{Act: true, Auto: true, System: true}
+		if parentState.InteractionState().Mode == interaction.ModeAsk {
+			// A child spawned under Ask (e.g. a shared-workspace read-only
+			// delegation) must stay read-only for its lifetime and never
+			// escalate to Act even if the parent later switches modes.
+			childCeiling.Act = false
+			childCeiling.Auto = false
+		}
 		if req.Agent != "" && router != nil {
 			if route, err := router.ResolveCustomAgent(req.Agent, agent.RoleSubtask); err == nil {
 				childCeiling = narrowAgentCeiling(childCeiling, route.CustomAgent)
@@ -2726,32 +2827,48 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 			}
 		}
 		if req.Agent != "" && router != nil {
+			roleName, builtinRoleMatches := builtinRoleForAgentParam(req)
 			route, err := router.ResolveCustomAgent(req.Agent, agent.RoleSubtask)
-			if err != nil {
+			switch {
+			case err == nil:
+				if req.Model == "" {
+					model = route.Preset.Model
+					pricingRates = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger())
+					targetRoute = route
+				}
+				if route.CustomAgent != nil {
+					ca := route.CustomAgent
+					addendum = ca.SystemPrompt
+					if len(ca.ToolDenylist) > 0 {
+						roReg = agent.DenylistView(roReg, ca.ToolDenylist)
+					}
+					if ca.MaxIterationsUnlimited {
+						iters = 0 // unlimited, matching DefaultMaxToolIterations semantics
+					} else if ca.MaxIterations > 0 {
+						iters = ca.MaxIterations
+					}
+					if tempOverride == nil {
+						tempOverride = ca.Temperature
+					}
+					if thinkOverride == "" {
+						thinkOverride = ca.Thinking
+					}
+				}
+			case builtinRoleMatches:
+				// `agent` naming a built-in role is treated exactly as if it
+				// had been passed in `role`: the role's bound model applies, and
+				// there is no custom-agent override set to apply. Failing the
+				// whole dispatch here was the bug — a model asking for
+				// "reviewer" or "general" is naming a role, not a missing agent.
+				if req.Model == "" {
+					if roleRoute, bound := router.ResolveRoleIfBound(roleName); bound {
+						model = roleRoute.Preset.Model
+						pricingRates = pricing.Lookup(roleRoute.Preset.Provider, roleRoute.Preset.Model, roleRoute.Preset.Pricing, parentState.Logger())
+						targetRoute = roleRoute
+					}
+				}
+			default:
 				return nil, nil, fmt.Errorf("agent.run: %w", err)
-			}
-			if req.Model == "" {
-				model = route.Preset.Model
-				pricingRates = pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, parentState.Logger())
-				targetRoute = route
-			}
-			if route.CustomAgent != nil {
-				ca := route.CustomAgent
-				addendum = ca.SystemPrompt
-				if len(ca.ToolDenylist) > 0 {
-					roReg = agent.DenylistView(roReg, ca.ToolDenylist)
-				}
-				if ca.MaxIterationsUnlimited {
-					iters = 0 // unlimited, matching DefaultMaxToolIterations semantics
-				} else if ca.MaxIterations > 0 {
-					iters = ca.MaxIterations
-				}
-				if tempOverride == nil {
-					tempOverride = ca.Temperature
-				}
-				if thinkOverride == "" {
-					thinkOverride = ca.Thinking
-				}
 			}
 		}
 		if targetRoute.Preset.Provider != "" && (parentProvider == nil || targetRoute.Preset.Provider != parentProvider.Name()) {
@@ -2981,6 +3098,47 @@ func layerReloaderFor(homeDir, workingDir string, trusted func() bool) func() (c
 	}
 }
 
+// closeWhenLanded retires a resource a reload replaced, at the point the rebuilt
+// configuration has actually been adopted by the live runner.
+//
+// A turn holds the runner's reload lock for its whole duration, so a rebuilt
+// configuration installs at the turn boundary and the turn in flight keeps the
+// pointers it started with — including the tool registry, whose MCP handlers dial
+// the manager the reload replaced. Closing that manager at reload time would fail
+// every MCP call the turn makes for the rest of it, so the close waits for landed,
+// the channel Runner.InstallReload closes on adoption.
+//
+// When no install is pending — there was no live runner, or the rebuild adopted
+// synchronously — the close happens before this returns and its error is the
+// caller's to report. A deferred close cannot be: it reports through the log once
+// it runs, which is the moment the old resource actually goes away.
+func closeWhenLanded(label string, landed <-chan struct{}, closeFn func() error) error {
+	if closeFn == nil {
+		return nil
+	}
+	if landed == nil || channelClosed(landed) {
+		return closeFn()
+	}
+	go func() {
+		<-landed
+		if err := closeFn(); err != nil {
+			slog.Default().Warn("reload: a replaced resource could not be retired after the install landed",
+				"resource", label, "err", err)
+		}
+	}()
+	return nil
+}
+
+// channelClosed reports whether ch has already been closed, without blocking.
+func channelClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
 func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) error {
 	// A reload mutates the runtime in several phases that are not
 	// individually atomic: the dry-run build, the in-place field/pointer
@@ -3083,6 +3241,24 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 			err = errors.Join(err, newWatchMgr.Close(cleanupCtx))
 			cancel()
 		}
+		// The rebuilt controller is a private resource of the discarded
+		// candidate. Close only when it opened its own generation: a controller
+		// that RESUMED a generation shares that row with whoever keeps archiving
+		// into it, and ending it here would close a generation the conversation
+		// still uses.
+		//
+		// Two owners can be archiving into it. One is the live runner. The other is
+		// a rebuilt configuration an EARLIER reload handed over and this one is
+		// replacing before it landed: that install is still waiting for the turn to
+		// end, and its controller may hold the very generation this candidate
+		// resumed (a reload that turned rollover on started the row, and this
+		// failing reload was built on top of it). GenerationIsInUse knows both, so
+		// the row a waiting install is about to adopt is spared.
+		if newRunner != nil && newRunner.Rollover != nil && newRunner.Rollover.Controller != nil {
+			if genID, _, _ := newRunner.Rollover.Controller.Current(); !rt.Runner.GenerationIsInUse(genID) {
+				err = errors.Join(err, newRunner.Rollover.Close(context.Background()))
+			}
+		}
 		if newDesktopCloser != nil {
 			newDesktopCloser()
 		}
@@ -3095,41 +3271,54 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	oldWatchMgr := rt.WatchManager
 	oldDesktopCloser := rt.DesktopCloser
 
+	// Wire the hook runner onto the rebuilt runner *before* it is adopted or
+	// copied from. Doing it only in the adoption branch meant a reload of a
+	// live session (the common case) carried the old runner's HookRunner over
+	// via CopyFrom — or a nil one — so hooks added, removed or retargeted by a
+	// config reload never took effect until a restart.
+	if rt.State.Trusted() && len(cfg.Hooks.Entries) > 0 {
+		newRunner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
+	}
 	// Copy in-place fields. When the startup provider build failed there is
 	// no live runner to mutate — adopt the rebuilt one wholesale (mirroring
 	// the startRuntime hook wiring) so the session can recover via /connect
 	// or /settings without a restart.
-	if rt.Runner == nil {
-		if rt.State.Trusted() && len(cfg.Hooks.Entries) > 0 {
-			newRunner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
-		}
+	adopted := rt.Runner == nil
+	if adopted {
 		rt.Runner = newRunner
-	} else {
-		rt.Runner.CopyFrom(newRunner)
 	}
-	// The live runner keeps the runtime's snapshot-warning suppression state,
-	// whether it was mutated in place or adopted wholesale: a reload must not
-	// re-warn the user about a snapshot condition they have already been told
-	// about, and a capture that succeeds later must still clear the state that
-	// suppressed it.
-	if rt.SnapshotWarnings != nil {
-		rt.Runner.SetSnapshotWarningState(rt.SnapshotWarnings)
-	}
-	// The rebuilt policy engine was constructed from the effective mode, but
-	// CopyFrom may have carried over the pre-reload engine's state; re-assert
-	// the session's effective access pair so the runner and the session agree
-	// after the swap. This is presentation of already-decided state, not a new
-	// grant: it applies the mode the session already reports.
-	if rt.Runner != nil {
+	liveRunner := rt.Runner
+	// The re-assertions below run WITH the copy, under the lock that published
+	// it: they correct a field the copy carries (ForceClass) and re-point state
+	// the rebuilt engine does not carry (its policy config source). The adopted
+	// branch (no live runner to copy from) runs them inside this critical
+	// section; the in-place branch hands the same closure to InstallReload,
+	// which runs it under the runner's reload write lock.
+	adopt := func() {
+		// The live runner keeps the runtime's snapshot-warning suppression
+		// state, whether it was mutated in place or adopted wholesale: a reload
+		// must not re-warn the user about a snapshot condition they have already
+		// been told about, and a capture that succeeds later must still clear the
+		// state that suppressed it. This one is a plain unlocked write, which is
+		// why the adopted branch's placement inside rt.mu matters: the runner it
+		// publishes is readable the moment the pointer mutex drops.
+		if rt.SnapshotWarnings != nil {
+			liveRunner.SetSnapshotWarningState(rt.SnapshotWarnings)
+		}
+		// The rebuilt policy engine was constructed from the effective mode, but
+		// the copy may carry over the pre-reload engine's state; re-assert the
+		// session's effective access pair so the runner and the session agree
+		// after the swap. This is presentation of already-decided state, not a
+		// new grant: it applies the mode the session already reports.
 		effective := rt.State.AccessState()
-		rt.Runner.SetForceClass(forceClassForMode(effective.Mode))
-	}
-	if rt.Runner != nil && rt.Runner.Policy != nil {
-		// Point the installed engine at the owner's live policy snapshot:
-		// config, session rules and the access revision come from one owner
-		// transaction, so a later grant or reload cannot leave the engine
-		// evaluating an old config under a new revision.
-		rt.Runner.Policy.SetConfigSource(rt.State.PolicySnapshot)
+		liveRunner.SetForceClass(forceClassForMode(effective.Mode))
+		if liveRunner.Policy != nil {
+			// Point the installed engine at the owner's live policy snapshot:
+			// config, session rules and the access revision come from one owner
+			// transaction, so a later grant or reload cannot leave the engine
+			// evaluating an old config under a new revision.
+			liveRunner.Policy.SetConfigSource(rt.State.PolicySnapshot)
+		}
 	}
 	if rt.SwarmRunner == nil {
 		rt.SwarmRunner = newSwarmRunner
@@ -3163,7 +3352,36 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	rt.WatchManager = newWatchMgr
 	rt.DesktopCloser = newDesktopCloser
 	rt.CustomAgentFactory = newSubagentFactory
+	if adopted && liveRunner != nil {
+		// There was no live runner to hand the rebuild to: it IS the runner now,
+		// so the runtime-owned re-assertions are applied here, inside the pointer
+		// critical section that published it. Applying them after the unlock (as
+		// the handed-over branch does, under the runner's own write lock) would
+		// let a turn that picked the new runner up race the unlocked
+		// snapshot-warning write.
+		adopt()
+	}
 	rt.mu.Unlock()
+
+	// Install the rebuilt configuration on the live runner OUTSIDE the pointer
+	// mutex, and WITHOUT waiting for an in-flight turn.
+	//
+	// A turn holds the runner's reload lock for reading for its whole duration, so
+	// a copy that waited for it would hold rt.reloadMu — which this whole reload
+	// holds — for the length of a turn. That is not merely slow: a turn waiting
+	// for an access decision is released by a resolver that takes rt.reloadMu
+	// (Runtime.AccessRequest, Runtime.ResolveAccess), so the reload would wait for
+	// a turn that is waiting for the reload, with the prompt still on screen and
+	// no way out but cancelling the turn. InstallReload adopts the rebuilt fields
+	// at the turn boundary instead: the turn in flight finishes under one
+	// consistent configuration and the reload returns immediately.
+	// reloadLanded is closed by the runner once the rebuilt configuration has
+	// actually been adopted. It gates retiring the resources the previous
+	// configuration owned, which a turn in flight may still be using.
+	var reloadLanded <-chan struct{}
+	if !adopted && liveRunner != nil {
+		reloadLanded = liveRunner.InstallReload(newRunner, adopt)
+	}
 
 	// Cleanup old resources outside the lock.
 	var cleanupErr error
@@ -3178,7 +3396,14 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	rt.stopStudioAttach()
 	if oldMCP != nil {
 		// Check that the old interface holds a non-nil concrete pointer.
-		if err := oldMCP.Close(); err != nil {
+		//
+		// The manager is retired only once the rebuilt configuration has landed.
+		// Its clients are what the pre-reload registry's MCP tool handlers dial,
+		// and a turn in flight still holds that registry — the rebuild installs at
+		// the turn boundary — so closing it here would fail every MCP call the turn
+		// makes after the reload. When no turn is in flight the install has already
+		// landed and this closes the manager before returning.
+		if err := closeWhenLanded("MCP manager", reloadLanded, oldMCP.Close); err != nil {
 			cleanupErr = errors.Join(cleanupErr, err)
 		}
 	}
@@ -3189,9 +3414,13 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	// runtime's own Close (after Quiesce) is the only place the service ends.
 	if oldWatchMgr != nil {
 		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := oldWatchMgr.Close(sc); err != nil {
-			cleanupErr = errors.Join(cleanupErr, err)
+		closeErr := oldWatchMgr.Close(sc)
+		// Cancelled as soon as Close returns: the rest of this reload (LSP
+		// rebind, route resolution) does not need the timeout, and deferring it
+		// would keep the timer alive for the remainder of the function.
+		cancel()
+		if closeErr != nil {
+			cleanupErr = errors.Join(cleanupErr, closeErr)
 		}
 		// Reconcile the joined manager's terminal snapshot into durable history
 		// before its pointer is dropped, so no settled registration is lost.

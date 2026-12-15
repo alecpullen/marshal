@@ -517,7 +517,7 @@ void main() {
   });
 
   testWidgets(
-    'ProjectComposer inSheet with workItem renders work order brief and Review handoff without duplicate heading',
+    'ProjectComposer inSheet with workItem renders work item brief and Review handoff without duplicate heading',
     (tester) async {
       const root = '/home/u/a/marshal';
       final fixture = await tester.runAsync(
@@ -546,7 +546,7 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Sheet(
-            title: 'New work order',
+            title: 'New work item',
             child: ProjectComposer(
               model: model,
               project: root,
@@ -559,9 +559,9 @@ void main() {
       );
       await settleIo(tester);
 
-      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('New work item'), findsOneWidget);
       expect(find.text('Start a new agent'), findsNothing);
-      expect(find.text('Work order brief'), findsOneWidget);
+      expect(find.text('Work item brief'), findsOneWidget);
       expect(find.text('Review handoff'), findsOneWidget);
       expect(find.text('Send'), findsNothing);
 
@@ -570,13 +570,13 @@ void main() {
           of: find.byType(ProjectComposer),
           matching: find.byType(EditableText),
         ),
-        'Ship work order brief',
+        'Ship work item brief',
       );
       await tester.pump();
       await tester.tap(find.text('Review handoff'));
       await tester.pump();
 
-      expect(handedOff, 'Ship work order brief');
+      expect(handedOff, 'Ship work item brief');
     },
   );
 }

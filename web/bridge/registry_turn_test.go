@@ -144,7 +144,7 @@ func TestApprovalPendingAtRestartIsShownAgainAndCanBeAnswered(t *testing.T) {
 	if got := r.Pending("s-1"); got != "approval" {
 		t.Fatalf("Pending = %q, want approval while the re-raised ask waits", got)
 	}
-	if err := r.ResolvePermission("tc-held", Decision{Approved: true}); err != nil {
+	if err := r.ResolvePermission("", "tc-held", Decision{Approved: true}); err != nil {
 		t.Fatalf("ResolvePermission: %v", err)
 	}
 	select {

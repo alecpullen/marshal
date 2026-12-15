@@ -79,7 +79,7 @@ func (a *shellAnalyzer) walkStmt(stmt *syntax.Stmt, depth int) {
 	a.walkRedirects(stmt.Redirs, depth)
 	before := len(a.ops)
 	a.walkCommand(stmt.Cmd, depth)
-	if !hasWriteRedirect(stmt.Redirs) {
+	if !a.hasWriteRedirect(stmt.Redirs) {
 		return
 	}
 	if len(a.ops) > before {
@@ -95,7 +95,7 @@ func (a *shellAnalyzer) walkStmt(stmt *syntax.Stmt, depth int) {
 // statement that runs no command of its own.
 func (a *shellAnalyzer) addRedirectWrites(redirs []*syntax.Redirect) {
 	for _, r := range redirs {
-		if r == nil || r.Word == nil || !isWriteRedirect(r.Op) {
+		if r == nil || r.Word == nil || !isWriteRedirect(r) || a.isNullRedirectTarget(r.Word) {
 			continue
 		}
 		target := a.decodeWord(r.Word)
@@ -116,22 +116,39 @@ func (a *shellAnalyzer) addRedirectWrites(redirs []*syntax.Redirect) {
 }
 
 // isWriteRedirect reports whether one redirect writes a file.
-func isWriteRedirect(op syntax.RedirOperator) bool {
-	switch op {
-	case syntax.RdrOut, syntax.AppOut, syntax.RdrAll, syntax.AppAll:
+func isWriteRedirect(r *syntax.Redirect) bool {
+	if r == nil {
+		return false
+	}
+	switch r.Op {
+	case syntax.RdrOut, syntax.AppOut, syntax.RdrClob, syntax.RdrInOut, syntax.RdrAll, syntax.AppAll:
 		return true
+	case syntax.DplOut:
+		// `2>&1` or `2>&-` duplicates/closes a descriptor; `>&file` writes a file.
+		return !isFDWord(r.Word)
 	}
 	return false
 }
 
-// hasWriteRedirect reports whether a statement redirects output to a file.
-func hasWriteRedirect(redirs []*syntax.Redirect) bool {
+// hasWriteRedirect reports whether a statement redirects output to a file
+// other than /dev/null.
+func (a *shellAnalyzer) hasWriteRedirect(redirs []*syntax.Redirect) bool {
 	for _, r := range redirs {
-		if r != nil && isWriteRedirect(r.Op) {
+		if isWriteRedirect(r) && !a.isNullRedirectTarget(r.Word) {
 			return true
 		}
 	}
 	return false
+}
+
+// isNullRedirectTarget reports whether a redirect target resolves strictly to
+// /dev/null, which discards output without modifying the filesystem.
+func (a *shellAnalyzer) isNullRedirectTarget(w *syntax.Word) bool {
+	if w == nil {
+		return false
+	}
+	target := a.decodeWord(w)
+	return target.Known && target.Value == "/dev/null"
 }
 
 func (a *shellAnalyzer) walkRedirects(redirs []*syntax.Redirect, depth int) {

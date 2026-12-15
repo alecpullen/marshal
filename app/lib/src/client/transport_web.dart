@@ -34,7 +34,7 @@ class WebTransport implements Transport {
   Future<Response> send(Request request) async {
     final response = await _fetch(request);
     await _check(response);
-    final body = (await response.text().toDart).toDart;
+    final body = await _text(response);
     final type = response.headers.get('content-type');
     // The ETag is what a conditional write names back, so a route that answers
     // one has to reach the client: a settings save re-reads on the value that
@@ -49,37 +49,55 @@ class WebTransport implements Transport {
 
   @override
   Stream<String> lines(Request request) async* {
-    final response = await _fetch(request);
-    await _check(response);
-    final body = response.body;
-    if (body == null) return;
+    final controller = request.cancelled == null ? null : web.AbortController();
+    var active = true;
+    if (request.cancelled != null) {
+      // Registered before fetch: the signal covers the headers, a non-success
+      // body read and the streaming reader alike. The abort error belongs to
+      // this attempt, so it is deliberately not caught here.
+      request.cancelled!.then((_) {
+        if (active) controller!.abort();
+      });
+    }
 
-    final reader = body.getReader() as web.ReadableStreamDefaultReader;
-    // The decoder spans chunks: a chunk boundary can fall inside a
-    // character's UTF-8 bytes, and decoding each chunk on its own would throw
-    // on the split character and kill the stream.
-    final decoder = LineDecoder();
     try {
-      while (true) {
-        final result = await reader.read().toDart;
-        if (result.done) break;
-        final value = result.value;
-        if (value == null) continue;
-        for (final line in decoder.add((value as JSUint8Array).toDart)) {
+      final response = await _fetch(request, signal: controller?.signal);
+      await _check(response);
+      final body = response.body;
+      if (body == null) return;
+
+      final reader = body.getReader() as web.ReadableStreamDefaultReader;
+      // The decoder spans chunks: a chunk boundary can fall inside a
+      // character's UTF-8 bytes, and decoding each chunk on its own would throw
+      // on the split character and kill the stream.
+      final decoder = LineDecoder();
+      try {
+        while (true) {
+          final result = await reader.read().toDart;
+          if (result.done) break;
+          final value = result.value;
+          if (value == null) continue;
+          for (final line in decoder.add((value as JSUint8Array).toDart)) {
+            yield line;
+          }
+        }
+        // A last line the body did not terminate is still a line.
+        for (final line in decoder.close()) {
           yield line;
         }
-      }
-      // A last line the body did not terminate is still a line.
-      for (final line in decoder.close()) {
-        yield line;
+      } finally {
+        reader.releaseLock();
       }
     } finally {
-      reader.releaseLock();
+      active = false;
     }
   }
 
   /// Sends the request and answers the response, before its body is read.
-  Future<web.Response> _fetch(Request request) async {
+  Future<web.Response> _fetch(
+    Request request, {
+    web.AbortSignal? signal,
+  }) async {
     final headers = web.Headers();
     // The route's own headers: a conditional write names If-Match here.
     for (final MapEntry(:key, :value) in request.headers.entries) {
@@ -93,11 +111,33 @@ class WebTransport implements Transport {
       // the answer: a manual redirect stops here and reads as a sign-out.
       redirect: 'manual',
     );
+    if (signal != null) init.signal = signal;
     if (request.body != null) {
       headers.set('Content-Type', 'application/json');
       init.body = jsonEncode(request.body).toJS;
     }
-    return web.window.fetch(_url(request).toJS, init).toDart;
+    try {
+      return await web.window.fetch(_url(request).toJS, init).toDart;
+    } catch (error) {
+      // An attempt its owner aborted is the owner's own business: the abort
+      // error is left as it is. Any other rejection is a request that got no
+      // answer — the browser says only "Failed to fetch" for a dropped
+      // connection, a refused one, a timeout or a blocked request, and none of
+      // those is a reply from a daemon.
+      if (signal?.aborted ?? false) rethrow;
+      throw BridgeUnreachable(error);
+    }
+  }
+
+  /// Reads a whole body. A connection that drops after the headers rejects
+  /// the read, and that is an answer that never finished arriving: the same
+  /// [BridgeUnreachable] a request that got no headers is.
+  Future<String> _text(web.Response response) async {
+    try {
+      return (await response.text().toDart).toDart;
+    } catch (error) {
+      throw BridgeUnreachable(error);
+    }
   }
 
   /// Fails a non-2xx answer, with the daemon's own words when it sent some.
@@ -109,7 +149,7 @@ class WebTransport implements Transport {
     if (response.type == 'opaqueredirect') {
       throw bridgeFailure(401, signedOut);
     }
-    final body = (await response.text().toDart).toDart;
+    final body = await _text(response);
     throw bridgeFailure(response.status, body);
   }
 

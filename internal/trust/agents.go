@@ -54,8 +54,9 @@ func (p *AgentProjects) load() (map[string]time.Time, error) {
 }
 
 // save writes the allow-list the way Store.Save writes the trust store: the
-// data directory is created 0700 (and tightened if it already existed) and the
-// file is 0600.
+// data directory is created 0700 (and tightened if it already existed), the
+// file is 0600, and the bytes go through a temp file in the same directory so
+// a crash or a concurrent reader never sees a half-written list.
 func (p *AgentProjects) save(projects map[string]time.Time) error {
 	dir := filepath.Dir(p.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -68,7 +69,35 @@ func (p *AgentProjects) save(projects map[string]time.Time) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p.path, data, 0600)
+	tmp, err := os.CreateTemp(dir, filepath.Base(p.path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create agent project allow-list temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, p.path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 // Allowed reports whether external agents may run in dir. It is an error, not

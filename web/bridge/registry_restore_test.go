@@ -56,7 +56,7 @@ func TestRestoreParksAHeldAskBeforeTheSessionIsLoaded(t *testing.T) {
 	default:
 	}
 
-	if err := r.ResolvePermission("tc-held", Decision{Approved: true}); err != nil {
+	if err := r.ResolvePermission("", "tc-held", Decision{Approved: true}); err != nil {
 		t.Fatalf("ResolvePermission: %v", err)
 	}
 	select {

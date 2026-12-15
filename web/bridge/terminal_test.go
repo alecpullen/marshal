@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -545,6 +546,33 @@ func TestTerminalHoldCallsAreOrdered(t *testing.T) {
 	}
 }
 
+func TestShutdownContextClosesAgentTerminalEventStream(t *testing.T) {
+	e := newTermEnv(t, false)
+	shutdownCtx, stop := context.WithCancel(context.Background())
+	e.srv.SetStreamShutdown(shutdownCtx)
+	tid := e.open(t)
+
+	ts := httptest.NewServer(e.srv)
+	defer ts.Close()
+	defer stop()
+
+	resp, err := ts.Client().Get(ts.URL + "/api/agents/" + e.id + "/terminal/" + tid + "/events")
+	if err != nil {
+		t.Fatalf("open agent terminal stream: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d, want 200", resp.StatusCode)
+	}
+	rd := bufio.NewReader(resp.Body)
+	if got := readSSELineWithDeadline(t, rd); got != ": connected\n" {
+		t.Fatalf("first line = %q, want %q", got, ": connected\n")
+	}
+
+	stop()
+	assertSSEEOF(t, rd)
+}
+
 func TestTerminalUnknownAgentIs404(t *testing.T) {
 	e := newTermEnv(t, false)
 	if rec := e.post(t, "POST", "/api/agents/nope/terminal", `{}`); rec.Code != http.StatusNotFound {
@@ -578,7 +606,9 @@ func TestTerminalScriptMissingIsReported(t *testing.T) {
 
 func TestTestShellRunsTheBuiltImageWithMountsAndEnv(t *testing.T) {
 	e := newWSSpawnEnv(t)
-	doc := sampleDoc("svc")
+	// The shell is what this test is about; an open workspace keeps it out of
+	// the fail-closed rule for a restricted workspace with no egress proxy.
+	doc := openDoc("svc")
 	doc.Mounts = []WSMount{{Volume: "gocache", Target: "/go/pkg"}}
 	e.builtTemplate(t, "svc", doc)
 	fs := &fakeStreamer{}
@@ -619,7 +649,7 @@ func TestTestShellRunsTheBuiltImageWithMountsAndEnv(t *testing.T) {
 // shell must override the entrypoint.
 func TestTestShellOverridesTheAgentEntrypoint(t *testing.T) {
 	e := newWSSpawnEnv(t)
-	e.builtTemplate(t, "svc", sampleDoc("svc"))
+	e.builtTemplate(t, "svc", openDoc("svc"))
 	fs := &fakeStreamer{}
 	e.f.streamer = fs.start
 	srv := NewServer(e.f)
@@ -642,7 +672,7 @@ func TestTestShellOverridesTheAgentEntrypoint(t *testing.T) {
 
 func TestTestShellClosingKillsTheProcessAndRemovesTheContainer(t *testing.T) {
 	e := newWSSpawnEnv(t)
-	e.builtTemplate(t, "svc", sampleDoc("svc"))
+	e.builtTemplate(t, "svc", openDoc("svc"))
 	fs := &fakeStreamer{}
 	e.f.streamer = fs.start
 	srv := NewServer(e.f)
@@ -706,7 +736,7 @@ func TestTestShellRefusesAnUnbuiltTemplate(t *testing.T) {
 
 func TestTestShellIsLimitedToTwoPerWorkspace(t *testing.T) {
 	e := newWSSpawnEnv(t)
-	e.builtTemplate(t, "svc", sampleDoc("svc"))
+	e.builtTemplate(t, "svc", openDoc("svc"))
 	e.f.streamer = (&fakeStreamer{}).start
 	srv := NewServer(e.f)
 	for i, want := range []int{200, 200, 429} {

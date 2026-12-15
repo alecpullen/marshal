@@ -345,7 +345,9 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 				SwarmRunner:      swarmRunner,
 				PipelineFactory:  pipelineFactory,
 			}
-			crt.WatchResumeEnabled = func() bool { return rt.State != nil && rt.State.Config.Watch.ResumeEnabled }
+			crt.WatchResumeEnabled = func() bool {
+				return rt.State != nil && rt.State.ConfigSnapshot().Watch.ResumeEnabled
+			}
 			crt.WatchResumeGatePending = func() bool { return rt.State != nil && rt.State.SDDGate().Question != "" }
 			// Start the session-lifetime child approval collector now, before
 			// this runtime can launch a pipeline/background child: a child can
@@ -1031,7 +1033,8 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 			if !ok || rt == nil {
 				return nil, false
 			}
-			return &SkillsRuntime{HomeDir: rt.HomeDir, WorkingDir: rt.WorkingDir, State: rt.State}, true
+			trusted := rt.State != nil && rt.State.Trusted()
+			return &SkillsRuntime{HomeDir: rt.HomeDir, WorkingDir: rt.WorkingDir, State: rt.State, Trusted: trusted}, true
 		},
 	})
 	srv.Handle("session/skills_install_preview", skillsMgr.SkillsInstallPreview)

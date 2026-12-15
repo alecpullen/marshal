@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
-	"syscall"
+
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"marshal/internal/app/config"
 	"marshal/internal/tools/native"
@@ -365,37 +367,60 @@ func TestRestrictedRunsCompoundCommands(t *testing.T) {
 }
 
 // TestClampUlimit verifies that clampUlimit clamps ulimit values to
-// reasonable bounds (TOOLS-MIN-F20): values below 1 are raised to 1, and
-// values above the system RLIMIT_NOFILE hard limit are lowered to it.
+// reasonable bounds (TOOLS-MIN-F20): values below 1 are raised to 1, and a
+// value above the hard limit of the resource it names is lowered to that
+// resource's limit — not to RLIMIT_NOFILE, which is what the memory (KiB) and
+// file-size (blocks) limits used to be clamped against.
 func TestClampUlimit(t *testing.T) {
 	// Lower bound: values < 1 are clamped to 1.
-	if got := clampUlimit(0, "cpu_seconds"); got != 1 {
+	if got := clampUlimit(unix.RLIMIT_CPU, 0, "cpu_seconds"); got != 1 {
 		t.Errorf("clampUlimit(0) = %d, want 1", got)
 	}
-	if got := clampUlimit(-5, "max_processes"); got != 1 {
+	if got := clampUlimit(rlimitNproc(), -5, "max_processes"); got != 1 {
 		t.Errorf("clampUlimit(-5) = %d, want 1", got)
 	}
 
-	// Upper bound: a value above the RLIMIT_NOFILE hard limit is clamped.
-	var rlimit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rlimit); err != nil {
-		t.Skip("cannot read RLIMIT_NOFILE: " + err.Error())
-	}
-	max := int(rlimit.Max)
-	// RLIM_INFINITY (or a value at/near the int max) means "unlimited" —
-	// there is no finite upper bound to clamp against, so the upper-bound
-	// clamp is untestable here.
-	if max <= 0 || max >= int(^uint(0)>>1) {
-		t.Skip("RLIMIT_NOFILE hard limit is effectively unlimited; upper-bound clamp untestable")
+	// Upper bound: a value above the resource's own hard limit is clamped.
+	max, ok := resourceHardLimit(rlimitNproc())
+	if !ok {
+		t.Skip("RLIMIT_NPROC hard limit is effectively unlimited; upper-bound clamp untestable")
 	}
 	over := max + 1
-	if got := clampUlimit(over, "max_processes"); got != max {
+	if got := clampUlimit(rlimitNproc(), over, "max_processes"); got != max {
 		t.Errorf("clampUlimit(%d) = %d, want clamped to %d", over, got, max)
 	}
 
 	// In-range values pass through unchanged.
-	if got := clampUlimit(1, "cpu_seconds"); got != 1 {
+	if got := clampUlimit(unix.RLIMIT_CPU, 1, "cpu_seconds"); got != 1 {
 		t.Errorf("clampUlimit(1) = %d, want 1", got)
+	}
+}
+
+// TestClampUlimitUsesMatchingResourceNotNofile is the regression test for the
+// memory limit being clamped against RLIMIT_NOFILE. 512 MiB is 524288 KiB,
+// which any normal NOFILE hard limit (1024, 4096, …) would have cut down to a
+// few MiB — a sandboxed compiler or test run then died with ENOMEM.
+func TestClampUlimitUsesMatchingResourceNotNofile(t *testing.T) {
+	const memoryKiB = 512 * 1024
+	if got := clampUlimit(unix.RLIMIT_AS, memoryKiB, "memory_limit_mb"); got != memoryKiB {
+		t.Fatalf("memory limit clamped to %d KiB, want %d KiB: RLIMIT_AS was not used", got, memoryKiB)
+	}
+
+	// File size is expressed in ulimit blocks, and must likewise survive a
+	// small RLIMIT_NOFILE: 512 MiB is 524288 1 KiB blocks.
+	blocks := (512 * 1024 * 1024) / ulimitBlockSize()
+	if got := clampUlimit(unix.RLIMIT_FSIZE, blocks, "file_size_limit"); got != blocks {
+		t.Fatalf("file size limit clamped to %d blocks, want %d: RLIMIT_FSIZE was not used", got, blocks)
+	}
+
+	// And the wrapped command must actually carry those values, not the
+	// NOFILE-derived ones.
+	wrapped := restrictedWrapCommand("echo hi", Config{MemoryLimitMB: 512, FileSizeLimitMB: 512})
+	if !strings.Contains(wrapped, fmt.Sprintf("ulimit -v %d;", memoryKiB)) {
+		t.Fatalf("wrapped command missing full memory limit: %q", wrapped)
+	}
+	if !strings.Contains(wrapped, fmt.Sprintf("ulimit -f %d;", blocks)) {
+		t.Fatalf("wrapped command missing full file size limit: %q", wrapped)
 	}
 }
 
@@ -437,8 +462,11 @@ func TestContainerBuildArgsNetworkDisabled(t *testing.T) {
 	if !strings.Contains(joined, "--security-opt no-new-privileges:true") {
 		t.Fatalf("no-new-privileges missing: %s", joined)
 	}
-	if !strings.Contains(joined, "-v /work:/work:rw") {
+	if !strings.Contains(joined, "--mount type=bind,src=/work,dst=/work") {
 		t.Fatalf("workspace mount missing: %s", joined)
+	}
+	if !strings.Contains(joined, "--init") {
+		t.Fatalf("--init missing: %s", joined)
 	}
 	if !strings.Contains(joined, "--user 65534:65534") {
 		t.Fatalf("non-root user missing: %s", joined)

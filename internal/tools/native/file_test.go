@@ -2213,9 +2213,10 @@ func TestFileWriteCRLFDiffMatchesOnDiskBytes(t *testing.T) {
 		t.Fatalf("file.read: %v", err)
 	}
 
-	// Propose LF-only content to a CRLF file; the tool normalizes it to
-	// CRLF on write and the returned diff should reflect the bytes that
-	// are actually written.
+	// file.write writes exactly the bytes it is given. It used to rewrite every
+	// LF to CRLF whenever the existing file contained a CRLF, silently changing
+	// content nobody asked to change; the diff must describe the same bytes.
+	const requested = "line one\nline three\n"
 	res, err := invokeTool(t, reg, "file.write", `{"path":"app.go","content":"line one\nline three\n"}`)
 	if err != nil {
 		t.Fatalf("file.write: %v", err)
@@ -2226,11 +2227,14 @@ func TestFileWriteCRLFDiffMatchesOnDiskBytes(t *testing.T) {
 		t.Fatalf("read file: %v", err)
 	}
 	written := string(data)
-	if !strings.Contains(written, "\r\n") {
-		t.Fatalf("expected CRLF on disk, got %q", written)
+	if written != requested {
+		t.Fatalf("on-disk bytes = %q, want exactly %q", written, requested)
 	}
-	if strings.Contains(res.Content, "line one\nline three\n") && !strings.Contains(res.Content, "line one\r\nline three\r\n") {
-		t.Fatalf("diff shows LF content %q instead of CRLF bytes %q", res.Content, written)
+	if strings.Contains(written, "\r\n") {
+		t.Fatalf("file.write rewrote line endings nobody asked it to change: %q", written)
+	}
+	if !strings.Contains(res.Content, "line three") {
+		t.Fatalf("diff does not describe the written bytes: %q", res.Content)
 	}
 }
 
@@ -3029,7 +3033,15 @@ func TestLegacyWriteWithoutActorIDFallsBackToLabel(t *testing.T) {
 	ft := testFileLedger(t)
 	reg := testActorRegistry(t, root, ft, "", "legacy agent")
 
-	if err := ft.RecordWrite(filePath, time.Now(), filetrack.Actor{Label: "legacy agent"}); err != nil {
+	// Record the write at the file's own stamp, as recordWrite does: a legacy
+	// row still carries the version it wrote, so it licenses an edit of that
+	// version. (A row whose stamp no longer matches the file is stale — that is
+	// the point of comparing modification times for equality.)
+	info, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if err := ft.RecordWrite(filePath, info.ModTime(), filetrack.Actor{Label: "legacy agent"}); err != nil {
 		t.Fatalf("RecordWrite: %v", err)
 	}
 	mustInvoke(t, reg, "file.edit", editArgs("app.txt", "beta", "BETA"))
@@ -3054,6 +3066,216 @@ func (t *interruptingTracker) RecordWrite(path string, at time.Time, actor filet
 		}
 	})
 	return err
+}
+
+// newTrackedToolset builds the registry the read-before-write contract needs: a
+// session, a file tracker, and the session state the rollback evidence lives on.
+func newTrackedToolset(t *testing.T, root string) (*registry.Registry, *session.State) {
+	t.Helper()
+	database, err := db.Open(filepath.Join(t.TempDir(), "filetrack.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := database.Migrate(); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	ft := filetrack.New(database.SQLDB(), "test-session")
+	state := session.New(config.Default(), root, time.Unix(100, 0), session.Persistence{})
+	reg := registry.New()
+	if err := RegisterAll(reg, Options{
+		WorkspaceRoot: root,
+		CommandRunner: &fakeRunner{},
+		FileTracker:   ft,
+		SessionState:  state,
+	}); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	return reg, state
+}
+
+// TestFileWritePreservesExistingBackups is the regression test for file.write
+// replacing the session's whole rollback record with a one-element slice: after
+// writing two files, /undo could only reach the second.
+func TestFileWritePreservesExistingBackups(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.txt"), "a-old\n")
+	writeFile(t, filepath.Join(root, "b.txt"), "b-old\n")
+	reg, state := newTrackedToolset(t, root)
+
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if _, err := invokeTool(t, reg, "file.read", fmt.Sprintf(`{"path":%q}`, name)); err != nil {
+			t.Fatalf("file.read %s: %v", name, err)
+		}
+		if _, err := invokeTool(t, reg, "file.write",
+			fmt.Sprintf(`{"path":%q,"content":"new %s"}`, name, name)); err != nil {
+			t.Fatalf("file.write %s: %v", name, err)
+		}
+	}
+
+	byPath := map[string]session.BackupFile{}
+	for _, b := range state.Backup() {
+		byPath[b.Path] = b
+	}
+	if len(byPath) != 2 {
+		t.Fatalf("backup = %#v, want one record for each written file", state.Backup())
+	}
+	if got := byPath["a.txt"].Content; got != "a-old\n" {
+		t.Fatalf("a.txt backup = %q, want its original content", got)
+	}
+	if got := byPath["b.txt"].Content; got != "b-old\n" {
+		t.Fatalf("b.txt backup = %q, want its original content", got)
+	}
+}
+
+// TestFileWritePreservesExactMixedLineEndings pins that file.write writes the
+// bytes it was given even when the existing file mixes LF and CRLF. It used to
+// convert the whole file to CRLF as soon as one CRLF appeared.
+func TestFileWritePreservesExactMixedLineEndings(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "mixed.txt"), "one\r\ntwo\nthree\r\n")
+	reg, _ := newTrackedToolset(t, root)
+
+	if _, err := invokeTool(t, reg, "file.read", `{"path":"mixed.txt"}`); err != nil {
+		t.Fatalf("file.read: %v", err)
+	}
+	const content = "one\ntwo\nthree\nfour\n"
+	if _, err := invokeTool(t, reg, "file.write", `{"path":"mixed.txt","content":"one\ntwo\nthree\nfour\n"}`); err != nil {
+		t.Fatalf("file.write: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(root, "mixed.txt"))
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	if string(data) != content {
+		t.Fatalf("on-disk bytes = %q, want exactly %q", data, content)
+	}
+}
+
+// TestApplyFilePatchesPartialFailureFinalizesEvidenceAndBackups pins that a
+// multi-file patch which fails while committing a later file still returns the
+// files that committed, with their diffs and rollback records.
+func TestApplyFilePatchesPartialFailureFinalizesEvidenceAndBackups(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root, so the commit cannot be made to fail")
+	}
+
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.txt"), "a-old\n")
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	writeFile(t, filepath.Join(sub, "b.txt"), "b-old\n")
+	reg, state := newTrackedToolset(t, root)
+
+	for _, name := range []string{"a.txt", "sub/b.txt"} {
+		if _, err := invokeTool(t, reg, "file.read", fmt.Sprintf(`{"path":%q}`, name)); err != nil {
+			t.Fatalf("file.read %s: %v", name, err)
+		}
+	}
+
+	// The first file validates and commits; the second validates (it is readable)
+	// but its commit cannot create a temp file in a read-only directory.
+	if err := os.Chmod(sub, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sub, 0o755) })
+
+	patchText := "File: a.txt\n<<<<<<< SEARCH\na-old\n=======\na-new\n>>>>>>> REPLACE\n" +
+		"File: sub/b.txt\n<<<<<<< SEARCH\nb-old\n=======\nb-new\n>>>>>>> REPLACE\n"
+	argsJSON, err := json.Marshal(map[string]string{"patch": patchText})
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
+	}
+	res, err := invokeTool(t, reg, "file.write_patch", string(argsJSON))
+	if err == nil {
+		t.Fatal("expected the second file's failed commit to fail the batch")
+	}
+	if !reflect.DeepEqual(res.FilesChanged, []string{"a.txt"}) {
+		t.Fatalf("FilesChanged = %#v, want only the file that committed", res.FilesChanged)
+	}
+	if !strings.Contains(res.Content, "a-new") {
+		t.Fatalf("result lost the committed file's diff: %q", res.Content)
+	}
+
+	byPath := map[string]session.BackupFile{}
+	for _, b := range state.Backup() {
+		byPath[b.Path] = b
+	}
+	if got, ok := byPath["a.txt"]; !ok || got.Content != "a-old\n" {
+		t.Fatalf("a.txt rollback record = %#v (present=%v), want its original content", got, ok)
+	}
+	if got, ok := byPath["sub/b.txt"]; ok && got.Content != "b-old\n" {
+		t.Fatalf("sub/b.txt rollback record = %#v, want its own original content (a no-op restore)", got)
+	}
+	if data, _ := os.ReadFile(filepath.Join(sub, "b.txt")); string(data) != "b-old\n" {
+		t.Fatalf("sub/b.txt = %q, want it untouched", data)
+	}
+}
+
+// TestCheckFileReadDetectsOlderMtimeRevert is the regression test for comparing
+// modification times with After: an external revert puts back bytes with an
+// OLDER stamp, so "not newer than my write" was licensed as unchanged.
+func TestCheckFileReadDetectsOlderMtimeRevert(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "a.txt")
+	writeFile(t, path, "v1\n")
+	reg, _ := newTrackedToolset(t, root)
+
+	if _, err := invokeTool(t, reg, "file.read", `{"path":"a.txt"}`); err != nil {
+		t.Fatalf("file.read: %v", err)
+	}
+	if _, err := invokeTool(t, reg, "file.write", `{"path":"a.txt","content":"v2\n"}`); err != nil {
+		t.Fatalf("file.write: %v", err)
+	}
+
+	// Simulate git checkout / tar -xf: the bytes change and the stamp goes back.
+	older := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, older, older); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	_, err := invokeTool(t, reg, "file.write", `{"path":"a.txt","content":"v3\n"}`)
+	if err == nil {
+		t.Fatal("a file reverted to an older mtime was not reported as changed on disk")
+	}
+	if !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("error = %v, want a changed-on-disk rejection", err)
+	}
+}
+
+// TestWriteFileAtomicRejectsEscapingSymlinkTarget pins the post-resolution
+// containment check: a workspace symlink pointing outside must not turn an
+// in-workspace write into an out-of-workspace one.
+func TestWriteFileAtomicRejectsEscapingSymlinkTarget(t *testing.T) {
+	workspace := t.TempDir()
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "victim.txt")
+	writeFile(t, outside, "untouched\n")
+
+	link := filepath.Join(workspace, "link.txt")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	if err := writeFileAtomicContained(link, []byte("escaped\n"), 0o644, true, []string{workspace}); err == nil {
+		t.Fatal("wrote through a symlink whose target is outside every allowed root")
+	}
+	if data, _ := os.ReadFile(outside); string(data) != "untouched\n" {
+		t.Fatalf("outside file was modified: %q", data)
+	}
+
+	// A target inside the workspace still writes normally.
+	inside := filepath.Join(workspace, "inside.txt")
+	writeFile(t, inside, "before\n")
+	if err := writeFileAtomicContained(inside, []byte("after\n"), 0o644, true, []string{workspace}); err != nil {
+		t.Fatalf("contained write: %v", err)
+	}
+	if data, _ := os.ReadFile(inside); string(data) != "after\n" {
+		t.Fatalf("contained write produced %q", data)
+	}
 }
 
 // invokeToolCtx dispatches a registered native tool under ctx, rather than the
@@ -3235,4 +3457,61 @@ func TestFileWriteSteeringBeforeAndDuringCommit(t *testing.T) {
 			t.Fatalf("backup = %#v, want the created file recorded as not previously existing", backup)
 		}
 	})
+}
+
+// TestFileEditNeverReadErrorGuidesToFileRead pins the error text a production
+// postmortem showed models retrying verbatim: the refusal keeps the phrase
+// "was never read this session" (postmortem matchers and the agent's repeat
+// coach key on it) and now names the exact file.read that unblocks the retry.
+func TestFileEditNeverReadErrorGuidesToFileRead(t *testing.T) {
+	root := t.TempDir()
+	filePath := filepath.Join(root, "app.txt")
+	writeFile(t, filePath, "alpha\nbeta\n")
+
+	reg := registry.New()
+	if err := RegisterAll(reg, Options{
+		WorkspaceRoot: root,
+		CommandRunner: &fakeRunner{},
+		FileTracker:   testFileLedger(t),
+	}); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+
+	_, err := invokeTool(t, reg, "file.edit", editArgs("app.txt", "beta", "BETA"))
+	if err == nil {
+		t.Fatal("file.edit succeeded on a file that was never read this session")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "was never read this session") {
+		t.Fatalf("the matched failure phrase is gone: %v", msg)
+	}
+	if !strings.Contains(msg, "call file.read on app.txt first") {
+		t.Fatalf("the error does not name the file.read that unblocks the retry: %v", msg)
+	}
+	if !strings.Contains(msg, "retry the edit") {
+		t.Fatalf("the error does not name the retry it unblocks: %v", msg)
+	}
+
+	// The guidance is real: the read the error names is the whole remedy.
+	mustInvoke(t, reg, "file.read", `{"path":"app.txt"}`)
+	mustInvoke(t, reg, "file.edit", editArgs("app.txt", "beta", "BETA"))
+	got, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(got) != "alpha\nBETA\n" {
+		t.Fatalf("file content = %q, want the edit applied after the named read", got)
+	}
+
+	// file.write carries the same directive against its own tool name.
+	other := filepath.Join(root, "other.txt")
+	writeFile(t, other, "one\n")
+	_, writeErr := invokeTool(t, reg, "file.write", `{"path":"other.txt","content":"two\n"}`)
+	if writeErr == nil {
+		t.Fatal("file.write succeeded on a file that was never read this session")
+	}
+	if !strings.Contains(writeErr.Error(), "was never read this session") ||
+		!strings.Contains(writeErr.Error(), "call file.read on other.txt first, then retry file.write") {
+		t.Fatalf("file.write error = %v, want the read-first directive naming file.write", writeErr)
+	}
 }

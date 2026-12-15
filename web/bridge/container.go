@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -118,11 +119,22 @@ type containerTransport struct {
 	// container keeps running. Replaced on every Open/start/Reattach
 	// alongside conn.
 	lost chan struct{}
+	// stopping is set by Signal before it runs `stop`: this generation
+	// is being retired on purpose, so Wait must wait for the container
+	// to actually exit rather than returning on the connection loss
+	// that the stop itself causes. Without it, Child.Stop would return
+	// while the container still writes to /work, and the caller's
+	// RemoveTree could race live container I/O.
+	stopping bool
 
 	// run executes one runtime command. Nil means the real runner.
 	// Tests inject a fake so the docker-shelling paths are exercisable
 	// without a daemon.
 	run commandRunner
+	// runCtx is the context-aware form of run, used by the long-lived
+	// `wait` subprocess whose cancellation is what Wait depends on. Nil
+	// falls back to run, then to exec.CommandContext.
+	runCtx func(ctx context.Context, name string, args ...string) ([]byte, error)
 	// dialTimeout overrides how long Open waits for the agent to bind
 	// its socket. Zero means defaultDialTimeout.
 	dialTimeout time.Duration
@@ -138,6 +150,21 @@ func (c *containerTransport) exec(args ...string) ([]byte, error) {
 		return c.run(c.cfg.Runtime, args...)
 	}
 	cmd := exec.Command(c.cfg.Runtime, args...)
+	cmd.Env = clientEnv()
+	return cmd.CombinedOutput()
+}
+
+// execCtx runs one runtime command through the seam, killing it when ctx
+// ends. The fake runner cannot carry a context, so tests observe the
+// cancellation of the context itself instead.
+func (c *containerTransport) execCtx(ctx context.Context, args ...string) ([]byte, error) {
+	if c.runCtx != nil {
+		return c.runCtx(ctx, c.cfg.Runtime, args...)
+	}
+	if c.run != nil {
+		return c.run(c.cfg.Runtime, args...)
+	}
+	cmd := exec.CommandContext(ctx, c.cfg.Runtime, args...)
 	cmd.Env = clientEnv()
 	return cmd.CombinedOutput()
 }
@@ -206,6 +233,13 @@ func (c *containerTransport) buildRunArgs() []string {
 // setupContainerPrefix names the one-shot setup container.
 const setupContainerPrefix = "marshal-setup-"
 
+// setupContainerName is the one-shot setup container's name for cfg: the
+// agent's name under the setup prefix, so a cancelled spawn can remove the
+// exact container it started.
+func setupContainerName(cfg ContainerConfig) string {
+	return setupContainerPrefix + strings.TrimPrefix(cfg.Name, containerNamePrefix)
+}
+
 // buildSetupArgs assembles the one-shot container that runs a workspace's
 // setup command with the same image, mounts, resources and env as the
 // agent. The image's entrypoint is marshal, so the shell is named
@@ -213,7 +247,7 @@ const setupContainerPrefix = "marshal-setup-"
 func (c *containerTransport) buildSetupArgs(cmd string) []string {
 	args := []string{
 		"run", "--rm",
-		"--name", setupContainerPrefix + strings.TrimPrefix(c.cfg.Name, containerNamePrefix),
+		"--name", setupContainerName(c.cfg),
 		"-w", containerWorkDir,
 	}
 	args = append(args, c.commonRunArgs(nil)...)
@@ -318,6 +352,12 @@ func (c *containerTransport) start() (io.WriteCloser, io.ReadCloser, io.ReadClos
 	// agent rebinds (decision 6).
 	_ = os.Remove(c.socketPath())
 	_ = os.Remove(c.viewerSocketPath())
+	// A container left under this name by a previous generation blocks
+	// `run --name` even though it is no longer running. Open only ever
+	// reattaches to a *running* container (listAgentContainers filters
+	// for those), so anything found here in another state is a leftover
+	// to clear rather than a container to resume.
+	c.clearLeftover()
 
 	out, err := c.exec(c.buildRunArgs()...)
 	if err != nil {
@@ -333,6 +373,10 @@ func (c *containerTransport) start() (io.WriteCloser, io.ReadCloser, io.ReadClos
 	c.mu.Lock()
 	c.conn = conn
 	c.lost = make(chan struct{})
+	// This generation has not been retired: the stop that ended the
+	// previous one no longer applies, so Wait must treat a later hangup
+	// as a generation boundary rather than parking in `wait`.
+	c.stopping = false
 	lost := c.lost
 	c.mu.Unlock()
 
@@ -369,15 +413,26 @@ func (c *containerTransport) dialSocket() (net.Conn, error) {
 func (c *containerTransport) Wait() error {
 	c.mu.Lock()
 	lost := c.lost
+	stopping := c.stopping
 	c.mu.Unlock()
 
+	// `wait` is a long-lived subprocess: it blocks until the container
+	// exits. Cancelling its context on every other return path kills and
+	// reaps it, so the idle reconnects this transport makes on a hangup
+	// (below) do not leak one `docker wait` per generation.
+	waitCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	waitErr := make(chan error, 1)
 	go func() {
-		_, err := c.exec("wait", c.cfg.Name)
+		_, err := c.execCtx(waitCtx, "wait", c.cfg.Name)
 		waitErr <- err
 	}()
 
-	if lost == nil {
+	// A stopping generation is retired on purpose: the container loss
+	// Wait would otherwise observe is caused by Signal's own `stop`, so
+	// wait for the container to actually exit. Child.Stop must not
+	// return while the container is still writing to /work.
+	if lost == nil || stopping {
 		return <-waitErr
 	}
 
@@ -385,8 +440,20 @@ func (c *containerTransport) Wait() error {
 	case err := <-waitErr:
 		return err
 	case <-lost:
+		// supervise is already blocked here when Child.Stop begins, so
+		// the stopping flag may have been set after this call started:
+		// re-read it now. A deliberate stop closes the connection as it
+		// takes effect, and returning errLostConn for it would let Stop
+		// release the workspace while the container still writes.
+		c.mu.Lock()
+		stopping = c.stopping
+		c.mu.Unlock()
+		if stopping {
+			return <-waitErr
+		}
 		// errLostConn lets supervise's caller distinguish an
 		// intentional hangup from an unexpected exit in logs.
+		cancel()
 		return errLostConn
 	}
 }
@@ -397,13 +464,22 @@ func (c *containerTransport) Wait() error {
 // Kill's `rm -f` is only the backstop. To release the agent without
 // ending it, use Detach.
 func (c *containerTransport) Signal(sig os.Signal) error {
+	// Mark the generation as stopping *before* the connection goes, so a
+	// Wait already selecting on <-lost sees the flag and waits for the
+	// container to exit instead of reporting a generation boundary.
 	c.mu.Lock()
+	c.stopping = true
 	conn := c.conn
 	c.mu.Unlock()
+
+	// Stop first, close second: the stop is what tells the container to
+	// wind down, and closing the connection first would let Wait return
+	// (on the resulting hangup) while the container still writes to
+	// /work.
+	_, err := c.exec("stop", c.cfg.Name)
 	if conn != nil {
 		_ = conn.Close()
 	}
-	_, err := c.exec("stop", c.cfg.Name)
 	return err
 }
 
@@ -504,6 +580,9 @@ func (c *containerTransport) Reattach() (io.WriteCloser, io.ReadCloser, io.ReadC
 			c.mu.Lock()
 			c.conn = conn
 			c.lost = make(chan struct{})
+			// Set beside lost, for the same reason as in start(): the
+			// flag describes one generation, and this is a new one.
+			c.stopping = false
 			lost := c.lost
 			c.mu.Unlock()
 			return writeHalf{conn}, &readHalf{c: conn, lost: lost}, io.NopCloser(emptyReader{}), nil
@@ -512,6 +591,42 @@ func (c *containerTransport) Reattach() (io.WriteCloser, io.ReadCloser, io.ReadC
 			return nil, nil, nil, fmt.Errorf("bridge: reattach to %s: %w", c.cfg.Name, err)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// clearLeftover force-removes a container sitting under this transport's
+// name that is no longer running: exited, created, or dead. Docker refuses
+// `run --name` while such a container exists, so a crashed or timed-out
+// generation would otherwise make every later start fail with a name
+// conflict.
+//
+// The container's state is read, and anything still live — running,
+// paused, restarting — is left alone: a live container is what Open
+// reattaches to, and Kill owns the force-remove. Reading the state matters
+// on the path where listAgentContainers fails and start() is reached with
+// a live container under the name: the start must fail on the name
+// conflict, as it did before this cleanup existed, rather than destroy an
+// agent's in-flight work.
+func (c *containerTransport) clearLeftover() {
+	out, err := c.exec("ps", "-a",
+		"--filter", "name=^"+c.cfg.Name+"$",
+		"--format", "{{.Names}} {{.State}}")
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		// A line without a state cannot be classified, so it is left
+		// alone: an unclassified container costs a failed start, and
+		// removing a live one costs the agent's work.
+		if len(fields) < 2 || fields[0] != c.cfg.Name {
+			continue
+		}
+		switch fields[1] {
+		case "exited", "created", "dead", "unknown":
+			_, _ = c.exec("rm", "-f", c.cfg.Name)
+			return
+		}
 	}
 }
 

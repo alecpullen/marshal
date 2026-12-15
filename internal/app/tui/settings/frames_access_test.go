@@ -396,3 +396,260 @@ func TestMarshalStudioAccessFrameReadOnlyRefusesWrites(t *testing.T) {
 		t.Fatalf("a read-only layer wrote %d times", len(sess.saves))
 	}
 }
+
+// TestAccessFrameShowsRunControls proves the section offers the run controls
+// beside approval, and its own authority beside approval's: the two are
+// separate grants, so the surface must be able to set either without the other
+// (factory-manager design D4, decision 7).
+func TestAccessFrameShowsRunControls(t *testing.T) {
+	s := loadedStudioState(acpwire.MarshalAccessView{
+		State:           acpwire.MarshalAccessConnected,
+		ProjectID:       "project-1",
+		SessionID:       "s1",
+		Default:         acpwire.MarshalAccessLayer{Access: acpwire.MarshalAccess{Read: allow(true)}, Version: "default-1"},
+		OverrideVersion: "session-1",
+		Effective:       acpwire.MarshalAccess{Read: allow(true), Operate: allow(true), OperateAuthority: authority("none")},
+	})
+	sess := &studioSession{view: s.access}
+	s.sess = sess
+
+	project := studioRows(t, studioAccessLayerFrame(s, acpwire.MarshalAccessScopeProject))
+	if got := project["studio.project.operate"].GetStr(); got != studioInherit {
+		t.Fatalf("the run controls row reads %q, want inheritance", got)
+	}
+	// The badge is the effective value, which resolution says is allowed and
+	// has no authority: the row says both without hiding either.
+	if value, badge := project["studio.project.operate"].Display(); value != studioInherit || badge != "→ allow" {
+		t.Fatalf("run controls = %q %q", value, badge)
+	}
+	if _, ok := project["studio.project.operate_authority"]; !ok {
+		t.Fatal("the run controls have no authority row")
+	}
+	if got := project["studio.project.operate_authority"].GetStr(); got != studioInherit {
+		t.Fatalf("the run controls authority reads %q", got)
+	}
+
+	// Granting the run controls and an authority writes both, and leaves
+	// approval's own authority exactly as the level had it.
+	if err := project["studio.project.operate"].SetStr("allow"); err != nil {
+		t.Fatalf("set operate: %v", err)
+	}
+	if cmd := s.takePendingCmd(); cmd == nil {
+		t.Fatal("granting the run controls queued no write")
+	} else {
+		cmd()
+	}
+	if len(sess.saves) != 1 {
+		t.Fatalf("saves = %d, want 1", len(sess.saves))
+	}
+	granted := sess.saves[0].Access
+	if granted.Operate == nil || !*granted.Operate {
+		t.Fatalf("the write did not carry the run controls: %+v", granted)
+	}
+	if granted.ApprovalAuthority != nil {
+		t.Fatalf("granting the run controls also changed approval's authority: %+v", granted)
+	}
+
+	project = studioRows(t, studioAccessLayerFrame(s, acpwire.MarshalAccessScopeProject))
+	if err := project["studio.project.operate_authority"].SetStr("user_directed"); err != nil {
+		t.Fatalf("set operate authority: %v", err)
+	}
+	if cmd := s.takePendingCmd(); cmd == nil {
+		t.Fatal("choosing the run controls authority queued no write")
+	} else {
+		cmd()
+	}
+	if len(sess.saves) != 2 {
+		t.Fatalf("saves = %d, want 2", len(sess.saves))
+	}
+	if chosen := sess.saves[1].Access.OperateAuthority; chosen == nil || *chosen != "user_directed" {
+		t.Fatalf("the write did not carry the run controls authority: %+v", sess.saves[1].Access)
+	}
+}
+
+// TestAccessFrameMergeStandingConfirms proves standing merge authority is asked
+// for before it is stored: the first choice of standing says what it allows and
+// writes nothing, and only the second one writes (factory-manager design D6,
+// decision 7).
+func TestAccessFrameMergeStandingConfirms(t *testing.T) {
+	s := loadedStudioState(acpwire.MarshalAccessView{
+		State:           acpwire.MarshalAccessConnected,
+		ProjectID:       "project-1",
+		SessionID:       "s1",
+		Default:         acpwire.MarshalAccessLayer{Access: acpwire.MarshalAccess{Read: allow(true)}, Version: "default-1"},
+		OverrideVersion: "session-1",
+	})
+	sess := &studioSession{view: s.access}
+	s.sess = sess
+
+	project := studioRows(t, studioAccessLayerFrame(s, acpwire.MarshalAccessScopeProject))
+
+	// The row says what a standing grant allows, and the first choice stores
+	// nothing: the person has been told, not yet agreed.
+	question := project["studio.project.merge_authority"].SetStr("standing")
+	if question == nil {
+		t.Fatal("the first choice of standing merge authority was not asked about")
+	}
+	if !strings.Contains(question.Error(), "without asking you") {
+		t.Fatalf("the confirmation does not say what standing allows: %v", question)
+	}
+	if s.takePendingCmd() != nil {
+		t.Fatal("the first choice of standing queued a write")
+	}
+	if len(sess.saves) != 0 {
+		t.Fatalf("the first choice wrote %d times", len(sess.saves))
+	}
+
+	// The second is the grant. It carries the authority and nothing else, and
+	// claims no record of its own: the bridge stamps that, naming the surface
+	// this write declares.
+	if err := project["studio.project.merge_authority"].SetStr("standing"); err != nil {
+		t.Fatalf("the confirmed standing grant was refused: %v", err)
+	}
+	cmd := s.takePendingCmd()
+	if cmd == nil {
+		t.Fatal("the confirmed standing grant queued no write")
+	}
+	cmd()
+	if len(sess.saves) != 1 {
+		t.Fatalf("saves = %d, want 1", len(sess.saves))
+	}
+	granted := sess.saves[0].Access
+	if granted.MergeAuthority == nil || *granted.MergeAuthority != "standing" {
+		t.Fatalf("the write did not carry the merge authority: %+v", granted)
+	}
+	if granted.ApprovalAuthority != nil || granted.OperateAuthority != nil {
+		t.Fatalf("granting merge authority also changed another authority: %+v", granted)
+	}
+	if granted.MergeStanding != nil {
+		t.Fatalf("the surface claimed a standing record of its own: %+v", granted.MergeStanding)
+	}
+}
+
+// TestAccessFrameShowsMergeStanding proves the section reports the record a
+// standing merge grant is made of — its date and the screen it came from — and
+// that a standing value with no record is shown as granting nothing, which is
+// what the bridge treats it as.
+func TestAccessFrameShowsMergeStanding(t *testing.T) {
+	record := &acpwire.MarshalStandingGrant{GrantedAt: "2026-12-12T09:30:00Z", GrantedBy: "studio"}
+	s := loadedStudioState(acpwire.MarshalAccessView{
+		State:     acpwire.MarshalAccessConnected,
+		ProjectID: "project-1",
+		SessionID: "s1",
+		Default: acpwire.MarshalAccessLayer{
+			Access: acpwire.MarshalAccess{
+				Read:           allow(true),
+				Merge:          allow(true),
+				MergeAuthority: authority("standing"),
+				MergeStanding:  record,
+			},
+			Version: "default-1",
+		},
+		OverrideVersion: "session-1",
+		Effective: acpwire.MarshalAccess{
+			Read:           allow(true),
+			Merge:          allow(true),
+			MergeAuthority: authority("standing"),
+			MergeStanding:  record,
+		},
+	})
+
+	project := studioRows(t, studioAccessLayerFrame(s, acpwire.MarshalAccessScopeProject))
+	if got := project["studio.project.merge"].GetStr(); got != "allow" {
+		t.Fatalf("the merge capability reads %q", got)
+	}
+	if got := project["studio.project.merge_authority"].GetStr(); got != "standing" {
+		t.Fatalf("the merge authority reads %q", got)
+	}
+	granted := project["studio.project.merge_standing"].GetStr()
+	if !strings.Contains(granted, "12 Dec 2026") || !strings.Contains(granted, "via studio") {
+		t.Fatalf("the standing record reads %q, want the date and the screen", granted)
+	}
+
+	// A session that inherits the project's grant stores no record of its own
+	// while its badge shows the one it inherits.
+	session := studioRows(t, studioAccessLayerFrame(s, acpwire.MarshalAccessScopeSession))
+	if got := session["studio.session.merge_standing"].GetStr(); got != "none" {
+		t.Fatalf("the session's own record reads %q, want none", got)
+	}
+	if _, badge := session["studio.session.merge_standing"].Display(); !strings.Contains(badge, "via studio") {
+		t.Fatalf("the session's effective record reads %q", badge)
+	}
+
+	// A hand-written `standing` with no record is the user-directed authority
+	// the bridge resolves it to, and the surface says so rather than showing a
+	// grant nobody made.
+	handEdited := loadedStudioState(acpwire.MarshalAccessView{
+		State:           acpwire.MarshalAccessConnected,
+		ProjectID:       "project-1",
+		Default:         acpwire.MarshalAccessLayer{Access: acpwire.MarshalAccess{MergeAuthority: authority("standing")}, Version: "default-1"},
+		OverrideVersion: "session-1",
+		// The server resolves that value as standing, which is exactly why the
+		// badge has to say what the bridge acts on rather than echoing it.
+		Effective: acpwire.MarshalAccess{MergeAuthority: authority("standing")},
+	})
+	rows := studioRows(t, studioAccessLayerFrame(handEdited, acpwire.MarshalAccessScopeProject))
+	if got := rows["studio.project.merge_standing"].GetStr(); got != "none" {
+		t.Fatalf("a standing value with no record reads %q, want none", got)
+	}
+
+	// The authority badge says the authority the bridge acts on, so that same
+	// value reads user_directed rather than reporting a grant nobody made.
+	if _, badge := rows["studio.project.merge_authority"].Display(); !strings.Contains(badge, "user_directed") {
+		t.Fatalf("a recordless standing authority reads %q, want user_directed", badge)
+	}
+
+	// A record naming a surface the bridge would not honour is not a grant
+	// either: only the Studio and the TUI can make one (decision 2).
+	handEditedRow := studioMergeStanding(&acpwire.MarshalStandingGrant{
+		GrantedAt: "2026-12-12T09:30:00Z", GrantedBy: "hand-edit",
+	})
+	if handEditedRow != "none" {
+		t.Fatalf("a record from an unknown surface reads %q, want none", handEditedRow)
+	}
+}
+
+// TestAccessFrameInheritDropsTheRecord proves the surface never carries a
+// record into a layer that no longer names the authority it was made for.
+// Choosing *inherit* on a merge authority that had one writes a layer with
+// neither, so the grant beneath applies again (decision 2).
+func TestAccessFrameInheritDropsTheRecord(t *testing.T) {
+	s := loadedStudioState(acpwire.MarshalAccessView{
+		State:           acpwire.MarshalAccessConnected,
+		ProjectID:       "project-1",
+		SessionID:       "s1",
+		Default:         acpwire.MarshalAccessLayer{Access: acpwire.MarshalAccess{Read: allow(true)}, Version: "default-1"},
+		OverrideVersion: "session-1",
+		Override: &acpwire.MarshalAccessLayer{
+			Access: acpwire.MarshalAccess{
+				Merge:          allow(true),
+				MergeAuthority: authority("user_directed"),
+				// The marker an explicit non-standing choice stores.
+				MergeStanding: &acpwire.MarshalStandingGrant{},
+			},
+			Version: "session-1",
+		},
+	})
+	sess := &studioSession{view: s.access}
+	s.sess = sess
+
+	session := studioRows(t, studioAccessLayerFrame(s, acpwire.MarshalAccessScopeSession))
+	if err := session["studio.session.merge_authority"].SetStr(studioInherit); err != nil {
+		t.Fatalf("inherit was refused: %v", err)
+	}
+	cmd := s.takePendingCmd()
+	if cmd == nil {
+		t.Fatal("inherit queued no write")
+	}
+	cmd()
+	if len(sess.saves) != 1 {
+		t.Fatalf("saves = %d, want 1", len(sess.saves))
+	}
+	saved := sess.saves[0].Access
+	if saved.MergeAuthority != nil {
+		t.Fatalf("inherit kept an authority: %q", *saved.MergeAuthority)
+	}
+	if saved.MergeStanding != nil {
+		t.Fatalf("inherit kept the record and would override the grant beneath: %+v", saved.MergeStanding)
+	}
+}

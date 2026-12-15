@@ -183,6 +183,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if err != nil {
 			return err
 		}
+		// A viewer socket named in the environment is a container's relay, which
+		// is the one viewer surface held to the container allowlist. A host agent
+		// and a project child name theirs with --viewers and keep the surface a
+		// --viewers child always had (fast restart, R1).
+		options.Containerized = viewerSource == acp.ViewersEnv
 		return acpListenerWithViewers(ctx, network, addr, path, options, stderr)
 	}
 	if len(args) > 0 && args[0] == "plugin" {

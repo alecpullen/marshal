@@ -300,7 +300,9 @@ func commandInside(cmd string) bool {
 		return false
 	}
 	clean := path.Clean(cmd)
-	return clean != ".." && !strings.HasPrefix(clean, "../")
+	// "." names the unpacked tree itself, not a file inside it, which is what a
+	// target's command has to be; unpack.go rejects it for the same reason.
+	return clean != "." && clean != ".." && !strings.HasPrefix(clean, "../")
 }
 
 // archiveURL keeps an archive address only when it is one: https, with a host
@@ -443,7 +445,12 @@ func (c *Client) Fetch(ctx context.Context) (Registry, error) {
 	if cached != nil && cached.ETag != "" {
 		req.Header.Set("If-None-Match", cached.ETag)
 	}
-	resp, err := c.client().Do(req)
+	client := c.client()
+	// The client's transport is built for this fetch alone, so its idle
+	// connections are closed with it rather than left for a process that has
+	// already fetched what it wanted.
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
 	if err != nil {
 		return Registry{}, fmt.Errorf("agent registry: fetch: %w", err)
 	}

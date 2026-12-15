@@ -33,6 +33,17 @@ const (
 	// backlog entry belongs to a project and names no repository, so this is
 	// the one capability checked against the project alone (AuthorizeBacklog).
 	factoryCapabilityBacklog = "backlog"
+	// operate admits the run controls through factory_act: retry, stop,
+	// reconcile, drop a need, adopt a head, recover and discard
+	// (factory-manager design D4). It is deliberately not shared with
+	// approval: approving work and restarting work already running are
+	// different authorities, and a standing approval grant gives no standing
+	// run control.
+	factoryCapabilityOperate = "operate"
+	// merge admits the business outcome: merging an item's reviewed pull
+	// requests, completing it and reopening it (factory-manager design D6). It
+	// is a grant of its own, and nothing else implies it.
+	factoryCapabilityMerge = "merge"
 )
 
 // factoryAuthorityRoutineRevision is the authority an assessment result is
@@ -68,6 +79,47 @@ var (
 	// names neither, so the route cannot be used to probe IDs.
 	errFactoryUnknownPair = errors.New("unknown client or project")
 )
+
+// errMarshalCapabilityDenied marks the one denial that names its reason: a
+// verified built-in session whose effective access lacks the capability it
+// asked for. It wraps errFactoryDenied, so every existing check for a denial
+// still holds.
+var errMarshalCapabilityDenied = errors.New("marshal capability denied")
+
+// marshalCapabilityDeniedError carries the capability the session lacks.
+type marshalCapabilityDeniedError struct{ capability string }
+
+func (e marshalCapabilityDeniedError) Error() string {
+	return errMarshalCapabilityDenied.Error() + ": " + e.capability
+}
+
+func (e marshalCapabilityDeniedError) Is(target error) bool {
+	return target == errMarshalCapabilityDenied
+}
+
+func (e marshalCapabilityDeniedError) Unwrap() error { return errFactoryDenied }
+
+// marshalCapabilityWords renders one capability as the phrase a person reads in
+// a refusal: what the session may not do, in the bridge's own words, so the
+// message names no internal identifier.
+func marshalCapabilityWords(capability string) string {
+	switch capability {
+	case factoryCapabilityRead:
+		return "reading its project"
+	case factoryCapabilityCreateDraft:
+		return "creating a draft in its project"
+	case factoryCapabilityEditDraft:
+		return "editing a draft in its project"
+	case factoryCapabilityAnswerQuestion:
+		return "answering a question in its project"
+	case factoryCapabilityApproveAndQueue:
+		return "approving and queueing in its project"
+	case factoryCapabilityOperate:
+		return "operating runs in its project"
+	default:
+		return "the " + capability + " capability"
+	}
+}
 
 // factoryMCPAuthorizer serializes factory policy: grant reads and writes,
 // client deletion, project removal, delegation settings, and the authority
@@ -172,6 +224,85 @@ func (a *factoryMCPAuthorizer) withAuthorizedMutation(clientID, projectID, repoI
 		return FactoryItem{}, err
 	}
 	return fn(a.authorityLocked(clientID, projectID))
+}
+
+// WithAuthorizedListMutation is WithAuthorizedMutation for a call that acts on
+// several items of one project: factory_act's run controls, and an approval of
+// several drafts.
+//
+// The capability is checked on every repository the call names, under the one
+// policy lock and before anything is written, so a call that names one
+// repository the grant does not cover is refused whole rather than after the
+// first item was admitted. An empty repository list still requires the
+// project's own grant, so a call that resolved no repository is not a way past
+// the policy.
+//
+// The authority the call is journalled under is the one its capability carries:
+// the run controls journal the grant's operateAuthority, and every other
+// capability keeps approval's. Naming the wrong one would attribute a retry to
+// an approval nobody gave.
+func (a *factoryMCPAuthorizer) WithAuthorizedListMutation(clientID, projectID string, repoIDs []string, capability string, fn func(authority string) ([]FactoryItem, error)) ([]FactoryItem, error) {
+	if fn == nil {
+		return nil, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
+	}
+	if a == nil {
+		return nil, fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(repoIDs) == 0 {
+		if err := a.authorizeLocked(clientID, projectID, "", capability); err != nil {
+			return nil, err
+		}
+	}
+	for _, repoID := range repoIDs {
+		if err := a.authorizeLocked(clientID, projectID, repoID, capability); err != nil {
+			return nil, err
+		}
+	}
+	return fn(a.operationAuthorityLocked(clientID, projectID, capability))
+}
+
+// operationAuthorityLocked is the authority the stored grant carries for one
+// capability: the run controls have their own, and every other capability reads
+// approval's. The caller holds the policy lock, so this is the value that
+// admitted the operation.
+func (a *factoryMCPAuthorizer) operationAuthorityLocked(clientID, projectID, capability string) string {
+	if a == nil || a.ws == nil {
+		return ""
+	}
+	state, ok := a.ws.FactoryGrant(clientID, projectID)
+	if !ok {
+		return ""
+	}
+	if capability == factoryCapabilityOperate {
+		return state.Grant.OperateAuthority
+	}
+	if capability == factoryCapabilityMerge {
+		// The authority a merge is journalled under is the one the record
+		// actually carries: a stored `standing` without a grant is
+		// user_directed, and the journal should say so.
+		return factoryMergeAuthority(state.Grant.MergeAuthority, state.Grant.MergeStanding)
+	}
+	return state.Grant.ApprovalAuthority
+}
+
+// mergeStandingLocked is the record a client's standing merge authority is made
+// of, or nil when it has none. The caller holds the policy lock, so the record
+// is the one the operation was admitted under; the merge tool reads it there to
+// journal which grant it ran on.
+func (a *factoryMCPAuthorizer) mergeStandingLocked(clientID, projectID string) *MergeStandingGrant {
+	if a == nil || a.ws == nil {
+		return nil
+	}
+	state, ok := a.ws.FactoryGrant(clientID, projectID)
+	if !ok {
+		return nil
+	}
+	if factoryMergeAuthority(state.Grant.MergeAuthority, state.Grant.MergeStanding) != factoryAuthorityStanding {
+		return nil
+	}
+	return copyMergeStanding(state.Grant.MergeStanding)
 }
 
 // WithAuthorizedDiscard is WithAuthorizedMutation for a call that ends several
@@ -350,7 +481,7 @@ func (a *factoryMCPAuthorizer) validCapability(capability string) error {
 	case factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
 		factoryCapabilityAnswerQuestion, factoryCapabilityDelegatedAnswer, factoryCapabilityApproveAndQueue,
 		factoryCapabilityAssessPlanChanges, factoryCapabilityApproveRoutineRevision,
-		factoryCapabilityBacklog:
+		factoryCapabilityBacklog, factoryCapabilityOperate, factoryCapabilityMerge:
 		return nil
 	}
 	return fmt.Errorf("%w: %q", errFactoryCapabilityUnsupported, capability)
@@ -382,6 +513,17 @@ func (a *factoryMCPAuthorizer) grantAllows(g MCPFactoryProjectGrant, capability 
 		return g.ApproveRoutineRevision
 	case factoryCapabilityBacklog:
 		return g.Backlog
+	case factoryCapabilityOperate:
+		// The run controls need their own configured authority, exactly as
+		// approval does: the operate flag alone admits nothing, and an
+		// authority this bridge does not know (a hand-edited file) fails
+		// closed rather than being trusted.
+		return g.Operate && (g.OperateAuthority == factoryAuthorityUserDirected || g.OperateAuthority == factoryAuthorityStanding)
+	case factoryCapabilityMerge:
+		// Merging is its own authority with its own record: a `standing` value
+		// without the grant record a surface wrote is user_directed, and an
+		// authority this bridge does not know fails closed.
+		return g.Merge && factoryMergeAuthority(g.MergeAuthority, g.MergeStanding) != factoryAuthorityNone
 	}
 	return false
 }
@@ -536,9 +678,19 @@ func (a *factoryMCPAuthorizer) admitMarshalLocked(binding MarshalSessionBinding,
 		return factoryPrincipal{}, err
 	}
 	if !marshalAccessAllows(status.Access, capability) {
-		return factoryPrincipal{}, errFactoryDenied
+		return factoryPrincipal{}, marshalCapabilityDeniedError{capability: capability}
 	}
-	return binding.principal(capability, status.Access), nil
+	principal := binding.principal(capability, status.Access)
+	if capability == factoryCapabilityMerge {
+		// A merge is admitted and journalled under the authority the record
+		// really carries: a stored `standing` with no grant is user_directed,
+		// and the entry must not claim otherwise (design D6).
+		principal.Authority = factoryMergeAuthority(principal.Authority, status.Access.MergeStanding)
+		if principal.Authority == factoryAuthorityStanding {
+			principal.MergeStanding = copyMergeStanding(status.Access.MergeStanding)
+		}
+	}
+	return principal, nil
 }
 
 // marshalStatusLocked resolves the effective access one verified binding holds
@@ -625,6 +777,21 @@ func marshalAccessAllows(access MarshalFactoryAccess, capability string) bool {
 		return access.ApproveAndQueue != nil && *access.ApproveAndQueue &&
 			access.ApprovalAuthority != nil &&
 			(*access.ApprovalAuthority == factoryAuthorityUserDirected || *access.ApprovalAuthority == factoryAuthorityStanding)
+	case factoryCapabilityOperate:
+		// The run controls carry their own authority, and approval's never
+		// stands in for it (factory-manager design D4).
+		return access.Operate != nil && *access.Operate &&
+			access.OperateAuthority != nil &&
+			(*access.OperateAuthority == factoryAuthorityUserDirected || *access.OperateAuthority == factoryAuthorityStanding)
+	case factoryCapabilityMerge:
+		// Merging carries its own authority and its own record, and neither
+		// approval's nor operate's stands in for it (design D6).
+		var authority string
+		if access.MergeAuthority != nil {
+			authority = *access.MergeAuthority
+		}
+		return access.Merge != nil && *access.Merge &&
+			factoryMergeAuthority(authority, access.MergeStanding) != factoryAuthorityNone
 	}
 	return false
 }
@@ -661,6 +828,12 @@ var errMarshalUserDirectionRequired = errors.New("user direction required")
 type marshalUserDirectionChallenge struct {
 	Receipt   string
 	ExpiresAt time.Time
+	// Summary is one sentence the bridge words from the operation itself — the
+	// action and the items' titles — so the confirmation a person reads says
+	// what it does instead of only naming a tool and its arguments
+	// (factory-manager design D5). It is absent when the bridge has nothing to
+	// word, and a client then shows its own.
+	Summary string
 }
 
 func (c *marshalUserDirectionChallenge) Error() string {
@@ -689,6 +862,10 @@ type marshalUserDirectionReceipt struct {
 	action     string
 	target     string
 	requestID  string
+	// summary is the sentence the challenge carried when it was minted, kept so
+	// a second attempt at the same operation is challenged with the same words
+	// rather than an empty one.
+	summary string
 }
 
 // covers reports whether this receipt was minted for exactly this operation.
@@ -710,6 +887,24 @@ func marshalUserDirectionTarget(itemID string, expectedVersion uint64, decisionI
 	return strings.Join([]string{itemID, strconv.FormatUint(expectedVersion, 10), decisionID}, "\x00")
 }
 
+// marshalUserDirectionListTarget is the exact operation a receipt covers for a
+// call that names several items: each item with the version it was read at, in
+// the call's order, and then the action's own arguments.
+//
+// One confirmation covers exactly one call (design D5), so two calls that
+// differ in any item, any version or any argument are two operations, and a
+// receipt minted for one is no evidence for the other. The separator is a NUL,
+// as in the single-item form, so no concatenation of two different sets can
+// produce one identity.
+func marshalUserDirectionListTarget(itemIDs []string, versions []uint64, arguments ...string) string {
+	parts := make([]string, 0, 2*len(itemIDs)+len(arguments))
+	for n, id := range itemIDs {
+		parts = append(parts, id, strconv.FormatUint(versions[n], 10))
+	}
+	parts = append(parts, arguments...)
+	return strings.Join(parts, "\x00")
+}
+
 // WithAuthorizedMarshalUserDirection authorizes one built-in operation that
 // acts on a person's instruction and, only when it holds, runs fn while still
 // holding the policy lock.
@@ -727,7 +922,7 @@ func marshalUserDirectionTarget(itemID string, expectedVersion uint64, decisionI
 // A presented receipt is consumed by the attempt that presents it, so it can
 // never be replayed: a consumed, expired, mismatched or generation-stale receipt
 // is a denial like every other, and nothing is journalled for it.
-func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirection(binding MarshalSessionBinding, repoID, capability, receiptID, target, requestID string, fn func(factoryPrincipal) (FactoryItem, error)) (FactoryItem, error) {
+func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirection(binding MarshalSessionBinding, repoID, capability, receiptID, target, requestID, summary string, fn func(factoryPrincipal) (FactoryItem, error)) (FactoryItem, error) {
 	if fn == nil {
 		return FactoryItem{}, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
 	}
@@ -736,30 +931,69 @@ func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirection(binding Marsha
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	principal, err := a.admitMarshalLocked(binding, capability)
+	principal, err := a.admitMarshalUserDirectionLocked(binding, capability, receiptID, target, requestID, summary)
 	if err != nil {
 		return FactoryItem{}, err
+	}
+	return fn(principal)
+}
+
+// WithAuthorizedMarshalUserDirectionList is WithAuthorizedMarshalUserDirection
+// for a call that acts on several items at once: the run controls of one
+// factory_act, or an approval of several drafts.
+//
+// The batch is one operation. Its target is built over the whole list, so one
+// confirmation covers exactly this call and no other, and the receipt it mints
+// is spent by the single attempt that presents it. Nothing else about the
+// admission changes: standing authority runs the list at once, a user-directed
+// one needs its receipt, and the policy lock is held across the write.
+func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirectionList(binding MarshalSessionBinding, capability, receiptID, target, requestID, summary string, fn func(factoryPrincipal) ([]FactoryItem, error)) ([]FactoryItem, error) {
+	if fn == nil {
+		return nil, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
+	}
+	if a == nil {
+		return nil, fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	principal, err := a.admitMarshalUserDirectionLocked(binding, capability, receiptID, target, requestID, summary)
+	if err != nil {
+		return nil, err
+	}
+	return fn(principal)
+}
+
+// admitMarshalUserDirectionLocked is the admission both entry points share: it
+// resolves the principal under the policy lock and decides what admits the
+// operation — the store's standing authority, a receipt this bridge minted for
+// exactly this target, or a challenge. summary is the sentence the challenge
+// carries, so a person's confirmation says what it does; it selects nothing and
+// is never evidence. The caller holds the policy lock.
+func (a *factoryMCPAuthorizer) admitMarshalUserDirectionLocked(binding MarshalSessionBinding, capability, receiptID, target, requestID, summary string) (factoryPrincipal, error) {
+	principal, err := a.admitMarshalLocked(binding, capability)
+	if err != nil {
+		return factoryPrincipal{}, err
 	}
 	switch principal.Authority {
 	case factoryAuthorityStanding:
 		// The store's own policy, configured separately: the standing
 		// authority a person set up in advance owes no confirmation per
 		// operation, and it is journalled as standing.
-		return fn(principal)
+		return principal, nil
 	case factoryAuthorityUserDirected:
 	default:
 		// Nothing configured admits an operation that acts on a person's
 		// instruction, so no receipt exists that could.
-		return FactoryItem{}, errFactoryDenied
+		return factoryPrincipal{}, errFactoryDenied
 	}
 	if strings.TrimSpace(receiptID) != "" {
 		if !a.consumeUserDirectionLocked(receiptID, binding, capability, target, requestID) {
-			return FactoryItem{}, errFactoryDenied
+			return factoryPrincipal{}, errFactoryDenied
 		}
 		principal.AuthorityOrigin = factoryAuthorityOriginVerifiedUserDirected
-		return fn(principal)
+		return principal, nil
 	}
-	return FactoryItem{}, a.challengeUserDirectionsLocked(binding, capability, target, requestID)
+	return factoryPrincipal{}, a.challengeUserDirectionsLocked(binding, capability, target, requestID, summary)
 }
 
 // consumeUserDirectionLocked verifies one presented receipt against exactly
@@ -790,7 +1024,7 @@ func (a *factoryMCPAuthorizer) consumeUserDirectionLocked(id string, binding Mar
 // minting one only when no unspent receipt already covers it: two attempts at
 // one operation must not ask a person twice, and only one confirmation is owed.
 // The caller holds the policy lock.
-func (a *factoryMCPAuthorizer) challengeUserDirectionsLocked(binding MarshalSessionBinding, action, target, requestID string) error {
+func (a *factoryMCPAuthorizer) challengeUserDirectionsLocked(binding MarshalSessionBinding, action, target, requestID, summary string) error {
 	now := a.timestamp()
 	kept := a.userDirection[:0]
 	for _, receipt := range a.userDirection {
@@ -803,7 +1037,7 @@ func (a *factoryMCPAuthorizer) challengeUserDirectionsLocked(binding MarshalSess
 	a.userDirection = kept
 	for _, receipt := range a.userDirection {
 		if receipt.covers(binding, action, target, requestID) {
-			return &marshalUserDirectionChallenge{Receipt: receipt.id, ExpiresAt: receipt.expiresAt}
+			return &marshalUserDirectionChallenge{Receipt: receipt.id, ExpiresAt: receipt.expiresAt, Summary: receipt.summary}
 		}
 	}
 	id, err := newMarshalUserDirectionID()
@@ -822,9 +1056,10 @@ func (a *factoryMCPAuthorizer) challengeUserDirectionsLocked(binding MarshalSess
 		action:     action,
 		target:     target,
 		requestID:  requestID,
+		summary:    summary,
 	}
 	a.userDirection = append(a.userDirection, receipt)
-	return &marshalUserDirectionChallenge{Receipt: receipt.id, ExpiresAt: receipt.expiresAt}
+	return &marshalUserDirectionChallenge{Receipt: receipt.id, ExpiresAt: receipt.expiresAt, Summary: summary}
 }
 
 // pendingUserDirections reports how many unspent receipts this bridge holds. It
@@ -871,10 +1106,11 @@ func marshalUserDirectionReceiptID(r *http.Request) string {
 // putMarshalAccessDefault stores one project's built-in defaults under the
 // policy lock, so an access change and an authorized mutation cannot
 // interleave. An unknown project is refused without saying which ID was wrong.
-func (a *factoryMCPAuthorizer) putMarshalAccessDefault(projectID string, access MarshalFactoryAccess, expected string) (bool, marshalFactoryAccessState, error) {
+func (a *factoryMCPAuthorizer) putMarshalAccessDefault(projectID string, access MarshalFactoryAccess, expected string, surface ...string) (bool, marshalFactoryAccessState, error) {
 	if a == nil || a.ws == nil {
 		return false, marshalFactoryAccessState{}, fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
 	}
+	changedBy := factoryMergeSurfaceOrDefault(surface)
 	var (
 		wrote bool
 		state marshalFactoryAccessState
@@ -883,6 +1119,11 @@ func (a *factoryMCPAuthorizer) putMarshalAccessDefault(projectID string, access 
 		if _, ok := a.ws.ProjectRootByID(projectID); !ok {
 			return errFactoryUnknownPair
 		}
+		// The standing merge record is settled under the policy lock against
+		// the layer the store holds, so the transition this write makes is the
+		// one the record describes (design D6, decision 2).
+		stored, _ := a.ws.marshalAccessDefault(projectID)
+		access = stampMarshalMergeStanding(access, stored.Access, changedBy, a.timestamp())
 		next, current, err := a.ws.putMarshalAccessDefaultIfMatch(projectID, access, expected)
 		wrote, state = next, current
 		return err
@@ -895,10 +1136,11 @@ func (a *factoryMCPAuthorizer) putMarshalAccessDefault(projectID string, access 
 
 // putMarshalAccessOverride stores one session's override under the same policy
 // lock, so a revocation of it cannot land inside an admitted mutation.
-func (a *factoryMCPAuthorizer) putMarshalAccessOverride(projectID, sessionID, workerID string, access MarshalFactoryAccess, expected string) (bool, marshalFactoryAccessState, error) {
+func (a *factoryMCPAuthorizer) putMarshalAccessOverride(projectID, sessionID, workerID string, access MarshalFactoryAccess, expected string, surface ...string) (bool, marshalFactoryAccessState, error) {
 	if a == nil || a.ws == nil {
 		return false, marshalFactoryAccessState{}, fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
 	}
+	changedBy := factoryMergeSurfaceOrDefault(surface)
 	var (
 		wrote bool
 		state marshalFactoryAccessState
@@ -907,6 +1149,8 @@ func (a *factoryMCPAuthorizer) putMarshalAccessOverride(projectID, sessionID, wo
 		if _, ok := a.ws.ProjectRootByID(projectID); !ok {
 			return errFactoryUnknownPair
 		}
+		stored, _ := a.ws.marshalAccessOverride(projectID, sessionID, workerID)
+		access = stampMarshalMergeStanding(access, stored.Access, changedBy, a.timestamp())
 		next, current, err := a.ws.putMarshalAccessOverrideIfMatch(projectID, sessionID, workerID, access, expected)
 		wrote, state = next, current
 		return err
@@ -982,6 +1226,12 @@ func (a *factoryMCPAuthorizer) putGrant(clientID, projectID string, grant MCPFac
 	if err := validateFactoryGrant(grant); err != nil {
 		return false, FactoryGrantState{}, err
 	}
+	// The standing merge record is settled under the policy lock against the
+	// grant the store holds, so the choice this write makes is the one the
+	// record describes (factory-manager design D6, decision 2). A client's
+	// grants are edited in the Studio's MCP tab, which is the surface it names.
+	stored, _ := a.ws.FactoryGrant(clientID, projectID)
+	grant = stampMergeStanding(grant, stored.Grant, "studio", a.timestamp())
 	return a.ws.PutFactoryGrantIfMatch(clientID, grant, expected)
 }
 
@@ -998,6 +1248,34 @@ func validateFactoryGrant(g MCPFactoryProjectGrant) error {
 	}
 	if g.ApproveAndQueue && g.ApprovalAuthority == factoryAuthorityNone {
 		return fmt.Errorf("%w: approveAndQueue requires user_directed or standing authority", errFactoryGrantInvalid)
+	}
+	// The run controls' authority is optional, so a grant written before it
+	// existed still validates; one that names a value must name a known one,
+	// and a grant that turns operate on without one grants nothing and is
+	// refused rather than stored looking like authority.
+	switch g.OperateAuthority {
+	case "", factoryAuthorityNone, factoryAuthorityUserDirected, factoryAuthorityStanding:
+	default:
+		return fmt.Errorf("%w: operateAuthority must be none, user_directed or standing", errFactoryGrantInvalid)
+	}
+	if g.Operate && (g.OperateAuthority == "" || g.OperateAuthority == factoryAuthorityNone) {
+		return fmt.Errorf("%w: operate requires user_directed or standing authority", errFactoryGrantInvalid)
+	}
+	// Merging keeps its own authority and its own record, and the record is
+	// only stored for standing: a grant that names an unknown authority, or a
+	// record beside an authority that does not use it, is refused rather than
+	// stored looking like authority (factory-manager design D6).
+	switch g.MergeAuthority {
+	case "", factoryAuthorityNone, factoryAuthorityUserDirected:
+		if g.MergeStanding != nil {
+			return fmt.Errorf("%w: mergeStanding is only stored with standing merge authority", errFactoryGrantInvalid)
+		}
+	case factoryAuthorityStanding:
+	default:
+		return fmt.Errorf("%w: mergeAuthority must be none, user_directed or standing", errFactoryGrantInvalid)
+	}
+	if g.Merge && g.MergeAuthority == factoryAuthorityNone {
+		return fmt.Errorf("%w: merge requires user_directed or standing authority", errFactoryGrantInvalid)
 	}
 	return nil
 }

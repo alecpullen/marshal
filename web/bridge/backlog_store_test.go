@@ -157,8 +157,10 @@ func TestBacklogStoreReplaysAfterRestart(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, backlogLockName)); !os.IsNotExist(err) {
-		t.Fatalf("close left the ownership lock: %v", err)
+	// Released, not removed: on Unix the kernel's flock is the ownership and
+	// the lock file stays in place.
+	if lockHeld(t, filepath.Join(dir, backlogLockName)) {
+		t.Fatal("close left the ownership lock held")
 	}
 	// The store is private to the user: no group or other access at all.
 	for path, want := range map[string]os.FileMode{dir: 0700, backlogTestJournalPath(dir): 0600} {
@@ -620,5 +622,35 @@ func TestBacklogStoreListLeavesOutTombstones(t *testing.T) {
 	// A missing entry is not found rather than absent silently.
 	if _, err := s.Get("no-such-entry"); !errors.Is(err, ErrFactoryNotFound) {
 		t.Fatalf("get a missing entry: %v", err)
+	}
+}
+
+func TestBacklogStoreFactorySourceRoundTrips(t *testing.T) {
+	s, dir := openBacklogStore(t)
+	created, err := s.Create(
+		BacklogEntryCreate{RequestID: "factory-1", ProjectRoot: backlogTestRoot, Title: "name it plainly"},
+		BacklogSource{Kind: backlogSourceFactory},
+	)
+	if err != nil {
+		t.Fatalf("create with a factory source: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := OpenBacklogStore(dir, backlogTestClock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	entry, err := reopened.Get(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Source != (BacklogSource{Kind: backlogSourceFactory}) {
+		t.Fatalf("source = %+v, want factory", entry.Source)
+	}
+	if err := backlogCheckSource(BacklogSource{Kind: "reviewer"}); err == nil {
+		t.Fatal("an unknown source kind was accepted")
 	}
 }

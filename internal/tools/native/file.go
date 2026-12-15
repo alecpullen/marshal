@@ -572,7 +572,10 @@ func (t *toolSet) checkFileRead(path string, info os.FileInfo) (filetrack.WriteS
 		return write, readAllowed, nil
 	}
 	if t.isNewestWriter(write) {
-		if info.ModTime().After(write.At) {
+		// !Equal, not After: an external revert (git checkout, tar -xf,
+		// rsync --archive) puts back bytes with an OLDER stamp, and comparing
+		// only for "newer" licensed the edit over content the reader never saw.
+		if !info.ModTime().Equal(write.At) {
 			return write, readStale, nil
 		}
 		return write, readAllowed, nil
@@ -610,7 +613,12 @@ func (t *toolSet) recheckWriteGuard(path, displayPath string, fp patch.FilePatch
 	}
 	switch status {
 	case readNever:
-		return fmt.Errorf("file %s was never read this session; read it before editing", displayPath)
+		// The phrase "was never read this session" is matched by the agent's
+		// repeat-failure coach and by postmortems, so it stays verbatim; what
+		// follows it names the ONE call that unblocks the retry, because
+		// "read it before editing" left models re-issuing the same edit.
+		return fmt.Errorf("file %s was never read this session; call file.read on %s first, then retry the edit",
+			displayPath, displayPath)
 	case readStale:
 		return t.changedOnDiskError(path, fp, write, info.ModTime(), refreshRead)
 	}
@@ -893,7 +901,14 @@ func (t *toolSet) applyFilePatches(ctx context.Context, patches []patch.FilePatc
 	// and never claims the unwritten files were applied.
 	finalize := func(interrupted error) (registry.ToolResult, error) {
 		if ws := t.backupState(); ws != nil {
-			ws.StoreBackup(backups)
+			// Merge into the session's accumulated rollback set instead of
+			// replacing it: Backup() holds every file this session wrote, and a
+			// fresh StoreBackup(backups) discarded /undo for all the others.
+			merged := ws.Backup()
+			for _, b := range backups {
+				merged = mergeBackupEntry(merged, b)
+			}
+			ws.StoreBackup(merged)
 		}
 		committed := committedPaths(backups)
 		var warning strings.Builder
@@ -924,9 +939,15 @@ func (t *toolSet) applyFilePatches(ctx context.Context, patches []patch.FilePatc
 			if warning.Len() > 0 {
 				warning.WriteString("\n\n")
 			}
-			warning.WriteString(fmt.Sprintf(
-				"Interrupted by user steering: %d of %d file(s) were committed and are on disk; the remaining files were not written.",
-				len(backups), len(patches)))
+			if errors.Is(interrupted, session.ErrSendNow) {
+				warning.WriteString(fmt.Sprintf(
+					"Interrupted by user steering: %d of %d file(s) were committed and are on disk; the remaining files were not written.",
+					len(backups), len(patches)))
+			} else {
+				warning.WriteString(fmt.Sprintf(
+					"Stopped after writing %d of %d file(s): %v. The files listed above are on disk; the remaining files were not written.",
+					len(backups), len(patches), interrupted))
+			}
 		}
 		return t.patchResult(diffs, backups, symbols, warning.String()), interrupted
 	}
@@ -975,13 +996,12 @@ func (t *toolSet) applyFilePatches(ctx context.Context, patches []patch.FilePatc
 				diff = ""
 			}
 
-			patched := patch.ApplyPatch(original, fp)
-			if strings.Contains(original, "\r\n") {
-				// Normalize safely: collapse existing CRLF to LF first so a
-				// naive LF->CRLF conversion does not turn CRLF into CRCRLF.
-				patched = strings.ReplaceAll(patched, "\r\n", "\n")
-				patched = strings.ReplaceAll(patched, "\n", "\r\n")
-			}
+			// Preserve the file's own line endings. A replaced hunk whose bytes on
+			// disk ended lines with CRLF keeps CRLF, an LF hunk keeps LF, and the
+			// untouched lines of a mixed-ending file keep theirs. Converting the
+			// whole file to CRLF as soon as it contained one CRLF rewrote every
+			// line nobody asked to change.
+			patched := patch.ApplyPatchPreservingLineEndings(original, fp)
 
 			// TOCTOU re-check — verify file hasn't been modified
 			// between the validate loop and this write. This closes the window
@@ -999,7 +1019,8 @@ func (t *toolSet) applyFilePatches(ctx context.Context, patches []patch.FilePatc
 					switch status {
 					case readNever:
 						return fmt.Errorf(
-							"file %s was never read this session; read it before editing", fp.Path)
+							"file %s was never read this session; call file.read on %s first, then retry file.write_patch",
+							fp.Path, fp.Path)
 					case readStale:
 						return t.changedOnDiskError(path, fp, write, writeStat.ModTime(), true)
 					}
@@ -1032,8 +1053,10 @@ func (t *toolSet) applyFilePatches(ctx context.Context, patches []patch.FilePatc
 			// commit itself fails the recovery record must already be stored,
 			// and the accumulated set is only persisted by finalize on a
 			// complete attempt. A file that does not exist yet has nothing to
-			// protect, and an Exists:false record for a missing file would make
-			// a rollback fail on os.Remove.
+			// protect yet: it is recorded with Exists:false once the write
+			// commits (see the append below, and finalize's merge for a batch
+			// that failed on a later file), so a create that fails leaves no
+			// record that would make a rollback fail on os.Remove.
 			if ws := t.backupState(); ws != nil && fileExists {
 				pending := make([]session.BackupFile, 0, len(backups)+1)
 				pending = append(pending, backups...)
@@ -1041,12 +1064,12 @@ func (t *toolSet) applyFilePatches(ctx context.Context, patches []patch.FilePatc
 					Path:    fp.Path,
 					Content: original,
 					Mode:    mode,
-					Exists:  true,
+					Exists:  fileExists,
 				})
 				ws.StoreBackup(pending)
 			}
 
-			if err := writeFileAtomic(path, []byte(patched), mode, fileExists); err != nil {
+			if err := writeFileAtomicContained(path, []byte(patched), mode, fileExists, t.writeRoots()); err != nil {
 				return fmt.Errorf("write file %s: %w", fp.Path, err)
 			}
 
@@ -1067,11 +1090,30 @@ func (t *toolSet) applyFilePatches(ctx context.Context, patches []patch.FilePatc
 			return nil
 		}()
 		if writeErr != nil {
-			return registry.ToolResult{}, writeErr
+			// The files before this one committed, and their diffs, backups and
+			// diagnostics must not be dropped just because a later file failed:
+			// finish the edit span and return the truthful partial evidence
+			// together with the cause.
+			return finalize(writeErr)
 		}
 	}
 
 	return finalize(nil)
+}
+
+// mergeBackupEntry records entry in a copy of the session's accumulated backup
+// set: an earlier record for the same path is replaced (undo must restore the
+// bytes this write overwrote), every other file's record is kept. The returned
+// slice is fresh, so the caller never mutates state it read from the tracker.
+func mergeBackupEntry(existing []session.BackupFile, entry session.BackupFile) []session.BackupFile {
+	merged := make([]session.BackupFile, 0, len(existing)+1)
+	for _, b := range existing {
+		if b.Path == entry.Path {
+			continue
+		}
+		merged = append(merged, b)
+	}
+	return append(merged, entry)
 }
 
 // committedPaths returns the on-disk paths a patch attempt actually wrote, so
@@ -1174,7 +1216,8 @@ func (t *toolSet) fileWriteTool() registry.Tool {
 			switch status {
 			case readNever:
 				return registry.ToolResult{}, fmt.Errorf(
-					"file %s was never read this session; read it before editing", args.Path)
+					"file %s was never read this session; call file.read on %s first, then retry file.write",
+					args.Path, args.Path)
 			case readStale:
 				// A whole-file overwrite cannot retry from one region, so the
 				// read mark is not refreshed here: file.write needs the whole
@@ -1199,13 +1242,11 @@ func (t *toolSet) fileWriteTool() registry.Tool {
 			fp.Chunks = []patch.PatchChunk{{Search: "", Replace: args.Content}}
 		}
 
+		// file.write writes exactly the bytes it was given. It used to rewrite
+		// every LF to CRLF whenever the existing file contained a CRLF, which
+		// silently changed content the model never asked to change (and
+		// corrupted mixed-ending files). A caller that wants CRLF sends CRLF.
 		content := args.Content
-		if strings.Contains(original, "\r\n") {
-			// Normalize safely: collapse existing CRLF to LF first so a
-			// naive LF->CRLF conversion does not turn CRLF into CRCRLF.
-			content = strings.ReplaceAll(content, "\r\n", "\n")
-			content = strings.ReplaceAll(content, "\n", "\r\n")
-		}
 
 		// Generate the diff using the content that will actually be
 		// written, so the displayed diff matches the on-disk bytes. The
@@ -1268,10 +1309,10 @@ func (t *toolSet) fileWriteTool() registry.Tool {
 		}
 
 		// AUD-02: persist the rollback evidence before the commit, so a failed
-		// commit still leaves a recoverable record. The previous set is merged
-		// because StoreBackup replaces it. A file that does not exist yet has
-		// nothing to protect, and an Exists:false record for a missing file
-		// would make a rollback fail on os.Remove.
+		// commit still leaves a recoverable record. The previous set is kept:
+		// StoreBackup replaces it. A file this write creates has nothing to
+		// protect yet; it is recorded with Exists:false after the commit, so a
+		// failed create leaves no record a rollback would trip over.
 		if ws := t.backupState(); ws != nil && exists {
 			ws.StoreBackup(append(ws.Backup(), session.BackupFile{
 				Path:    args.Path,
@@ -1281,19 +1322,22 @@ func (t *toolSet) fileWriteTool() registry.Tool {
 			}))
 		}
 
-		if err := writeFileAtomic(path, []byte(content), mode, exists); err != nil {
+		if err := writeFileAtomicContained(path, []byte(content), mode, exists, t.writeRoots()); err != nil {
 			return registry.ToolResult{}, fmt.Errorf("write file %s: %w", args.Path, err)
 		}
 
 		t.recordWrite(path)
 
 		if ws := t.backupState(); ws != nil {
-			ws.StoreBackup([]session.BackupFile{{
+			// Merge, do not replace: Backup() holds the rollback record for
+			// every file this session has written, and overwriting it with this
+			// one file's entry discarded /undo for the rest.
+			ws.StoreBackup(mergeBackupEntry(ws.Backup(), session.BackupFile{
 				Path:    args.Path,
 				Content: original,
 				Mode:    mode,
 				Exists:  exists,
-			}})
+			}))
 		}
 
 		result := registry.ToolResult{

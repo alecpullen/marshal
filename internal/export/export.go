@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"html"
 	"html/template"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"marshal/internal/app/session"
@@ -54,6 +56,11 @@ func Render(state *session.State, redactOn bool) ([]byte, error) {
 	title := state.Title()
 	if title == "" {
 		title = "Marshal session " + state.SessionID()
+	}
+	// The title is model- or user-authored text that lands in the exported
+	// document, so it is redacted with everything else.
+	if redactOn {
+		title = redact.Secrets(title)
 	}
 
 	transcript := state.Transcript()
@@ -126,6 +133,11 @@ func Render(state *session.State, redactOn bool) ([]byte, error) {
 
 // Write renders and writes the file to path (defaulting to the working dir
 // when path is empty).
+//
+// An unredacted export can contain provider credentials, tokens and private
+// keys verbatim, so it is written 0600 (and an existing file is tightened to
+// 0600 — os.WriteFile leaves an existing file's mode alone). A redacted export
+// keeps the ordinary 0644: it is the artifact meant to be shared.
 func Write(state *session.State, path string, redactOn bool) error {
 	if path == "" {
 		path = filepath.Join(state.WorkingDir, "marshal-session-"+state.SessionID()+".html")
@@ -134,7 +146,22 @@ func Write(state *session.State, path string, redactOn bool) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, htmlBytes, 0o644)
+	if redactOn {
+		return os.WriteFile(path, htmlBytes, 0o644)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(htmlBytes); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	// Tighten a file that already existed with a looser mode.
+	return os.Chmod(path, 0o600)
 }
 
 // safeParser returns a goldmark parser configured to drop raw HTML
@@ -194,7 +221,47 @@ func contentToHTML(md goldmark.Markdown, content string, ct session.ContentType)
 		if err := md.Convert([]byte(content), &sb); err != nil {
 			return template.HTML(html.EscapeString(content))
 		}
-		return template.HTML(sb.String())
+		return template.HTML(dropNonRasterDataImages(sb.String()))
 	}
 	return template.HTML(html.EscapeString(content))
+}
+
+// dataImageRE matches an <img> tag whose source is a data: URI, capturing that
+// URI. RE2 has no negative lookahead, so the media-type decision is made in
+// the replacement function instead of the pattern.
+var dataImageRE = regexp.MustCompile(`(?is)<img\b[^>]*\bsrc\s*=\s*"((?i:data):[^"]*)"[^>]*>`)
+
+// rasterDataImagePrefixes are the data: media types an export may display.
+var rasterDataImagePrefixes = []string{
+	"data:image/png",
+	"data:image/jpeg",
+	"data:image/gif",
+	"data:image/webp",
+}
+
+// dropNonRasterDataImages removes image tags whose data: URI is not a raster
+// image, so `data:image/svg+xml` — markup, not a bitmap — never reaches an
+// export. The document's CSP already makes a loaded SVG inert; refusing it here
+// keeps the rule visible in the artifact itself rather than resting on the
+// browser's treatment of image-context SVG.
+func dropNonRasterDataImages(fragment string) string {
+	if !strings.Contains(fragment, "data:") {
+		return fragment
+	}
+	return dataImageRE.ReplaceAllStringFunc(fragment, func(tag string) string {
+		m := dataImageRE.FindStringSubmatch(tag)
+		if len(m) < 2 {
+			return tag
+		}
+		src := strings.ToLower(strings.TrimSpace(m[1]))
+		if unescaped, err := url.PathUnescape(src); err == nil {
+			src = unescaped
+		}
+		for _, prefix := range rasterDataImagePrefixes {
+			if strings.HasPrefix(src, prefix) {
+				return tag
+			}
+		}
+		return ""
+	})
 }

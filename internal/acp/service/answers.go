@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/pathutil"
 	"marshal/internal/permissions"
 	"marshal/internal/tools/registry"
 )
@@ -86,8 +88,11 @@ func (s *Session) alwaysRule(call *session.PendingToolCall) func() error {
 	return func() error {
 		// An always answer needs a trustworthy user config directory. Without
 		// one the save path would be a relative config.toml in the process's
-		// working directory, so the rule stays on the session instead.
-		if dir := userConfigDir(); dir != "" {
+		// working directory, so the rule stays on the session instead. The
+		// directory is the runtime's own — Deps.UserConfigPath, then
+		// MARSHAL_CONFIG_DIR / XDG_CONFIG_HOME, then the session's home — so
+		// the rule lands where the next config load reads it.
+		if dir := s.userConfigDir(); dir != "" {
 			path := filepath.Join(dir, "config.toml")
 			err := config.SaveUserConfigRule(path, config.PermissionRule{
 				Permission: rule.Permission,
@@ -97,7 +102,11 @@ func (s *Session) alwaysRule(call *session.PendingToolCall) func() error {
 			if err == nil {
 				s.reportConfigWrite(path)
 				newCfg := s.state.ConfigSnapshot()
-				newCfg.Permissions.Rules = append(newCfg.Permissions.Rules, config.PermissionRule{
+				// The snapshot shares its backing array with the state's config,
+				// so the new rule is appended to a clone: appending in place
+				// could write the rule into the live slice while another
+				// goroutine reads it.
+				newCfg.Permissions.Rules = append(slices.Clone(newCfg.Permissions.Rules), config.PermissionRule{
 					Permission: rule.Permission,
 					Pattern:    rule.Pattern,
 					Action:     string(rule.Action),
@@ -390,33 +399,49 @@ func accessResultWire(r session.AccessResult) acpwire.AccessResult {
 	}
 }
 
-// userConfigDir returns the absolute path to the user-level Marshal
-// config directory (typically ~/.config/marshal). The path is
-// symlink-resolved and verified to be under the user's home directory
-// to defend against an attacker-controlled $HOME pointing at a
-// sensitive location (e.g. /root, /etc). See F-SEC-27.
-func userConfigDir() string {
-	home, err := os.UserHomeDir()
+// userConfigDir is the directory the user-level config is saved under, as this
+// session resolves it: Deps.UserConfigPath when the runtime was handed one,
+// otherwise MARSHAL_CONFIG_DIR / XDG_CONFIG_HOME over Deps.HomeDir, otherwise
+// the process user's home (userConfigPath). It is "" when none of those gives
+// a usable location, and the always answer then stays on the session.
+//
+// A directory Marshal computed itself is symlink-resolved and verified to stay
+// under the home it was computed from, to defend against an attacker-controlled
+// $HOME pointing at a sensitive location (e.g. /root, /etc). See F-SEC-27. A
+// location the runtime or the environment named outright is trusted as given:
+// it is where Marshal reads the user config, so a rule written there is a rule
+// the next load finds.
+func (s *Session) userConfigDir() string {
+	path, err := userConfigPath(Deps{HomeDir: s.homeDir, UserConfigPath: s.userConfigFile})
+	if err != nil || path == "" {
+		return ""
+	}
+	dir := filepath.Dir(path)
+	if s.userConfigFile != "" || os.Getenv("MARSHAL_CONFIG_DIR") != "" || os.Getenv("XDG_CONFIG_HOME") != "" {
+		return dir
+	}
+	home, err := homeDirOf(Deps{HomeDir: s.homeDir})
 	if err != nil || home == "" {
 		return ""
 	}
-	absHome, err := filepath.Abs(home)
+	return configDirUnder(home, dir)
+}
+
+// configDirUnder answers cfgDir when it resolves inside home, and "" when it
+// does not. Both sides are resolved through their nearest existing ancestor:
+// the config directory often does not exist yet, and a temporary home may sit
+// behind a symlink of its own.
+func configDirUnder(home, cfgDir string) string {
+	resHome, err := pathutil.ResolveAbsolute(home)
 	if err != nil {
 		return ""
 	}
-	resHome, err := filepath.EvalSymlinks(absHome)
+	resCfg, err := pathutil.ResolveAbsolute(cfgDir)
 	if err != nil {
-		resHome = absHome
-	}
-	cfgDir := filepath.Join(resHome, ".config", "marshal")
-	// If the config dir doesn't exist yet, the parent path is what
-	// matters for the trust check.
-	resCfg, err := filepath.EvalSymlinks(cfgDir)
-	if err != nil {
-		resCfg = filepath.Dir(cfgDir)
+		return ""
 	}
 	rel, err := filepath.Rel(resHome, resCfg)
-	if err != nil || strings.HasPrefix(rel, "..") || rel == ".." {
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		slog.Default().Warn("userConfigDir outside home; refusing",
 			"home", resHome, "configDir", resCfg)
 		return ""

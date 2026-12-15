@@ -304,6 +304,64 @@ func (f *Fleet) admitEffect(key intakeKey) (*drainReservation, error) {
 	return d.intake(key)
 }
 
+// admitShortEffect is admitEffect for one bridge-run Factory effect: a seed, a
+// publish, a pull request's creation, a stack or a restack. These are the
+// effects the bridge runs itself, in seconds, and a restart drain keeps
+// admitting them while something longer holds it (R6).
+//
+// Outside a drain it is admitEffect exactly: the same reservation, named the
+// same way, so nothing about an undrained factory changes. Under a drain the
+// decision is the coordinator's, taken under its own lock together with the
+// reservation, so admission cannot race with activation: a short effect admitted
+// a moment before activation commits is a reservation activation waits for.
+//
+// A refusal is the ordinary typed refusal — the caller leaves the effect
+// prepared and retries after the drain — and it is the answer for the two cases
+// where the factory must wait: the drain's only remaining work is bridge-run
+// effects, and the operation has committed past waiting.
+func (f *Fleet) admitShortEffect(key intakeKey, kind string) (*drainReservation, error) {
+	d := f.drainOwners()
+	if d == nil {
+		return nil, nil
+	}
+	if !d.busy() {
+		// No drain in flight: the effect is admitted and accounted for exactly
+		// as any other bridge-owned side effect always was.
+		return f.admitEffect(key)
+	}
+	res, err := d.bridgeReserved(bridgeEffectOwnerPrefix + kind + "/" + key.ID)
+	if err != nil {
+		slog.Default().Warn("webbridge: a bridge-run factory effect was refused by the drain",
+			"surface", key.Surface, "key", key.ID, "kind", kind, "err", err)
+		return nil, d.refusal(key.Surface)
+	}
+	return res, nil
+}
+
+// bridgeReserved takes the reservation one bridge-run effect holds, letting the
+// coordinator make the admission decision and the recording in one serialized
+// step.
+func (d *fleetDrain) bridgeReserved(owner string) (*drainReservation, error) {
+	if d == nil {
+		return nil, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closing.Load() {
+		// This process has decided to restart, so the work would be ended by the
+		// shutdown rather than finished: the same refusal a closed gate gives.
+		return nil, fmt.Errorf("%w: this daemon has decided to restart", ErrDrainGateClosed)
+	}
+	res, _, err := d.c.ReserveBridge(d.inst, owner)
+	if err != nil {
+		return nil, err
+	}
+	if res.ID == "" {
+		return nil, errors.New("bridge: the account answered no reservation for a bridge-run effect")
+	}
+	return &res, nil
+}
+
 // admitTransfer is admitEffect for a continuation that crosses to an owner: a
 // Factory continuation going back to the worker that handed the turn back, or an
 // assignment sent to another daemon's host.
@@ -994,19 +1052,43 @@ func (f *Fleet) QueueAssignment(d AssignmentDispatch) (PendingSpawn, error) {
 // The durable claim recorded the delivery before this is called, so a retry
 // never sends the same instruction twice; a delivery lost to a crash is
 // recovered from the assignment's thread, where a duplicate turn would be a
-// second instruction nobody gave.
+// second instruction nobody gave. A delivery that fails while this daemon is
+// still running is different from one lost to a crash: onDone hears about it
+// (deliverInstructionThen), and the caller takes its claim back so the next pass
+// sends the instruction instead of the worker sitting on a task it never got.
 func (f *Fleet) deliverInstruction(agentID, prompt string) {
+	f.deliverInstructionThen(agentID, prompt, nil)
+}
+
+// deliverInstructionThen is deliverInstruction with the caller's own record of
+// the outcome: onDone is called once with the delivery's error, or nil when the
+// prompt reached the worker. It is called from the delivery's own goroutine,
+// after the prompt returned, so it never runs under the fleet's locks.
+func (f *Fleet) deliverInstructionThen(agentID, prompt string, onDone func(error)) {
 	if strings.TrimSpace(agentID) == "" || strings.TrimSpace(prompt) == "" {
+		if onDone != nil {
+			onDone(fmt.Errorf("bridge: an instruction needs a worker and its text"))
+		}
 		return
 	}
 	go func() {
 		rt, err := f.RuntimeForSession(agentID)
 		if err != nil {
 			slog.Default().Warn("webbridge: assignment instruction not delivered", "agent", agentID, "err", err)
+			if onDone != nil {
+				onDone(err)
+			}
 			return
 		}
 		if err := rt.reg.Prompt(context.Background(), f.sessionIDFor(rt), prompt); err != nil {
 			slog.Default().Warn("webbridge: assignment instruction failed", "agent", agentID, "err", err)
+			if onDone != nil {
+				onDone(err)
+			}
+			return
+		}
+		if onDone != nil {
+			onDone(nil)
 		}
 	}()
 }
@@ -1042,6 +1124,14 @@ func (f *Fleet) submit(ctx context.Context, req SpawnRequest, key intakeKey) (Su
 	}
 	if req.Prompt == "" && req.Plan == "" {
 		return SubmitResult{}, fmt.Errorf("bridge: a submission requires a prompt or a plan")
+	}
+	if req.Ref != "" {
+		// The ref is checked here, where the client sends it, rather than at
+		// the clone that uses it: a value git would read as a flag must fail
+		// the submission, not surface as a spawn error later.
+		if err := validateGitRef(req.Ref); err != nil {
+			return SubmitResult{}, fmt.Errorf("bridge: %w", err)
+		}
 	}
 
 	// A non-UI origin may only target a registered repo: the registry is

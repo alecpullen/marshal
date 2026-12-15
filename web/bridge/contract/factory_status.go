@@ -20,6 +20,11 @@ type FactoryItemStatus struct {
 	Next string `json:"next,omitempty"`
 	// NextRound is the round a Next of "implement" would run, else 0.
 	NextRound int `json:"nextRound,omitempty"`
+	// Continuing is how many pieces of plan work the item's newest hand-back
+	// said are still to do, and 0 when the item is not continuing one. It is
+	// derived from the round's recorded report, so a status line that reads
+	// it never parses the bridge's prose to find what is left.
+	Continuing int `json:"continuing,omitempty"`
 	// RetryNeedsRounds is true when a retry must grant rounds: the item's
 	// round allowance is spent.
 	RetryNeedsRounds bool `json:"retryNeedsRounds"`
@@ -48,11 +53,20 @@ type FactoryItemStatus struct {
 	// with no drain in flight.
 	Held *FactoryHold `json:"held,omitempty"`
 	// WaitingOn is who has the item's next move, from a closed vocabulary:
-	// person, worker, checks, forge, need, lane, none.
+	// person, worker, checks, forge, need, lane, disk, provider, none.
 	WaitingOn string `json:"waitingOn,omitempty"`
 	// WaitingSince is when the item began waiting on WaitingOn, or zero when
 	// it is not known.
 	WaitingSince time.Time `json:"waitingSince"`
+	// Actions is the command kinds this item admits now, in a fixed order
+	// (factory-manager design D4). It is derived by probing each kind against
+	// the same rules the controller refuses by, so an action offered here is
+	// never refused for the item's state, and an action absent here is one the
+	// item does not take. The vocabulary is closed and shared with the
+	// controller: retry, stop, reconcile, drop_need, adopt_head,
+	// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
+	// accept.
+	Actions []string `json:"actions,omitempty"`
 }
 
 // Who has a factory item's next move (floor attention spec D2). The vocabulary
@@ -64,7 +78,15 @@ const (
 	FactoryWaitingForge  = "forge"
 	FactoryWaitingNeed   = "need"
 	FactoryWaitingLane   = "lane"
-	FactoryWaitingNone   = "none"
+	// FactoryWaitingDisk is a factory spawn the host's free space held back:
+	// the state directory's filesystem is below the host's disk floor, so no
+	// new checkout is made until it is above it again.
+	FactoryWaitingDisk = "disk"
+	// FactoryWaitingProvider is an item the scheduler holds back because the
+	// model provider its next turn runs on is paused after a usage, rate or
+	// quota limit. Nobody has to act: the pause lifts by itself.
+	FactoryWaitingProvider = "provider"
+	FactoryWaitingNone     = "none"
 )
 
 // FactoryHoldDaemonUpdate is the hold a deploy puts on an item: the daemon is
@@ -97,6 +119,16 @@ type FactoryStatuses struct {
 	Statuses map[string]FactoryItemStatus `json:"statuses"`
 }
 
+// FactoryProviderPause is one model provider the factory has paused.
+type FactoryProviderPause struct {
+	// Provider is the provider's name as the agent's configuration has it.
+	Provider string `json:"provider"`
+	// Until is when the pause lifts and the turns it held are sent again.
+	Until time.Time `json:"until"`
+	// Reason is the provider's own words for the limit, clipped to a line.
+	Reason string `json:"reason,omitempty"`
+}
+
 // FactoryHealth is GET /api/factory/health: how the factory's own machinery
 // is doing, as opposed to any one item.
 //
@@ -122,6 +154,13 @@ type FactoryHealth struct {
 	// is not paused. It is only ever in the future: a pause that has lifted is
 	// served as no pause at all.
 	ForgePausedTil time.Time `json:"forgePausedUntil"`
+	// ProviderPauses are the model providers the factory has paused because
+	// one refused a worker's turn with a rate, usage or quota limit, the one
+	// lifting last first. A pause holds the turns on that provider, not the
+	// items: their workers are parked and give their lanes back, and the turn
+	// is sent again when the pause lifts. Only pauses still in force are
+	// served, and none at all is omitted.
+	ProviderPauses []FactoryProviderPause `json:"providerPauses,omitempty"`
 	// FailingItems is how many items are in a run of consecutive failed
 	// observations: items the factory cannot read right now but keeps trying.
 	FailingItems int `json:"failingItems"`

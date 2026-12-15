@@ -48,10 +48,13 @@ func TestFactoryStatusesRouteAnswersEveryItem(t *testing.T) {
 	srv.factoryRoutes(NewFactoryAPI(store, nil, fleet))
 
 	// One item stopped because its worker's report was rejected, after a
-	// completed implement: it continues into the publish that never happened.
+	// completed implement: it continues into that round again, because the turn
+	// never published a branch for a later step to read.
 	stopped := statusItem(t, store, "stopped", func(dst *FactoryItem) error {
 		dst.State = "needs_input"
 		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "worker_failed", Reason: "the report was rejected"}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Workers = []FactoryWorker{{AgentID: "impl-" + dst.ID, Role: "implementer"}}
 		dst.Effects = []FactoryEffect{{
 			ID: "effect-implement", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
 			Outcome: &FactoryOutcome{EffectID: "effect-implement", Error: ErrFactoryInvalidResult.Error() + ": factory: completed implementer report requires a narration"},
@@ -83,8 +86,8 @@ func TestFactoryStatusesRouteAnswersEveryItem(t *testing.T) {
 	if stoppedStatus.Cause != factoryCauseReportRejected {
 		t.Fatalf("cause = %q, want %q", stoppedStatus.Cause, factoryCauseReportRejected)
 	}
-	if stoppedStatus.Next != "publish" {
-		t.Fatalf("next = %q, want the step the stop interrupted", stoppedStatus.Next)
+	if stoppedStatus.Next != "implement" {
+		t.Fatalf("next = %q, want the round the refused report never published", stoppedStatus.Next)
 	}
 	if queuedStatus, ok := got.Statuses[queued.ID]; !ok {
 		t.Fatalf("the queued item has no status: %+v", got.Statuses)
@@ -112,7 +115,7 @@ func (f *statuslessFactoryAPI) PrepareDraft(c FactoryCreate) (FactoryCreate, err
 func (f *statuslessFactoryAPI) CreateDraftAuthorized(FactoryCreate, FactoryCreate, factoryPrincipal) (FactoryItem, error) {
 	return FactoryItem{}, nil
 }
-func (f *statuslessFactoryAPI) ReplaceDraftAuthorized(string, FactoryCreate, uint64, factoryPrincipal) (FactoryItem, error) {
+func (f *statuslessFactoryAPI) ReplaceDraftAuthorized(string, FactoryCreate, FactoryCreate, uint64, *string, factoryPrincipal) (FactoryItem, error) {
 	return FactoryItem{}, nil
 }
 func (f *statuslessFactoryAPI) CommandAuthorized(context.Context, string, FactoryCommand, factoryPrincipal) (FactoryItem, error) {

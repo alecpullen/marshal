@@ -55,6 +55,10 @@ const (
 type coordinatorWorker struct {
 	srv  *Server
 	wake chan struct{}
+	// observe is the worker's pass. It is a field so a test can count passes
+	// while the barrier holds the worker; production always uses the
+	// supervisor below.
+	observe func(context.Context)
 }
 
 // coordinatorStartWorker starts the home worker for a daemon that keeps its
@@ -67,7 +71,11 @@ func (s *Server) coordinatorStartWorker(fleet *Fleet) {
 	if fleet == nil || fleet.done == nil || s.coordinator == nil || s.coordinator.store == nil {
 		return
 	}
-	worker := &coordinatorWorker{srv: s, wake: make(chan struct{}, 1)}
+	worker := &coordinatorWorker{
+		srv:     s,
+		wake:    make(chan struct{}, 1),
+		observe: s.coordinatorSuperviseOnce,
+	}
 	s.coordinator.mu.Lock()
 	s.coordinator.worker = worker
 	s.coordinator.mu.Unlock()
@@ -101,13 +109,46 @@ func (w *coordinatorWorker) wakeUp() {
 	}
 }
 
+// startupBarrierOpens reports whether the barrier opened before the worker's
+// fleet closed. Both channels can become ready together when recovery and
+// shutdown race, so the barrier case must re-check done before a pass starts.
+func startupBarrierOpens(barrier, done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return false
+	default:
+	}
+	select {
+	case <-barrier:
+		select {
+		case <-done:
+			return false
+		default:
+			return true
+		}
+	case <-done:
+		return false
+	}
+}
+
 // run is the loop: one pass at start-up, one on every wake, and one on each
 // tick, which is the backstop for anything no signal reported.
 func (w *coordinatorWorker) run(done <-chan struct{}) {
+	// A daemon recovering Factory work must not resume durable assignments
+	// before that recovery has admitted work. The wake channel is buffered, so
+	// a host report that arrives while held is queued for the first pass after
+	// the barrier opens.
+	if barrier := w.srv.startupBarrier; barrier != nil && !startupBarrierOpens(barrier, done) {
+		return
+	}
 	observe := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*coordinatorWorkerInterval)
 		defer cancel()
-		w.srv.coordinatorSuperviseOnce(ctx)
+		pass := w.observe
+		if pass == nil {
+			pass = w.srv.coordinatorSuperviseOnce
+		}
+		pass(ctx)
 	}
 	observe()
 	ticker := time.NewTicker(coordinatorWorkerInterval)
@@ -215,7 +256,11 @@ func (s *Server) coordinatorSuperviseStoppingTask(ctx context.Context, task cont
 	}
 	unsettled := false
 	for _, rec := range records {
-		if s.coordinatorAssignmentRemote(rec.Assignment) && !coordinatorAssignmentSettled(rec.Assignment) {
+		// A local assignment is resumed exactly as a remote one is: this daemon
+		// owns the worker, but the stop is still owed it, and a task left
+		// stopping because a host worker never confirmed it would otherwise stay
+		// stopping for good.
+		if !coordinatorAssignmentSettled(rec.Assignment) {
 			unsettled = true
 			break
 		}

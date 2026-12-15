@@ -2352,6 +2352,22 @@ func scheduleWaitingOnCI(dst *FactoryItem) {
 	}
 }
 
+// scheduleReviewWaitingOnCI is a started item whose reviewer has reported and
+// whose checks are still running: the item waits for them and holds no lane
+// while it does (design C3, decision 2).
+func scheduleReviewWaitingOnCI(dst *FactoryItem) {
+	scheduleWaitingOnCI(dst)
+	spawn := "reviewer-spawn-" + dst.ID
+	reviewer := FactoryWorker{AgentID: "reviewer-" + dst.ID, SessionID: "reviewer-session-" + dst.ID, Role: "reviewer", SpawnEffectID: spawn, Parked: true}
+	dst.Workers = append(dst.Workers, reviewer)
+	dst.Rounds[0].Review = &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head", Findings: []ReviewFinding{}}
+	dst.Effects = append(dst.Effects,
+		FactoryEffect{ID: spawn, Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: spawn, Confirmed: true, Worker: &reviewer}},
+		FactoryEffect{ID: "review-" + dst.ID, Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1},
+		FactoryEffect{ID: "review-park-" + dst.ID, Kind: "park", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1, Worker: &reviewer},
+	)
+}
+
 // scheduleParkedImplementer is a started item whose readiness could not be
 // confirmed, so its next step is a repair that resumes the parked implementer:
 // an effect that needs a lane of its own.
@@ -2918,11 +2934,11 @@ func waitingItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
 	return item
 }
 
-// TestFactoryRefusedReportParksThenPublishes is plan 22's case (spec §3.3): an
-// implementer whose report was refused stops the item for the person, so the
-// idle worker hands back its agent slot and lane. The park records the publish
-// the item was waiting to make, and the retry resumes the worker into it.
-func TestFactoryRefusedReportParksThenPublishes(t *testing.T) {
+// TestFactoryRefusedReportParksThenRetriesTheRound is plan 22's case (spec §3.3):
+// an implementer whose report was refused stops the item for the person, so the
+// idle worker hands back its agent slot and lane. The park records the round the
+// refused report never published, and the retry resumes the worker into it.
+func TestFactoryRefusedReportParksThenRetriesTheRound(t *testing.T) {
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -2943,8 +2959,8 @@ func TestFactoryRefusedReportParksThenPublishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := parked.Effects[len(parked.Effects)-1]
-	if last.Kind != "park" || last.ResumeTo != "publish" {
-		t.Fatalf("a refused report left %s (resumeTo %q) as the last effect, want a park that resumes into publish", last.Kind, last.ResumeTo)
+	if last.Kind != "park" || last.ResumeTo != "implement" {
+		t.Fatalf("a refused report left %s (resumeTo %q) as the last effect, want a park that resumes into the round it never published", last.Kind, last.ResumeTo)
 	}
 	if last.Status != "completed" {
 		t.Fatalf("the park was left %s", last.Status)
@@ -2979,22 +2995,25 @@ func TestFactoryRefusedReportParksThenPublishes(t *testing.T) {
 	if retried.Decision != nil {
 		t.Fatalf("the retry did not clear the decision: %+v", retried.Decision)
 	}
-	// The resume comes first and the publish follows it: the parked worker is
-	// never asked to implement again.
+	// The resume comes first and the round the refused report never published
+	// follows it: a turn that failed is that turn again, never the publish it
+	// would have handed on to. The implement runs off the tick, so the gate is
+	// what says it was reached.
 	for pass := 0; pass < 2; pass++ {
 		if err := c.tick(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got, want := f.kinds(), []string{"park", "resume", "publish"}; strings.Join(got, ",") != strings.Join(want, ",") {
+	gate.awaitEntered(t, 1, "the round the retry resumed into")
+	if got, want := f.kinds(), []string{"park", "resume", "implement"}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("the waiting item ran %v, want %v", got, want)
 	}
 	published, err := s.Get(item.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if last := published.Effects[len(published.Effects)-1]; last.Kind != "publish" {
-		t.Fatalf("the item resumed into %s, want the publish it was waiting for", last.Kind)
+	if last := published.Effects[len(published.Effects)-1]; last.Kind != "implement" {
+		t.Fatalf("the item resumed into %s, want the round the refused report never published", last.Kind)
 	}
 }
 
@@ -3820,5 +3839,60 @@ func TestFactoryAcceptanceDroppedByNewHead(t *testing.T) {
 	_, e, err := AdvanceFactory(item, FactoryObservation{PR: &p, CI: &ci}, now)
 	if err != nil || e == nil || e.Kind == "set_ready" {
 		t.Fatalf("a head the person did not accept went ready: %+v, %v", e, err)
+	}
+}
+
+// TestAdvanceFactoryRetriesFailedImplementInsteadOfPublishing covers a turn that
+// failed: it published nothing, so the next step is that round again and never a
+// publish of a branch nothing wrote.
+func TestAdvanceFactoryRetriesFailedImplementInsteadOfPublishing(t *testing.T) {
+	i := loopItem()
+	i.State = "implementing"
+	i.Workers = []FactoryWorker{{AgentID: "impl", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn"}}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "op1", BaseSHA: "base"}}
+	i.Effects = []FactoryEffect{{
+		ID: "op1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+		Worker: &i.Workers[0], Outcome: &FactoryOutcome{EffectID: "op1", Error: "the worker's process died mid-turn"},
+	}}
+	now := time.Date(2026, 11, 11, 0, 1, 0, 0, time.UTC)
+	_, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "implement" {
+		t.Fatalf("derived %+v, want the round the failed turn never published", e)
+	}
+	if e.Round != 2 || e.WorkerRole != "implementer" {
+		t.Fatalf("round %d role %q, want round 2 on the implementer", e.Round, e.WorkerRole)
+	}
+}
+
+// TestAdvanceFactoryRetriesFailedReviewInsteadOfImplementing covers a review that
+// failed: the round is still unreviewed, so the step stays a review rather than
+// bouncing back to the implementer.
+func TestAdvanceFactoryRetriesFailedReviewInsteadOfImplementing(t *testing.T) {
+	i := loopItem()
+	i.State = "reviewing"
+	i.Workers = []FactoryWorker{
+		{AgentID: "impl", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn"},
+		{AgentID: "rev", SessionID: "s2", Role: "reviewer", SpawnEffectID: "spawn-reviewer"},
+	}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "op1", BaseSHA: "base", HeadSHA: "head", FinishedAt: time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)}}
+	i.Effects = []FactoryEffect{
+		{ID: "op1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+			Worker: &i.Workers[0], Outcome: &FactoryOutcome{EffectID: "op1", Confirmed: true, HeadSHA: "head", Report: &FactoryReport{OperationID: "op1", Outcome: "complete"}}},
+		{ID: "op2", Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1,
+			Worker: &i.Workers[1], Outcome: &FactoryOutcome{EffectID: "op2", Error: "the reviewer's process was refused"}},
+	}
+	now := time.Date(2026, 11, 11, 0, 1, 0, 0, time.UTC)
+	_, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "review" {
+		t.Fatalf("derived %+v, want the review the failed turn never completed", e)
+	}
+	if e.WorkerRole != "reviewer" {
+		t.Fatalf("role %q, want the reviewer", e.WorkerRole)
 	}
 }

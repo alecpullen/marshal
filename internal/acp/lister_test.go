@@ -134,23 +134,24 @@ func TestPerCwdListerCloseClosesAllCachedDBs(t *testing.T) {
 	}
 	l := newPerCwdLister()
 	// Open a DB to populate the cache.
-	d, err := l.getOrOpen(tmp)
+	d, err := l.acquire(tmp)
 	if err != nil {
-		t.Fatalf("getOrOpen: %v", err)
+		t.Fatalf("acquire: %v", err)
 	}
+	l.release(d)
 
 	// Close should close all cached DBs and clear the cache.
 	if err := l.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
-	// The cache should now be empty — calling getOrOpen again returns a
-	// fresh *db.DB handle.
-	d2, err := l.getOrOpen(tmp)
+	// The cache should now be empty — acquiring again returns a fresh handle.
+	d2, err := l.acquire(tmp)
 	if err != nil {
-		t.Fatalf("getOrOpen after Close: %v", err)
+		t.Fatalf("acquire after Close: %v", err)
 	}
-	if d == d2 {
+	defer l.release(d2)
+	if d.db == d2.db {
 		t.Fatal("expected a fresh *db.DB after Close, got the same (closed) handle")
 	}
 	_ = l.Close()
@@ -275,21 +276,23 @@ func TestPerCwdListerTTLExpiryReopens(t *testing.T) {
 	l := newPerCwdLister()
 	l.ttl = 20 * time.Millisecond
 
-	d1, err := l.getOrOpen(tmp)
+	d1, err := l.acquire(tmp)
 	if err != nil {
-		t.Fatalf("first getOrOpen: %v", err)
+		t.Fatalf("first acquire: %v", err)
 	}
+	l.release(d1)
 	time.Sleep(40 * time.Millisecond)
-	d2, err := l.getOrOpen(tmp)
+	d2, err := l.acquire(tmp)
 	if err != nil {
-		t.Fatalf("second getOrOpen after TTL: %v", err)
+		t.Fatalf("second acquire after TTL: %v", err)
 	}
-	if d1 == d2 {
+	defer l.release(d2)
+	if d1.db == d2.db {
 		t.Fatal("expected a fresh *db.DB after TTL expiry, got the stale cached handle")
 	}
 }
 
-// TestPerCwdListerConcurrentGetOrOpen hammers getOrOpen from many goroutines
+// TestPerCwdListerConcurrentGetOrOpen hammers acquire from many goroutines
 // with an instantly-expiring TTL to force the close/reopen path. Run with
 // -race: pre-fix the double-check loser read existing.db lock-free.
 func TestPerCwdListerConcurrentGetOrOpen(t *testing.T) {
@@ -306,19 +309,63 @@ func TestPerCwdListerConcurrentGetOrOpen(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			d, err := l.getOrOpen(tmp)
+			d, err := l.acquire(tmp)
 			if err != nil {
 				errs <- err
 				return
 			}
-			if d == nil {
-				errs <- errors.New("getOrOpen returned nil db")
+			if d == nil || d.db == nil {
+				errs <- errors.New("acquire returned nil db")
+				return
 			}
+			l.release(d)
 		}()
 	}
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		t.Fatalf("concurrent getOrOpen: %v", err)
+		t.Fatalf("concurrent acquire: %v", err)
+	}
+}
+
+// TestPerCwdListerTTLExpiryDoesNotCloseInFlightQuery: a handle that goes stale
+// while a query is running on it is retired, not closed. Closing it at expiry
+// would pull the database out from under the query, which then fails with
+// "database is closed" instead of answering.
+func TestPerCwdListerTTLExpiryDoesNotCloseInFlightQuery(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tmp, ".marshal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l := newPerCwdLister()
+	l.ttl = 10 * time.Millisecond
+
+	// The query's own handle, still in flight.
+	inFlight, err := l.acquire(tmp)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+
+	// Another caller finds it stale and opens a fresh one; the handle above is
+	// retired here but must stay open while it is in use.
+	time.Sleep(20 * time.Millisecond)
+	fresh, err := l.acquire(tmp)
+	if err != nil {
+		t.Fatalf("acquire after TTL: %v", err)
+	}
+	if fresh.db == inFlight.db {
+		t.Fatal("the expired handle was reused, so nothing exercised the retirement path")
+	}
+	l.release(fresh)
+
+	// The query that was already running still answers.
+	if _, _, err := inFlight.db.ListSessions(context.Background(), tmp, "", 10); err != nil {
+		t.Fatalf("the in-flight query failed after the handle expired: %v", err)
+	}
+
+	// Releasing it closes the retired handle.
+	l.release(inFlight)
+	if !inFlight.closed {
+		t.Error("the retired handle was not closed once its last query released it")
 	}
 }

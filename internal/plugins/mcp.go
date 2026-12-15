@@ -3,7 +3,6 @@ package plugins
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"marshal/internal/app/config"
 
@@ -28,7 +27,7 @@ type mcpFile struct {
 // Policies with values other than allow/confirm/deny are skipped. A
 // missing file yields nil maps; a malformed file is an error.
 func parseMCPFile(dir string) (servers map[string]config.MCPServerConfig, policies map[string]string, err error) {
-	raw, err := os.ReadFile(filepath.Join(dir, MCPFileName))
+	raw, err := readPluginFile(dir, MCPFileName)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil, nil

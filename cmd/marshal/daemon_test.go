@@ -60,8 +60,10 @@ type fakeDaemonClient struct {
 	// into the seam: an untouched slice is proof the command never asked.
 	startDrain       func(instanceID, targetID string, observed uint64) (daemon.DrainStatus, error)
 	withdrawDrain    func(instanceID, drainID string) (daemon.DrainStatus, error)
+	supersedeDrain   func(instanceID, drainID, targetID string) (daemon.DrainStatus, error)
 	drainStarts      *[]drainStartCall
 	drainWithdrawals *[]drainWithdrawCall
+	drainSupersedes  *[]drainSupersedeCall
 }
 
 // pinCall is one Pin the fake saw.
@@ -2985,6 +2987,13 @@ type drainWithdrawCall struct {
 	drainID    string
 }
 
+// drainSupersedeCall is one retarget the fake daemon saw.
+type drainSupersedeCall struct {
+	instanceID string
+	drainID    string
+	targetID   string
+}
+
 // StartDrain is the fake's scripted compare-and-start. The call is recorded on
 // the caller's slice because the fake is copied into the seam.
 func (c fakeDaemonClient) StartDrain(ctx context.Context, instanceID, targetID string, observed uint64) (daemon.DrainStatus, error) {
@@ -3006,6 +3015,17 @@ func (c fakeDaemonClient) WithdrawDrain(ctx context.Context, instanceID, drainID
 		return c.withdrawDrain(instanceID, drainID)
 	}
 	return daemon.DrainStatus{}, errors.New("the fake daemon was not scripted to withdraw a drain")
+}
+
+// SupersedeDrain is the fake's scripted retarget.
+func (c fakeDaemonClient) SupersedeDrain(ctx context.Context, instanceID, drainID, targetID string) (daemon.DrainStatus, error) {
+	if c.drainSupersedes != nil {
+		*c.drainSupersedes = append(*c.drainSupersedes, drainSupersedeCall{instanceID: instanceID, drainID: drainID, targetID: targetID})
+	}
+	if c.supersedeDrain != nil {
+		return c.supersedeDrain(instanceID, drainID, targetID)
+	}
+	return daemon.DrainStatus{}, errors.New("the fake daemon was not scripted to supersede a drain")
 }
 
 // drainDaemonInfo is a daemon that serves durable restarts, with that
@@ -3356,6 +3376,38 @@ func TestDrainCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("status says work parked on a person needs one", func(t *testing.T) {
+		daemonTestEnv(t)
+		fakeDaemonManager(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return []byte("state = running\npid = 4242\n"), nil
+		})
+		live := stagedDrain(7)
+		live.OperationID, live.Phase = "op-1", contract.DrainPhaseDraining
+		live.Target = &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"}
+		live.Reason = "admission is closed and the work already running has to finish"
+		live.Action = "Answer the approval or question parked on agent 75ed (open the agent)."
+		live.Blockers = []daemon.DrainBlocker{{
+			Owner: "agent:75ed", Name: "agent 75ed", Running: 0, Waiting: 3, NeedsPerson: 3,
+			Detail: "waiting on a person: an approval (skillgate-review) in sess_1",
+		}}
+		fakeDaemonSocket(t, fakeDaemonClient{info: drainDaemonInfo(live)})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"status"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("status: %v\nstderr: %s", err, stderr.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"blocker agent 75ed: 0 running, 3 waiting (3 need a person) (waiting on a person: an approval (skillgate-review) in sess_1)",
+			"next: Answer the approval or question parked on agent 75ed",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("status %q does not report %q", out, want)
+			}
+		}
+	})
+
 	t.Run("status renders the drain and its JSON carries it", func(t *testing.T) {
 		daemonTestEnv(t)
 		fakeDaemonManager(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -3406,6 +3458,87 @@ func TestDrainCLI(t *testing.T) {
 		}
 		if len(status.Drain.Blockers) != 1 || status.Drain.Blockers[0].Running != 2 {
 			t.Errorf("drain blockers = %+v, want the named blocker and its count", status.Drain.Blockers)
+		}
+	})
+}
+
+// TestRestartSupersedeFlagCallsTheRoute: --supersede retargets the waiting drain
+// the operator names at the pair the daemon has staged, through the supersede
+// route, and never starts a second operation. A supersede without --drain is a
+// request for nothing, and is refused before any socket is opened.
+func TestRestartSupersedeFlagCallsTheRoute(t *testing.T) {
+	t.Run("the waiting drain is retargeted", func(t *testing.T) {
+		daemonTestEnv(t)
+		var supersedes []drainSupersedeCall
+		var starts []drainStartCall
+		drain := stagedDrain(5)
+		drain.OperationID = "op-1"
+		drain.Phase = contract.DrainPhaseDraining
+		drain.Target = &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"}
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:            drainDaemonInfo(drain),
+			drainStarts:     &starts,
+			drainSupersedes: &supersedes,
+			supersedeDrain: func(instanceID, drainID, targetID string) (daemon.DrainStatus, error) {
+				if instanceID != "inst-1" || drainID != "op-1" || targetID != "pair-next" {
+					t.Errorf("supersede asked for instance %q, drain %q, target %q, want inst-1/op-1/pair-next",
+						instanceID, drainID, targetID)
+				}
+				after := *drain
+				after.Revision = 6
+				return after, nil
+			},
+		})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(),
+			[]string{"restart", "--drain", "--target", "pair-next", "--supersede", "op-1"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("restart --drain --supersede: %v\nstderr: %s", err, stderr.String())
+		}
+		if len(supersedes) != 1 {
+			t.Fatalf("the daemon saw %d supersedes, want 1: %v", len(supersedes), supersedes)
+		}
+		if len(starts) != 0 {
+			t.Fatalf("a supersede started a second operation: %v", starts)
+		}
+		out := stdout.String()
+		for _, want := range []string{"op-1", "pair-next"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("receipt %q does not name %q", out, want)
+			}
+		}
+	})
+
+	t.Run("a drain the daemon does not hold is refused", func(t *testing.T) {
+		daemonTestEnv(t)
+		var supersedes []drainSupersedeCall
+		drain := stagedDrain(5)
+		drain.OperationID = "op-1"
+		drain.Phase = contract.DrainPhaseDraining
+		drain.Target = &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"}
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:            drainDaemonInfo(drain),
+			drainSupersedes: &supersedes,
+		})
+
+		err := runDaemon(context.Background(),
+			[]string{"restart", "--drain", "--supersede", "op-other"},
+			strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "op-1") {
+			t.Fatalf("superseding a drain the daemon does not hold = %v, want the operation it holds named", err)
+		}
+		if len(supersedes) != 0 {
+			t.Fatalf("a supersede aimed at another operation reached the daemon: %v", supersedes)
+		}
+	})
+
+	t.Run("--supersede belongs to --drain", func(t *testing.T) {
+		daemonTestEnv(t)
+		err := runDaemon(context.Background(), []string{"restart", "--supersede", "op-1"},
+			strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "--supersede belongs to --drain") {
+			t.Fatalf("restart --supersede without --drain = %v, want the flag conflict", err)
 		}
 	})
 }

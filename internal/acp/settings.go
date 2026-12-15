@@ -185,6 +185,35 @@ func (m *SettingsManager) ProbeProvider(ctx context.Context, params json.RawMess
 	return modelsResult(models)
 }
 
+// ProviderUsage handles config/provider_usage: the plan usage each configured
+// provider reports on this session's host, or the one p.Provider names. The
+// call spends the host's own provider keys, so nothing here logs the params or
+// quotes a key in an error.
+func (m *SettingsManager) ProviderUsage(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.ProviderUsageParams
+	if err := decodeParams(params, &p, acpwire.MethodProviderUsage); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	host, err := m.host(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	usageCtx, cancel := cancellable(ctx)
+	defer cancel()
+	return host.ProviderUsage(usageCtx, p.Provider)
+}
+
+// providerUsageForMarshalClients refuses config/provider_usage for a client
+// without the marshal capability. A provider's plan usage is the host owner's
+// business, and a marshal client is the owner's own surface: every other ACP
+// client gets the refusal rather than the answer.
+func providerUsageForMarshalClients(context.Context, json.RawMessage) (any, error) {
+	return nil, &jsonRPCError{
+		Code:    invalidRequest,
+		Message: "config/provider_usage serves marshal clients only",
+	}
+}
+
 // ProbeModel handles config/probe_model: with Check it answers whether the
 // model can be probed at all, and otherwise the model's capabilities.
 func (m *SettingsManager) ProbeModel(ctx context.Context, params json.RawMessage) (any, error) {
@@ -938,6 +967,11 @@ func registerSettings(srv *Server, settings *SettingsManager, others map[string]
 	srv.Handle(acpwire.MethodMCPLogin, settingsFailureOf(settings.MCPLogin))
 	srv.Handle(acpwire.MethodProbeProvider,
 		settingsFailureOf(marshalOr(srv.marshalClient, settings.ProbeProvider, others[acpwire.MethodProbeProvider])))
+	// The plan usage each provider reports. It is deliberately absent from
+	// contract.ContainerViewerMethods: it spends the host's provider keys, and
+	// a containerized agent holds none of the user's.
+	srv.Handle(acpwire.MethodProviderUsage,
+		settingsFailureOf(marshalOr(srv.marshalClient, settings.ProviderUsage, providerUsageForMarshalClients)))
 	srv.Handle(acpwire.MethodSetProviderKey,
 		settingsFailureOf(marshalOr(srv.marshalClient, settings.SetProviderKey, others[acpwire.MethodSetProviderKey])))
 }

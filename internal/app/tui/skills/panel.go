@@ -63,6 +63,10 @@ type Panel struct {
 	installScope  string
 	installing    bool
 	installErr    string
+	// installFrameRef is the frame the running install was started from. A
+	// late result may only pop that frame: by then the user can be looking at
+	// a different one, and popping it would close a page they opened.
+	installFrameRef *settings.Frame
 	// status is a transient confirmation line ("installed foo (global)")
 	// rendered in the footer, so a completed action is never silent.
 	status      string
@@ -593,7 +597,9 @@ func (p *Panel) buildFields() []*settings.Field {
 		p.installSource = ""
 		p.installScope = scopeGlobal
 		p.installErr = ""
-		p.stack = append(p.stack, p.installFrame())
+		frame := p.installFrame()
+		p.installFrameRef = frame
+		p.stack = append(p.stack, frame)
 		return nil
 	})
 	fields = append(fields, install)
@@ -678,9 +684,13 @@ func (p *Panel) Update(msg tea.Msg) tea.Cmd {
 		p.installSource = ""
 		p.installScope = scopeGlobal
 		p.status = fmt.Sprintf("installed %s (%s) — restart Marshal to apply it to the runtime", msg.Name, msg.Scope)
-		if len(p.stack) > 0 {
+		// Pop only the frame this install was started from. The user may have
+		// navigated elsewhere while the install ran, and closing whatever is
+		// on top now would shut a page they opened.
+		if ref := p.installFrameRef; ref != nil && len(p.stack) > 0 && p.stack[len(p.stack)-1] == ref {
 			p.stack = p.stack[:len(p.stack)-1]
 		}
+		p.installFrameRef = nil
 		p.reload()
 		p.list.Refresh()
 		return nil

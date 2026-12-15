@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -477,22 +478,28 @@ func (m *Model) submitLine(line string, images []acpwire.PromptImage) tea.Cmd {
 
 // cursorAtEndOfInput reports whether the textarea cursor sits at the end of
 // the input value (the only position where Right/Tab accept a suggestion).
-// It compares the cursor's character offset against the value length on the
-// cursor's line.
+// It compares the cursor's position within the last line against that line's
+// rune count.
 func (m *Model) cursorAtEndOfInput() bool {
 	value := m.input.Value()
 	if value == "" {
 		return true
 	}
-	li := m.input.LineInfo()
-	// For a single-line input the cursor is at EOL when its char offset
-	// equals the value length. Multi-line inputs only accept at the end of
-	// the last line.
+	// Only the end of the last logical line accepts a suggestion.
 	if m.input.Line() != m.input.LineCount()-1 {
 		return false
 	}
+	li := m.input.LineInfo()
 	lines := strings.Split(value, "\n")
-	return li.CharOffset >= len([]rune(lines[m.input.Line()]))
+	last := lines[len(lines)-1]
+	// StartColumn is the wrapped row's rune offset within the logical line and
+	// ColumnOffset is the cursor's rune offset within that row, so their sum is
+	// the cursor's position in the line — the same unit as the line's rune
+	// count. CharOffset is a display width (a CJK character counts as two) and
+	// CharWidth counts the trailing cursor cell, so neither compares correctly
+	// with a rune count; a soft-wrapped line still reads as "not at the end",
+	// because the cursor then sits before the line's last rune.
+	return li.StartColumn+li.ColumnOffset >= utf8.RuneCountInString(last)
 }
 
 // acceptSuggestion fills the input with the active suggestion, moves the

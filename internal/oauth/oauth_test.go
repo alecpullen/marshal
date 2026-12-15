@@ -524,6 +524,175 @@ func TestTokenSource_InvalidGrant(t *testing.T) {
 	}
 }
 
+// --- token endpoint pinning and cross-process refresh races ---
+
+// roundTripFunc adapts a func to http.RoundTripper so a test can act on the
+// wire (for example, rotate the shared token entry mid-refresh).
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A refresh replaces the stored blob wholesale. If it dropped TokenEndpoint,
+// the next refresh would be free to follow whatever endpoint the server's
+// metadata advertises — the case the pin exists to refuse.
+func TestRefreshPreservesTokenEndpointPinning(t *testing.T) {
+	as := newFakeAS(t)
+	store := newMemStore()
+	key := "marshal:provider:pinning"
+	e := engineWithAS(t, as, store, func(e *Engine) { e.StorageKey = key })
+
+	pinned := as.server.URL + "/token"
+	mustSetJSON(t, store, key, StoredTokens{
+		AccessToken:   "access-old",
+		RefreshToken:  "refresh-old",
+		ExpiresAt:     time.Now().Add(-time.Hour),
+		TokenEndpoint: pinned,
+	})
+
+	as.mu.Lock()
+	as.nextAccessToken = "access-token-B"
+	as.nextRefreshToken = "refresh-token-B"
+	as.mu.Unlock()
+
+	token, err := e.TokenSource(context.Background())
+	if err != nil {
+		t.Fatalf("TokenSource: %v", err)
+	}
+	if token != "access-token-B" {
+		t.Fatalf("token = %q, want access-token-B", token)
+	}
+	raw, err := store.Get(key)
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	var stored StoredTokens
+	if err := decodeJSON(raw, &stored); err != nil {
+		t.Fatalf("decode stored tokens: %v", err)
+	}
+	if stored.TokenEndpoint != pinned {
+		t.Fatalf("TokenEndpoint = %q after refresh, want %q (the pin was dropped)", stored.TokenEndpoint, pinned)
+	}
+
+	// The server now advertises a different token endpoint. With the pin
+	// intact the refresh must be refused rather than sent to it.
+	other := newFakeAS(t)
+	stored.ExpiresAt = time.Now().Add(-time.Minute)
+	mustSetJSON(t, store, key, stored)
+	moved := engineWithAS(t, other, store, func(e *Engine) { e.StorageKey = key })
+	_, err = moved.TokenSource(context.Background())
+	var ear *ErrAuthRequired
+	if !errors.As(err, &ear) {
+		t.Fatalf("TokenSource error = %v, want ErrAuthRequired", err)
+	}
+	if !strings.Contains(ear.Reason, "token endpoint") {
+		t.Fatalf("reason = %q, want the token-endpoint change", ear.Reason)
+	}
+}
+
+// Process A rotates R1 -> (A2, R2) in the shared keyring while process B's
+// R1 is still in flight and gets invalid_grant. B must not delete the fresh
+// entry — that is what logged users out of a working session — and must
+// return the rotated token instead.
+func TestRefreshInvalidGrantDoesNotDeleteConcurrentlyRotatedToken(t *testing.T) {
+	as := newFakeAS(t)
+	as.mu.Lock()
+	as.refreshErr = &oauthErrorBody{Code: "invalid_grant", Description: "refresh token already used"}
+	as.mu.Unlock()
+
+	store := newMemStore()
+	key := "marshal:provider:race"
+	e := engineWithAS(t, as, store, func(e *Engine) { e.StorageKey = key })
+
+	mustSetJSON(t, store, key, StoredTokens{
+		AccessToken:  "access-old",
+		RefreshToken: "refresh-R1",
+		ExpiresAt:    time.Now().Add(-time.Hour),
+	})
+
+	rotated := StoredTokens{
+		AccessToken:  "access-A2",
+		RefreshToken: "refresh-R2",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}
+	rotatedRaw, err := json.Marshal(rotated)
+	if err != nil {
+		t.Fatalf("marshal rotated tokens: %v", err)
+	}
+	base := e.HTTPClient.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	e.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/token") {
+			// Process A wins the race while B's request is on the wire.
+			if setErr := store.Set(key, rotatedRaw); setErr != nil {
+				t.Errorf("store.Set: %v", setErr)
+			}
+		}
+		return base.RoundTrip(r)
+	})}
+
+	token, err := e.TokenSource(context.Background())
+	if err != nil {
+		t.Fatalf("TokenSource: %v, want the token the other process rotated", err)
+	}
+	if token != "access-A2" {
+		t.Fatalf("token = %q, want access-A2", token)
+	}
+
+	store.mu.Lock()
+	delCalls := store.delCalls
+	store.mu.Unlock()
+	if delCalls != 0 {
+		t.Fatalf("Delete called %d times, want 0: the live token was deleted", delCalls)
+	}
+	raw, err := store.Get(key)
+	if err != nil {
+		t.Fatalf("store.Get after the race: %v", err)
+	}
+	var got StoredTokens
+	if err := decodeJSON(raw, &got); err != nil {
+		t.Fatalf("decode stored tokens: %v", err)
+	}
+	if got.RefreshToken != "refresh-R2" || got.AccessToken != "access-A2" {
+		t.Fatalf("stored tokens = %+v, want the rotated pair", got)
+	}
+}
+
+// A genuine invalid_grant — the store still holds the token that failed — is
+// dead: the entry is deleted so the user is asked to sign in again.
+func TestRefreshInvalidGrantDeletesWhenTokenUnchanged(t *testing.T) {
+	as := newFakeAS(t)
+	as.mu.Lock()
+	as.refreshErr = &oauthErrorBody{Code: "invalid_grant", Description: "refresh expired"}
+	as.mu.Unlock()
+
+	store := newMemStore()
+	key := "marshal:provider:dead"
+	e := engineWithAS(t, as, store, func(e *Engine) { e.StorageKey = key })
+
+	mustSetJSON(t, store, key, StoredTokens{
+		AccessToken:  "access-dead",
+		RefreshToken: "refresh-dead",
+		ExpiresAt:    time.Now().Add(-time.Hour),
+	})
+
+	_, err := e.TokenSource(context.Background())
+	var ear *ErrAuthRequired
+	if !errors.As(err, &ear) || ear.Reason != "refresh rejected" {
+		t.Fatalf("TokenSource error = %v, want ErrAuthRequired/refresh rejected", err)
+	}
+	store.mu.Lock()
+	delCalls, exists := store.delCalls, store.data[key] != nil
+	store.mu.Unlock()
+	if delCalls != 1 {
+		t.Fatalf("Delete called %d times, want 1", delCalls)
+	}
+	if exists {
+		t.Fatal("the dead entry is still stored after invalid_grant")
+	}
+}
+
 func TestTokenSource_NoStoredTokens(t *testing.T) {
 	as := newFakeAS(t)
 	store := newMemStore()

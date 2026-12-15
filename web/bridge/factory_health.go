@@ -41,8 +41,8 @@ const (
 )
 
 // Health is how the factory's own machinery is doing (legibility spec D8): the
-// scheduler's state and its last pass, the forge's pause, the items that cannot
-// be read, and nothing about any one item's work.
+// scheduler's state and its last pass, the forge's pause, the model providers'
+// pauses, the items that cannot be read, and nothing about any one item's work.
 //
 // It reads memory only. It takes healthMu and then obsMu, one after the other
 // and never nested, so a health read can never hold a lock the running tick
@@ -82,6 +82,9 @@ func (c *FactoryController) Health() FactoryHealth {
 		out.ForgePausedTil = pause
 	}
 	out.FailingItems = failing
+	if pauses := c.providerPauses(); len(pauses) > 0 {
+		out.ProviderPauses = pauses
+	}
 	return out
 }
 

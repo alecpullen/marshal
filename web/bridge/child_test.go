@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -79,6 +81,38 @@ func runHelperChild(mode string) {
 		return
 	}
 	fmt.Fprintln(os.Stderr, "helper ready")
+	// "orphan-pipe" spawns a grandchild that inherits this process's stdout
+	// — the bridge's stdout pipe — and keeps it open, records both pids on
+	// stderr, then exits 7, leaving that pipe open with no process on the
+	// other end of it. It is the zombie case: a supervisor that waits for
+	// stdout EOF before Wait never reaps this process.
+	if mode == "orphan-pipe" {
+		fmt.Fprintf(os.Stderr, "helper pid %d\n", os.Getpid())
+		hold := exec.Command(os.Args[0], "-test.run=^TestHelperProcess$")
+		// Carry the environment, replacing this helper's own mode so the
+		// grandchild takes the holding branch rather than this one.
+		env := make([]string, 0, len(os.Environ())+1)
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "HELPER_MODE=") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		hold.Env = append(env, "HELPER_MODE=hold-pipe")
+		hold.Stdout = os.Stdout
+		if err := hold.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "helper: start grandchild: %v\n", err)
+			os.Exit(3)
+		}
+		fmt.Fprintf(os.Stderr, "grandchild pid %d\n", hold.Process.Pid)
+		os.Exit(7)
+	}
+	// "hold-pipe" holds this process's stdout open and silent, bounded so a
+	// leaked grandchild cannot outlive the test run by long.
+	if mode == "hold-pipe" {
+		time.Sleep(30 * time.Second)
+		return
+	}
 	if mode == "stubborn" {
 		// Survive the SIGTERM a recycle sends, so ending this generation
 		// takes the escalation to SIGKILL.
@@ -1089,5 +1123,257 @@ func TestACancelForNoRequestIsIgnored(t *testing.T) {
 	c.inboundMu.Unlock()
 	if inbound != 0 {
 		t.Fatalf("inbound holds %d entries after a cancel for no request", inbound)
+	}
+}
+
+// shrinkReapGrace narrows the bound supervise gives a generation's stdout to
+// reach EOF, so the tests below do not wait the production grace out.
+func shrinkReapGrace(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := reapGrace
+	reapGrace = d
+	t.Cleanup(func() { reapGrace = old })
+}
+
+// stopAfterStart marks the Child as stopping, as Stop's own first step does,
+// so the supervisor ends after the generation under test is reaped instead of
+// respawning it. Tests that end supervision this way assert on c.done.
+func stopAfterStart(t *testing.T, c *Child) {
+	t.Helper()
+	c.mu.Lock()
+	c.stopping = true
+	c.mu.Unlock()
+}
+
+// observedOutput records whether the reader of a generation's stdout ever saw
+// EOF, so a test can prove the generation ended without it.
+type observedOutput struct {
+	io.ReadCloser
+	mu  sync.Mutex
+	eof bool
+}
+
+func (o *observedOutput) Read(p []byte) (int, error) {
+	n, err := o.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		o.mu.Lock()
+		o.eof = true
+		o.mu.Unlock()
+	}
+	return n, err
+}
+
+func (o *observedOutput) reachedEOF() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.eof
+}
+
+// reapingTransport runs the local process transport and records the result of
+// every Wait, which is the supervisor's only reap, plus the last generation's
+// stdout.
+type reapingTransport struct {
+	*processTransport
+
+	mu      sync.Mutex
+	output  *observedOutput
+	grandpa chan error // one result per Wait, buffered by the test
+}
+
+func (r *reapingTransport) Open() (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+	stdin, stdout, stderr, err := r.processTransport.Open()
+	if err != nil {
+		return stdin, stdout, stderr, err
+	}
+	o := &observedOutput{ReadCloser: stdout}
+	r.mu.Lock()
+	r.output = o
+	r.mu.Unlock()
+	return stdin, o, stderr, nil
+}
+
+func (r *reapingTransport) Wait() error {
+	err := r.processTransport.Wait()
+	r.pending() <- err
+	return err
+}
+
+func (r *reapingTransport) pending() chan error { return r.grandpa }
+
+func (r *reapingTransport) stdout() *observedOutput {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.output
+}
+
+// stderrPID reads back the pid a helper mode printed on stderr as
+// "<label> pid <n>", waiting for the line to arrive.
+func stderrPID(t *testing.T, c *Child, label string) int {
+	t.Helper()
+	pid := 0
+	waitFor(t, 5*time.Second, label+" pid on the child's stderr", func() bool {
+		for _, line := range strings.Split(c.StderrLog(), "\n") {
+			rest, ok := strings.CutPrefix(line, label+" pid ")
+			if !ok {
+				continue
+			}
+			if n, err := strconv.Atoi(strings.TrimSpace(rest)); err == nil && n > 0 {
+				pid = n
+				return true
+			}
+		}
+		return false
+	})
+	return pid
+}
+
+// TestChildReapsWhenStdoutOutlivesTheProcess is the regression test for the
+// zombie leak. The helper spawns a grandchild that inherits its stdout — the
+// bridge's stdout pipe — and then exits 7. The pipe therefore never reaches
+// EOF, and a supervisor that waits for EOF before Wait never reaps the
+// helper: it stays <defunct> for the daemon's whole lifetime, and a re-exec,
+// which keeps the process id, inherits it with no *Child left that could reap
+// it.
+//
+// The assertions are the invariant, in order: the reap returned the child's
+// own exit status, it did so with the output still open, and the pid is no
+// longer an unreaped child of this process.
+func TestChildReapsWhenStdoutOutlivesTheProcess(t *testing.T) {
+	shrinkReapGrace(t, 150*time.Millisecond)
+
+	bin, args, env := helperCommand("orphan-pipe")
+	tr := &reapingTransport{
+		processTransport: newProcessTransport(bin, "", args, env),
+		grandpa:          make(chan error, 4),
+	}
+	c := &Child{Transport: tr}
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	stopAfterStart(t, c)
+
+	helperPID := stderrPID(t, c, "helper")
+	grandchildPID := stderrPID(t, c, "grandchild")
+	t.Cleanup(func() { _ = syscall.Kill(grandchildPID, syscall.SIGKILL) })
+
+	// The helper exits on its own with code 7, so the reap is what unblocks.
+	var reapErr error
+	select {
+	case reapErr = <-tr.grandpa:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the child was never reaped: its stdout is still open (grandchild pid %d) "+
+			"and supervise is waiting for EOF before Wait", grandchildPID)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(reapErr, &exitErr) {
+		t.Fatalf("the reap returned %v, want the child's exit status", reapErr)
+	}
+	if code := exitErr.ExitCode(); code != 7 {
+		t.Fatalf("the reaped child exited %d, want 7", code)
+	}
+	// The control that makes the reap meaningful: the stdout this child's
+	// grandchild holds is still open, so no EOF could have released it.
+	if out := tr.stdout(); out == nil || out.reachedEOF() {
+		t.Fatalf("stdout reached EOF, so the reap did not outlive an open pipe")
+	}
+	if err := syscall.Kill(grandchildPID, 0); err != nil {
+		t.Fatalf("grandchild pid %d is already gone (%v): its stdout could not have held the pipe", grandchildPID, err)
+	}
+	// Reaped, not <defunct>: a pid this process already waited for is no
+	// longer one of its children. A zombie would be returned here instead.
+	var ws syscall.WaitStatus
+	if pid, err := syscall.Wait4(helperPID, &ws, syscall.WNOHANG, nil); errors.Is(err, syscall.ECHILD) == false {
+		t.Fatalf("Wait4(%d) = (%d, %v), want ECHILD: the child was left unreaped", helperPID, pid, err)
+	}
+	// Supervision finished the generation rather than parking on the pipe,
+	// which is what makes Stop and a re-exec able to move on.
+	select {
+	case <-c.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervision did not end after reaping a child whose stdout outlived it")
+	}
+}
+
+// noEOFTransport is an agentTransport whose stdout never closes on its own
+// and whose Wait stands in for a reap. It pins the ordering invariant without
+// a real process: the reap must happen even though the stream never reaches
+// EOF, and the generation must still not be over until the stream does close.
+type noEOFTransport struct {
+	mu     sync.Mutex
+	stdout *io.PipeWriter
+	reaps  chan error
+}
+
+func newNoEOFTransport() *noEOFTransport {
+	return &noEOFTransport{reaps: make(chan error, 4)}
+}
+
+func (s *noEOFTransport) Open() (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+	r, w := io.Pipe()
+	s.mu.Lock()
+	s.stdout = w
+	s.mu.Unlock()
+	return nopWriteCloser{io.Discard}, r, io.NopCloser(strings.NewReader("")), nil
+}
+
+func (s *noEOFTransport) Wait() error {
+	s.reaps <- nil
+	return nil
+}
+
+func (s *noEOFTransport) Signal(os.Signal) error { return nil }
+
+func (s *noEOFTransport) Kill() error {
+	s.closeStdout()
+	return nil
+}
+
+func (s *noEOFTransport) Detach() error { return nil }
+
+func (s *noEOFTransport) closeStdout() {
+	s.mu.Lock()
+	w := s.stdout
+	s.mu.Unlock()
+	if w != nil {
+		_ = w.Close()
+	}
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+// TestChildReapsWhenTheOutputStreamNeverCloses pins the reap's ordering
+// invariant against a transport whose stdout never closes: the supervisor
+// must reach Wait on the grace bound, and must still treat the generation as
+// live until its output ends.
+func TestChildReapsWhenTheOutputStreamNeverCloses(t *testing.T) {
+	shrinkReapGrace(t, 80*time.Millisecond)
+
+	tr := newNoEOFTransport()
+	c := &Child{Transport: tr}
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	stopAfterStart(t, c)
+	t.Cleanup(tr.closeStdout)
+
+	select {
+	case <-tr.reaps:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the supervisor never reaped a generation whose stdout stays open")
+	}
+	// The supervisor is past the reap and joining the reader; the generation
+	// is not over until its output closes, so done must still be open.
+	select {
+	case <-c.done:
+		t.Fatal("supervision ended before the generation's output closed")
+	default:
+	}
+	tr.closeStdout()
+	select {
+	case <-c.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervision did not end once the generation's output closed")
 	}
 }

@@ -114,6 +114,30 @@ func (f *restartEffects) awaitKinds(t *testing.T, n int) []string {
 	}
 }
 
+// awaitEffect waits until Execute has run an effect of the named kind, and
+// returns everything it has run.
+//
+// A count is not enough to find a turn: how many effects a recovery runs before
+// it — a park, a resume, or both — depends on the tick the controller found the
+// worker in, so waiting for n of them can return before the turn in question has
+// been seen, and a test that then reads the last n reads the wrong window.
+func (f *restartEffects) awaitEffect(t *testing.T, kind string) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kinds := f.kinds()
+		for _, ran := range kinds {
+			if ran == kind {
+				return kinds
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the adapter ran %v, want %s", f.kinds(), kind)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func effectKinds(i FactoryItem) string {
 	kinds := make([]string, len(i.Effects))
 	for n, e := range i.Effects {
@@ -384,7 +408,14 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			if kinds := f.awaitKinds(t, 2); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
+			// The implement runs off the tick, so the test waits on that turn
+			// itself rather than on a count of effects: a worker still
+			// recorded live is parked first, and one the journal already
+			// parked resumes straight away, so how many effects precede the
+			// turn is not fixed. Waiting for the turn is what lets the
+			// adapter's record of it be the thing this test reads.
+			kinds := f.awaitEffect(t, "implement")
+			if len(kinds) < 2 || kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
 			}
 		})

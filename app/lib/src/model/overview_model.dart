@@ -7,6 +7,7 @@ import 'fleet_store.dart';
 import 'inbox_model.dart';
 import 'nav_model.dart' show projectName;
 import 'pulls_model.dart' show PullGroup, PullView;
+import 'setup_model.dart';
 import 'source_state.dart';
 import 'thread_ref.dart';
 
@@ -363,7 +364,7 @@ Future<HostReading<List<AuditEvent>>> _readAudit(
 /// whether the host answered.
 Future<String> _instanceOf(Host host) async {
   try {
-    return (await host.client.daemon()).instanceID ?? '';
+    return await host.daemonIdentity();
   } catch (_) {
     return '';
   }
@@ -499,6 +500,7 @@ class OverviewModel {
     this.usageByProject,
     this.usageByDay,
     this.usageByRole,
+    this.setups = const [],
   });
 
   /// The oldest asks, at most [overviewAsks] of them.
@@ -548,6 +550,11 @@ class OverviewModel {
   final FleetUsage? usageByProject;
   final FleetUsage? usageByDay;
   final FleetUsage? usageByRole;
+
+  /// The hosts whose first-run setup is not finished, in discovery order:
+  /// what the "Getting set up" card lists. A host that was ever complete is
+  /// not among them (the store remembers it), and a complete one is never.
+  final List<HostSetup> setups;
 
   /// Every read this Overview was built from: audit and the three usage
   /// groupings.
@@ -751,6 +758,10 @@ OverviewModel buildOverview(
     usageByProject: usageByProject,
     usageByDay: usageByDay,
     usageByRole: usageByRole,
+    // What a host still needs for its first agent, read from the store: a
+    // host that was ever complete is left out by the store's own memory, so
+    // this list is the first run's, not every later one.
+    setups: List.unmodifiable(store.setups),
   );
 }
 

@@ -275,7 +275,13 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 		return out
 	}
 	now := a.statusNow()
-	for _, item := range a.store.List() {
+	// The journal's items are read once, and the same view is what every
+	// item's admitted actions are probed against: approving or discarding one
+	// item reads the queue the others make, and the pass must not see two
+	// different journals.
+	all := a.store.List()
+	items := func() []FactoryItem { return all }
+	for _, item := range all {
 		if item.State == "discarded" {
 			// A discarded draft never ran, so there is no step, worker or
 			// checkout to describe. It has no status line (spec 1 D4).
@@ -288,7 +294,23 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 			Next:             next,
 			NextRound:        factoryNextRound(item, next),
 			RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
+			Actions:          factoryAdmittedActions(item, nil, items, now),
 		}
+		if continuing, ok := factoryContinuing(item); ok {
+			// The item is working through a hand-back: the status line says how
+			// much of the plan is left rather than showing a finished round.
+			st.Continuing = continuing
+		}
+		live := false
+		if a.fleet != nil {
+			for _, w := range item.Workers {
+				if _, err := a.fleet.runtimeForAgent(w.AgentID); err == nil {
+					live = true
+					break
+				}
+			}
+		}
+		st.Actions = factoryKeepStopWorker(st.Actions, live)
 		if a.fleet != nil {
 			st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
 			st.Held = a.fleet.factoryHold(item)

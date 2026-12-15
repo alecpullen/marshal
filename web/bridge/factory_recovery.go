@@ -293,7 +293,12 @@ func (c *FactoryController) recoveryOutcome(ctx context.Context, item FactoryIte
 		}
 		out.HeadSHA, out.TreeSHA = o.HeadSHA, o.TreeSHA
 	case "create_pr":
-		if len(item.Approvals) == 0 || o.Error != "" || o.PR == nil || o.PR.Number <= 0 || !o.PR.Draft || o.PR.State != "open" || o.PR.HeadRef != item.Branch || o.PR.BaseRef != item.Approvals[len(item.Approvals)-1].Config.TargetBranch || o.PR.HeadSHA == "" {
+		// The base is the stack's branch for a stacked item and the target
+		// branch for a legacy one, so a recovery compares the pull request
+		// against the base the factory would have made it against (spec §4.2,
+		// decision 7) rather than against the target branch alone, which would
+		// never adopt a stacked item's draft.
+		if len(item.Approvals) == 0 || o.Error != "" || o.PR == nil || o.PR.Number <= 0 || !o.PR.Draft || o.PR.State != "open" || o.PR.HeadRef != item.Branch || o.PR.BaseRef != factoryPRBase(item) || o.PR.HeadSHA == "" {
 			return out, false
 		}
 		out.PR = o.PR
@@ -682,6 +687,13 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if factoryDrainRefusedDispatch(item, e) && !c.executing(e.ID) {
 				return c.settleDrainRefusal(item, e)
 			}
+			// A turn the worker's model provider refused with a limit ended
+			// without an outcome to doubt. Older journals recorded it as
+			// uncertain with a recovery decision, which a retry refuses and an
+			// attestation cannot clear while the worker's runtime is live.
+			if provider, ok := factoryProviderLimitedDispatch(item, e); ok && !c.executing(e.ID) {
+				return c.settleProviderLimitRecovery(item, e, provider)
+			}
 			// A turn that handed back delegated work is reconciled against the
 			// continuation it journaled, never against the observation alone.
 			if e.Delegated != nil {
@@ -713,7 +725,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 					return c.internalUpdate(item, "reconciled", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 				}
 			}
-			if e.Kind == "seed" && factorySeedDidNotRun(item, obs) {
+			if e.Kind == "seed" && !c.executing(e.ID) && factorySeedDidNotRun(item, obs) {
 				// A clean checkout still at the approved base proves the seed
 				// never ran. Record a definite failure so the operator can
 				// retry it instead of leaving the item uncertain forever.
@@ -797,11 +809,32 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if attest && refused == "" {
 				known := item.Workers[len(item.Workers)-1]
 				return c.internalUpdate(item, "attested", func(dst *FactoryItem) error {
+					now := c.now()
 					last := &dst.Effects[len(dst.Effects)-1]
 					last.Status = "completed"
 					last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "operator attested previous worker stopped: " + known.AgentID + "; " + reason, Confirmed: false}
-					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "operator_attestation", EffectID: e.ID, Message: "previous worker " + known.AgentID + " stopped: " + reason})
-					factoryDecision(dst, "worker_failed", "Previous worker stopped; retry requires additional allowance", c.now())
+					// The attestation is journalled as the park it stands for, so
+					// the rest of the journal reads it the way it reads any other
+					// park: the worker it released, and the step the retry that
+					// follows resumes (spec §3.3). The step is derived from the
+					// completed effect, because a failed turn resumes that turn and
+					// never the step it would have handed on to.
+					attested := known
+					derive := factoryCopy(*dst)
+					derive.Decision = nil
+					derive.State = "needs_input"
+					last.Worker = &attested
+					last.ResumeTo = factoryResumeTo(derive, now)
+					// Parked, so the reconcile pass stops asking after a runtime the
+					// attestation has already accounted for and the lane the worker
+					// held is released to the factory.
+					for n := range dst.Workers {
+						if dst.Workers[n].AgentID == known.AgentID {
+							dst.Workers[n].Parked = true
+						}
+					}
+					dst.History = append(dst.History, FactoryEvent{At: now, Kind: "operator_attestation", EffectID: e.ID, Message: "previous worker " + known.AgentID + " stopped: " + reason})
+					factoryDecision(dst, "worker_failed", "Previous worker stopped; retry requires additional allowance", now)
 					return nil
 				})
 			}

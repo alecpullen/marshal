@@ -549,6 +549,9 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// completes, closes or stops corrects the entry that began it
 	// (backlog_reconcile.go).
 	c.SetItemObserver(f.observeFactoryItem)
+	// A worker parked on a request only a person answers is a wait on the
+	// person, which the queue reads from the fleet (factory_worker_ask.go).
+	c.SetWorkerAsk(f.factoryWorkerAsk)
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.
@@ -658,6 +661,12 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		f.git = g
 	}
 	f.netlog = NewNetLog(stateDir)
+	// The records and sockets of agents that died with the process image that
+	// ran them are removed once, here: a key this image never opens would
+	// otherwise keep its record for good, and spec R1 promises the sweep
+	// (fast restart, R1). An agent that is still running keeps its record,
+	// because the new image reattaches to it when it opens that key.
+	sweepAgentRecords(stateDir)
 	f.blockedSeen = make(map[string]time.Time)
 	f.blockedPending = make(map[string]networkBlockDelta)
 	f.spawnClaimLocks = make(map[string]*sync.Mutex)
@@ -1305,7 +1314,7 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 		restarted := child.OnRestart
 		child.OnRestart = func() {
 			drain.bind(owner, "agent "+a.ID, child.Generation())
-			drain.install(context.Background(), owner, child)
+			drain.install(context.Background(), owner, child, reg)
 			if restarted != nil {
 				restarted()
 			}
@@ -1316,7 +1325,7 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 		f.checkAgentVersion(ctx, rt)
 		// The gate is installed before the runtime is published, so nothing can
 		// submit work to this owner before the coordinator knows about it.
-		drain.install(ctx, owner, child)
+		drain.install(ctx, owner, child, reg)
 	}
 
 	f.mu.Lock()
@@ -1471,17 +1480,28 @@ func (f *Fleet) LogForSession(id string) (*EventLog, error) {
 	}
 	return rs.Log, nil
 }
-func (f *Fleet) ResolvePermission(id string, d Decision) error {
+
+// requestRegistries is every registry an answer can land on, each once: the
+// agents' runtimes and the project children's. A fleet agent that runs on its
+// project's child shares that child's registry, and counting it twice would
+// make one request look like two.
+func (f *Fleet) requestRegistries() []*Registry {
 	f.mu.Lock()
 	rts := make([]*agentRuntime, 0, len(f.runtimes))
 	for _, rt := range f.runtimes {
 		rts = append(rts, rt)
 	}
 	f.mu.Unlock()
-	for _, rt := range rts {
-		if err := rt.reg.ResolvePermission(id, d); !errors.Is(err, ErrGone) {
-			return err
+	seen := make(map[*Registry]bool)
+	var out []*Registry
+	add := func(reg *Registry) {
+		if reg != nil && !seen[reg] {
+			seen[reg] = true
+			out = append(out, reg)
 		}
+	}
+	for _, rt := range rts {
+		add(rt.reg)
 	}
 	// A terminal's session lives on its project's child, not on an agent's
 	// runtime, and the Studio answers it through the same route (P7 D2).
@@ -1489,42 +1509,39 @@ func (f *Fleet) ResolvePermission(id string, d Decision) error {
 		pc.mu.Lock()
 		reg := pc.reg
 		pc.mu.Unlock()
-		if reg == nil {
-			continue
-		}
-		if err := reg.ResolvePermission(id, d); !errors.Is(err, ErrGone) {
-			return err
-		}
+		add(reg)
 	}
-	return ErrGone
+	return out
 }
 
-func (f *Fleet) ResolveQuestion(id string, a Answers) error {
-	f.mu.Lock()
-	rts := make([]*agentRuntime, 0, len(f.runtimes))
-	for _, rt := range f.runtimes {
-		rts = append(rts, rt)
+// ResolvePermission answers the approval that sessionID's agent parked under
+// id. The id alone is not unique across agents, so an empty sessionID (an old
+// client) resolves only when exactly one parked approval anywhere has the id;
+// several answer ErrSessionRequired rather than a guess.
+func (f *Fleet) ResolvePermission(sessionID, id string, d Decision) error {
+	var matches []parkedMatch
+	for _, reg := range f.requestRegistries() {
+		matches = append(matches, reg.permissionMatches(sessionID, id)...)
 	}
-	f.mu.Unlock()
-	for _, rt := range rts {
-		if err := rt.reg.ResolveQuestion(id, a); !errors.Is(err, ErrGone) {
-			return err
-		}
+	m, err := pickMatch("permission", id, matches)
+	if err != nil {
+		return err
 	}
-	// The same rule as ResolvePermission: a client session's ask is parked on
-	// its project child's registry.
-	for _, pc := range f.projectChildSnapshot() {
-		pc.mu.Lock()
-		reg := pc.reg
-		pc.mu.Unlock()
-		if reg == nil {
-			continue
-		}
-		if err := reg.ResolveQuestion(id, a); !errors.Is(err, ErrGone) {
-			return err
-		}
+	return m.reg.resolvePermissionKey(m.key, d)
+}
+
+// ResolveQuestion answers a parked question the way ResolvePermission answers
+// an approval.
+func (f *Fleet) ResolveQuestion(sessionID, id string, a Answers) error {
+	var matches []parkedMatch
+	for _, reg := range f.requestRegistries() {
+		matches = append(matches, reg.questionMatches(sessionID, id)...)
 	}
-	return ErrGone
+	m, err := pickMatch("question", id, matches)
+	if err != nil {
+		return err
+	}
+	return m.reg.resolveQuestionKey(m.key, a)
 }
 
 func (f *Fleet) RegistryForSession(id string) (*Registry, error) {
@@ -2030,10 +2047,20 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		}()
 		if run := wsRes.Doc.Setup.Run; run != "" {
 			rtPath, _, _ := f.runtimeInfo()
-			cfg, err := f.containerConfigFor(a, rtPath, rtName)
+			// The setup container reaches the network under the workspace's own
+			// policy, through the same proxy wiring the agent will get: a setup
+			// script that installs packages must not be the one unrestricted
+			// step in an otherwise restricted workspace.
+			setupWiring, setupCleanup, _, werr := f.egressSetupWiring(ctx, a)
+			if werr != nil {
+				cleanTree()
+				return "", werr
+			}
+			cfg, err := f.containerConfigWith(a, rtPath, rtName, setupWiring)
 			if err == nil {
 				err = f.runWorkspaceSetup(ctx, cfg, run)
 			}
+			setupCleanup()
 			if err != nil {
 				cleanTree()
 				return "", err
@@ -2246,6 +2273,10 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		agent.Mode, agent.Auto = out.Mode, out.Auto
 	}
 	if err := f.ws.PutAgent(agent); err != nil {
+		// The runtime, the concurrency slot and the workspace this spawn took
+		// belong to a record that was never written, so nothing else would ever
+		// release them: the agent would run on with no one to answer to.
+		f.stopAgent(a.ID)
 		return a.ID, fmt.Errorf("agent created but recording it failed: %w", err)
 	}
 	f.auditf(AuditEvent{Event: AuditSpawn, OwnerID: a.OwnerID, AgentID: a.ID, Origin: origin})
@@ -2393,15 +2424,22 @@ func (f *Fleet) Discard(ctx context.Context, id string) error {
 func (f *Fleet) ProjectStatus() []ProjectStatus {
 	roots := f.ws.Projects()
 	f.mu.Lock()
-	runtimeErrors := make(map[string]error)
+	runtimeErrors := make(map[string]error, len(f.runtimes))
 	for _, rt := range f.runtimes {
 		if rt.spawnErr != nil {
 			runtimeErrors[rt.root] = rt.spawnErr
 		}
 	}
+	// A worktree reconciliation can replace these lists while a Studio read is
+	// building its response. Copy the map and each slice under the same lock as
+	// the runtime errors, then read only the copy after unlocking.
+	orphans := make(map[string][]string, len(f.orphans))
+	for root, list := range f.orphans {
+		orphans[root] = append([]string(nil), list...)
+	}
 	f.mu.Unlock()
 	seen := make(map[string]bool)
-	out := make([]ProjectStatus, 0, len(roots)+len(f.runtimes))
+	out := make([]ProjectStatus, 0, len(roots)+len(runtimeErrors))
 	add := func(root string) {
 		// A root that is not a git checkout is not a project Marshal can run,
 		// so it is never offered — the composer must not list a target every
@@ -2414,7 +2452,7 @@ func (f *Fleet) ProjectStatus() []ProjectStatus {
 		seen[root] = true
 		st := ProjectStatus{
 			Root: root, Available: true, Trust: contract.TrustState(projectTrust(root)),
-			Isolation: isolationSupport(root), OrphanWorktrees: f.orphans[root],
+			Isolation: isolationSupport(root), OrphanWorktrees: orphans[root],
 		}
 		if spawnErr := runtimeErrors[root]; spawnErr != nil {
 			st.Available = false
@@ -3472,6 +3510,7 @@ type drainMember struct {
 	reportDetail string
 	running      int
 	waiting      int
+	needsPerson  int
 	work         *contract.WorkRef
 	// terminals is every terminal the fleet holds open on this owner. A
 	// terminal is work outside the child's own session membership, so it is
@@ -3665,7 +3704,7 @@ func (d *fleetDrain) bind(owner, name string, epoch uint64) {
 	o := d.memberLocked(owner, name)
 	o.process = drainProcess(d.bootID, epoch)
 	o.gone, o.unsupported = false, false
-	o.running, o.waiting, o.work = 0, 0, nil
+	o.running, o.waiting, o.needsPerson, o.work = 0, 0, 0, nil
 	o.gate, o.reportGate = drainGateInstalling, drainGateInstalling
 	o.detail = "the owner's process has started and has not installed its gate"
 	o.reportDetail = o.detail
@@ -3941,7 +3980,7 @@ func (d *fleetDrain) exit(owner string) {
 	o.gone = true
 	o.gate, o.reportGate = drainGateExited, drainGateExited
 	o.detail, o.reportDetail = "", ""
-	o.running, o.waiting = 0, 0
+	o.running, o.waiting, o.needsPerson = 0, 0, 0
 	o.terminals = map[string]struct{}{}
 	d.ackLocked(owner, o)
 }
@@ -3969,7 +4008,7 @@ func (d *fleetDrain) exitIf(owner string, generation uint64) {
 	o.gone = true
 	o.gate, o.reportGate = drainGateExited, drainGateExited
 	o.detail, o.reportDetail = "", ""
-	o.running, o.waiting = 0, 0
+	o.running, o.waiting, o.needsPerson = 0, 0, 0
 	o.terminals = map[string]struct{}{}
 	d.ackLocked(owner, o)
 }
@@ -4006,7 +4045,13 @@ func (d *fleetDrain) generationOf(owner string) uint64 {
 // waiting to reopen, and the daemon would admit work its children refuse. The one
 // exception is a fleet that has already decided to restart — `closing` — where
 // admission stays shut through teardown whatever phase the record settled at.
-func (d *fleetDrain) install(ctx context.Context, owner string, child *Child) {
+//
+// reg is the owner's registry, the one its sessions park approvals and
+// questions on: the report counts work parked there as waiting on a person. It
+// is handed in rather than looked up because every caller already holds it, and
+// some hold the owner's own lock while they install (a project child's
+// handshake runs under pc.mu), so a lookup through the fleet would deadlock.
+func (d *fleetDrain) install(ctx context.Context, owner string, child *Child, reg *Registry) {
 	if d == nil || owner == "" || child == nil {
 		return
 	}
@@ -4041,7 +4086,7 @@ func (d *fleetDrain) install(ctx context.Context, owner string, child *Child) {
 		d.mu.Unlock()
 		return
 	}
-	d.record(owner, raw)
+	d.record(owner, raw, reg)
 }
 
 // reopen asks an owner's process to withdraw the operation the daemon this one
@@ -4086,7 +4131,7 @@ func (d *fleetDrain) reopen(ctx context.Context, owner string, child *Child) {
 // record stores one owner's answer about its gate. The counts it reports are
 // display only: what the coordinator decides on is the gate, and the fleet adds
 // its own holds to it.
-func (d *fleetDrain) record(owner string, raw json.RawMessage) {
+func (d *fleetDrain) record(owner string, raw json.RawMessage, reg *Registry) {
 	if d == nil || owner == "" {
 		return
 	}
@@ -4104,6 +4149,12 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage) {
 	}
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return
+	}
+	// The parked requests are read before d.mu, from the owner's registry, which
+	// takes only its own locks. A nil registry reports none.
+	var parked []contract.PendingRequest
+	if reg != nil {
+		parked = reg.ParkedRequests()
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -4127,6 +4178,24 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage) {
 	o.reportDetail = st.Detail
 	if o.reportDetail == "" && len(st.Blockers) > 0 {
 		o.reportDetail = strings.Join(st.Blockers, "; ")
+	}
+	// An operation whose session is parked on an approval or a question is not
+	// running: it makes no progress until a person answers, so it is counted
+	// as waiting and named, or a drain that waits on a person reads as work
+	// still in flight and nobody looks.
+	members := make([]drainMemberSession, 0, len(st.Members))
+	for _, m := range st.Members {
+		members = append(members, drainMemberSession{Kind: m.Kind, SessionID: m.SessionID})
+	}
+	if n, detail, work := drainWaitingOnPerson(members, parked, d.inst); n > 0 {
+		o.running, o.waiting, o.needsPerson = o.running-n, n, n
+		if o.running > 0 {
+			detail += fmt.Sprintf("; %d still running", o.running)
+		}
+		o.reportDetail = detail
+		o.work = work
+	} else {
+		o.needsPerson, o.work = 0, nil
 	}
 	o.gate, o.detail = o.reportGate, o.reportDetail
 	if len(o.terminals) > 0 {
@@ -4311,15 +4380,16 @@ func (d *fleetDrain) ackLocked(owner string, o *drainMember) {
 		gate = drainGateInstalling
 	}
 	_, _ = d.c.AcknowledgeOwner(d.inst, drainOwnerAck{
-		DrainID:    st.OperationID,
-		Owner:      owner,
-		Generation: o.generation,
-		Process:    o.process,
-		Gate:       gate,
-		Running:    o.running,
-		Waiting:    waiting,
-		Detail:     o.detail,
-		Work:       o.work,
+		DrainID:     st.OperationID,
+		Owner:       owner,
+		Generation:  o.generation,
+		Process:     o.process,
+		Gate:        gate,
+		Running:     o.running,
+		Waiting:     waiting,
+		NeedsPerson: o.needsPerson,
+		Detail:      o.detail,
+		Work:        o.work,
 	})
 }
 
@@ -4332,32 +4402,39 @@ func (d *fleetDrain) ackLocked(owner string, o *drainMember) {
 // recycling, disconnected or gone, which the coordinator reads as a blocker
 // until it is reconciled or proven gone.
 func (f *Fleet) drainChildFor(owner string) *Child {
+	child, _ := f.drainOwnerFor(owner)
+	return child
+}
+
+// drainOwnerFor is drainChildFor with the owner's registry beside its child,
+// read under the same locks, for an install that counts parked requests.
+func (f *Fleet) drainOwnerFor(owner string) (*Child, *Registry) {
 	if id, ok := strings.CutPrefix(owner, drainOwnerAgentPrefix); ok {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if rt := f.runtimes[id]; rt != nil && rt.child != nil && !rt.child.ended() {
-			return rt.child
+			return rt.child, rt.reg
 		}
-		return nil
+		return nil, nil
 	}
 	root, ok := strings.CutPrefix(owner, drainOwnerProjectPrefix)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	f.projMu.Lock()
 	pc := f.projects[root]
 	f.projMu.Unlock()
 	if pc == nil {
-		return nil
+		return nil, nil
 	}
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 	// A child whose supervisor has finished is a process that is not coming
 	// back: asking it can only fail, and a failure is not an answer.
-	if pc.child != nil && pc.child.ended() {
-		return nil
+	if pc.child == nil || pc.child.ended() {
+		return nil, nil
 	}
-	return pc.child
+	return pc.child, pc.reg
 }
 
 // InstallDrainGates asks every live owner's process to enter the operation that
@@ -4375,8 +4452,8 @@ func (f *Fleet) InstallDrainGates(ctx context.Context) []string {
 	}
 	var asked []string
 	for _, owner := range d.ownerIDs() {
-		if child := f.drainChildFor(owner); child != nil {
-			d.install(ctx, owner, child)
+		if child, reg := f.drainOwnerFor(owner); child != nil {
+			d.install(ctx, owner, child, reg)
 		} else {
 			f.drainOwnerUnreachable(owner)
 		}

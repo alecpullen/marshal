@@ -34,6 +34,12 @@ import (
 // can hit reliably.
 const activationHoldEnv = "WEBBRIDGE_TEST_ACTIVATION_HOLD"
 
+// activationServingTimeout is how long a generation started as a real
+// subprocess is given to answer on its socket. It is deliberately far longer
+// than a bind takes on an idle machine: the number that matters is the slowest
+// start a loaded CI runner produces, not the typical one.
+const activationServingTimeout = 30 * time.Second
+
 // init installs the hold seam in the copy a subtest starts. The variable is set
 // only for that copy, so this process's own tests are unaffected.
 func init() {
@@ -537,6 +543,10 @@ type activationInstance struct {
 	store     *drainstate.Store
 	pair      drainstate.Target
 	gen       *generation
+	// stopped is the log of the generation stop() ended. stop() detaches the
+	// generation so nothing watches it afterwards, and a failure between that
+	// stop and the next start must still be able to say what it wrote.
+	stopped string
 }
 
 // generation is one webbridge subprocess the fixture started: the process, the
@@ -765,19 +775,13 @@ func (inst *activationInstance) start(bin string, args []string, env map[string]
 	}()
 }
 
-// servingDeadline bounds how long the fixture waits for a generation to answer
-// its socket.
-//
-// It is longer than the daemon's own socketReadyTimeout (10s, main.go), which
-// is the bound a start gives its own listener: a candidate that is slow to bind
-// is still waited for, and only a candidate that is not coming at all expires.
-// The five seconds every other readiness wait in this package uses is shorter
-// than the product's own allowance, and on a loaded CI runner this start has
-// been seen to pass it while going on to serve.
-const servingDeadline = 20 * time.Second
-
 // awaitServing waits until the instance's socket answers, which is the readiness
 // evidence an activation is committed on.
+//
+// The wait is activationServingTimeout, which is longer than the daemon's own
+// socketReadyTimeout (10s, main.go) — the bound a start gives its own listener.
+// A candidate that is slow to bind is still waited for; only one that is not
+// coming at all expires.
 //
 // A generation that ends before it answers is reported at once, with its own
 // log and exit status. Waiting out the deadline for a process that is already
@@ -795,7 +799,7 @@ func (inst *activationInstance) awaitServing() bridge.DaemonInfo {
 // serveWithin is awaitServing's wait, reporting why it stopped waiting instead
 // of failing the test, so the reporting itself can be pinned by a test.
 func (inst *activationInstance) serveWithin() (bridge.DaemonInfo, error) {
-	deadline := time.Now().Add(servingDeadline)
+	deadline := time.Now().Add(activationServingTimeout)
 	var last error
 	for {
 		info, err := tryDaemon(inst.client(), "daemon")
@@ -807,17 +811,19 @@ func (inst *activationInstance) serveWithin() (bridge.DaemonInfo, error) {
 			return bridge.DaemonInfo{}, fmt.Errorf("the generation ended (%v) before it answered: %w\n%s", gen.err, last, inst.output())
 		}
 		if time.Now().After(deadline) {
-			return bridge.DaemonInfo{}, fmt.Errorf("the generation did not answer within %s: %w\n%s", servingDeadline, last, inst.output())
+			return bridge.DaemonInfo{}, fmt.Errorf("the generation did not answer within %s: %w\n%s", activationServingTimeout, last, inst.output())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// output is what the running generation has written so far. A generation that
-// has ended keeps its log, so a failure after it exited still reports it.
+// output is what the generation has written: the running one, or the one
+// stop() ended if none is running. A generation that has ended keeps its log,
+// so a failure after it exited — by itself, like die(), or on a stop() — still
+// reports what it said.
 func (inst *activationInstance) output() string {
 	if inst.gen == nil {
-		return ""
+		return inst.stopped
 	}
 	return inst.gen.logs.String()
 }
@@ -879,7 +885,8 @@ func (inst *activationInstance) die() {
 }
 
 // stop asks the running generation to shut down, as a service manager that
-// restarts it does.
+// restarts it does. What it wrote is kept for output(), so a failure between
+// this stop and the next start is as diagnosable as one after die().
 func (inst *activationInstance) stop() {
 	t := inst.t
 	t.Helper()
@@ -896,6 +903,7 @@ func (inst *activationInstance) stop() {
 		<-gen.done
 		t.Fatalf("the generation did not stop within 30s:\n%s", gen.logs.String())
 	}
+	inst.stopped = gen.logs.String()
 }
 
 // client dials the instance's socket.

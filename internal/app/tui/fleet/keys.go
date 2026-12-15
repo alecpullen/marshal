@@ -15,6 +15,16 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "ctrl+c" {
 		return m, m.quit()
 	}
+	// The help overlay covers the screen, so it takes every key while it is
+	// open: ?, esc and q close it, and nothing it hides — a modal, an approval,
+	// a cursor move — acts behind it.
+	if m.help {
+		switch msg.String() {
+		case "?", "esc", "q":
+			m.help = false
+		}
+		return m, nil
+	}
 	if m.filtering {
 		if msg.Code == tea.KeyTab {
 			// Tab leaves the filter, keeping its text, and moves the focus
@@ -108,6 +118,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// The filter is the Agents panel's, so it starts there.
 		m.focus = focusAgents
 		m.filtering = true
+	case "r":
+		// The Diff tab's reads are retried by hand: a read that failed clears
+		// what it asked for, and this issues it again. Retrying on every state
+		// tick would hammer a bridge that is failing.
+		if m.focus == focusRight && m.tab == diffTab {
+			m.diff.agent = ""
+			m.diff.path = ""
+		}
 	case "?":
 		m.help = !m.help
 	}
@@ -234,7 +252,7 @@ func (m *Model) moveAgents(delta int) {
 // answer it after the cursor moves on.
 func (m *Model) closeStaleAnswer() {
 	if m.answer != "" && m.answer != m.selected {
-		m.answer = ""
+		m.closeAnswer()
 	}
 }
 

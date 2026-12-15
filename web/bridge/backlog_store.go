@@ -76,10 +76,14 @@ const (
 	backlogDeleted = "deleted"
 )
 
-// Entry sources (spec §6.1): the person, or an MCP client by its id.
+// Entry sources (spec §6.1): the person, an MCP client by its id, or the
+// bridge filing a review finding it will not act on.
 const (
 	backlogSourcePerson = "person"
 	backlogSourceClient = "client"
+	// backlogSourceFactory is the bridge filing a review finding it will not
+	// act on (docs/factory-backlog/design.md).
+	backlogSourceFactory = "factory"
 )
 
 // The link kinds an entry may carry (spec §6.1). A url's reference must be
@@ -237,12 +241,13 @@ func backlogCheckLink(link BacklogLink) error {
 	return nil
 }
 
-// backlogCheckSource holds one entry's source to the two kinds of caller spec
-// §6.1 allows. A client source without its id cannot be attributed, so it is
-// refused rather than stored anonymously.
+// backlogCheckSource holds one entry's source to the kinds of caller spec §6.1
+// allows: the person, an MCP client, or the bridge filing a review finding. A
+// client source without its id cannot be attributed, so it is refused rather
+// than stored anonymously.
 func backlogCheckSource(source BacklogSource) error {
 	switch source.Kind {
-	case backlogSourcePerson:
+	case backlogSourcePerson, backlogSourceFactory:
 		return nil
 	case backlogSourceClient:
 		if strings.TrimSpace(source.ClientID) == "" {
@@ -250,7 +255,7 @@ func backlogCheckSource(source BacklogSource) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("backlog source kind %q is not one of person, client", source.Kind)
+		return fmt.Errorf("backlog source kind %q is not one of person, client, factory", source.Kind)
 	}
 }
 
@@ -483,8 +488,8 @@ func (s *BacklogStore) apply(p backlogPayload) error {
 	return nil
 }
 
-// Close is idempotent. It releases the journal and removes the ownership lock
-// only if it is still the one this store created.
+// Close is idempotent. It releases the journal and releases the ownership lock
+// through the platform helper.
 func (s *BacklogStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -497,14 +502,9 @@ func (s *BacklogStore) Close() error {
 		e = s.file.Close()
 	}
 	if s.lock != nil {
-		a, ae := s.lock.Stat()
-		b, be := os.Stat(s.lockPath)
-		if ae == nil && be == nil && os.SameFile(a, b) {
-			if x := os.Remove(s.lockPath); e == nil {
-				e = x
-			}
-		}
-		if x := s.lock.Close(); e == nil {
+		// On Unix the kernel's flock is the ownership and the lock file stays
+		// in place: unlinking it is the race this store's lock exists to avoid.
+		if x := releaseWorkingDraftLock(s.lock, s.lockPath); e == nil {
 			e = x
 		}
 	}

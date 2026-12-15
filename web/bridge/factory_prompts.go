@@ -1041,37 +1041,50 @@ func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) stri
 // as well: one body, so the prompt and the derivation never disagree about
 // whether this turn carries an answer.
 func factoryAnsweredQuestionAt(item FactoryItem, at int) string {
+	asker, ok := factoryQuestionAt(item, at)
+	if !ok {
+		return ""
+	}
+	for h := len(item.History) - 1; h >= 0; h-- {
+		ev := item.History[h]
+		if ev.EffectID != asker.ID {
+			continue
+		}
+		// A person's answer and the factory's own are both answers to this
+		// question, and the step the answer unblocks is shown either one;
+		// only the words differ, because they say who decided (factory
+		// reliability finding 9).
+		if ev.Kind == factoryAnswerKind {
+			// The choices come from the report that asked, never from the
+			// item's decision: the answer command clears i.Decision, so by
+			// the time this section is built the decision is already gone
+			// (design C5).
+			return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, false)
+		}
+		if ev.Kind == factoryAnswerPolicyKind {
+			return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, true)
+		}
+	}
+	return ""
+}
+
+// factoryQuestionAt is the implement or review effect whose question the turn at
+// position at carries: the newest one before it, when its report asked for
+// input. It is the question itself, whether or not it has been answered yet —
+// the derivation needs it either way, because a question is why the round after
+// it exists while the answer is what the prompt names.
+func factoryQuestionAt(item FactoryItem, at int) (*FactoryEffect, bool) {
 	for n := at - 1; n >= 0; n-- {
 		asker := item.Effects[n]
 		if asker.Kind != "implement" && asker.Kind != "review" {
 			continue
 		}
 		if asker.Outcome == nil || asker.Outcome.Report == nil || asker.Outcome.Report.Outcome != "needs_input" {
-			return ""
+			return nil, false
 		}
-		for h := len(item.History) - 1; h >= 0; h-- {
-			ev := item.History[h]
-			if ev.EffectID != asker.ID {
-				continue
-			}
-			// A person's answer and the factory's own are both answers to this
-			// question, and the step the answer unblocks is shown either one;
-			// only the words differ, because they say who decided (factory
-			// reliability finding 9).
-			if ev.Kind == factoryAnswerKind {
-				// The choices come from the report that asked, never from the
-				// item's decision: the answer command clears i.Decision, so by
-				// the time this section is built the decision is already gone
-				// (design C5).
-				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, false)
-			}
-			if ev.Kind == factoryAnswerPolicyKind {
-				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message, true)
-			}
-		}
-		return ""
+		return &item.Effects[n], true
 	}
-	return ""
+	return nil, false
 }
 
 // factoryEffectAt is the position of the effect named id in the journal, or the
@@ -1269,8 +1282,11 @@ type factoryRoundCauses struct {
 	// Checks are the previous round's failed checks, and Findings its review.
 	Checks   []FactoryCheck
 	Findings *FactoryReport
-	// Question is the answered question this turn carries, in the words the
-	// worker reads it.
+	// Question is the question this turn carries: the worker's own words from
+	// the report that asked for input. The prompt names it through the answered
+	// question section, which shows the answer once there is one; the round
+	// exists because the worker asked, so the question alone is a cause while
+	// the item waits for the person.
 	Question string
 	// Interrupted is why the previous turn ended with no report: a restart, a
 	// recovery or a confirmed-stopped worker settled it.
@@ -1298,6 +1314,12 @@ func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
 		return c
 	}
 	c.Question = factoryAnsweredQuestionAt(i, at)
+	if asker, ok := factoryQuestionAt(i, at); ok && c.Question == "" {
+		// The answer is not journalled yet — a park derives the step it resumes
+		// into before the person answers — so the question itself is what says
+		// the round has a cause.
+		c.Question = asker.Outcome.Report.Question
+	}
 	if target, ok := factoryConflictRepairTarget(i); ok {
 		c.Conflict = target
 	}
@@ -1327,10 +1349,11 @@ func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
 
 // factoryInterruptedRound is why the round before this one ended with no report,
 // and whether it did: a turn a restart, a recovery or a confirmed-stopped worker
-// settled published nothing, so the round it opened stands with no head, no
-// review and nothing the next turn could be told except that it was interrupted.
+// settled — or one whose process died mid-turn — published nothing and reported
+// nothing, so the next turn is told the round's own work is what it continues
+// rather than being handed a failure it cannot see.
 func factoryInterruptedRound(i FactoryItem, prev FactoryRound) (string, bool) {
-	if prev.HeadSHA != "" || prev.Implementation != nil || prev.ImplementEffectID == "" {
+	if prev.Implementation != nil || prev.ImplementEffectID == "" {
 		return "", false
 	}
 	for _, e := range i.Effects {

@@ -1771,6 +1771,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else if factoryNoProgressRepair(i) {
 				factoryDecision(&i, "no_progress", "repair did not change the tracked tree", now)
 				return i, nil, nil
+			} else if factoryRoundRepairsNothing(i, round) {
+				// The round exists only because someone granted it: the journal
+				// owes no conflict, finding, failed check, answer, interruption
+				// or hand-back it would answer. Sending an implementer to change
+				// nothing is the loop that spends rounds on no work, so the
+				// person is told instead and offered the item's checks again
+				// (design D4).
+				factoryDecision(&i, "nothing_to_repair", factoryNothingToRepairReason(round), now)
+				return i, nil, nil
 			}
 		}
 		if kind == "implement" && !prePushRepair {
@@ -1968,6 +1977,36 @@ func factoryRoundCalledForRepair(i FactoryItem, r FactoryRound) bool {
 		return true
 	}
 	return factoryRoundCIState(i, r) == "failed"
+}
+
+// factoryRoundRepairsNothing reports whether the repair round the pass would
+// open has no cause it can state (design D4): the journal owes it no conflict,
+// finding, failed check, answered question, interruption or hand-back, so an
+// implementer sent into it would change nothing and the rounds that follow spend
+// the allowance on no work.
+//
+// Three kinds of round are never "nothing to repair". The first round of an
+// approval is the work itself rather than a repair of anything. A round a person
+// started in a new delivery pull request is theirs, and its prompt carries what
+// they asked for. A round that follows a new approval revision is fresh work
+// under it — the previous round ran under a superseded revision, which is what
+// says so — and not a repair of that round.
+func factoryRoundRepairsNothing(i FactoryItem, round int) bool {
+	if round <= 1 || factoryDeliveryRoundAwaited(i) {
+		return false
+	}
+	prev, ok := factoryRoundBefore(i, round)
+	if !ok || !factoryRevisionCurrent(i, prev.ApprovalRevision) {
+		return false
+	}
+	return !factoryRoundCausesOf(i, round, len(i.Effects)).any()
+}
+
+// factoryNothingToRepairReason says, in words for the person, that the round has
+// nothing to repair and what they can do instead: check the item again, which
+// re-reads its pull request and checks, or stop it.
+func factoryNothingToRepairReason(round int) string {
+	return fmt.Sprintf("round %d has nothing to repair: the journal records no conflict, finding, failed check, answered question, interrupted turn or hand-back for it to answer, so an implementer would change nothing; check the item again to re-read its pull request and checks, or stop it", round)
 }
 
 // factoryNoProgressRepair reports whether the newest round failed to make

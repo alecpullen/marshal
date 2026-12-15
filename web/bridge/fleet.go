@@ -215,6 +215,12 @@ type Fleet struct {
 	// worktree prep). Nil when git was not found at startup; local-path
 	// spawns still work, git-sourced spawns fail with a clear error.
 	git *gitRunner
+	// unpushedMu guards unpushed, the commit count each worker checkout was
+	// last counted at. A status read is made for every item on every poll and
+	// the count is a git walk, so it is kept keyed on the two heads it was
+	// taken between (fast statuses spec D3).
+	unpushedMu sync.Mutex
+	unpushed   map[string]factoryUnpushed
 	// creds resolves credential references for registered repos.
 	creds *CredentialStore
 	// secrets holds secret values. Never nil after NewFleet: the

@@ -873,30 +873,17 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 			if !found {
 				return "", fmt.Errorf("factory: missing previous round evidence")
 			}
-			if prev.Implementation != nil && prev.Implementation.Outcome == "partial" {
+			causes := factoryRoundCausesOf(item, effect.Round, factoryEffectAt(item, effect.ID))
+			if causes.HandBack != nil {
 				// Nothing was rejected: the earlier round handed its work back
 				// on purpose, so this turn continues it from what it left
-				// rather than diagnosing evidence of a failure.
+				// rather than diagnosing evidence of a failure. Anything else
+				// the round also owes is still named beside it (design D4).
 				b.WriteString(factoryContinuationSection(prev))
+				b.WriteString(factoryRoundCausesSection(item, causes))
 			} else {
 				fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
-				if target, ok := factoryConflictRepairTarget(item); ok {
-					branch := factoryTargetBranch(item)
-					fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
-				}
-				if _, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
-					fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
-				}
-				if prev.CI != nil {
-					for _, check := range prev.CI.Checks {
-						if check.Conclusion == "failure" || check.Conclusion == "error" {
-							fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
-						}
-					}
-				}
-				if prev.Review != nil {
-					b.WriteString(factoryRepairFindingsSection(prev.Review))
-				}
+				b.WriteString(factoryRoundCausesSection(item, causes))
 				b.WriteString(factoryUnintegratedSection(unintegrated))
 				b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 			}
@@ -1046,6 +1033,14 @@ func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) stri
 			break
 		}
 	}
+	return factoryAnsweredQuestionAt(item, at)
+}
+
+// factoryAnsweredQuestionAt is factoryAnsweredQuestionSection for the effect at
+// position at in the journal, which is what the round's causes are derived from
+// as well: one body, so the prompt and the derivation never disagree about
+// whether this turn carries an answer.
+func factoryAnsweredQuestionAt(item FactoryItem, at int) string {
 	for n := at - 1; n >= 0; n-- {
 		asker := item.Effects[n]
 		if asker.Kind != "implement" && asker.Kind != "review" {
@@ -1077,6 +1072,18 @@ func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) stri
 		return ""
 	}
 	return ""
+}
+
+// factoryEffectAt is the position of the effect named id in the journal, or the
+// position it would take when it is not journalled yet: a prompt can be built
+// for an effect the caller derived and has not appended.
+func factoryEffectAt(i FactoryItem, id string) int {
+	for n := range i.Effects {
+		if i.Effects[n].ID == id {
+			return n
+		}
+	}
+	return len(i.Effects)
 }
 
 // factoryDeliveryBriefSection tells the implementer of the round a new_pr
@@ -1240,22 +1247,136 @@ func factoryReportFieldsPrompt(kind string) string {
 const factoryChoicesPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\n" +
 	"Say plainly when only a person can decide, and why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access you do not have, or it would edit another feature's files. Say nothing of the kind when the question is one you could settle yourself by taking your recommendation: the factory then takes it and you carry on, and the person sees what was chosen.\n"
 
-// factoryRestackConflict reports whether the implement effect is the turn a
-// restack's conflict became, with the base the item stands on, the base its
-// commits are replayed from, and the reason the restack named — which carries
-// the conflicting paths. Such a round follows the restack effect directly
-// (spec §4.3), or follows the attempts of it that failed before publishing
-// anything, with a park and a resume between them.
-func factoryRestackConflict(item FactoryItem, effect FactoryEffect) (oldBase, newBase, reason string, ok bool) {
-	for n := 1; n < len(item.Effects); n++ {
-		if item.Effects[n].ID != effect.ID {
+// factoryRoundCauses is every reason a repair round exists, derived in one place
+// from the journal (design D4). A round may have several causes — a conflict
+// found while a hand-back was in flight, a failed check beside an answered
+// question — and the prompt names each of them rather than the first it finds.
+//
+// The derivation reads the journal only: the conflict from the newest conflict
+// no merge has answered, the previous round's findings and failed checks from
+// that round, the question and its answer from the asker the answer names, the
+// interruption from the turn that ended with no report, and the hand-back from
+// the round that handed work back. Nothing here reads the effect the prompt is
+// for, which is what makes a granted round say what it is for however many parks
+// and resumes stand between it and the reason it was asked for.
+type factoryRoundCauses struct {
+	// Conflict is the target commit an owed delivery-pull-request conflict
+	// merges, or empty when no conflict is owed.
+	Conflict string
+	// Restack is the restack whose rebase git could not apply, when the item is
+	// built on work that moved and its own commits could not be replayed.
+	Restack *FactoryEffect
+	// Checks are the previous round's failed checks, and Findings its review.
+	Checks   []FactoryCheck
+	Findings *FactoryReport
+	// Question is the answered question this turn carries, in the words the
+	// worker reads it.
+	Question string
+	// Interrupted is why the previous turn ended with no report: a restart, a
+	// recovery or a confirmed-stopped worker settled it.
+	Interrupted string
+	// HandBack is the previous round's report when it handed the rest of the
+	// plan back on purpose.
+	HandBack *FactoryReport
+}
+
+// any reports whether the round has a cause it can state at all.
+func (c factoryRoundCauses) any() bool {
+	return c.Conflict != "" || c.Restack != nil || len(c.Checks) > 0 || c.Findings != nil ||
+		c.Question != "" || c.Interrupted != "" || c.HandBack != nil
+}
+
+// factoryRoundCausesOf derives the causes of the round numbered round, for the
+// effect at position at in the journal — the position the implement effect holds,
+// or the one it would take when it has not been journalled yet.
+//
+// A first implementation repairs nothing: it is the work itself, so it has no
+// cause to state and the prompt is the plain one it always was.
+func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
+	var c factoryRoundCauses
+	if round <= 1 {
+		return c
+	}
+	c.Question = factoryAnsweredQuestionAt(i, at)
+	if target, ok := factoryConflictRepairTarget(i); ok {
+		c.Conflict = target
+	}
+	c.Restack = factoryRestackConflict(i, at)
+	prev, ok := factoryRoundBefore(i, round)
+	if !ok {
+		return c
+	}
+	if prev.Implementation != nil && prev.Implementation.Outcome == "partial" {
+		c.HandBack = prev.Implementation
+	}
+	if prev.Review != nil && len(prev.Review.Findings) > 0 {
+		c.Findings = prev.Review
+	}
+	if prev.CI != nil {
+		for _, check := range prev.CI.Checks {
+			if check.Conclusion == "failure" || check.Conclusion == "error" {
+				c.Checks = append(c.Checks, check)
+			}
+		}
+	}
+	if why, ok := factoryInterruptedRound(i, prev); ok {
+		c.Interrupted = why
+	}
+	return c
+}
+
+// factoryInterruptedRound is why the round before this one ended with no report,
+// and whether it did: a turn a restart, a recovery or a confirmed-stopped worker
+// settled published nothing, so the round it opened stands with no head, no
+// review and nothing the next turn could be told except that it was interrupted.
+func factoryInterruptedRound(i FactoryItem, prev FactoryRound) (string, bool) {
+	if prev.HeadSHA != "" || prev.Implementation != nil || prev.ImplementEffectID == "" {
+		return "", false
+	}
+	for _, e := range i.Effects {
+		if e.ID != prev.ImplementEffectID {
 			continue
 		}
-		prev := factoryRestackRepairBefore(item, n)
-		if prev == nil {
-			return "", "", "", false
+		if e.Status != "completed" || e.Outcome == nil || e.Outcome.Report != nil || e.Outcome.Error == "" {
+			return "", false
 		}
-		return prev.ExpectedBase, prev.Outcome.BaseSHA, prev.Outcome.Error, true
+		return e.Outcome.Error, true
 	}
-	return "", "", "", false
+	return "", false
+}
+
+// factoryRoundCausesSection names, in the prompt, each cause the round has. It
+// renders nothing at all when there is none, so a prompt for a reason the
+// factory cannot state is byte for byte the prompt it always was — and the
+// controller raises a decision rather than sending one (design D4).
+func factoryRoundCausesSection(item FactoryItem, c factoryRoundCauses) string {
+	var b strings.Builder
+	if c.Conflict != "" {
+		branch := factoryTargetBranch(item)
+		fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, c.Conflict, branch, branch, c.Conflict)
+	}
+	if c.Restack != nil {
+		newBase, reason := c.Restack.Outcome.BaseSHA, c.Restack.Outcome.Error
+		fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
+	}
+	if c.Interrupted != "" {
+		fmt.Fprintf(&b, "An earlier turn of this round ended without a report: %s. Read what that turn left in the checkout before you change anything, and finish the round from there rather than starting it again.\n", c.Interrupted)
+	}
+	for _, check := range c.Checks {
+		fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
+	}
+	if c.Findings != nil {
+		b.WriteString(factoryRepairFindingsSection(c.Findings))
+	}
+	return b.String()
+}
+
+// factoryRestackConflict is the restack whose rebase git could not apply and
+// whose repair the effect at position at still owes, or nil when there is none.
+// Such a round follows the restack effect directly (spec §4.3), or follows the
+// attempts of it that failed before publishing anything, with a park and a
+// resume between them — the journal is what says the repair is still owed, so
+// nothing about it depends on the step beside the implement.
+func factoryRestackConflict(i FactoryItem, at int) *FactoryEffect {
+	return factoryRestackRepairBefore(i, at)
 }

@@ -266,3 +266,88 @@ func assertRestartRecoveryJournal(t *testing.T, item FactoryItem, effectID, boot
 	}
 	t.Fatalf("no factory recovery entry for effect %s: %+v", effectID, item.History)
 }
+
+// TestFactoryRestartLeavesADelegatedTurnToItsContinuation: a turn that handed
+// back delegated work is settled against the continuation it journalled, on the
+// continuation's own worker — never by attesting the effect's own worker, which
+// would name the wrong one and abandon the continuation. The restart proof
+// declines such an effect, so the delegated reconciliation runs and asks the
+// person exactly as it did before this pass existed.
+func TestFactoryRestartLeavesADelegatedTurnToItsContinuation(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := restartCasualtyItem(t, s, "delegated-casualty", "boot-1", "implement")
+	item, err = s.Update(item.ID, "delegated", item.Version, json.RawMessage(`{"delegated":true}`), func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		last.Delegated = &FactoryDelegatedTurn{
+			WorkerID: "child-worker", SessionID: "child-session", ParentTurnID: "turn-1",
+			ContinuationID: "continuation-1", EffectID: last.ID, ChildIDs: []int64{1},
+			State: factoryDelegatedDispatched,
+		}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &restartCasualtyEffects{store: s, boot: "boot-2", observation: FactoryObservation{AbsentWorkers: []string{"implementer"}}}
+	c := NewFactoryController(s, f, time.Now)
+	c.admitAfterRecovery()
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := got.Effects[len(got.Effects)-1]
+	for _, h := range got.History {
+		if h.Kind == factoryAttestationKind {
+			t.Fatalf("the factory attested a delegated turn's worker: %+v", h)
+		}
+	}
+	if last.Status == "completed" {
+		t.Fatalf("the delegated turn was settled as a restart casualty: %+v", last)
+	}
+	// The delegated reconciliation ran, on the journal's own continuation, and
+	// raised the decision it always raised.
+	if d := last.Delegated; d == nil || d.ContinuationID != "continuation-1" || d.State != factoryDelegatedUncertain {
+		t.Fatalf("the journal's continuation was not reconciled: %+v", last.Delegated)
+	}
+	if got.Decision == nil || got.Decision.Kind != "recovery" {
+		t.Fatalf("a delegated casualty no longer asks the person: %+v", got.Decision)
+	}
+}
+
+// TestFactoryRestartSectionIsOnlyForTheFactorysOwnAttestation: a person's
+// attestation settles a worker they confirmed stopped, in a flow that need
+// never have involved a restart, so the turn that resumes it is told nothing
+// about a daemon restart.
+func TestFactoryRestartSectionIsOnlyForTheFactorysOwnAttestation(t *testing.T) {
+	attested := restartCasualtyPass(t, "operator-attested-prompt", "implement", "boot-2")
+	w := attested.Workers[0]
+	next := attested
+	next.Effects = append([]FactoryEffect(nil), attested.Effects...)
+	// The same shape the factory's attestation leaves, settled by a person
+	// instead: the person decided it, and no restart is known to have happened.
+	last := &next.Effects[len(next.Effects)-1]
+	last.Outcome = &FactoryOutcome{EffectID: last.ID, Confirmed: false,
+		Error: factoryOperatorAttestation + "implementer; the person confirmed it stopped"}
+	next.Effects = append(next.Effects,
+		FactoryEffect{ID: "resume-1", Kind: "resume", Status: "completed", WorkerRole: "implementer", Worker: &w})
+	step := FactoryEffect{ID: "implement-2", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+		Worker: &w, ExpectedBase: "base", ExpectedHead: "head"}
+
+	if agentID, ok := factoryRestartCutOffWorker(next, step); ok {
+		t.Fatalf("a person's attestation was read as a restart's: %q", agentID)
+	}
+	prompt, err := BuildFactoryPrompt(next, step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(prompt, "cut off by a daemon restart") {
+		t.Fatalf("an operator-attested resume is told a restart cut its turn off:\n%s", prompt)
+	}
+}

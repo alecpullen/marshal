@@ -77,6 +77,17 @@ func (c *FactoryController) factoryRestartCasualty(item FactoryItem, e FactoryEf
 	if e.Outcome != nil {
 		return "", false
 	}
+	if e.Delegated != nil {
+		// A turn that handed back delegated work is settled against the
+		// continuation it journalled, never against the observation alone
+		// (reconcileDelegated). The continuation runs on a worker of its own —
+		// Delegated.WorkerID/SessionID, not the effect's own worker — and the
+		// children the turn left may still be running, so recovering it here
+		// would attest the wrong worker and leave the continuation unsettled.
+		// That reconciliation runs after this pass, and raises as it always did
+		// when it cannot prove the continuation's own outcome.
+		return "", false
+	}
 	boot := c.bootID()
 	if boot == "" || e.BootID == "" || e.BootID == boot {
 		// Nothing recorded the boot, or the effect was dispatched by this very

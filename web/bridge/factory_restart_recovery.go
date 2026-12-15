@@ -66,11 +66,6 @@ func (c *FactoryController) reprepareRestartCasualty(item FactoryItem, e Factory
 		if last.ID != e.ID {
 			return ErrFactoryConflict
 		}
-		if d := last.Delegated; d != nil {
-			next := *d
-			next.State = factoryDelegatedPrepared
-			last.Delegated = &next
-		}
 		last.Status = "prepared"
 		last.Outcome = nil
 		if dst.Decision != nil && dst.Decision.Kind == "recovery" {
@@ -109,21 +104,23 @@ func (c *FactoryController) attestRestartCasualty(item FactoryItem, e FactoryEff
 			return ErrFactoryConflict
 		}
 		attested := *worker
-		// The step the resumption continues into, derived while the worker
-		// still counts as live: a parked implementer would make every step
-		// derive its own resume first.
-		derive := factoryCopy(*dst)
-		derive.Decision = nil
-		derive.State = "needs_input"
-		resumeTo := factoryResumeTo(derive, now)
 		last.Status = "completed"
 		last.Worker = &attested
-		last.ResumeTo = resumeTo
 		last.Outcome = &FactoryOutcome{EffectID: e.ID, Confirmed: false,
 			Error: factoryRestartAttestation + attested.AgentID + "; a daemon restart cut its turn off; boot " + boot}
 		// No allowance is spent: the round the restart cut off produced no
 		// result, so it is dropped rather than counted.
 		factoryDropFailedRound(dst)
+		// The step the resumption continues into, derived from the completed
+		// effect exactly as a person's attestation derives it: the round is
+		// already dropped, so the derivation sees the rounds the resume will
+		// actually run with. It is derived before the worker is parked because
+		// a parked implementer would make every step derive its own resume
+		// first.
+		derive := factoryCopy(*dst)
+		derive.Decision = nil
+		derive.State = "needs_input"
+		last.ResumeTo = factoryResumeTo(derive, now)
 		// Parked, so the derivation resumes this worker from its saved session
 		// in the same checkout (the fresh resume a factory attestation starts),
 		// and the lane it held is released to the factory.
@@ -170,7 +167,11 @@ func factoryRestartCutOffWorker(item FactoryItem, effect FactoryEffect) (string,
 		if prev.Kind != "implement" {
 			continue
 		}
-		if _, ok := factoryAttestedEffect(prev); !ok {
+		// Only the factory's own attestation means a restart cut the turn off.
+		// A person's attestation settles a worker they confirmed stopped, in a
+		// flow that may never have involved a restart at all, and that resume
+		// reads as it always did: no restart section.
+		if kind, ok := factoryAttestedEffect(prev); !ok || kind != factoryRestartAttestation {
 			return "", false
 		}
 		if prev.Worker == nil || prev.Worker.AgentID == "" {

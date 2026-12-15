@@ -1383,9 +1383,9 @@ class AuditRecord {
   /// own id (D3). Both are empty on the other two surfaces.
   final String? tool;
   final String? client;
-  /// Kind is the factory command's kind, for a route that runs one, or the
-  /// MCP method a record was made for. It is the command's name and never its
-  /// arguments.
+  /// Kind is the factory command's kind, for a route that runs one: the
+  /// command's name and never its arguments. It is empty on every other
+  /// record — an MCP tool call names its tool in Tool instead.
   final String? kind;
   /// Status is the response's HTTP status. A tool call that answered with a
   /// JSON-RPC error carries the status the transport answered it with, so a

@@ -237,11 +237,11 @@ func (a *AuditLog) AppendRecord(rec AuditRecord) error {
 // opened 0600 and the directory 0700 — the log names who did what, which is not
 // for another account on the machine.
 //
-// The line reaches the kernel before the caller answers its request, but it is
-// not fsynced: one fsync per request is a disk round trip on every mutation,
-// and the record this protects is a fact about a change the request has not
-// yet reported. A daemon that loses the last few records to a power cut loses
-// them from the same instant as the response that was in flight.
+// The line is on the kernel's hands before the caller is told the outcome, and
+// it is not fsynced: one fsync per request is a disk round trip on every
+// mutation, and the record this protects is a fact about a change the request
+// has not yet reported. A daemon that loses the last few records to a power cut
+// loses them from the same instant as the response that was in flight.
 func (a *AuditLog) writeLine(at time.Time, v any) error {
 	line, err := json.Marshal(v)
 	if err != nil {

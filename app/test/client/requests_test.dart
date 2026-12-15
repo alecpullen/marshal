@@ -674,6 +674,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('deleteCredential', () => c.deleteCredential('cred-1'));
   await r.call('models', c.models);
   await r.call('providerTemplates', c.providerTemplates);
+  await r.call('providerUsage', c.providerUsage);
   await r.call(
     'setProviders',
     () => c.setProviders(const ProvidersUpdate(providers: {})),

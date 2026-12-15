@@ -573,13 +573,17 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		return FactoryItemStatus{}, false
 	}
 	next := factoryResumeTo(item, now)
+	priority := queue.priorities()[item.ID]
 	st := FactoryItemStatus{
-		ItemID:           item.ID,
-		Cause:            factoryStopCause(item),
-		Next:             next,
-		NextRound:        factoryNextRound(item, next),
-		RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
-		Actions:          factoryAdmittedActions(item, nil, queue.itemsFunc(), now),
+		ItemID:            item.ID,
+		Cause:             factoryStopCause(item),
+		Next:              next,
+		NextRound:         factoryNextRound(item, next),
+		RetryNeedsRounds:  factoryRetryNeedsRounds(item, next),
+		Actions:           factoryAdmittedActions(item, nil, queue.itemsFunc(), now),
+		Priority:          priority.Own,
+		EffectivePriority: priority.Effective,
+		InheritedFrom:     priority.InheritedFrom,
 	}
 	if continuing, ok := factoryContinuing(item); ok {
 		// The item is working through a hand-back: the status line says how
@@ -633,7 +637,21 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 //
 // An item that waits for a person (a decision) is held by that, not by the
 // deploy, and an item that has ended has no next step.
+//
+// An item whose next worker turn a provider's plan holds back is held by that
+// reading instead: nothing is journalled for it, so its state alone reads as
+// work in progress, and the hold is what says it is waiting for a window to
+// reset (subscription usage design U6, plan 4 decision 2).
 func (f *Fleet) factoryHold(item FactoryItem) *contract.FactoryHold {
+	if held := f.drainHold(item); held != nil {
+		return held
+	}
+	return f.providerHold(item)
+}
+
+// drainHold is the hold a daemon's restart drain puts on the item's next step,
+// or nil when no drain holds admission.
+func (f *Fleet) drainHold(item FactoryItem) *contract.FactoryHold {
 	d := f.drainOwners()
 	if d == nil || !d.busy() || !factoryOwnsState(item.State) || item.State == "stopping" || item.Decision != nil {
 		return nil
@@ -656,5 +674,24 @@ func (f *Fleet) factoryHold(item FactoryItem) *contract.FactoryHold {
 		Reason:  contract.FactoryHoldDaemonUpdate,
 		Step:    step,
 		DrainID: d.c.Status().OperationID,
+	}
+}
+
+// providerHold is the hold a fresh plan reading puts on the item's next worker
+// turn, naming the provider and when the window that is full resets, or nil
+// when no reading holds it (plan 4 decisions 2 and 7).
+func (f *Fleet) providerHold(item FactoryItem) *contract.FactoryHold {
+	if f == nil || f.factory == nil {
+		return nil
+	}
+	hold, ok := f.factory.providerLimitWait(item)
+	if !ok {
+		return nil
+	}
+	return &contract.FactoryHold{
+		Reason:   contract.FactoryHoldProviderLimit,
+		Step:     hold.step,
+		Provider: hold.provider,
+		Until:    hold.until,
 	}
 }

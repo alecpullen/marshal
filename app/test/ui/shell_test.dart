@@ -7,6 +7,7 @@ import 'package:flutter/services.dart'
     show LogicalKeyboardKey, SystemChannels, TextInputAction;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/host.dart'
     show HostKind, HostReach, HostRegistry;
 import 'package:marshal_app/src/model/fleet_store.dart'
@@ -30,6 +31,7 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/plan_usage_model.dart';
 import 'package:marshal_app/src/model/route_translation.dart' show StartPlace;
 import 'package:marshal_app/src/model/overview_model.dart'
     show FleetAudit, FleetUsage, HostReading;
@@ -127,6 +129,25 @@ class _DeadTransport implements Transport {
   @override
   Stream<String> lines(Request request) =>
       throw StateError('the shell test does not open streams');
+}
+
+/// The plan readings as a transport: `GET /api/models/usage` answers with one
+/// provider's week window, inside the plan until [hot] is set and at 94% after.
+class _UsageTransport implements Transport {
+  bool hot = false;
+
+  @override
+  Future<Response> send(Request request) async => Response(
+    status: 200,
+    body:
+        '{"providers":[{"provider":"chatgpt","plan":"plus",'
+        '"windows":[{"label":"week","used":${hot ? 0.94 : 0.4}}],'
+        '"observedAt":"2026-12-13T08:00:00Z","source":"response",'
+        '"ageSeconds":30}]}',
+  );
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
 }
 
 /// Lets the Studio's real round trips run: a pump advances the widget-side
@@ -339,6 +360,7 @@ void main() {
     VoidCallback? onAddProject,
     UnsavedGuard? unsaved,
     HostPlaceBuilder? settingsFor,
+    bool expanded = false,
   }) {
     final opened = <Place>[];
     final nav = shellNavFor(place);
@@ -354,6 +376,7 @@ void main() {
         onNew: onNew,
         onAddProject: onAddProject,
         onLeaveSettings: () {},
+        initiallyExpanded: expanded,
         unsaved: unsaved,
         settingsFor: settingsFor,
         content: (_) => plannedPlace(place, nav),
@@ -619,7 +642,7 @@ void main() {
   testWidgets('in Settings the sidebar lists its sections in order', (
     tester,
   ) async {
-    final (shell, _) = shellAt(const Place(PlaceKind.settings));
+    final (shell, _) = shellAt(const Place(PlaceKind.settings), expanded: true);
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
     );
@@ -666,6 +689,7 @@ void main() {
     final (shell, opened) = shellAt(
       const Place(PlaceKind.settings),
       unsaved: guard,
+      expanded: true,
     );
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
@@ -689,6 +713,7 @@ void main() {
     // section alone: one column of section rows, never two (F2).
     final (shell, _) = shellAt(
       const Place(PlaceKind.settings, section: 'secrets'),
+      expanded: true,
       settingsFor: (host, section, state) => SettingsPlace(
         preferences: GeneralPreferences(),
         index: section,
@@ -754,6 +779,8 @@ void main() {
 
     await tester.tap(find.byTooltip('Settings'));
     await tester.pump();
+    // Entering Settings expands the panel, so the way out is its labelled
+    // first row.
     expect(find.text('Back'), findsOneWidget);
 
     await tester.tap(find.text('Back'));
@@ -762,28 +789,31 @@ void main() {
     expect(find.text('Back'), findsNothing);
     expect(
       tester
-          .widget<Rail>(find.byType(Rail))
+          .widget<NavPanel>(find.byType(NavPanel))
           .items
           .where((item) => item.active)
-          .map((item) => item.tooltip),
+          .map((item) => item.label),
       ['Factory floor'],
     );
 
     // Back returns wherever the person came from, not only where the Studio
     // opened: from Needs you, it goes back to Needs you.
-    await tester.tap(find.byTooltip('Needs you'));
+    // Settings left the panel expanded, so its rows are labelled.
+    Finder row(String label) =>
+        find.descendant(of: find.byType(NavPanel), matching: find.text(label));
+    await tester.tap(row('Needs you'));
     await tester.pump();
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(row('Settings'));
     await tester.pump();
-    await tester.tap(find.text('Back'));
+    await tester.tap(row('Back'));
     await tester.pump();
 
     expect(
       tester
-          .widget<Rail>(find.byType(Rail))
+          .widget<NavPanel>(find.byType(NavPanel))
           .items
           .where((item) => item.active)
-          .map((item) => item.tooltip),
+          .map((item) => item.label),
       ['Needs you'],
     );
   });
@@ -1050,22 +1080,116 @@ void main() {
     expect(find.text('live'), findsOneWidget);
   });
 
-  testWidgets('the wide layout draws the rail and no app bar', (tester) async {
+  testWidgets('the wide layout draws one slim panel and no app bar', (
+    tester,
+  ) async {
     final (shell, _) = shellAt(const Place.floor());
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    expect(find.byType(Rail), findsOneWidget);
+    expect(find.byType(NavPanel), findsOneWidget);
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+    expect(find.byTooltip('Expand the navigation'), findsOneWidget);
+    for (final tip in [
+      'Factory floor',
+      'Marshal',
+      'Overview',
+      'Needs you',
+      'Pull requests',
+      'Automations',
+      'Library',
+      'Settings',
+      'Open Fleet in TUI',
+    ]) {
+      expect(find.byTooltip(tip), findsOneWidget, reason: tip);
+    }
+    expect(find.text('PROJECTS'), findsNothing);
+  });
+
+  for (final width in [390.0, 800.0, 1440.0]) {
+    testWidgets('the shared navigation shows projects and work at $width', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final (shell, opened) = shellAt(const Place.floor());
+      await tester.pumpWidget(
+        EmberApp(brightness: Brightness.light, home: shell),
+      );
+
+      final narrow = width < Layout.narrow;
+      await tester.tap(
+        find.byTooltip(
+          narrow ? 'Projects and threads' : 'Expand the navigation',
+        ),
+      );
+      await tester.pump();
+      final sidebar = find.byType(Sidebar);
+      Finder row(String name) =>
+          find.descendant(of: sidebar, matching: find.text(name));
+
+      for (final name in [
+        'Marshal',
+        'Overview',
+        'PROJECTS',
+        'Automations',
+        'Library',
+        'Open Fleet in TUI',
+      ]) {
+        expect(row(name), findsOneWidget);
+      }
+      final running = find.widgetWithText(
+        ThreadRow,
+        'Reliable session recovery',
+      );
+      expect(tester.widget<ThreadRow>(running).status, Status.running);
+      await tester.tap(running);
+      await tester.pump();
+      expect(opened, [const Place(PlaceKind.thread, host: 'local', id: 'a-1')]);
+      if (!narrow) {
+        expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebar);
+        await tester.tap(find.byTooltip('Collapse the navigation'));
+        await tester.pump();
+        expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+        expect(row('PROJECTS'), findsNothing);
+      } else {
+        expect(sidebar, findsNothing);
+      }
+    });
+  }
+
+  testWidgets('navigation footer is reachable on a short phone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 430);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final (shell, opened) = shellAt(const Place.floor());
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.pump();
+    final library = find.text('Library');
+    final scrollable = find
+        .descendant(of: find.byType(Sidebar), matching: find.byType(Scrollable))
+        .first;
+    // The foot is the last thing in the one scroll, and the places are the
+    // first: both are a scroll away on a short phone.
+    await tester.scrollUntilVisible(
+      find.text('Open Fleet in TUI'),
+      160,
+      scrollable: scrollable,
+    );
+    await tester.scrollUntilVisible(library, -160, scrollable: scrollable);
+    await tester.tap(library);
+    await tester.pump();
+
+    expect(opened, [const Place(PlaceKind.library)]);
     expect(find.byType(Sidebar), findsNothing);
-    expect(find.byTooltip('Projects and threads'), findsNothing);
-    expect(find.byTooltip('Factory floor'), findsOneWidget);
-    expect(find.byTooltip('Needs you'), findsOneWidget);
-    expect(find.byTooltip('Pull requests'), findsOneWidget);
-    expect(find.byTooltip('Automations'), findsOneWidget);
-    expect(find.byTooltip('Library'), findsOneWidget);
-    expect(find.byTooltip('Settings'), findsOneWidget);
-    expect(find.byTooltip('Open Fleet in TUI'), findsOneWidget);
   });
 
   testWidgets('typing filters the sidebar to what matches', (tester) async {
@@ -1084,12 +1208,12 @@ void main() {
     expect(find.text('Web studio contract'), findsNothing);
     expect(find.text('Bump the gate'), findsNothing);
 
-    // The fixed places and the tree's own labels are gone with it, and a
-    // group holding nothing — here the places and the projects — is not
-    // drawn at all.
+    // The tree's own label is gone with it, and a group holding nothing —
+    // here the places and the projects — is not drawn at all. The fixed
+    // places are the panel's items, so they stay where they are.
     expect(find.text('PROJECTS'), findsNothing);
     expect(find.text('PLACES'), findsNothing);
-    expect(find.text('Needs you'), findsNothing);
+    expect(find.text('Needs you'), findsOneWidget);
   });
 
   testWidgets('Enter opens the first match', (tester) async {
@@ -1253,23 +1377,14 @@ void main() {
     double left(Finder finder) => tester.getTopLeft(finder).dx;
     double right(Finder finder) => tester.getTopRight(finder).dx;
 
-    // One inset for everything the sidebar draws: the switcher, the search,
-    // a place's icon and the `Projects` label all start at the same edge.
+    // One inset for everything the sidebar draws: the switcher, the search
+    // and a place's row start at the same edge, and the `Projects` label sits
+    // at the inset a row's own content has.
     expect(find.byType(HostSwitcher), findsOneWidget);
     final edge = left(find.byType(HostSwitcher));
     expect(left(find.byType(Field)), edge);
-    expect(
-      left(
-        find
-            .descendant(
-              of: find.byType(Sidebar),
-              matching: find.byIcon(Glyphs.square_grid_2x2),
-            )
-            .first,
-      ),
-      edge,
-    );
-    expect(left(find.text('PROJECTS')), edge);
+    expect(left(find.byType(NavRow).first), edge);
+    expect(left(find.text('PROJECTS')), edge + Space.s4);
 
     // And one inset on the right: the search's plus and the `Projects` plus
     // end at the same edge.
@@ -1278,6 +1393,72 @@ void main() {
       matching: find.byIcon(Glyphs.plus),
     );
     expect(right(plus('New')), right(plus('Add a project')));
+  });
+
+  testWidgets('the Overview draws a plan warning when its reading arrives', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final started = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+        ),
+      ], now: DateTime.utc(2026, 11, 17, 12)),
+    );
+    final fixture = started!;
+    await tester.runAsync(() => fixture.refresh());
+    final asks = InboxModel(fixture.store, client: fixture.clientFor);
+    addTearDown(asks.dispose);
+
+    // The readings the fake bridge does not serve: one provider's week window,
+    // inside the plan at first and at 94% after.
+    final usage = _UsageTransport();
+    final plans = PlanUsageModel(
+      (_) => BridgeClient(usage),
+      now: () => DateTime.utc(2026, 12, 13, 8),
+    );
+    addTearDown(plans.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: asks,
+          plans: plans,
+          initialPlace: const Place.overview(),
+        ),
+      ),
+    );
+    await settle(tester);
+
+    expect(
+      tester.widget<Overview>(find.byType(Overview)).planWarnings,
+      isEmpty,
+      reason: 'a window well inside the plan warns about nothing',
+    );
+
+    // The reading the Overview warned about arrives after the place is drawn:
+    // no navigation and no other store's event may be needed to see it.
+    usage.hot = true;
+    await tester.runAsync(() => plans.refresh());
+    await tester.pump();
+
+    final warnings = tester
+        .widget<Overview>(find.byType(Overview))
+        .planWarnings;
+    expect(warnings, hasLength(1));
+    expect(warnings.single.window.label, 'week');
+    expect(
+      find.text('chatgpt is at 94% of its week window on local'),
+      findsOneWidget,
+    );
   });
 
   testWidgets(
@@ -1317,7 +1498,7 @@ void main() {
       await tester.pump();
 
       expect(find.byType(FloorScreen), findsOneWidget);
-      expect(find.byType(Rail), findsOneWidget);
+      expect(find.byType(NavPanel), findsOneWidget);
 
       await tester.tap(find.byTooltip('Open Fleet in TUI'));
       await tester.pump();

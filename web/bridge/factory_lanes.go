@@ -71,10 +71,21 @@ func factoryLaneStarted(i FactoryItem) bool {
 	return i.State != "queued" || len(i.Workers) > 0 || len(i.Rounds) > 0 || len(i.PRs) > 0
 }
 
-// factoryLaneBefore reports whether a has priority over b for a lane: a
-// started item before a fresh one, and within each group the item the queue
-// reads first.
-func factoryLaneBefore(a, b FactoryItem) bool {
+// factoryLaneBefore reports whether a has priority over b for a lane: the
+// better effective priority first, then a started item before a fresh one, then
+// within each group the item the queue reads first (priority design D3).
+//
+// Priority is the outermost key on purpose. A high or urgent item whose needs
+// are met takes a freed lane ahead of a normal or low item that already started
+// and is waiting to resume review or CI repair — which is what makes a drop-in
+// fix land without pre-empting anything: the started item keeps its lane until
+// it finishes its current step, and only the next freed lane is rationed.
+// Within one tier, started work still goes first, which is what keeps the work
+// already in flight moving.
+func factoryLaneBefore(a, b FactoryItem, eff map[string]factoryEffectivePriority) bool {
+	if pa, pb := eff[a.ID].weight(), eff[b.ID].weight(); pa != pb {
+		return pa < pb // urgent(0) < high(1) < normal(2) < low(3)
+	}
 	if sa, sb := factoryLaneStarted(a), factoryLaneStarted(b); sa != sb {
 		return sa
 	}

@@ -47,6 +47,7 @@ class UsageRow {
 const usageGroupings = <(String, String)>[
   ('day', 'Day by day'),
   ('project', 'By project'),
+  ('item', 'By work item'),
   ('role', 'By role'),
   ('model', 'By model'),
 ];
@@ -105,7 +106,7 @@ class UsageModel extends SectionModel<UsageRow> {
   /// The series the section's chart draws: one bar per key, by cost.
   List<(String, double)> get chartSeries => [
     for (final point in _report?.series ?? const <UsagePoint>[])
-      (point.key, point.costUSD),
+      (point.label ?? point.key, point.costUSD),
   ];
 
   /// Every audit kind the log holds, sorted, for the filter.
@@ -215,8 +216,12 @@ class UsageModel extends SectionModel<UsageRow> {
           UsageRow(
             kind: UsageRowKind.series,
             id: 'series/${point.key}',
-            name: point.key,
-            description: 'Grouped by $_by',
+            name: point.label ?? point.key,
+            // A project's label is its folder name; its row also says where
+            // that folder is.
+            description: point.label != null && _by == 'project'
+                ? point.key
+                : 'Grouped by ${_groupingNoun(_by)}',
             value:
                 '\$${point.costUSD.toStringAsFixed(2)} · '
                 '${_tokens(point.tokens)}',
@@ -287,3 +292,6 @@ class UsageModel extends SectionModel<UsageRow> {
       DateTime.tryParse(at) ??
       DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
 }
+
+/// How a grouping reads in a sentence: "Grouped by work item".
+String _groupingNoun(String by) => by == 'item' ? 'work item' : by;

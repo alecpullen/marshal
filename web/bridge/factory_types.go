@@ -90,6 +90,9 @@ type (
 	// FactoryProviderPause is contract.FactoryProviderPause: one model
 	// provider the factory has paused for a limit.
 	FactoryProviderPause = contract.FactoryProviderPause
+	// FactoryProviderHold is contract.FactoryProviderHold: one model provider a
+	// plan reading holds the factory off before any turn fails.
+	FactoryProviderHold = contract.FactoryProviderHold
 	// FactoryProvenance is contract.FactoryProvenance.
 	FactoryProvenance = contract.FactoryProvenance
 	// FactoryEvent is contract.FactoryEvent.
@@ -121,6 +124,15 @@ type (
 	FactoryDiscardRequest = contract.FactoryDiscardRequest
 	// FactoryDiscardResult is contract.FactoryDiscardResult.
 	FactoryDiscardResult = contract.FactoryDiscardResult
+	// FactorySetPriorityItem is contract.FactorySetPriorityItem: one item a
+	// budgeted priority request moves, and the version the caller read it at.
+	FactorySetPriorityItem = contract.FactorySetPriorityItem
+	// FactorySetPriorityRequest is contract.FactorySetPriorityRequest:
+	// POST /api/factory/priority's body.
+	FactorySetPriorityRequest = contract.FactorySetPriorityRequest
+	// FactorySetPriorityResult is contract.FactorySetPriorityResult: the items
+	// it moved, in the request's order.
+	FactorySetPriorityResult = contract.FactorySetPriorityResult
 	// FactorySourcesRefreshRequest is contract.FactorySourcesRefreshRequest:
 	// what a refresh of a draft's recorded sources says, which is the request id
 	// and the version the caller read.

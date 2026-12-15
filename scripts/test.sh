@@ -27,9 +27,9 @@
 # not is an error, not an empty green run. See docs/testing-ci-audit.md for the
 # measurements behind these modes.
 #
-# CI runs two of them: a pull request runs `changed --base <the PR's merge
-# base>` with the same -skip list and timeout as `ci`'s Go step, and a push to
-# `main` runs the whole suite. Which jobs run at all is decided first, by
+# CI runs two of them, both in the same two phases as `ci`: a pull request runs
+# `changed --base <the PR's merge base>` with the same -skip list and timeout,
+# and a push to `main` runs `full`. Which jobs run at all is decided first, by
 # scripts/ci/changes.sh (docs/ci-speed/design.md C1).
 
 set -euo pipefail
@@ -48,6 +48,26 @@ export CGO_ENABLED=1
 # on a machine that can.
 readonly latency_tests='^Test(NoticeCallBudget|ControlCallBudget|AnswerCallBudget|ResponseBarrierBudget|SettingsCallBudget|NoteCallBudget|BrowserCallBudget|EndCallBudget|StackBusyFlipBudget|StackPatchApplyBudget|StackRoundTripBudget|AKeyPressOverThePipeBudget)$'
 readonly budget_packages='./internal/acp ./internal/app/tui'
+
+# How many packages `full` and `ci` test at once. The hosted Go job runs on a
+# 4-vCPU ubuntu runner, and this number is what that runner holds; a laptop with
+# more cores is not a reason to hand CI more, because the point is that local
+# and CI runs agree. CI_GO_PARALLELISM overrides it for a measurement.
+readonly parallel_packages_limit=${CI_GO_PARALLELISM:-4}
+
+# The packages that keep `-p=1` while everything else runs in parallel: each
+# one either shares a scarce resource with its siblings or measures time under
+# load, so running it beside another package's tests makes it flaky or wrong.
+# Every entry carries the reason it is here — an entry without one is just a
+# slower suite. Measured on a 4-vCPU emulation of the hosted runner; see
+# docs/testing-ci-audit.md.
+serial_packages=(
+	# A real daemon child per test, whose viewer turns are timed against a
+	# fixture provider. Beside the whole suite on four CPUs it lost a file
+	# watcher event once and read a cancelled request's body as a provider
+	# failure once, two of ten runs, both here — so it runs alone. About 18s.
+	./test/daemon
+)
 
 # The header comment is the help text: print it up to the first line that is not
 # a comment, so the two cannot drift apart.
@@ -159,6 +179,7 @@ run_changed() {
 	scratch=$(mktemp -d)
 	# The path is baked into the trap: a function-local variable would be gone by
 	# the time the EXIT trap fires.
+	# shellcheck disable=SC2064
 	trap "rm -rf '$scratch'" EXIT
 
 	# A base the caller named must resolve. Degrading to "nothing changed" would
@@ -184,6 +205,8 @@ run_changed() {
 	if [ ! -s "$scratch/direct" ]; then
 		printf 'test.sh: %s file(s) changed against %s, none of them under a Go package\n' \
 			"$(wc -l <"$scratch/files" | tr -d ' ')" "${base:-the working tree}" >&2
+		# The backticks are the text a person reads, not a substitution.
+		# shellcheck disable=SC2016
 		printf 'test.sh: a Go test run cannot cover those; `scripts/test.sh ci` can\n' >&2
 		return 0
 	fi
@@ -196,11 +219,119 @@ run_changed() {
 		"$(wc -l <"$scratch/affected" | tr -d ' ')" >&2
 	sed 's/^/  /' "$scratch/affected" >&2
 
+	# The affected packages run in the same two phases the whole suite does: the
+	# runner's width, then any serial package the cone reaches on its own, so a
+	# package that may not share the runner does not share it here either.
+	list_go_targets "$scratch/listing" "$scratch/all_parallel" "$scratch/all_serial"
+	awk -v serialfile="$scratch/all_serial" '
+		FILENAME == serialfile { serial[$1] = 1; next }
+		($1 in serial) { print $1 }
+	' "$scratch/all_serial" "$scratch/affected" >"$scratch/serial"
+	awk -v serialfile="$scratch/all_serial" '
+		FILENAME == serialfile { serial[$1] = 1; next }
+		!($1 in serial) { print $1 }
+	' "$scratch/all_serial" "$scratch/affected" >"$scratch/parallel"
+
 	# -count=1 because the point of this mode is a real result for the cone, not
 	# a cached report for packages whose inputs changed. The cone is what keeps
 	# that honest run cheap.
-	# shellcheck disable=SC2046
-	go test -count=1 -timeout 20m "$@" $(cat "$scratch/affected")
+	run_two_phases "$scratch/parallel" "$scratch/serial" -count=1 -timeout 20m "$@"
+}
+
+# ---------------------------------------------------------------------------
+# The suite, in two phases
+# ---------------------------------------------------------------------------
+
+# The suite's two target lists, one import path per line: "$2" receives every
+# package in ./... except the serial group, "$3" receives the group. "$1" is the
+# `go list` listing, inside the caller's scratch directory: a trap set here
+# would replace the caller's and leak its scratch.
+#
+# `go list` writes into a file instead of being piped into the caller's array. A
+# process substitution's exit status never reaches `mapfile`, and `go list`
+# without -e drops a package it cannot load from its output while printing the
+# error to stderr — so a pipe would hand `go test` a short list, or an empty one,
+# and report a green run that never tested the package that does not build. That
+# is the one failure a test runner must not have (`run_changed` says so too).
+# Under `set -e` a redirect into a file makes the failure fatal instead.
+list_go_targets() {
+	local listing=$1 parallel_out=$2 serial_out=$3
+	local dir pkg pkgdir want
+	local -a serial_dirs=()
+
+	go list -f '{{.ImportPath}}|{{.Dir}}' ./... >"$listing"
+
+	for dir in ${serial_packages[@]+"${serial_packages[@]}"}; do
+		if [ ! -d "$repo_root/${dir#./}" ]; then
+			die "serial package '$dir' is not a directory"
+		fi
+		# -P: physical, so it matches the absolute Dir `go list` reports.
+		serial_dirs+=("$(cd -P "$repo_root/${dir#./}" && pwd -P)")
+		# A serial entry that is not a package would match nothing and quietly
+		# leave the package it meant to hold in the parallel phase.
+		if ! awk -F'|' -v want="$dir" -v root="$repo_root/" '
+			index($2, root) == 1 { if ("./" substr($2, length(root) + 1) == want) found = 1 }
+			END { exit !found }
+		' "$listing"; then
+			die "serial package '$dir' is not a package in ./..."
+		fi
+	done
+
+	: >"$parallel_out"
+	: >"$serial_out"
+	while IFS='|' read -r pkg pkgdir; do
+		want=false
+		for dir in ${serial_dirs[@]+"${serial_dirs[@]}"}; do
+			if [ "$pkgdir" = "$dir" ]; then
+				want=true
+				break
+			fi
+		done
+		if $want; then printf '%s\n' "$pkg" >>"$serial_out"; else printf '%s\n' "$pkg" >>"$parallel_out"; fi
+	done <"$listing"
+}
+
+# Two phases over two target lists: "$1" the parallel list, "$2" the serial
+# group, both one import path per line. "$@" goes to both `go test`
+# invocations, so -count=1, -timeout, -run and the CI latency-test exclusion
+# apply to each. Two invocations means -timeout bounds each phase, not the
+# step: the job's own `timeout-minutes` has to cover both.
+run_two_phases() {
+	local parallel_file=$1 serial_file=$2
+	shift 2
+	local -a parallel=() serial=()
+	local pkg
+	while IFS= read -r pkg; do parallel+=("$pkg"); done <"$parallel_file"
+	while IFS= read -r pkg; do serial+=("$pkg"); done <"$serial_file"
+
+	# `go test` with no target is an error, but the failure it must never be is
+	# an exit 0 that tested nothing. A cone that reached only serial packages is
+	# fine; one that reached neither list is not.
+	if [ "${#parallel[@]}" -eq 0 ] && [ "${#serial[@]}" -eq 0 ]; then
+		die 'go list named no package to test'
+	fi
+
+	if [ "${#parallel[@]}" -gt 0 ]; then
+		printf 'test.sh: %s package(s) at -p=%s\n' "${#parallel[@]}" "$parallel_packages_limit" >&2
+		go test -p="$parallel_packages_limit" "$@" "${parallel[@]}"
+	fi
+
+	if [ "${#serial[@]}" -gt 0 ]; then
+		printf 'test.sh: %s serial package(s) at -p=1\n' "${#serial[@]}" >&2
+		go test -p=1 "$@" "${serial[@]}"
+	fi
+}
+
+# The whole suite as the Go job runs it: everything the runner holds at once,
+# then the serial group alone.
+run_go_suite() {
+	local scratch
+	scratch=$(mktemp -d)
+	# shellcheck disable=SC2064
+	trap "rm -rf '$scratch'" EXIT
+
+	list_go_targets "$scratch/listing" "$scratch/parallel" "$scratch/serial"
+	run_two_phases "$scratch/parallel" "$scratch/serial" "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -286,7 +417,10 @@ full)
 	if names_packages "$@"; then
 		go test -count=1 -timeout 20m "$@"
 	else
-		go test -count=1 -timeout 20m "$@" ./...
+		# The same two phases as `ci`, so a green local run means what the Go
+		# job means; a named package is run as given, because the caller asked
+		# for exactly that.
+		run_go_suite -count=1 -timeout 20m "$@"
 	fi
 	;;
 budgets)
@@ -299,8 +433,11 @@ budgets)
 	fi
 	;;
 ci)
-	# The Go job, then vet; the remaining two jobs only with the full run.
-	go test -p=1 -count=1 -timeout 20m -skip "$latency_tests" "$@" ./...
+	# The Go job, then vet; the remaining two jobs only with the full run. The
+	# Go job's two phases are `run_two_phases`: a push to `main` reaches them
+	# through `full`, a pull request through `changed`, so the packages named
+	# serial here are serial in CI too.
+	run_go_suite -count=1 -timeout 20m -skip "$latency_tests" "$@"
 	go vet ./...
 	if $go_only; then
 		exit 0

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // factoryMCPFixture is one factory service with an MCP client holding a grant
@@ -1566,11 +1568,11 @@ func TestFactoryQueueReportsLanesAndReasons(t *testing.T) {
 		t.Fatalf("held = %d, want only the running item holding a lane", status.Held)
 	}
 	want := []FactoryQueueEntry{
-		{ItemID: running.ID, Rank: running.Rank, Lane: true},
-		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci"},
-		{ItemID: waitingPerson.ID, Rank: waitingPerson.Rank, Waiting: "person"},
-		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane"},
-		{ItemID: ready.ID, Rank: ready.Rank},
+		{ItemID: running.ID, Rank: running.Rank, Lane: true, Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci", Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingPerson.ID, Rank: waitingPerson.Rank, Waiting: "person", Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane", Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: ready.ID, Rank: ready.Rank, Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
 	}
 	if got := mustJSON(t, status.Items); !bytes.Equal(got, mustJSON(t, want)) {
 		t.Fatalf("queue items = %s, want %s", got, mustJSON(t, want))
@@ -1654,11 +1656,11 @@ func TestFactoryQueueReportsNeedsAndNotAlongside(t *testing.T) {
 		t.Fatalf("lanes = %d, held = %d, want the host's one lane held by the running item", status.Lanes, status.Held)
 	}
 	want := []FactoryQueueEntry{
-		{ItemID: runner.ID, Rank: runner.Rank, Lane: true},
-		{ItemID: waitingNeed.ID, Rank: waitingNeed.Rank, Waiting: "need", On: []string{need.ID}},
-		{ItemID: notAlone.ID, Rank: notAlone.Rank, Waiting: "not_alongside", On: []string{runner.ID}},
-		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci"},
-		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane"},
+		{ItemID: runner.ID, Rank: runner.Rank, Lane: true, Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingNeed.ID, Rank: waitingNeed.Rank, Waiting: "need", On: []string{need.ID}, Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: notAlone.ID, Rank: notAlone.Rank, Waiting: "not_alongside", On: []string{runner.ID}, Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci", Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
+		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane", Priority: contract.FactoryPriorityNormal, EffectivePriority: contract.FactoryPriorityNormal},
 	}
 	if got := mustJSON(t, status.Items); !bytes.Equal(got, mustJSON(t, want)) {
 		t.Fatalf("queue items = %s, want %s", got, mustJSON(t, want))

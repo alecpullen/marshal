@@ -42,13 +42,13 @@ other file contains a colour value.
 | Token | Dark | Light | Use |
 |---|---|---|---|
 | `bg` | `#0C0D10` | `#F7F4EE` | Ground canvas (DAG floor, app root) |
-| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: icon rail, telemetry bar, worker rack, item panel |
+| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: navigation panel, telemetry bar, worker rack, item panel |
 | `card` | `#181B23` | `#FFFFFF` | Selectable objects: list rows, DAG nodes, rack slots |
 | `border` | `#262B36` | `#DDD6CA` | Every 1px border and hairline |
 | `fg` | `#ECE9E4` | `#1E1B18` | Primary text and neutral data marks |
 | `muted` | `#9EA4B0` | `#5C544C` | Secondary text, labels, metadata |
 | `faint` | `#757C8C` | `#756C63` | Decoration only: chevrons, placeholders, pending marks, idle dots |
-| `accent` | `#F0865E` | `#AD3D17` | Primary action, selection border/ring, active rail item, TUI handoff affordance |
+| `accent` | `#F0865E` | `#AD3D17` | Primary action, selection border/ring, active navigation item, TUI handoff affordance |
 | `onAccent` | `#1B0F0A` | `#FFFFFF` | Text and icons on `accent` |
 | `active` | `#4CC3F7` | `#036399` | Running conduits, active worker pulse, live progress bar |
 | `ok` | `#63C794` | `#1E6B45` | Verified, passed, ready to ship |
@@ -163,8 +163,8 @@ Rules:
 
 | Layout | Value |
 |---|---|
-| Sidebar | 252 wide |
-| Rail | 52 wide |
+| Navigation panel, expanded | 252 wide |
+| Navigation panel, slim | 52 wide |
 | Telemetry bar | 48 tall |
 | DAG node | 200 × 84 |
 | Worker rack | 96 tall |
@@ -174,7 +174,7 @@ Rules:
 | Reading column | 760 maximum |
 | Page | 1180 maximum; 860 for a single list |
 | Page padding | 24 sides, 20 top |
-| Narrow | below 760: sidebar becomes a drawer |
+| Narrow | below 760: the navigation panel fills the page beneath the app bar |
 | Medium | below 1080: inspector becomes a sheet |
 
 Rules:
@@ -233,7 +233,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most. Below `Layout.narrow` it sits along the bottom edge and takes its own height; with `fullHeightNarrow` it takes the height under the safe area less `Space.s32`, draws a 40 × 5 handle in `faint` above its title, and a swipe down on that handle past a quarter of its height closes it. A swipe anywhere else scrolls the body and never closes it, and its Close button is always drawn (§9) |
 | `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
-| `Rail` | A 52px desktop vertical icon navigation rail | `RailItem` icons carry required tooltips, an active accent bar, an optional count badge, and a trailing footer slot |
+| `NavPanel` | The one navigation panel, slim (52) or expanded (252) | The same `NavPanelItem`s in both states: a labelled `NavRow` expanded, an icon with a required tooltip and a count badge slim. The toggle sits first and every icon keeps its place across it. Expanded adds a `header` and a `body` below the items and a pinned `footer`; slim draws the items alone. The app's places and Settings' sections are both drawn by it, so they share width, padding, row height, type and selection. With no toggle it fills its parent: the narrow layout's drawer. Never draws a second column beside itself |
 | `TelemetryBar` | A 48px Factory Floor header bar | Title, optional subtitle, host status chips, optional spend `Meter`, filter chip slot, and single primary action button |
 | `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Cubic Bezier status conduits and clickable node cards; fits columns on wide/medium and stacks vertically on narrow with no horizontal scroll |
 | `WorkerRack` | The Factory Floor's workers, folded to one line | Closed it is a `Press` line: a chevron, the label ("Workers") and one summary of facts the caller wrote — "8 of 8 lanes busy · 1 needs you · 5 running · 31 parked" — with a dot beside the label only while a worker needs the person or has failed. Opened, it lists the running workers first, then the lanes as compact chips, then the parked group (see "The worker rack folds" in §10). A worker is a card: the status dot, the role, a word for any state but running, its age, then the item, what it is doing, one progress row for each thing counted (`RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero), the children line (`RackSlotData.childrenLine`, see §10), and one faint mono line for its host and model route. Wide, the cards are tiles up to `Layout.rackSlotMax`; below `Layout.narrow` the rack is a list, one full-width card for each worker, whose lines wrap, and every line that opens something meets the 44 target. The rack is controlled: `open`/`onToggle` and `parkedOpen`/`onToggleParked`, which the Floor keeps with its attention list's folding choices (`rack`, `rack:parked`; closed unless a person opens them). With no `onToggle` it is always open |
@@ -241,33 +241,55 @@ Cupertino**. If the kit lacks a piece, see §10.
 
 Added in F2: `NavRow`, the sidebar's row (an icon or a disclosure chevron, a
 label, an optional count; the selected row is filled and its icon is
-`accent`). The selected row is the open place alone: a project whose thread is
+`accent`; the icon is drawn in a cell a button wide, so `NavPanel`'s slim state
+puts its icons on the same line). The selected row is the open place alone: a project whose thread is
 open is not filled, because the thread's row is where the person is. A thread
 is never a `NavRow`: it is a `ThreadRow`, which carries its status. A project's
 `Earlier` row is a `NavRow` with a disclosure chevron and the count of the
 threads it holds, and the threads it opens are `ThreadRow`s. In Settings the
-sidebar's rows are its sections, in the design's order under a `Back` row
+panel's items are its sections, in the design's order under a `Back` row
 (F7 decision 7): a section is a place, so its row is filled while that section
 is open, and the page beside the sidebar draws the open section alone.
 
-### Navigation (updated for Factory Floor)
+### Navigation
 
-Desktop (`width >= Layout.narrow`) uses the **Slim Icon Rail** (`Rail`,
-`Layout.rail` = 52px) as its primary chrome, except when **Settings** is open
-(Settings keeps its section-list `Sidebar` so its eleven sections remain one
-click apart under a `Back` row). **Factory floor** (`/floor`, and `/`
-resolves to it) is the default home place. The rail holds **Factory floor**,
+There is one navigation panel (`NavPanel`), in one of two states, and never two
+columns of navigation side by side.
+
+- **Slim** (`Layout.rail`, 52): the toggle, then each destination as an icon
+  with its label as a tooltip and its count as a badge. The selected place is
+  filled with `selected` and its icon is `accent`.
+- **Expanded** (`Layout.sidebar`, 252): the same toggle and the same
+  destinations, each as a `NavRow` with its icon, its label and its count,
+  selected as in the slim state. Below them come the host switcher, the search
+  field, and the projects with their current and earlier threads, and at the
+  foot **Open Fleet in TUI**.
+
+The toggle is the first item in both states and changes the panel in place.
+Every icon sits where it did, because a `NavRow`'s icon is drawn in a cell as
+wide as the slim panel's items. The panel is the app's chrome on desktop
+(`width >= Layout.narrow`) and its state is the shell's: it opens slim, stays
+as chosen while people navigate, and is not saved between launches.
+
+The destinations are the model's fixed places, in order: **Factory floor**
+(`/floor`, and `/` resolves to it, the default home), **Marshal**, **Overview**,
 **Needs you** (with its live ask count), **Pull requests** (with its ready
-count), **Automations**, **Library**, **Settings**, and a trailing **Open
-Fleet in TUI** shortcut (`marshal fleet`) at the foot.
+count), **Automations**, **Library** and **Settings**. **⌘K** expands the panel
+and focuses its search.
 
-Below `Layout.narrow`, the rail collapses to a compact top app bar with a
-drawer toggle opening the `Sidebar` panel, **New**, and **Needs you** one tap
-away. The `Sidebar` and `nav_model.dart` preserve two tiers (`Factory floor`,
-`Marshal`, `Overview`, `Needs you`, `Pull requests` above the project tree;
-`Automations`, `Library`, and `Settings` at its foot), and every legacy deep
-link (`/overview`, `/inbox`, `/pulls`, `/project/...`, `/conversation/...`,
-`/thread/...`, `/marshal/...`) continues to resolve.
+**Settings** is drawn by the same panel. While it is open its items are the
+sections, in the design's order, each with an icon, under a **Back** row and a
+`Settings` label; the width, padding, row height, type and selection are the
+places' own, and slim they become icons with the section's name as the tooltip.
+Back leaves Settings for the place it was opened from.
+
+Below `Layout.narrow` the panel is a drawer: the app bar's toggle opens it,
+**New** and **Needs you** stay one tap away in the bar, and it fills the page
+beneath the bar with no toggle of its own and no trailing hairline. It closes
+when a destination opens. The page is never squeezed beside it, in Settings or
+anywhere else. Existing deep links (`/overview`, `/inbox`, `/pulls`,
+`/project/...`, `/conversation/...`, `/thread/...`, `/marshal/...`) continue to
+resolve.
 
 Marshal is the agent-first Studio's own conversation (task 5): a host-local
 coordinated task whose links name the task (`/marshal/<host>/<task>`) and whose
@@ -487,7 +509,11 @@ rebuilds never reaches it:
 ## 9. Behaviour
 
 - **Tooltips.** Every icon-only control, status dot, chip with an icon, bar
-  and strip has one. On a touch screen, where there is no hover, a tip opens on
+  and strip has one. With a mouse, a tip opens after 500 ms over its target
+  and closes as soon as the pointer leaves. The bubble sits below the target
+  with an 8 px gap and flips above when only that side has room. It stays
+  within the viewport and lets clicks and scrolling go
+  through to the content underneath. On a touch screen, a tip opens on
   a tap when its target does not itself act on a tap — plain text, a dot, a bar
   — and on a long press when it does: a button, a link, a row, so the tip never
   takes the press that answers an ask. The kit's default is the second case,
@@ -586,6 +612,13 @@ What it must not be used for:
 - Two series in one chart: two charts, each with its own labels. There is no
   legend, so a second series could not be told apart without colour, and
   colour here means status.
+
+Its length: a chart never draws more bars than leave room for their labels.
+A series whose length the caller does not bound (one bar per project or work
+item) passes a `limit`: the first `limit - 1` bars are drawn and the rest fold
+into one last bar, "N more", carrying their total. The list beside the chart
+still has every entry. A series bounded by its own nature (the days of a
+window) may draw every bar.
 
 Its colour: a single series is `fg`. A bar whose value *is* a status takes that
 status's colour, and never more than `ok`, `warn` and `err` — never `accent`,

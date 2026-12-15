@@ -231,6 +231,11 @@ type FactoryCreate struct {
 	// option that the journal's identity does not hash: the item's own ref moves,
 	// and an absent field leaves it where it is.
 	SubmissionID string `json:"submissionId,omitempty"`
+	// Priority is the tier the item is authored at: urgent, high, normal or
+	// low. It is optional, so a draft written before priorities existed keeps
+	// its bytes, and "" means normal — the canonical shape a draft authored at
+	// normal stores.
+	Priority string `json:"priority,omitempty"`
 }
 
 type FactoryApproval struct {
@@ -254,9 +259,12 @@ type FactoryApproval struct {
 	// the draft's override, resolved when the approval was written. They are
 	// values, not pointers, because an approval states what was approved.
 	// An approval journalled before they existed carries the zero value and
-	// keeps its bytes; nothing re-derives them for it.
-	ImplementerSubagents FactorySubagentSettings `json:"implementerSubagents"`
-	ReviewerSubagents    FactorySubagentSettings `json:"reviewerSubagents"`
+	// keeps its bytes; nothing re-derives them for it. Such an approval is
+	// written without the two keys (MarshalJSON), so the wire marks them
+	// optional: omitempty never omits a struct here, it tells a client the key
+	// may be absent.
+	ImplementerSubagents FactorySubagentSettings `json:"implementerSubagents,omitempty"`
+	ReviewerSubagents    FactorySubagentSettings `json:"reviewerSubagents,omitempty"`
 	ApprovedAt           time.Time               `json:"approvedAt"`
 	// RouteOnly marks a revision a set_route command appended: it differs from
 	// the revision before it in its routes alone, so the review, the checks and
@@ -354,7 +362,7 @@ type FactoryWorker struct {
 	// zero value for both, and FactoryWorker's marshalling keeps that worker's
 	// record byte-identical so an older journal still replays.
 	ApprovalRevision uint64                  `json:"approvalRevision,omitempty"`
-	Subagents        FactorySubagentSettings `json:"subagents"`
+	Subagents        FactorySubagentSettings `json:"subagents,omitempty"`
 }
 
 type FactoryPR struct {
@@ -884,14 +892,21 @@ type FactoryItem struct {
 	// stacks existed replays unchanged, and an item with no needs never
 	// carries one.
 	Stack *FactoryStack `json:"stack,omitempty"`
+	// Priority is the tier the item was authored or set at: urgent, high,
+	// normal or low. It is optional, so an item journalled before priorities
+	// existed replays byte-for-byte unchanged, and "" means normal. It is the
+	// item's own priority: the effective one a scheduler uses is derived from
+	// the whole journal on every read (factory queue priority design D2), never
+	// stored here.
+	Priority string `json:"priority,omitempty"`
 	// LeftForPerson is what the item's workers could not do and left for a
 	// person, gathered from their reports so no step is forgotten after the
 	// merge (design D4): a push, a token, a machine, a live service. Each entry
 	// is the step and what it needs, in the worker's own words. A later round
 	// that reports the steps still open replaces the list, so one a worker did
 	// is dropped, and a round that says nothing leaves it as it was. It is
-	// omitted when empty and appended last, so an item journalled before it
-	// existed replays unchanged.
+	// omitted when empty, so an item journalled before it existed replays
+	// unchanged.
 	LeftForPerson []string `json:"leftForPerson,omitempty"`
 }
 
@@ -1120,6 +1135,10 @@ type FactoryQueueCommand struct {
 	Needs        []string `json:"needs,omitempty"`
 	NotAlongside []string `json:"notAlongside,omitempty"`
 	ItemID       string   `json:"itemId,omitempty"`
+	// Priority is the tier the `set_priority` command moves the item to:
+	// urgent, high, normal or low. Every other kind leaves it empty, so a
+	// command those kinds do not carry marshals as it always did.
+	Priority string `json:"priority,omitempty"`
 }
 
 // FactoryDiscardItem names one draft a discard request ends, and the version
@@ -1148,6 +1167,55 @@ type FactoryDiscardRequest struct {
 // FactoryDiscardResult is POST /api/factory/discard's answer: the items it
 // ended, in the request's order, each in the state the discard left it.
 type FactoryDiscardResult struct {
+	Items []FactoryItem `json:"items"`
+}
+
+// The queue's priority tiers, smallest first (factory queue priority design
+// D1). The vocabulary is closed and shared: a client switches on it and never
+// parses the bridge's prose.
+//
+// Priority is a scheduling attribute like Rank, Needs and NotAlongside, and
+// never part of an approval or its hash, so it can move at any time without
+// invalidating an approved plan.
+const (
+	// FactoryPriorityUrgent is drop-in work: it takes the next free lane ahead
+	// of every lower tier.
+	FactoryPriorityUrgent = "urgent"
+	// FactoryPriorityHigh is elevated work: it runs ahead of normal and low.
+	FactoryPriorityHigh = "high"
+	// FactoryPriorityNormal is the default, and the one an item stores as "".
+	FactoryPriorityNormal = "normal"
+	// FactoryPriorityLow is opportunistic work: it runs when no higher-tier
+	// item wants a lane.
+	FactoryPriorityLow = "low"
+)
+
+// FactorySetPriorityItem names one item a priority request moves, and the
+// version the caller read it at. The version is what keeps a move safe against
+// an item that changed between the read and the request: a stale answer
+// refuses the whole request rather than moving work somebody else touched.
+type FactorySetPriorityItem struct {
+	ID              string `json:"id"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+}
+
+// FactorySetPriorityRequest is POST /api/factory/priority's body: one request
+// id and tier for the whole call, an optional reason, and the items it moves.
+//
+// The request is all or nothing, like a discard. Every item is checked before
+// the first one is journalled, so a refusal leaves the journal exactly as it
+// was. Items are applied in their current queue order, so moving a submission
+// keeps its plans in the order they were submitted.
+type FactorySetPriorityRequest struct {
+	RequestID string                   `json:"requestId"`
+	Priority  string                   `json:"priority"`
+	Reason    string                   `json:"reason,omitempty"`
+	Items     []FactorySetPriorityItem `json:"items"`
+}
+
+// FactorySetPriorityResult is POST /api/factory/priority's answer: the items it
+// moved, in the request's order, each as the move left it.
+type FactorySetPriorityResult struct {
 	Items []FactoryItem `json:"items"`
 }
 
@@ -1224,6 +1292,10 @@ type FactoryDryRunItem struct {
 	Needs        []string             `json:"needs,omitempty"`
 	NotAlongside []string             `json:"notAlongside,omitempty"`
 	Refusal      *FactoryRefusalView  `json:"refusal,omitempty"`
+	// Priority is the tier a real create would store, as the canonical tier
+	// (`urgent | high | normal | low`): a dry run reports the resolved value
+	// rather than the sparse one, so a client can show what the item would be.
+	Priority string `json:"priority,omitempty"`
 }
 
 // FactoryDryRunResult is what a dry run answers: what each item would be
@@ -1354,6 +1426,13 @@ type FactoryHostSettings struct {
 	// 5 GiB. It is a string because the setting has two forms and a client
 	// shows whichever the host holds.
 	DiskFloor string `json:"diskFloor,omitempty"`
+	// ProviderLimitPercent is the used percentage of a model provider's plan
+	// window at or above which the factory starts no worker turn on that
+	// provider: 50 to 100, where 100 turns the hold off. Absent (0) is the
+	// default of 95. A host that sets it lower waits sooner; one that sets it
+	// to 100 never reads a plan before a turn (subscription usage design U6,
+	// plan 4 decision 3).
+	ProviderLimitPercent int `json:"providerLimitPercent,omitempty"`
 }
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
@@ -1413,6 +1492,15 @@ type FactoryQueueEntry struct {
 	Provider string            `json:"provider,omitempty"` // the paused provider a provider wait names
 	Until    *time.Time        `json:"until,omitempty"`    // when that provider's pause lifts
 	Ask      *FactoryWorkerAsk `json:"ask,omitempty"`      // the worker's pending request a person wait carries
+	// Priority is the item's own tier, EffectivePriority the tier the
+	// scheduler actually uses — the better of its own and every live item that
+	// needs it — and InheritedFrom the item whose priority raised it, or "" when
+	// nothing did (factory queue priority design D2). All three are derived on
+	// read and carry the canonical tier (urgent | high | normal | low), so a
+	// client never re-derives them and never reads "" as a tier.
+	Priority          string `json:"priority,omitempty"`
+	EffectivePriority string `json:"effectivePriority,omitempty"`
+	InheritedFrom     string `json:"inheritedFrom,omitempty"`
 }
 
 // FactoryWorkerAsk is a request a factory worker's agent is parked on and a

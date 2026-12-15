@@ -68,6 +68,40 @@ func ageChildActivity(t *testing.T, h *attachHarness, root string) {
 	t.Fatalf("no project child was built for %s", root)
 }
 
+// awaitViewerRelay waits until the fleet tracks the relay this test's viewer
+// runs on. The attach counts the viewer and answers 101 before it starts the
+// relay goroutine, and a restart announcement is written only to tracked relays
+// — so a sweep taken between those two steps reaches nobody, and the viewer
+// waits for a frame that was never written. Awaiting the relay is what makes the
+// announcement's audience exist before the sweep looks.
+func awaitViewerRelay(t *testing.T, h *attachHarness, root string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		for _, pc := range h.fleet.projectChildSnapshot() {
+			if pc.root != root {
+				continue
+			}
+			pc.mu.Lock()
+			reg := pc.reg
+			pc.mu.Unlock()
+			if reg == nil {
+				continue
+			}
+			h.fleet.relayMu.Lock()
+			live := len(h.fleet.relays[reg])
+			h.fleet.relayMu.Unlock()
+			if live > 0 {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the fleet never tracked the attached viewer's relay")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // awaitSelfRestart waits for the fleet's decision to re-execute.
 func awaitSelfRestart(t *testing.T, f *Fleet) SelfRestart {
 	t.Helper()
@@ -366,6 +400,10 @@ func TestTheViewersHearTheDaemonRestart(t *testing.T) {
 	if res.status != http.StatusSwitchingProtocols {
 		t.Fatalf("attach = %d, want 101", res.status)
 	}
+	// The announcement reaches tracked relays, so the viewer's relay must exist
+	// before anything looks at the child: a sweep taken sooner would announce to
+	// nobody.
+	awaitViewerRelay(t, h, root)
 	h.fleet.checkBuild = func(ctx context.Context, path string) (string, error) {
 		return "test-new", nil
 	}

@@ -317,6 +317,65 @@ void main() {
     expect(model.items.last.refused, isFalse);
   });
 
+  test('a refused MCP call shows its reason, though the transport answered 200', () async {
+    // A JSON-RPC tool refusal is an HTTP 200 carrying an error, and the daemon
+    // records its reason (contract AuditRecord). The refusal is read from the
+    // record's own facts, not from a status threshold.
+    page([
+      record(
+        surface: 'mcp',
+        route: 'POST /mcp',
+        ids: const {},
+        item: null,
+        kind: null,
+        status: 200,
+        reason: 'the item is not a draft',
+      ),
+      record(ts: '2026-12-14T02:00:00Z', surface: 'mcp', route: 'POST /mcp', ids: const {}, item: null, kind: null),
+    ]);
+    final model = modelOf();
+    addTearDown(model.dispose);
+
+    await model.load();
+
+    expect(model.items.first.refused, isTrue);
+    expect(model.items.first.reason, 'the item is not a draft');
+    expect(model.items.last.refused, isFalse);
+    expect(model.items.last.reason, isEmpty);
+  });
+
+  test('two MCP clients are two people, each filtered by its own id', () async {
+    page([
+      record(actorKind: 'client', actorName: 'neararc-cli', surface: 'mcp', route: 'POST /mcp', ids: const {}, item: null, kind: null),
+      record(
+        ts: '2026-12-14T02:00:00Z',
+        actorKind: 'client',
+        actorName: 'other-cli',
+        surface: 'mcp',
+        route: 'POST /mcp',
+        ids: const {},
+        item: null,
+        kind: null,
+      ),
+    ]);
+    final model = modelOf();
+    addTearDown(model.dispose);
+
+    await model.load();
+
+    // Every client shares the kind `client`; the filter value is the client's
+    // own id, so one menu choice selects one client's records and its label
+    // names the client it will select.
+    expect(model.people.map((person) => person.label), [
+      'the MCP client neararc-cli',
+      'the MCP client other-cli',
+    ]);
+    expect(model.people.map((person) => person.value), [
+      'neararc-cli',
+      'other-cli',
+    ]);
+  });
+
   test('the person list comes from the records', () async {
     page([
       record(),

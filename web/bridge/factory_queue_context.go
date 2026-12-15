@@ -44,6 +44,9 @@ type factoryQueueContext struct {
 	laneWants    map[string]factoryLaneWant
 	partnerWaits map[string]factoryLaneWant
 	pauseUntil   time.Time
+
+	effTaken bool
+	eff      map[string]factoryEffectivePriority
 }
 
 // newQueueContext builds the context for a read of the journal as it stands now.
@@ -239,19 +242,44 @@ func (q *factoryQueueContext) laneFree(itemID string) bool {
 	return free > q.laneWaitersAhead(self)
 }
 
+// priorities is every item's own and effective tier, derived once per read from
+// the snapshot the read already holds. The lane gate and the status lines order
+// by it, so one read's answers about who is next cannot disagree with each other
+// (priority design D3).
+func (q *factoryQueueContext) priorities() map[string]factoryEffectivePriority {
+	if !q.effTaken {
+		q.effTaken = true
+		q.eff = factoryEffectivePriorities(q.items)
+	}
+	return q.eff
+}
+
 // laneWaitersAhead counts the items that hold no lane, are known to be waiting
-// for one, and have priority over self.
+// for one, and have priority over self — by the same comparator the scheduler
+// visits items in, so a lane gate and a visit order can never disagree about who
+// is next.
+//
+// An item whose not-alongside partner holds a lane could not use a free lane, so
+// it does not hold one back. So does a fresh queued item that gained an unmet
+// need after it recorded its want: it will be refused by the needs gate on its
+// next pass, and it must not hold a lane back until its want expires.
 func (q *factoryQueueContext) laneWaitersAhead(self FactoryItem) int {
 	q.snapshotObs()
 	if len(q.laneWants) == 0 {
 		return 0
 	}
+	eff := q.priorities()
 	ahead := 0
 	for _, other := range q.items {
 		w, ok := q.laneWants[other.ID]
 		if !ok || other.ID == self.ID || !q.c.factoryLaneWantStands(w, other, q.now, q.pauseUntil) ||
-			!factoryLaneBefore(other, self) {
+			!factoryLaneBefore(other, self, eff) {
 			continue
+		}
+		if other.State == "queued" && len(other.Needs) > 0 {
+			if met, _, _ := factoryNeedsMet(q.needView(), other); !met {
+				continue
+			}
 		}
 		blocked := false
 		for _, partner := range q.items {

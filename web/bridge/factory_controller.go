@@ -2898,6 +2898,15 @@ type FactoryController struct {
 	// without filling a disk, and so a platform that cannot answer reports
 	// unknown rather than zero. Nil is the platform default.
 	diskSpace func(path string) (free, total int64, ok bool)
+	// planUsageMu guards planUsage, the seam the factory reads a provider's
+	// subscription-plan usage through (factory_provider_usage.go). It is its own
+	// lock because the seam is read from paths that already hold mu.
+	planUsageMu sync.Mutex
+	// planUsage is plan 2's holder, answering a provider's newest reading and
+	// whether it is fresh, every reading this host holds, and an ask for new
+	// ones. A zero value is a host with no reader, and the factory then plans
+	// exactly as it did before this design (plan 4 decision 5).
+	planUsage factoryPlanUsage
 	// workerAsk reads the request a worker's agent is parked on, from the fleet
 	// (factory_worker_ask.go). It is guarded by obsMu. Nil reports none.
 	workerAsk func(agentID string) (FactoryWorkerAsk, bool)
@@ -3606,32 +3615,28 @@ func factoryEffectInFlight(i FactoryItem) bool {
 }
 
 // factoryScheduleOrder is the order one tick visits the journal's items in
-// (spec §3.2): the items that have already started, then the ones that have
-// not, each group in the queue's order. That order is the rank a person set,
-// and — for items carrying none — approval time and then id, exactly as the
-// queue is read, so the scheduler starts work in the order the person sees it.
-// An item with an effect in flight is left out of the order: it is reconciled
-// by the passes before this one, and it must not stop the items behind it from
-// advancing.
+// (spec §3.2, priority design D3): the better effective priority first, then the
+// items that have already started before the ones that have not, then the
+// queue's own order — the rank a person set and, for items carrying none,
+// approval time and id.
+//
+// It is the lane gate's comparator (factoryLaneBefore), so the order a pass
+// visits items in and the order the gate reads them can never disagree. An item
+// with an effect in flight is left out: it is reconciled by the passes before
+// this one, and it must not stop the items behind it from advancing.
 func factoryScheduleOrder(items []FactoryItem) []FactoryItem {
-	started := make([]FactoryItem, 0, len(items))
-	fresh := make([]FactoryItem, 0, len(items))
+	eff := factoryEffectivePriorities(items)
+	order := make([]FactoryItem, 0, len(items))
 	for _, i := range items {
 		if factoryEffectInFlight(i) {
 			continue
 		}
-		if len(i.Effects) > 0 {
-			started = append(started, i)
-			continue
-		}
-		fresh = append(fresh, i)
+		order = append(order, i)
 	}
-	byRank := func(group []FactoryItem) {
-		sort.SliceStable(group, func(a, b int) bool { return factoryRankLess(group[a], group[b]) })
-	}
-	byRank(started)
-	byRank(fresh)
-	return append(started, fresh...)
+	sort.SliceStable(order, func(a, b int) bool {
+		return factoryLaneBefore(order[a], order[b], eff)
+	})
+	return order
 }
 
 // factoryLanesNow is how many lanes this factory may run: the host setting
@@ -3673,9 +3678,23 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 		}
 		owned = append(owned, i)
 	}
-	sort.SliceStable(owned, func(a, b int) bool { return factoryRankLess(owned[a], owned[b]) })
+	// The queue is read in effective priority order, then by rank within each
+	// tier, from one derivation over the same snapshot the entries are built
+	// from (priority design D3). The entry carries the tier, the effective tier
+	// and the item that raised it, so a client renders what the scheduler used
+	// rather than re-deriving it.
+	eff := factoryEffectivePriorities(queue.items)
+	sort.SliceStable(owned, func(a, b int) bool { return factoryQueueBefore(owned[a], owned[b], eff) })
 	for _, i := range owned {
-		entry := FactoryQueueEntry{ItemID: i.ID, Rank: i.Rank, Lane: factoryHoldsLane(i)}
+		priority := eff[i.ID]
+		entry := FactoryQueueEntry{
+			ItemID:            i.ID,
+			Rank:              i.Rank,
+			Lane:              factoryHoldsLane(i),
+			Priority:          priority.Own,
+			EffectivePriority: priority.Effective,
+			InheritedFrom:     priority.InheritedFrom,
+		}
 		if entry.Lane {
 			status.Held++
 		}
@@ -3987,6 +4006,12 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// scheduler works from a fresh one: a retargeted item is its next step, not
 	// a version conflict the tick has to swallow.
 	items = c.store.List()
+	// A worker turn running on a provider keeps that provider's reading fresh:
+	// the hold that stops the next turn has to see the window climb, not the
+	// reading from before the turn started (subscription usage design U6, plan 4
+	// decision 6). The ask runs beside the tick and is rationed by the holder, so
+	// a host with no subscription provider pays nothing for it.
+	c.askPlanUsage(ctx, items)
 	// A delegated turn whose children settled takes its one continuation. The
 	// journal is written first — prepared, then dispatched — and the prompt is
 	// last, so a crash between the two writes is visible to the recovery path
@@ -4441,10 +4466,25 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	if len(i.Effects) > 0 {
 		e := i.Effects[len(i.Effects)-1]
 		if e.Status == "prepared" && i.State != "stopping" {
-			if (e.Kind == "implement" || e.Kind == "review") && i.Decision == nil {
+			// Every step a provider is spent on is checked, not only the two a
+			// worker runs a turn for: a prepared spawn or resume is the step that
+			// takes the lane and starts the worker whose first turn would then
+			// wait, so dispatching it while the provider is paused or full is
+			// exactly the lane the hold exists to keep free (plan 4 decision 2).
+			// The kind set is factoryProviderTurnSteps, the same one the
+			// derivation path and the hold reporting read.
+			if factoryProviderTurnSteps[e.Kind] && i.Decision == nil {
 				if _, _, waiting := c.providerWait(i); waiting {
 					// The provider this item's turn runs on is paused: the turn
 					// is sent when the pause lifts (factory_provider_limits.go).
+					return nil
+				}
+				if _, held := c.providerHeld(i, e.Kind); held {
+					// The provider's plan is too full to start the turn on, so it
+					// waits for the window that is full to reset rather than
+					// spending the turn on a refusal (factory_provider_usage.go,
+					// plan 4 decision 2). A turn already running is never stopped:
+					// only the start of the next one waits.
 					return nil
 				}
 			}
@@ -4458,6 +4498,20 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			// or a spawn, each of which takes a lane — could run before the
 			// pause lifts. It holds no lane and asks for none, so the lanes go
 			// to work on other providers (factory_lanes.go).
+			c.clearLaneWant(i.ID)
+			c.clearPartnerWait(i.ID)
+			return nil
+		}
+		if hold, held := c.providerLimitWait(i); held {
+			// The plan of the provider the item's next worker turn would run on
+			// is at or above the host's threshold, so the step is not derived:
+			// the item holds no lane and asks for none, and the turns already
+			// running elsewhere keep theirs (plan 4 decisions 2 and 4). It is
+			// reconsidered when the window resets or a newer reading drops below
+			// the threshold, because the reading is asked for again every pass.
+			slog.Default().Info("webbridge: factory holds an item for a provider's plan",
+				"item", i.ID, "provider", hold.provider, "step", hold.step,
+				"until", hold.until.UTC().Format(time.RFC3339), "reason", factoryProviderHoldReason(hold))
 			c.clearLaneWant(i.ID)
 			c.clearPartnerWait(i.ID)
 			return nil
@@ -4622,6 +4676,13 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// never a resume: the resume reloads a checkout that already exists
 		// rather than making one.
 		diskBlocked = kind == "spawn" && !c.factoryDiskAllowsSpawn()
+		// A step whose provider's plan is too full to start a turn on is refused
+		// before the lane is taken, so the item holds none while it waits
+		// (factory_provider_usage.go, plan 4 decision 2).
+		if _, held := c.providerHeld(i, kind); held {
+			gated = true
+			return false
+		}
 		free := c.factoryLaneFree(i.ID)
 		partner := c.factoryNotAlongsideLaneHeld(i.ID) != ""
 		if free && !partner && !diskBlocked {
@@ -4652,6 +4713,9 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		case countBlocked:
 			c.noteLaneWant(i, next)
 		default:
+			// A step a provider's plan held back is not a lane wait: the item
+			// holds no lane and asks for none, so it must not hold one back from
+			// the items beside it (factory_provider_usage.go, decision 2).
 			c.clearLaneWant(i.ID)
 		}
 		// A partner holding a lane is a reason of its own, and the queue
@@ -4916,6 +4980,12 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 			if _, _, waiting := c.providerWait(item); waiting {
 				// The continuation's provider is paused; it is sent when the
 				// pause lifts.
+				continue
+			}
+			if _, held := c.providerHeld(item, e.Kind); held {
+				// The continuation spends a turn on a provider whose plan is too
+				// full to start one; it is sent when the window resets or a
+				// reading drops below the threshold (plan 4 decision 2).
 				continue
 			}
 			started, err := c.startContinuation(ctx, item, e)
@@ -5821,10 +5891,15 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		i.State = "queued"
 		i.ApprovedAt = now
 		if i.Rank == "" {
-			// A newly approved item joins the bottom of the queue: after the rank
-			// the queue already ends at, and above nothing. An item that carries a
-			// rank was already put there by a person, and keeps it.
-			i.Rank = factoryRankBetween(factoryLastRank(items), "")
+			// A newly approved item joins the bottom of its own priority tier:
+			// after the rank that tier already ends at, and above nothing. An
+			// urgent item approved now must not land below a low item's rank,
+			// where its tier would still show it first but its neighbours would
+			// be read from the wrong tier. An item that carries a rank was
+			// already put there by a person, and keeps it.
+			all := factoryItemsOf(items)
+			eff := factoryEffectivePriorities(all)
+			i.Rank = factoryRankBetweenUnique(factoryLastRankInTier(all, eff, factoryPriorityTier(i.Priority)), "", all)
 		}
 		if p != nil {
 			// An approval's attribution is journalled beside the approval it
@@ -5861,7 +5936,9 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		i.State = "stopping"
 	case "rank":
-		return factoryApplyRank(i, c, items)
+		return factoryApplyRank(i, c, items, p, now)
+	case "set_priority":
+		return factoryApplySetPriority(i, c, p, items, now)
 	case "set_edges":
 		return factoryApplySetEdges(i, c, view)
 	case "drop_need":

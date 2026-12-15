@@ -68,21 +68,50 @@ class AuditWording {
 /// A route with no entry still reads, in plain words and with its template in
 /// the record's detail; it is a gap in the wording, never a blank row.
 const auditWording = <String, AuditWording>{
-  // The factory: one route, and the command's kind is what it did.
+  // The factory: one route, and the command's kind is what it did. The kinds
+  // are the recorded vocabulary (`factoryActionKinds`), never a word the
+  // daemon does not write: a merge is `merge_pr` or `merge_and_complete`.
   'POST /api/factory/items/{id}/commands': AuditWording(
     'changed',
     subject: AuditSubject.item,
     byKind: {
       'approve': 'approved',
-      'merge': 'merged',
-      'discard': 'discarded',
-      'stop': 'stopped',
-      'revise': 'sent back for revision',
       'answer': 'answered an ask on',
-      'add-to-backlog': 'filed a finding against',
+      'accept': 'accepted',
+      'merge_pr': 'merged',
+      'merge_and_complete': 'merged and completed',
+      'complete': 'completed',
+      'reopen': 'reopened',
+      'discard': 'discarded',
+      'stop': 'stopped work on',
+      'retry': 'retried',
+      'reconcile': 'reconciled',
+      'drop_need': 'dropped a need from',
+      'adopt_head': 'adopted a new head for',
+      'delivery_choice': 'chose a delivery for',
+      'recover': 'recovered',
+      'stop_worker': 'stopped a worker on',
+      'set_route': 'changed the route of',
     },
   ),
   'POST /api/factory/discard': AuditWording('discarded work on'),
+  'POST /api/factory/items': AuditWording(
+    'added work item',
+    subject: AuditSubject.item,
+  ),
+  'POST /api/factory/items/{id}/sources/refresh': AuditWording(
+    'refreshed the sources of',
+    subject: AuditSubject.item,
+  ),
+  'POST /api/factory/backlog': AuditWording('filed a finding'),
+  'DELETE /api/factory/backlog/{id}': AuditWording('removed a finding'),
+  'POST /api/factory/backlog/{id}/start': AuditWording(
+    'started work from a finding',
+  ),
+  'POST /api/factory/working-drafts': AuditWording('saved a working draft'),
+  'PUT /api/factory/working-drafts/{id}': AuditWording(
+    'edited a working draft',
+  ),
   'POST /api/factory/working-drafts/{id}/convert': AuditWording(
     'started work from',
     subject: AuditSubject.item,
@@ -98,7 +127,8 @@ const auditWording = <String, AuditWording>{
   'POST /api/daemon/update/withdraw': AuditWording('withdrew a daemon update'),
   'POST /api/daemon/drain/start': AuditWording('started a drain'),
   'POST /api/daemon/drain/withdraw': AuditWording('withdrew a drain'),
-  'POST /api/daemon/recover': AuditWording('asked the daemon to recover'),
+  'POST /api/daemon/drain/supersede': AuditWording('superseded a drain'),
+  'POST /api/daemon/drain/yield': AuditWording('yielded a drain'),
   'POST /api/prune': AuditWording('pruned the disk'),
   // The MCP endpoint. A record here names the tool it called in `tool`, which
   // the row reads as the thing the sentence ends with (D3): "the MCP client
@@ -139,11 +169,19 @@ const auditWording = <String, AuditWording>{
   'POST /api/repos': AuditWording('added a repository'),
   'DELETE /api/repos/{id}': AuditWording('removed a repository'),
   'POST /api/network/decisions': AuditWording('answered a network request'),
-  'POST /api/notifications': AuditWording('changed where Marshal reaches you'),
-  'POST /api/schedules': AuditWording('changed a schedule'),
-  'POST /api/recipes': AuditWording('changed a recipe'),
+  'PUT /api/notifications': AuditWording('changed where Marshal reaches you'),
+  'POST /api/notifications/test': AuditWording('tested where Marshal reaches you'),
+  'POST /api/schedules': AuditWording('added a schedule'),
+  'PUT /api/schedules/{id}': AuditWording('changed a schedule'),
+  'DELETE /api/schedules/{id}': AuditWording('removed a schedule'),
+  'POST /api/schedules/{id}/run': AuditWording('ran a schedule'),
+  'PUT /api/recipes/{name}': AuditWording('changed a recipe'),
+  'DELETE /api/recipes/{name}': AuditWording('removed a recipe'),
+  'POST /api/recipes/{name}/copy': AuditWording('copied a recipe'),
+  'POST /api/recipes/{name}/run': AuditWording('ran a recipe'),
   'POST /api/watches': AuditWording('started a watch'),
-  'DELETE /api/watches/{id}': AuditWording('stopped a watch'),
+  'DELETE /api/watches/{owner}/{id}': AuditWording('stopped a watch'),
+  'POST /api/reroutes/{id}/undo': AuditWording('undid a reroute'),
   'POST /api/status-links': AuditWording('made a status link'),
   'DELETE /api/status-links/{id}': AuditWording('revoked a status link'),
 };
@@ -193,14 +231,21 @@ String auditActorWords(Actor actor) {
   };
 }
 
-/// The value the route's `actor` filter matches a record by: a person's name
-/// where the kind is `person`, else the kind itself ("owner", "client").
+/// The value the route's `actor` filter matches a record by: a person's name or
+/// an MCP client's own id where the record names one, else the kind itself
+/// ("owner", "unidentified").
 ///
 /// It is not [auditActorWords]: the route matches an actor by its kind or its
-/// name, and "the owner" is neither.
+/// name, and "the owner" is neither. A client is named by its id for the same
+/// reason a person is by their name: every MCP client shares the kind
+/// `client`, so filtering by the kind would select all of them at once while
+/// a menu entry promises only one.
 String auditActorValue(Actor actor) {
   final name = actor.name?.trim() ?? '';
-  if (actor.kind == auditActorPerson && name.isNotEmpty) return name;
+  if (name.isNotEmpty &&
+      (actor.kind == auditActorPerson || actor.kind == auditActorClient)) {
+    return name;
+  }
   final kind = actor.kind.trim();
   if (kind.isNotEmpty) return kind;
   return name;
@@ -534,7 +579,12 @@ class AuditLogModel extends SectionModel<AuditRow> {
     // endpoint, and the tool is the thing the record is about (D3).
     final tool = record.tool?.trim() ?? '';
     final name = tool.isNotEmpty ? tool : _nameOf(subject, subjectId);
-    final refused = record.status >= 400;
+    final reason = record.reason?.trim() ?? '';
+    // A refusal is not only a status a route answered with: a JSON-RPC tool
+    // call refused on /mcp is an HTTP 200 that carries an error, and the
+    // recorder writes its reason for it (contract AuditRecord). A record with
+    // a reason was refused, whatever status the transport answered with.
+    final refused = record.status >= 400 || reason.isNotEmpty;
     return AuditRow(
       id: '${record.ts}|$route',
       who: auditActorWords(record.actor),
@@ -547,7 +597,7 @@ class AuditLogModel extends SectionModel<AuditRow> {
       age: relativeAge(at, _now()),
       surface: auditSurfaceWord(record.surface),
       refused: refused,
-      reason: refused ? (record.reason ?? '') : '',
+      reason: reason,
       subject: subject,
       subjectId: subjectId,
       project: record.project ?? '',

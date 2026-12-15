@@ -92,21 +92,59 @@ Stage _endStage(FactoryItem item) => switch (item.stage) {
 /// item that is working: stopping, stopped and closed are words, never a fifth
 /// stage (F6 decision 2).
 ///
-/// An item whose next step a daemon update holds ([held]) says so in the same
-/// place: it is waiting, and nothing is running for it.
-String? endStateWord(FactoryItem item, {bool held = false}) =>
-    switch (item.state) {
-      'stopping' => 'Stopping',
-      'stopped' => 'Stopped',
-      'closed' => 'Closed',
-      'discarded' => 'Discarded',
-      _ => held ? heldForUpdateWords : null,
-    };
+/// An item whose next step is held ([held]) says so in the same place: it is
+/// waiting, and nothing is running for it. [hold] is the hold itself, which says
+/// what it waits for; without one the words are the daemon update's.
+String? endStateWord(
+  FactoryItem item, {
+  bool held = false,
+  FactoryHold? hold,
+}) => switch (item.state) {
+  'stopping' => 'Stopping',
+  'stopped' => 'Stopped',
+  'closed' => 'Closed',
+  'discarded' => 'Discarded',
+  _ => held ? heldWords(hold) : null,
+};
 
 /// What an item says while the daemon is being updated and its next step, which
 /// the factory has recorded, has not started. The new daemon starts it, so the
 /// item is waiting rather than running.
 const heldForUpdateWords = 'Waiting for the daemon update';
+
+/// The closed vocabulary of hold reasons a bridge sends (contract.FactoryHold).
+const factoryHoldDaemonUpdate = 'daemon_update';
+const factoryHoldProviderLimit = 'provider_limit';
+
+/// What [hold] says in words: a daemon update's own sentence, or the provider
+/// whose plan window has to reset before the next turn can start, and when
+/// (subscription usage plan 4 decision 7).
+///
+/// A reason this build does not know reads as the daemon update's sentence
+/// rather than as nothing: the item is waiting either way, and a hold is never
+/// hidden from the person whose work it holds.
+String heldWords(FactoryHold? hold) {
+  if (hold == null || hold.reason != factoryHoldProviderLimit) {
+    return heldForUpdateWords;
+  }
+  final provider = (hold.provider ?? '').trim();
+  final at = DateTime.tryParse(hold.until);
+  // A hold that names no time stamps the zero instant, which is year 1 rather
+  // than the epoch: it is not a time to show.
+  final when = at == null || at.year <= 1
+      ? ''
+      : ' at ${_clockTime(at.toLocal())}';
+  if (provider.isEmpty) {
+    return 'Waiting for a provider limit to reset$when';
+  }
+  return "Waiting for $provider's limit to reset$when";
+}
+
+/// A time of day as a person reads it in their own zone: "14:00".
+String _clockTime(DateTime at) {
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${two(at.hour)}:${two(at.minute)}';
+}
 
 /// Whether [item] only waits for its checks, which the factory keeps reading
 /// itself: a wait is never a question for the person.
@@ -272,22 +310,27 @@ DateTime lastActiveOfItem(FactoryItem item) =>
     DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
 
 /// The thread [item] is, on [host]: what the sidebar, the overview and the
-/// inbox draw it as (F6 decision 13).
-ThreadRef threadOfItem(String host, FactoryItem item, {bool held = false}) =>
-    ThreadRef(
-      host: host,
-      id: item.id,
-      project: item.projectRoot,
-      title: item.title.trim().isEmpty ? item.id : item.title.trim(),
-      kind: ThreadKind.workItem,
-      status: statusOfItem(item, held: held),
-      headline: _headline(item, held),
-      lastActive: lastActiveOfItem(item),
-    );
+/// inbox draw it as (F6 decision 13). [hold] says what keeps the item's next
+/// step from starting, when something does.
+ThreadRef threadOfItem(
+  String host,
+  FactoryItem item, {
+  bool held = false,
+  FactoryHold? hold,
+}) => ThreadRef(
+  host: host,
+  id: item.id,
+  project: item.projectRoot,
+  title: item.title.trim().isEmpty ? item.id : item.title.trim(),
+  kind: ThreadKind.workItem,
+  status: statusOfItem(item, held: held),
+  headline: _headline(item, held, hold),
+  lastActive: lastActiveOfItem(item),
+);
 
 /// One line about what the item is doing: the decision it waits on, else the
 /// stage it is at. Empty when the state says it all.
-String _headline(FactoryItem item, bool held) {
+String _headline(FactoryItem item, bool held, [FactoryHold? hold]) {
   final decision = item.decision;
   if (decision != null && decision.question.trim().isNotEmpty) {
     return decision.question.trim();
@@ -307,8 +350,11 @@ String _headline(FactoryItem item, bool held) {
     final receipt = completionReceiptOf(item);
     if (receipt != null) return receipt.title;
   }
-  if (held && endStateWord(item, held: true) == heldForUpdateWords) {
-    return heldForUpdateWords;
+  if (held) {
+    final words = heldWords(hold);
+    if (endStateWord(item, held: true, hold: hold) == words) {
+      return words;
+    }
   }
   return switch (item.state) {
     'draft' => 'Waiting for approval',
@@ -2574,6 +2620,7 @@ class WorkItemView {
     FactoryItem item, {
     List<FactoryItem> items = const [],
     bool held = false,
+    FactoryHold? hold,
     FactoryItemStatus? status,
     DateTime? now,
   }) {
@@ -2596,7 +2643,7 @@ class WorkItemView {
       state: item.state,
       stage: stageOf(item),
       status: statusOfItem(item, held: held),
-      endWord: endStateWord(item, held: held),
+      endWord: endStateWord(item, held: held, hold: hold),
       lastActive: lastActiveOfItem(item),
       version: item.version,
       decisionID: item.decision?.id ?? '',

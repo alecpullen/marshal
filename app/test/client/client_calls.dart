@@ -175,6 +175,7 @@ const Map<String, String> clientCalls = {
   'handOffPlan':
       'requests only: the planner was retired by docs/external-agents/',
   'hosts': 'live/hosts_projects_test.dart',
+  'identity': 'live/settings_test.dart',
   'inbox': 'live/fleet_test.dart',
   'installExternalAgent':
       'requests only: an install downloads and verifies an archive from a '

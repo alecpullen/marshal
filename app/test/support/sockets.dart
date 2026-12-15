@@ -26,6 +26,13 @@ Directory socketDir() {
 /// the way it reaches a daemon and each host's own end of its tunnel. Every
 /// test that talks to a bridge uses this, since a loopback origin is no longer
 /// a transport the app has.
+///
+/// The transport dials with no connect timeout. A screen driven inside
+/// `testWidgets` runs on a fake clock while the socket's real I/O does not
+/// advance, so the platform's own timeout timer would still be pending when
+/// the widget tree is torn down, failing the test for a timer no code here
+/// owns. The bound itself is the app's default ([unixConnectTimeout]); the
+/// fixture opts out of it for that reason alone.
 class SocketBridge {
   SocketBridge._(this.bridge, this.transport);
 
@@ -45,10 +52,10 @@ Future<SocketBridge> socketBridge([String name = 'bridge.sock']) async {
   final path = '${socketDir().path}/$name';
   final bridge = await FakeBridge.onUnixSocket(path);
   addTearDown(bridge.close);
-  return SocketBridge._(bridge, unixTransport(path));
+  return SocketBridge._(bridge, unixTransport(path, connectTimeout: null));
 }
 
 /// A transport whose socket nothing listens on: a bridge that is not there, for
 /// the tests that need an answer to never arrive.
 Transport unreachableTransport() =>
-    unixTransport('${socketDir().path}/nothing.sock');
+    unixTransport('${socketDir().path}/nothing.sock', connectTimeout: null);

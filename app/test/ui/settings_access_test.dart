@@ -91,6 +91,15 @@ void main() {
 
   testWidgets('revoke confirms', (tester) async {
     final transport = _Scripted({
+      // Access reads who you are before it lists the links (who-did-what D2).
+      'GET /api/identity': Response(
+        status: 200,
+        body: jsonEncode({
+          'actor': {'kind': 'person', 'name': 'alice'},
+          'configured': true,
+          'trusted': true,
+        }),
+      ),
       'GET /api/status-links': Response(
         status: 200,
         body: jsonEncode([

@@ -301,4 +301,39 @@ mode = "open"
     await tester.pumpAndSettle();
     expect(publish().onTap, isNotNull, reason: 'the rebuild read that draft');
   });
+
+  testWidgets('a refused publish says why instead of escaping the tap', (
+    tester,
+  ) async {
+    // A Btn's onTap is a void callback, so a Future it drops cannot be awaited
+    // by the screen. The refusal has to reach the model's own error state.
+    final transport = _Scripted({
+      'GET /api/workspaces/go-service/builds': Response(
+        status: 200,
+        body: buildsJson('ok'),
+      ),
+      'POST /api/workspaces/go-service/publish': Response(
+        status: 500,
+        body: jsonEncode({'error': 'the publish gate refused the draft'}),
+      ),
+    });
+    final model = EnvironmentModel(
+      name: 'go-service',
+      source: source,
+      client: BridgeClient(transport),
+    );
+    addTearDown(model.dispose);
+    await model.refreshBuilds();
+    await pump(tester, EnvironmentDesigner(model: model));
+
+    await tester.tap(find.widgetWithText(Btn, 'Publish'));
+    await tester.pumpAndSettle();
+
+    expect(model.publishError, contains('the publish gate refused the draft'));
+    expect(
+      find.text('the publish gate refused the draft'),
+      findsOneWidget,
+      reason: 'the panel says what the bridge said',
+    );
+  });
 }

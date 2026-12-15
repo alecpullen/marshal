@@ -579,6 +579,17 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	if err := daemonEnsureSecretsKey(spec.SecretsKey); err != nil {
 		return err
 	}
+	// The proxy's secret (who-did-what D2): written to the private file the unit
+	// names, never into its arguments, and only once the install is accepted.
+	// It is read from the config this install renders, which is the same one
+	// the spec above came from.
+	installed, cerr := daemonLoadConfig(inst, home)
+	if cerr != nil {
+		return fmt.Errorf("marshal daemon install: read the user config: %w", cerr)
+	}
+	if err := daemonEnsureWebProxySecret(spec.WebProxySecretFile, installed.Daemon.WebProxySecret); err != nil {
+		return err
+	}
 	if err := m.Install(ctx, spec); err != nil {
 		return err
 	}
@@ -961,6 +972,14 @@ func daemonUnitSpecInstanceWithConfig(inst daemon.Instance, webbridgeOverride, h
 		PreviewListen:      previewListen,
 		PreviewURL:         previewURL,
 		ProjectsDir:        projectsDir,
+		// The operator's proxy identity (who-did-what D1, D2): the headers the
+		// proxy names the signed-in person in, and the private file holding the
+		// secret that makes them trustworthy. The secret is written beside the
+		// daemon's other secrets at install (daemonEnsureWebProxySecret), never
+		// into the unit's arguments.
+		WebIdentityHeader:     strings.TrimSpace(cfg.Daemon.WebIdentityHeader),
+		WebIdentityNameHeader: strings.TrimSpace(cfg.Daemon.WebIdentityNameHeader),
+		WebProxySecretFile:    daemonWebProxySecretFile(cfg, paths),
 		// The Studio's durable-restart actions are this destination's own
 		// opt-in, read from the user config above: no project file and no
 		// forwarded request decides them ([daemon] studio_drain_control).
@@ -1014,6 +1033,50 @@ func daemonEnsureSecretsKey(path string) error {
 	}
 	if len(raw) != secretsKeyBytes {
 		return fmt.Errorf("marshal daemon install: the secrets key %s holds %d bytes; it must hold %d: rm %s && marshal daemon install", path, len(raw), secretsKeyBytes, path)
+	}
+	return nil
+}
+
+// daemonWebProxySecretFile is the private file the unit's
+// --web-proxy-secret-file names, or "" when the operator set no secret
+// ([daemon] web_proxy_secret). It sits in the daemon's directory beside the
+// unit, so only the owner can read it, and it is never written into the unit's
+// arguments.
+func daemonWebProxySecretFile(cfg config.Config, paths daemon.Paths) string {
+	if strings.TrimSpace(cfg.Daemon.WebProxySecret) == "" {
+		return ""
+	}
+	return filepath.Join(paths.Dir, "web-proxy-secret")
+}
+
+// daemonEnsureWebProxySecret writes the operator's proxy secret to the private
+// file the unit names (who-did-what D2), at 0600.
+//
+// An empty secret writes nothing and removes nothing: a re-render of an
+// installed unit carries no secret of its own, so treating empty as "delete"
+// would erase the file that unit's flag still names. Turning identity off is
+// [daemon] web_identity_header = "", and then nothing reads the file.
+func daemonEnsureWebProxySecret(path, secret string) error {
+	if path == "" || strings.TrimSpace(secret) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("marshal daemon install: make %s: %w", filepath.Dir(path), err)
+	}
+	// The file is rewritten every install, so it is truncated rather than
+	// created exclusively, and its mode is set afterwards: a file an earlier
+	// install left wider than 0600 must not keep that mode.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(secret+"\n"), 0o600); err != nil {
+		return fmt.Errorf("marshal daemon install: write the proxy secret %s: %w", tmp, err)
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("marshal daemon install: restrict the proxy secret %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("marshal daemon install: install the proxy secret %s: %w", path, err)
 	}
 	return nil
 }

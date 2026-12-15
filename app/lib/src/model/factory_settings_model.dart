@@ -53,6 +53,22 @@ class FactorySettingsModel extends ChangeNotifier {
   String? _note;
   int _chosen = 1;
 
+  /// Whether this model has been disposed: a read or save that answers after
+  /// its section closed has no listener left to tell.
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   /// The count the section opened with: the effective one, which is the
   /// host's own kept between one lane and its ceiling.
   ///

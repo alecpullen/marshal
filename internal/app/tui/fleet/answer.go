@@ -34,6 +34,18 @@ func (m *Model) setStatus(text string) {
 	m.status = statusLine{text: text, until: m.now().Add(statusFor)}
 }
 
+// setStatusSticky puts text on the status line and leaves it there until the
+// next key: a refusal is the bridge's sentence about something the person just
+// asked for, so it must not expire while they are reading it (Floor plan 3).
+func (m *Model) setStatusSticky(text string) {
+	m.status = statusLine{text: text, until: m.now().Add(statusStickyFor), sticky: true}
+}
+
+// statusStickyFor is how long a sticky status line lasts in the model's own
+// reckoning. The next key clears it; this is only the backstop for a screen
+// nobody is pressing.
+const statusStickyFor = time.Hour
+
 // statusText is the status line's message, or "" once it has expired.
 func (m Model) statusText() string {
 	if m.status.text == "" || !m.now().Before(m.status.until) {

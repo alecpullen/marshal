@@ -139,5 +139,10 @@ Future<DaemonStatus?> _status(DaemonCli cli) async {
     return null;
   } on FormatException {
     return null;
+  } on TypeError {
+    // A document whose shape this app cannot read. `DaemonStatus.fromJson`
+    // refuses one as a FormatException, so this is the second net: a mistyped
+    // field must never reach the app as an uncaught error.
+    return null;
   }
 }

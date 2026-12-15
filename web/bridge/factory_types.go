@@ -64,6 +64,8 @@ type (
 	FactoryDelegatedTurn = contract.FactoryDelegatedTurn
 	// FactoryEffect is contract.FactoryEffect.
 	FactoryEffect = contract.FactoryEffect
+	// FactoryPreTurn is contract.FactoryPreTurn.
+	FactoryPreTurn = contract.FactoryPreTurn
 	// FactoryOutcome is contract.FactoryOutcome.
 	FactoryOutcome = contract.FactoryOutcome
 	// FactoryDecision is contract.FactoryDecision.

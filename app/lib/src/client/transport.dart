@@ -234,11 +234,28 @@ abstract interface class Transport {
   /// Sends a request and answers one element per line of the body, as the
   /// lines arrive rather than once the body is complete. A non-2xx answer
   /// fails the stream with a [BridgeFailure].
+  ///
+  /// Cancelling the subscription aborts the connection itself, not just the
+  /// reading of it: a stopped stream must not leave a request holding a socket
+  /// or a browser connection open until the bridge notices nobody is reading.
   Stream<String> lines(Request request);
 }
 
+/// How long a connection may take to be made before it is given up on. A
+/// daemon that stopped answering must not leave a reader parked for ever on a
+/// socket that will never speak: the stream retries instead.
+///
+/// A caller may pass `null` for [unixTransport]'s `connectTimeout` to dial
+/// without one. Nothing the app ships does: a test that drives a screen inside
+/// a fake clock is the case, since the socket's real I/O never advances there
+/// and a platform timer would outlive the test.
+const unixConnectTimeout = Duration(seconds: 15);
+
 /// Opens the transport that reaches a local daemon over its unix socket.
-Transport unixTransport(String socketPath) => impl.unixTransport(socketPath);
+Transport unixTransport(
+  String socketPath, {
+  Duration? connectTimeout = unixConnectTimeout,
+}) => impl.unixTransport(socketPath, connectTimeout: connectTimeout);
 
 /// Opens the transport that reaches a daemon at [base], the address its proxy
 /// publishes (native apps D1): `https://box.tailnet.ts.net`, or the same with

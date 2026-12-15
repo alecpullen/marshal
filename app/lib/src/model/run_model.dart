@@ -337,6 +337,22 @@ class RunModel extends ChangeNotifier {
   String? _failure;
   bool _answering = false;
 
+  /// Whether this model has been disposed: a read or answer that arrives after
+  /// its screen closed has no listener left to tell.
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   /// The digest this screen draws.
   SDDRun get run => _run;
 

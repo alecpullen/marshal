@@ -10370,6 +10370,8 @@ class FactoryEffect {
     required this.expectedHead,
     required this.expectedBase,
     required this.createdAt,
+    this.turnID,
+    this.preTurn,
     this.delegated,
     this.resumeTo,
   });
@@ -10386,6 +10388,19 @@ class FactoryEffect {
   final String expectedHead;
   final String expectedBase;
   final String createdAt;
+  /// TurnID names the worker turn this effect dispatched, read from
+  /// session/turn right after the prompt was admitted. A daemon that reattaches
+  /// after a restart asks the agent for this turn: a step whose turn is still
+  /// running stays in flight, and one whose turn finished is collected from the
+  /// transcript instead of raising the recovery decision (fast restart, R2
+  /// decision 5 and 6). It is empty for an effect that started no turn, and
+  /// omitted then, so a record journalled before it existed keeps its bytes.
+  final String? turnID;
+  /// PreTurn is what the dispatcher read from the stack before the prompt: the
+  /// last assistant message's identity and the stack's length then. Collecting
+  /// a finished turn resolves its report from the same "new final message since
+  /// before" that Execute read, so both reach the same outcome.
+  final FactoryPreTurn? preTurn;
   /// Delegated is the turn's launched child work while it is not proven
   /// settled, and the waiting state Studio shows beside the effect's status.
   /// It is omitted when nil, so a record journalled before delegated turns
@@ -10416,6 +10431,11 @@ class FactoryEffect {
       expectedHead: json['expectedHead'] as String,
       expectedBase: json['expectedBase'] as String,
       createdAt: json['createdAt'] as String,
+      turnID: json['turnId'] as String?,
+      preTurn: _objectOrNull(
+        json['preTurn'],
+        FactoryPreTurn.fromJson,
+      ),
       delegated: _objectOrNull(
         json['delegated'],
         FactoryDelegatedTurn.fromJson,
@@ -10437,11 +10457,60 @@ class FactoryEffect {
     json['expectedHead'] = expectedHead;
     json['expectedBase'] = expectedBase;
     json['createdAt'] = createdAt;
+    if (turnID != null) {
+      json['turnId'] = turnID;
+    }
+    if (preTurn != null) {
+      json['preTurn'] = preTurn!.toJson();
+    }
     if (delegated != null) {
       json['delegated'] = delegated!.toJson();
     }
     if (resumeTo != null) {
       json['resumeTo'] = resumeTo;
+    }
+    return json;
+  }
+}
+
+/// FactoryPreTurn is the pre-turn state a worker effect recorded before its
+/// prompt: the identity of the last assistant message the transcript held, how
+/// many nodes the stack had, and the subagent children it already showed. A turn
+/// collected after a restart resolves its report against these, exactly as the
+/// turn's own dispatcher did — including telling a child the turn launched from
+/// one an earlier turn had already accounted for.
+class FactoryPreTurn {
+  const FactoryPreTurn({
+    this.oldFinalID,
+    this.stackIndex,
+    this.children,
+  });
+
+  final String? oldFinalID;
+  final int? stackIndex;
+  final List<int>? children;
+
+  factory FactoryPreTurn.fromJson(Map<String, dynamic> json) {
+    return FactoryPreTurn(
+      oldFinalID: json['oldFinalId'] as String?,
+      stackIndex: (json['stackIndex'] as num?)?.toInt(),
+      children: _listOrNull(
+        json['children'],
+        (value) => (value as num).toInt(),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (oldFinalID != null) {
+      json['oldFinalId'] = oldFinalID;
+    }
+    if (stackIndex != null) {
+      json['stackIndex'] = stackIndex;
+    }
+    if (children != null) {
+      json['children'] = children!;
     }
     return json;
   }

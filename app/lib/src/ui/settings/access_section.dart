@@ -157,7 +157,14 @@ class _LinkDetail extends StatelessWidget {
       ),
     );
     if (confirmed != true) return;
-    await model.revoke(row);
+    try {
+      await model.revoke(row);
+    } catch (_) {
+      // A revoke the bridge refused leaves the link as it was: the list is
+      // read again so the section says what the bridge says, rather than the
+      // tap's future escaping unhandled.
+      await model.load();
+    }
   }
 }
 

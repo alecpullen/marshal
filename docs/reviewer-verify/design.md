@@ -81,4 +81,5 @@ It still gives no CI state, because design C3 starts the reviewer before the che
 ## Plans
 
 1. [The verify grant in the policy engine](plans/2026-12-15-01-verify-grant-plan.md)
-2. [Factory reviewers run with verify](plans/2026-12-15-02-factory-reviewers-verify-plan.md), after plan 1 (D3 to D7)
+2. [Factory reviewers run with verify](plans/2026-12-15-02-factory-reviewers-verify-plan.md), after plan 1 (D3 to D7, for reviewers)
+3. [Every factory worker's children on the approved model](plans/2026-12-15-03-worker-children-model-plan.md), after plan 2 (D7, for implementers too, enforced when the child starts; and the missed consent)

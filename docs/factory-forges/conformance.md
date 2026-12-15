@@ -61,6 +61,27 @@ against the home Gitea before Marshal's own development moves. Take the
 `PRODUCT` from what the instance reports, not from what it is called: the probe
 line in the report names the product and version it read.
 
+### What the home instance answers
+
+`git.home.alecpullen.dev` is the instance this plan names, and these are the
+answers a run against it should see. All three are read-only and need no token,
+so they can be checked before a token exists:
+
+| Question | Its answer |
+| --- | --- |
+| `GET /api/v1/version` | `28.4.0` |
+| `GET /api/forgejo/v1/version` | `404` — so it is Gitea: declare it `gitea` |
+| its published API description has `…/actions/jobs/{job_id}/logs` | yes |
+
+The version is worth reading twice: the design was authored against Gitea
+1.26.4 and records that, but the instance tracks current release and reports
+`28.4.0`. This is why the probe line is the authority and a declared version is
+not — the same reason a customized Forgejo is met by probing it (F7) rather than
+by an allowlist. Because the job-log read is present, F2's best evidence is
+available there, so `--workflow` is worth asking for on this instance once a
+runner is registered; until there is one the run reports the log behaviour as
+not covered.
+
 ## Reading the report
 
 ```

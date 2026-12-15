@@ -92,6 +92,112 @@ func TestFactoryRefusesAChildOnAnotherModel(t *testing.T) {
 	}
 }
 
+// pendingImplementerConsentItem is a running implementer whose approval froze
+// its children's model, ready for the factory's consent pass. It is
+// pendingConsentItem's implementer twin: same item, same approval, the other
+// role.
+func pendingImplementerConsentItem(t *testing.T, subagents FactorySubagentSettings, routing string) (*FactoryController, *FactoryStore, FactoryItem) {
+	t.Helper()
+	s := openVisibilityStore(t)
+	now := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	req := factoryReq()
+	req.RequestID, req.Title = "implementer-consent", "implementer-consent"
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerRouting = json.RawMessage(routing)
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := FactoryWorker{AgentID: "agent-implementer", SessionID: "session-implementer-consent", Role: "implementer", SpawnEffectID: created.ID + "-1"}
+	item, err := s.Update(created.ID, "shape-"+created.ID, created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.ApprovedAt = now
+		dst.Approvals = []FactoryApproval{{
+			Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec),
+			Config: req.Config, ImplementerSubagents: subagents, ApprovedAt: now,
+		}}
+		dst.Workers = []FactoryWorker{w}
+		dst.Effects = []FactoryEffect{
+			{ID: created.ID + "-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, CreatedAt: now, Outcome: &FactoryOutcome{EffectID: created.ID + "-1", Confirmed: true, Worker: &w}},
+			{ID: created.ID + "-2", Kind: "implement", Status: "dispatched", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Worker: &w, CreatedAt: now},
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.admitAfterRecovery()
+	return c, s, item
+}
+
+// TestFactoryRefusesAnImplementersChildOnAnotherModel: design D7 holds for an
+// implementer by the same path it holds for a reviewer. On strix an implementer
+// started children on glm-5.3, deepseek-v4-pro and kimi-k3.1-pro, so the
+// consent it would raise for any of them is the factory's to refuse rather than
+// the person's to weigh.
+func TestFactoryRefusesAnImplementersChildOnAnotherModel(t *testing.T) {
+	cases := []struct {
+		name     string
+		settings FactorySubagentSettings
+		routing  string
+		want     string
+	}{
+		{
+			name:     "an approval that names the child model",
+			settings: FactorySubagentSettings{Enabled: true, Model: "ollama-cloud/glm-5.3-flash", Concurrency: 1},
+			routing:  `{"model":"ollama-cloud/glm-5.3-flash"}`,
+			want:     "ollama-cloud/glm-5.3-flash",
+		},
+		{
+			name:     "an approval that names none leaves the worker's own route",
+			settings: FactorySubagentSettings{Enabled: true, Concurrency: 1},
+			routing:  `{"model":"ollama-cloud/deepseek-v4.1-flash"}`,
+			want:     "ollama-cloud/deepseek-v4.1-flash",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, s, item := pendingImplementerConsentItem(t, tc.settings, tc.routing)
+			pending := FactoryWorkerRequest{
+				Kind: contract.PendingApproval, SessionID: item.Workers[0].SessionID, RequestID: "consent-impl",
+				Tool: "agent.run", Risk: "model-cost-consent",
+				Reason: "Subagent will use ollama-cloud/kimi-k3.1-pro @ ollama-cloud (different model/provider/cost than parent ollama-cloud/glm-5.3-flash @ ollama-cloud). Approve?",
+			}
+			var refused int
+			c.SetWorkerRequest(func(agentID string) (FactoryWorkerRequest, bool) {
+				if agentID != "agent-implementer" || pending.RequestID == "" {
+					return FactoryWorkerRequest{}, false
+				}
+				return pending, true
+			}, func(sessionID, requestID string) error {
+				refused++
+				pending = FactoryWorkerRequest{}
+				return nil
+			})
+			if err := c.refuseWorkerRequests(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if refused != 1 {
+				t.Fatalf("the implementer's consent was answered %d times, want once", refused)
+			}
+			saved := getItem(t, s, item.ID)
+			var found *FactoryEvent
+			for n, e := range saved.History {
+				if e.Kind == "worker_model_refused" {
+					found = &saved.History[n]
+				}
+			}
+			if found == nil {
+				t.Fatalf("no worker_model_refused event: %+v", saved.History)
+			}
+			if !strings.Contains(found.Message, tc.want) {
+				t.Fatalf("the refusal does not name the model the approval allows (%s): %q", tc.want, found.Message)
+			}
+		})
+	}
+}
+
 // TestFactoryWorkerChildModelIsTheWorkersOwnRoute: an approval that names no
 // child model leaves the children on the worker's own route, which is the model
 // a refusal names (design D7).

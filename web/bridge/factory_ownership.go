@@ -491,7 +491,10 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		params["routing"] = route
 	}
 	if snapshot != nil {
-		params["subagentSettings"] = *snapshot
+		// A recovered worker runs under exactly what a spawned one does,
+		// including the pin: its children may run on the model its approval
+		// allows and no other (design D7).
+		params["subagentSettings"] = pinFactorySessionSubagents(*snapshot)
 	}
 	raw, err := rt.child.Request(ctx, "session/new", params)
 	if err != nil {

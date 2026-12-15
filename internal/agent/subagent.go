@@ -416,7 +416,21 @@ func NewSubagentTool(factory SubagentRunnerFactory, resolver SubagentModelResolv
 			if args.Model == "" {
 				args.Model = settings.Model
 			}
-			pinnedModel = settings.Model != "" && args.Model == settings.Model
+			if settings.Pinned {
+				// A pinned snapshot is a factory worker's: its approval decided
+				// which model its children run on, so any other model is refused
+				// here, before admission, and no slot is spent and no child
+				// starts (design D7). The refusal names the model it may use, so
+				// the worker can retry on that one. The cost gate is no
+				// substitute: most fleet models carry no price, so it never
+				// fired for them.
+				if rerr := refuseChildModel(settings.Model, args.Model, cfg.parentProvider, cfg.parentModel); rerr != nil {
+					return registry.ToolResult{}, rerr
+				}
+				pinnedModel = true
+			} else {
+				pinnedModel = settings.Model != "" && args.Model == settings.Model
+			}
 		}
 		// System access is never granted upward: a child may only inherit
 		// what the parent already has. Reject before admission so the
@@ -931,6 +945,28 @@ func decodeAgentRunArgs(tool registry.Tool, raw json.RawMessage) (agentRunArgs, 
 		return agentRunArgs{}, fmt.Errorf("%s requires non-empty description", tool.Name)
 	}
 	return args, nil
+}
+
+// refuseChildModel is the refusal a pinned session gives a child that names a
+// model other than the one its settings allow (design D7). allowed is the
+// snapshot's model, empty when the session's own route is the allowed one; the
+// message names whichever model the child may use, so the worker can retry on
+// it instead of guessing why nothing ran.
+func refuseChildModel(allowed, requested, parentProvider, parentModel string) error {
+	if requested == "" || requested == allowed {
+		return nil
+	}
+	if allowed != "" {
+		return fmt.Errorf("agent.run: children run on %s; a child may not run on %s", allowed, requested)
+	}
+	own := "the model this session runs on"
+	if parentModel != "" {
+		own = parentModel
+		if parentProvider != "" {
+			own = parentProvider + "/" + parentModel
+		}
+	}
+	return fmt.Errorf("agent.run: children run on %s; a child may not run on %s", own, requested)
 }
 
 // modelPrice is one side of a model-cost comparison: the rates Lookup

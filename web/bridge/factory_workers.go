@@ -58,6 +58,31 @@ func (f *Fleet) factorySubagentSettingsSupported(ctx context.Context) bool {
 	return status.SubagentControls != nil && status.SubagentControls.Settings
 }
 
+// factorySessionSubagents is session/new's subagentSettings payload for one
+// factory worker: the approval's resolved settings, plus the pin that makes the
+// model they name the only one its children may run on, and with no model named
+// the session's own route that model (design D7). Every other client sends the
+// settings alone, so a person's own session keeps normal child routing.
+//
+// The pin travels beside the settings rather than inside the approval because
+// it is not a choice the approval makes: it is what being a factory worker
+// means. It rides this seam because the settings already do.
+type factorySessionSubagents struct {
+	Enabled     bool   `json:"enabled"`
+	Model       string `json:"model,omitempty"`
+	Concurrency int    `json:"concurrency"`
+	Pinned      bool   `json:"pinned"`
+}
+
+func pinFactorySessionSubagents(s FactorySubagentSettings) factorySessionSubagents {
+	return factorySessionSubagents{
+		Enabled:     s.Enabled,
+		Model:       s.Model,
+		Concurrency: s.Concurrency,
+		Pinned:      true,
+	}
+}
+
 func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, effectID string) (FactoryWorker, error) {
 	if item.ID == "" || effectID == "" || (role != "implementer" && role != "reviewer") {
 		return FactoryWorker{}, fmt.Errorf("factory: invalid worker identity")

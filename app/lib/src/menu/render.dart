@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:tray_manager/tray_manager.dart';
 
 import 'host.dart';
@@ -39,7 +40,17 @@ class RenderHost with TrayListener implements TrayHost {
   Future<void> _ensureIcon() async {
     if (_ready) return;
     await trayManager.setIcon('assets/tray.png', isTemplate: true);
-    await trayManager.setToolTip('Marshal');
+    // The tooltip is decoration and the pinned plugin has no Linux
+    // implementation of it (0.5.3's Linux side answers `setIcon`,
+    // `setTitle` and `setContextMenu` and nothing else), so an unsupported
+    // tooltip must not cost the menu: awaiting it here threw
+    // MissingPluginException on every Linux desktop, and because the menu is
+    // set after this call, the tray drew no menu at all.
+    try {
+      await trayManager.setToolTip('Marshal');
+    } on MissingPluginException {
+      // No tooltip on this platform; the icon and its menu are the tray.
+    }
     // Registering is what makes a click reach the item's onClick: the
     // plugin dispatches menu events through its listener list.
     trayManager.addListener(this);

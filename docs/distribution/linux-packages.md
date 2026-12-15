@@ -200,6 +200,18 @@ The AppImage prints nothing when the indicator cannot attach; the tell is that
 nothing appeared at all. `libayatana-appindicator3` being present is not the
 same as a host being present — the library is in the image either way.
 
+With a host present the menu under the icon is the app's own, built by
+`menuFor` (`app/lib/src/menu/model.dart`). Until this round it was not, on any
+Linux desktop: `RenderHost._ensureIcon` awaited `trayManager.setToolTip` before
+setting the menu, and the pinned plugin (tray_manager 0.5.3) implements
+`setIcon`, `setTitle` and `setContextMenu` on Linux and nothing else. So every
+Linux start threw `MissingPluginException`, the menu was never set, and because
+the exception escaped `TrayApp.start()` the five-second status poll never
+began either — an icon with nothing under it, and a state line that never
+changed. The tooltip is now what it always was, decoration: the renderer
+survives its absence, and `app/test/menu_render_test.dart` holds the menu to
+being set on a platform that refuses the tooltip.
+
 ## What was verified, and what was not
 
 Verified against real tooling on a Fedora 44 host, in rootless containers:
@@ -247,16 +259,26 @@ Verified against real tooling on a Fedora 44 host, in rootless containers:
   `libayatana-appindicator3.so.1 => not found`; with the image's
   `usr/lib/marshal-app` on the path, as `AppRun` sets it, **zero** libraries are
   unresolved. GTK is taken from the distribution and resolves either way.
+- **The packaged app registers a tray item.** The bundle built as the release
+  job builds it — the Flutter Linux bundle, `bin/marshal`, `bin/webbridge` —
+  was started under Xvfb with a session bus and a `StatusNotifierWatcher`
+  standing in for a panel. It registered
+  `/org/ayatana/NotificationItem/<id>` as an `Active` item whose `IconName` is
+  `assets/tray.png` and whose title is `dev.marshal.marshal_app`, on every
+  status poll. That is the registration a panel draws the icon from.
 
 Still unverified, and each needs something this repository cannot supply:
 
-- **The tray itself, and *run here* through it.** No display session was
-  available, so nothing clicked a tray menu or saw an icon. The commands those
-  items run were verified directly instead, above.
+- **Clicking a tray item.** The item's registration is proven above, and the
+  menu it is given is pinned by `app/test/menu_render_test.dart`, but no mouse
+  opened the menu in a panel, so no action was chosen through it. Reading the
+  published menu back over `com.canonical.dbusmenu` also did not resolve through
+  this harness, which is a limit of the probe rather than of the app.
 - **Surviving a logout on Fedora**, and **the Arch run with *connect* against a
   real daemon then *run here***. Both need a logged-in desktop session and a
   remote daemon; the container runs verified the package-level behaviour
-  underneath them, not the session behaviour.
+  underneath them, not the session behaviour. (*Connect* is plan 2's mode and
+  does not exist in this tree yet, so only the *run here* half is reachable.)
 - **A pre-release tag run of the release job.** Building a tag requires pushing
   one; this work was forbidden from pushing. The two builds were therefore
   driven by hand with the same arguments the job uses, which is what the results

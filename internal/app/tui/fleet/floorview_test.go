@@ -6,6 +6,7 @@ package fleet
 // and zoom.
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +29,31 @@ type floorGolden struct {
 	absent bool
 	// down renders the scene with the connection down.
 	down bool
+	// timeline renders the Floor's Timeline view instead of its list, and
+	// timeline holds the spans the bridge journalled for the scene's items.
+	timeline bool
+	// selectItem, when set, is the item the frame selects before it is drawn.
+	selectItem string
+	// spans is how many times the frame presses → before it is drawn, walking
+	// the timeline's second cursor over the selected item's spans.
+	spans int
+	// workers opens the workers section with w (plan 4 task 1).
+	workers bool
+	// parked opens the section's parked group with p.
+	parked bool
+	// health shows the factory's health in the right panel with h (plan 4
+	// task 2).
+	health bool
+	// colour renders with the terminal's palette instead of NO_COLOR, so a test
+	// can pin a tint the text goldens cannot carry.
+	colour bool
 }
 
 // floorGoldens is the three widths the plan asks for — wide, narrow and the
 // minimum — for each of the three groupings, then the two degenerate factories.
+// The workers section is pinned closed in all of them, and opened, opened with
+// parked sessions and asked for the health panel at the wide and narrow widths
+// (plan 4 task 3).
 func floorGoldens() []floorGolden {
 	frames := []floorGolden{
 		{name: "floor-140x40", width: 140, height: 40},
@@ -55,6 +77,15 @@ func floorGoldens() []floorGolden {
 		floorGolden{name: "floor-100x30-absent", width: 100, height: 30, absent: true},
 		floorGolden{name: "floor-100x30-down", width: 100, height: 30, down: true},
 	)
+	for _, size := range [][2]int{{140, 40}, {100, 30}, {80, 24}} {
+		width, height := size[0], size[1]
+		base := "floor-" + strconv.Itoa(width) + "x" + strconv.Itoa(height)
+		out = append(out,
+			floorGolden{name: base + "-workers", width: width, height: height, workers: true},
+			floorGolden{name: base + "-parked", width: width, height: height, workers: true, parked: true},
+			floorGolden{name: base + "-health", width: width, height: height, health: true},
+		)
+	}
 	return out
 }
 
@@ -86,18 +117,49 @@ func floorSceneItems() []contract.FactoryItemSummary {
 	}
 	you.Submission = &contract.FactorySubmissionRef{ID: "sub-1", Title: "The queue spec", Position: 1, Size: 2}
 	you.Rank = "a1"
+	// A planner parked on the draft: its item waits on the person, so the parked
+	// group lists it first.
+	you.Workers = []contract.FactoryWorker{{
+		AgentID: "w-planner", Role: "planner", SpawnEffectID: "effect-1",
+		SessionID: "sess-plan", Parked: true,
+	}}
 
 	second := item("item-second", "Build the queue view", "queued", "plan")
 	second.Needs = []string{"item-you"}
 	second.Submission = &contract.FactorySubmissionRef{ID: "sub-1", Title: "The queue spec", Position: 2, Size: 2}
 	second.Rank = "a2"
 	second.ApprovedAt = at(29 * time.Hour)
+	second.Workers = []contract.FactoryWorker{{
+		AgentID: "w-impl-2", Role: "implementer", SpawnEffectID: "effect-2",
+		SessionID: "sess-impl-2", Parked: true,
+	}}
 
 	working := item("item-working", "Land the queue view", "implementing", "implement")
 	working.Rank = "a3"
+	// The implementer running on it: an order's worker, timed from its spawn
+	// effect, which is what the workers section draws (plan 4 task 1).
+	working.Workers = []contract.FactoryWorker{{
+		AgentID: "w-implement", Role: "implementer", SpawnEffectID: "effect-work",
+		SessionID: "sess-work",
+	}}
+	working.Effects = []contract.FactoryEffect{{
+		ID: "effect-work", Kind: "spawn", Status: "dispatched",
+		WorkerRole: "implementer", CreatedAt: at(2*time.Hour + 15*time.Minute),
+	}}
 
 	checks := item("item-checks", "Wait on CI", "checking", "checks")
 	checks.Rank = "a4"
+	// A reviewer whose turn ended while the item still reads as checking: the
+	// section shows it idle, because the agent's own status is the truth about
+	// whether it runs.
+	checks.Workers = []contract.FactoryWorker{{
+		AgentID: "w-reviewer", Role: "reviewer", SpawnEffectID: "effect-check",
+		SessionID: "sess-check",
+	}}
+	checks.Effects = []contract.FactoryEffect{{
+		ID: "effect-check", Kind: "spawn", Status: "dispatched",
+		WorkerRole: "reviewer", CreatedAt: at(20 * time.Minute),
+	}}
 
 	ready := item("item-ready", "Merge the queue view", "ready", "ready")
 	ready.Rank = "a5"
@@ -168,6 +230,64 @@ func floorSceneStatuses() map[string]contract.FactoryItemStatus {
 	return status
 }
 
+// floorSceneWorkerAgents is what the fleet reports of the scene's factory
+// workers: the implementer that is running, the reviewer that went idle, and the
+// two parked workers.
+func floorSceneWorkerAgents() []contract.AgentStatus {
+	at := func(d time.Duration) time.Time { return fleetNow.Add(-d) }
+	return []contract.AgentStatus{
+		{
+			ID:        "w-implement",
+			Project:   "/repo/marshal",
+			Title:     "Land the queue view",
+			Status:    contract.AgentRunning,
+			Activity:  "go test ./internal/...",
+			UpdatedAt: at(time.Minute),
+		},
+		{
+			ID:        "w-reviewer",
+			Project:   "/repo/marshal",
+			Title:     "Wait on CI",
+			Status:    contract.AgentIdle,
+			Activity:  "gh pr checks",
+			UpdatedAt: at(2 * time.Minute),
+		},
+		{
+			ID:        "w-planner",
+			Project:   "/repo/marshal",
+			Title:     "Draft the queue view",
+			Status:    contract.AgentIdle,
+			UpdatedAt: at(3 * time.Hour),
+		},
+		{
+			ID:        "w-impl-2",
+			Project:   "/repo/marshal",
+			Title:     "Build the queue view",
+			Status:    contract.AgentIdle,
+			UpdatedAt: at(2 * time.Hour),
+		},
+	}
+}
+
+// floorSceneHealth is the factory's own health as the health frame pins it: a
+// running scheduler whose pass has not returned, two failed passes, a paused
+// forge and two items it cannot read.
+func floorSceneHealth() *contract.FactoryHealth {
+	at := func(d time.Duration) time.Time { return fleetNow.Add(-d) }
+	future := fleetNow.Add(25 * time.Minute)
+	started := at(30 * time.Minute)
+	return &contract.FactoryHealth{
+		Scheduler:      "running",
+		LastPassAt:     at(8 * time.Minute),
+		PassStartedAt:  &started,
+		Failures:       2,
+		LastError:      "github: secondary rate limit",
+		LastErrorAt:    at(9 * time.Minute),
+		ForgePausedTil: future,
+		FailingItems:   2,
+	}
+}
+
 // floorSceneState is the fleet state with the Floor's factory in it.
 func floorSceneState(sc floorGolden) acpclient.FleetState {
 	state := fleetSceneState()
@@ -177,8 +297,18 @@ func floorSceneState(sc floorGolden) acpclient.FleetState {
 		state.Factory = acpclient.FactoryState{Absent: true, Loaded: true}
 	case sc.empty:
 	default:
+		state.Agents = append(state.Agents, floorSceneWorkerAgents()...)
 		state.Factory.Items = floorSceneItems()
+		if sc.health {
+			state.Factory.Health = floorSceneHealth()
+		}
 		state.Factory.Statuses = floorSceneStatuses()
+		if sc.timeline {
+			// The spans the bridge journalled for the scene's items. A frame
+			// that draws the list ignores them; the timeline's frames are what
+			// they are for.
+			state.Factory.Timelines = floorSceneTimelines()
+		}
 		state.Factory.Queue = &contract.FactoryQueueStatus{
 			Lanes: 2,
 			Held:  1,
@@ -199,14 +329,45 @@ func floorSceneState(sc floorGolden) acpclient.FleetState {
 	return state
 }
 
+// floorSceneHistory is a small journal for the scene's items, oldest first, so
+// the panel's History section is drawn from something.
+func floorSceneHistory() []contract.FactoryEvent {
+	at := func(d time.Duration) time.Time { return fleetNow.Add(-d) }
+	return []contract.FactoryEvent{
+		{At: at(5 * time.Hour), Kind: "approved", Message: "Approved and queued"},
+		{At: at(4 * time.Hour), Kind: "effect_completed", Message: "publish"},
+		{At: at(3 * time.Hour), Kind: "checks_passed", Message: "2 checks passed"},
+		{At: at(2 * time.Hour), Kind: "ready", Message: "The work is ready"},
+	}
+}
+
+// floorSceneFullRecords is each scene item in full, as the item panel reads it:
+// the summary's own fields plus the plan text and the journal a summary leaves
+// out.
+func floorSceneFullRecords() map[string]acpclient.FactoryItemView {
+	out := make(map[string]acpclient.FactoryItemView)
+	for _, item := range floorSceneItems() {
+		full := floorItemOfSummary(item)
+		full.Draft.Plan = "## Task 1\n\nDraw the queue view.\n\n## Task 2\n\nLand it.\n"
+		full.History = floorSceneHistory()
+		out[item.ID] = acpclient.FactoryItemView{Item: full}
+	}
+	return out
+}
+
 // floorModel builds the Floor frame's model at its size, on the fixed clock.
 func floorModel(t *testing.T, sc floorGolden) Model {
 	t.Helper()
-	t.Setenv("NO_COLOR", "1")
+	if sc.colour {
+		t.Setenv("NO_COLOR", "")
+	} else {
+		t.Setenv("NO_COLOR", "1")
+	}
 	t.Setenv("TERM", "xterm-256color")
 
 	f := newFakeFleet()
 	f.state = floorSceneState(sc)
+	f.factoryItemByID = floorSceneFullRecords()
 	m := New(f, WithNow(func() time.Time { return fleetNow }))
 	m = deliver(t, m)
 	if sc.down {
@@ -219,8 +380,61 @@ func floorModel(t *testing.T, sc floorGolden) Model {
 	for m.grouping != sc.grouping {
 		m, _ = press(t, m, tea.KeyPressMsg{Code: 'g', Text: "g"})
 	}
+	if sc.timeline {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 't', Text: "t"})
+	}
+	if sc.workers || sc.parked {
+		// w opens the workers section and p its parked group (plan 4 task 1).
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'w', Text: "w"})
+	}
+	if sc.parked {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'p', Text: "p"})
+		// The section takes at most a third of the column, so at the narrow widths
+		// the parked rows fall below the fold. The cursor is put on the first of
+		// them, which is what scrolls them into view: the frame pins the parked
+		// rows themselves, not just the heading that counts them.
+		if _, rows := m.workerLines(); len(rows) > 0 {
+			for i, row := range rows {
+				if row.Parked {
+					m.workerCursor = i
+					break
+				}
+			}
+		}
+	}
+	if sc.health {
+		// h shows the factory's health in the right panel (plan 4 task 2).
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	}
+	if sc.selectItem != "" {
+		m = selectFloorItem(t, m, sc.selectItem)
+	}
+	for i := 0; i < sc.spans; i++ {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
+	}
+	// The item panel reads its record in full, as the program would (plan 3).
+	m = readFloorItem(t, m)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: sc.width, Height: sc.height})
 	return next.(Model)
+}
+
+// selectFloorItem moves the Floor's cursor to the named item, failing when the
+// scene does not hold it: a frame that pins a row must pin the row it says. The
+// cursor is walked from the top of the view's own order, so the direction the
+// selection happened to start in cannot decide whether the row is reachable.
+func selectFloorItem(t *testing.T, m Model, id string) Model {
+	t.Helper()
+	_, rows := m.floorViewLines()
+	for i := 0; i < len(rows); i++ {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'k', Text: "k"})
+	}
+	for i := 0; i < len(rows) && m.floorSelected != id; i++ {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
+	if m.floorSelected != id {
+		t.Fatalf("no Floor row for %q: the selection is %q", id, m.floorSelected)
+	}
+	return m
 }
 
 // renderFloor builds the frame twice and fails unless the two renders match, so

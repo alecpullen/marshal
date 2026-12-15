@@ -136,6 +136,32 @@ func (m Model) leftHeights(avail int) (agents, needs, events int) {
 	return agents, needs, events
 }
 
+// floorWorkersSummaryRows is the workers section's height while it is closed:
+// the one summary line under the attention list (Floor plan 4, task 1).
+const floorWorkersSummaryRows = 1
+
+// floorLeftHeights distributes the Floor layout's left column between the
+// attention list and the workers section (Floor plan 4, task 1). A closed
+// section is the one summary line; an open one takes the rows its content needs
+// — its frame's two borders included — up to a third of the column, so the list
+// always keeps the larger share and the section scrolls when it must.
+func (m Model) floorLeftHeights(avail int) (list, workers int) {
+	if avail <= floorWorkersSummaryRows {
+		return max(avail, 1), 0
+	}
+	if !m.workersOpen {
+		workers = floorWorkersSummaryRows
+		return avail - workers, workers
+	}
+	lines, _ := m.workerLines()
+	// A frame needs its two borders and at least one row inside them.
+	workers = clamp(len(lines)+2, 3, max(avail/3, 3))
+	if avail-workers < 1 {
+		workers = max(avail-1, 1)
+	}
+	return avail - workers, workers
+}
+
 // frame draws one closed panel with its content padded to its height, so a
 // stacked column lines up.
 func (m Model) frame(title, hints string, content []string, outer, h int, focused bool) string {
@@ -924,9 +950,15 @@ func (m Model) helpScreen() string {
 		"f                finish the selected agent",
 		"1 / 3            Activity or Info tab",
 		"2                the Diff tab",
+		"1..9             the ask's actions (Floor layout), else 1/2/3 tab",
 		"v                run the gate (Info tab)",
 		"F                switch between the agents and the Floor",
 		"g                cycle the Floor's grouping (Floor layout)",
+		"t                switch the Floor between its list and its timeline",
+		"← / →            walk the selected item's spans (timeline)",
+		"w                open or close the Floor's workers (Floor layout)",
+		"p                open or close the parked workers (Floor layout)",
+		"h                the factory's health (Floor layout)",
 		"z                zoom the focused panel",
 		"esc              unzoom, or clear the filter while it is open",
 		"/                filter agents by name or project",
@@ -946,11 +978,15 @@ func (m Model) zoomScreen() string {
 	var body string
 	var rows []agentRow
 	if m.layout == layoutFloor {
-		// The Floor has two panels, so zoom gives the list or the item the whole
-		// width above the footer (Floor design D1).
-		if m.focus == focusRight {
+		// The Floor's panels zoom one at a time: the list, the workers section
+		// and the right panel each take the whole width above the footer (Floor
+		// design D1; plan 4 task 1).
+		switch m.focus {
+		case focusRight:
 			body = m.panelFloorDetail(m.width, avail)
-		} else {
+		case focusWorkers:
+			body = m.panelFloorWorkers(m.width, avail)
+		default:
 			body = m.panelFloorList(m.width, avail)
 		}
 		lines := fitScreen(splitLines(body), m.width, avail)
@@ -1084,6 +1120,17 @@ func containsID(ids []string, id string) bool {
 		}
 	}
 	return false
+}
+
+// withoutID is ids without id, keeping the order of what is left.
+func withoutID(ids []string, id string) []string {
+	out := make([]string, 0, len(ids))
+	for _, v := range ids {
+		if v != id {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // projectName is a project root's base name, or – when it is empty.

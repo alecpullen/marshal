@@ -425,6 +425,12 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		}
 		return FactoryWorker{}, err
 	}
+	// This path creates a new session instead of restoring the recorded one, so
+	// it never reaches restoreSession: close the restore window startRuntime
+	// opened for the old id rather than leave it parked (fast restart, R2
+	// decision 1). The old session is gone, so an ask still parked for it is
+	// denied here instead of waiting for a turn nothing will answer.
+	defer rt.reg.finishRestore()
 	// Past this point the concurrency slot and the runtime are the fresh
 	// worker's, and every failure below has to give them back: a session the
 	// agent refused, an identity it could not confirm, or an agent record that
@@ -466,10 +472,21 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	}
 	conf := approval.Config
 	mode, auto, route := "act", conf.ImplementerAuto, conf.ImplementerRouting
+	// A recovered reviewer is started exactly as a spawned one is: Ask with the
+	// build-and-test grant, so a recovered reviewer does not lose verify and
+	// start asking the person for Act (design D3). An implementer sends no
+	// verify key, as its spawn sends none.
+	var verify *bool
 	if previous.Role == "reviewer" {
 		mode, auto, route = "ask", false, factoryReviewerRouteFor(item, approval.Revision, 0, conf)
+		grant := true
+		verify = &grant
 	}
-	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": map[string]any{"mode": mode, "auto": auto}}
+	policy := map[string]any{"mode": mode, "auto": auto}
+	if verify != nil {
+		policy["verify"] = *verify
+	}
+	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": policy}
 	if route = factoryWorkerRoute(route, previous.Role); len(route) > 0 {
 		params["routing"] = route
 	}

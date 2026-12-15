@@ -73,6 +73,25 @@ class FilesModel extends ChangeNotifier {
   /// read.
   String root;
 
+  /// Whether this model has been disposed.
+  ///
+  /// A read still in flight when the tab closes finishes after its listener is
+  /// gone; notifying then is a `setState() called after dispose()` in every
+  /// screen that held it. The guard lives here so each read inherits it.
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   /// The entries of [path] that have been read already; empty until the
   /// directory is expanded.
   List<FileEntry> children(String path) => _children[path] ?? const [];

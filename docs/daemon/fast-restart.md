@@ -10,18 +10,20 @@ work the old one started, instead of waiting for all of it to finish.
 | Plan | Milestone | Needs | Status |
 | --- | --- | --- | --- |
 | 1. Agents outlive the daemon process | A host agent or project child keeps running across a daemon re-exec, and the new daemon reconnects to it. | — | **done** (R1) |
-| 2. A turn and its asks survive a reconnect | A turn running when its connection closes keeps its pending approvals and questions, and the next connection collects its outcome. | 1 | planned |
+| 2. A turn and its asks survive a reconnect | A turn running when its connection closes keeps its pending approvals and questions, and the next connection collects its outcome. | 1 | **done** (R2) |
 | 3. Hand-over activation | A deploy whose pair can hand over waits only for the bridge's own short work, then re-executes with the agents still running. | 1, 2 | planned |
 | 4. Children roll onto a new agent build | An agent on an old `marshal` moves to the new one at its own next quiet moment. Nothing else is held. | 3 | planned |
 | 5. Yield at a safe point | On request, a factory worker turn stops after its current tool call and continues on the new build, with no round spent. | 2 | planned |
 | 6. The factory keeps moving, and a newer build takes over | Read-only factory work continues during a drain, and a newer staged build replaces a waiting one without a second drain. | — (not beside 3) | planned |
 | 7. The Floor shows a restart | The Floor says what a restart waits on and for how long, and offers *Pause running work now*. | 3, 5, 6 | planned |
 
-Plan 1 is implemented; the section that describes it is
-[R1](#r1-host-agents-serve-their-control-channel-on-a-socket) below, and
+Plans 1 and 2 are implemented; the sections that describe them are
+[R1](#r1-host-agents-serve-their-control-channel-on-a-socket) and
+[R2](#r2-a-turn-and-its-asks-survive-a-reconnect) below, and
 [`durable-restart-drain.md`](durable-restart-drain.md) (*Agents that outlive
-the daemon process*) documents how it behaves in the running daemon. The rest
-of this document is design, not shipped behaviour.
+the daemon process*, *Work that gets to finish*) documents how they behave in
+the running daemon. The rest of this document is design, not shipped
+behaviour.
 
 ## The problem
 
@@ -108,7 +110,7 @@ it costs today.
 
 ### R2. A turn and its asks survive a reconnect
 
-**Status: planned.**
+**Status: implemented.**
 
 Today a closed connection fails every outbound request
 (`Server.shutdown`, `internal/acp/server.go`), so an approval or a question
@@ -116,27 +118,77 @@ pending at the restart is answered as a failure. And a turn's result is the
 response to one long `session/prompt` request, which belongs to the connection
 that sent it.
 
-- **Outbound asks wait for the next connection.** On a listening agent, a
-  permission request or question pending when the connection closes stays
-  pending. The next connection receives it again, under a new request ID,
-  with the same tool call ID, and its answer settles the original wait.
-  The rule that permission waits are unbounded still holds.
-- **The turn can be asked about.** A new `session/turn` read reports, for a
-  session: whether a turn is running, its turn ID, and for the last finished
-  turn its ID, stop reason and final message. It is a read, served to any
-  connection, like `session/stack`.
-- **The bridge picks up a running turn.** On reattach, `Registry` asks each
-  session it follows for its turn. A running turn is shown as running in the
-  fleet and the Studio, and the bridge waits for the turn's end notification
-  to the new connection.
-- **The factory collects a handed-over turn.** At dispatch the journal
-  records the turn the step started (its ID, from the first `session/turn`
-  after the prompt is admitted) and the pre-turn facts `Execute` reads from
-  the stack before the prompt. After a restart, a step whose turn is still
-  running stays in flight. A step whose turn finished while no daemon was
-  connected is completed from that turn's final message, exactly as `Execute`
-  would have completed it. Only a turn that cannot be found is uncertain, as
-  every in-flight step is today.
+- **Outbound asks wait for the next connection.** *Implemented.* On a
+  listening agent, a permission request or question pending when the connection
+  closes stays pending in the host (`askHub`, `internal/acp/asks.go`). The next
+  connection receives it again, under a new request ID, with the same tool call
+  ID, and its answer settles the original wait. The rule that permission waits
+  are unbounded still holds, and a session cancel drains a held ask exactly as
+  it drains an ordinary one. A stdio agent keeps today's behaviour: its
+  connection is its life.
+- **The turn outlives the connection.** *Implemented, and this was missing from
+  the design as drafted.* A handler's context is cancelled when its connection
+  closes, so a turn could not previously survive a hangup at all. A listening
+  agent's `session/prompt` now runs on the process lifetime
+  (`WithDurableHandlers`), and the connection's teardown neither cancels nor
+  waits for it.
+- **The turn can be asked about.** *Implemented.* `session/turn` reports, for a
+  session: whether a turn is running, its ID, when it started and whether it is
+  held, and for the last finished turn its ID, stop reason, final message and
+  stack position. It is a read, served to any connection, like `session/stack`.
+  Turn IDs are the session's own stop-group identity, so they are stable across
+  a reconnect.
+- **A turn's end reaches the next connection.** *Implemented.* A turn that ends
+  after the connection that sent its prompt closed announces its end as a
+  `session/update` of kind `turn_end`, carrying the turn ID and stop reason, to
+  whichever connection the host serves now. A turn that ends on its own
+  connection announces nothing: its `session/prompt` response already said so.
+- **The bridge picks up a running turn.** *Implemented.* On a (re)attach,
+  `Registry.resumeTurns` asks each session it follows for its turn
+  (`session/turn`). A running turn is adopted — busy, counted by the fleet and
+  the drain, and shown as running in the Studio — without being claimed as the
+  bridge's own prompt, so the agent's `turn_end` update ends it. A held ask is
+  parked again rather than denied while the registry is reattaching, so the
+  approval the agent kept is shown again and answerable.
+  - **The restore path does the same, and it is the one a re-exec takes.** A
+    socket-served agent's first generation after the daemon swaps *is* the
+    reattach (`socketTransport.Open` dials before it ever spawns), so no
+    generation boundary fires and `resumeAll` never runs. `startRuntime`
+    therefore opens the restore window before the child starts
+    (`Registry.beginRestore`), and `restoreSession` closes it with
+    `Registry.finishRestore`, which runs the same per-session pickup. The
+    window has to open first because the agent's hub re-asks a held approval as
+    soon as the connection attaches — before `session/load` has tracked the
+    session that approval names. A restore that never loads the session
+    denies its parked asks instead of leaving them waiting.
+  - **The pickup cannot wedge a session.** A turn can end between the read that
+    finds it and the adoption that counts it, and its end update is then
+    dropped as an end for a turn nothing counts. The pickup reads again after
+    adopting and clears the adoption when nothing is running.
+  - **A cancel from another connection is the same cancel.** A session cancel
+    that arrives on a connection which did not send the prompt reaches the turn
+    through the host ledger, and goes through the same `cancelTurn` a local
+    cancel does: the turn's attached commands are stopped through the service
+    first, the turn is marked client-cancelled, and only then is its context
+    cancelled. The ledger's last entry, and the `turn_end` update built from it,
+    therefore carry `cancelled` rather than an empty reason.
+  - **Scope of the read.** `session/turn` reports turns admitted through the ACP
+    turn path. A session served through the marshal capability's in-process
+    service seam (`ControlManager.Prompt` → `service.Session.Prompt`) keeps its
+    own run records and is not reported here. That path is reachable on viewer
+    connections only; the bridge's control connections initialize without the
+    capability, so the factory and fleet flows above always take the recorded
+    path.
+- **The factory collects a handed-over turn.** *Implemented.* At dispatch
+  `Execute` and `Continue` journal the turn the step started (`TurnID`, from
+  `session/turn` right after the prompt is admitted) and the pre-turn facts they
+  read (`PreTurn`: the last final's identity, the stack's length, and the
+  children it already showed). After a restart `reconcile` hands such an effect
+  to `factoryWorkers.Collect`, which waits for a turn still running, completes a
+  turn that finished, and leaves the step uncertain only when the turn cannot be
+  found or a different one is running. `Collect` and `Execute` share one
+  completion tail, so a collected step reaches the same outcome its own
+  dispatcher would have.
 
 ### R3. A compatible pair hands over instead of draining
 
@@ -187,7 +239,11 @@ the new build at its own next quiet moment, without a global freeze.
 
 ### R5. Yield at a safe point, on request
 
-**Status: planned.**
+**Status: done.** The record and its status carry `Yield`;
+`marshal daemon restart --drain --yield` sets it when the request is made and
+`--yield-drain ID` sets it on a drain already waiting, as does the Studio's
+host-level action on the same opt-in. A yield that cannot be recorded is a
+refusal, never a plain restart.
 
 Some changes cannot hand over: an incompatible pair, or a fix that must reach
 a turn already running. For these, the operator may ask the drain to yield

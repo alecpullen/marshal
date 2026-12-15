@@ -313,6 +313,13 @@ cannot make draws Merge disabled under a `Tip` that names what brings it
 the ask a fix that could not finish leaves: the pull request and the check,
 what was tried, and Open, Try again and Dismiss.
 
+Added in agent control: `AskKind.budgetPaused`, the ask an agent stopped at its
+own cap leaves. It is non-blocking — the work is already stopped, and nothing
+waits on the answer but the agent's next turn — so it carries no attention
+border, and its one action is `Continue past the budget`. The same ask is drawn
+as the card in the Inbox and as a banner above that agent's composer, so the
+words and the action cannot disagree (decision 4).
+
 Added in F6: `StageStrip` and `ActivityRow`, the work item's thread. The strip
 is a fact, not a control, and it has five stages and no sixth (Checks was
 added between Implement and Review so waiting on CI is not drawn as review): an item that is
@@ -323,6 +330,15 @@ four asks — a draft awaiting approval, a decision, a recovery and a completion
 assessment — are drawn with the kit's existing `AskCard` kinds: the card's
 title and body say what is being decided, and a new kind for each would be a
 kind name that says nothing the title does not.
+
+A ready item whose merge waits on another item's is the same `AskCard`: its
+title says the work merges after that need, its body says the pull request
+moves onto the target branch by itself once that merge lands, and Merge and
+complete is drawn disabled with that sentence as its note (§9). The needs that
+come first sit in the card's `detail` as `Rows`, so each opens its own item,
+and the card's one primary opens the first of them rather than completing work
+that would not be landed. The need's own finish says the other way round, which
+work its merge unblocks.
 
 Added in F6 for the plan run (§10): `Lanes` draws a run's tasks by role, one
 row per task and one column per lane, each cell a status dot and its word. It is

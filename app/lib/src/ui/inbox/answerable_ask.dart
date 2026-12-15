@@ -32,6 +32,7 @@ class AnswerableAsk extends StatefulWidget {
     this.onAnswer,
     this.onOpenSource,
     this.onOpenInbox,
+    this.onOpenItem,
   });
 
   final model.Ask ask;
@@ -39,6 +40,12 @@ class AnswerableAsk extends StatefulWidget {
   final DateTime now;
   final AnswerAsk? onAnswer;
   final VoidCallback? onOpenSource;
+
+  /// Opens one work item by its id: what an open action that names another
+  /// item leads to, such as a finish whose merge waits on a need (factory
+  /// reliability 10). Null falls back to [onOpenSource], which is the ask's
+  /// own source.
+  final void Function(String itemID)? onOpenItem;
 
   /// The Overview's way out for an ask it has no room to collect: a
   /// multi-question ask offers Open Needs you instead of its fields.
@@ -145,13 +152,15 @@ class _AnswerableAskState extends State<AnswerableAsk> {
           // The one thing the list can do with an ask it does not answer:
           // open where it is answered. A stop on known findings is drawn
           // this way, so the acceptance that needs the findings in view is
-          // never offered here (design C5).
+          // never offered here (design C5). An action that names another item
+          // — a finish whose merge waits on a need — opens that item, so its
+          // label and what it does agree (factory reliability 10).
           for (final action in ask.actions)
             if (action.kind == model.AskActionKind.open)
               AskAction(
                 action.label,
                 primary: action.primary,
-                onTap: widget.onOpenSource,
+                onTap: _openTap(action),
               ),
         ],
         AskPlacement.thread => _offered(ask),
@@ -226,6 +235,23 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     );
   }
 
+  /// What an open action leads to: the item it names when it names one, else
+  /// the ask's own source.
+  ///
+  /// A finish that waits on another merge labels its primary with the need's
+  /// short id, so opening the ask's own item there would be a control that
+  /// says one thing and does another (factory reliability 10).
+  VoidCallback? _openTap(model.AskAction action) {
+    final opens = action.opens;
+    if (opens != null && opens.isNotEmpty) {
+      final open = widget.onOpenItem;
+      // A host that cannot open an individual item draws none rather than a
+      // label pointing at the wrong one.
+      return open == null ? null : () => open(opens);
+    }
+    return widget.onOpenSource;
+  }
+
   /// What [action] does when it is tapped, or null when it cannot be: an ask
   /// with no answer path posts nothing, an ask being sent is not answered
   /// twice, and the collected answer is posted only once every question has
@@ -233,9 +259,9 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   VoidCallback? _tap(model.Ask ask, model.AskAction action) {
     // A place is not something a model holds: an ask that opens something is
     // the screen's to open, and posts nothing (F5 decision 6).
-    if (action.kind == model.AskActionKind.open &&
-        widget.onOpenSource != null) {
-      return widget.onOpenSource;
+    if (action.kind == model.AskActionKind.open) {
+      final tap = _openTap(action);
+      if (tap != null) return tap;
     }
     if (widget.onAnswer == null) return null;
     if (ask.state == model.AskState.sending) return null;
@@ -299,6 +325,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
         case model.AskActionKind.open:
         case model.AskActionKind.retry:
         case model.AskActionKind.dismiss:
+        case model.AskActionKind.overrideBudget:
           // A pull request's ask offers these; a question's does not.
           return;
       }
@@ -401,6 +428,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     model.AskKind.decision => AskKind.decision,
     model.AskKind.recovery => AskKind.decision,
     model.AskKind.completion => AskKind.decision,
+    model.AskKind.budgetPaused => AskKind.budgetPaused,
   };
 }
 

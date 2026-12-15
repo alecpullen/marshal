@@ -98,17 +98,29 @@ class InspectModel extends ChangeNotifier {
   bool get requestLoading => _loadingRequest;
   bool _loadingRequest = false;
 
+  /// Counts selections. A read that answers after a person moved to another
+  /// node belongs to the node they left: it must not replace what is on
+  /// screen, which is a fact about the node they are looking at now.
+  int _selectSeq = 0;
+
   /// Inspects [nodeId]: reads its detail. Null clears the tab.
   Future<void> select(String? nodeId) async {
+    final seq = ++_selectSeq;
     _nodeId = nodeId;
     modelRequest = null;
     if (nodeId == null) {
       _facts = const InspectFacts();
+      // A read for the previous node may still be in flight. Its guarded
+      // `finally` will skip this selection's seq, so the spinner it set must
+      // be cleared here — otherwise clearing the tab leaves it spinning.
+      _loading = false;
+      _error = null;
       _notify();
       return;
     }
     final client = _client;
     if (client == null) {
+      _loading = false;
       _notify();
       return;
     }
@@ -119,12 +131,16 @@ class InspectModel extends ChangeNotifier {
       final answer = await _reopening(
         () => client.node(sessionId, nodeId, subagentId),
       );
+      if (_disposed || seq != _selectSeq) return;
       _facts = _factsOf(answer);
     } catch (error) {
+      if (_disposed || seq != _selectSeq) return;
       _error = describeFailure(error);
     } finally {
-      _loading = false;
-      _notify();
+      if (!_disposed && seq == _selectSeq) {
+        _loading = false;
+        _notify();
+      }
     }
   }
 

@@ -572,6 +572,10 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// A worker parked on a request only a person answers is a wait on the
 	// person, which the queue reads from the fleet (factory_worker_ask.go).
 	c.SetWorkerAsk(f.factoryWorkerAsk)
+	// A request the factory itself answers — a reviewer's mode request, a child
+	// on a model its approval does not allow — is read and refused here rather
+	// than parked on a person (factory_worker_request.go).
+	c.SetWorkerRequest(f.factoryWorkerRequest, f.factoryRefuseWorkerRequest)
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.
@@ -1315,9 +1319,19 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 	f.armWorkspaceTimeout(rt, a)
 	f.attachClassifier(rt)
 
+	// A runtime that restores a saved session may reattach to an agent that
+	// kept working across the daemon's swap. Its hub re-asks a held approval as
+	// soon as the connection attaches — inside Start, below — so the window has
+	// to be open before it, not when the session is loaded afterwards (fast
+	// restart, R2 decision 1).
+	reg.beginRestore(a.SessionID)
+
 	if err := child.Start(); err != nil {
 		rt.spawnErr = fmt.Errorf("start agent %s for %s: %w (stderr: %s)",
 			a.ID, a.Project, err, child.StderrLog())
+		// No agent attached, so nothing can re-ask: close the window rather
+		// than leave an id parked for a restore that will not happen.
+		reg.finishRestore()
 		if f.egress != nil {
 			f.egress.remove(a.ID)
 		}
@@ -1336,6 +1350,10 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 		child.OnRestart = func() {
 			drain.bind(owner, "agent "+a.ID, child.Generation())
 			drain.install(context.Background(), owner, child, reg)
+			// The hold was the old process's own state, so the replacement is
+			// unheld: a person's hold lasts until they resume it or the agent's
+			// child restarts (agent control, decision 6).
+			f.forgetHold(a.ID)
 			if restarted != nil {
 				restarted()
 			}
@@ -3231,6 +3249,11 @@ func (f *Fleet) followAgentSession(ctx context.Context, rt *agentRuntime, sessio
 // running inside a reattached container. An agent with no persisted
 // session id (a pre-v2 record) is left addressable by agent id only.
 func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) error {
+	// The restore window startRuntime opened closes here, whichever way the
+	// load went: the session the agent kept a turn on is asked for it, and an
+	// ask still parked for a session that never came back is denied rather
+	// than left waiting (fast restart, R2 decisions 1 and 4).
+	defer rt.reg.finishRestore()
 	if a.SessionID == "" {
 		return nil
 	}

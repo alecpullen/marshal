@@ -1607,7 +1607,10 @@ func validateFactoryItem(i FactoryItem) error {
 		switch e.Status {
 		case "prepared", "dispatched", "uncertain":
 			unsettled++
-		case "completed":
+		case "completed", "yielded":
+			// A yielded step is settled without being completed or failed: the
+			// operator paused it for a daemon update and it resumes in the same
+			// round (fast restart 5, R5 decision 4).
 		default:
 			return fmt.Errorf("invalid effect status")
 		}
@@ -1988,6 +1991,13 @@ func (s *FactoryStore) Create(req FactoryCreate, now time.Time) (FactoryItem, er
 // resolved result.
 func (s *FactoryStore) CreateResolved(req, resolved FactoryCreate, now time.Time) (FactoryItem, error) {
 	return s.createResolved(req, resolved, nil, now)
+}
+
+// CreateResolvedFrom stores a draft journalled under the actor its request was
+// attributed to (who-did-what D3). The actor is attribution only: the replay
+// identity is still req, so a retry of the same request answers the same item.
+func (s *FactoryStore) CreateResolvedFrom(req, resolved FactoryCreate, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
+	return s.createResolved(req, resolved, p, now)
 }
 
 // CreateAuthorized stores a handoff an authenticated MCP client proposed,

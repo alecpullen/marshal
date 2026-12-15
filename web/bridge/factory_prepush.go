@@ -126,6 +126,29 @@ func factoryRoundPrePushPassed(i *FactoryItem, now time.Time, effectID string, o
 		Message: fmt.Sprintf("the pre-push check %s passed in %s", strings.Join(rec.Command, " "), factoryPrePushDurationText(rec.DurationMillis))})
 }
 
+// factoryPrePushCountRestarts reports whether a person answered this round's
+// pre-push failures since the last one.
+//
+// A retry is where "in a row" starts again (journal-size design J3): the
+// decision a person has just answered must not be raised again by the next
+// single failure, and the repair the person asked for gets the chance it was
+// granted. Without this the count that stopped the item at three carries on
+// into the retry, so the first failure afterwards is reported as a fourth in a
+// row and stops the item before the implementer has done any work (design C4).
+func factoryPrePushCountRestarts(i FactoryItem) bool {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		switch i.History[n].Kind {
+		case "prepush_failed":
+			// The failure the count is behind, with no answer after it.
+			return false
+		case "requested_repair":
+			// The person's answer: everything before it is behind the count.
+			return true
+		}
+	}
+	return false
+}
+
 // factoryValidatePrePushCheck refuses a check that could not run as stated.
 //
 // The three refusals are the ones a project can only find out too late: a check

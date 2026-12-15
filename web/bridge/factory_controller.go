@@ -2268,9 +2268,10 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		}
 		r := &i.Rounds[len(i.Rounds)-1]
 		failures := 1
-		if r.PrePush != nil && !r.PrePush.Passed {
+		if r.PrePush != nil && !r.PrePush.Passed && !factoryPrePushCountRestarts(i) {
 			// Consecutive failures on this round: a passing check in between
-			// starts the count again, which is what makes it "in a row".
+			// starts the count again, which is what makes it "in a row", and so
+			// does a person's answer to the decision the count raised.
 			failures = r.PrePush.Failures + 1
 		}
 		rec := FactoryPrePush{}
@@ -2292,6 +2293,13 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		return i, nil
 	}
 	if outcome.Error != "" {
+		// The check is evidence about the round whether or not the push that
+		// followed it worked. A round whose check passed and whose push then
+		// failed was still checked, and the round says so rather than reading as
+		// one that was never checked at all (design C4, decision 6).
+		if factoryPrePushPush(e.Kind) && outcome.PrePush != nil && outcome.PrePush.Passed {
+			factoryRoundPrePushPassed(&i, now, effectID, outcome)
+		}
 		if e.Kind == "set_ready" && outcome.PR != nil && len(i.PRs) > 0 {
 			i.PRs[len(i.PRs)-1] = *outcome.PR
 		}

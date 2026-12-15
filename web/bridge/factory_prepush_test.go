@@ -857,3 +857,72 @@ func TestPublishPrePushCheckGatesThePush(t *testing.T) {
 		}
 	})
 }
+
+// TestPrePushCountRestartsAfterThePersonsAnswer: a person's retry is where "in a
+// row" starts again, so the decision they just answered is not raised again by
+// the next single failure, and the repair they granted gets its chance
+// (design C4).
+func TestPrePushCountRestartsAfterThePersonsAnswer(t *testing.T) {
+	now := time.Now().UTC()
+	i := prepushItem(&FactoryPrePushCheck{Command: []string{"check.sh"}})
+	// The round stopped at three, and the person answered with a retry.
+	i.Rounds[0].PrePush = &FactoryPrePush{Command: []string{"check.sh"}, Passed: false, Failures: 3}
+	i.State = "repairing"
+	i.Decision = nil
+	i.History = append(i.History,
+		FactoryEvent{At: now, Kind: "prepush_failed", Message: "the pre-push check check.sh failed; nothing was pushed (3 in a row)"},
+		FactoryEvent{At: now, Kind: "requested_repair", Message: "retry it"})
+	out := FactoryOutcome{EffectID: "publish-1", StopReason: factoryPrePushFailed, Output: "boom", Confirmed: true, PrePush: &FactoryPrePush{Command: []string{"check.sh"}, Passed: false}}
+	next, err := CompleteFactoryEffect(i, "publish-1", out, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Decision != nil {
+		t.Fatalf("decision = %+v, want none: the failures the person answered are behind the count", next.Decision)
+	}
+	if next.State != "repairing" {
+		t.Fatalf("state = %q, want repairing", next.State)
+	}
+	if got := next.Rounds[0].PrePush.Failures; got != 1 {
+		t.Fatalf("failures = %d, want the count to start again at 1", got)
+	}
+	newest := ""
+	for _, ev := range next.History {
+		if ev.Kind == "prepush_failed" {
+			newest = ev.Message
+		}
+	}
+	if !strings.Contains(newest, "(1 in a row)") {
+		t.Fatalf("the newest failure reads %q, want it counted from the person's answer", newest)
+	}
+}
+
+// TestPassingPrePushCheckRecordsItsPassWhenThePushFails: the round records that
+// a check ran and passed even when the push that followed it errored, rather
+// than reading as a round that was never checked (design C4, decision 6).
+func TestPassingPrePushCheckRecordsItsPassWhenThePushFails(t *testing.T) {
+	now := time.Now().UTC()
+	i := prepushItem(&FactoryPrePushCheck{Command: []string{"check.sh"}})
+	out := FactoryOutcome{
+		EffectID:  "publish-1",
+		Error:     "the remote refused the push",
+		Confirmed: true,
+		PrePush:   &FactoryPrePush{Command: []string{"check.sh"}, Passed: true, DurationMillis: 1500},
+	}
+	next, err := CompleteFactoryEffect(i, "publish-1", out, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Rounds[0].PrePush == nil || !next.Rounds[0].PrePush.Passed {
+		t.Fatalf("round pre-push = %+v, want a recorded pass", next.Rounds[0].PrePush)
+	}
+	passed := false
+	for _, ev := range next.History {
+		if ev.Kind == "prepush_passed" && ev.EffectID == "publish-1" && strings.Contains(ev.Message, "passed in") {
+			passed = true
+		}
+	}
+	if !passed {
+		t.Fatalf("a check that passed left no prepush_passed entry: %+v", next.History)
+	}
+}

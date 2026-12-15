@@ -105,6 +105,7 @@ class AskAction {
     this.primary = false,
     this.kind = AskActionKind.option,
     this.note,
+    this.opens,
   });
 
   final String label;
@@ -115,21 +116,29 @@ class AskAction {
   /// note (factory-legibility D3): a Retry says what the item continues into.
   final String? note;
 
+  /// The work item an `open` action leads to, when it is not the ask's own:
+  /// a finish that waits on another merge names the merge that comes first and
+  /// opens that item (factory reliability 10). Null leaves the action pointing
+  /// at the ask's own source, which is what every other open action does.
+  final String? opens;
+
   @override
   bool operator ==(Object other) =>
       other is AskAction &&
       other.label == label &&
       other.primary == primary &&
       other.kind == kind &&
-      other.note == note;
+      other.note == note &&
+      other.opens == opens;
 
   @override
-  int get hashCode => Object.hash(label, primary, kind, note);
+  int get hashCode => Object.hash(label, primary, kind, note, opens);
 
   @override
   String toString() =>
       'AskAction("$label"${primary ? ', primary' : ''}'
-      '${note == null ? '' : ', "$note"'})';
+      '${note == null ? '' : ', "$note"'}'
+      '${opens == null ? '' : ', opens $opens'})';
 }
 
 /// One option a question offers, as the request carries it: the label a
@@ -1159,7 +1168,15 @@ class InboxModel extends ChangeNotifier {
       for (final item
           in factory?.items(host: host.name) ?? const <FactoryItem>[]) {
         final status = factory?.statusOf(host.name, item.id);
-        for (final ask in _factoryAsks(host.name, item, status: status)) {
+        for (final ask in _factoryAsks(
+          host.name,
+          item,
+          // The store holds every item, so a need's title and the work an
+          // item's own merge unblocks are read from them rather than guessed
+          // (factory reliability 10).
+          items: factory?.items(host: host.name) ?? const <FactoryItem>[],
+          status: status,
+        )) {
           if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
         }
         // A worker's request is drawn where the item is shown, not in this
@@ -1271,9 +1288,10 @@ class InboxModel extends ChangeNotifier {
   static List<Ask> _factoryAsks(
     String host,
     FactoryItem item, {
+    List<FactoryItem> items = const [],
     FactoryItemStatus? status,
   }) {
-    final asks = asksOf(host, item, status: status);
+    final asks = asksOf(host, item, items: items, status: status);
     if (!isConvergenceStop(item)) return asks;
     // The stop's own ask is the recovery `asksOf` builds for it, named after
     // the item; a need decision and a worker's question are different asks.

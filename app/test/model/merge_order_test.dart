@@ -141,13 +141,16 @@ void main() {
       'The work is ready and merges after \u201cThe base\u201d (8daf8119)',
     );
     expect(ask.body, contains('moves onto main by itself'));
-    // The need is one action away, and it is the card's one primary.
+    // The need is one action away, and it is the card's one primary. It names
+    // the item it opens, so a list that draws the same action (the Inbox)
+    // opens the need rather than the ask's own item (factory reliability 10).
     expect(
       ask.actions.first,
       const AskAction(
         'Open 8daf8119',
         primary: true,
         kind: AskActionKind.open,
+        opens: '8daf8119a0b1c2d3e4f5061728394a5b',
         note: 'Opens the work item whose merge comes first',
       ),
     );

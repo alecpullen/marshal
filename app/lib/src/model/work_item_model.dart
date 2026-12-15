@@ -1496,13 +1496,14 @@ List<Ask> asksOf(
           // The merge that comes first is one action away, and it is the
           // card's one primary: completing without merging would leave the
           // work unlanded, so completion no longer leads (factory reliability
-          // 10). The item it opens is read off the order by the screen, as the
-          // attention list opens a row.
+          // 10). The action names the item it opens, so a list that draws it
+          // (the Inbox) opens that item rather than the ask's own.
           if (waiting != null)
             AskAction(
               'Open ${waiting.shortID}',
               primary: true,
               kind: AskActionKind.open,
+              opens: waiting.id,
               note: 'Opens the work item whose merge comes first',
             ),
           AskAction(completeLabel, primary: waiting == null),

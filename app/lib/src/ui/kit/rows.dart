@@ -134,15 +134,20 @@ class _Row extends StatelessWidget {
             if (value != null) ...[
               const SizedBox(width: Space.s12),
               // At the right edge, and never wider than the sidebar, so a
-              // long value ellipsizes rather than crowding out the name.
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: Layout.sidebar),
-                child: Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: e.small.tint(e.muted),
+              // long value ellipsizes rather than crowding out the name. It is
+              // flexible as well, so a phone's row — or one read at 130% —
+              // gives it less room instead of overflowing (native apps 3,
+              // task 2).
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: Layout.sidebar),
+                  child: Text(
+                    value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: e.small.tint(e.muted),
+                  ),
                 ),
               ),
             ],

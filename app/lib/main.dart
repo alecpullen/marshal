@@ -248,6 +248,15 @@ Future<void> main() async {
             // Svelte Studio, or this build's own path (F8 decision 2). A
             // desktop has no page, so its window opens the Overview.
             startPage: kIsWeb ? startPlaceFromPage(Uri.base) : null,
+            // The app coming back to the foreground dials what the background
+            // dropped — one stream per host — and then the Studio reads the
+            // fleet once, so the Floor is not the one it left minutes ago
+            // (native apps 3, task 2).
+            onResumed: () async {
+              for (final host in hosts.hosts) {
+                host.reconnect();
+              }
+            },
             memory: memory,
             automationsFor: sections.automations,
             libraryFor: sections.library,

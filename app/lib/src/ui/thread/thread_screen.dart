@@ -521,7 +521,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// decision 13): the review head when it is ready, the failing card when it
   /// failed. It scrolls within its own band, so a long report never eats the
   /// conversation.
-  Widget _pullHeader() {
+  ///
+  /// [maxHeight] is what the body has to spare: [Layout.inspector] on a window,
+  /// less than that on a phone held sideways, where the band, the composer and
+  /// the transcript share 296 points and a head at its full cap would overflow
+  /// the column (native apps 3, task 2).
+  Widget _pullHeader({required double maxHeight}) {
     final pull = widget.pull;
     if (pull == null) return const SizedBox.shrink();
     final Widget head;
@@ -551,7 +556,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // page's side padding stays outside that cap, and the band's height cap
     // stays outside both.
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: Layout.inspector),
+      constraints: BoxConstraints(
+        maxHeight: maxHeight.clamp(0.0, Layout.inspector),
+      ),
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(
           Layout.pageSide,
@@ -582,37 +589,46 @@ class _ThreadScreenState extends State<ThreadScreen> {
   }
 
   /// The transcript and the composer: what the thread is for.
-  Widget _conversation(StackStore store) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      _pullHeader(),
-      Expanded(
-        // An empty transcript with something waiting on the person is not
-        // empty: the transcript still draws, so its pinned-ask path shows
-        // what the Inbox holds. Only a thread with neither says so.
-        child: _rowsOf(store).isEmpty && !_hasVisibleAsks
-            ? StateMessage.empty(
-                message: 'Nothing has happened in this thread yet.',
-                action: StateAction(
-                  'Start an agent',
-                  onTap: widget.onNewWork ?? () {},
+  ///
+  /// The review head is capped by the height there is, not only by
+  /// [Layout.inspector]: a phone held sideways gives the whole thread 296
+  /// points, and a head at its full cap would leave the conversation none and
+  /// overflow the column (native apps 3, task 2).
+  Widget _conversation(StackStore store) => LayoutBuilder(
+    builder: (context, constraints) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // A head takes at most two fifths of the body: the conversation under
+        // it keeps its own room, and the band scrolls what does not fit.
+        _pullHeader(maxHeight: constraints.maxHeight * 2 / 5),
+        Expanded(
+          // An empty transcript with something waiting on the person is not
+          // empty: the transcript still draws, so its pinned-ask path shows
+          // what the Inbox holds. Only a thread with neither says so.
+          child: _rowsOf(store).isEmpty && !_hasVisibleAsks
+              ? StateMessage.empty(
+                  message: 'Nothing has happened in this thread yet.',
+                  action: StateAction(
+                    'Start an agent',
+                    onTap: widget.onNewWork ?? () {},
+                  ),
+                )
+              : Transcript(
+                  store: store,
+                  view: widget.view,
+                  selection: _selection,
+                  asks: widget.asks,
+                  onAnswer: widget.onAnswer,
+                  now: widget.now,
+                  onOpenNode: _openNode,
+                  onOpenHandoff: widget.onOpenHandoff,
+                  onOpenAssignment: widget.onOpenAssignment,
+                  onRetryAssignment: widget.onRetryAssignment,
                 ),
-              )
-            : Transcript(
-                store: store,
-                view: widget.view,
-                selection: _selection,
-                asks: widget.asks,
-                onAnswer: widget.onAnswer,
-                now: widget.now,
-                onOpenNode: _openNode,
-                onOpenHandoff: widget.onOpenHandoff,
-                onOpenAssignment: widget.onOpenAssignment,
-                onRetryAssignment: widget.onRetryAssignment,
-              ),
-      ),
-      _composer(),
-    ],
+        ),
+        _composer(),
+      ],
+    ),
   );
 
   /// Whether an ask is waiting as of the screen's clock. The transcript

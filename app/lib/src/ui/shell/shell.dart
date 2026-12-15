@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, setEquals;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, SystemNavigator;
 
@@ -955,6 +956,7 @@ class Studio extends StatefulWidget {
     this.density = Density.comfortable,
     this.initialPlace = const Place.floor(),
     this.startPage,
+    this.onResumed,
     this.readPreference,
     this.writePreference,
   });
@@ -983,6 +985,13 @@ class Studio extends StatefulWidget {
   /// Reads the fleet: discovery when the app starts, and again when a person
   /// asks.
   final Future<void> Function()? read;
+
+  /// Reconnects what the platform dropped while the app was in the background,
+  /// when the app comes back to the foreground (native apps 3, task 2): the
+  /// composition root has the hosts, so restarting their event streams is its
+  /// to do. The fleet's own read follows here, once. Null leaves the return
+  /// from the background a plain re-read.
+  final Future<void> Function()? onResumed;
 
   /// Reads the audit tail of every host in [hosts], each event with its source
   /// and read time, for the Overview's activity feed (remote-studio F06). A
@@ -1568,8 +1577,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // touch the platform's navigation at all.
     if (widget.startPage != null) {
       unawaited(SystemNavigator.selectMultiEntryHistory());
-      WidgetsBinding.instance.addObserver(this);
     }
+    // The app is watched on every platform: a phone is put down and picked up
+    // again, and a desktop window is minimised, and what the background
+    // dropped has to be dialled again (native apps 3, task 2).
+    WidgetsBinding.instance.addObserver(this);
     _followPage();
     _reread();
   }
@@ -1602,14 +1614,39 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    if (widget.startPage != null) {
-      WidgetsBinding.instance.removeObserver(this);
-    }
+    WidgetsBinding.instance.removeObserver(this);
     _tuiNoticeTimer?.cancel();
     _unsaved.dispose();
     _searchFocus.dispose();
     _queues.dispose();
     super.dispose();
+  }
+
+  /// The app left the foreground, or came back to it.
+  ///
+  /// Coming back is the one that matters: an Android app in the background has
+  /// its connections dropped under it, and the Studio must not sit on a stream
+  /// that is no longer connected or on a Floor that is minutes old (native apps
+  /// 3, task 2). The streams are dialled again, and the fleet is read once —
+  /// nothing is reloaded, so the place, the drafts and the open session stay as
+  /// they were.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    unawaited(_resumed());
+  }
+
+  /// Reconnects what the background dropped, and reads the fleet once.
+  Future<void> _resumed() async {
+    try {
+      await widget.onResumed?.call();
+    } catch (_) {
+      // A host that will not answer is the fleet's own state to report; a
+      // failed reconnect is not an error to draw over the place the person
+      // left open.
+    }
+    if (!mounted) return;
+    await _reread();
   }
 
   /// Reads the place the daemon remembers the person was in (remote Studio plan
@@ -1784,65 +1821,99 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             _rereadReports();
           },
         );
-        // The shell's keys (f9-parity decision 6): one Shortcuts above the
-        // place, so `⌘N` and `⌘1/⌘2/⌘3` work wherever a person is rather than
-        // only inside a thread. Nothing below gains keyboard policy.
-        return Shortcuts(
-          shortcuts: shellShortcuts,
-          child: Actions(
-            actions: {
-              NewWorkIntent: CallbackAction<NewWorkIntent>(
-                onInvoke: (_) {
-                  _newWorkFromKeys();
-                  return null;
-                },
-              ),
-              // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
-              // composer are text rather than navigation, exactly as `⌘N` is
-              // (f9-parity decision 6). One guard, one spelling.
-              GoFloorIntent: CallbackAction<GoFloorIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place.floor());
-                  return null;
-                },
-              ),
-              GoOverviewIntent: CallbackAction<GoOverviewIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place.overview());
-                  return null;
-                },
-              ),
-              GoInboxIntent: CallbackAction<GoInboxIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place(PlaceKind.inbox));
-                  return null;
-                },
-              ),
-              GoPullsIntent: CallbackAction<GoPullsIntent>(
-                onInvoke: (_) {
-                  if (_editingText()) return null;
-                  _go(const Place(PlaceKind.pulls));
-                  return null;
-                },
-              ),
-              // `⌘K` is the one key a text field does not keep (f9-parity
-              // decision 6): moving the keyboard to the search loses nothing
-              // typed, so this asks no guard and works from a composer.
-              FocusSearchIntent: CallbackAction<FocusSearchIntent>(
-                onInvoke: (_) {
-                  _searchFocus.requestFocus();
-                  return null;
-                },
-              ),
-            },
-            child: Focus(autofocus: true, child: shell),
+        // Android's back gesture goes back inside the Studio before it leaves
+        // the app (native apps 3, task 2): an open Floor item, then Settings,
+        // then any place that is not the Floor, and — with nothing behind —
+        // the gesture is the platform's, so it closes the app. A browser's
+        // Back already walks the places its address wrote, so this answers on
+        // Android alone and elsewhere `canPop` is always true.
+        final back = _backAction();
+        return PopScope(
+          canPop: back == null,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            unawaited(_back());
+          },
+          child: Shortcuts(
+            shortcuts: shellShortcuts,
+            child: Actions(
+              actions: {
+                NewWorkIntent: CallbackAction<NewWorkIntent>(
+                  onInvoke: (_) {
+                    _newWorkFromKeys();
+                    return null;
+                  },
+                ),
+                // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
+                // composer are text rather than navigation, exactly as `⌘N` is
+                // (f9-parity decision 6). One guard, one spelling.
+                GoFloorIntent: CallbackAction<GoFloorIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place.floor());
+                    return null;
+                  },
+                ),
+                GoOverviewIntent: CallbackAction<GoOverviewIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place.overview());
+                    return null;
+                  },
+                ),
+                GoInboxIntent: CallbackAction<GoInboxIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place(PlaceKind.inbox));
+                    return null;
+                  },
+                ),
+                GoPullsIntent: CallbackAction<GoPullsIntent>(
+                  onInvoke: (_) {
+                    if (_editingText()) return null;
+                    _go(const Place(PlaceKind.pulls));
+                    return null;
+                  },
+                ),
+                // `⌘K` is the one key a text field does not keep (f9-parity
+                // decision 6): moving the keyboard to the search loses nothing
+                // typed, so this asks no guard and works from a composer.
+                FocusSearchIntent: CallbackAction<FocusSearchIntent>(
+                  onInvoke: (_) {
+                    _searchFocus.requestFocus();
+                    return null;
+                  },
+                ),
+              },
+              child: Focus(autofocus: true, child: shell),
+            ),
           ),
         );
       },
     );
+  }
+
+  /// What Android's back gesture does from this place, or null when there is
+  /// nothing behind it and the gesture should leave the app.
+  ///
+  /// The order is the one a person expects: the item they opened closes, then
+  /// Settings returns to the place it was entered from, then any place returns
+  /// to the Floor. The Floor itself has nothing behind it.
+  VoidCallback? _backAction() {
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    if (_floorSelection != null) return () => _showFloorItem(null, null);
+    if (_place.kind == PlaceKind.settings) return _leaveSettings;
+    if (_place.kind != PlaceKind.floor) return () => _go(const Place.floor());
+    return null;
+  }
+
+  /// Back: a way out of a place like any other, so it asks the one guard every
+  /// other way out asks before it discards an edit (design-system.md §9).
+  Future<void> _back() async {
+    if (_backAction() == null) return;
+    if (!await _mayLeave()) return;
+    if (!mounted) return;
+    _backAction()?.call();
   }
 
   /// Opens [next] as the screen's place, whether a row, a control or a key

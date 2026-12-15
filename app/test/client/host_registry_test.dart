@@ -212,6 +212,25 @@ void main() {
       reason: 'a forgotten host is not retried',
     );
   });
+
+  test('a reconnect dials the stream again', () async {
+    // An app that was in the background has had its connection dropped under
+    // it: the stream is stopped and started, so it dials at once rather than
+    // waiting out a backoff on a socket the platform already closed (native
+    // apps 3, task 2).
+    await transport.last.close();
+    await pumpEventQueue();
+    final before = transport.requests.length;
+
+    host.reconnect();
+    await pumpEventQueue();
+
+    expect(
+      transport.requests,
+      hasLength(before + 1),
+      reason: 'one new connection, and still one stream',
+    );
+  });
 }
 
 /// Feeds one server-sent-event frame the way a transport delivers it: one

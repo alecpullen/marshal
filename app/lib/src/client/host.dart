@@ -127,6 +127,20 @@ class Host extends ChangeNotifier {
     fleet.stop();
   }
 
+  /// Dials the host's stream again, for an app that was in the background: an
+  /// Android app's connections are dropped under it, and a stream waiting out
+  /// its backoff on a socket the platform already closed is a Floor that goes
+  /// stale for no reason (native apps 3, task 2).
+  ///
+  /// It is stop-then-start rather than a second reader: one stream owns a
+  /// host's events, and the fleet store's own reconnect is what fills in what
+  /// was missed.
+  void reconnect() {
+    fleet.stop();
+    fleet.start();
+    _follow();
+  }
+
   void _follow() {
     final contact = fleet.lastEventAt;
     if (contact != null) {

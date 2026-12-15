@@ -5245,6 +5245,50 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+      // The plan change waiting for the person (plan change review plan,
+      // task 3): one card's three commands, each naming the exact proposal,
+      // version and candidate the person read, so a stale one is refused and
+      // the card says so in the bridge's words.
+      onAuthorizePlanChange: view.planChange == null
+          ? null
+          : (routing, strategy) => store.authorizeRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+              baseRevision: view.planChange!.baseRevision,
+              baseHash: view.planChange!.baseHash,
+              candidateHash: view.planChange!.candidateHash,
+              routing: routing,
+              strategy: strategy,
+            ),
+      onRejectPlanChange: view.planChange == null
+          ? null
+          : () => store.rejectRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+            ),
+      onWithdrawPlanChange: view.planChange == null
+          ? null
+          : () => store.withdrawRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+            ),
+      // A proposal written against a revision that has moved is proposed again
+      // against the revision approved now, carrying the same text: the bridge
+      // refuses the old one rather than rebasing it silently.
+      onReproposePlanChange: view.planChange == null
+          ? null
+          : () => _propose(
+              context,
+              host,
+              view,
+              proposed: view.planChange!.proposed,
+            ),
       // The files this draft was built from, re-read at the refs it recorded
       // (factory-authoring 4 D2). Only a draft with a recorded source offers it,
       // which the tab decides from the item it draws.
@@ -5370,11 +5414,17 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
 
   /// Opens the plan-revision sheet: the approved plan against the proposed
   /// one, and the one action that sends it (F6 decision 6).
+  ///
+  /// [proposed] pre-fills the field with a change that was written before —
+  /// what a proposal refused for naming a revision that has moved is answered
+  /// with, since the same text is proposed again against the revision approved
+  /// now (plan change review plan, task 3).
   Future<void> _propose(
     BuildContext context,
     String host,
-    WorkItemView view,
-  ) async {
+    WorkItemView view, {
+    String? proposed,
+  }) async {
     final model = RevisionModel(
       approved: view.plan,
       spec: view.spec,
@@ -5391,6 +5441,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
         );
       },
     );
+    if (proposed != null) model.change(proposed);
     await showRevisionSheet(context, model);
     model.dispose();
   }

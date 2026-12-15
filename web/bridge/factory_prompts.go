@@ -940,6 +940,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		}
 	}
 	b.WriteString(factoryAnsweredQuestionSection(item, effect))
+	b.WriteString(factoryRetryReasonSection(item, effect))
 	b.WriteString(factoryDeliveryBriefSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
@@ -1244,6 +1245,71 @@ func factoryDeliveryBriefSection(item FactoryItem, effect FactoryEffect) string 
 		return fmt.Sprintf("The person chose to continue this work in a new pull request after the delivery pull request merged, and asked that this round do the following: %s\n", brief)
 	}
 	return ""
+}
+
+// factoryLatestRetryGrant is the newest grant a person's retry journalled with a
+// reason, and whether the journal holds one. Index 0 is the approval's own
+// initial grant, which is the approval rather than a retry.
+func factoryLatestRetryGrant(i FactoryItem) (FactoryGrant, bool) {
+	for n := len(i.Grants) - 1; n >= 1; n-- {
+		if strings.TrimSpace(i.Grants[n].Reason) != "" {
+			return i.Grants[n], true
+		}
+	}
+	return FactoryGrant{}, false
+}
+
+// factoryRetryReasonSection tells the step a person's retry continues into why
+// they retried (design D4, self-resolving stops 6). The retry command journals
+// a grant that carries the person's reason, and the step dispatched after it is
+// the one the reason is about — a word to the worker, exactly as an answer to a
+// question is (factoryAnsweredQuestionSection).
+//
+// Only the first implement or review effect dispatched after the retry carries
+// it: that is the step the retry continues into, and the worker keeps the words
+// in its own session from then on. A later round is a different piece of work
+// and is not shown it again. A second dispatch of the same effect (a retry of
+// the retry) is the same step and is shown it again. The section is per-item
+// text at the end of the prompt, after everything the item already carried, so
+// a prompt for an item with no retry reason is byte for byte what it was.
+func factoryRetryReasonSection(item FactoryItem, effect FactoryEffect) string {
+	grant, ok := factoryLatestRetryGrant(item)
+	if !ok {
+		return ""
+	}
+	// The first implement or review effect the journal put at or after the
+	// retry is the step it continues into. The effect the prompt is for may not
+	// be journalled yet — a prompt is built for the step the derivation just
+	// named — so it is that step when nothing journalled holds the place.
+	journalled := false
+	for _, e := range item.Effects {
+		if e.ID == effect.ID {
+			journalled = true
+			break
+		}
+	}
+	shown := false
+	for _, e := range item.Effects {
+		if e.Kind != "implement" && e.Kind != "review" {
+			continue
+		}
+		if e.CreatedAt.Before(grant.At) {
+			continue
+		}
+		shown = e.ID == effect.ID
+		break
+	}
+	if !shown && journalled {
+		return ""
+	}
+	if !shown {
+		// Nothing journalled comes after the retry: this step does.
+		shown = true
+	}
+	if !shown {
+		return ""
+	}
+	return fmt.Sprintf("The person retried this step, and their instruction for this step is:\n%s\nFollow it: it is what the retry was for. Do not ask the same question again.\n", strings.TrimSpace(grant.Reason))
 }
 
 // factoryAnsweredQuestionText renders the answer section: the question, the

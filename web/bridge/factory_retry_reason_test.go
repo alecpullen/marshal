@@ -1,0 +1,133 @@
+package bridge
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// retryReasonItem is loopItem() after a person's retry: the item stopped on a
+// decision, the retry refused as retryableStop would be, and the reason the
+// person gave journalled on the grant beside the initial approval.
+func retryReasonItem(t *testing.T, reason string) FactoryItem {
+	t.Helper()
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	i := retryableStop("worker_failed", "the worker failed twice")
+	if err := factoryApplyCommand(&i, FactoryCommand{RequestID: "retry-1", Kind: "retry", DecisionID: "decision-item-1", Reason: reason}, now); err != nil {
+		t.Fatalf("applying the retry: %v", err)
+	}
+	return i
+}
+
+// retryReasonStep is the implement effect a retry that carries a reason
+// continues into: the first one dispatched after it. It carries the round the
+// stop interrupted, which is the round a retry re-sends.
+func retryReasonStep(i FactoryItem) FactoryEffect {
+	return FactoryEffect{ID: "implement-2", Kind: "implement", WorkerRole: "implementer", Round: 1, CreatedAt: i.Grants[len(i.Grants)-1].At.Add(time.Minute)}
+}
+
+// TestRetryReasonReachesTheStepItContinuesInto pins the second half of this
+// plan: the reason a person gave for a retry is journalled on the grant and, as
+// a person's answer to a question is, reaches the step the retry continues into
+// — under a heading that says it is the person's instruction for this step, not
+// a stray note (design D4, self-resolving stops 6).
+func TestRetryReasonReachesTheStepItContinuesInto(t *testing.T) {
+	reason := "The daemon restarted mid-turn and the worker is gone. Recover the same checkout."
+	i := retryReasonItem(t, reason)
+	effect := retryReasonStep(i)
+	if got := i.Grants[len(i.Grants)-1].Reason; got != reason {
+		t.Fatalf("the retry's grant carries %q, want the person's reason", got)
+	}
+	section := factoryRetryReasonSection(i, effect)
+	if !strings.Contains(section, reason) {
+		t.Fatalf("the step the retry continues into is not shown the reason: %q", section)
+	}
+	if !strings.Contains(section, "person") || !strings.Contains(section, "instruction") {
+		t.Fatalf("the reason is not headed as the person's instruction: %q", section)
+	}
+
+	// The whole prompt carries it, and it is the per-item text at the end: the
+	// fixed rules the prompt already carried are untouched above it.
+	i.Effects = append(i.Effects, effect)
+	prompt, err := BuildFactoryPrompt(i, effect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, reason) {
+		t.Fatalf("the prompt does not carry the reason:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, factoryImplementerStopsPrompt) {
+		t.Fatalf("the reason displaced the prompt's fixed rules:\n%s", prompt)
+	}
+}
+
+// TestRetryReasonIsShownAgainToASecondDispatch pins that a re-dispatched step
+// is the same step: a retry of the retry sends the same effect again, and it
+// reads the same reason. It is the journal, not a once-only mark, that decides.
+func TestRetryReasonIsShownAgainToASecondDispatch(t *testing.T) {
+	i := retryReasonItem(t, "Retry with the checkout the factory recovered.")
+	effect := retryReasonStep(i)
+	i.Effects = append(i.Effects, effect)
+
+	first := factoryRetryReasonSection(i, effect)
+	if first == "" {
+		t.Fatal("the first dispatch was not shown the reason")
+	}
+	// A second dispatch of the same effect: the journal is unchanged, so the
+	// section is built again from the same grant.
+	if second := factoryRetryReasonSection(i, effect); second != first {
+		t.Fatalf("the second dispatch reads %q, want %q", second, first)
+	}
+}
+
+// TestRetryReasonIsNotShownToALaterRound pins the other bound: the reason
+// belongs to the step the retry continued into. A later round is a different
+// piece of work and is not shown the person's words again.
+func TestRetryReasonIsNotShownToALaterRound(t *testing.T) {
+	i := retryReasonItem(t, "Retry with the checkout the factory recovered.")
+	first := retryReasonStep(i)
+	later := FactoryEffect{ID: "implement-3", Kind: "implement", WorkerRole: "implementer", Round: 3, CreatedAt: first.CreatedAt.Add(time.Hour)}
+	i.Effects = append(i.Effects, first, later)
+
+	if got := factoryRetryReasonSection(i, first); got == "" {
+		t.Fatal("the step the retry continued into is not shown the reason")
+	}
+	if got := factoryRetryReasonSection(i, later); got != "" {
+		t.Fatalf("a later round was shown the retry's reason: %q", got)
+	}
+}
+
+// TestPromptIsUnchangedWithoutARetryReason pins the cache-stable side of it: an
+// item with no retry reason produces byte for byte the prompt it always did,
+// and the step before the retry is never shown a reason.
+func TestPromptIsUnchangedWithoutARetryReason(t *testing.T) {
+	reason := "The daemon restarted mid-turn and the worker is gone."
+	plain := retryableStop("worker_failed", "the worker failed twice")
+	retried := retryReasonItem(t, reason)
+
+	// The step the retry answered: journalled before the retry, so the reason is
+	// not its own.
+	before := FactoryEffect{ID: "item-1", Kind: "implement", WorkerRole: "implementer", Round: 1, CreatedAt: plain.Grants[0].At}
+	if got := factoryRetryReasonSection(retried, before); got != "" {
+		t.Fatalf("the step the retry answered was shown the reason: %q", got)
+	}
+	with, err := BuildFactoryPrompt(retried, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := BuildFactoryPrompt(plain, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if with != without {
+		t.Fatalf("a prompt with no retry reason changed:\n--- before\n%s\n--- after\n%s", without, with)
+	}
+	if strings.Contains(with, reason) {
+		t.Fatalf("the prompt carries a reason it was not given:\n%s", with)
+	}
+	// An item whose only grant is the initial approval has no retry reason at
+	// all.
+	if got := factoryRetryReasonSection(plain, retryReasonStep(plain)); got != "" {
+		t.Fatalf("an item with no retry was shown a reason: %q", got)
+	}
+}

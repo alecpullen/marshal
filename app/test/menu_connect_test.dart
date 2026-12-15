@@ -1,6 +1,7 @@
 @TestOn('!windows')
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -38,6 +39,37 @@ exit 2
     return script.path;
   }
 
+  /// A `marshal` that records every call it was given and answers one status
+  /// document: the daemon installed, running, and answering.
+  Future<String> fakeRunningMarshal() async {
+    final script = File('${dir.path}/marshal');
+    final status = jsonEncode({
+      'schemaVersion': 1,
+      'answering': true,
+      'service': {'installed': true, 'running': true, 'pid': 4321},
+      'linger': {'supported': true, 'enabled': true},
+      'daemon': {
+        'version': '0.9.1',
+        'projects': ['/home/u/src/marshal'],
+        'children': <Object>[],
+        'socket': '${dir.path}/daemon.sock',
+        'hosts': <Object>[],
+      },
+    });
+    await script.writeAsString('''
+#!/bin/sh
+printf '%s\\n' "\$*" >> '${dir.path}/calls'
+if [ "\$1" = daemon ] && [ "\$2" = status ]; then
+  printf '%s\\n' '$status'
+  exit 0
+fi
+exit 2
+''');
+    final chmod = await Process.run('chmod', ['755', script.path]);
+    expect(chmod.exitCode, 0, reason: 'the fake marshal must be executable');
+    return script.path;
+  }
+
   /// Every call the fake binary ran. A binary never spawned has written no
   /// file, which is no calls rather than an error.
   Future<List<String>> calls() async {
@@ -63,17 +95,79 @@ exit 2
     host: tray ?? _RecordingTray(),
   );
 
-  // Native apps D3: run here keeps today's menu, so nothing about the daemon
-  // actions moves. The connect side is what this file is about.
+  // Native apps D3, task 3: run here is today's app, and its half of the mode
+  // gate is pinned here too — through the store a production start reads. An
+  // inverted run-here condition would put every such desktop on the connect
+  // menu, so this asserts the daemon menu is the one drawn.
+  group('run here mode', () {
+    test('keeps the daemon menu and ignores the address hosts', () async {
+      final binary = await fakeRunningMarshal();
+      final tray = _RecordingTray();
+      var hostsRead = 0;
+      final app = TrayApp(
+        cli: DaemonCli(binary: binary),
+        window: WindowController(_RecordingWindow()),
+        mode: AppModeStore(null)..choose(AppMode.runHere),
+        hosts: () {
+          hostsRead++;
+          return const [
+            TrayHostLine(name: 'strix', reach: TrayReach.connected),
+          ];
+        },
+        host: tray,
+      );
+
+      await app.refresh();
+      final menu = tray.last;
+
+      expect(
+        await calls(),
+        contains('daemon status --json'),
+        reason: 'a run-here app asks this machine’s daemon',
+      );
+      expect(
+        hostsRead,
+        0,
+        reason: 'the addresses are a connect-mode read, not a daemon’s',
+      );
+      expect(menu.item('host:strix'), isNull);
+      expect(menu.item('fleet'), isNotNull);
+      expect(menu.item('log'), isNotNull);
+      expect(menu.item('stop'), isNotNull, reason: 'the daemon is running');
+      expect(menu.item('status')!.label, startsWith('Marshal — running'));
+    });
+
+    test('still runs the daemon commands its menu offers', () async {
+      final binary = await fakeRunningMarshal();
+      final app = TrayApp(
+        cli: DaemonCli(binary: binary),
+        window: WindowController(_RecordingWindow()),
+        mode: AppModeStore(null)..choose(AppMode.runHere),
+        hosts: () => const [],
+        host: _RecordingTray(),
+      );
+
+      await app.refresh();
+      await app.select('fleet');
+      await app.select('log');
+
+      expect(
+        await calls(),
+        containsAllInOrder(['daemon status --json', 'fleet']),
+        reason: 'a run-here app still commands its daemon',
+      );
+    });
+  });
+
+  // The connect side is the rest of this file: it runs no daemon command at
+  // all, and every daemon action is absent rather than disabled.
   group('connect mode', () {
     test('runs no marshal command to draw its menu', () async {
       final binary = await fakeMarshal();
       final tray = _RecordingTray();
       final app = appFor(
         mode: AppMode.connect,
-        hosts: const [
-          TrayHostLine(name: 'strix', reach: TrayReach.connected),
-        ],
+        hosts: const [TrayHostLine(name: 'strix', reach: TrayReach.connected)],
         tray: tray,
         binary: binary,
       );
@@ -129,9 +223,7 @@ exit 2
       final tray = _RecordingTray();
       final app = appFor(
         mode: AppMode.connect,
-        hosts: const [
-          TrayHostLine(name: 'strix', reach: TrayReach.connected),
-        ],
+        hosts: const [TrayHostLine(name: 'strix', reach: TrayReach.connected)],
         tray: tray,
       );
 
@@ -199,22 +291,23 @@ exit 2
       expect(tray.last.item('status')!.enabled, isFalse);
     });
 
-    test('with no address added, says so rather than naming a daemon', () async {
-      final tray = _RecordingTray();
-      final app = appFor(mode: AppMode.connect, tray: tray);
+    test(
+      'with no address added, says so rather than naming a daemon',
+      () async {
+        final tray = _RecordingTray();
+        final app = appFor(mode: AppMode.connect, tray: tray);
 
-      await app.refresh();
+        await app.refresh();
 
-      expect(tray.last.item('status')!.label, 'Marshal — no host added yet');
-    });
+        expect(tray.last.item('status')!.label, 'Marshal — no host added yet');
+      },
+    );
 
     test('one host reads as its own state, not a count', () async {
       final tray = _RecordingTray();
       final app = appFor(
         mode: AppMode.connect,
-        hosts: const [
-          TrayHostLine(name: 'strix', reach: TrayReach.signedOut),
-        ],
+        hosts: const [TrayHostLine(name: 'strix', reach: TrayReach.signedOut)],
         tray: tray,
       );
 

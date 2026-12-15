@@ -39,10 +39,7 @@ void main() {
     test('a daemon already running is taken as run here, without asking', () {
       // The point of the rule: an app that finds a daemon answering is one
       // somebody already uses, so the question would be new noise for them.
-      expect(
-        startOf(saved: null, localDaemonAnswers: true),
-        AppStart.runHere,
-      );
+      expect(startOf(saved: null, localDaemonAnswers: true), AppStart.runHere);
     });
 
     test('the saved choice wins over what this start finds', () {
@@ -54,6 +51,47 @@ void main() {
         startOf(saved: AppMode.runHere, localDaemonAnswers: true),
         AppStart.runHere,
       );
+    });
+  });
+
+  // The home switch in `main()` is this rule, so a start that resolved to
+  // *run here* or *connect* can never draw the question (task 1). It is pinned
+  // here because the switch itself is unreachable from a test: only a start
+  // with no choice that found nothing answering asks.
+  group('whether the question is shown', () {
+    test('a first start with no choice shows the first-run screen', () {
+      final start = startOf(saved: null, localDaemonAnswers: false);
+
+      expect(asksFirst(start, null), isTrue);
+    });
+
+    test('a daemon already answering never sees the question', () {
+      // The harm the plan exists to prevent: somebody who uses the app today
+      // meeting a question they never had.
+      final start = startOf(saved: null, localDaemonAnswers: true);
+
+      expect(start, AppStart.runHere);
+      expect(asksFirst(start, null), isFalse);
+    });
+
+    test('a saved choice never sees the question', () {
+      for (final saved in AppMode.values) {
+        final start = startOf(saved: saved, localDaemonAnswers: false);
+
+        expect(
+          asksFirst(start, saved),
+          isFalse,
+          reason: '$saved was chosen, so the question is answered already',
+        );
+      }
+    });
+
+    test('a question with a choice beside it is not asked', () {
+      // Belt and braces for the switch itself: whatever a start resolved, a
+      // device that holds a mode is not asked again.
+      for (final saved in AppMode.values) {
+        expect(asksFirst(AppStart.ask, saved), isFalse);
+      }
     });
   });
 
@@ -95,7 +133,9 @@ void main() {
     test('a value this build did not write is no choice at all', () {
       // Another version's name, or a hand-edited file: it is not a mode this
       // build can honour, so the next start asks rather than failing.
-      final mode = AppModeStore(_MemoryStore()..write(AppModeStore.key, 'tray'));
+      final mode = AppModeStore(
+        _MemoryStore()..write(AppModeStore.key, 'tray'),
+      );
 
       expect(mode.mode, isNull);
       expect(

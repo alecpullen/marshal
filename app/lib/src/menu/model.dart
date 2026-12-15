@@ -103,11 +103,7 @@ TrayMenu connectMenuFor({
   final entries = <Object>[
     const TrayItem(id: 'studio', label: 'Open Studio'),
     const TraySeparator(),
-    TrayItem(
-      id: 'status',
-      label: _connectLine(hosts, failure),
-      enabled: false,
-    ),
+    TrayItem(id: 'status', label: _connectLine(hosts, failure), enabled: false),
     const TraySeparator(),
   ];
   for (final host in hosts) {

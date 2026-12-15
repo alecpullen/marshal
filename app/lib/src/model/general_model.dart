@@ -351,8 +351,8 @@ class GeneralModel extends SectionModel<GeneralSetting> {
         value: store.runsHere ? 'runHere' : 'connect',
         choices: _modeChoices,
         note: [
-          'Changing this never removes this machine’s daemon: leaving *run '
-              'here* asks whether to stop it or leave it running. $deviceOnly',
+          'Changing this never removes this machine’s daemon: leaving run here '
+              'asks whether to stop it or leave it running. $deviceOnly',
           // Said once, here, where a person looks for it — a desktop with no
           // menu-bar item is still the Studio's window (task 3).
           if (tray != null && tray.trim().isNotEmpty)

@@ -1772,8 +1772,7 @@ Widget _settings({int section = 0, StateKind? state}) {
     preferences: preferences,
     // The mode row (native apps D3): a desktop chose a mode, so the row is
     // drawn, and the state below is the one in force.
-    mode: AppModeStore(_MemoryPreferences())
-      ..choose(AppMode.runHere),
+    mode: AppModeStore(_MemoryPreferences())..choose(AppMode.runHere),
     keyboard: [for (final key in threadKeys) (key.key, key.description)],
     daemon: _daemonInfo,
     now: () => shellNow,

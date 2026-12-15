@@ -36,6 +36,15 @@ AppStart startOf({required AppMode? saved, required bool localDaemonAnswers}) {
   return localDaemonAnswers ? AppStart.runHere : AppStart.ask;
 }
 
+/// Whether this start shows the question rather than the Studio.
+///
+/// It reads [startOf]'s answer, never the machine's present state, so a start
+/// that resolved to *run here* or *connect* cannot put the question in front of
+/// somebody who already answered it (task 1). The [saved] mode is part of the
+/// rule rather than the caller's: a device that has a choice never asks.
+bool asksFirst(AppStart start, AppMode? saved) =>
+    start == AppStart.ask && saved == null;
+
 /// The mode this device chose, kept in its own preferences beside the
 /// appearance and the hosts it reaches by address (native apps D1).
 ///

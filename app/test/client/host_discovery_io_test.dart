@@ -380,7 +380,10 @@ esac
       );
       final urls = UrlHosts(_MemoryPreferences())
         ..add(
-          UrlHost(name: 'strix', url: Uri.parse('https://strix.tailnet.ts.net')),
+          UrlHost(
+            name: 'strix',
+            url: Uri.parse('https://strix.tailnet.ts.net'),
+          ),
         );
 
       final hosts = await discoverHosts(

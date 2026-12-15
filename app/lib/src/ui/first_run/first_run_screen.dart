@@ -1,9 +1,12 @@
 import '../../model/fleet_store.dart' show describeFailure;
 import '../kit/kit.dart';
 
-/// What asking an address answered, in the words the first-run screen shows as
-/// they stand (native apps D2): the daemon's version when one answered, else
-/// why nothing did.
+/// What asking an address answered (native apps D2): the daemon's version when
+/// one answered, else why nothing did.
+///
+/// Only [failure] is drawn, under the fields it belongs to: an address that
+/// answered opens the Studio at once, so [version] is carried for the caller
+/// that keeps the host rather than shown here.
 ///
 /// It is the screen's own little value rather than the client's
 /// `UrlHostAnswer`, because `ui/` never imports `client/`
@@ -103,14 +106,14 @@ class _FirstRunScreenState extends State<FirstRunScreen> {
     });
     try {
       await widget.onRunHere();
-      // The app switches to the Studio as the mode is kept, which takes this
-      // screen away; there is nothing to reopen here.
     } catch (error) {
       if (!mounted) return;
-      setState(() {
-        _running = false;
-        _runFailure = describeFailure(error);
-      });
+      setState(() => _runFailure = describeFailure(error));
+    } finally {
+      // In production the app switches to the Studio as the mode is kept, so
+      // this screen is gone by now; a screen that is kept up — a fixture's —
+      // must still get its button back rather than staying "Starting" for good.
+      if (mounted) setState(() => _running = false);
     }
   }
 

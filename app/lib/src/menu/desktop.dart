@@ -45,7 +45,8 @@ Future<void> startTray({
 ///
 /// It is the same command the menu offers, so a person who took that route
 /// finds the tray already describing the daemon it made.
-Future<void> installLocalDaemon() => DaemonCli().run(const ['daemon', 'install']);
+Future<void> installLocalDaemon() =>
+    DaemonCli().run(const ['daemon', 'install']);
 
 /// Stops this machine's daemon and leaves it installed, its data untouched —
 /// the menu's own *Stop*, run on behalf of Settings' mode row when the person
@@ -155,7 +156,7 @@ class TrayApp {
   Future<void> _show() async {
     final menu = _connects
         ? connectMenuFor(
-            hosts: hosts?.call() ?? const [],
+            hosts: _connectHosts(),
             launchAtLogin: _launchAtLogin,
             failure: _failure,
           )
@@ -177,6 +178,21 @@ class TrayApp {
       _trayUnavailable = true;
       onTrayUnavailable?.call(error.toString());
       cli.log('tray: no menu-bar item: $error');
+    }
+  }
+
+  /// The hosts a connect menu reports, or none when the app cannot name them.
+  ///
+  /// The read belongs to the app (`trayHostLines`), but it runs on the poll's
+  /// timer, where a throw has no caller to catch it: it is guarded like the
+  /// daemon's own read, and the menu says the state is unavailable rather than
+  /// the app losing its tray (native apps D3).
+  List<TrayHostLine> _connectHosts() {
+    try {
+      return hosts?.call() ?? const [];
+    } catch (error) {
+      _failure = error.toString();
+      return const [];
     }
   }
 

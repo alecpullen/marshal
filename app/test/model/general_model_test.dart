@@ -52,21 +52,24 @@ void main() {
   // daemon or leave it running, and never removes it.
   group('the mode row', () {
     /// A model over [mode], with [stopped] recording whether the daemon was
-    /// stopped.
-    (GeneralModel, List<String>) modelFor(AppModeStore? mode) {
+    /// stopped, and [trayUnavailable] what the app knows of a missing
+    /// menu-bar item.
+    (GeneralModel, List<String>) modelFor(
+      AppModeStore? mode, {
+      String? Function()? trayUnavailable,
+    }) {
       final stopped = <String>[];
       final model = GeneralModel.fixture(
         preferences: GeneralPreferences(),
         mode: mode,
         stopDaemon: () async => stopped.add('stop'),
+        trayUnavailable: trayUnavailable,
       );
       return (model, stopped);
     }
 
     test('is drawn with the mode in force', () {
-      final (model, _) = modelFor(
-        AppModeStore(null)..choose(AppMode.runHere),
-      );
+      final (model, _) = modelFor(AppModeStore(null)..choose(AppMode.runHere));
 
       final row = model.items.firstWhere((s) => s.id == 'mode');
       expect(row.name, 'Where Marshal runs');
@@ -77,10 +80,7 @@ void main() {
     test('a mode this device kept reads as connect', () {
       final (model, _) = modelFor(AppModeStore(null)..choose(AppMode.connect));
 
-      expect(
-        model.items.firstWhere((s) => s.id == 'mode').value,
-        'connect',
-      );
+      expect(model.items.firstWhere((s) => s.id == 'mode').value, 'connect');
     });
 
     test('a build with no mode has no row at all', () {
@@ -109,42 +109,47 @@ void main() {
       );
     });
 
-    test('connecting and leaving it running does not stop the daemon', () async {
-      final store = AppModeStore(null)..choose(AppMode.runHere);
-      final (model, stopped) = modelFor(store);
+    test(
+      'connecting and leaving it running does not stop the daemon',
+      () async {
+        final store = AppModeStore(null)..choose(AppMode.runHere);
+        final (model, stopped) = modelFor(store);
 
-      final row = model.items.firstWhere((s) => s.id == 'mode');
-      await model.persist(row.chosen('connect'));
+        final row = model.items.firstWhere((s) => s.id == 'mode');
+        await model.persist(row.chosen('connect'));
 
-      expect(store.mode, AppMode.connect);
-      expect(stopped, isEmpty);
-    });
+        expect(store.mode, AppMode.connect);
+        expect(stopped, isEmpty);
+      },
+    );
 
-    test('connecting and stopping it stops the daemon, and only then', () async {
-      final store = AppModeStore(null)..choose(AppMode.runHere);
-      final (model, stopped) = modelFor(store);
+    test(
+      'connecting and stopping it stops the daemon, and only then',
+      () async {
+        final store = AppModeStore(null)..choose(AppMode.runHere);
+        final (model, stopped) = modelFor(store);
 
-      final row = model.items.firstWhere((s) => s.id == 'mode');
-      final saved = await model.persist(row.chosen('connectStop'));
+        final row = model.items.firstWhere((s) => s.id == 'mode');
+        final saved = await model.persist(row.chosen('connectStop'));
 
-      expect(store.mode, AppMode.connect, reason: 'the mode still changes');
-      expect(stopped, ['stop'], reason: 'the choice that says so stops it');
-      // The row says where the app ended up, not how it got there.
-      expect(saved.value, 'connect');
-    });
+        expect(store.mode, AppMode.connect, reason: 'the mode still changes');
+        expect(stopped, ['stop'], reason: 'the choice that says so stops it');
+        // The row says where the app ended up, not how it got there.
+        expect(saved.value, 'connect');
+      },
+    );
 
     test('the change never uninstalls: only a stop is asked of the tray', () {
       // The row offers a stop and nothing else, so the daemon a person left is
       // the daemon they come back to.
-      final (model, _) = modelFor(
-        AppModeStore(null)..choose(AppMode.runHere),
-      );
+      final (model, _) = modelFor(AppModeStore(null)..choose(AppMode.runHere));
 
       final row = model.items.firstWhere((s) => s.id == 'mode');
-      expect(
-        row.choices.map((c) => c.value),
-        ['runHere', 'connect', 'connectStop'],
-      );
+      expect(row.choices.map((c) => c.value), [
+        'runHere',
+        'connect',
+        'connectStop',
+      ]);
       for (final choice in row.choices) {
         expect(
           choice.about.toLowerCase(),
@@ -152,6 +157,38 @@ void main() {
           reason: 'no choice uninstalls this machine’s daemon',
         );
       }
+    });
+
+    // Native apps D3, task 3: a desktop with no AppIndicator still runs, and
+    // Settings says once why there is no menu-bar item.
+    test('says why this desktop has no menu-bar item', () {
+      final (model, _) = modelFor(
+        AppModeStore(null)..choose(AppMode.connect),
+        trayUnavailable: () => 'no AppIndicator support on this desktop',
+      );
+
+      final row = model.items.firstWhere((s) => s.id == 'mode');
+      expect(
+        row.note,
+        contains('no AppIndicator support on this desktop'),
+        reason: 'the one place a person looks for the missing icon',
+      );
+    });
+
+    test('says nothing about a tray when the desktop has one', () {
+      final (model, _) = modelFor(AppModeStore(null)..choose(AppMode.runHere));
+
+      final row = model.items.firstWhere((s) => s.id == 'mode');
+      expect(row.note, isNot(contains('menu-bar item')));
+    });
+
+    test('the note is written for the plain text it is drawn as', () {
+      // A `note` is a plain `Text` in General, never markdown: emphasis
+      // markers would reach the person as asterisks.
+      final (model, _) = modelFor(AppModeStore(null)..choose(AppMode.runHere));
+
+      final row = model.items.firstWhere((s) => s.id == 'mode');
+      expect(row.note, isNot(contains('*')));
     });
   });
 }

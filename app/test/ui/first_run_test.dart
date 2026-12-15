@@ -41,10 +41,7 @@ void main() {
 
   testWidgets('running here hands over to the install', (tester) async {
     var ran = 0;
-    await pump(
-      tester,
-      onRunHere: () async => ran++,
-    );
+    await pump(tester, onRunHere: () async => ran++);
 
     await tester.tap(find.text('Run Marshal here'));
     await tester.pump();
@@ -148,7 +145,10 @@ void main() {
       ),
     );
 
-    expect(find.text('nothing answered at box.tailnet.ts.net.'), findsOneWidget);
+    expect(
+      find.text('nothing answered at box.tailnet.ts.net.'),
+      findsOneWidget,
+    );
     // The fields are still there to correct.
     expect(find.byType(EditableText), findsNWidgets(2));
   });

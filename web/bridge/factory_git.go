@@ -775,7 +775,10 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 	// Only the commits after the base the item stands on are its own: a
 	// checkout that does not descend from oldBase would replay someone else's.
 	if _, err := g.git(ctx, a.Project, "merge-base", "--is-ancestor", oldBase, "HEAD"); err != nil {
-		return "", "", nil, fmt.Errorf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(oldBase))
+		if !isGitExit(err, 1) {
+			return "", "", nil, fmt.Errorf("factory: restack could not read whether the checkout stands on %s: %v", factorySeedShortSHA(oldBase), err)
+		}
+		return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
 	}
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
 		// NUL-separated, so a path that holds a space or a non-ASCII byte is
@@ -796,6 +799,51 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", nil, fmt.Errorf("factory: restack did not produce a clean rebased branch")
 	}
 	return head, tree, nil, nil
+}
+
+// factoryRestackOffBase is Restack's answer when the checkout does not descend
+// from the base the restack replays from, and so has nothing of its own to
+// replay from there. It changed nothing, and it is not a failure to read: the
+// journal names a base the branch never merged, which is the implementer's merge
+// to make, exactly as a rebase git could not apply is. Paths are the files a
+// merge of the new base into the branch would conflict in; none means it merges
+// cleanly.
+type factoryRestackOffBase struct {
+	OldBase string
+	Paths   []string
+}
+
+func (e *factoryRestackOffBase) Error() string {
+	return fmt.Sprintf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(e.OldBase))
+}
+
+// restackOffBase answers why a restack whose branch is off oldBase can go on
+// only as a merge: it asks git what merging newBase into the checkout's head
+// would do, without touching the checkout. A branch that already holds newBase
+// has nothing to merge and keeps the plain refusal, as does a merge git could
+// not be asked about.
+func (g *factoryGit) restackOffBase(ctx context.Context, dir, oldBase, newBase string) error {
+	refused := fmt.Errorf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(oldBase))
+	if _, err := g.git(ctx, dir, "merge-base", "--is-ancestor", newBase, "HEAD"); err == nil || !isGitExit(err, 1) {
+		return refused
+	}
+	off := &factoryRestackOffBase{OldBase: oldBase}
+	out, err := g.raw(ctx, dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", newBase)
+	switch {
+	case err == nil:
+	case isGitExit(err, 1):
+		// The tree's name, then each conflicted path, then an empty field.
+		fields := bytes.Split(out, []byte{0})
+		for _, field := range fields[1:] {
+			if len(field) == 0 {
+				break
+			}
+			off.Paths = append(off.Paths, string(field))
+		}
+	default:
+		return refused
+	}
+	return off
 }
 
 // MergeTarget merges target — the head of the item's target branch — into the

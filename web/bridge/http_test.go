@@ -614,7 +614,7 @@ func testServerWithAudit(t *testing.T) *Server {
 
 func TestAuditEndpointBoundsTheLimit(t *testing.T) {
 	s := testServerWithAudit(t)
-	body := getJSON(t, s, "/api/audit?limit=100000")
+	body := getJSON(t, s, "/api/audit/events?limit=100000")
 	var out []AuditEvent
 	if err := json.Unmarshal([]byte(body), &out); err != nil {
 		t.Fatal(err)

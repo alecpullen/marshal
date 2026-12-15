@@ -156,6 +156,11 @@ func Default() Config {
 			// Socket-served by default: a host agent and a project child
 			// outlive a daemon re-exec (fast restart, R1).
 			AgentTransport: AgentTransportSocket,
+			// Three months of the audit log by default: long enough to answer
+			// "who approved this" for work still in flight, short enough that a
+			// busy daemon's state directory does not grow without bound
+			// (who-did-what D4).
+			AuditRetentionDays: DefaultAuditRetentionDays,
 		},
 		Desktop: DesktopConfig{
 			Enabled:          false,

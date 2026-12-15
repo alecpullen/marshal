@@ -1308,10 +1308,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _failure;
   int _readGeneration = 0;
 
-  /// The lifecycle state the app reported last, so a resume can tell a return
-  /// from the background (a real reconnect) from a regained focus (an alt-tab,
-  /// a browser tab clicked again), which must not redial anything.
-  AppLifecycleState _lifecycle = AppLifecycleState.resumed;
+  /// Whether the app has been in the background since the last resume, so a
+  /// resume can tell a return from the background (a real reconnect) from a
+  /// regained focus (an alt-tab, a browser tab clicked again), which must not
+  /// redial anything.
+  ///
+  /// It is a flag rather than the last state seen: the framework synthesises
+  /// the states in between, so `resumed` is preceded by `inactive` on a
+  /// desktop restore and on the web as well as by a regained focus.
+  bool _backgrounded = false;
   int _reportGeneration = 0;
   Set<String>? _reportHosts;
 
@@ -1688,18 +1693,32 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// `inactive → resumed` — an alt-tab on a desktop, a return to a browser tab
   /// — and redialling every host's stream and re-reading the fleet on each of
   /// those would make an app that reconnects whenever a window is clicked.
+  ///
+  /// The backgrounding is remembered as a flag rather than read back from the
+  /// state that arrived last, because the framework does not deliver only the
+  /// states a device reports: `_generateStateTransitions` in
+  /// `services/binding.dart` walks the intermediate states and notifies every
+  /// observer of each one. A real return from the background on Android is
+  /// dispatched `paused → resumed`, but on a desktop restore and on the web it
+  /// is `hidden → inactive → resumed`, so the state before `resumed` is
+  /// `inactive` — the very state a regained focus reports. A flag the walk
+  /// cannot disturb is what tells the two apart.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final previous = _lifecycle;
-    _lifecycle = state;
-    if (state != AppLifecycleState.resumed) return;
-    // `paused` (Android, iOS) and `hidden` (the desktop and the web) are the
-    // states that mean the screen stopped being used rather than merely losing
-    // the keyboard, so those are the ones a resume answers.
-    if (previous != AppLifecycleState.paused &&
-        previous != AppLifecycleState.hidden) {
+    if (state != AppLifecycleState.resumed) {
+      // `paused` (Android, iOS) and `hidden` (the desktop and the web) are the
+      // states that mean the screen stopped being used rather than merely
+      // losing the keyboard, so those are the ones a resume answers.
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.hidden) {
+        _backgrounded = true;
+      }
       return;
     }
+    // `inactive` alone — a regained focus — leaves the flag clear, so nothing
+    // is dialled when a window is clicked or a tab returned to.
+    if (!_backgrounded) return;
+    _backgrounded = false;
     unawaited(_resumed());
   }
 

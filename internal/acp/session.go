@@ -522,6 +522,7 @@ func (m *SessionManager) Create(ctx context.Context, params json.RawMessage) (an
 		settings := session.SubagentSettings{
 			Enabled:     p.SubagentSettings.Enabled,
 			Model:       p.SubagentSettings.Model,
+			Pinned:      p.SubagentSettings.Pinned,
 			Concurrency: p.SubagentSettings.Concurrency,
 		}
 		if verr := session.ValidateSubagentSettings(settings); verr != nil {

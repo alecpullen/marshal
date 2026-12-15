@@ -316,6 +316,13 @@ jobs:
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      # Optional: the release certificate's SHA-256, so the job proves the
+      # artifact is signed by the identity a phone will compare on update, not
+      # merely by some non-debug key. GitHub injects a secret into a step's
+      # environment only where it is named with `secrets.…`, so the check in the
+      # build step reads this mapping and nothing else — an unmapped secret
+      # would be an empty variable, and the identity check would silently pass.
+      ANDROID_RELEASE_CERT_SHA256: ${{ secrets.ANDROID_RELEASE_CERT_SHA256 }}
     steps:
       - uses: actions/checkout@v4
       # The Gradle build compiles Kotlin for the Android SDK the runner image

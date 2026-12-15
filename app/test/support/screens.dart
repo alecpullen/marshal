@@ -57,6 +57,7 @@ import 'package:marshal_app/src/client/contract.g.dart'
         WireTool,
         SubagentCancelResult,
         SubagentSteerResult;
+import 'package:marshal_app/src/client/app_mode.dart';
 import 'package:marshal_app/src/client/fleet_profiles.dart';
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
 import 'package:marshal_app/src/client/preference_store.dart';
@@ -126,6 +127,7 @@ import 'package:marshal_app/src/ui/automations/recipes_tab.dart';
 import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
+import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
@@ -1779,6 +1781,9 @@ Widget _settings({
   );
   final general = GeneralModel.fixture(
     preferences: preferences,
+    // The mode row (native apps D3): a desktop chose a mode, so the row is
+    // drawn, and the state below is the one in force.
+    mode: AppModeStore(_MemoryPreferences())..choose(AppMode.runHere),
     keyboard: [for (final key in threadKeys) (key.key, key.description)],
     daemon: _daemonInfo,
     now: () => shellNow,
@@ -2253,6 +2258,21 @@ final _daemonInfo = DaemonInfo(
   hosts: const [],
 );
 
+/// The first-run question (native apps D3, task 2): the two ways in, drawn as a
+/// person sees them before anything is chosen.
+///
+/// [failure] is the words a URL that failed the check comes back with, which is
+/// the state a fixture pins: the fields are kept and the reason sits under
+/// them.
+Widget _firstRun({StateKind? state, String? failure}) => FirstRunScreen(
+  onRunHere: () async {},
+  onConnect: (name, address) async => failure == null
+      ? const FirstRunAnswer.answered(version: '0.9.1')
+      : FirstRunAnswer.failed(failure),
+  state: state,
+  initialFailure: failure,
+);
+
 /// Who the daemon attributes this caller to, as the three states read
 /// (who-did-what D2): the proxy named someone and is believed, no identity
 /// header is configured, and one is configured but not trusted here.
@@ -2306,6 +2326,33 @@ final screens = <ScreenCase>[
           now: DateTime.utc(2026, 11, 17, 4, 12),
           state: kind,
           onRetry: () {},
+        ),
+    },
+  ),
+  // Native apps D3, task 2: the one question a desktop asks on its first
+  // start. The second case is a URL that failed the check, which is the state
+  // a person meets when the address does not answer as a Marshal daemon.
+  ScreenCase(
+    name: 'first run',
+    ready: () => _firstRun(),
+    states: {
+      for (final kind in requiredStates) kind: () => _firstRun(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'first run · a URL that failed the check',
+    ready: () => _firstRun(
+      failure:
+          'the proxy at box.tailnet.ts.net asked for a browser sign-in, which '
+          'this app cannot do yet',
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _firstRun(
+          state: kind,
+          failure:
+              'the proxy at box.tailnet.ts.net asked for a browser sign-in, '
+              'which this app cannot do yet',
         ),
     },
   ),
@@ -2655,6 +2702,32 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _workItemScreen(state: kind),
+    },
+  ),
+  // The steps a worker could not do and left for a person (design D4): the
+  // page lists them under their own heading, and a ready item counts them in
+  // its Ready to merge row, so nothing is forgotten after the merge.
+  ScreenCase(
+    name: 'work item · left for a person',
+    ready: () =>
+        _workItemScreen(itemState: 'ready', leftForPerson: leftForPersonSteps),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'ready',
+          leftForPerson: leftForPersonSteps,
+        ),
+    },
+  ),
+  // The same order with nothing left for a person: no heading and nothing
+  // counted, which is the page every item drew before the list existed.
+  ScreenCase(
+    name: 'work item · nothing left for a person',
+    ready: () => _workItemScreen(itemState: 'ready'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, itemState: 'ready'),
     },
   ),
   // A ready item whose merge waits on a need (factory reliability 10): the
@@ -4489,6 +4562,7 @@ contract.FactoryItem _workItem({
   Map<String, Object?>? planFrom,
   Map<String, Object?>? specFrom,
   String? discardedReason,
+  List<String> leftForPerson = const [],
   // Whether the history names who did each thing, as a journal written after
   // actors existed does (who-did-what D3).
   bool named = false,
@@ -4744,6 +4818,7 @@ contract.FactoryItem _workItem({
                 },
             },
         ],
+  if (leftForPerson.isNotEmpty) 'leftForPerson': leftForPerson,
   'createdAt': '2026-11-17T03:40:00Z',
   'approvedAt': '2026-11-17T03:45:00Z',
   'updatedAt': '2026-11-17T04:05:00Z',
@@ -4754,6 +4829,14 @@ contract.FactoryItem _workItem({
 /// factory starts the reviewer when it pushes.
 contract.FactoryItem reviewingBesideChecksItem() =>
     _workItem(reviewingBesideChecks: true);
+
+/// The steps a worker could not do and left for a person (design D4): a
+/// release tag, a machine and a registry token it has no access for.
+const List<String> leftForPersonSteps = [
+  'Push the release tag (needs a push token)',
+  'Run the suite on Fedora (needs a Fedora machine)',
+  'Publish the package (needs a registry token)',
+];
 
 /// What the bridge wrote when [decisionKind] stopped the item, in the
 /// fixture's own words: the evidence a stop card and an activity entry keep
@@ -4886,6 +4969,7 @@ Widget _workItemScreen({
   String? discardedReason,
   bool named = false,
   List<WorkerAskView> workerAsk = const [],
+  List<String> leftForPerson = const [],
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -4906,6 +4990,7 @@ Widget _workItemScreen({
       planFrom: planFrom,
       specFrom: specFrom,
       discardedReason: discardedReason,
+      leftForPerson: leftForPerson,
       named: named,
     ),
     items: items,

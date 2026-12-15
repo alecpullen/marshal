@@ -1,5 +1,6 @@
 import '../daemon/cli.dart';
 import '../daemon/status.dart';
+import 'app_mode.dart';
 import 'bridge_client.dart';
 import 'host.dart';
 import 'platform.dart' show isPhone;
@@ -25,18 +26,47 @@ const localHostName = 'local';
 /// them. One that does not answer is kept and marked unreachable by the fleet,
 /// never dropped (F1 decision 8).
 ///
-/// A phone asks no daemon and looks for no socket at all (native apps D6): `marshal` is not
-/// installed there, so the binary is never spawned and the only hosts
-/// discovered are the ones the person added. [runsDaemon] says which of the
-/// two this call is — it is the build's own answer by default, and a test asks
-/// for the other to pin the split down.
+/// Two things keep the daemon part from being asked, and each is the whole of
+/// its own answer. A phone asks no daemon and looks for no socket at all
+/// (native apps D6): `marshal` is not installed there, so the binary is never
+/// spawned and the only hosts discovered are the ones the person added.
+/// [runsDaemon] says which of the two this call is — it is the build's own
+/// answer by default, and a test asks for the other to pin the split down. In
+/// [AppMode.connect] the daemon part is not discovered either (native apps D3):
+/// there is no local daemon to ask, the binary is not run, and the hosts are
+/// only the addresses the person added. Both are one check here, because both
+/// mean the same thing to the list — no daemon to ask, the same list with one
+/// way in.
 Future<List<HostSpec>> discoverHosts({
   DaemonCli? cli,
   UrlHosts? urls,
   bool? runsDaemon,
+  AppMode mode = AppMode.runHere,
 }) async {
-  if (!(runsDaemon ?? !isPhone)) return _urlHosts(urls);
-  return [...await _daemonHosts(cli ?? DaemonCli()), ..._urlHosts(urls)];
+  final asksDaemon = (runsDaemon ?? !isPhone) && mode == AppMode.runHere;
+  return [
+    if (asksDaemon) ...await _daemonHosts(cli ?? DaemonCli()),
+    ..._urlHosts(urls),
+  ];
+}
+
+/// Whether a daemon is answering on this machine right now, asked the one way
+/// the app asks: `marshal daemon status --json`, through the tray's [DaemonCli]
+/// (D3, task 1).
+///
+/// It is what decides a first start: a machine with a daemon already answering
+/// is one where the app already runs, so *run here* is taken without asking
+/// rather than putting a question in front of somebody who has been using the
+/// app for months. A binary that is not there, says nothing, or answers a
+/// document this app does not speak is no daemon: the start asks instead of
+/// guessing.
+Future<bool> localDaemonAnswers({DaemonCli? cli}) async {
+  final status = await _status(cli ?? DaemonCli());
+  final daemon = status?.daemon;
+  return status != null &&
+      status.answering &&
+      daemon != null &&
+      daemon.socket.isNotEmpty;
 }
 
 /// The hosts the local daemon knows: itself, and each tunnel it keeps.

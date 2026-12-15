@@ -1338,6 +1338,167 @@ class RecentPrompts {
   }
 }
 
+/// AuditRecord is one state-changing request: when, who, from where, which route
+/// with the ids it named, and with what outcome.
+class AuditRecord {
+  const AuditRecord({
+    required this.ts,
+    required this.actor,
+    required this.surface,
+    this.method,
+    this.route,
+    this.iDs,
+    this.project,
+    this.item,
+    this.tool,
+    this.client,
+    this.kind,
+    required this.status,
+    this.reason,
+    this.requestID,
+  });
+
+  /// TS is when the request was answered, RFC 3339 with nanoseconds, UTC.
+  final String ts;
+  /// Actor is who the request was attributed to (D3). It is never absent on a
+  /// record this bridge writes, and a reader must still tolerate its
+  /// zero value, because a record written before actors existed carries none.
+  final Actor actor;
+  /// Surface is where it arrived: one of AuditSurface's values.
+  final String surface;
+  /// Method and Route are the request's method and its route's template, for
+  /// example "POST /api/factory/items/{id}/commands" — the template, never
+  /// the path, so a record names no id in the route itself.
+  final String? method;
+  final String? route;
+  /// IDs are the values the route's template named on this request, by
+  /// parameter name: "id" for /api/agents/{id}/merge, and so on.
+  final Map<String, String>? iDs;
+  /// Project and Item are the ids the read filters narrow by, lifted from
+  /// IDs where a route names one under a recognisable parameter. They are
+  /// empty for a route that names neither.
+  final String? project;
+  final String? item;
+  /// Tool is the MCP tool a record was made for, and Client the MCP client's
+  /// own id (D3). Both are empty on the other two surfaces.
+  final String? tool;
+  final String? client;
+  /// Kind is the factory command's kind, for a route that runs one: the
+  /// command's name and never its arguments. It is empty on every other
+  /// record — an MCP tool call names its tool in Tool instead.
+  final String? kind;
+  /// Status is the response's HTTP status. A tool call that answered with a
+  /// JSON-RPC error carries the status the transport answered it with, so a
+  /// refusal is readable here as it is on a route.
+  final int status;
+  /// Reason is why a refusal was refused, cut to a sentence. It is empty for
+  /// a request that was answered.
+  final String? reason;
+  /// RequestID is the caller's own request id, when it sent one: a retry is
+  /// then readable as a retry.
+  final String? requestID;
+
+  factory AuditRecord.fromJson(Map<String, dynamic> json) {
+    return AuditRecord(
+      ts: json['ts'] as String,
+      actor: _object(
+        json['actor'],
+        Actor.fromJson,
+      ),
+      surface: json['surface'] as String,
+      method: json['method'] as String?,
+      route: json['route'] as String?,
+      iDs: _mapOrNull(
+        json['ids'],
+        (value) => value as String,
+      ),
+      project: json['project'] as String?,
+      item: json['item'] as String?,
+      tool: json['tool'] as String?,
+      client: json['clientId'] as String?,
+      kind: json['kind'] as String?,
+      status: (json['status'] as num).toInt(),
+      reason: json['reason'] as String?,
+      requestID: json['requestId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ts'] = ts;
+    json['actor'] = actor.toJson();
+    json['surface'] = surface;
+    if (method != null) {
+      json['method'] = method;
+    }
+    if (route != null) {
+      json['route'] = route;
+    }
+    if (iDs != null) {
+      json['ids'] = iDs!;
+    }
+    if (project != null) {
+      json['project'] = project;
+    }
+    if (item != null) {
+      json['item'] = item;
+    }
+    if (tool != null) {
+      json['tool'] = tool;
+    }
+    if (client != null) {
+      json['clientId'] = client;
+    }
+    if (kind != null) {
+      json['kind'] = kind;
+    }
+    json['status'] = status;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (requestID != null) {
+      json['requestId'] = requestID;
+    }
+    return json;
+  }
+}
+
+/// AuditPage is GET /api/audit's answer: one page of records, newest first, and
+/// the cursor that asks for the next one.
+class AuditPage {
+  const AuditPage({
+    required this.records,
+    this.nextCursor,
+  });
+
+  final List<AuditRecord> records;
+  /// NextCursor is the cursor for the page after this one, empty when this is
+  /// the last. It is opaque to a client: pass it back as `cursor` and change
+  /// nothing else.
+  final String? nextCursor;
+
+  factory AuditPage.fromJson(Map<String, dynamic> json) {
+    return AuditPage(
+      records: _list(
+        json['records'],
+        (value) => _object(value, AuditRecord.fromJson),
+      ),
+      nextCursor: json['nextCursor'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['records'] = [
+      for (final value in records) value.toJson(),
+    ];
+    if (nextCursor != null) {
+      json['nextCursor'] = nextCursor;
+    }
+    return json;
+  }
+}
+
 /// WebhookSecret is POST /api/repos/{id}/webhook-secret's answer. The secret
 /// is returned once, and the forge must be given it before it is lost.
 class WebhookSecret {
@@ -5324,6 +5485,7 @@ class DaemonInfo {
     this.recovery,
     this.checks,
     this.serviceArgs,
+    this.auditError,
   });
 
   final String version;
@@ -5402,6 +5564,14 @@ class DaemonInfo {
   /// Unlike Checks this field is not sanitized, and it is omitted when the
   /// process was started with no arguments or on a daemon older than it.
   final List<String>? serviceArgs;
+  /// AuditError is why the audit log is not being written, when it is not
+  /// (docs/who-did-what/design.md D4). A daemon that cannot append still
+  /// answers every request — failing a change because its record could not be
+  /// written would turn a full disk into an outage — so this is where an
+  /// operator learns that records are being lost. It is absent while the log
+  /// is healthy, and a reader must treat absence as "no failure reported"
+  /// rather than as proof that nothing failed.
+  final String? auditError;
 
   factory DaemonInfo.fromJson(Map<String, dynamic> json) {
     return DaemonInfo(
@@ -5463,6 +5633,7 @@ class DaemonInfo {
         json['serviceArgs'],
         (value) => value as String,
       ),
+      auditError: json['auditError'] as String?,
     );
   }
 
@@ -5521,6 +5692,9 @@ class DaemonInfo {
     }
     if (serviceArgs != null) {
       json['serviceArgs'] = serviceArgs!;
+    }
+    if (auditError != null) {
+      json['auditError'] = auditError;
     }
     return json;
   }
@@ -9978,6 +10152,7 @@ class FactoryReport {
     this.choices,
     this.personOnly,
     this.remaining,
+    this.leftForPerson,
   });
 
   final String operationID;
@@ -10014,6 +10189,13 @@ class FactoryReport {
   /// omitted otherwise, so a report journalled before hand-backs existed
   /// keeps its bytes.
   final List<String>? remaining;
+  /// LeftForPerson is what the round could not do and left for a person: a
+  /// step it has no access for, one whose machine or service it does not have.
+  /// Each entry is the step and what it needs, in the turn's own words (design
+  /// D4). The steps are reported on a finished round, never asked about, so a
+  /// list does not make the report a question. It is omitted when empty and
+  /// appended last, so a report journalled before it existed keeps its bytes.
+  final List<String>? leftForPerson;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -10040,6 +10222,10 @@ class FactoryReport {
       personOnly: json['personOnly'] as bool?,
       remaining: _listOrNull(
         json['remaining'],
+        (value) => value as String,
+      ),
+      leftForPerson: _listOrNull(
+        json['leftForPerson'],
         (value) => value as String,
       ),
     );
@@ -10071,6 +10257,9 @@ class FactoryReport {
     }
     if (remaining != null) {
       json['remaining'] = remaining!;
+    }
+    if (leftForPerson != null) {
+      json['leftForPerson'] = leftForPerson!;
     }
     return json;
   }
@@ -11112,6 +11301,7 @@ class FactoryItem {
     this.backlogEntryID,
     this.submission,
     this.stack,
+    this.leftForPerson,
   });
 
   final String id;
@@ -11179,6 +11369,15 @@ class FactoryItem {
   /// stacks existed replays unchanged, and an item with no needs never
   /// carries one.
   final FactoryStack? stack;
+  /// LeftForPerson is what the item's workers could not do and left for a
+  /// person, gathered from their reports so no step is forgotten after the
+  /// merge (design D4): a push, a token, a machine, a live service. Each entry
+  /// is the step and what it needs, in the worker's own words. A later round
+  /// that reports the steps still open replaces the list, so one a worker did
+  /// is dropped, and a round that says nothing leaves it as it was. It is
+  /// omitted when empty and appended last, so an item journalled before it
+  /// existed replays unchanged.
+  final List<String>? leftForPerson;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
     return FactoryItem(
@@ -11261,6 +11460,10 @@ class FactoryItem {
         json['stack'],
         FactoryStack.fromJson,
       ),
+      leftForPerson: _listOrNull(
+        json['leftForPerson'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -11330,6 +11533,9 @@ class FactoryItem {
     }
     if (stack != null) {
       json['stack'] = stack!.toJson();
+    }
+    if (leftForPerson != null) {
+      json['leftForPerson'] = leftForPerson!;
     }
     return json;
   }
@@ -25958,7 +26164,8 @@ class UsageReport {
   }
 }
 
-/// AuditEvent is one row of GET /api/audit?limit=, newest first.
+/// AuditEvent is one row of GET /api/audit/events?limit=, newest first. The
+/// request log is GET /api/audit; this is the security-event feed beside it.
 class AuditEvent {
   const AuditEvent({
     required this.ts,

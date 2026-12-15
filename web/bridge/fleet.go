@@ -1682,7 +1682,9 @@ type SpawnOptions struct {
 	// session/new's routing parameter.
 	Routing json.RawMessage
 	// Subagents, when set, is the resolved child-settings snapshot the new
-	// session binds, forwarded as session/new's subagentSettings. Nil sends
+	// session binds, forwarded as session/new's subagentSettings. Only a
+	// factory worker's spawn sets it, and its children are pinned to it: the
+	// session refuses a child on any other model (design D7). Nil sends
 	// nothing, so a spawn that resolved no snapshot keeps the runtime's own
 	// defaults and its frame stays byte-for-byte what it always was.
 	Subagents *FactorySubagentSettings
@@ -2279,7 +2281,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	// this session alone. Sending nothing is not the same as sending zeros:
 	// an absent key is what every spawn sent before this field existed.
 	if opts.Subagents != nil {
-		params["subagentSettings"] = *opts.Subagents
+		params["subagentSettings"] = pinFactorySessionSubagents(*opts.Subagents)
 	}
 	// One combined starting policy goes to session/new. The requested tuple
 	// (which the caller already merged over the project's defaults) wins over

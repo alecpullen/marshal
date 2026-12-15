@@ -165,10 +165,20 @@ void main() {
     );
     final readsBefore = reads;
 
-    // Going away does nothing: there is nothing to reconnect yet.
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    await tester.pump();
-    expect(reconnects, 0);
+    // The sequence a device's return from the background produces. The
+    // framework does not deliver only the states a platform reports: it walks
+    // the ones in between and notifies each, so on a desktop restore and on the
+    // web this is `hidden → inactive → resumed`, and Android's own walk adds
+    // `hidden` and `inactive` before `resumed` too.
+    for (final state in const [
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+    expect(reconnects, 0, reason: 'nothing is dialled while the app is away');
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pump();
@@ -185,5 +195,49 @@ void main() {
       PlaceKind.floor,
       reason: 'the app opens where the person left it',
     );
+  });
+
+  testWidgets('a regained focus alone reconnects nothing', (tester) async {
+    // An alt-tab on a desktop and a browser tab clicked again both report
+    // `inactive → resumed`, with no backgrounding before them. Redialling every
+    // host's stream and re-reading the fleet on each of those would make an app
+    // that reconnects whenever a window is clicked.
+    var reconnects = 0;
+    var reads = 0;
+    await pump(
+      tester,
+      read: () async => reads++,
+      onResumed: () async => reconnects++,
+    );
+    final readsBefore = reads;
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump();
+
+    expect(reconnects, 0, reason: 'a regained focus does not redial a stream');
+    expect(reads, readsBefore, reason: 'and reads nothing again');
+  });
+
+  testWidgets('the background is not consumed by a focus regained inside it', (
+    tester,
+  ) async {
+    // A phone that is backgrounded and then merely loses focus again before it
+    // comes back must still count the return: the flag is set by the
+    // backgrounding and cleared only by the resume it answers.
+    var reconnects = 0;
+    await pump(tester, onResumed: () async => reconnects++);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump();
+
+    expect(reconnects, 1);
   });
 }

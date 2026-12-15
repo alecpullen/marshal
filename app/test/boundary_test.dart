@@ -337,8 +337,15 @@ void main() {
     // A phone runs no Marshal: the composition root starts the tray only on a
     // build that does, so the phone never draws a menu-bar item, and never
     // spawns a binary it does not have.
+    //
+    // The guard is a block rather than one line because the call carries what
+    // the tray shows and what it reports (native apps D3): the mode, each
+    // address's reach, and why a desktop has no menu-bar item. What is pinned
+    // is the same thing it always was — the only `startTray` call in the
+    // composition root is the one under `runsLocalDaemon` — so a phone still
+    // cannot reach it.
     expect(
-      RegExp(r'\n\s*if \(runsLocalDaemon\) await startTray\(\);')
+      RegExp(r'if \(runsLocalDaemon\) \{\s*(?://[^\n]*\s*)*await startTray\(')
           .hasMatch(File('lib/main.dart').readAsStringSync()),
       isTrue,
       reason:

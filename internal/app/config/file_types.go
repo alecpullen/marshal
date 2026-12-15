@@ -195,7 +195,10 @@ type fileDaemon struct {
 	// StudioDrainControl is the destination's opt-in to the Studio's durable
 	// restart actions ([daemon] studio_drain_control): read when the daemon is
 	// installed, never at request time.
-	StudioDrainControl *bool   `toml:"studio_drain_control"`
+	StudioDrainControl *bool `toml:"studio_drain_control"`
+	// AuditRetentionDays is [daemon] audit_retention_days: how long an audit
+	// log month file is kept. Zero keeps everything (who-did-what D4).
+	AuditRetentionDays *int    `toml:"audit_retention_days"`
 	JoinURL            *string `toml:"join_url"`
 	JoinName           *string `toml:"join_name"`
 	JoinCAFile         *string `toml:"join_ca_file"`

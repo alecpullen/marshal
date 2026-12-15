@@ -9724,8 +9724,8 @@ class FactoryApproval {
     required this.planHash,
     required this.config,
     this.editSnapshot,
-    required this.implementerSubagents,
-    required this.reviewerSubagents,
+    this.implementerSubagents,
+    this.reviewerSubagents,
     required this.approvedAt,
     this.routeOnly,
   });
@@ -9750,9 +9750,12 @@ class FactoryApproval {
   /// the draft's override, resolved when the approval was written. They are
   /// values, not pointers, because an approval states what was approved.
   /// An approval journalled before they existed carries the zero value and
-  /// keeps its bytes; nothing re-derives them for it.
-  final FactorySubagentSettings implementerSubagents;
-  final FactorySubagentSettings reviewerSubagents;
+  /// keeps its bytes; nothing re-derives them for it. Such an approval is
+  /// written without the two keys (MarshalJSON), so the wire marks them
+  /// optional: omitempty never omits a struct here, it tells a client the key
+  /// may be absent.
+  final FactorySubagentSettings? implementerSubagents;
+  final FactorySubagentSettings? reviewerSubagents;
   final String approvedAt;
   /// RouteOnly marks a revision a set_route command appended: it differs from
   /// the revision before it in its routes alone, so the review, the checks and
@@ -9784,11 +9787,11 @@ class FactoryApproval {
         json['editSnapshot'],
         EditSnapshot.fromJson,
       ),
-      implementerSubagents: _object(
+      implementerSubagents: _objectOrNull(
         json['implementerSubagents'],
         FactorySubagentSettings.fromJson,
       ),
-      reviewerSubagents: _object(
+      reviewerSubagents: _objectOrNull(
         json['reviewerSubagents'],
         FactorySubagentSettings.fromJson,
       ),
@@ -9813,8 +9816,12 @@ class FactoryApproval {
     if (editSnapshot != null) {
       json['editSnapshot'] = editSnapshot!.toJson();
     }
-    json['implementerSubagents'] = implementerSubagents.toJson();
-    json['reviewerSubagents'] = reviewerSubagents.toJson();
+    if (implementerSubagents != null) {
+      json['implementerSubagents'] = implementerSubagents!.toJson();
+    }
+    if (reviewerSubagents != null) {
+      json['reviewerSubagents'] = reviewerSubagents!.toJson();
+    }
     json['approvedAt'] = approvedAt;
     if (routeOnly != null) {
       json['routeOnly'] = routeOnly;
@@ -9863,7 +9870,7 @@ class FactoryWorker {
     required this.spawnEffectID,
     required this.parked,
     this.approvalRevision,
-    required this.subagents,
+    this.subagents,
   });
 
   final String agentID;
@@ -9877,7 +9884,7 @@ class FactoryWorker {
   /// zero value for both, and FactoryWorker's marshalling keeps that worker's
   /// record byte-identical so an older journal still replays.
   final int? approvalRevision;
-  final FactorySubagentSettings subagents;
+  final FactorySubagentSettings? subagents;
 
   factory FactoryWorker.fromJson(Map<String, dynamic> json) {
     return FactoryWorker(
@@ -9887,7 +9894,7 @@ class FactoryWorker {
       spawnEffectID: json['spawnEffectId'] as String,
       parked: json['parked'] as bool,
       approvalRevision: (json['approvalRevision'] as num?)?.toInt(),
-      subagents: _object(
+      subagents: _objectOrNull(
         json['subagents'],
         FactorySubagentSettings.fromJson,
       ),
@@ -9904,7 +9911,9 @@ class FactoryWorker {
     if (approvalRevision != null) {
       json['approvalRevision'] = approvalRevision;
     }
-    json['subagents'] = subagents.toJson();
+    if (subagents != null) {
+      json['subagents'] = subagents!.toJson();
+    }
     return json;
   }
 }

@@ -3,7 +3,7 @@ import '../daemon/status.dart';
 import 'app_mode.dart';
 import 'bridge_client.dart';
 import 'host.dart';
-import 'platform.dart' show isPhone;
+import 'platform.dart' show runsLocalDaemon;
 import 'transport.dart';
 import 'url_hosts.dart';
 
@@ -43,7 +43,7 @@ Future<List<HostSpec>> discoverHosts({
   bool? runsDaemon,
   AppMode mode = AppMode.runHere,
 }) async {
-  final asksDaemon = (runsDaemon ?? !isPhone) && mode == AppMode.runHere;
+  final asksDaemon = (runsDaemon ?? runsLocalDaemon) && mode == AppMode.runHere;
   return [
     if (asksDaemon) ...await _daemonHosts(cli ?? DaemonCli()),
     ..._urlHosts(urls),

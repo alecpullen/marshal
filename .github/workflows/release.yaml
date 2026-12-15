@@ -394,8 +394,14 @@ jobs:
               "reads it (the module's root project)" >&2
             exit 1
           fi
-          if [ -n "${ANDROID_RELEASE_CERT_SHA256:-}" ] \
-            && ! grep -qi "${ANDROID_RELEASE_CERT_SHA256//:/}" <<<"${certs//:/}"; then
+          # A digest secret set from a file (`gh secret set NAME < digest.txt`)
+          # carries a trailing newline, and an untrimmed pattern would become an
+          # alternation whose empty branch matches every line — a check that
+          # passes whatever was signed. Both sides are stripped of whitespace
+          # and separators, so only the hex is compared.
+          want="$(tr -d '[:space:]:' <<<"${ANDROID_RELEASE_CERT_SHA256:-}")"
+          got="$(tr -d '[:space:]:' <<<"$certs")"
+          if [ -n "$want" ] && ! grep -qi "$want" <<<"$got"; then
             echo "the release APK's certificate is not the documented release" \
               "identity; a phone would refuse it as an update" >&2
             exit 1

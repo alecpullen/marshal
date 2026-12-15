@@ -213,6 +213,56 @@ void main() {
     );
   });
 
+  test('leaving run here drops what a daemon found, and keeps addresses', () async {
+    // Choosing *connect* says this machine runs no daemon (native apps D3), so
+    // a host reached down its socket is not one the app can reach: it goes,
+    // while an address the person added is reached on its own and stays.
+    final mixed = HostRegistry(
+      discovery: () async => [
+        HostSpec(
+          name: 'local',
+          kind: HostKind.local,
+          client: BridgeClient(transport),
+        ),
+        HostSpec(
+          name: 'laptop',
+          kind: HostKind.server,
+          destination: 'alec@laptop',
+          client: BridgeClient(transport),
+        ),
+        HostSpec(
+          name: 'strix',
+          kind: HostKind.server,
+          url: Uri.parse('https://box.tailnet.ts.net'),
+          client: BridgeClient(transport),
+        ),
+      ],
+      fleetFor: (client) => EventStream(
+        transport,
+        '/api/events',
+        now: clock.now,
+        wait: clock.wait,
+        jitter: 0,
+      ),
+    );
+    addTearDown(mixed.dispose);
+    await mixed.discover();
+    expect(mixed.hosts, hasLength(3));
+
+    var notified = 0;
+    mixed.addListener(() => notified++);
+    mixed.forgetDaemonHosts();
+
+    expect(mixed.hosts.map((host) => host.name), [
+      'strix',
+    ], reason: 'the daemon and its tunnelled hosts go; the address stays');
+    expect(notified, 1, reason: 'whatever lists the hosts is told');
+
+    // Nothing a daemon found is left, so a second pass is silent.
+    mixed.forgetDaemonHosts();
+    expect(notified, 1);
+  });
+
   test('a reconnect dials the stream again', () async {
     // An app that was in the background has had its connection dropped under
     // it: the stream is stopped and started, so it dials at once rather than

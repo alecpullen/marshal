@@ -201,15 +201,29 @@ Future<void> main() async {
   // before anything else. A saved choice, or a daemon already answering here,
   // never sees it — which is what keeps somebody who uses the app today from
   // meeting a question they never had.
+  // Both the question and the probe it is read against are a build that runs
+  // Marshal here, and only that build (native apps D3, D6): the probe spawns
+  // `marshal daemon status --json`, which a phone has no binary for, so asking
+  // it there is a spawn that cannot work — and the two answers the question
+  // offers are ones a phone cannot take, since *run here* would install a
+  // daemon it cannot run. A phone therefore makes no probe and asks nothing,
+  // falling through to the add-a-host form below.
   final start = startOf(
     saved: appMode.mode,
-    localDaemonAnswers: appMode.mode == null && await localDaemonAnswers(),
+    localDaemonAnswers:
+        probesDaemon(saved: appMode.mode, runsLocally: runsLocalDaemon) &&
+        await localDaemonAnswers(),
   );
   // The home switch below reads this, never its own comparison: a build that
   // cannot keep a choice asks nothing, because the answer would be forgotten,
   // and the rule that a start which resolved already never asks lives in
   // `asksFirst` beside `startOf` where it is tested (task 1).
-  final askFirst = appMode.supported && asksFirst(start, appMode.mode);
+  final askFirst = asksFirstHere(
+    start: start,
+    saved: appMode.mode,
+    supported: appMode.supported,
+    runsLocally: runsLocalDaemon,
+  );
 
   // Automations, Library and Settings (F7): their sections read one bridge,
   // so each keeps one set of models per host, built when a person first opens
@@ -221,11 +235,15 @@ Future<void> main() async {
     preferences: preferences,
     signals: signals,
     urlHosts: urlHosts,
-    mode: kIsWeb ? null : appMode,
-    stopDaemon: kIsWeb ? null : stopLocalDaemon,
-    trayUnavailable: kIsWeb
-        ? null
-        : () => preferenceStore?.read(trayUnavailablePreference),
+    // The mode row — and the question behind it — is a build that runs
+    // Marshal here or can choose not to: a browser was served by the daemon it
+    // reaches, and a phone has no daemon to run or stop, so neither is
+    // offered a choice it cannot honour (native apps D3, D6).
+    mode: runsLocalDaemon ? appMode : null,
+    stopDaemon: runsLocalDaemon ? stopLocalDaemon : null,
+    trayUnavailable: runsLocalDaemon
+        ? () => preferenceStore?.read(trayUnavailablePreference)
+        : null,
   );
   // The appearance and density General sets are the window's, so the root is
   // what listens: every screen is drawn under the theme the person chose, not
@@ -1568,6 +1586,10 @@ class _Settings {
          // command the menu runs and nothing else.
          mode: mode,
          stopDaemon: stopDaemon,
+         // Choosing *connect* is what drops the hosts a daemon found: the
+         // choice is this machine running none, so the sockets it listed are
+         // not ones the app can reach (native apps D3).
+         dropDaemonHosts: registry.forgetDaemonHosts,
          trayUnavailable: trayUnavailable,
          keyboard: [for (final key in threadKeys) (key.key, key.description)],
          daemonReader: client.daemon,

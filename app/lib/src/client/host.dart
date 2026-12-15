@@ -232,6 +232,30 @@ class HostRegistry extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Drops every host that a daemon found: this machine's daemon, and each
+  /// host reached through one of its tunnels. The addresses the person added
+  /// stay (native apps D3).
+  ///
+  /// It is what leaves *run here* mean something in the list. A daemon host is
+  /// a socket this machine's daemon answers on, so in *connect* there is
+  /// nothing behind it — and the mode row can be switched at run time, which
+  /// is why the drop is asked for then rather than only by a discovery pass
+  /// that would never remove a host it already listed. A URL host is reached
+  /// at an address of its own ([Host.url] names it), so it is not one of
+  /// these and is kept.
+  void forgetDaemonHosts() {
+    final daemonFound = [
+      for (final host in _hosts)
+        if (host.url == null) host,
+    ];
+    if (daemonFound.isEmpty) return;
+    for (final host in daemonFound) {
+      _hosts.remove(host);
+      host.dispose();
+    }
+    notifyListeners();
+  }
+
   @override
   void dispose() {
     for (final host in _hosts) {

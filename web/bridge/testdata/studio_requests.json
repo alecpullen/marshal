@@ -102,6 +102,29 @@
     "body": []
   },
   {
+    "method": "auditLog",
+    "http": "GET",
+    "path": "/api/audit",
+    "query": [
+      "limit"
+    ],
+    "body": []
+  },
+  {
+    "method": "auditLog",
+    "http": "GET",
+    "path": "/api/audit",
+    "query": [
+      "actor",
+      "cursor",
+      "item",
+      "limit",
+      "project",
+      "surface"
+    ],
+    "body": []
+  },
+  {
     "method": "backlog",
     "http": "GET",
     "path": "/api/factory/backlog",
@@ -589,6 +612,7 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
+      "before",
       "limit",
       "state",
       "view"
@@ -600,7 +624,6 @@
     "http": "GET",
     "path": "/api/factory/items",
     "query": [
-      "before",
       "limit",
       "state",
       "view"

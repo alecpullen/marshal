@@ -214,6 +214,43 @@ class BridgeClient {
     query: {'limit': '$limit'},
   );
 
+  /// GET /api/audit?…: the audit log — what changed on this host, newest first,
+  /// filtered and paged (who-did-what D5).
+  ///
+  /// A daemon older than the log does not serve the route at all and answers
+  /// 404. That is a host that keeps no audit log yet, which is a thing to say
+  /// rather than a read that failed, so the answer says which it was
+  /// ([AuditLogPage.routeMissing]).
+  Future<AuditLogPage> auditLog({
+    String cursor = '',
+    String actor = '',
+    String surface = '',
+    String project = '',
+    String item = '',
+    int limit = 50,
+  }) async {
+    final query = <String, String>{
+      'limit': '$limit',
+      if (cursor.isNotEmpty) 'cursor': cursor,
+      if (actor.isNotEmpty) 'actor': actor,
+      if (surface.isNotEmpty) 'surface': surface,
+      if (project.isNotEmpty) 'project': project,
+      if (item.isNotEmpty) 'item': item,
+    };
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(path: '/api/audit', query: query),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404) rethrow;
+      return const AuditLogPage(routeMissing: true);
+    }
+    if (response.status == 404) return const AuditLogPage(routeMissing: true);
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return AuditLogPage(page: AuditPage.fromJson(_object(response)));
+  }
+
   /// GET /api/disk: the bytes each part of the state directory takes.
   Future<DiskStatus> disk() => _objectOf('/api/disk', DiskStatus.fromJson);
 
@@ -2830,6 +2867,23 @@ class FactoryItemStatusRead {
 
   /// The bridge does not serve the one-item route: an older daemon, whose
   /// statuses can only be read all at once.
+  final bool routeMissing;
+}
+
+/// What GET /api/audit answered: one page of the log, or a daemon that does not
+/// serve the route at all.
+///
+/// The second is an older bridge, and it means "this host keeps no audit log
+/// yet" rather than "the read failed" — so it is told apart here, once, rather
+/// than in every caller (who-did-what D5).
+class AuditLogPage {
+  const AuditLogPage({this.page, this.routeMissing = false});
+
+  /// The page the bridge answered, or null when it serves no such route.
+  final AuditPage? page;
+
+  /// The bridge does not serve GET /api/audit: an older daemon, which keeps no
+  /// audit log yet.
   final bool routeMissing;
 }
 

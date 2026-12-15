@@ -1,0 +1,24 @@
+╭─ Floor ─────────────────────────────── Waiting on─╮╭─ Health ────────────────╮
+│ Ready to merge (1)                                ││ scheduler Running       │
+│ Merge the queue view                          45m ││ last pass 22:05 · 8m a… │
+│   ▰▰▰▰▰ Ready to merge             ⏎ Complete     ││ lanes     1 of 2        │
+│ Waiting on you (1)                                ││                         │
+│ Draft the queue view                           3h ││ Scheduler               │
+│   ▰▱▱▱▱ Ship the plan?             ⏎ Review plans ││ The scheduler has been  │
+│ Agents working (1)                                ││ in one pass since       │
+│ Land the queue view                        1h 30m ││ 21:43, so no work is    │
+│   ▰▰▱▱▱ Implementing                              ││ being started.          │
+│ Waiting on checks (1)                             ││ 30m ago                 │
+│ Wait on CI                                    20m ││                         │
+│   ▰▰▰▱▱ Waiting for checks to sta…                ││ Scheduler               │
+│ Queued (1)                                        ││ The last 2 passes       │
+│ Build the queue view                           2h ││ failed: github:         │
+│   ▰▱▱▱▱ Waits for draft the queue…                ││ secondary rate limit    │
+│ Merged today (1)                                  ││ 9m ago                  │
+│ Ship the queue view                         18:13 ││                         │
+│   ▰▰▰▰▰ Merged and completed                      ││ Forge                   │
+│                                                   ││ The forge asked the     │
+│                                                   ││ factory to slow down.   │
+╰───────────────────────────────────────────────────╯│ Pull requests are read  │
+▹ Workers · 1 of 2 lanes busy · 1 running · 1 idle ·…╰─────────────────────────╯
+local ●  1 need you · 1 waiting on checks · 1 running · 1 queued    ?help q quit

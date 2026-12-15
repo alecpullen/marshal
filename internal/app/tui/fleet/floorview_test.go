@@ -6,6 +6,7 @@ package fleet
 // and zoom.
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +29,20 @@ type floorGolden struct {
 	absent bool
 	// down renders the scene with the connection down.
 	down bool
+	// workers opens the workers section with w (plan 4 task 1).
+	workers bool
+	// parked opens the section's parked group with p.
+	parked bool
+	// health shows the factory's health in the right panel with h (plan 4
+	// task 2).
+	health bool
 }
 
 // floorGoldens is the three widths the plan asks for — wide, narrow and the
 // minimum — for each of the three groupings, then the two degenerate factories.
+// The workers section is pinned closed in all of them, and opened, opened with
+// parked sessions and asked for the health panel at the wide and narrow widths
+// (plan 4 task 3).
 func floorGoldens() []floorGolden {
 	frames := []floorGolden{
 		{name: "floor-140x40", width: 140, height: 40},
@@ -55,6 +66,15 @@ func floorGoldens() []floorGolden {
 		floorGolden{name: "floor-100x30-absent", width: 100, height: 30, absent: true},
 		floorGolden{name: "floor-100x30-down", width: 100, height: 30, down: true},
 	)
+	for _, size := range [][2]int{{140, 40}, {100, 30}, {80, 24}} {
+		width, height := size[0], size[1]
+		base := "floor-" + strconv.Itoa(width) + "x" + strconv.Itoa(height)
+		out = append(out,
+			floorGolden{name: base + "-workers", width: width, height: height, workers: true},
+			floorGolden{name: base + "-parked", width: width, height: height, workers: true, parked: true},
+			floorGolden{name: base + "-health", width: width, height: height, health: true},
+		)
+	}
 	return out
 }
 
@@ -238,6 +258,25 @@ func floorSceneWorkerAgents() []contract.AgentStatus {
 	}
 }
 
+// floorSceneHealth is the factory's own health as the health frame pins it: a
+// running scheduler whose pass has not returned, two failed passes, a paused
+// forge and two items it cannot read.
+func floorSceneHealth() *contract.FactoryHealth {
+	at := func(d time.Duration) time.Time { return fleetNow.Add(-d) }
+	future := fleetNow.Add(25 * time.Minute)
+	started := at(30 * time.Minute)
+	return &contract.FactoryHealth{
+		Scheduler:      "running",
+		LastPassAt:     at(8 * time.Minute),
+		PassStartedAt:  &started,
+		Failures:       2,
+		LastError:      "github: secondary rate limit",
+		LastErrorAt:    at(9 * time.Minute),
+		ForgePausedTil: future,
+		FailingItems:   2,
+	}
+}
+
 // floorSceneState is the fleet state with the Floor's factory in it.
 func floorSceneState(sc floorGolden) acpclient.FleetState {
 	state := fleetSceneState()
@@ -249,6 +288,9 @@ func floorSceneState(sc floorGolden) acpclient.FleetState {
 	default:
 		state.Agents = append(state.Agents, floorSceneWorkerAgents()...)
 		state.Factory.Items = floorSceneItems()
+		if sc.health {
+			state.Factory.Health = floorSceneHealth()
+		}
 		state.Factory.Statuses = floorSceneStatuses()
 		state.Factory.Queue = &contract.FactoryQueueStatus{
 			Lanes: 2,
@@ -289,6 +331,17 @@ func floorModel(t *testing.T, sc floorGolden) Model {
 	m, _ = press(t, m, tea.KeyPressMsg{Code: 'F', Text: "F"})
 	for m.grouping != sc.grouping {
 		m, _ = press(t, m, tea.KeyPressMsg{Code: 'g', Text: "g"})
+	}
+	if sc.workers || sc.parked {
+		// w opens the workers section and p its parked group (plan 4 task 1).
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'w', Text: "w"})
+	}
+	if sc.parked {
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'p', Text: "p"})
+	}
+	if sc.health {
+		// h shows the factory's health in the right panel (plan 4 task 2).
+		m, _ = press(t, m, tea.KeyPressMsg{Code: 'h', Text: "h"})
 	}
 	next, _ := m.Update(tea.WindowSizeMsg{Width: sc.width, Height: sc.height})
 	return next.(Model)

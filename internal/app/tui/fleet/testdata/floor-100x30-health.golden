@@ -1,0 +1,30 @@
+╭─ Floor ──────────────────────────────────────────── Waiting on─╮╭─ Health ───────────────────────╮
+│ Ready to merge (1)                                             ││ scheduler Running              │
+│ Merge the queue view                                       45m ││ last pass 22:05 · 8m ago       │
+│   ▰▰▰▰▰ Ready to merge                          ⏎ Complete     ││ lanes     1 of 2               │
+│ Waiting on you (1)                                             ││                                │
+│ Draft the queue view                                        3h ││ Scheduler                      │
+│   ▰▱▱▱▱ Ship the plan?                          ⏎ Review plans ││ The scheduler has been in one  │
+│ Agents working (1)                                             ││ pass since 21:43, so no work   │
+│ Land the queue view                                     1h 30m ││ is being started.              │
+│   ▰▰▱▱▱ Implementing                                           ││ 30m ago                        │
+│ Waiting on checks (1)                                          ││                                │
+│ Wait on CI                                                 20m ││ Scheduler                      │
+│   ▰▰▰▱▱ Waiting for checks to start                            ││ The last 2 passes failed:      │
+│ Queued (1)                                                     ││ github: secondary rate limit   │
+│ Build the queue view                                        2h ││ 9m ago                         │
+│   ▰▱▱▱▱ Waits for draft the queue view                         ││                                │
+│ Merged today (1)                                               ││ Forge                          │
+│ Ship the queue view                                      18:13 ││ The forge asked the factory to │
+│   ▰▰▰▰▰ Merged and completed                                   ││ slow down. Pull requests are   │
+│                                                                ││ read again at 22:38            │
+│                                                                ││ paused                         │
+│                                                                ││                                │
+│                                                                ││ Forge                          │
+│                                                                ││ 2 work items can't be read     │
+│                                                                ││ from the forge. The factory    │
+│                                                                ││ keeps trying                   │
+│                                                                ││                                │
+╰────────────────────────────────────────────────────────────────╯│                                │
+▹ Workers · 1 of 2 lanes busy · 1 running · 1 idle · 2 parked     ╰────────────────────────────────╯
+local ●  1 need you · 1 waiting on checks · 1 running · 1 queued                        ?help q quit
